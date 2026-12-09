@@ -38,7 +38,7 @@ import {
   getAsset,
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
-import { inboxRoleSql } from "./records.ts";
+import { recordSql } from "./records.ts";
 
 import {
   getRoutine,
@@ -264,238 +264,416 @@ export type InboxListing = {
   cleared?: boolean;
   includeAllKinds?: boolean;
   limit?: number;
+  cursor?: string;
 };
 
 /**
  * The person's Inbox rows, each stamped with its card and that card's role
  * (inbox-cards.ts). inbox.list, the push badge and Slack's digest all read
  * this, so they count the same cards as the web pile.
+ *
+ * Waiting rows (blockers) are always selected first and never truncated by
+ * non-waiting rows; burst bundling happens before `limit` counts cards; and
+ * overflow is retrievable via `cursor` (the last returned row's `card` key)
+ * whenever the last row carries `hasMore: true`.
  */
 export async function listInbox(
   ctx: Pick<OpContext, "db" | "actor" | "now">,
-  { cleared, includeAllKinds, limit }: InboxListing = {},
+  { cleared, includeAllKinds, limit, cursor }: InboxListing = {},
 ) {
-  // Blocker: someone waits for this person. Record: an agent noted its
-  // own work; nobody waits, it is listed after the blockers.
-  const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
+  const cardLimit = limit ?? 200;
+  const nowIso = ctx.now.toISOString();
+  const viewerId = ctx.actor.id;
+  const taskRecord = recordSql(s.task, creator, assignee);
+  const requestExpired = sql`(${s.request.fallbackAt} is not null or ${s.request.deadline} <= ${nowIso})`;
+  const requestTookOver = sql`(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId})`;
+  const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
+  const digestWaits = sql`exists (
+    select 1 from jsonb_array_elements(coalesce(${s.memoryDigest.lines}, '[]'::jsonb)) line
+    where coalesce((line->>'resolved')::boolean, false) = false
+      and line->>'kind' not in ('more', 'task_duplicates', 'fact_flag', 'lint', 'dormant_project')
+  )`;
+  const meetingOpenProposals = sql`exists (
+    select 1 from ${s.meetingProposal} mp
+    where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open'
+  )`;
+  // SQL mirror of inboxRowRole (inbox-cards.ts), so waiting rows are selected
+  // before non-waiting rows and never crowded out by settled/informational rows.
+  const waitingSql = sql<boolean>`case
+    when ${s.inboxItem.action} in ('withdrawn', ${areaReviewAction}) then false
+    when ${s.inboxItem.kind} in ('notice', 'agent_connected', 'key_ended', 'doc_change', 'time_rejected', 'time_runaway', 'time_budget', 'time_reminder') then false
+    when ${s.inboxItem.kind} = 'memory_digest' then ${digestWaits}
+    when ${s.inboxItem.requestId} is not null then case
+      when ${s.request.id} is null
+        or ${requestWithdrawn}
+        or ${s.request.stoppedAt} is not null
+        or ${s.request.closedAt} is not null
+        or ${s.request.answeredAt} is not null then false
+      when ${s.request.approval} is not null then not ${requestExpired}
+      when ${s.request.action} is not null or ${s.request.clarify} is not null then true
+      when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
+        then not (${requestExpired} or ${s.request.decision} is not null or coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId})
+      when ${requestTookOver} and ${requestExpired} then false
+      when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
+      when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false
+      else true
+    end
+    when ${s.inboxItem.kind} = 'meeting' then (${s.meeting.state} = 'asking' or ${meetingOpenProposals})
+    when ${s.inboxItem.portfolioSuggestionId} is not null then true
+    when ${s.inboxItem.kind} in ('assigned', 'answer', 'draft', 'approval', 'expiry', 'suggestion', 'mention', 'experiment_due', 'idea_revisit', 'idea_draft', 'idea_suggestion') then case
+      when ${s.task.num} is null and ${s.idea.num} is null then false
+      when ${s.inboxItem.kind} = 'draft' then not ${taskRecord}
+      when ${s.inboxItem.kind} = 'assigned' and ${s.inboxItem.commentId} is null
+        and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
+        and (${creator.ownerId} = ${viewerId} or ${creator.ownerId} = ${assignee.ownerId}) then false
+      else true
+    end
+    when ${s.inboxItem.kind} = 'time_submitted' then ${s.timeWeek.week} is not null
+    else false
+  end`;
   const fromKind = sql<
     "human" | "agent" | null
   >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
-  const rows = await ctx.db
-    .select({
-      id: s.inboxItem.id,
-      kind: s.inboxItem.kind,
-      reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
-      taskId: s.inboxItem.taskId,
-      requestId: s.inboxItem.requestId,
-      task: s.task.num,
-      title: sql<
-        string | null
-      >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
-      stand: s.task.stand,
-      timeWeekId: s.inboxItem.timeWeekId,
-      timeEntryId: s.inboxItem.timeEntryId,
-      projectId: s.inboxItem.projectId,
-      meta: s.inboxItem.meta,
-      week: s.timeWeek.week,
-      weekNote: s.timeWeek.note,
-      weekActor: weekPerson.handle,
-      body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
-      status: s.task.status,
-      blocker: s.task.blocker,
-      from: sql<
-        string | null
-      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-      fromKind,
-      project: s.project.slug,
-      weight: s.task.weight,
-      priority: s.task.priority,
-      dueOn: s.task.dueOn,
-      expiresAt: s.task.expiresAt,
-      options: s.task.options,
-      multiple: s.task.multiple,
-      selections: s.task.selections,
-      answer: s.task.answer,
-      assignee: assignee.handle,
-      sourceId: sql<
-        string | null
-      >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
-      commentId: s.inboxItem.commentId,
-      portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
-      portfolioTitle: s.portfolioSuggestion.title,
-      portfolioInput: s.portfolioSuggestion.input,
-      portfolioBase: s.portfolioSuggestion.base,
-      portfolioEvidence: s.portfolioSuggestion.evidence,
-      portfolioOp: s.portfolioSuggestion.op,
-      comment: s.comment.body,
-      patch: s.comment.patch,
-      ideaId: s.inboxItem.ideaId,
-      meetingId: s.inboxItem.meetingId,
-      meetingState: s.meeting.state,
-      // The open proposals: what the owner's card decides.
-      meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open')`,
-      idea: s.idea.num,
-      ideaStage: s.idea.stage,
-      ideaQuote: s.idea.sourceQuote,
-      revisitTrigger: s.idea.revisitTrigger,
-      revisitOn: s.idea.revisitOn,
-      experimentId: s.inboxItem.experimentId,
-      experimentTitle: s.experiment.title,
-      experimentHypothesis: s.experiment.hypothesis,
-      experimentThreshold: s.experiment.threshold,
-      experimentDueOn: s.experiment.dueOn,
-      ideaCommentId: s.inboxItem.ideaCommentId,
-      ideaComment: s.ideaComment.body,
-      ideaPatch: s.ideaComment.patch,
-      memoryDigestId: s.inboxItem.memoryDigestId,
-      digestDay: s.memoryDigest.dayBerlin,
-      digestLines: s.memoryDigest.lines,
-      digestSummary: s.memoryDigest.summaryText,
-      createdAt: s.inboxItem.createdAt,
-      clearedAt: s.inboxItem.clearedAt,
-      action: s.inboxItem.action,
-      // Facts the card's role depends on (inbox-cards.ts); not listed.
-      creatorKind: creator.kind,
-      creatorOwnerId: creator.ownerId,
-      assigneeOwnerId: assignee.ownerId,
-      // Blocker: someone waits for this person. Record: an agent noted its
-      // own work; nobody waits, it is listed apart and never counted.
-      role,
-    })
-    .from(s.inboxItem)
-    .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
-    .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
-    .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-    .leftJoin(
-      s.portfolioSuggestion,
-      eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
-    )
-    .leftJoin(
-      portfolioAuthor,
-      eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
-    )
-    .leftJoin(creator, eq(creator.id, s.task.creatorId))
-    .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
-    .leftJoin(s.project, eq(s.project.id, s.task.projectId))
-    .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-    .leftJoin(author, eq(author.id, s.comment.authorId))
-    .leftJoin(s.meeting, eq(s.meeting.id, s.inboxItem.meetingId))
-    .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
-    .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
-    .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
-    .leftJoin(s.ideaComment, eq(s.ideaComment.id, s.inboxItem.ideaCommentId))
-    .leftJoin(
-      ideaCommentAuthor,
-      eq(ideaCommentAuthor.id, s.ideaComment.authorId),
-    )
-    .leftJoin(s.memoryDigest, eq(s.memoryDigest.id, s.inboxItem.memoryDigestId))
-    .where(
-      and(
-        eq(s.inboxItem.actorId, ctx.actor.id),
-        ctx.actor.role === "owner"
-          ? undefined
-          : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
-        visibleInboxItems(true),
-        visibleInboxAreas(await readAreas(ctx.db)),
-        // A card about a meeting this person may no longer see is gone.
-        or(
-          isNull(s.meeting.id),
-          meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
-        ),
-        includeAllKinds
-          ? undefined
-          : inArray(s.inboxItem.kind, defaultInboxKinds),
-        cleared ? undefined : isNull(s.inboxItem.clearedAt),
-      ),
-    )
-    // What people put on this person's plate comes before agents' items.
-    .orderBy(
-      sql`${role} = 'record'`,
-      sql`${fromKind} = 'agent' nulls first`,
-      desc(s.inboxItem.createdAt),
-    )
-    .limit(limit ?? 200);
-  const listed = rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
-    ...row,
-    portfolioPreview:
-      portfolioInput && portfolioBase && row.portfolioOp
-        ? portfolioChangePreview(
-            row.portfolioOp === "win.add"
-              ? {
-                  kind: portfolioInput.kind,
-                  at: portfolioInput.at,
-                  of: portfolioInput.of,
-                }
-              : portfolioProposalInput({
-                  op: row.portfolioOp,
-                  input: portfolioInput,
-                  base: portfolioBase,
-                }),
-          )
-        : null,
-  }));
-  const requestIds = [
-    ...new Set(listed.flatMap((row) => (row.requestId ? [row.requestId] : []))),
-  ];
-  const requests = new Map(
-    requestIds.length
-      ? (
-          await ctx.db
-            .select()
-            .from(s.request)
-            .where(inArray(s.request.id, requestIds))
-        ).map((row) => [row.id, row])
-      : [],
+  const areas = await readAreas(ctx.db);
+  const baseWhere = and(
+    eq(s.inboxItem.actorId, viewerId),
+    ctx.actor.role === "owner"
+      ? undefined
+      : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
+    visibleInboxItems(true),
+    visibleInboxAreas(areas),
+    // A card about a meeting this person may no longer see is gone.
+    or(
+      isNull(s.meeting.id),
+      meetingVisible(ctx.actor.ownerId ?? viewerId),
+    ),
+    includeAllKinds
+      ? undefined
+      : inArray(s.inboxItem.kind, defaultInboxKinds),
+    cleared ? undefined : isNull(s.inboxItem.clearedAt),
   );
-  const stamped = groupBursts(
-    listed.map((row) => ({
-      ...row,
-      card: inboxCardKey(row),
-      role: inboxRowRole(
-        {
+  const queryRows = (
+    roleFilter: ReturnType<typeof sql<boolean>>,
+    rowLimit?: number,
+  ) => {
+    const query = ctx.db
+      .select({
+        id: s.inboxItem.id,
+        kind: s.inboxItem.kind,
+        reviewAreas: sql<boolean>`coalesce(${s.inboxItem.action} = ${areaReviewAction}, false)`,
+        taskId: s.inboxItem.taskId,
+        requestId: s.inboxItem.requestId,
+        task: s.task.num,
+        title: sql<
+          string | null
+        >`coalesce(${s.inboxItem.title}, ${s.task.title}, ${s.idea.title})`,
+        stand: s.task.stand,
+        timeWeekId: s.inboxItem.timeWeekId,
+        timeEntryId: s.inboxItem.timeEntryId,
+        projectId: s.inboxItem.projectId,
+        meta: s.inboxItem.meta,
+        week: s.timeWeek.week,
+        weekNote: s.timeWeek.note,
+        weekActor: weekPerson.handle,
+        body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
+        status: s.task.status,
+        blocker: s.task.blocker,
+        from: sql<
+          string | null
+        >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
+        fromKind,
+        project: s.project.slug,
+        weight: s.task.weight,
+        priority: s.task.priority,
+        dueOn: s.task.dueOn,
+        expiresAt: s.task.expiresAt,
+        options: s.task.options,
+        multiple: s.task.multiple,
+        selections: s.task.selections,
+        answer: s.task.answer,
+        assignee: assignee.handle,
+        sourceId: sql<
+          string | null
+        >`coalesce(${s.task.sourceId}, ${s.idea.sourceId}, ${s.portfolioSuggestion.sourceId})`,
+        commentId: s.inboxItem.commentId,
+        portfolioSuggestionId: s.inboxItem.portfolioSuggestionId,
+        portfolioTitle: s.portfolioSuggestion.title,
+        portfolioInput: s.portfolioSuggestion.input,
+        portfolioBase: s.portfolioSuggestion.base,
+        portfolioEvidence: s.portfolioSuggestion.evidence,
+        portfolioOp: s.portfolioSuggestion.op,
+        comment: s.comment.body,
+        patch: s.comment.patch,
+        ideaId: s.inboxItem.ideaId,
+        meetingId: s.inboxItem.meetingId,
+        meetingState: s.meeting.state,
+        // The open proposals: what the owner's card decides.
+        meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open')`,
+        idea: s.idea.num,
+        ideaStage: s.idea.stage,
+        ideaQuote: s.idea.sourceQuote,
+        revisitTrigger: s.idea.revisitTrigger,
+        revisitOn: s.idea.revisitOn,
+        experimentId: s.inboxItem.experimentId,
+        experimentTitle: s.experiment.title,
+        experimentHypothesis: s.experiment.hypothesis,
+        experimentThreshold: s.experiment.threshold,
+        experimentDueOn: s.experiment.dueOn,
+        ideaCommentId: s.inboxItem.ideaCommentId,
+        ideaComment: s.ideaComment.body,
+        ideaPatch: s.ideaComment.patch,
+        memoryDigestId: s.inboxItem.memoryDigestId,
+        digestDay: s.memoryDigest.dayBerlin,
+        digestLines: s.memoryDigest.lines,
+        digestSummary: s.memoryDigest.summaryText,
+        createdAt: s.inboxItem.createdAt,
+        clearedAt: s.inboxItem.clearedAt,
+        action: s.inboxItem.action,
+        // Facts the card's role depends on (inbox-cards.ts); not listed.
+        creatorKind: creator.kind,
+        creatorOwnerId: creator.ownerId,
+        assigneeOwnerId: assignee.ownerId,
+        taskRecord,
+        requestFound: s.request.id,
+        requestQuestion: s.request.question,
+        requestAnsweredAt: s.request.answeredAt,
+        requestFallbackAt: s.request.fallbackAt,
+        requestStoppedAt: s.request.stoppedAt,
+        requestClosedAt: s.request.closedAt,
+        requestDeadline: s.request.deadline,
+        requestTargetId: s.request.targetId,
+        requestOwnerId: s.request.ownerId,
+        requestReviewerId: s.request.reviewerId,
+        requestDecision: s.request.decision,
+        requestApproval: s.request.approval,
+        requestAction: s.request.action,
+        requestClarify: s.request.clarify,
+        requestPrompt: s.request.prompt,
+        requestHandoff: s.request.handoff,
+      })
+      .from(s.inboxItem)
+      .leftJoin(s.request, eq(s.request.id, s.inboxItem.requestId))
+      .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
+      .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
+      .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+      .leftJoin(
+        s.portfolioSuggestion,
+        eq(s.portfolioSuggestion.id, s.inboxItem.portfolioSuggestionId),
+      )
+      .leftJoin(
+        portfolioAuthor,
+        eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
+      )
+      .leftJoin(creator, eq(creator.id, s.task.creatorId))
+      .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
+      .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+      .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
+      .leftJoin(author, eq(author.id, s.comment.authorId))
+      .leftJoin(s.meeting, eq(s.meeting.id, s.inboxItem.meetingId))
+      .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
+      .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
+      .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
+      .leftJoin(s.ideaComment, eq(s.ideaComment.id, s.inboxItem.ideaCommentId))
+      .leftJoin(
+        ideaCommentAuthor,
+        eq(ideaCommentAuthor.id, s.ideaComment.authorId),
+      )
+      .leftJoin(s.memoryDigest, eq(s.memoryDigest.id, s.inboxItem.memoryDigestId))
+      .where(and(baseWhere, roleFilter))
+      // What people put on this person's plate comes before agents' items.
+      .orderBy(
+        sql`${fromKind} = 'agent' nulls first`,
+        desc(s.inboxItem.createdAt),
+        desc(s.inboxItem.id),
+      );
+    return rowLimit !== undefined ? query.limit(rowLimit) : query;
+  };
+  type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
+  const stampRows = (rawRows: RawRow[]) =>
+    groupBursts(
+      rawRows.map((raw) => {
+        const {
+          portfolioInput,
+          portfolioBase,
+          taskRecord: isTaskRecord,
+          requestFound,
+          requestQuestion,
+          requestAnsweredAt,
+          requestFallbackAt,
+          requestStoppedAt,
+          requestClosedAt,
+          requestDeadline,
+          requestTargetId,
+          requestOwnerId,
+          requestReviewerId,
+          requestDecision,
+          requestApproval,
+          requestAction,
+          requestClarify,
+          requestPrompt,
+          requestHandoff,
+          ...row
+        } = raw;
+        const request = requestFound
+          ? {
+              question: requestQuestion!,
+              answeredAt: requestAnsweredAt,
+              fallbackAt: requestFallbackAt,
+              stoppedAt: requestStoppedAt,
+              closedAt: requestClosedAt,
+              deadline: requestDeadline!,
+              targetId: requestTargetId,
+              ownerId: requestOwnerId!,
+              reviewerId: requestReviewerId,
+              decision: requestDecision,
+              approval: requestApproval,
+              action: requestAction,
+              clarify: requestClarify,
+              prompt: requestPrompt,
+              handoff: requestHandoff,
+            }
+          : undefined;
+        return {
           ...row,
-          record: row.role === "record",
-          digestOpen: row.digestLines?.some(digestLineWaits),
-        },
-        row.requestId ? requests.get(row.requestId) : undefined,
-        ctx.actor.id,
-        ctx.now,
-      ),
-    })),
-  );
-  const roles = new Map(
-    inboxCards(stamped).map((card) => [card.key, card.role]),
-  );
-  // Every row of a card shares the card's role; what waits comes first.
-  return stamped
-    .map(
+          portfolioPreview:
+            portfolioInput && portfolioBase && row.portfolioOp
+              ? portfolioChangePreview(
+                  row.portfolioOp === "win.add"
+                    ? {
+                        kind: portfolioInput.kind,
+                        at: portfolioInput.at,
+                        of: portfolioInput.of,
+                      }
+                    : portfolioProposalInput({
+                        op: row.portfolioOp,
+                        input: portfolioInput,
+                        base: portfolioBase,
+                      }),
+                )
+              : null,
+          card: inboxCardKey(row),
+          role: inboxRowRole(
+            {
+              ...row,
+              record: isTaskRecord,
+              digestOpen: row.digestLines?.some(digestLineWaits),
+            },
+            request,
+            viewerId,
+            ctx.now,
+          ),
+        };
+      }),
+    );
+
+  // 1. All waiting rows first, bundled into cards before `limit` counts.
+  const waitingCardsList = inboxCards(stampRows(await queryRows(waitingSql)));
+  const waitingCursorIndex = cursor
+    ? waitingCardsList.findIndex((card) => card.key === cursor)
+    : -1;
+  const cursorInWaiting = waitingCursorIndex >= 0;
+  const remainingWaiting = cursor
+    ? cursorInWaiting
+      ? waitingCardsList.slice(waitingCursorIndex + 1)
+      : []
+    : waitingCardsList;
+
+  // 2. Non-waiting rows only when waiting cards do not already overflow `limit`.
+  let remainingRecords: typeof waitingCardsList = [];
+  if (remainingWaiting.length <= cardLimit) {
+    const needCursorScan = Boolean(cursor && !cursorInWaiting);
+    const slots = cardLimit - remainingWaiting.length;
+    const recordRowLimit = needCursorScan
+      ? undefined
+      : Math.max((slots + 1) * 2 + 20, 40);
+    const recordCardsRaw = inboxCards(
+      stampRows(await queryRows(sql`not (${waitingSql})`, recordRowLimit)),
+    );
+    const waitingByKey = new Map(
+      waitingCardsList.map((card) => [card.key, card]),
+    );
+    const recordCardsList: typeof waitingCardsList = [];
+    for (const card of recordCardsRaw) {
+      const existing = waitingByKey.get(card.key);
+      if (existing) {
+        existing.rows.push(...card.rows);
+      } else {
+        recordCardsList.push(card);
+      }
+    }
+    if (needCursorScan) {
+      const recordCursorIndex = recordCardsList.findIndex(
+        (card) => card.key === cursor,
+      );
+      remainingRecords =
+        recordCursorIndex >= 0
+          ? recordCardsList.slice(recordCursorIndex + 1)
+          : [];
+    } else {
+      remainingRecords = recordCardsList;
+    }
+  }
+
+  const allRemaining = [...remainingWaiting, ...remainingRecords];
+  const hasMore = allRemaining.length > cardLimit;
+  const selectedCards = allRemaining.slice(0, cardLimit);
+  // Every row of a card shares the card's role; waiting cards come first.
+  const out = selectedCards.flatMap((card) =>
+    card.rows.map(
       ({
         creatorKind: _kind,
         creatorOwnerId: _owner,
         assigneeOwnerId: _assignee,
         ...row
-      }) => ({ ...row, role: roles.get(row.card) ?? row.role }),
-    )
-    .sort((a, b) => Number(a.role === "record") - Number(b.role === "record"));
+      }) => ({
+        ...row,
+        role: card.role,
+        ...(undefined as { hasMore?: boolean } | undefined),
+      }),
+    ),
+  );
+  if (hasMore && out.length > 0) {
+    out[out.length - 1] = { ...out[out.length - 1], hasMore: true };
+  }
+  return out;
 }
+
+const inboxLimit = z
+  .number()
+  .int()
+  .min(1)
+  .max(500)
+  .optional()
+  .describe("Max cards (default 200); waiting first.");
 
 const inboxList = defineOp({
   name: "inbox.list",
-  summary: "List my unread inbox items.",
+  summary: "List unread inbox items.",
   kind: "read",
   input: z.strictObject({
-    cleared: z.boolean().optional().describe("Include cleared items."),
+    cleared: z.boolean().optional().describe("Include cleared."),
     includeAllKinds: z
       .boolean()
       .optional()
-      .describe("Include newer kinds (requests, time reviews, ideas, etc.)."),
-    limit,
+      .describe("All kinds (CLI/MCP default)."),
+    limit: inboxLimit,
+    cursor: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Last card key to continue."),
   }),
-  handler: (ctx, input) => listInbox(ctx, input),
+  handler: (ctx, input) =>
+    listInbox(ctx, {
+      ...input,
+      includeAllKinds:
+        input.includeAllKinds ?? (ctx.via === "mcp" || ctx.via === "cli"),
+    }),
 });
 const inboxClear = defineOp({
   name: "inbox.clear",
-  summary: "Clear one of my inbox items.",
+  summary: "Clear an inbox item.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -504,7 +682,7 @@ const inboxClear = defineOp({
       .string()
       .max(80)
       .optional()
-      .describe("Action recorded for this item."),
+      .describe("Recorded action."),
   }),
   async handler(ctx, { id, action }) {
     const [row] = await ctx.db

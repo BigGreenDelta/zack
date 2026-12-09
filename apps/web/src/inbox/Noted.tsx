@@ -13,6 +13,7 @@ const text = {
   keepAll: "Alle festschreiben",
   readAll: "Alle abhaken",
   open: "Öffnen",
+  details: "Details",
   review: "Durchsehen",
   fold: "Zuklappen",
   adoptAll: "Alle übernehmen",
@@ -171,6 +172,7 @@ function Row({
   onChoose: (card: Card, option: CardOption) => void;
 }) {
   const projects = useProjects();
+  const [expanded, setExpanded] = useState(card.type === "memory_digest");
   const keep = keepOf(card);
   const drop = dropOf(card);
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
@@ -191,6 +193,14 @@ function Row({
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        {card.detail && (
+          <RowButton
+            onClick={() => setExpanded(!expanded)}
+            expanded={expanded}
+          >
+            {expanded ? text.fold : text.details}
+          </RowButton>
+        )}
         {card.open && (
           <RowButton onClick={() => card.open?.()}>{text.open}</RowButton>
         )}
@@ -205,6 +215,9 @@ function Row({
           </RowButton>
         )}
       </div>
+      {expanded && card.detail && (
+        <div className="w-full pt-2">{card.detail}</div>
+      )}
     </li>
   );
 }

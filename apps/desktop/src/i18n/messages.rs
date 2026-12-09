@@ -742,6 +742,25 @@ pub fn mail_sign_in_preview_in<T0: std::fmt::Display>(l: Lang, v_code: T0) -> St
 pub fn mail_sign_in_preview<T0: std::fmt::Display>(v_code: T0) -> String { mail_sign_in_preview_in(lang(), v_code) }
 pub fn mail_sign_in_subject_in(l: Lang) -> &'static str { match l { Lang::En => "Sign in to Zack", Lang::De => "Bei Zack anmelden" } }
 pub fn mail_sign_in_subject() -> &'static str { mail_sign_in_subject_in(lang()) }
+pub fn memory_upkeep_approval_note_in(l: Lang) -> &'static str { match l { Lang::En => "Tasks, wiki Stand/notes edits and duplicate merges wait for your approval; sourced single facts in the wiki stay allowed.", Lang::De => "Aufgaben, Änderungen an Wiki-Stand/Notizen und Zusammenführungen warten auf deine Freigabe; belegte Einzelfakten im Wiki bleiben erlaubt." } }
+pub fn memory_upkeep_approval_note() -> &'static str { memory_upkeep_approval_note_in(lang()) }
+pub fn memory_upkeep_areas_body_in(l: Lang) -> &'static str { match l { Lang::En => "Time, Wiki, Ideas and Agent execution are recommended; you can turn the rest off in Settings.", Lang::De => "Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du in den Einstellungen ausschalten." } }
+pub fn memory_upkeep_areas_body() -> &'static str { memory_upkeep_areas_body_in(lang()) }
+pub fn memory_upkeep_areas_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Erledigt" } }
+pub fn memory_upkeep_areas_done() -> &'static str { memory_upkeep_areas_done_in(lang()) }
+pub fn memory_upkeep_areas_open_settings_in(l: Lang) -> &'static str { match l { Lang::En => "Open settings", Lang::De => "Einstellungen öffnen" } }
+pub fn memory_upkeep_areas_open_settings() -> &'static str { memory_upkeep_areas_open_settings_in(lang()) }
+pub fn memory_upkeep_areas_title_in(l: Lang) -> &'static str { match l { Lang::En => "Review areas", Lang::De => "Bereiche prüfen" } }
+pub fn memory_upkeep_areas_title() -> &'static str { memory_upkeep_areas_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn memory_upkeep_doc_changed_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_agent: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " updated “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " hat „".to_string(), v_title.to_string(), "“ geändert".to_string()].concat() } }
+pub fn memory_upkeep_doc_changed<T0: std::fmt::Display, T1: std::fmt::Display>(v_agent: T0, v_title: T1) -> String { memory_upkeep_doc_changed_in(lang(), v_agent, v_title) }
+#[allow(unused_variables)]
+pub fn memory_upkeep_merge_decision_in<T0: std::fmt::Display>(l: Lang, v_slug: T0) -> String { match l { Lang::En => ["Merged with [[".to_string(), v_slug.to_string(), "]]; the duplicate page is archived and keeps its history.".to_string()].concat(), Lang::De => ["Zusammengeführt mit [[".to_string(), v_slug.to_string(), "]]; die Seite ist archiviert und behält ihren Verlauf.".to_string()].concat() } }
+pub fn memory_upkeep_merge_decision<T0: std::fmt::Display>(v_slug: T0) -> String { memory_upkeep_merge_decision_in(lang(), v_slug) }
+#[allow(unused_variables)]
+pub fn memory_upkeep_merge_source_in<T0: std::fmt::Display>(l: Lang, v_title: T0) -> String { match l { Lang::En => ["Merged with “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["Zusammenführung mit „".to_string(), v_title.to_string(), "“".to_string()].concat() } }
+pub fn memory_upkeep_merge_source<T0: std::fmt::Display>(v_title: T0) -> String { memory_upkeep_merge_source_in(lang(), v_title) }
 pub fn nav_aces_in(l: Lang) -> &'static str { match l { Lang::En => "Aces", Lang::De => "Asse" } }
 pub fn nav_aces() -> &'static str { nav_aces_in(lang()) }
 pub fn nav_agents_in(l: Lang) -> &'static str { match l { Lang::En => "Agents", Lang::De => "Agents" } }

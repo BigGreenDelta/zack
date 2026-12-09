@@ -2307,9 +2307,14 @@ const setAutonomy = defineOp({
   name: "agent.autonomy",
   mcp: "code-only",
   kind: "write",
-  summary: "Set the default for your own agents.",
+  summary:
+    "Set the default for your own agents (approval gates tasks, Stand/notes edits and merges; additive wiki facts stay allowed).",
   positional: ["preset"],
-  input: z.strictObject({ preset: autonomyPreset }),
+  input: z.strictObject({
+    preset: autonomyPreset.describe(
+      "self: act freely; safe: ask before money or deletion; approval: ask before tasks, Stand/notes edits and merges (additive doc.remember facts stay allowed).",
+    ),
+  }),
   async handler(ctx, { preset }) {
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can set their agents’ autonomy.");

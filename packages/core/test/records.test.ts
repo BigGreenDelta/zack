@@ -306,18 +306,84 @@ describe("one decision for blocker or record", () => {
     });
     expect(forBoard.status).toBe("draft");
 
-    // A stricter person ("approval") gets drafts even for confirmed tasks.
+    // A stricter person ("approval") gets waiting drafts even for confirmed
+    // own-circle tasks (including self and sibling agents), bundled as a burst,
+    // with a stable code, and the agent cannot close them itself (S5).
+    const strictBot = await agent("strict-bot", owner);
+    // First prove default preset ("safe") keeps main behavior: confirmed own-circle opens, unconfirmed is a record.
+    const safeConfirmed = await callOp(context(strictBot), "task.create", {
+      title: "Safe preset confirmed task for self",
+      assignee: strictBot.handle,
+      confirmed: true,
+    });
+    expect(safeConfirmed.status).toBe("todo");
+    const safeOwn = await callOp(context(strictBot), "task.create", {
+      title: "Safe preset own note",
+      assignee: strictBot.handle,
+    });
+    expect(safeOwn.status).toBe("draft");
+    expect(
+      (await inbox()).find((item) => item.task === safeOwn.num)?.role,
+    ).toBe("record");
+    await callOp(context(strictBot), "task.status", {
+      id: safeOwn.num,
+      status: "done",
+      note: "Closed under safe preset.",
+    });
+
     await callOp(context(owner), "agent.autonomy", { preset: "approval" });
     try {
-      const strict = await callOp(context(helper), "task.create", {
+      const strictOwner = await callOp(context(strictBot), "task.create", {
         title: "Book the train ticket as asked",
         assignee: owner.handle,
         confirmed: true,
       });
-      expect(strict).toMatchObject({
-        status: "draft",
-        hint: expect.stringContaining("autonomy setting requires approval"),
+      const strictSelf = await callOp(context(strictBot), "task.create", {
+        title: "Prepare invoice export for myself",
+        assignee: strictBot.handle,
+        confirmed: true,
       });
+      const strictSibling = await callOp(context(strictBot), "task.create", {
+        title: "Run nightly check on builder",
+        assignee: builder.handle,
+        confirmed: true,
+      });
+      for (const created of [strictOwner, strictSelf, strictSibling]) {
+        expect(created).toMatchObject({
+          status: "draft",
+          expiresAt: null,
+          code: "approval_required",
+          hint: expect.stringContaining("autonomy setting requires approval"),
+        });
+      }
+      const ownerInbox = await inbox();
+      const rows = [strictOwner, strictSelf, strictSibling].map((t) =>
+        ownerInbox.find((item) => item.task === t.num),
+      );
+      for (const row of rows) {
+        expect(row).toMatchObject({ kind: "draft", role: "blocker" });
+        expect(row?.card.startsWith("burst:")).toBe(true);
+      }
+      // All three from the same burst share one waiting card.
+      expect(new Set(rows.map((r) => r?.card)).size).toBe(1);
+      // The agent cannot close or discard its own approval-gated draft.
+      await expect(
+        callOp(context(strictBot), "task.status", {
+          id: strictSelf.num,
+          status: "done",
+          note: "Tried to self-close.",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        callOp(context(strictBot), "task.status", {
+          id: strictSibling.num,
+          status: "trash",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      // Owner approves and the task opens.
+      await expect(
+        callOp(context(owner), "task.approve", { id: strictSelf.num }),
+      ).resolves.toMatchObject({ status: "todo", assigneeId: strictBot.id });
     } finally {
       await callOp(context(owner), "agent.autonomy", { preset: "safe" });
     }

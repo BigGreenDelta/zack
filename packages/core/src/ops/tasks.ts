@@ -151,14 +151,12 @@ const listInput = z.strictObject({
   blocked: z
     .boolean()
     .optional()
-    .describe("Only tasks with a blocker (true) or without one (false)."),
+    .describe("With (true) or without (false) a blocker."),
   creatorKind: z.enum(["human", "agent"]).optional(),
   sort: z
     .enum(["priority", "due", "changed"])
     .optional()
-    .describe(
-      "Order: priority (default), due date (undated last) or last change.",
-    ),
+    .describe("priority (default), due, or changed."),
   limit,
   offset,
 });
@@ -502,6 +500,7 @@ function arrival(
     { status: "draft", sourceId: source?.id ?? null },
     ctx.actor,
     assignee,
+    ownerStrict,
   )
     ? "record"
     : "blocker";
@@ -567,9 +566,9 @@ export async function moveDraft(
   next: { status: string; sourceId: string | null; assignee: Who | null },
 ) {
   if (next.status !== "draft") return { expiresAt: undefined };
-  const { creator, assignee } = await taskParties(ctx.db, task);
-  const before = isRecord(task, creator, assignee);
-  const after = isRecord(next, creator, next.assignee);
+  const { creator, assignee, ownerStrict } = await taskParties(ctx.db, task);
+  const before = isRecord(task, creator, assignee, ownerStrict);
+  const after = isRecord(next, creator, next.assignee, ownerStrict);
   if (task.status === "draft" && before !== after && ctx.actor.kind !== "human")
     forbidden(
       before
@@ -930,7 +929,7 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary: "Create a task for ordered or lasting work; drafts wait.",
+  summary: "Create a task for ordered or lasting work.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
@@ -941,7 +940,7 @@ const create = defineOp({
       .boolean()
       .optional()
       .describe(
-        "Your person made this commitment or asked for this work; it then waits for nobody. Counts for you, your person and their agents; anyone else gets a draft.",
+        "Person ordered or promised this; skips draft for your circle unless autonomy is approval.",
       ),
     status: z
       .enum(["draft", "todo", "backlog"])
@@ -951,7 +950,7 @@ const create = defineOp({
       .array(taskRef)
       .max(20)
       .optional()
-      .describe("Similar open tasks you checked that are different work."),
+      .describe("Checked similar tasks that are different work."),
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
     const checked = new Set((notDuplicateOf ?? []).map(taskNo));
@@ -963,11 +962,11 @@ const create = defineOp({
     const hints = (task: Task) =>
       agent
         ? [
-            input.confirmed && task.status === "draft"
-              ? ownerStrict
-                ? "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list."
-                : "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
-              : undefined,
+            task.status === "draft" && ownerStrict
+              ? "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list."
+              : input.confirmed && task.status === "draft"
+                ? "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
+                : undefined,
             onlyAChoice(input.title, input.body)
               ? "If you need a person to choose, use request.ask linked to this task."
               : undefined,
@@ -975,7 +974,12 @@ const create = defineOp({
         : [];
     const hint = (task: Task) => {
       const notes = hints(task);
-      return notes.length ? { hint: notes.join(" ") } : {};
+      return {
+        ...(agent && ownerStrict && task.status === "draft"
+          ? { code: "approval_required" as const }
+          : {}),
+        ...(notes.length ? { hint: notes.join(" ") } : {}),
+      };
     };
     // createTask looks first: an agent's exact twin comes back as it is,
     // its near-duplicate is refused; a person sees what looks similar.
@@ -1209,7 +1213,7 @@ async function openTwin(
 }
 const get = defineOp({
   name: "task.get",
-  summary: "Get task details, links and five latest comments.",
+  summary: "Get task details, links and recent comments.",
   kind: "read",
   positional: ["id"],
   input: byId,
@@ -1326,7 +1330,7 @@ export function requireBigTaskDowngradeHuman(ctx: OpContext) {
 
 const update = defineOp({
   name: "task.update",
-  summary: "Edit task details or suggest text changes.",
+  summary: "Edit task details or suggest edits.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ ...details, title: title.optional(), id }),
@@ -1466,7 +1470,7 @@ const update = defineOp({
 });
 const setStatus = defineOp({
   name: "task.status",
-  summary: "Change status. Agents need one line of evidence to close work.",
+  summary: "Change status (agents add a proof note for done).",
   kind: "write",
   positional: ["id", "status"],
   input: z.strictObject({
@@ -1515,7 +1519,7 @@ const setStatus = defineOp({
 });
 const claim = defineOp({
   name: "task.claim",
-  summary: "Set doing. Claim an assigned task or take unassigned easy work.",
+  summary: "Set doing on an assigned or unassigned easy task.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -1568,7 +1572,7 @@ const release = defineOp({
 });
 export const assignTask = defineOp({
   name: "task.assign",
-  summary: "Assign or unassign a task.",
+  summary: "Assign or unassign.",
   kind: "write",
   positional: ["id", "assignee"],
   input: z.strictObject({ id, assignee: actorRef.nullable() }),
@@ -1683,8 +1687,7 @@ const decline = defineOp({
 });
 const block = defineOp({
   name: "task.block",
-  summary:
-    "Say why you are stuck, a broken environment included. Status stays; your owner is notified unless you mention a person.",
+  summary: "Block a task; notifies your owner unless you mention someone.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
@@ -1810,7 +1813,7 @@ const answer = defineOp({
 });
 const approve = defineOp({
   name: "task.approve",
-  summary: "Approve a draft or finish a task in review.",
+  summary: "Approve draft or review.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -1826,7 +1829,7 @@ const approve = defineOp({
 });
 const reject = defineOp({
   name: "task.reject",
-  summary: "Reject a draft or send reviewed work back.",
+  summary: "Reject draft or return review.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -1856,7 +1859,7 @@ const reject = defineOp({
 });
 const extend = defineOp({
   name: "task.extend",
-  summary: "Extend a backlog task's expiry by seven days.",
+  summary: "Extend backlog expiry by 7 days.",
   kind: "write",
   positional: ["id"],
   input: byId,
@@ -1946,7 +1949,7 @@ async function linkTarget(
 }
 const link = defineOp({
   name: "task.link",
-  summary: "Link two tasks.",
+  summary: "Link tasks.",
   kind: "write",
   positional: ["id", "to"],
   input: linkInput,
@@ -1960,7 +1963,7 @@ const link = defineOp({
 });
 const unlink = defineOp({
   name: "task.unlink",
-  summary: "Remove a link between tasks.",
+  summary: "Remove task link.",
   kind: "destructive",
   positional: ["id", "to"],
   input: linkInput.extend({ dryRun }),
@@ -1975,7 +1978,7 @@ const unlink = defineOp({
 const openStatuses = ["draft", "backlog", "todo", "doing", "review"] as const;
 const links = defineOp({
   name: "task.links",
-  summary: "List links between open tasks.",
+  summary: "List open task links.",
   kind: "read",
   input: z.strictObject({ project: projectRef.optional() }),
   async handler(ctx, input) {
@@ -2008,7 +2011,7 @@ const links = defineOp({
 });
 const tags = defineOp({
   name: "task.tags",
-  summary: "List tags in use on open tasks.",
+  summary: "List tags on open tasks.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {

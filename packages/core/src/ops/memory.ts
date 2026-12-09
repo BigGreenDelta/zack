@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   count,
@@ -52,6 +53,7 @@ import {
 } from "./fields.ts";
 import {
   agentMayApply,
+  berlinDayStartUtc,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -73,6 +75,7 @@ import {
   resolveDocBySlugOrAlias,
   resolveDocSuggestion,
   resolvePendingLinks,
+  sharedWorkspaceLanguage,
   syncDocLinks,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
@@ -633,7 +636,13 @@ async function hasOpenSuggestion(ctx: OpContext, docId: string) {
     .select({ id: s.docSuggestion.id })
     .from(s.docSuggestion)
     .where(
-      and(eq(s.docSuggestion.docId, docId), isNull(s.docSuggestion.resolvedAt)),
+      and(
+        isNull(s.docSuggestion.resolvedAt),
+        or(
+          eq(s.docSuggestion.docId, docId),
+          eq(s.docSuggestion.mergeDocId, docId),
+        ),
+      ),
     )
     .limit(1);
   return Boolean(open);
@@ -765,13 +774,220 @@ async function countFactCheck(db: Db, day: string, outcome: FactOutcome) {
 const clipLine = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
+const autoMergePrefix = "Noted automatic merge of ";
+const autoMergeDailyCap = 3;
+
+function normalizeMd(text: string | null | undefined) {
+  return (text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
+async function autoMergesToday(ctx: OpContext) {
+  const since = berlinDayStartUtc(ctx.now);
+  const [{ total }] = await ctx.db
+    .select({ total: count() })
+    .from(s.event)
+    .where(
+      and(
+        eq(s.event.op, "doc.upkeep"),
+        gte(s.event.at, since),
+        sql`${s.event.summary} like ${`${autoMergePrefix}%`}`,
+      ),
+    );
+  return total;
+}
+
 /**
- * Settles a duplicate-page merge from nightly upkeep. When both pages merge
- * cleanly without contradiction or content loss (and neither is fixed, a
- * playbook, owned by another person, or under strict approval autonomy), the
- * upkeep applies the merge directly, archives the duplicate, and records a
- * Notiert `doc_change` with one-click undo (`history.revert`). Contradictions
- * and protected pages stay suggestions in the daily digest.
+ * Deterministic automatic merge without a model call. Only merges a pair in
+ * the same project with the same owner (not under "approval" autonomy, neither
+ * fixed/playbook/agent-manual, neither on either side of an open suggestion)
+ * where identity is proven in code: normalized Markdown content is identical
+ * (with no unique secondary entries), or one page has no content and no
+ * sources/entries of its own. Preserves source references, adds the duplicate
+ * slug/aliases to the primary page, repoints incoming doc links, archives the
+ * duplicate, and records a single revertable Notiert `doc_change`.
+ */
+async function tryDeterministicMerge(
+  ctx: RunContext,
+  firstId: string,
+  secondId: string,
+): Promise<boolean> {
+  const [first, second] = await Promise.all([
+    ctx.db
+      .select()
+      .from(s.doc)
+      .where(eq(s.doc.id, firstId))
+      .then((rows) => rows[0]),
+    ctx.db
+      .select()
+      .from(s.doc)
+      .where(eq(s.doc.id, secondId))
+      .then((rows) => rows[0]),
+  ]);
+  if (
+    !first ||
+    !second ||
+    first.archivedAt ||
+    second.archivedAt ||
+    first.draft ||
+    second.draft ||
+    first.fadedAt ||
+    second.fadedAt
+  )
+    return false;
+  if (
+    (await hasOpenSuggestion(ctx, first.id)) ||
+    (await hasOpenSuggestion(ctx, second.id))
+  )
+    return false;
+  // Same project and same effective owner only.
+  if (first.projectId !== second.projectId) return false;
+  const ownerA = await docEffectiveOwnerId(ctx, first);
+  const ownerB = await docEffectiveOwnerId(ctx, second);
+  if (ownerA !== ownerB) return false;
+  if ((await ownerAutonomy(ctx, ownerA)) === "approval") return false;
+  if (
+    personApproves(first) ||
+    personApproves(second) ||
+    first.kind === "playbook" ||
+    second.kind === "playbook"
+  )
+    return false;
+
+  const [entriesA, entriesB] = await Promise.all([
+    ctx.db
+      .select({ text: s.docEntry.text, source: s.docEntry.source })
+      .from(s.docEntry)
+      .where(
+        and(
+          eq(s.docEntry.docId, first.id),
+          inArray(s.docEntry.reviewState, ["accepted", "pending"]),
+        ),
+      ),
+    ctx.db
+      .select({ text: s.docEntry.text, source: s.docEntry.source })
+      .from(s.docEntry)
+      .where(
+        and(
+          eq(s.docEntry.docId, second.id),
+          inArray(s.docEntry.reviewState, ["accepted", "pending"]),
+        ),
+      ),
+  ]);
+  const isEmpty = (d: Doc, entries: { text: string; source: string }[]) =>
+    normalizeMd(d.bodyMd) === "" &&
+    normalizeMd(d.standMd) === "" &&
+    normalizeMd(d.agentNotes) === "" &&
+    d.standSources.length === 0 &&
+    entries.length === 0;
+  const entryKey = (e: { text: string; source: string }) =>
+    `${e.text.trim().toLowerCase()}\0${e.source.trim().toLowerCase()}`;
+  const hasAllEntries = (
+    primaryEntries: { text: string; source: string }[],
+    secondaryEntries: { text: string; source: string }[],
+  ) => {
+    if (!secondaryEntries.length) return true;
+    const set = new Set(primaryEntries.map(entryKey));
+    return secondaryEntries.every((entry) => set.has(entryKey(entry)));
+  };
+
+  let primary: Doc;
+  let duplicate: Doc;
+  const emptyA = isEmpty(first, entriesA);
+  const emptyB = isEmpty(second, entriesB);
+  if (emptyB && !emptyA) {
+    primary = first;
+    duplicate = second;
+  } else if (emptyA && !emptyB) {
+    primary = second;
+    duplicate = first;
+  } else {
+    const olderFirst = first.createdAt <= second.createdAt;
+    primary = olderFirst ? first : second;
+    duplicate = olderFirst ? second : first;
+    const pEntries = olderFirst ? entriesA : entriesB;
+    const dEntries = olderFirst ? entriesB : entriesA;
+    const sameContent =
+      normalizeMd(primary.bodyMd) === normalizeMd(duplicate.bodyMd) &&
+      normalizeMd(primary.standMd) === normalizeMd(duplicate.standMd) &&
+      normalizeMd(primary.agentNotes) === normalizeMd(duplicate.agentNotes) &&
+      hasAllEntries(pEntries, dEntries);
+    if (!sameContent) return false;
+  }
+
+  const ai = await ensureAiActor(ctx.db, ctx.audit);
+  const lang = await sharedWorkspaceLanguage(ctx.db);
+  const now = new Date(
+    Math.max(
+      ctx.now.getTime(),
+      Date.parse(primary.updatedAt) + 1,
+      Date.parse(duplicate.updatedAt) + 1,
+    ),
+  ).toISOString();
+  const mergedSources = [
+    ...new Set([...primary.standSources, ...duplicate.standSources]),
+  ];
+  const mergedAliases = [
+    ...new Set(
+      [...primary.aliases, duplicate.slug, ...duplicate.aliases].filter(
+        (alias) => alias !== primary.slug,
+      ),
+    ),
+  ];
+  const run: RunContext = {
+    ...ctx,
+    actor: ai,
+    audit: new Audit(ctx.db, {
+      actorId: ai.id,
+      via: "system",
+      op: "doc.upkeep",
+      at: now,
+    }),
+  };
+  const updated = await run.audit.update("doc", primary, {
+    standSources: mergedSources,
+    aliases: mergedAliases,
+    updatedBy: ai.id,
+    updatedAt: now,
+  });
+  await run.audit.update("doc", duplicate, {
+    archivedAt: now,
+    updatedBy: ai.id,
+    updatedAt: now,
+  });
+  // Repoint incoming links from the archived duplicate to the live primary.
+  await run.db
+    .update(s.docLink)
+    .set({ targetDocId: primary.id })
+    .where(eq(s.docLink.targetDocId, duplicate.id));
+  await run.audit.insert("doc_entry", {
+    docId: primary.id,
+    at: now,
+    kind: "decision",
+    text: t(lang, "memoryUpkeep.mergeDecision", { slug: duplicate.slug }),
+    source: `upkeep:merge:${duplicate.slug}`,
+    actorId: ai.id,
+  });
+  await syncDocLinks(run, primary.id);
+  await recordAppliedChange(
+    run,
+    primary,
+    updated,
+    t(lang, "memoryUpkeep.mergeSource", { title: duplicate.title }),
+    { summary: `${autoMergePrefix}${duplicate.slug} into ${primary.slug}.` },
+  );
+  await run.audit.flush(
+    `Recorded Notiert note for merge of ${duplicate.slug} into ${primary.slug}.`,
+  );
+  return true;
+}
+
+/**
+ * Records a model-proposed merge as a suggestion for a person. Model output
+ * never auto-merges or archives a page; a human decides in the daily digest.
  */
 async function writeMergeProposal(
   run: RunContext,
@@ -789,75 +1005,17 @@ async function writeMergeProposal(
     duplicate.archivedAt ||
     duplicate.draft ||
     duplicate.fadedAt ||
+    (await hasOpenSuggestion(run, doc.id)) ||
     (await hasOpenSuggestion(run, duplicate.id))
   )
     return "discarded";
-  const settings = await getMemorySettings(run);
-  const ownerA = await docEffectiveOwnerId(run, doc);
-  const ownerB = await docEffectiveOwnerId(run, duplicate);
-  const strict = (await ownerAutonomy(run, ownerA)) === "approval";
-  const duplicateNotes = duplicate.agentNotes?.trim() ?? "";
-  const notesPreserved =
-    !duplicateNotes || (doc.agentNotes ?? "").includes(duplicateNotes);
-  const cleanMerge =
-    !proposal.conflict &&
-    !strict &&
-    ownerA === ownerB &&
-    !personApproves(doc) &&
-    !personApproves(duplicate) &&
-    doc.kind !== "playbook" &&
-    duplicate.kind !== "playbook" &&
-    doc.bodyMd.length <= 3000 &&
-    duplicate.bodyMd.length <= 3000 &&
-    notesPreserved;
-  if (cleanMerge) {
-    checkDocPatch(run, { standMd: proposal.standMd }, settings, doc);
-    const now = new Date(
-      Math.max(
-        run.now.getTime(),
-        Date.parse(doc.updatedAt) + 1,
-        Date.parse(duplicate.updatedAt) + 1,
-      ),
-    ).toISOString();
-    const updated = await run.audit.update("doc", doc, {
-      standMd: proposal.standMd,
-      standUpdatedAt: now,
-      standUpdatedBy: run.actor.id,
-      updatedBy: run.actor.id,
-      updatedAt: now,
-    });
-    await versionDoc(run, updated);
-    await run.audit.update("doc", duplicate, {
-      archivedAt: now,
-      updatedBy: run.actor.id,
-      updatedAt: now,
-    });
-    await run.audit.insert("doc_entry", {
-      docId: doc.id,
-      at: now,
-      kind: "decision",
-      text: `Zusammengeführt mit [[${duplicate.slug}]]; die Seite ist archiviert und behält ihren Verlauf.`,
-      source: `upkeep:merge:${duplicate.slug}`,
-      actorId: run.actor.id,
-    });
-    await syncDocLinks(run, doc.id);
-    await recordAppliedChange(
-      run,
-      doc,
-      updated,
-      `Zusammenführung mit „${duplicate.title}“`,
-    );
-    await run.audit.flush(
-      `Noted automatic merge of ${duplicate.slug} into ${doc.slug}.`,
-    );
-    return "proposed";
-  }
-  const reason = proposal.conflict
-    ? clipLine(`Widerspruch: ${proposal.conflict}`, 300)
-    : proposal.reason;
-  await createDocSuggestion(run, doc, { standMd: proposal.standMd }, reason, {
-    mergeDocId: duplicate.id,
-  });
+  await createDocSuggestion(
+    run,
+    doc,
+    { standMd: proposal.standMd },
+    proposal.reason,
+    { mergeDocId: duplicate.id },
+  );
   await run.audit.flush(
     `Proposed a merge of ${duplicate.slug} into ${doc.slug}.`,
   );
@@ -1365,6 +1523,11 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
             and ((x.doc_id = a.id and x.merge_doc_id = b.id) or (x.doc_id = b.id and x.merge_doc_id = a.id))
         )
         and not exists (
+          select 1 from doc_suggestion o
+          where o.resolved_at is null
+            and (o.doc_id in (a.id, b.id) or o.merge_doc_id in (a.id, b.id))
+        )
+        and not exists (
           select 1 from event r
           join event orig on orig.id = r.reverts_id
           where orig.op = 'doc.upkeep'
@@ -1421,10 +1584,32 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       ],
     });
   }
-  for (const pair of nearDuplicates.slice(0, 3)) {
+  const claimedMergeDocs = new Set<string>();
+  let autoMergesRemaining = Math.max(
+    0,
+    autoMergeDailyCap - (await autoMergesToday(ctx)),
+  );
+  let mergeProposalsQueued = 0;
+  for (const pair of nearDuplicates) {
+    if (claimedMergeDocs.has(pair.a) || claimedMergeDocs.has(pair.b)) continue;
     const first = byId.get(pair.a);
     const second = byId.get(pair.b);
     if (!first || !second) continue;
+    if (
+      autoMergesRemaining > 0 &&
+      (await tryDeterministicMerge(ctx, first.id, second.id))
+    ) {
+      autoMergesRemaining--;
+      claimedMergeDocs.add(first.id);
+      claimedMergeDocs.add(second.id);
+      continue;
+    }
+    if (mergeProposalsQueued >= 3) continue;
+    if (
+      (await hasOpenSuggestion(ctx, first.id)) ||
+      (await hasOpenSuggestion(ctx, second.id))
+    )
+      continue;
     const [primary, duplicate] =
       first.createdAt <= second.createdAt ? [first, second] : [second, first];
     const face = (doc: Doc) => ({
@@ -1434,6 +1619,9 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       agentNotes: doc.agentNotes,
       bodyMd: doc.bodyMd.slice(0, 3000),
     });
+    claimedMergeDocs.add(first.id);
+    claimedMergeDocs.add(second.id);
+    mergeProposalsQueued++;
     await work({
       job: "merge_proposal",
       doc: primary,

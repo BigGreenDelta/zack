@@ -821,3 +821,272 @@ it("treats lint and dormant-project digest lines as Notiert and folds 60 pre-exi
   expect(noted.some((row) => row.memoryDigestId === quietDigest.id)).toBe(true);
   expect(noted.filter((row) => row.kind === "doc_change")).toHaveLength(3);
 });
+
+it("S7: never truncates old waiting approvals behind non-waiting rows, bundles before limit, paginates with cursor/hasMore, and defaults CLI/MCP to all kinds", async () => {
+  const { db } = database;
+  const oldAt = new Date("2026-05-01T08:00:00Z").toISOString();
+  const midAt = new Date("2026-05-05T08:00:00Z").toISOString();
+  const recentBase = Date.parse("2026-06-08T10:00:00Z");
+
+  // 1. One old live approval request (created 5+ weeks ago).
+  const futureDeadline = new Date(now.getTime() + 7 * 86_400_000).toISOString();
+  const [approvalReq] = await db
+    .insert(schema.request)
+    .values({
+      ownerId: owner.id,
+      requesterId: helper.id,
+      question: {
+        question: "Release production deploy?",
+        options: ["Approve", "Decline"],
+        recommended: "Approve",
+        reason: "Tests green",
+        fallback: "Hold deploy",
+        blocker: "Needs human approval",
+      },
+      approval: {
+        kind: "send-external",
+        target: "Production release v4",
+        summary: "Deploy to production",
+      },
+      deadline: futureDeadline,
+      createdAt: oldAt,
+    })
+    .returning();
+  await db.insert(schema.inboxItem).values({
+    actorId: owner.id,
+    kind: "request",
+    requestId: approvalReq.id,
+    createdAt: oldAt,
+  });
+
+  // 2. A burst of 25 waiting drafts from one agent (must bundle into 1 card before `limit`).
+  const burstAgent = await agent("s7-burst-agent", owner);
+  for (let i = 1; i <= 25; i++) {
+    const [task] = await db
+      .insert(schema.task)
+      .values({
+        title: `S7 Burst Draft ${i}`,
+        status: "draft",
+        creatorId: burstAgent.id,
+        assigneeId: owner.id,
+        updatedAt: new Date(recentBase - 60_000 + i * 1_000).toISOString(),
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "draft",
+      taskId: task.id,
+      createdAt: new Date(recentBase - 60_000 + i * 1_000).toISOString(),
+    });
+  }
+
+  // 3. 30 newer non-waiting rows (> limit=15): notices, terminal-only requests, settled meetings.
+  for (let i = 1; i <= 20; i++) {
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "notice",
+      title: `Informational notice ${i}`,
+      createdAt: new Date(recentBase + i * 1_000).toISOString(),
+    });
+  }
+  for (let i = 1; i <= 5; i++) {
+    const [terminalReq] = await db
+      .insert(schema.request)
+      .values({
+        ownerId: owner.id,
+        requesterId: helper.id,
+        question: {
+          question: `Terminal prompt ${i}`,
+          options: ["OK"],
+          recommended: "OK",
+          reason: "CLI prompt",
+          fallback: "Ignore",
+          blocker: "Terminal only",
+        },
+        prompt: {
+          harness: "claude",
+          machine: "box",
+          cwd: "/repo",
+          session: `s-${i}`,
+          interactive: false,
+        },
+        deadline: futureDeadline,
+        createdAt: new Date(recentBase + 30_000 + i * 1_000).toISOString(),
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "request",
+      requestId: terminalReq.id,
+      createdAt: new Date(recentBase + 30_000 + i * 1_000).toISOString(),
+    });
+  }
+  for (let i = 1; i <= 5; i++) {
+    const [settledMeeting] = await db
+      .insert(schema.meeting)
+      .values({
+        ownerId: owner.id,
+        provider: "upload",
+        externalId: `s7-meeting-${i}`,
+        title: `Settled meeting ${i}`,
+        startedAt: midAt,
+        state: "ready",
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: owner.id,
+      kind: "meeting",
+      meetingId: settledMeeting.id,
+      createdAt: new Date(recentBase + 40_000 + i * 1_000).toISOString(),
+    });
+  }
+
+  // Page 1 with limit=15 (< 30 non-waiting rows!):
+  // The old live approval AND the 25-draft burst (1 card) MUST both appear!
+  const page1 = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+    limit: 15,
+  });
+  const waiting1 = waitingCards(page1);
+  expect(waiting1.some((card) => card.key === `request:${approvalReq.id}`)).toBe(
+    true,
+  );
+  expect(
+    waiting1.some((card) => card.key.startsWith("burst:") && card.rows.length === 25),
+  ).toBe(true);
+  expect(page1.at(-1)?.hasMore).toBe(true);
+
+  // Overflow is retrievable via cursor with no duplicate cards across pages.
+  const seen = new Set(page1.map((row) => row.card));
+  let cursor = page1.at(-1)?.card;
+  let more = page1.at(-1)?.hasMore;
+  let pages = 1;
+  while (more && cursor && pages < 10) {
+    const nextPage = await callOp(context(owner), "inbox.list", {
+      includeAllKinds: true,
+      limit: 15,
+      cursor,
+    });
+    expect(nextPage.length).toBeGreaterThan(0);
+    for (const row of nextPage) {
+      expect(seen.has(row.card)).toBe(false);
+    }
+    for (const row of nextPage) seen.add(row.card);
+    cursor = nextPage.at(-1)?.card;
+    more = nextPage.at(-1)?.hasMore;
+    pages++;
+  }
+  expect(more).toBeUndefined();
+  expect(seen.size).toBeGreaterThanOrEqual(32);
+
+  // CLI and MCP default to includeAllKinds=true (requests included without passing the flag),
+  // while raw API calls keep defaultInboxKinds for older desktop builds.
+  const cliRows = await callOp(
+    { ...context(owner), via: "cli" },
+    "inbox.list",
+    { limit: 15 },
+  );
+  const mcpRows = await callOp(
+    { ...context(owner), via: "mcp" },
+    "inbox.list",
+    { limit: 15 },
+  );
+  const apiRows = await callOp(
+    { ...context(owner), via: "api" },
+    "inbox.list",
+    { limit: 15 },
+  );
+  expect(cliRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
+  expect(mcpRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
+  expect(apiRows.some((row) => row.kind === "request")).toBe(false);
+});
+
+it("S8: settling the last waiting line of a mixed digest keeps unread hints and Wake in Notiert until dismissed", async () => {
+  const { db } = database;
+  const doc = await callOp(context(owner), "doc.create", {
+    slug: "s8-mixed-digest-page",
+    title: "Mixed Digest Page",
+    standMd: "Initial text.",
+  });
+  const [sug] = await db
+    .insert(schema.docSuggestion)
+    .values({
+      docId: doc.id,
+      authorId: helper.id,
+      recipientId: owner.id,
+      standMd: "Updated text.",
+      base: { standMd: doc.standMd },
+      reason: "Clarify wording",
+    })
+    .returning();
+  const [digest] = await db
+    .insert(schema.memoryDigest)
+    .values({
+      actorId: owner.id,
+      dayBerlin: "2026-06-09",
+      lines: [
+        {
+          id: `doc_suggestion:${sug.id}`,
+          kind: "doc_suggestion",
+          label: "Mixed Digest Page: Clarify wording",
+          ref: doc.slug,
+          actionId: sug.id,
+        },
+        {
+          id: "dormant_project:s8-proj",
+          kind: "dormant_project",
+          label: "„S8 Projekt“ ruht: 14 Tage ohne Aktivität.",
+          ref: "s8-proj",
+          actionId: "s8-proj",
+        },
+        {
+          id: "lint:broken:s8",
+          kind: "lint",
+          label: "1 Link zeigt ins Leere.",
+          ref: doc.slug,
+          actionId: "broken:s8",
+        },
+      ],
+      summaryText: "• Mixed Digest Page\n• S8 Projekt ruht\n• 1 Link",
+    })
+    .returning();
+  const [item] = await db
+    .insert(schema.inboxItem)
+    .values({
+      actorId: owner.id,
+      kind: "memory_digest",
+      memoryDigestId: digest.id,
+      title: "Gedächtnis: 1 Punkt für dich",
+    })
+    .returning();
+
+  // Before resolving the waiting line: digest is a waiting blocker.
+  const before = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  expect(
+    before.find((row) => row.memoryDigestId === digest.id)?.role,
+  ).toBe("blocker");
+
+  // Dismiss the only waiting line: inbox item must NOT be cleared because
+  // dormant_project (Wake) and lint lines are still unread!
+  await callOp(context(owner), "suggestion.dismiss", { id: sug.id });
+  const after = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  const afterRow = after.find((row) => row.memoryDigestId === digest.id);
+  expect(afterRow).toBeDefined();
+  expect(afterRow?.role).toBe("record");
+  expect(afterRow?.clearedAt).toBeNull();
+  expect(
+    afterRow?.digestLines?.some(
+      (line) => line.kind === "dormant_project" && !line.resolved,
+    ),
+  ).toBe(true);
+  // Explicit dismiss clears it.
+  await callOp(context(owner), "inbox.clear", { id: item.id, action: "done" });
+  const cleared = await callOp(context(owner), "inbox.list", {
+    includeAllKinds: true,
+  });
+  expect(cleared.some((row) => row.memoryDigestId === digest.id)).toBe(false);
+});

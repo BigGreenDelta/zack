@@ -28,8 +28,7 @@ const stand = z.strictObject({
 export const taskStand = defineOp({
   name: "task.stand",
   kind: "write",
-  summary:
-    "Replace the task’s current handover. Prior versions stay in history.",
+  summary: "Replace task Stand; prior versions stay in history.",
   positional: ["id"],
   input: stand,
   async handler(ctx, { id, ...notes }) {

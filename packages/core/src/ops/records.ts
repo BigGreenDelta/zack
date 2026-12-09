@@ -27,8 +27,10 @@ export function isRecord(
   task: Draftish,
   creator: Who | null | undefined,
   assignee: Who | null | undefined,
+  ownerStrict = false,
 ) {
   return (
+    !ownerStrict &&
     task.status === "draft" &&
     !task.sourceId &&
     creator?.kind === "agent" &&
@@ -66,7 +68,7 @@ export function inOwnCircle(agent: Who, other: Who | null | undefined) {
   return other.id === agent.id || samePerson(agent, other);
 }
 
-/** The creator and assignee of a task, as isRecord needs them. */
+/** The creator, assignee and owner autonomy of a task, as isRecord needs them. */
 export async function taskParties(
   db: Db,
   task: { creatorId: string; assigneeId: string | null },
@@ -75,11 +77,30 @@ export async function taskParties(
     (id): id is string => id !== null,
   );
   const rows = await db
-    .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
+    .select({
+      id: s.actor.id,
+      kind: s.actor.kind,
+      ownerId: s.actor.ownerId,
+      autonomyPreset: s.actor.autonomyPreset,
+    })
     .from(s.actor)
     .where(inArray(s.actor.id, ids));
   const byId = (id: string | null) => rows.find((row) => row.id === id);
-  return { creator: byId(task.creatorId), assignee: byId(task.assigneeId) };
+  const creator = byId(task.creatorId);
+  const ownerId = creator?.ownerId ?? null;
+  let ownerStrict = false;
+  if (ownerId) {
+    const owner =
+      byId(ownerId) ??
+      (
+        await db
+          .select({ autonomyPreset: s.actor.autonomyPreset })
+          .from(s.actor)
+          .where(sql`${s.actor.id} = ${ownerId}`)
+      )[0];
+    ownerStrict = owner?.autonomyPreset === "approval";
+  }
+  return { creator, assignee: byId(task.assigneeId), ownerStrict };
 }
 
 export async function taskIsRecord(
@@ -87,8 +108,8 @@ export async function taskIsRecord(
   task: Draftish & { creatorId: string; assigneeId: string | null },
 ) {
   if (task.status !== "draft" || task.sourceId) return false;
-  const { creator, assignee } = await taskParties(db, task);
-  return isRecord(task, creator, assignee);
+  const { creator, assignee, ownerStrict } = await taskParties(db, task);
+  return isRecord(task, creator, assignee, ownerStrict);
 }
 
 type ActorColumns = { id: AnyColumn; kind: AnyColumn; ownerId: AnyColumn };
@@ -104,7 +125,12 @@ export function recordSql(
     and ${creator.kind} = 'agent'
     and ${assignee.kind} = 'agent'
     and (${assignee.id} = ${creator.id}
-      or (${creator.ownerId} is not null and ${assignee.ownerId} = ${creator.ownerId})), false)`;
+      or (${creator.ownerId} is not null and ${assignee.ownerId} = ${creator.ownerId}))
+    and not exists (
+      select 1 from ${s.actor} owner_actor
+      where owner_actor.id = ${creator.ownerId}
+        and owner_actor.autonomy_preset = 'approval'
+    ), false)`;
 }
 
 /**

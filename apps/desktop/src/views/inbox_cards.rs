@@ -259,10 +259,15 @@ pub fn title(item: &InboxItem) -> String {
     match item.kind {
         InboxKind::MemoryDigest => {
             let open = item.digest.as_ref().map_or(0, crate::api::Digest::open);
-            match open {
-                0 => "Wiki: alles erledigt".into(),
-                1 => "1 Punkt im Wiki".into(),
-                n => format!("{n} Punkte im Wiki"),
+            let hints = item.digest.as_ref().map_or(0, |d| {
+                d.lines.iter().filter(|l| !l.resolved && l.kind != "more").count()
+            });
+            match (open, hints) {
+                (0, 0) => "Wiki: alles erledigt".into(),
+                (0, 1) => "Wiki: 1 Hinweis".into(),
+                (0, n) => format!("Wiki: {n} Hinweise"),
+                (1, _) => "1 Punkt im Wiki".into(),
+                (n, _) => format!("{n} Punkte im Wiki"),
             }
         }
         InboxKind::KeyEnded => item.title.clone().unwrap_or_else(|| "Ein Schlüsselzugriff ist beendet".into()),
@@ -1076,26 +1081,29 @@ pub fn records(state: &State, look: Look) -> El {
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
     // "Bereiche prüfen": one-time recommendation for owners, never waiting in the pile.
     if let Some(id) = review {
-        let dismiss = super::ghost("review-areas-dismiss", "Erledigt", Some(&icons::CHECK), move |state, tx| {
-            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
-        })
+        let dismiss = super::ghost(
+            "review-areas-dismiss",
+            crate::i18n::messages::memory_upkeep_areas_done(),
+            Some(&icons::CHECK),
+            move |state, tx| {
+                state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+            },
+        )
         .disabled(state.pending.is_some());
         list = list.child(
             tile(col().key("record-review-areas").w_full().gap(8.0).px(14.0).py(12.0).radius(14.0))
                 .border_dash(4.0, 4.0)
-                .child(label("Bereiche prüfen", BODY, text_1()))
-                .child(
-                    label(
-                        "Zeit, Wiki, Ideen und Agent-Ausführung sind empfohlen, die übrigen kannst du in den Einstellungen ausschalten.",
-                        META,
-                        text_2(),
-                    )
-                    .wrap(),
-                )
+                .child(label(crate::i18n::messages::memory_upkeep_areas_title(), BODY, text_1()))
+                .child(label(crate::i18n::messages::memory_upkeep_areas_body(), META, text_2()).wrap())
                 .child(
                     row()
                         .gap(8.0)
-                        .child(super::ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
+                        .child(super::ghost(
+                            "review-areas-settings",
+                            crate::i18n::messages::memory_upkeep_areas_open_settings(),
+                            None,
+                            State::open_settings,
+                        ))
                         .child(dismiss),
                 ),
         );
@@ -1244,10 +1252,14 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     .child(el().size(16.0, 16.0).radius(8.0).border(1.4, Color::WHITE.alpha(0.4)).border_dash(2.5, 2.5))
     .child(text)
     .child(actions);
-    match item.doc_change() {
+    if let Some(change) = item.doc_change() {
         // The change itself under its row: source, fields, before and after, the quote.
-        Some(change) => col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0)),
-        None => line,
+        col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0))
+    } else if item.kind == InboxKind::MemoryDigest && item.digest.is_some() {
+        // Settled or hint-only wiki digest: keep remaining hints and Wake actions readable in Notiert.
+        col().w_full().gap(6.0).child(line).child(digest_body(state, item, true, true, None).pl(38.0).pr(12.0))
+    } else {
+        line
     }
 }
 

@@ -162,7 +162,7 @@ function builtIn(input: ManualInput) {
     wiki
       ? "  - a fact or someone's decision → its page: your person's you change; others', fixed ones, playbooks and fuer-agenten you propose."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
-    "  - work your person ordered or promised → a task with `--confirmed` (for them, you or their agents); no approval needed.",
+    "  - work your person ordered or promised → a task with `--confirmed` (for them, you or their agents; skips approval unless autonomy is `approval`).",
     `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}; never turn meeting bullets into drafts.`,
     `  - work agreed for someone else → a draft for them${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
     ...(has("request.ask")

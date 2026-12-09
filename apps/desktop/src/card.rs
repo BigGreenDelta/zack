@@ -635,4 +635,25 @@ mod tests {
         );
         assert_eq!(state.model.records().len(), 3);
     }
+
+    #[test]
+    fn settled_digest_with_hints_keeps_readable_title_and_localized_areas_copy() {
+        let (mut state, mut tx) = stapel();
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
+        let lines = digest.digest.clone().unwrap().lines;
+        for id in ["d-3", "d-0", "d-8", "d-1", "d-2"] {
+            let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
+            state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, &mut tx);
+        }
+        let noted = state.model.records().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
+        assert!(crate::views::inbox_cards::title(&noted).contains("Hinweis"));
+        assert_eq!(
+            crate::i18n::messages::memory_upkeep_areas_title_in(crate::i18n::Lang::En),
+            "Review areas"
+        );
+        assert_eq!(
+            crate::i18n::messages::memory_upkeep_areas_title_in(crate::i18n::Lang::De),
+            "Bereiche prüfen"
+        );
+    }
 }

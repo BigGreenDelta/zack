@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   count,
@@ -16,7 +17,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
-import { digestLineWaits } from "../inbox-cards.ts";
+import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -358,12 +359,16 @@ export function requireCurrentPage(
  * (`history.revert`). The change is its own event, so taking it back never
  * touches anything else. A record, never a card in the pile.
  */
+export async function sharedWorkspaceLanguage(db: Db) {
+  return resolvedActorLanguage(null, await workspaceLanguage(db));
+}
+
 export async function recordAppliedChange(
   ctx: RunContext,
   before: Doc,
   after: Doc,
   source: string,
-  options: { quote?: string | null } = {},
+  options: { quote?: string | null; summary?: string } = {},
 ) {
   const fields = patchFields.filter(
     (key) =>
@@ -371,16 +376,20 @@ export async function recordAppliedChange(
       JSON.stringify(after[key] ?? null),
   );
   const event = await ctx.audit.flush(
-    `@${ctx.actor.handle} changed ${after.slug}.`,
+    options.summary ?? `@${ctx.actor.handle} changed ${after.slug}.`,
     undefined,
     { entity: "doc", id: after.id },
   );
   const recipientId = await docEffectiveOwnerId(ctx, after);
   if (recipientId === ctx.actor.id) return;
+  const lang = await sharedWorkspaceLanguage(ctx.db);
   await ctx.audit.insert("inbox_item", {
     actorId: recipientId,
     kind: "doc_change",
-    title: `@${ctx.actor.handle} hat „${after.title}“ geändert`,
+    title: t(lang, "memoryUpkeep.docChanged", {
+      agent: ctx.actor.handle,
+      title: after.title,
+    }),
     meta: {
       doc: after.slug,
       docTitle: after.title,
@@ -641,6 +650,13 @@ export async function createDocSuggestion(
     validation("Propose at least one changed field.");
   const base: typeof s.docSuggestion.$inferInsert.base = {};
   for (const key of fields) Object.assign(base, { [key]: doc[key] });
+  if (options.mergeDocId) {
+    const [duplicate] = await ctx.db
+      .select({ updatedAt: s.doc.updatedAt })
+      .from(s.doc)
+      .where(eq(s.doc.id, options.mergeDocId));
+    if (duplicate) base.mergeUpdatedAt = duplicate.updatedAt;
+  }
   const recipientId = await docEffectiveOwnerId(ctx, doc);
   const suggestion = await ctx.audit.insert("doc_suggestion", {
     docId: doc.id,
@@ -690,7 +706,9 @@ export async function resolveDocSuggestion(
   if (apply) {
     if (doc.archivedAt)
       conflict("Restore the document before applying this suggestion.");
-    const fields = Object.keys(suggestion.base) as (keyof DocPatch)[];
+    const fields = patchFields.filter((key) =>
+      Object.hasOwn(suggestion.base, key),
+    );
     if (
       fields.some(
         (key) =>
@@ -701,8 +719,40 @@ export async function resolveDocSuggestion(
       conflict(
         "The page changed after this suggestion was filed. Dismiss it and ask for a new one.",
       );
+    let mergeDuplicate: Doc | null = null;
+    if (suggestion.mergeDocId) {
+      const [duplicate] = await ctx.db
+        .select()
+        .from(s.doc)
+        .where(eq(s.doc.id, suggestion.mergeDocId));
+      if (!duplicate || duplicate.archivedAt)
+        conflict(
+          "The duplicate page was already archived or removed. This merge proposal is void — dismiss it.",
+        );
+      if (ctx.actor.kind !== "human" || personApproves(duplicate))
+        forbidden(
+          "This duplicate page cannot be archived by a merge proposal.",
+        );
+      const duplicateOwnerId = await docEffectiveOwnerId(ctx, duplicate);
+      if (ctx.actor.role !== "owner" && duplicateOwnerId !== ctx.actor.id)
+        forbidden(
+          "You cannot archive the duplicate page; its owner or a workspace owner must accept this merge.",
+        );
+      const secondaryChanged = suggestion.base.mergeUpdatedAt
+        ? duplicate.updatedAt !== suggestion.base.mergeUpdatedAt
+        : duplicate.updatedAt > suggestion.createdAt;
+      if (secondaryChanged)
+        conflict(
+          "The duplicate page changed after this merge proposal was filed. This proposal is void — dismiss it and ask for a new one.",
+        );
+      mergeDuplicate = duplicate;
+    }
     const now = new Date(
-      Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
+      Math.max(
+        ctx.now.getTime(),
+        Date.parse(doc.updatedAt) + 1,
+        mergeDuplicate ? Date.parse(mergeDuplicate.updatedAt) + 1 : 0,
+      ),
     ).toISOString();
     const values: Partial<typeof s.doc.$inferInsert> = {};
     for (const key of fields) Object.assign(values, { [key]: suggestion[key] });
@@ -729,6 +779,23 @@ export async function resolveDocSuggestion(
       });
       values.standSources = [...new Set([...doc.standSources, entry.id])];
     }
+    if (mergeDuplicate) {
+      values.standSources = [
+        ...new Set([
+          ...(values.standSources ?? doc.standSources),
+          ...mergeDuplicate.standSources,
+        ]),
+      ];
+      values.aliases = [
+        ...new Set(
+          [
+            ...doc.aliases,
+            mergeDuplicate.slug,
+            ...mergeDuplicate.aliases,
+          ].filter((alias) => alias !== doc.slug),
+        ),
+      ];
+    }
     const updated = await ctx.audit.update("doc", doc, {
       ...values,
       ...(fields.includes("standMd")
@@ -753,24 +820,29 @@ export async function resolveDocSuggestion(
       actorId: ctx.actor.id,
       at: now,
     });
-    if (suggestion.mergeDocId) {
-      // Both histories stay: the duplicate is archived, not deleted, and the
-      // primary page records where it came from.
-      const [duplicate] = await ctx.db
-        .select()
-        .from(s.doc)
-        .where(eq(s.doc.id, suggestion.mergeDocId));
-      if (duplicate && !duplicate.archivedAt) {
-        await ctx.audit.update("doc", duplicate, { archivedAt: now });
-        await ctx.audit.insert("doc_entry", {
-          docId: doc.id,
-          at: now,
-          kind: "decision",
-          text: `Zusammengeführt mit [[${duplicate.slug}]]; die Seite ist archiviert und behält ihren Verlauf.`,
-          source: `suggestion:${suggestion.id}`,
-          actorId: ctx.actor.id,
-        });
-      }
+    if (mergeDuplicate) {
+      const lang = await sharedWorkspaceLanguage(ctx.db);
+      // Both histories stay: the duplicate is archived, not deleted, incoming
+      // links repoint to the primary page, and the primary records the merge.
+      await ctx.audit.update("doc", mergeDuplicate, {
+        archivedAt: now,
+        updatedBy: ctx.actor.id,
+        updatedAt: now,
+      });
+      await ctx.db
+        .update(s.docLink)
+        .set({ targetDocId: updated.id })
+        .where(eq(s.docLink.targetDocId, mergeDuplicate.id));
+      await ctx.audit.insert("doc_entry", {
+        docId: doc.id,
+        at: now,
+        kind: "decision",
+        text: t(lang, "memoryUpkeep.mergeDecision", {
+          slug: mergeDuplicate.slug,
+        }),
+        source: `suggestion:${suggestion.id}`,
+        actorId: ctx.actor.id,
+      });
     }
     await syncDocLinks(ctx, updated.id);
   }
@@ -1942,7 +2014,9 @@ export async function markDigestLineResolved(
       .update(s.memoryDigest)
       .set({ lines })
       .where(eq(s.memoryDigest.id, digest.id));
-    if (!lines.some(digestLineWaits))
+    // Keep the digest row in Notiert while unread informational lines (hints,
+    // dormant projects) remain; only auto-clear once every line is settled.
+    if (lines.every((line) => line.resolved || line.kind === "more"))
       await ctx.audit.update("inbox_item", inbox, {
         clearedAt: stamp(ctx),
         action: "resolved",
