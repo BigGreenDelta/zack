@@ -88,7 +88,7 @@ export function describeTaskEvent(
       if (event.entity === "comment") {
         return {
           text: t("webTasks.historySuggested"),
-          detail: excerpt(after.body),
+          detail: excerpt(after.body, 96, language),
         };
       }
       const changed = Object.keys(after).filter(
@@ -115,7 +115,7 @@ export function describeTaskEvent(
       if (changed.includes("title"))
         return {
           text: t("webTasks.historyTitleChanged"),
-          detail: excerpt(after.title),
+          detail: excerpt(after.title, 96, language),
         };
       if (changed.includes("body"))
         return { text: t("webTasks.historyBodyChanged") };
@@ -136,14 +136,14 @@ export function describeTaskEvent(
     case "task.block":
       return {
         text: t("webTasks.historyBlocked"),
-        detail: excerpt(after.blocker),
+        detail: excerpt(after.blocker, 96, language),
       };
     case "task.unblock":
       return { text: t("webTasks.historyUnblocked") };
     case "task.answer":
       return {
         text: t("webTasks.historyAnswered"),
-        detail: excerpt(after.answer),
+        detail: excerpt(after.answer, 96, language),
       };
     case "task.link":
       return { text: t("webTasks.historyLinked") };
@@ -156,7 +156,7 @@ export function describeTaskEvent(
     case "comment.add":
       return {
         text: t("webTasks.historyCommented"),
-        detail: excerpt(after.body),
+        detail: excerpt(after.body, 96, language),
       };
     case "suggestion.apply":
       return { text: t("webTasks.historySuggestionApplied") };
@@ -170,9 +170,9 @@ export function describeTaskEvent(
       return {
         text: t("webTasks.historyRunFinished"),
         detail:
-          excerpt(after.evidence) ??
+          excerpt(after.evidence, 96, language) ??
           (Array.isArray(after.bullets)
-            ? excerpt(after.bullets[0])
+            ? excerpt(after.bullets[0], 96, language)
             : undefined),
       };
     case "run.cancel":
@@ -249,7 +249,7 @@ export function History({ num }: { num: number }) {
               : undefined;
             const canRevert =
               event.op !== "history.revert" && !reverted.has(event.id);
-            const change = fieldChange(event, lookup);
+            const change = fieldChange(event, lookup, language);
             const isOpen = expanded.has(event.id);
             const summary = describeTaskEvent(event, actors.byId, language);
             const line = (

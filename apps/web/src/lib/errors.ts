@@ -159,6 +159,7 @@ const known: Known[] = [
   [/^Too much prose/, "errors.tooMuchProse"],
   [/^Files must be 10 MB or smaller/, "errors.fileTooLarge"],
   [/^Upload failed[.!]?$/, "errors.uploadFailed"],
+  [/^Nothing left to undo[.!]?$/, "errors.nothingToUndo"],
   [/^Only the workspace owner can/, "errors.ownerOnly"],
   [/^The workspace owner cannot be disabled/, "errors.ownerNotDisabled"],
   [/^A human must perform this operation/, "errors.humansOnly"],
