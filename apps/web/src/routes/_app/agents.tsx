@@ -20,7 +20,9 @@ export const Route = createFileRoute("/_app/agents")({
     Promise.all([
       context.queryClient.query(tokensQuery()),
       context.queryClient.query(allAgentsQuery),
-      context.queryClient.query(promptQuery).catch(() => null),
+      context.queryClient
+        .query(promptQuery(context.language))
+        .catch(() => null),
     ]),
   head: () => ({ meta: [{ title: "Agents · Zack" }] }),
   component: Agents,

@@ -105,6 +105,7 @@ export type GrantService = {
 };
 export type DeviceRequest = {
   clientId: string;
+  replacement?: { connectionId?: string };
   /** The client's own name, unverified unless `verifiedHost` is set. */
   clientName: string | null;
   /** Host of a Client ID Metadata Document URL, which proves the origin. */

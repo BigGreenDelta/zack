@@ -84,6 +84,7 @@ async function codexAddMcp(
   path: string,
   raw: string,
   wanted: Awaited<ReturnType<typeof bridgeCommand>>,
+  signal?: AbortSignal,
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(join(directory, "codex-mcp-"));
@@ -91,11 +92,12 @@ async function codexAddMcp(
     const config = join(staging, "config.toml");
     await writeFile(config, raw, { mode: 0o600 });
     await promisify(execFile)(
-      await codexBinary(),
+      await codexBinary(undefined, signal),
       ["mcp", "add", "zack", "--", wanted.command, ...wanted.args],
       {
         env: { ...process.env, CODEX_HOME: staging },
         timeout: 5000,
+        signal,
       },
     );
     const updated = await readLocal(config);
@@ -115,6 +117,7 @@ type McpState = {
 export async function installMcp(
   files: ConnectFiles,
   harness: Harness,
+  signal?: AbortSignal,
 ): Promise<McpState> {
   const path = mcpPaths[harness]();
   try {
@@ -152,7 +155,7 @@ export async function installMcp(
                 false,
                 raw.includes("# zack connect: MCP"),
               )
-            : await codexAddMcp(files, id, path, raw, wanted);
+            : await codexAddMcp(files, id, path, raw, wanted, signal);
         }
       }
     } else {
@@ -262,6 +265,7 @@ export function hookEntries(harness: Harness): HookEntry[] {
 export async function installHooks(
   files: ConnectFiles,
   harness: Harness,
+  signal?: AbortSignal,
 ): Promise<HookStatus> {
   const path = hookPaths[harness]();
   const hooks = hookEntries(harness);
@@ -298,7 +302,7 @@ export async function installHooks(
   // person's review go again, each exactly as the ledger recorded it; one
   // that changed since stays.
   await files.remove(({ id }) => id.startsWith("hook codex trust "));
-  return inspectCodexTrust(hooks);
+  return inspectCodexTrust(hooks, signal);
 }
 
 /** Whether a harness will run Zack's hooks, and the words for it. */
@@ -328,10 +332,13 @@ function codexTrust(
     : { state: "review", text: "installed, hooks not trusted" };
 }
 
-export async function inspectCodexTrust(hooks: ReturnType<typeof hookEntries>) {
+export async function inspectCodexTrust(
+  hooks: ReturnType<typeof hookEntries>,
+  signal?: AbortSignal,
+) {
   const path = hookPaths.codex();
   return codexTrust(
-    await codexHooks(),
+    await codexHooks(signal),
     hooks,
     await realpath(path).catch(() => path),
   );
@@ -343,10 +350,14 @@ export async function inspectCodexTrust(hooks: ReturnType<typeof hookEntries>) {
  * desktop app and editor extensions bring their own binary, so `codex` is
  * often not on PATH where `zack connect` runs.
  */
-export async function codexBinary(start = process.ppid): Promise<string> {
+export async function codexBinary(
+  start = process.ppid,
+  signal?: AbortSignal,
+): Promise<string> {
   let pid = start;
   for (let depth = 0; depth < 16 && pid > 1; depth++) {
-    const parent = await processInfo(pid);
+    signal?.throwIfAborted();
+    const parent = await processInfo(pid, signal);
     if (!parent) break;
     if (/^codex(?:-[\w.-]+)?$/i.test(basename(parent.path))) return parent.path;
     pid = parent.ppid;
@@ -354,7 +365,7 @@ export async function codexBinary(start = process.ppid): Promise<string> {
   return "codex";
 }
 
-async function processInfo(pid: number) {
+async function processInfo(pid: number, signal?: AbortSignal) {
   if (process.platform === "linux") {
     const path = await readlink(`/proc/${pid}/exe`).catch(() => null);
     const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => null);
@@ -367,7 +378,7 @@ async function processInfo(pid: number) {
   const { stdout } = await promisify(execFile)(
     "ps",
     ["-o", "ppid=,comm=", "-p", String(pid)],
-    { timeout: 2000 },
+    { timeout: 2000, signal },
   ).catch(() => ({ stdout: "" }));
   const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(stdout);
   return match ? { path: match[2], ppid: Number(match[1]) } : null;
@@ -382,13 +393,14 @@ type CodexHook = {
   enabled: boolean;
 };
 /** Codex's own view of the hooks and their trust, or null if it cannot answer. */
-async function codexHooks(): Promise<CodexHook[] | null> {
-  const binary = await codexBinary();
+async function codexHooks(signal?: AbortSignal): Promise<CodexHook[] | null> {
+  const binary = await codexBinary(undefined, signal);
   return new Promise((resolve) => {
     const child = spawn(binary, ["app-server"], {
       stdio: ["pipe", "pipe", "ignore"],
       // Codex starts its state databases first; a loaded machine needs time.
       timeout: 20_000,
+      signal,
     });
     const output = createInterface({ input: child.stdout });
     let settled = false;

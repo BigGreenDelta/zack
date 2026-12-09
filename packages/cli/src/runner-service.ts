@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { invoke, profile, readJson, saveJson } from "./client.ts";
+import {
+  getCredentials,
+  invoke,
+  profile,
+  readJson,
+  saveJson,
+} from "./client.ts";
 import { Usage } from "./commands.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
@@ -46,7 +52,7 @@ const environment = (): Record<string, string> =>
   );
 const guiTarget = () => `gui/${process.getuid?.()}`;
 
-function powerShell(program: string) {
+function powerShell(program: string, signal?: AbortSignal) {
   return exec(
     "powershell.exe",
     [
@@ -55,27 +61,32 @@ function powerShell(program: string) {
       "-EncodedCommand",
       Buffer.from(program, "utf16le").toString("base64"),
     ],
-    { windowsHide: true, timeout: 30_000 },
+    { windowsHide: true, timeout: 30_000, signal },
   );
 }
 
-async function managerStatus() {
+async function managerStatus(signal?: AbortSignal) {
   switch (process.platform) {
     case "linux": {
-      const { stdout } = await exec("systemctl", [
-        "--user",
-        "show",
-        unit(),
-        "--property=ActiveState,SubState,Result,MainPID",
-        "--no-pager",
-      ]);
+      const { stdout } = await exec(
+        "systemctl",
+        [
+          "--user",
+          "show",
+          unit(),
+          "--property=ActiveState,SubState,Result,MainPID",
+          "--no-pager",
+        ],
+        { signal },
+      );
       return stdout.trim().split("\n").join(", ");
     }
     case "darwin": {
-      const { stdout } = await exec("launchctl", [
-        "print",
-        `${guiTarget()}/${label()}`,
-      ]);
+      const { stdout } = await exec(
+        "launchctl",
+        ["print", `${guiTarget()}/${label()}`],
+        { signal },
+      );
       return stdout
         .split("\n")
         .map((line) => line.trim())
@@ -83,11 +94,14 @@ async function managerStatus() {
         .join(", ");
     }
     case "win32": {
-      const { stdout } = await powerShell(`
+      const { stdout } = await powerShell(
+        `
         $task = Get-ScheduledTask -TaskName ${shell(taskName())} -ErrorAction Stop
         $info = $task | Get-ScheduledTaskInfo
         Write-Output ("State=" + $task.State + ", LastTaskResult=" + $info.LastTaskResult)
-      `);
+      `,
+        signal,
+      );
       return stdout.trim();
     }
     default:
@@ -95,12 +109,12 @@ async function managerStatus() {
   }
 }
 
-export async function inspectRunner() {
+export async function inspectRunner(signal?: AbortSignal) {
   const local: RunnerStatus | null = await readJson(serviceStatePath());
   const installed = !!(await readJson(receiptPath()));
   if (!installed && !local) return null;
   const manager = installed
-    ? await managerStatus().catch(
+    ? await managerStatus(signal).catch(
         () => "Service manager could not find the runner.",
       )
     : "Foreground";
@@ -116,7 +130,10 @@ export async function inspectRunner() {
   return { installed, running, manager, local };
 }
 
-async function install() {
+async function install(signal?: AbortSignal) {
+  const command = (file: string, args: string[], timeout?: number) =>
+    exec(file, args, { timeout, signal });
+  signal?.throwIfAborted();
   const env = environment();
   const config = await runnerConfig();
   const program = [
@@ -152,14 +169,14 @@ async function install() {
       const previous = await readFile(path, "utf8").catch(() => "");
       if (content !== previous) {
         await writeFile(path, content, { mode: 0o600 });
-        await exec("systemctl", ["--user", "daemon-reload"]);
+        await command("systemctl", ["--user", "daemon-reload"]);
       }
-      await exec("systemctl", ["--user", "enable", "--now", unit()]);
+      await command("systemctl", ["--user", "enable", "--now", unit()]);
       if (previous && content !== previous)
-        await exec("systemctl", ["--user", "restart", unit()]);
+        await command("systemctl", ["--user", "restart", unit()]);
       const user = userInfo().username;
       const lingering = () =>
-        exec("loginctl", [
+        command("loginctl", [
           "show-user",
           user,
           "--property=Linger",
@@ -169,9 +186,11 @@ async function install() {
           () => false,
         );
       if (!(await lingering()))
-        await exec("loginctl", ["--no-ask-password", "enable-linger", user], {
-          timeout: 5_000,
-        }).catch(() => undefined);
+        await command(
+          "loginctl",
+          ["--no-ask-password", "enable-linger", user],
+          5_000,
+        ).catch(() => undefined);
       boot = (await lingering())
         ? "Boot and logout (linger enabled)"
         : "Login. Enable logout and boot with loginctl enable-linger for this user.";
@@ -198,13 +217,13 @@ async function install() {
 <key>ThrottleInterval</key><integer>5</integer>
 </dict></plist>\n`;
       await mkdir(dirname(path), { recursive: true });
-      await exec("launchctl", ["print", target]).catch(() => {
+      await command("launchctl", ["print", target]).catch(() => {
         throw new Usage(
           "Install the runner from a terminal in your logged-in macOS desktop session.",
         );
       });
       const previous = await readFile(path, "utf8").catch(() => "");
-      const loaded = await exec("launchctl", [
+      const loaded = await command("launchctl", [
         "print",
         `${target}/${label()}`,
       ]).then(
@@ -213,10 +232,10 @@ async function install() {
       );
       if (content !== previous) await writeFile(path, content, { mode: 0o600 });
       if (loaded && content !== previous)
-        await exec("launchctl", ["bootout", `${target}/${label()}`]);
+        await command("launchctl", ["bootout", `${target}/${label()}`]);
       if (!loaded || content !== previous)
-        await exec("launchctl", ["bootstrap", target, path]);
-      await exec("launchctl", ["kickstart", `${target}/${label()}`]);
+        await command("launchctl", ["bootstrap", target, path]);
+      await command("launchctl", ["kickstart", `${target}/${label()}`]);
       boot = "GUI login";
       break;
     }
@@ -229,7 +248,8 @@ async function install() {
         exit $LASTEXITCODE
       `;
       const encoded = Buffer.from(command, "utf16le").toString("base64");
-      await powerShell(`
+      await powerShell(
+        `
         $ErrorActionPreference = 'Stop'
         $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
         $name = ${shell(taskName())}
@@ -244,7 +264,9 @@ async function install() {
           Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
         }
         if ($current.State -ne 'Running' -or $current.Actions.Arguments -ne $args) { Start-ScheduledTask -TaskName $name }
-      `);
+      `,
+        signal,
+      );
       boot = "Interactive login";
       break;
     }
@@ -253,9 +275,11 @@ async function install() {
         "Install is supported on macOS, Linux and Windows. Use zack runner start elsewhere.",
       );
   }
+  signal?.throwIfAborted();
   await saveJson(receiptPath(), { installed: true, boot });
   const desktop =
-    config.desktop && (await desktopChecks(config.desktop, workerHome()));
+    config.desktop &&
+    (await desktopChecks(config.desktop, workerHome(), signal));
   return {
     installed: true,
     boot,
@@ -299,7 +323,10 @@ async function remove() {
   await rm(receiptPath(), { force: true });
 }
 
-export async function manageRunner(action: string) {
+export async function manageRunner(
+  action: string,
+  saved?: { origin: string; signal?: AbortSignal; deadline?: number },
+) {
   if (action === "desktop-stop" || action === "desktop-resume") {
     const path = desktopPausedPath(workerHome());
     if (action === "desktop-stop") {
@@ -318,24 +345,32 @@ export async function manageRunner(action: string) {
   if (action !== "install")
     throw new Usage("Use zack runner install, remove, status or start.");
   if (
-    process.env.ZACK_TOKEN ||
-    process.env.ZACK_TOKEN_FILE ||
-    process.env.ZACK_URL
+    !saved &&
+    (process.env.ZACK_TOKEN ||
+      process.env.ZACK_TOKEN_FILE ||
+      process.env.ZACK_URL)
   )
     throw new Usage(
       "Run zack login as the agent and unset ZACK_URL, ZACK_TOKEN and ZACK_TOKEN_FILE before installing a user service.",
     );
-  const credentials = await workerCredentials();
+  const credentials = saved
+    ? await getCredentials(saved.signal, null, saved.deadline)
+    : await workerCredentials();
   if (
     !credentials ||
-    ((await invoke(credentials, "me", {})) as { kind: string }).kind !== "agent"
+    (saved && credentials.url !== saved.origin) ||
+    (
+      (await invoke({ ...credentials, signal: saved?.signal }, "me", {})) as {
+        kind: string;
+      }
+    ).kind !== "agent"
   )
     throw new Usage(
       "Run zack login with the agent's credential before installing.",
     );
-  const status = await inspectRunner();
+  const status = await inspectRunner(saved?.signal);
   // Disconnect is terminal for this worker ID. An explicit install enrolls it again.
   if (status?.local?.state === "disconnected")
     await rm(join(workerHome(), "id"), { force: true });
-  return install();
+  return install(saved?.signal);
 }

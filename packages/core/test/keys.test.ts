@@ -289,6 +289,110 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
   expect(resumed.answer).toContain("Approved: wait-managed/WORK_KEY.");
 });
 
+it("wakes a concrete key review only for its own follow-up", async () => {
+  const a = client(owner);
+  const m = client(member);
+  const [requester, siblingOwner] = await database.db
+    .insert(schema.actor)
+    .values([
+      {
+        kind: "agent",
+        name: "Review fixture",
+        handle: "review-fixture",
+        ownerId: member.id,
+      },
+      {
+        kind: "human",
+        role: "member",
+        name: "Bundle fixture",
+        handle: "bundle-fixture",
+      },
+    ])
+    .returning();
+  const b = client(requester);
+  const workerId = randomUUID();
+  await b("worker.pulse", {
+    workerId,
+    machine: "wait-test",
+    platform: "linux",
+    version: "fixture",
+    harnesses: ["fixture"],
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  });
+  const task = await a("task.create", {
+    title: "Test resuming a key request",
+    assignee: requester.handle,
+  });
+  await a("key.create", {
+    bundle: "focused-review-a",
+    purpose: "Key wait test",
+    variables: ["WORK_KEY"],
+  });
+  const run = await b("run.start", {
+    task: task.num,
+    executor: "fixture",
+    runner: workerId,
+    workerId,
+  });
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await b("run.heartbeat", { ...turn, launch: true });
+  await client(siblingOwner)("key.create", {
+    bundle: "focused-review-b",
+    purpose: "Sibling review fixture",
+    variables: ["SIBLING_KEY"],
+  });
+  const asked = await b("key.request", {
+    task: task.num,
+    names: ["focused-review-a", "focused-review-b"],
+    reason: "Test separate reviews",
+    minutes: 5,
+  });
+  const personal = asked.items[0].reviewId;
+  if (!personal) throw new Error("Missing personal review");
+  await m("request.answer", { id: personal, verdict: "yes" });
+  const forwarded = await b("key.status", { id: asked.id });
+  const first = forwarded.items.find(
+    (item) => item.bundle === "focused-review-a",
+  )?.reviewId;
+  const second = forwarded.items.find(
+    (item) => item.bundle === "focused-review-b",
+  )?.reviewId;
+  if (!first || !second || first === second)
+    throw new Error("Expected distinct owner reviews");
+  const waiting = {
+    outcome: "needs_input",
+    externalRef: "focused-key-session",
+    evidence: "Waiting for a review.",
+  } as const;
+  await b("run.finish", { ...turn, ...waiting, waitingRequestId: first });
+  const followUp = (actor: Actor, id: string, text: string) =>
+    recordRequestFollowUp(
+      { db: database.db, actor, via: "slack", now, bus },
+      id,
+      text,
+    );
+  await followUp(siblingOwner, second, "Sibling review question");
+  const lease = { id: run.id, runner: run.runner };
+  await expect(b("run.continue", lease)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await followUp(owner, first, "Focused review question");
+  const focused = await b("run.continue", lease);
+  expect(focused.answer).toContain("Focused review question");
+  const next = { ...lease, turnLeaseId: focused.turnLeaseId ?? undefined };
+  await b("run.heartbeat", { ...next, launch: true });
+  await b("run.finish", { ...next, ...waiting, waitingRequestId: asked.id });
+  expect((await b("run.continue", lease)).answer).toContain(
+    "Sibling review question",
+  );
+});
+
 it("returns refused, withdrawn and expired batches from the focused wait", async () => {
   const a = client(owner),
     m = client(member),

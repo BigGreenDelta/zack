@@ -1,12 +1,12 @@
 import { formatResult } from "@zack/core/output";
 import { docImportExample } from "@zack/core/rules";
-import { profile } from "./client.ts";
+import { ProfileBusy, profile } from "./client.ts";
 import {
   type connectFlags,
   finishConnect,
-  humanLine,
   login,
   PairingRefused,
+  SetupSuperseded,
 } from "./connect.ts";
 import { manualText } from "./standing-block.ts";
 
@@ -20,13 +20,40 @@ const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString("de-DE", {
     hour: "2-digit",
     minute: "2-digit",
+    timeZoneName: "short",
   });
+
+const terminal = {
+  expired:
+    "The Zack approval link expired or is no longer available. Paste the setup prompt again for a new link.",
+  superseded:
+    "This Zack approval does not match the request saved in this profile. Use the link from a fresh setup, or choose another profile for a parallel connection.",
+  interrupted:
+    "Zack did not receive the approval response. To get a fresh approval link, ask the agent to start again with --new --wait 0.",
+  declined: "The Zack connection was declined.",
+};
+function stopConnection(state: keyof typeof terminal, json: boolean) {
+  const message = terminal[state];
+  console.log(
+    json
+      ? JSON.stringify({
+          ok: false,
+          data: { state, tellHuman: message },
+          summary: message,
+          next: [],
+        })
+      : `${message} Tell your human once and stop.`,
+  );
+  process.exitCode = 2;
+}
+
+const finishTimeout = 24_000;
 
 /**
  * `zack login` signs in; `zack connect` also sets up the CLI, skill and MCP
  * server for every harness found and ends with `prime`. Without a terminal
  * the first run prints the approval link and exits with code 10; the next
- * run waits for the approval.
+ * run waits for approval and prints the command to finish setup.
  */
 export async function connectCommand(
   command: "login" | "connect",
@@ -34,28 +61,55 @@ export async function connectCommand(
   json: boolean,
 ) {
   const tty = !!process.stdout.isTTY && !!process.stdin.isTTY;
+  const budget = flags.finish
+    ? {
+        deadline: Date.now() + finishTimeout,
+        signal: AbortSignal.timeout(finishTimeout),
+      }
+    : undefined;
+  const finishCommand = (origin: string, code: string) =>
+    `zack --profile ${profile()} ${command} --url "${origin}" --finish ${code}${flags.runner ? "" : " --no-runner"}`;
+  const retrySetup = (error: unknown) => {
+    if (
+      !flags.url ||
+      !flags.finish ||
+      !(budget?.signal.aborted || error instanceof ProfileBusy)
+    )
+      return false;
+    const next =
+      finishCommand(flags.url, flags.finish) +
+      (flags.start ? ` --start ${flags.start}` : "");
+    const summary = "Zack saved the approval. Setup still needs time.";
+    console.log(
+      json
+        ? JSON.stringify({
+            ok: false,
+            data: { state: "setup-pending" },
+            summary,
+            next: [next],
+          })
+        : `${summary} Run \`${next}\` again in this turn.`,
+    );
+    process.exitCode = 10;
+    return true;
+  };
   let result: Awaited<ReturnType<typeof login>>;
   try {
     result = await login({
       ...flags,
-      wait: flags.wait ?? (tty ? 600 : 100),
-      // Agent harnesses show output only after exit: hand over the link first.
+      budget,
+      wait: flags.wait ?? (flags.resume ? 20 : tty ? 600 : 20),
+      // A buffered shell must exit before its caller can show the link.
       printFirst: !tty && flags.wait === undefined,
-      onPending(pending, fresh) {
-        if (json) return;
-        const code = `${pending.userCode.slice(0, 4)}-${pending.userCode.slice(4)}`;
-        if (tty)
+      async onPending(pending, fresh) {
+        if (tty && !json && fresh)
           process.stderr.write(
-            `Open this link and approve the connection:\n  ${pending.verificationUri}\n  Code ${code}\nWaiting …\n`,
-          );
-        else if (!fresh || flags.wait)
-          // Visible even if the harness stops this command while it waits.
-          process.stderr.write(
-            `Waiting for approval at ${pending.verificationUri} (code ${code}) …\n`,
+            `Open this link to approve the connection:\n  ${pending.verificationUri}\n`,
           );
       },
     });
   } catch (error) {
+    if (retrySetup(error)) return;
     if (!(error instanceof PairingRefused)) throw error;
     // One sentence for the human; never a token prompt as a fallback.
     if (json)
@@ -76,27 +130,54 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
     process.exitCode = 2;
     return;
   }
+  if (
+    result.state === "expired" ||
+    result.state === "declined" ||
+    result.state === "superseded" ||
+    result.state === "interrupted"
+  ) {
+    return stopConnection(result.state, json);
+  }
   if (result.state === "pending") {
-    const message = humanLine(result.link);
+    const wait =
+      flags.resume && flags.wait !== undefined ? ` --wait ${flags.wait}` : "";
+    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${wait}${flags.runner ? "" : " --no-runner"}`;
+    const message = flags.resume
+      ? "Still waiting for Zack approval."
+      : `Approve the connection in Zack: ${result.link}`;
     if (json)
       console.log(
         JSON.stringify({
           ok: false,
           data: { ...result, tellHuman: message },
-          summary: "Waiting for your human to approve the connection.",
-          next: [`zack ${command}`],
+          summary: message,
+          next: [followup],
         }),
       );
+    else if (flags.resume)
+      console.log(
+        `${message} ${flags.wait === 0 ? "After five seconds, run" : "Run"} \`${followup}\` again until approval or expiry.`,
+      );
     else
-      console.log(`NOT CONNECTED YET. Your human approves this connection in Zack.
-
-Send your human exactly this, then end your turn and wait for their reply:
-
-  ${message}
-  (Code ${result.code}, gültig bis ${clock(result.expiresAt)})
-
-When they answer, run \`zack ${command}\` again. It finishes the setup (or waits up to 100 s).
-Never ask your human for a password, API key or code.`);
+      console.log(`${message}
+Valid until ${clock(result.expiresAt)}.
+Show the link in a progress message now, then run \`${followup}\` immediately. Continue in the same turn; browser approval is the only action your human needs to take.`);
+    process.exitCode = 10;
+    return;
+  }
+  if (result.state === "approved") {
+    const followup = finishCommand(result.origin, result.code);
+    const message = "Zack saved the browser approval.";
+    console.log(
+      json
+        ? JSON.stringify({
+            ok: true,
+            data: result,
+            summary: message,
+            next: [followup],
+          })
+        : `${message} Run \`${followup}\` now to finish setup in this turn. If that command is interrupted, run it again.`,
+    );
     process.exitCode = 10;
     return;
   }
@@ -130,10 +211,20 @@ Never ask your human for a password, API key or code.`);
     );
     return;
   }
-  const report = await finishConnect(result, {
-    start: flags.start,
-    runner: flags.runner,
-  });
+  let report: Awaited<ReturnType<typeof finishConnect>>;
+  try {
+    report = await finishConnect(result, {
+      start: flags.start,
+      runner: flags.runner,
+      approval: flags.finish,
+      budget,
+    });
+  } catch (error) {
+    if (error instanceof SetupSuperseded)
+      return stopConnection("superseded", json);
+    if (retrySetup(error)) return;
+    throw error;
+  }
   const mcpReady = report.mcp.filter(({ state }) =>
     ["added", "current"].includes(state),
   );
@@ -178,7 +269,9 @@ Never ask your human for a password, API key or code.`);
     ),
     report.bridge.ok
       ? `Check: zack mcp answers with ${report.bridge.tools} tools.`
-      : `Check FAILED: zack mcp · ${report.bridge.detail}`,
+      : report.bridge.timedOut
+        ? "Check deferred: run zack doctor to verify the MCP bridge."
+        : `Check FAILED: zack mcp · ${report.bridge.detail}`,
     `Runner: ${report.runner.state} · ${report.runner.detail}${
       report.runner.state === "skipped" || report.runner.state === "failed"
         ? " Leave it: set up no runner or service by hand and file no task for it; say so in your reply, and your human can run zack runner install later."
@@ -213,7 +306,10 @@ Never ask your human for a password, API key or code.`);
     ...(review ? ["", `Tell your human: ${review}`] : []),
   ];
   console.log(lines.join("\n"));
-  if (!report.bridge.ok || report.mcp.some(({ state }) => state === "failed"))
+  if (
+    (!report.bridge.ok && !report.bridge.timedOut) ||
+    report.mcp.some(({ state }) => state === "failed")
+  )
     process.exitCode = 1;
 }
 
