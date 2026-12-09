@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -8,7 +8,7 @@ import {
   provisionActor,
   schema,
 } from "../src/index.ts";
-import { draftLimit } from "../src/ops/tasks.ts";
+import { bodyCandidates, draftLimit } from "../src/ops/tasks.ts";
 import { differentLabels, workThresholds } from "../src/similar.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
@@ -506,5 +506,45 @@ describe("what one agent may leave waiting for one person", () => {
         ),
       );
     expect(waiting).toEqual([]);
+  });
+});
+
+describe("a workspace with many open tasks", () => {
+  it("compares a body with the newest open tasks only when no project is named", async () => {
+    const body =
+      "Für die Hausmesse brauchen wir zwei Stehtische, eine Kabeltrommel und Namensschilder für alle Gäste.";
+    const old = await as(nela)("task.create", {
+      title: "Hausmesse ausstatten",
+      body,
+    });
+    const filler = await database.db
+      .insert(schema.task)
+      .values(
+        Array.from({ length: bodyCandidates }, (_, i) => ({
+          title: `Füllaufgabe ${i}`,
+          status: "todo" as const,
+          creatorId: nela.id,
+        })),
+      )
+      .returning({ id: schema.task.id });
+    try {
+      // The old task's body is past the newest open tasks: not compared.
+      const created = await as(takt)("task.create", {
+        title: "Ausstattung für die Gäste besorgen",
+        body,
+      });
+      expect(created.num).not.toBe(old.num);
+      // Its title is still found, however old.
+      await expect(
+        as(takt)("task.create", { title: "Hausmesse ausstatten!" }),
+      ).rejects.toMatchObject({ code: "conflict" });
+    } finally {
+      await database.db.delete(schema.task).where(
+        inArray(
+          schema.task.id,
+          filler.map(({ id }) => id),
+        ),
+      );
+    }
   });
 });

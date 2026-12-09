@@ -921,6 +921,9 @@ export function onlyAChoice(title: string, body?: string | null) {
   return rest <= 1;
 }
 
+/** How many of the newest open tasks a body is compared with, without a project. */
+export const bodyCandidates = 500;
+
 /**
  * Open work (a draft, backlog, todo, doing or review task) that reads like
  * the new task: in its project, or in every project when none is given.
@@ -951,10 +954,25 @@ async function similarOpenTasks(
   const record =
     arrival(ctx, undefined, input.confirmed, who, input.status) === "record";
   const creator = alias(s.actor, "similar_creator");
+  const open = ["draft", "backlog", "todo", "doing", "review"] as const;
+  // Without a project, bodies are compared only with the newest open tasks,
+  // so the check stays bounded however many tasks a workspace keeps.
+  const recent = alias(s.task, "recent_task");
   const near = nearDuplicateSql(
     { title: s.task.title, body: s.task.body },
     input,
     workThresholds,
+    project
+      ? undefined
+      : inArray(
+          s.task.id,
+          ctx.db
+            .select({ id: recent.id })
+            .from(recent)
+            .where(inArray(recent.status, [...open]))
+            .orderBy(desc(recent.num))
+            .limit(bodyCandidates),
+        ),
   );
   const rows = await ctx.db
     .select({
@@ -971,7 +989,7 @@ async function similarOpenTasks(
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
     .where(
       and(
-        inArray(s.task.status, ["draft", "backlog", "todo", "doing", "review"]),
+        inArray(s.task.status, [...open]),
         project ? eq(s.task.projectId, project.id) : undefined,
         checked.size ? notInArray(s.task.num, [...checked]) : undefined,
         record ? undefined : sql`not ${recordSql(s.task, creator, assignee)}`,

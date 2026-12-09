@@ -43,6 +43,8 @@ export function nearDuplicateSql(
   columns: { title: Column | SQL; body?: Column | SQL },
   input: { title: string; body?: string | null },
   limits: Thresholds,
+  /** Rows whose body is compared at all (bodies are not indexed). */
+  bodyRows?: SQL,
 ) {
   const name = input.title.trim().toLowerCase();
   const sample = (input.body ?? "").trim().toLowerCase().slice(0, bodySample);
@@ -57,7 +59,11 @@ export function nearDuplicateSql(
     match: or(
       and(sql`${title} % ${name}`, sql`${titleScore} >= ${limits.title}`),
       compareBody
-        ? and(sql`${body} % ${sample}`, sql`${bodyScore} >= ${limits.body}`)
+        ? and(
+            bodyRows,
+            sql`${body} % ${sample}`,
+            sql`${bodyScore} >= ${limits.body}`,
+          )
         : undefined,
     ) as SQL,
     score: sql<number>`greatest(${titleScore}, ${bodyScore})`,
