@@ -283,14 +283,17 @@ const me = defineOp({
               id: ctx.connectionId ?? null,
               access: levelOf(ctx.scopes),
               scopes: ctx.scopes,
-              capabilities: ctx.connectionId
-                ? ((
+              ...((ctx.connectionId
+                ? (
                     await ctx.db
-                      .select({ capabilities: s.agentConnection.capabilities })
+                      .select({
+                        capabilities: s.agentConnection.capabilities,
+                        hooks: s.agentConnection.hooks,
+                      })
                       .from(s.agentConnection)
                       .where(eq(s.agentConnection.id, ctx.connectionId))
-                  )[0]?.capabilities ?? [])
-                : [],
+                  )[0]
+                : undefined) ?? { capabilities: [], hooks: {} }),
             },
           }
         : {}),
