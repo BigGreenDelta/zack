@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
@@ -15,7 +16,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         col()
             .key("task-panel")
             .role("dialog")
-            .label("Aufgabendetails")
+            .label(messages::desktop_task_detail_title())
             .pin(None, Some(top), Some(10.0), Some(10.0))
             .w((width - 20.0).clamp(0.0, 468.0))
             .radius(22.0)
@@ -33,7 +34,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .child(label(task.reference(), MONO, text_3()))
         .child(el().grow(1.0))
         .child(super::task_detail::more_button())
-        .child(round("close-panel", "Schließen", &icons::CLOSE, |s: &mut State, tx| {
+        .child(round("close-panel", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
             s.panel = None;
             tx.blur();
         }));
@@ -70,7 +71,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
                 .border(1.0, bernstein().alpha(0.4))
                 .child(icon(&icons::BLOCK, 16.0, bernstein()))
                 .child(label(blocker, BODY, bernstein()).wrap().grow(1.0).min_w(0.0))
-                .child(ghost("unblock", "Lösen", None, move |s: &mut State, tx| {
+                .child(ghost("unblock", messages::desktop_task_detail_unblock(), None, move |s: &mut State, tx| {
                     s.submit(Edit::Unblock(unblock.clone()), Submitted::None, tx)
                 })),
         );
@@ -93,7 +94,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .gap(8.0)
         .items_end()
         .child(
-            super::compose_fields::message(&panel.input, "comment-input", "Kommentar schreiben …", 44.0)
+            super::compose_fields::message(&panel.input, "comment-input", messages::desktop_task_detail_comment_placeholder(), 44.0)
                 .grow(1.0)
                 .min_w(0.0)
                 .on_edit(|state: &mut State| &mut state.panel.as_mut().unwrap().input)
@@ -105,7 +106,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
                 .mb(2.0)
                 .key("send-comment")
                 .role("button")
-                .label("Senden")
+                .label(messages::desktop_task_detail_send())
                 .focusable(true)
                 .press_on_return()
                 .press_scale(0.92)
@@ -128,7 +129,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
 }
 
 fn status_capsule(task: &Task, finishing: bool) -> El {
-    let caption = if task.blocker.is_some() { "Blockiert" } else { task.status.label() };
+    let caption = if task.blocker.is_some() { messages::desktop_task_detail_blocked() } else { task.status.label() };
     row()
         .h(32.0)
         .pl(7.0)
@@ -147,13 +148,13 @@ fn people(state: &State, task: &Task) -> El {
     let assignee = data.and_then(|d| d.actor(task.assignee_id.as_deref(), task.assignee.as_deref()));
     let mine = data.is_some_and(|d| d.mine(task));
     let role = match (assignee.is_some(), task.status) {
-        (false, _) => "Noch niemand. Nimm sie dir.",
-        (true, Status::Doing) => "macht es",
-        (true, Status::Review) => "wartet auf Freigabe",
-        (true, Status::Draft) => "soll entscheiden",
-        _ => "ist dran",
+        (false, _) => messages::desktop_task_detail_unassigned_prompt(),
+        (true, Status::Doing) => messages::desktop_task_detail_doing_role(),
+        (true, Status::Review) => messages::desktop_task_detail_awaiting_approval(),
+        (true, Status::Draft) => messages::desktop_task_detail_should_decide(),
+        _ => messages::desktop_task_detail_next_to_act(),
     };
-    let name = assignee.map(|a| a.display().to_string()).unwrap_or_else(|| "Frei".into());
+    let name = assignee.map(|a| a.display().to_string()).unwrap_or_else(|| messages::desktop_task_detail_unassigned().into());
     let pick = task.clone();
     let mut line = row()
         .w_full()
@@ -163,7 +164,7 @@ fn people(state: &State, task: &Task) -> El {
             row()
                 .key("pick-assignee")
                 .role("button")
-                .label("Zuständig")
+                .label(messages::desktop_task_detail_assignee())
                 .focusable(true)
                 .press_on_return()
                 .grow(1.0)
@@ -186,11 +187,11 @@ fn people(state: &State, task: &Task) -> El {
         );
     let claimed = task.clone();
     if assignee.is_none() {
-        line = line.child(ghost("claim", "Nehme ich", Some(&icons::USER), move |s: &mut State, tx| {
+        line = line.child(ghost("claim", messages::desktop_task_detail_claim(), Some(&icons::USER), move |s: &mut State, tx| {
             s.submit(Edit::Claim(claimed.clone()), Submitted::None, tx)
         }));
     } else if mine {
-        line = line.child(ghost("release", "Abgeben", None, move |s: &mut State, tx| {
+        line = line.child(ghost("release", messages::desktop_task_detail_release(), None, move |s: &mut State, tx| {
             s.submit(Edit::Release(claimed.clone()), Submitted::None, tx)
         }));
     }
@@ -233,10 +234,10 @@ fn fields(state: &State, task: &Task) -> El {
                 .gap(7.0)
                 .center_y()
                 .children(project.map(|p| bead(project_hue(data, p), 7.0)))
-                .child(label(project.map_or("Kein Projekt", |p| p.name.as_str()), META_STRONG, text_1())),
+                .child(label(project.map_or(messages::desktop_task_detail_no_project(), |p| p.name.as_str()), META_STRONG, text_1())),
             picker(Pick::Project(task.clone())),
         )
-        .label("Projekt"),
+        .label(messages::labels_field_project()),
     );
     chips = chips.child(
         field(
@@ -248,7 +249,7 @@ fn fields(state: &State, task: &Task) -> El {
                 .child(label(crate::api::weight_label(task.weight.as_deref()), META_STRONG, text_1())),
             picker(Pick::Weight(task.clone())),
         )
-        .label("Gewicht"),
+        .label(messages::labels_field_weight()),
     );
     let high = task.priority == Priority::High;
     let mut priority = field(
@@ -260,7 +261,7 @@ fn fields(state: &State, task: &Task) -> El {
             .child(label(task.priority.label(), META_STRONG, if high { hex("#ffb59e") } else { text_1() })),
         picker(Pick::Priority(task.clone())),
     )
-    .label("Priorität");
+    .label(messages::desktop_task_detail_priority());
     if high {
         priority = priority.fill(glut().alpha(0.14)).border(1.0, glut().alpha(0.45));
     }
@@ -269,7 +270,7 @@ fn fields(state: &State, task: &Task) -> El {
         .due_on
         .as_deref()
         .and_then(due_label)
-        .map_or("Kein Datum".to_string(), |(d, _)| d);
+        .map_or(messages::desktop_task_detail_no_due_date().to_string(), |(d, _)| d);
     chips = chips.child(
         field(
             "field-due",
@@ -280,7 +281,7 @@ fn fields(state: &State, task: &Task) -> El {
                 .child(label(due, META_STRONG, text_1())),
             picker(Pick::Due(task.clone())),
         )
-        .label("Fällig"),
+        .label(messages::labels_field_due()),
     );
     // The planned day, as on the web: a chip while the task is open and planned.
     if crate::plan::plannable(task)
@@ -292,10 +293,10 @@ fn fields(state: &State, task: &Task) -> El {
                 "field-plan",
                 row().gap(7.0).center_y()
                     .child(icon(&icons::TODAY, 13.0, strom()))
-                    .child(label(format!("Geplant · {day}"), META_STRONG, text_1())),
+                    .child(label(messages::desktop_task_detail_planned_day(day), META_STRONG, text_1())),
                 move |s: &mut State, _: &mut Tx| s.open_plan_picker(planned.clone()),
             )
-            .label("Geplant")
+            .label(messages::desktop_task_detail_planned())
             .fill(strom().alpha(0.14))
             .border(1.0, strom().alpha(0.35)),
         );
@@ -309,10 +310,10 @@ fn fields(state: &State, task: &Task) -> El {
                     .gap(7.0)
                     .center_y()
                     .child(icon(&icons::BULB, 13.0, strom()))
-                    .child(label(format!("Idee I-{idea_num}"), META_STRONG, text_1())),
+                    .child(label(messages::desktop_task_detail_originating_idea(idea_num), META_STRONG, text_1())),
                 move |s: &mut State, tx| s.open_idea(idea_num, tx),
             )
-            .label("Herkunftsidee"),
+            .label(messages::desktop_task_detail_origin()),
         );
     }
     for tag in task.tags.iter().flatten() {
@@ -331,9 +332,9 @@ fn actions(state: &State, panel: &Panel) -> El {
             .radius(16.0)
             .fill(Color::WHITE.alpha(0.04))
             .border(1.0, line())
-            .child(label("Wie ist es erledigt?", META_STRONG, text_1()))
+            .child(label(messages::desktop_task_detail_evidence_prompt(), META_STRONG, text_1()))
             .child(
-                super::input(note, "close-note", "Nachweis", "Link oder ein Satz, optional")
+                super::input(note, "close-note", messages::desktop_task_detail_evidence(), messages::desktop_task_detail_evidence_placeholder())
                     .on_edit(|s: &mut State| s.panel.as_mut().unwrap().closing.as_mut().unwrap())
                     .on_submit(State::close_with_note),
             )
@@ -344,14 +345,14 @@ fn actions(state: &State, panel: &Panel) -> El {
                     .center_y()
                     .child(label(
                         if task.weight.as_deref() == Some("big") {
-                            "Große Aufgaben gehen zur Freigabe."
+                            messages::desktop_task_detail_big_approval()
                         } else {
-                            "Der Nachweis landet im Verlauf."
+                            messages::desktop_task_detail_evidence_history()
                         },
                         META,
                         text_3(),
                     ).grow(1.0))
-                    .child(primary(state, "confirm-done", "Erledigt", 120.0, State::close_with_note)),
+                    .child(primary(state, "confirm-done", messages::labels_status_done(), 120.0, State::close_with_note)),
             );
     }
     if let Some(text) = &panel.blocking {
@@ -362,15 +363,15 @@ fn actions(state: &State, panel: &Panel) -> El {
             .radius(16.0)
             .fill(bernstein().alpha(0.06))
             .border(1.0, bernstein().alpha(0.3))
-            .child(label("Worauf wartest du?", META_STRONG, text_1()))
+            .child(label(messages::desktop_task_detail_blocker_prompt(), META_STRONG, text_1()))
             .child(
-                super::input(text, "block-text", "Blocker", "Zum Beispiel: Antwort vom Kunden")
+                super::input(text, "block-text", messages::desktop_task_detail_blocker(), messages::desktop_task_detail_blocker_example())
                     .on_edit(|s: &mut State| s.panel.as_mut().unwrap().blocking.as_mut().unwrap())
                     .on_submit(State::block_with_text),
             )
             .child(row().w_full().justify_end().child(ghost(
                 "confirm-block",
-                "Blockieren",
+                messages::desktop_task_detail_block(),
                 Some(&icons::BLOCK),
                 State::block_with_text,
             )));
@@ -383,22 +384,22 @@ fn actions(state: &State, panel: &Panel) -> El {
     match task.status {
         Status::Draft => {
             row_ = row_
-                .child(status("approve", "Freigeben", Some(&icons::CHECK), Status::Todo))
-                .child(status("reject", "Verwerfen", Some(&icons::TRASH), Status::Done));
+                .child(status("approve", messages::desktop_task_detail_approve(), Some(&icons::CHECK), Status::Todo))
+                .child(status("reject", messages::desktop_task_detail_discard(), Some(&icons::TRASH), Status::Done));
         }
         Status::Review => {
             let rejected = task.clone();
             row_ = row_
-                .child(status("approve", "Freigeben", Some(&icons::CHECK), Status::Done))
-                .child(ghost("reject", "Zurückgeben", None, move |s: &mut State, tx| {
+                .child(status("approve", messages::desktop_task_detail_approve(), Some(&icons::CHECK), Status::Done))
+                .child(ghost("reject", messages::desktop_task_detail_hand_back(), None, move |s: &mut State, tx| {
                     s.submit(Edit::Reject(rejected.clone()), Submitted::None, tx)
                 }));
         }
-        Status::Done => return row_.child(status("reopen", "Wieder öffnen", None, Status::Todo)),
+        Status::Done => return row_.child(status("reopen", messages::desktop_task_detail_reopen(), None, Status::Todo)),
         Status::Trash => return row_,
         _ => {
             row_ = row_.child(
-                ghost("start-close", "Erledigt …", Some(&icons::CHECK), |s: &mut State, tx| {
+                ghost("start-close", messages::desktop_task_detail_complete(), Some(&icons::CHECK), |s: &mut State, tx| {
                     if let Some(panel) = &mut s.panel {
                         panel.closing = Some(TextEdit::default());
                     }
@@ -406,10 +407,10 @@ fn actions(state: &State, panel: &Panel) -> El {
                 }),
             );
             if task.status != Status::Doing {
-                row_ = row_.child(status("start", "Starten", Some(&icons::PLAY), Status::Doing));
+                row_ = row_.child(status("start", messages::desktop_task_detail_start(), Some(&icons::PLAY), Status::Doing));
             }
             if task.blocker.is_none() {
-                row_ = row_.child(ghost("start-block", "Blockieren …", Some(&icons::BLOCK), |s: &mut State, tx| {
+                row_ = row_.child(ghost("start-block", messages::desktop_task_detail_block_action(), Some(&icons::BLOCK), |s: &mut State, tx| {
                     if let Some(panel) = &mut s.panel {
                         panel.blocking = Some(TextEdit::default());
                     }
@@ -417,9 +418,9 @@ fn actions(state: &State, panel: &Panel) -> El {
                 }));
             }
             if task.status == Status::Backlog {
-                row_ = row_.child(status("to-today", "Nach Heute", None, Status::Todo));
+                row_ = row_.child(status("to-today", messages::desktop_task_detail_move_to_today(), None, Status::Todo));
             } else {
-                row_ = row_.child(status("to-backlog", "Backlog", Some(&icons::BACKLOG), Status::Backlog));
+                row_ = row_.child(status("to-backlog", messages::labels_status_backlog(), Some(&icons::BACKLOG), Status::Backlog));
             }
         }
     }
@@ -428,17 +429,17 @@ fn actions(state: &State, panel: &Panel) -> El {
 
 fn comments(state: &State, panel: &Panel) -> El {
     let data = state.model.data.as_ref();
-    let filter = panel.extra.author.as_deref().unwrap_or("Alle");
+    let filter = panel.extra.author.as_deref().unwrap_or(messages::nav_all());
     let mut list = col().w_full().gap(14.0).pb(8.0).child(row().w_full().center_y()
-        .child(label("Kommentare", META_STRONG, text_2()).grow(1.0))
+        .child(label(messages::desktop_task_detail_comments(), META_STRONG, text_2()).grow(1.0))
         .child(ghost("comment-filter", filter, None, |state, tx| {
             state.picker = Some(Picker { pick: Pick::PanelAuthor, selected: 0 });
             tx.blur();
         })));
     match &panel.comments {
-        None => return list.child(label("Kommentare werden geladen …", META, text_3())),
+        None => return list.child(label(messages::desktop_task_detail_comments_loading(), META, text_3())),
         Some(comments) if comments.is_empty() => {
-            return list.child(label("Noch keine Kommentare.", META, text_3()));
+            return list.child(label(messages::desktop_task_detail_no_comments(), META, text_3()));
         }
         Some(comments) => {
             for comment in comments.iter().filter(|comment| {
@@ -460,11 +461,11 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
     let name = author
         .map(|a| a.display().to_string())
         .or_else(|| comment.author.clone())
-        .unwrap_or_else(|| "Unbekannt".into());
+        .unwrap_or_else(|| messages::desktop_task_detail_unknown().into());
     let mut head = row().gap(8.0).center_y();
     if agent {
         head = head
-            .child(icon(&icons::SPARK, 10.0, hex(SCHIMMER[0])).label("Agent"))
+            .child(icon(&icons::SPARK, 10.0, hex(SCHIMMER[0])).label(messages::labels_weight_easy_hint()))
             .child(label(name, MONO.lh(18.0), text_1()));
     } else {
         head = head.child(label(name, META_STRONG, text_1()));
@@ -482,7 +483,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
             .radius(14.0)
             .fill(Color::WHITE.alpha(0.05))
             .border(1.0, hex(SCHIMMER[1]).alpha(0.4))
-            .child(label(if resolved { "Vorschlag · erledigt" } else { "Vorschlag" }, EYEBROW, hex(SCHIMMER[0])))
+            .child(label(if resolved { messages::desktop_task_detail_suggestion_resolved() } else { messages::desktop_task_detail_suggestion() }, EYEBROW, hex(SCHIMMER[0])))
             .child(patch_view(comment.patch.as_ref(), task));
         if !resolved {
             if let Some(id) = comment.id.clone() {
@@ -490,10 +491,10 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
                 card = card.child(
                     row()
                         .gap(8.0)
-                        .child(ghost(&format!("apply-{id}"), "Übernehmen", Some(&icons::CHECK), move |s: &mut State, tx| {
+                        .child(ghost(&format!("apply-{id}"), messages::desktop_task_detail_accept(), Some(&icons::CHECK), move |s: &mut State, tx| {
                             s.submit(Edit::Suggestion(apply_task.clone(), id.clone(), true), Submitted::None, tx)
                         }))
-                        .child(ghost(&format!("dismiss-{drop_id}"), "Verwerfen", None, move |s: &mut State, tx| {
+                        .child(ghost(&format!("dismiss-{drop_id}"), messages::desktop_task_detail_discard(), None, move |s: &mut State, tx| {
                             s.submit(Edit::Suggestion(drop_task.clone(), drop_id.clone(), false), Submitted::None, tx)
                         })),
                 );
@@ -524,17 +525,17 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
 pub fn patch_view(patch: Option<&Value>, task: &Task) -> El {
     let mut list = col().w_full().gap(8.0);
     let Some(fields) = patch.and_then(Value::as_object) else {
-        return list.child(label("Änderung an der Aufgabe", BODY, text_2()));
+        return list.child(label(messages::desktop_task_detail_task_change(), BODY, text_2()));
     };
     let base = fields.get("base").and_then(Value::as_object);
     for (key, value) in fields.iter().filter(|(k, _)| k.as_str() != "base") {
         let name = match key.as_str() {
-            "title" => "Titel",
-            "body" => "Beschreibung",
-            "priority" => "Priorität",
-            "weight" => "Gewicht",
-            "dueOn" => "Fällig",
-            "project" => "Projekt",
+            "title" => messages::errors_field_timeline_title(),
+            "body" => messages::errors_field_timeline_body(),
+            "priority" => messages::desktop_task_detail_priority(),
+            "weight" => messages::labels_field_weight(),
+            "dueOn" => messages::labels_field_due(),
+            "project" => messages::labels_field_project(),
             other => other,
         };
         let show = |v: Option<&Value>| match v {
@@ -568,7 +569,7 @@ pub fn patch_view(patch: Option<&Value>, task: &Task) -> El {
 }
 
 /// The question on a task, first in the sheet: one click answers it, closes the sheet and says
-/// where the answer went. "Etwas anderes" puts the caret in the comment field, which sends on
+/// where the answer went. messages::desktop_task_detail_different_answer() puts the caret in the comment field, which sends on
 /// Enter. The server takes one option per task (`task.answer`), so there is no multiple choice.
 fn answers(state: &State, task: &Task) -> Option<El> {
     if let Some(answer) = &task.answer {
@@ -588,7 +589,7 @@ fn answers(state: &State, task: &Task) -> Option<El> {
     {
         return None;
     }
-    let mut list = col().key("panel-answers").w_full().gap(6.0).child(label("Frage an dich", META_STRONG, text_2()));
+    let mut list = col().key("panel-answers").w_full().gap(6.0).child(label(messages::desktop_task_detail_question(), META_STRONG, text_2()));
     for (index, option) in options.iter().take(4).enumerate() {
         let answered = task.clone();
         let value = option.clone();
@@ -626,7 +627,7 @@ fn answers(state: &State, task: &Task) -> Option<El> {
         row()
             .key("panel-answer-other")
             .role("button")
-            .label("Etwas anderes")
+            .label(messages::desktop_task_detail_different_answer())
             .focusable(true)
             .press_on_return()
             .w_full()
@@ -639,8 +640,8 @@ fn answers(state: &State, task: &Task) -> Option<El> {
             .border_dash(4.0, 4.0)
             .hover_fill(fill_1())
             .on_press_tx(|_: &mut State, tx| tx.focus("comment-input", true))
-            .child(label("Etwas anderes …", BODY, text_2()).grow(1.0))
-            .child(label("als Kommentar, Enter sendet", META, text_3())),
+            .child(label(messages::desktop_task_detail_different_answer_placeholder(), BODY, text_2()).grow(1.0))
+            .child(label(messages::desktop_task_detail_comment_answer_hint(), META, text_3())),
     );
     Some(list)
 }
