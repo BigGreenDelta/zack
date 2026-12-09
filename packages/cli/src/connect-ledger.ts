@@ -20,6 +20,7 @@ import {
   type ParseError,
   parseTree,
 } from "jsonc-parser";
+import { parse as parseToml } from "smol-toml";
 import { directory, saveJson } from "./client.ts";
 import type { Harness } from "./hook-events.ts";
 import type { StandingIdentity } from "./standing-block.ts";
@@ -129,8 +130,21 @@ export async function connectFilePath(path: string) {
   }
 }
 
-async function writeLocal(path: string, value: string | null) {
+function validateConfig(path: string, value: string | null) {
+  if (value === null) return;
+  if (path.endsWith(".toml")) parseToml(value);
+  if (path.endsWith(".json") || path.endsWith(".jsonc")) tree(value, path);
+}
+
+async function writeLocal(
+  path: string,
+  value: string | null,
+  expected: string | null,
+) {
+  validateConfig(path, value);
   if (value === null) {
+    if ((await readLocal(path)) !== expected)
+      throw new Error(`Configuration changed: ${path}`);
     await rm(path, { force: true });
     return;
   }
@@ -142,6 +156,8 @@ async function writeLocal(path: string, value: string | null) {
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, value, { flag: "wx", mode });
+    if ((await readLocal(path)) !== expected)
+      throw new Error(`Configuration changed: ${path}`);
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
@@ -172,6 +188,7 @@ export class ConnectFiles {
     // The receipt contains offsets, hashes and whitespace, never old config values.
     if (original.trim()) throw new Error(`Cannot safely edit ${path}.`);
     const after = applyEdits(before ?? "", [edit]);
+    validateConfig(path, after);
     const entry: Entry = {
       id,
       path,
@@ -186,7 +203,7 @@ export class ConnectFiles {
     };
     this.ledger.entries.push(entry);
     await saveConnectLedger(this.ledger);
-    await writeLocal(path, after);
+    await writeLocal(path, after, before);
     return "added" as const;
   }
 
@@ -207,14 +224,44 @@ export class ConnectFiles {
     path: string,
     content: string,
     atStart = false,
+    replace = false,
   ): Promise<InstallState> {
     path = await connectFilePath(path);
     const raw = await readLocal(path);
-    if (this.previous(id, path, raw)) return "kept";
+    if (this.previous(id, path, raw)) {
+      const entry = this.ledger.entries.find(
+        (item) => item.path === path && item.id === id,
+      );
+      const range = entry && raw !== null && textRange(raw, entry);
+      if (!entry || !range || raw === null) return "kept";
+      if (digest(content) === entry.hash) return "current";
+      if (!replace) return "kept";
+      await this.replaceOwned(entry, raw, range.offset, entry.length, content);
+      return "added";
+    }
     const offset = atStart
       ? Number(raw?.startsWith("\uFEFF") ?? false)
       : (raw?.length ?? 0);
     return this.place(id, path, raw, { offset, length: 0, content });
+  }
+
+  async insertGeneratedToml(
+    id: string,
+    path: string,
+    before: string,
+    after: string,
+  ) {
+    path = await connectFilePath(path);
+    let offset = 0;
+    while (offset < before.length && before[offset] === after[offset]) offset++;
+    const length = after.length - before.length;
+    if (length <= 0 || before.slice(offset) !== after.slice(offset + length))
+      throw new Error("Codex reformatted the configuration.");
+    return this.place(id, path, before, {
+      offset,
+      length: 0,
+      content: after.slice(offset, offset + length),
+    });
   }
 
   async json(
@@ -238,7 +285,40 @@ export class ConnectFiles {
       return "current";
     if (!array && node && entryHash(getNodeValue(node)) === hash)
       return "current";
-    if (this.previous(id, path, original)) return "kept";
+    if (this.previous(id, path, original)) {
+      const entry = this.ledger.entries.find(
+        (item) => item.id === id && item.path === path,
+      );
+      if (!entry?.json || original === null) return "kept";
+      if (JSON.stringify(entry.json.path) !== JSON.stringify(at)) {
+        if (node && (node.type !== "array" || !array)) return "kept";
+        for (let count = 1; count < at.length; count++) {
+          const parent = findNodeAtLocation(parsed, at.slice(0, count));
+          if (parent && parent.type !== "object") return "kept";
+        }
+        await this.remove((candidate) => candidate === entry);
+        if (this.ledger.entries.includes(entry)) return "kept";
+        return this.json(id, path, at, value, array);
+      }
+      if (!node) return "kept";
+      const item = array
+        ? node.children?.find(
+            (child) => entryHash(getNodeValue(child)) === entry.json?.hash,
+          )
+        : entryHash(getNodeValue(node)) === entry.json.hash
+          ? node
+          : undefined;
+      if (!item) return "kept";
+      await this.replaceOwned(
+        entry,
+        raw,
+        item.offset,
+        item.length,
+        JSON.stringify(value),
+        hash,
+      );
+      return "added";
+    }
     if (!array && node)
       return entryHash(getNodeValue(node)) === hash ? "current" : "kept";
     if (array && node && node.type !== "array")
@@ -297,11 +377,12 @@ export class ConnectFiles {
             entry.before === null
               ? null
               : `${before ?? ""}${entry.original}${after ?? ""}`,
+            raw,
           );
           messages.push(`Removed ${entry.id} from ${entry.path}.`);
         } else if (
           entry.json
-            ? await removeJson(raw, entry)
+            ? await removeJson(raw, entry, messages)
             : await removeText(raw, entry)
         ) {
           messages.push(`Removed ${entry.id} from ${entry.path}.`);
@@ -333,20 +414,63 @@ export class ConnectFiles {
     const inserted = raw
       .slice(offset, offset + entry.length)
       .replace(old, replacement);
-    const next =
-      raw.slice(0, offset) + inserted + raw.slice(offset + entry.length);
-    entry.offset = offset;
-    entry.length = inserted.length;
-    entry.bytes = Buffer.byteLength(inserted);
-    entry.hash = digest(inserted);
-    entry.after = digest(next);
-    // Update before/after for a file with surrounding edits as well.
-    entry.before =
-      next === inserted && entry.before === null
-        ? null
-        : digest(next.slice(0, offset) + next.slice(offset + inserted.length));
-    await writeLocal(path, next);
+    await this.replaceOwned(entry, raw, offset, entry.length, inserted);
+  }
+
+  private async replaceOwned(
+    entry: Entry,
+    raw: string,
+    offset: number,
+    length: number,
+    value: string,
+    jsonHash?: string,
+  ) {
+    const next = raw.slice(0, offset) + value + raw.slice(offset + length);
+    validateConfig(entry.path, next);
+    const exact = digest(raw) === entry.after;
+    const updated = { ...entry };
+    if (!exact) updated.after = "";
+    if (exact) {
+      updated.length += value.length - length;
+      const inserted = next.slice(entry.offset, entry.offset + updated.length);
+      updated.hash = digest(inserted);
+      updated.bytes = Buffer.byteLength(inserted);
+      updated.after = digest(next);
+    } else if (!entry.json) {
+      // Text entries can still be removed by their insertion hash after a move.
+      updated.offset = offset;
+      updated.length = value.length;
+      updated.bytes = Buffer.byteLength(value);
+      updated.hash = digest(value);
+    }
+    if (entry.json && jsonHash) {
+      const created =
+        entry.json.created &&
+        findNodeAtLocation(tree(next, entry.path), entry.json.created);
+      const oldCreated =
+        entry.json.created &&
+        findNodeAtLocation(tree(raw, entry.path), entry.json.created);
+      updated.json = {
+        ...entry.json,
+        hash: jsonHash,
+        createdHash:
+          created &&
+          oldCreated &&
+          entryHash(getNodeValue(oldCreated)) === entry.json.createdHash
+            ? entryHash(getNodeValue(created))
+            : entry.json.createdHash,
+      };
+    }
+    const index = this.ledger.entries.indexOf(entry);
+    this.ledger.entries[index] = updated;
     await saveConnectLedger(this.ledger);
+    try {
+      await writeLocal(entry.path, next, raw);
+    } catch (error) {
+      this.ledger.entries[index] = entry;
+      await saveConnectLedger(this.ledger);
+      throw error;
+    }
   }
 }
 
@@ -377,11 +501,21 @@ async function removeText(raw: string, entry: Entry) {
   if (!range) return false;
   const next =
     raw.slice(0, range.offset) + raw.slice(range.offset + entry.length);
-  await writeLocal(entry.path, next || (entry.before === null ? null : ""));
+  await writeLocal(
+    entry.path,
+    next || (entry.before === null ? null : ""),
+    raw,
+  );
   return true;
 }
 
-async function removeJson(raw: string, entry: Entry) {
+function separator(raw: string, from: number, to: number) {
+  const match = /,|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g;
+  for (const token of raw.slice(from, to).matchAll(match))
+    if (token[0] === ",") return from + token.index;
+}
+
+async function removeJson(raw: string, entry: Entry, messages: string[]) {
   const json = entry.json;
   if (!json) return false;
   const parsed = tree(raw, entry.path);
@@ -406,8 +540,31 @@ async function removeJson(raw: string, entry: Entry) {
           index === undefined
         ? json.path
         : [...json.path, index];
-  const next = applyEdits(raw, modify(raw, target, undefined, {}));
-  await writeLocal(entry.path, next);
+  const children = node.children ?? [];
+  const item = index === undefined ? undefined : children[index];
+  const nextSibling = index === undefined ? undefined : children[index + 1];
+  let next: string;
+  if (item && index !== undefined && target.length > json.path.length) {
+    // Remove the element and one separator, leaving unrelated comments intact.
+    const previous = children[index - 1];
+    const end = item.offset + item.length;
+    const delimiter = previous
+      ? separator(raw, previous.offset + previous.length, item.offset)
+      : nextSibling
+        ? separator(raw, end, nextSibling.offset)
+        : separator(raw, end, node.offset + node.length - 1);
+    const edits = [{ offset: item.offset, length: item.length, content: "" }];
+    if (delimiter !== undefined)
+      edits.push({ offset: delimiter, length: 1, content: "" });
+    next = applyEdits(raw, edits);
+  } else {
+    next = applyEdits(raw, modify(raw, target, undefined, {}));
+  }
+  await writeLocal(entry.path, next, raw);
+  if (nextSibling && entry.id.startsWith("hook codex "))
+    messages.push(
+      "Review later Codex hooks again in /hooks if removing Zack shifted their trust entries.",
+    );
   return true;
 }
 

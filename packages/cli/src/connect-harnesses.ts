@@ -1,10 +1,12 @@
-import { spawn } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import { findNodeAtLocation, parseTree } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-import { profile } from "./client.ts";
+import { directory, profile } from "./client.ts";
 import {
   type ConnectFiles,
   ledgerEntryPresent,
@@ -66,6 +68,45 @@ export async function bridgeCommand() {
   };
 }
 
+const cursorPermissions = () => join(cursorHome(), "permissions.json");
+export const cursorMcpAdvice = "Allow Zack once in Cursor.";
+export async function cursorHasFileAllowlist() {
+  const raw = await readLocal(cursorPermissions());
+  return (
+    !!raw &&
+    findNodeAtLocation(parseTree(raw), ["mcpAllowlist"])?.type === "array"
+  );
+}
+
+async function codexAddMcp(
+  files: ConnectFiles,
+  id: string,
+  path: string,
+  raw: string,
+  wanted: Awaited<ReturnType<typeof bridgeCommand>>,
+) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(join(directory, "codex-mcp-"));
+  try {
+    const config = join(staging, "config.toml");
+    await writeFile(config, raw, { mode: 0o600 });
+    await promisify(execFile)(
+      "codex",
+      ["mcp", "add", "zack", "--", wanted.command, ...wanted.args],
+      {
+        env: { ...process.env, CODEX_HOME: staging },
+        timeout: 5000,
+      },
+    );
+    const updated = await readLocal(config);
+    if (!updated)
+      throw new Error("Codex did not produce an MCP configuration.");
+    return await files.insertGeneratedToml(id, path, raw, updated);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
 type McpState = {
   harness: Harness;
   state: "added" | "current" | "kept" | "failed";
@@ -81,21 +122,39 @@ export async function installMcp(
     const id = `${harness} MCP`;
     let state: McpState["state"];
     if (harness === "codex") {
+      const raw = (await readLocal(path)) ?? "";
       const current = (
-        parseToml((await readLocal(path)) ?? "") as {
-          mcp_servers?: { zack?: typeof wanted };
-        }
+        parseToml(raw) as { mcp_servers?: { zack?: typeof wanted } }
       ).mcp_servers?.zack;
-      state = current
-        ? JSON.stringify(current.args) === JSON.stringify(wanted.args) &&
-          current.command === wanted.command
-          ? "current"
-          : "kept"
-        : await files.insertText(
-            id,
-            path,
-            `\n\n# zack connect: MCP\n[mcp_servers.zack]\ncommand = ${JSON.stringify(wanted.command)}\nargs = ${JSON.stringify(wanted.args)}\n`,
-          );
+      if (
+        current?.command === wanted.command &&
+        JSON.stringify(current.args) === JSON.stringify(wanted.args)
+      ) {
+        state = "current";
+      } else {
+        const stanza = `\n\n# zack connect: MCP\n[mcp_servers.zack]\ncommand = ${JSON.stringify(wanted.command)}\nargs = ${JSON.stringify(wanted.args)}\n`;
+        if (current && !files.ledger.entries.some((entry) => entry.id === id))
+          state = "kept";
+        else {
+          let appendable = true;
+          if (!current) {
+            try {
+              parseToml(raw + stanza);
+            } catch {
+              appendable = false;
+            }
+          }
+          state = appendable
+            ? await files.insertText(
+                id,
+                path,
+                stanza,
+                false,
+                raw.includes("# zack connect: MCP"),
+              )
+            : await codexAddMcp(files, id, path, raw, wanted);
+        }
+      }
     } else {
       state = await files.json(
         id,
@@ -106,10 +165,12 @@ export async function installMcp(
     }
     // Allow only the bridge just configured. A pre-existing server called
     // "zack" could be a different tool with its own permission requirements.
-    if (state !== "kept" && harness === "cursor")
+    const cursorAllow =
+      harness === "cursor" && (await cursorHasFileAllowlist());
+    if (state !== "kept" && cursorAllow)
       await files.json(
         "Cursor MCP allowlist",
-        join(cursorHome(), "permissions.json"),
+        cursorPermissions(),
         ["mcpAllowlist"],
         "zack:*",
         true,
@@ -122,12 +183,19 @@ export async function installMcp(
         "mcp(zack/*)",
         true,
       );
-    return { harness, state, detail: path };
+    return {
+      harness,
+      state,
+      detail:
+        harness === "cursor" && !cursorAllow
+          ? `${path}. ${cursorMcpAdvice}`
+          : path,
+    };
   } catch {
     return {
       harness,
       state: "failed",
-      detail: `Could not update ${path}. Check the file syntax and permissions.`,
+      detail: `Could not update ${path}. Check the file syntax and permissions.${harness === "codex" ? " Use codex mcp add to register the Zack bridge." : ""}`,
     };
   }
 }
@@ -163,9 +231,9 @@ export function hookEntries(harness: Harness): HookEntry[] {
       event !== "session-start"
         ? undefined
         : harness === "claude-code"
-          ? "startup|resume|clear|compact"
+          ? "startup|resume|clear|compact|fork"
           : harness === "codex"
-            ? "startup|resume|compact"
+            ? "startup|resume|clear|compact|fork"
             : undefined;
     const group =
       harness === "cursor"
@@ -229,11 +297,18 @@ export async function installHooks(files: ConnectFiles, harness: Harness) {
     const toml = parseToml((await readLocal(config)) ?? "") as {
       hooks?: { state?: Record<string, unknown> };
     };
-    if (toml.hooks?.state?.[hook.key]) continue;
+    const trustId = `hook codex trust ${id}`;
+    if (
+      toml.hooks?.state?.[hook.key] &&
+      !files.ledger.entries.some((entry) => entry.id === trustId)
+    )
+      continue;
     await files.insertText(
-      `hook codex trust ${id}`,
+      trustId,
       config,
       `\n\n# zack connect: trust\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`,
+      false,
+      true,
     );
   }
   return codexTrust(await codexHooks(), hooks, actual);

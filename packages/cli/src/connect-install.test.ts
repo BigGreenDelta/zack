@@ -11,6 +11,26 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { harnesses } from "./hook-events.ts";
 import { standingBlock } from "./standing-block.ts";
 
+const race = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
+      await fs.writeFile(...args);
+      if (
+        race.path &&
+        typeof args[0] === "string" &&
+        args[0].startsWith(`${race.path}.`) &&
+        args[0].endsWith(".tmp")
+      ) {
+        await fs.writeFile(race.path, '{"theme":"changed concurrently"}');
+        race.path = "";
+      }
+    },
+  };
+});
+
 let home: string;
 const identity = {
   url: "https://zack.example.test",
@@ -70,10 +90,9 @@ it("installs all five formats and restores every pre-existing file byte for byte
     ".claude/CLAUDE.md",
     `\uFEFF${"Personal instructions\r\n".repeat(150)}Last line has no newline`,
   );
-  await fixture(
-    ".claude/settings.json",
-    '{ "hooks":{"Stop":[{"hooks":[{"type":"command","command":"old"}]}]}, "other": true }\n',
-  );
+  const settings =
+    '{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]}}';
+  await fixture(".claude/settings.json", settings);
   await fixture(
     ".claude.json",
     '{ "mcpServers": {"demo":{"command":"fixture","env":{"SECRET":"private-fixture-value"}}} }',
@@ -119,6 +138,11 @@ it("installs all five formats and restores every pre-existing file byte for byte
   ).not.toContain("private-fixture-value");
   await installConnection(identity, [...harnesses]);
   expect(await harnessFiles()).toEqual(installed);
+  await fixture(
+    ".claude/settings.json",
+    (installed.get(".claude/settings.json") ?? "").replace('"dark"', '"light"'),
+  );
+  before.set(".claude/settings.json", settings.replace('"dark"', '"light"'));
   await removeConnection();
   expect(await harnessFiles()).toEqual(before);
 }, 30_000);
@@ -168,4 +192,150 @@ it("leaves room for an international identity within the standing block budget",
       }),
     ),
   ).toBeLessThanOrEqual(1536);
+});
+
+it("leaves Cursor account permissions alone and rewrites Zack-owned entries on profile or handle changes", async () => {
+  const { installConnection, inspectConnection, removeConnection } =
+    await import("./connect-install.ts");
+  const { hookEntries } = await import("./connect-harnesses.ts");
+  const initial = await installConnection(identity, [
+    "cursor",
+    "claude-code",
+    "codex",
+  ]);
+  expect(
+    initial.mcp.find(({ harness }) => harness === "cursor")?.detail,
+  ).toContain("Allow Zack once in Cursor");
+  expect((await harnessFiles()).has(".cursor/permissions.json")).toBe(false);
+  expect(
+    (await inspectConnection(["cursor"])).find(({ name }) => name === "cursor")
+      ?.detail,
+  ).toContain("Allow Zack once in Cursor");
+  expect(
+    hookEntries("codex").find(({ id }) => id === "session-start")?.group,
+  ).toMatchObject({ matcher: expect.stringContaining("clear|compact|fork") });
+  expect(
+    hookEntries("claude-code").find(({ id }) => id === "session-start")?.group,
+  ).toMatchObject({ matcher: expect.stringContaining("fork") });
+  vi.stubEnv("ZACK_PROFILE", "other");
+  await installConnection(
+    { ...identity, handle: "new-agent", url: "https://new.example.test" },
+    ["claude-code"],
+  );
+  await installConnection(
+    { ...identity, handle: "renamed", url: "https://new.example.test" },
+    ["claude-code"],
+  );
+  const updated = await harnessFiles();
+  expect(updated.get(".claude/CLAUDE.md")).toContain("@renamed");
+  expect(updated.get(".claude/settings.json")).toContain("--profile other");
+  expect(updated.get(".claude/settings.json")).not.toContain(
+    "--profile default",
+  );
+  expect(updated.get(".codex/config.toml")).toContain('"other"');
+  expect(
+    JSON.parse(
+      await readFile(
+        join(home, ".config/zack/hook-identity-other.json"),
+        "utf8",
+      ),
+    ),
+  ).toEqual({ handle: "renamed" });
+  await writeFile(join(home, ".config/zack/hook-identity-other.json"), "{}");
+  expect(
+    (await inspectConnection(["claude-code"])).find(
+      ({ name }) => name === "claude-code",
+    )?.detail,
+  ).toContain("hook identity missing");
+  await removeConnection();
+  expect((await harnessFiles()).get(".claude/CLAUDE.md")).toBeUndefined();
+});
+
+it("validates Codex inline TOML before writing and reports later positional trust entries", async () => {
+  const { installConnection, removeConnection } = await import(
+    "./connect-install.ts"
+  );
+  const original = 'mcp_servers = { other = { command = "o" } }\n';
+  await fixture(".codex/config.toml", original);
+  // No Codex on PATH in this test, so the safe fallback is the manual command.
+  const report = await installConnection(identity, ["codex"]);
+  expect(report.mcp[0]).toMatchObject({
+    state: "failed",
+    detail: expect.stringContaining("codex mcp add"),
+  });
+  expect((await harnessFiles()).get(".codex/config.toml")).toBe(original);
+  const path = ".codex/hooks.json";
+  const config = JSON.parse((await harnessFiles()).get(path) ?? "");
+  const later = { hooks: [{ type: "command", command: "local-command" }] };
+  config.hooks.Stop.push(later);
+  await fixture(path, JSON.stringify(config));
+  expect(await removeConnection()).toContain(
+    "Review later Codex hooks again in /hooks if removing Zack shifted their trust entries.",
+  );
+  expect(
+    JSON.parse(await readFile(join(home, path), "utf8")).hooks.Stop,
+  ).toEqual([later]);
+});
+
+it("updates an unchanged ledger hook definition and keeps its neighboring bytes", async () => {
+  const { ConnectFiles } = await import("./connect-ledger.ts");
+  const path = join(home, ".claude/settings.json");
+  const original =
+    '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]}}';
+  await fixture(".claude/settings.json", original);
+  const files = new ConnectFiles({
+    schema: 1,
+    identity,
+    profile: "default",
+    harnesses: [],
+    skills: [],
+    entries: [],
+  });
+  const hook = {
+    hooks: [
+      { type: "command", command: "zack hook stop claude-code", timeout: 5 },
+    ],
+  };
+  await files.json(
+    "hook claude-code stop",
+    path,
+    ["hooks", "Stop"],
+    hook,
+    true,
+  );
+  await files.json(
+    "hook claude-code stop",
+    path,
+    ["hooks", "Stop"],
+    { ...hook, matcher: "updated" },
+    true,
+  );
+  expect(JSON.parse(await readFile(path, "utf8")).hooks.Stop).toHaveLength(2);
+  expect(await readFile(path, "utf8")).toContain('"matcher":"updated"');
+  await files.json(
+    "hook claude-code stop",
+    path,
+    ["hooks", "SessionStart"],
+    { ...hook, matcher: "moved" },
+    true,
+  );
+  expect(JSON.parse(await readFile(path, "utf8")).hooks.Stop).toHaveLength(1);
+  expect(await readFile(path, "utf8")).toContain('"matcher":"moved"');
+  await files.remove(() => true);
+  expect(await readFile(path, "utf8")).toBe(original);
+});
+
+it("refuses to overwrite a Claude MCP file changed between the read and rename", async () => {
+  const { installConnection } = await import("./connect-install.ts");
+  await fixture(".claude.json", '{"theme":"original"}');
+  race.path = join(home, ".claude.json");
+  try {
+    const report = await installConnection(identity, ["claude-code"]);
+    expect(report.mcp[0].state).toBe("failed");
+    expect(await readFile(join(home, ".claude.json"), "utf8")).toBe(
+      '{"theme":"changed concurrently"}',
+    );
+  } finally {
+    race.path = "";
+  }
 });

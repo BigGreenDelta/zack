@@ -58,9 +58,14 @@ export function eventName(harness: Harness, event: HookEvent) {
   return (modelHooks[harness] as Partial<Record<HookEvent, string>>)[event];
 }
 
-export function shouldSilence(harness: Harness) {
+export function shouldSilence(harness: Harness, cursorVersion?: string) {
   return (
     process.env.ZACK_HOOKS === "off" ||
-    (harness === "claude-code" && !!process.env.CURSOR_AGENT)
+    (harness === "claude-code" &&
+      !!(
+        process.env.CURSOR_VERSION ||
+        cursorVersion ||
+        process.env.CURSOR_AGENT
+      ))
   );
 }

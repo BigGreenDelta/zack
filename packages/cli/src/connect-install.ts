@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { profile, saveJson } from "./client.ts";
 import {
+  cursorHasFileAllowlist,
+  cursorMcpAdvice,
   hookEntries,
   hookPaths,
   inspectCodexTrust,
@@ -30,7 +32,11 @@ import {
   geminiHome,
   type Harness,
 } from "./hook-events.ts";
-import { hookCache } from "./hook-runtime.ts";
+import {
+  hookCache,
+  hookIdentityPath,
+  readHookIdentity,
+} from "./hook-runtime.ts";
 import {
   changeSkillSet,
   type SkillSetClientResult,
@@ -63,7 +69,7 @@ async function applyBlock(files: ConnectFiles, harness: Harness) {
   if (block.state === "damaged")
     return `${path}: damaged Zack markers. Repair the markers and rerun zack connect.`;
   if (block.state === "present") {
-    if (block.version !== standingVersion)
+    if (block.text !== standingBlock(files.ledger.identity))
       await files.replaceBlock(
         path,
         block.text,
@@ -131,27 +137,35 @@ export async function installConnection(
 ) {
   return withConnectLock(async () => {
     const ledger = (await readConnectLedger()) ?? newLedger(identity);
-    if (
-      ledger.profile !== profile() ||
+    const previousProfile = ledger.profile;
+    const changedIdentity =
+      previousProfile !== profile() ||
       ledger.identity.url !== identity.url ||
-      ledger.identity.handle !== identity.handle
-    )
-      throw new Error(
-        "This machine has standing instructions for another Zack connection. Run zack connect --remove before switching.",
-      );
+      ledger.identity.handle !== identity.handle ||
+      ledger.identity.person !== identity.person;
+    if (changedIdentity) {
+      await clearHookCache(profile());
+      if (previousProfile !== profile())
+        await saveJson(hookIdentityPath(previousProfile), {});
+      harnesses = [...new Set([...ledger.harnesses, ...harnesses])];
+    }
+    ledger.profile = profile();
+    ledger.identity = identity;
     const files = new ConnectFiles(ledger);
     ledger.harnesses = [...new Set([...ledger.harnesses, ...harnesses])];
     await saveConnectLedger(ledger);
     const skills = await installSkills(ledger, harnesses);
     const mcp: Awaited<ReturnType<typeof installMcp>>[] = [];
-    const changes: string[] = [];
+    const changes: string[] = changedIdentity
+      ? ["Updated the machine’s standing Zack connection."]
+      : [];
     // The local hooks only need the handle. Authentication stays in the profile.
     const normalized = /^[a-z0-9][a-z0-9-]{0,79}$/.test(identity.handle);
     const brief = join(hookCache(), "brief.json");
     if ((await readLocal(brief))?.includes('"inactive":true'))
       await rm(brief, { force: true });
     if (normalized)
-      await saveJson(join(hookCache(), "identity.json"), {
+      await saveJson(hookIdentityPath(), {
         handle: identity.handle,
       });
     for (const harness of harnesses) {
@@ -193,7 +207,25 @@ export async function updateStandingBlocks() {
           standingBlock(ledger.identity),
         );
     }
+    if (ledger.profile === profile()) {
+      for (const harness of ledger.harnesses) {
+        if (ledger.entries.some(({ id }) => id.startsWith(`hook ${harness} `)))
+          await installHooks(files, harness).catch(() => undefined);
+      }
+    }
   });
+}
+
+async function clearHookCache(name: string) {
+  const cache = join(homedir(), ".cache", "zack", name);
+  for (const entry of await readdir(cache).catch(() => [])) {
+    if (
+      /^(?:identity|brief|names|(?:session|quiet)-[a-f0-9]{64})\.json(?:\.requested)?$/.test(
+        entry,
+      )
+    )
+      await rm(join(cache, entry), { force: true });
+  }
 }
 
 export async function removeConnection(onlyHooks = false) {
@@ -221,15 +253,10 @@ export async function removeConnection(onlyHooks = false) {
         else
           ledger.skills = ledger.skills.filter((entry) => entry.root !== root);
       }
-      const cache = join(homedir(), ".cache", "zack", ledger.profile);
-      for (const entry of await readdir(cache).catch(() => [])) {
-        if (
-          /^(?:identity|brief|names|(?:session|quiet)-[a-f0-9]{64})\.json(?:\.requested)?$/.test(
-            entry,
-          )
-        )
-          await rm(join(cache, entry), { force: true });
-      }
+      await clearHookCache(ledger.profile);
+      if (ledger.entries.length || ledger.skills.length)
+        await saveJson(hookIdentityPath(ledger.profile), {});
+      else await rm(hookIdentityPath(ledger.profile), { force: true });
     }
     await saveConnectLedger(
       onlyHooks || ledger.entries.length || ledger.skills.length
@@ -242,6 +269,7 @@ export async function removeConnection(onlyHooks = false) {
 
 export async function inspectConnection(harnesses: Harness[]) {
   const ledger = await readConnectLedger();
+  const identity = await readHookIdentity(ledger?.profile ?? profile());
   const result = [];
   for (const harness of [
     ...new Set([...harnesses, ...(ledger?.harnesses ?? [])]),
@@ -277,12 +305,17 @@ export async function inspectConnection(harnesses: Harness[]) {
         : installed
           ? "installed"
           : "missing or locally changed";
+    const cursorAdvice =
+      harness === "cursor" &&
+      !(await cursorHasFileAllowlist().catch(() => false));
     const advice =
       harness === "gemini"
         ? "Gemini requires a trusted folder and may ask once to activate the skill."
-        : harness === "claude-code"
-          ? "Interactive sessions require a trusted folder."
-          : undefined;
+        : cursorAdvice
+          ? cursorMcpAdvice
+          : harness === "claude-code"
+            ? "Interactive sessions require a trusted folder."
+            : undefined;
     result.push({
       name: harness,
       advisory: true,
@@ -292,14 +325,19 @@ export async function inspectConnection(harnesses: Harness[]) {
         installed &&
         !trust.startsWith("open") &&
         mcp &&
-        skill,
-      detail: `${info} · hooks ${trust} · skill ${skill ? "present" : "missing"} · MCP ${mcp ? "present" : "missing"}`,
+        skill &&
+        !!identity?.handle,
+      detail: `${info} · hooks ${trust} · skill ${skill ? "present" : "missing"} · MCP ${mcp ? "present" : "missing"}${identity?.handle ? "" : " · hook identity missing"}${cursorAdvice ? ` · ${cursorMcpAdvice}` : ""}`,
       fix:
         block.state === "damaged"
           ? `Repair Zack's markers in ${path}.`
           : trust.startsWith("open")
             ? trust
-            : !installed || !mcp || !skill || block.state === "missing"
+            : !installed ||
+                !mcp ||
+                !skill ||
+                !identity?.handle ||
+                block.state === "missing"
               ? "Run zack connect."
               : advice,
     });

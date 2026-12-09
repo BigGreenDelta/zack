@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
 import { getCredentials, invoke, profile } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { shouldSilence } from "./hook-events.ts";
 
 const harnesses = {
   claude: {
@@ -153,6 +154,7 @@ export async function changeHooks(action: "install" | "remove") {
 }
 
 type Hook = {
+  cursor_version?: string;
   hook_event_name?: string;
   session_id?: string;
   cwd?: string;
@@ -171,6 +173,14 @@ type Hook = {
 
 export async function reportHook(harness: Harness, raw: string) {
   const input: Hook = JSON.parse(raw);
+  if (
+    !input ||
+    shouldSilence(
+      harness === "claude" ? "claude-code" : harness,
+      input.cursor_version,
+    )
+  )
+    return;
   const event = input.hook_event_name;
   if (!input.session_id || !input.cwd || !event) return;
   const isQuestion =
@@ -180,7 +190,7 @@ export async function reportHook(harness: Harness, raw: string) {
   if (!isQuestion && event !== "PermissionRequest" && event !== "Notification")
     return;
 
-  const credential = await getCredentials();
+  const credential = await getCredentials(AbortSignal.timeout(1500));
   if (!credential) return;
   const questions = isQuestion ? input.tool_input?.questions : undefined;
   const single =
