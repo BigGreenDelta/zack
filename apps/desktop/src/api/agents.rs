@@ -162,11 +162,13 @@ pub struct HarnessSession {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionWake {
     pub at: String,
     pub status: String,
     pub kind: String,
-    pub reason: Option<String>,
+    pub reason_code: Option<String>,
+    pub output_path: Option<String>,
 }
 
 /// One agent connection (`connection.list`): who, from where, since when, what it may do.

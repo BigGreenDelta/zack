@@ -1186,13 +1186,25 @@ const get = defineOp({
   summary: "Get task details, links and five latest comments.",
   kind: "read",
   positional: ["id"],
-  input: byId,
-  async handler(ctx, { id }) {
+  input: byId.extend({ waitCursor: z.boolean().optional() }),
+  async handler(ctx, { id, waitCursor }) {
     const task = await getTask(ctx, id);
     const areas = await readAreas(ctx.db);
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
+        // The answer and the addressed cursor must come from the same SQL snapshot.
+        ...(waitCursor && {
+          answerCursor: sql<number | null>`(
+          select max(${s.agentSignal.cursor}) from ${s.agentSignal}
+          where ${s.agentSignal.agentId} = ${ctx.actor.id} and ${s.agentSignal.taskId} = ${s.task.id}
+          and ${s.agentSignal.kind} = 'task' and case when ${s.task.answer} is not null
+            then ${s.agentSignal.message} like 'task.answer ·%'
+            else ${s.task.status} in ('done','trash') and
+              ${s.agentSignal.message} like ('task.status · {"status":"' || ${s.task.status} || '"%')
+          end
+        )`.mapWith(Number),
+        }),
         assigneeName: assignee.name,
         assigneeRemovedAt: assignee.removedAt,
         creatorName: creator.name,

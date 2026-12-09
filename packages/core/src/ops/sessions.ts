@@ -15,7 +15,7 @@ import { forbidden } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
 
-import { receiveSessionSignals } from "./session-delivery.ts";
+import { receiveSessionSignals, recordReceipt } from "./session-delivery.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 const touch = defineOp({
@@ -33,7 +33,7 @@ const touch = defineOp({
     ]),
     session: identifier,
     machine: z.string().min(1).max(255),
-    cwd: z.string().min(1).max(4096),
+
     thread: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/)
@@ -78,12 +78,9 @@ const touch = defineOp({
     const batch = receive
       ? await receiveSessionSignals.run(ctx, { session: row.id, mode: receive })
       : undefined;
-    if (receive === "stop" && batch?.id && input.state !== "busy") {
-      await ctx.db
-        .update(harnessSession)
-        .set({ state: "busy" })
-        .where(eq(harnessSession.id, row.id));
-    }
+    // A hook can time out after the HTTP response and before stdout reaches the harness.
+    if (batch?.id)
+      await recordReceipt.run(ctx, { batch: batch.id, status: "uncertain" });
     return { ...row, waiting: waiting?.id ?? null, batch };
   },
 });
@@ -108,6 +105,7 @@ export async function visibleSessions(ctx: OpContext) {
           isNull(agentConnection.expiresAt),
           gt(agentConnection.expiresAt, ctx.now.toISOString()),
         ),
+        sql`${harnessSession.harness} <> 'listener'`,
         gt(harnessSession.lastSeen, cutoff),
       ),
     )
@@ -132,10 +130,28 @@ export async function visibleSessions(ctx: OpContext) {
         .orderBy(desc(sessionWake.at))
         .limit(100)
     : [];
+  const reasonCodes: Record<string, string> = {
+    "Waking disabled": "disabled",
+    "Hop limit": "hops",
+    "Daily wake limit": "daily",
+    "Session wake limit": "interval",
+  };
   return rows.map(({ session, taskNum }) => ({
     taskNum,
     ...session,
-    wakes: receipts.filter((row) => row.sessionId === session.id).slice(0, 5),
+    wakes: receipts
+      .filter((row) => row.sessionId === session.id)
+      .slice(0, 5)
+      .map((row) => ({
+        ...row,
+        reasonCode: (row.reason && reasonCodes[row.reason]) || row.status,
+        outputPath:
+          row.reason &&
+          !reasonCodes[row.reason] &&
+          (row.reason.startsWith("/") || /^[A-Za-z]:[\\/]/.test(row.reason))
+            ? row.reason
+            : null,
+      })),
   }));
 }
 
@@ -189,6 +205,11 @@ export async function recordSessionSubjects(
       if (change.entity === "task") taskId = change.id;
       if (typeof change.after?.taskId === "string")
         taskId = change.after.taskId;
+      if (
+        change.entity === "key_lease" &&
+        typeof change.after?.batchId === "string"
+      )
+        subjects.add(change.after.batchId);
       if (change.entity === "task" || change.entity === "request")
         subjects.add(change.id);
       if (typeof change.after?.taskId === "string")

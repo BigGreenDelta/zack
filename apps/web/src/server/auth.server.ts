@@ -417,9 +417,14 @@ async function replaceDeviceGrant(
     transaction.events.push(...audit.events);
     await dropClientGrants(db, old.clientId, owner.userId);
   }
+  // Keep the original credentials and bindings usable until token exchange commits.
+  await db
+    .update(schema.harnessSession)
+    .set({ connectionId: row.id, state: "replacing" })
+    .where(eq(schema.harnessSession.connectionId, old.id));
   await db
     .update(schema.agentConnection)
-    .set({ issuedAt: new Date().toISOString() })
+    .set({ issuedAt: new Date().toISOString(), wakeEnabled: old.wakeEnabled })
     .where(eq(schema.agentConnection.id, row.id));
 }
 

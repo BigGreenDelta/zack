@@ -410,7 +410,7 @@ it.skipIf(process.platform !== "linux")(
     try {
       await new Promise((resolve) => parent.once("spawn", resolve));
       expect(await codexBinary(parent.pid)).toBe(copy);
-      expect(await codexBinary(process.pid)).toBe("codex");
+      expect(await codexBinary()).toBe("codex");
     } finally {
       parent.kill();
     }

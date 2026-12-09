@@ -142,21 +142,51 @@ async function registeredSession(
 export async function forwardFocusedAnswer(
   credentials: Credentials,
   focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
-  result: unknown,
+  result: NonNullable<Awaited<ReturnType<typeof waitForAnswer>>>,
   signal: AbortSignal,
+  print: () => void,
 ) {
   const target = await registeredSession(credentials, focused.resume?.session);
-  if (!target) return focused.resume?.(result, signal);
+  const followUps =
+    "followUps" in result && !("answer" in result)
+      ? result.followUps
+      : undefined;
   const batch = (await invoke(credentials, "session.receive", {
-    session: target.id,
+    session: target?.id,
     mode: "wait",
     [focused.family]: focused.id,
+    focus:
+      focused.family === "task"
+        ? "answer" in result && result.answer
+          ? "task-answer"
+          : "task-end"
+        : followUps?.length
+          ? "follow-up"
+          : "outcome",
+    cursors:
+      "answerCursor" in result
+        ? result.answerCursor
+          ? [result.answerCursor]
+          : []
+        : followUps?.map((item) => item.cursor),
   })) as OpOutput<"session.receive">;
-  if (!batch.id) {
-    if (!batch.known) await focused.resume?.(result, signal);
-    return;
-  }
-  await focused.resume?.(result, signal);
+  if (!batch.id) return;
+  const handed = (await invoke(credentials, "session.receipt", {
+    batch: batch.id,
+    status: "handed",
+  })) as OpOutput<"session.receipt">;
+  if (!handed.accepted) return;
+  const complete =
+    !followUps ||
+    followUps.every((item) =>
+      batch.events.some((event) => event.cursor === item.cursor),
+    );
+  if (complete) print();
+  else process.stdout.write(JSON.stringify(batch.events) + "\n");
+  await focused.resume?.(
+    { events: batch.events, ...(complete && { result }) },
+    signal,
+  );
   await invoke(credentials, "session.receipt", {
     batch: batch.id,
     status: "delivered",
@@ -205,30 +235,43 @@ export async function waitForAgent(
     const saved = since === "last" ? await readJson(path) : undefined;
     let cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
     const deliver = async (batch: Delivery) => {
-      if (target) {
-        const claim = (await invoke(credentials, "session.receive", {
-          session: target.id,
-          mode: "wait",
-          cursors: batch.events.map((event) => event.cursor),
-        })) as OpOutput<"session.receive">;
-        const claimed = new Set(claim.events.map((event) => event.cursor));
-        const events = batch.events.filter((event) =>
-          claimed.has(event.cursor),
-        );
-        if (events.length) {
-          await print({ ...batch, events });
-          await invoke(credentials, "session.receipt", {
-            batch: claim.id,
-            status: "delivered",
-          });
-        }
-        await saveJson(path, { cursor: batch.cursor });
-        cursor = batch.cursor;
-        return !!events.length;
+      const claim = (await invoke(credentials, "session.receive", {
+        session: target?.id,
+        mode: "wait",
+        cursors: batch.events.map((event) => event.cursor),
+      })) as OpOutput<"session.receive">;
+      const claimed = new Map(
+        claim.events.map((event) => [event.cursor, event]),
+      );
+      const events = batch.events.flatMap((event) => {
+        const receipt = claimed.get(event.cursor);
+        return receipt
+          ? [
+              {
+                ...event,
+                sender: receipt.sender,
+                possiblySeen: receipt.possiblySeen,
+              },
+            ]
+          : [];
+      });
+      // A bounded claim may represent only a prefix of the polled page.
+      const through = events.at(-1)?.cursor ?? batch.cursor;
+      if (events.length) {
+        const handed = (await invoke(credentials, "session.receipt", {
+          batch: claim.id,
+          status: "handed",
+        })) as OpOutput<"session.receipt">;
+        if (!handed.accepted) return false;
+        await print({ ...batch, cursor: through, events });
+        await invoke(credentials, "session.receipt", {
+          batch: claim.id,
+          status: "delivered",
+        });
       }
-      await print(batch);
-      await saveJson(path, { cursor: batch.cursor });
-      return true;
+      await saveJson(path, { cursor: through });
+      cursor = through;
+      return !!events.length;
     };
     if (saved?.pending && (await deliver(saved.pending))) return;
 
@@ -371,10 +414,7 @@ export async function waitForAnswer(
                 answerCode: row.question.generatedCopy.answer,
               }),
               answerText: row.answerText,
-              ...(row.followUps && {
-                followUp: row.followUp,
-                followUps: row.followUps,
-              }),
+
               verdict: row.verdict,
               evidence: row.evidence,
               credentialRef: row.credentialRef,
@@ -383,6 +423,7 @@ export async function waitForAnswer(
         } else {
           const row = (await invoke(credentials, "task.get", {
             id,
+            waitCursor: true,
           })) as OpOutput<"task.get">;
           subject = row.id;
           if (
@@ -393,6 +434,7 @@ export async function waitForAnswer(
           )
             return {
               id: row.num,
+              answerCursor: row.answerCursor,
               status: row.answer ? "completed" : "canceled",
               answer: row.selections ?? row.answer,
             };

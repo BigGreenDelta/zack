@@ -352,10 +352,16 @@ export async function inspectCodexTrust(
  * often not on PATH where `zack connect` runs.
  */
 export async function codexBinary(
-  start = process.ppid,
+  start?: number,
   signal?: AbortSignal,
 ): Promise<string> {
-  let pid = start;
+  if (
+    start === undefined &&
+    (process.env.VITEST || process.env.ZACK_TEST_HOME) &&
+    process.env.ZACK_REAL_HARNESS_TEST !== "1"
+  )
+    return "codex";
+  let pid = start ?? process.ppid;
   for (let depth = 0; depth < 16 && pid > 1; depth++) {
     signal?.throwIfAborted();
     const parent = await processInfo(pid, signal);

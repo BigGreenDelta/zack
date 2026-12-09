@@ -852,9 +852,9 @@ pub fn connections(state: &State) -> El {
                     .children(session.task_num.map(|n| line(format!("Z-{n}"))))
                     .children(session.wakes.iter().map(|wake| {
                         let mut summary = messages::agents_connect_wake(
-                            &wake.at, &wake.kind, &wake.status,
+                            &wake.at, &wake.kind, wake.reason_code.as_ref().unwrap_or(&wake.status),
                         );
-                        if let Some(reason) = &wake.reason {
+                        if let Some(reason) = &wake.output_path {
                             summary.push_str(" · ");
                             summary.push_str(reason);
                         }

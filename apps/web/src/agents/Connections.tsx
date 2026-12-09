@@ -44,7 +44,8 @@ type Connection = {
       at: string;
       kind: string;
       status: string;
-      reason: string | null;
+      reasonCode: string;
+      outputPath: string | null;
     }[];
   }[];
   hooks: Partial<Record<string, HookState>>;
@@ -138,13 +139,13 @@ export function Connections() {
                   </span>
                   {session.taskNum ? ` · Z-${session.taskNum}` : ""}
                   {session.wakes?.map((wake) => (
-                    <p key={wake.id} title={wake.reason ?? undefined}>
+                    <p key={wake.id}>
                       {t("agentsConnect.wake", {
                         at: format.clock(wake.at),
                         kind: wake.kind,
-                        status: wake.status,
+                        status: wake.reasonCode ?? wake.status,
                       })}
-                      {wake.reason ? ` · ${wake.reason}` : ""}
+                      {wake.outputPath ? ` · ${wake.outputPath}` : ""}
                     </p>
                   ))}
                 </div>

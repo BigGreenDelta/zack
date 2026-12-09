@@ -1022,7 +1022,8 @@ it("delivers the fallback and late answer once each in order", async () => {
     });
   expect(await receipts()).toHaveLength(2);
   await callOp(ctx(owner, 21), "run.cancel", { id: run.id });
-  expect(await receipts()).toHaveLength(0);
+  // The same agent can still have an interactive session after this run ends.
+  expect(await receipts()).toHaveLength(2);
 });
 
 it("resumes a suspended session on its assignee's human comment", async () => {

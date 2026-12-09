@@ -256,16 +256,12 @@ export async function invokeOpWithEvents(
   const own = input as Record<string, unknown> | null;
   const aboutItself =
     !!ctx.connectionId &&
-    (name === "session.touch" ||
-      name === "session.receive" ||
-      name === "session.receipt" ||
-      (own?.id === ctx.connectionId &&
-        (name === "connection.revoke" ||
-          (name === "connection.update" &&
-            Object.keys(own).every(
-              (key) =>
-                key === "id" || key === "capabilities" || key === "hooks",
-            )))));
+    own?.id === ctx.connectionId &&
+    (name === "connection.revoke" ||
+      (name === "connection.update" &&
+        Object.keys(own).every(
+          (key) => key === "id" || key === "capabilities" || key === "hooks",
+        )));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {
     if (ctx.deadline) remainingTime(ctx.deadline);
