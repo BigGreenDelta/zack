@@ -469,7 +469,7 @@ impl Http {
                 .get(format!("{}{path}", self.config.url))
                 .send()
                 .and_then(reqwest::blocking::Response::error_for_status)
-                .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))
+                .map_err(|_| ApiError::offline())
         };
         Ok(match page {
             AgentsPage::Prompt => {

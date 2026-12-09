@@ -351,7 +351,7 @@ impl Backend for Mock {
         }
         #[cfg(test)]
         if self.offline {
-            return Err(ApiError::local("Zack ist gerade nicht erreichbar."));
+            return Err(ApiError::offline());
         }
         #[cfg(test)]
         self.calls.push((op.to_string(), body.clone()));
@@ -776,7 +776,7 @@ impl Backend for Mock {
     fn upload(&mut self, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Uploaded> {
         #[cfg(test)]
         if self.offline {
-            return Err(ApiError::local("Zack ist gerade nicht erreichbar."));
+            return Err(ApiError::offline());
         }
         if bytes.len() > 10 * 1024 * 1024 {
             return Err(validation("Dateien dürfen höchstens 10 MB groß sein."));
