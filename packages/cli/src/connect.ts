@@ -265,7 +265,9 @@ export type LoginResult =
       code: string;
       expiresAt: string;
       fresh: boolean;
-    };
+    }
+  | { state: "expired" }
+  | { state: "declined" };
 type Actor = {
   handle: string;
   name?: string;
@@ -315,9 +317,6 @@ async function pairWithCode(url: string, code: string, name: string) {
 export const agentProfile = (name: string) =>
   name === "default" ? "agent" : `${name.slice(0, 58)}-agent`;
 
-export const humanLine = (link: string) =>
-  `Bitte bestätige mich in Zack: ${link}`;
-
 /**
  * Connects this installation: uses a working credential, finishes an
  * approval in progress, or starts one. `wait` is how long to wait for the
@@ -331,7 +330,9 @@ export async function login(options: {
   /** Return a new approval link at once instead of waiting for it. */
   printFirst?: boolean;
   restart?: boolean;
-  onPending?: (pending: Pending, fresh: boolean) => void;
+  /** Only redeem the saved request. Never create a replacement. */
+  resume?: boolean;
+  onPending?: (pending: Pending, fresh: boolean) => Promise<void>;
   /** Remembered until the approval: where to start, what it can do. */
   start?: string;
   can?: string[];
@@ -374,30 +375,43 @@ export async function login(options: {
     };
     await writeProfile(saved);
   }
-  if (existing && !options.restart) return { ...existing, already: true };
-  const installed = runningHarness()
-    ? []
-    : await detectHarnesses().catch(() => []);
-  const harness =
-    runningHarness() ?? (installed.length === 1 ? installed[0] : null);
-  const name =
-    options.name ??
-    `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}`;
-  if (options.code) return pairWithCode(url, options.code, name);
-  let pending =
-    saved.url === url && saved.pending && saved.pending.expiresAt > Date.now()
-      ? saved.pending
-      : undefined;
+  let pending = saved.url === url ? saved.pending : undefined;
+  if (existing && !options.restart && !(options.resume && pending))
+    return { ...existing, already: true };
   let fresh = false;
-  if (!pending) {
+  if (!options.resume && pending && pending.expiresAt <= Date.now())
+    pending = undefined;
+  if (options.code || (!pending && !options.resume)) {
+    const installed = runningHarness()
+      ? []
+      : await detectHarnesses().catch(() => []);
+    const harness =
+      runningHarness() ?? (installed.length === 1 ? installed[0] : null);
+    const name =
+      options.name ??
+      `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}`;
+    if (options.code) return pairWithCode(url, options.code, name);
     pending = await startDevice(url, name, options.level ?? "work");
     fresh = true;
   }
-  options.onPending?.(pending, fresh);
-  const deadline = Date.now() + options.wait * 1000;
-  const interval = pending.interval;
+  if (!pending) return { state: "expired" };
+  const deviceCode = pending.deviceCode;
+  const clearPending = async () => {
+    const latest = await readProfile();
+    if (latest.pending?.deviceCode === deviceCode)
+      await writeProfile({ ...latest, pending: undefined });
+  };
+  if (Date.now() < pending.expiresAt) await options.onPending?.(pending, fresh);
+  const deadline = Math.min(
+    Date.now() + options.wait * 1000,
+    pending.expiresAt,
+  );
+  const interval = pending.interval * 1000;
   for (;;) {
-    // A fresh request cannot be approved yet; skip the first round trip.
+    if (Date.now() >= pending.expiresAt) {
+      await clearPending();
+      return { state: "expired" };
+    }
     if (!fresh) {
       const result = await poll(url, pending);
       if (result.state === "approved") {
@@ -409,25 +423,18 @@ export async function login(options: {
           );
         return connected;
       }
-      if (result.state === "denied") {
-        await writeProfile({ ...(await readProfile()), pending: undefined });
-        throw new RemoteError(
-          "forbidden",
-          "Your human declined this connection in Zack.",
-          "Do not retry on your own; ask your human whether to connect.",
-        );
-      }
-      if (result.state === "expired") {
-        pending = await startDevice(url, name, options.level ?? "work");
-        fresh = true;
-        options.onPending?.(pending, true);
-        continue;
+      if (result.state !== "pending") {
+        await clearPending();
+        return { state: result.state === "denied" ? "declined" : "expired" };
       }
     }
     if (fresh && options.printFirst) break;
-    if (Date.now() + interval * 1000 > deadline) break;
+    const now = Date.now();
+    const nextPoll = Math.min(now + interval, pending.expiresAt);
+    if (nextPoll > deadline) break;
+    const delay = Math.max(0, nextPoll - now);
     fresh = false;
-    await new Promise((resolve) => setTimeout(resolve, interval * 1000));
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   return {
     state: "pending",
@@ -782,6 +789,8 @@ export const connectFlags = (args: string[]) => {
     level?: Level;
     wait?: number;
     restart: boolean;
+    resume?: boolean;
+    open?: boolean;
     start?: string;
     can: string[];
     code?: string;
@@ -821,6 +830,8 @@ export const connectFlags = (args: string[]) => {
         "Pass the code as ZACK_PAIRING_CODE=zp_… before the command, so it stays out of process arguments.",
       );
     else if (flag === "--new") options.restart = true;
+    else if (flag === "--resume") options.resume = true;
+    else if (flag === "--open") options.open = true;
     else if (flag === "--no-runner") options.runner = false;
     else throw new Usage(`Unknown option ${flag}.`);
   }
@@ -837,5 +848,7 @@ export const connectFlags = (args: string[]) => {
       );
     options.code = found;
   }
+  if (options.resume && (options.restart || options.code))
+    throw new Usage("--resume only continues an existing browser approval.");
   return options;
 };

@@ -4,10 +4,10 @@ import { profile } from "./client.ts";
 import {
   type connectFlags,
   finishConnect,
-  humanLine,
   login,
   PairingRefused,
 } from "./connect.ts";
+import { openBrowser } from "./local.ts";
 import { manualText } from "./standing-block.ts";
 
 const accessText: Record<string, string> = {
@@ -34,24 +34,37 @@ export async function connectCommand(
   json: boolean,
 ) {
   const tty = !!process.stdout.isTTY && !!process.stdin.isTTY;
+  const followup = `zack ${command} --resume${flags.runner ? "" : " --no-runner"}`;
   let result: Awaited<ReturnType<typeof login>>;
+  let browserOpened = false;
   try {
     result = await login({
       ...flags,
-      wait: flags.wait ?? (tty ? 600 : 100),
-      // Agent harnesses show output only after exit: hand over the link first.
+      wait: flags.wait ?? (flags.resume ? 20 : tty ? 600 : 20),
+      // A buffered shell must exit before its caller can show the link.
       printFirst: !tty && flags.wait === undefined,
-      onPending(pending, fresh) {
-        if (json) return;
-        const code = `${pending.userCode.slice(0, 4)}-${pending.userCode.slice(4)}`;
-        if (tty)
+      async onPending(pending, fresh) {
+        if (
+          !flags.resume &&
+          flags.open &&
+          !json &&
+          !process.env.SSH_CONNECTION &&
+          (process.platform !== "linux" ||
+            process.env.DISPLAY ||
+            process.env.WAYLAND_DISPLAY)
+        ) {
+          // Only hand an HTTP(S) URL to the operating system.
+          const link = URL.parse(pending.verificationUri);
+          if (link && ["http:", "https:"].includes(link.protocol)) {
+            browserOpened = await openBrowser(link.href, 2_000).then(
+              () => true,
+              () => false,
+            );
+          }
+        }
+        if (tty && !json && (fresh || !flags.resume))
           process.stderr.write(
-            `Open this link and approve the connection:\n  ${pending.verificationUri}\n  Code ${code}\nWaiting …\n`,
-          );
-        else if (!fresh || flags.wait)
-          // Visible even if the harness stops this command while it waits.
-          process.stderr.write(
-            `Waiting for approval at ${pending.verificationUri} (code ${code}) …\n`,
+            `Open this link to approve the connection:\n  ${pending.verificationUri}\n`,
           );
       },
     });
@@ -76,27 +89,45 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
     process.exitCode = 2;
     return;
   }
+  if (result.state === "expired" || result.state === "declined") {
+    const message =
+      result.state === "expired"
+        ? "The Zack approval link expired or is no longer available. Paste the setup prompt again for a new link."
+        : "The Zack connection was declined.";
+    console.log(
+      json
+        ? JSON.stringify({
+            ok: false,
+            data: { state: result.state, tellHuman: message },
+            summary: message,
+            next: [],
+          })
+        : `${message} Tell your human once and stop.`,
+    );
+    process.exitCode = 2;
+    return;
+  }
   if (result.state === "pending") {
-    const message = humanLine(result.link);
+    const message = flags.resume
+      ? "Still waiting for Zack approval."
+      : `Approve the connection in Zack: ${result.link}`;
     if (json)
       console.log(
         JSON.stringify({
           ok: false,
           data: { ...result, tellHuman: message },
-          summary: "Waiting for your human to approve the connection.",
-          next: [`zack ${command}`],
+          summary: message,
+          next: [followup],
         }),
       );
+    else if (flags.resume)
+      console.log(
+        `${message} Run \`${followup}\` again until connected or the link expires.`,
+      );
     else
-      console.log(`NOT CONNECTED YET. Your human approves this connection in Zack.
-
-Send your human exactly this, then end your turn and wait for their reply:
-
-  ${message}
-  (Code ${result.code}, gültig bis ${clock(result.expiresAt)})
-
-When they answer, run \`zack ${command}\` again. It finishes the setup (or waits up to 100 s).
-Never ask your human for a password, API key or code.`);
+      console.log(`${message}
+${browserOpened ? "Opened the approval page in a browser. " : ""}Valid until ${clock(result.expiresAt)}.
+Show the link in a progress message now, then run \`${followup}\` immediately. Continue in the same turn; browser approval is the only action your human needs to take.`);
     process.exitCode = 10;
     return;
   }
