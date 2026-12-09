@@ -105,6 +105,7 @@ async function projectView(ctx: RunContext, project: Project) {
   };
 }
 
+import { fieldLimits } from "../text-limits.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
 
 const fields = {
@@ -131,7 +132,12 @@ const fields = {
     .describe("Money budget in cents, owner only."),
   budgetMonthly: z.boolean().optional().describe("Reset budgets monthly."),
   note: z.string().max(2000).nullable().optional().describe("Project note."),
-  name: z.string().trim().min(1).max(120).describe("Project name."),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(fieldLimits.projectName)
+    .describe("Project name."),
   tier: z.enum(s.tier.enumValues).describe("Project tier."),
   parent: projectRef.nullable().optional().describe("Parent project slug."),
   focus: z

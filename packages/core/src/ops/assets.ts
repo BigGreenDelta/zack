@@ -11,6 +11,7 @@ import {
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext } from "./define.ts";
 import {
   date,
@@ -46,12 +47,16 @@ const ratings = {
   confidence: rating.optional().describe("Confidence from 1 to 5."),
 };
 const details = {
-  title: line(120, "Asset name."),
-  summary: line(240, "One-line summary.")
+  title: line(fieldLimits.assetTitle, "Asset name."),
+  summary: line(fieldLimits.assetSummary, "One-line summary.")
     .or(z.literal(""))
     .optional()
     .describe("One-line summary; an empty string clears it."),
-  notes: z.string().max(8000).optional().describe("Markdown notes."),
+  notes: z
+    .string()
+    .max(fieldLimits.assetNotes)
+    .optional()
+    .describe("Markdown notes."),
   tags: z.array(line(40, "Tag.")).max(20).optional(),
   status: status.optional(),
   project: projectRef
@@ -60,13 +65,13 @@ const details = {
     .describe("A product's project slug; null unlinks it."),
   relationship: z
     .string()
-    .max(500)
+    .max(fieldLimits.assetLine)
     .nullable()
     .optional()
     .describe("How you know this contact."),
   useFor: z
     .string()
-    .max(500)
+    .max(fieldLimits.assetLine)
     .nullable()
     .optional()
     .describe("What this contact can help with."),
@@ -76,7 +81,7 @@ const details = {
     .describe("Date you were last in touch."),
   expectedEffect: z
     .string()
-    .max(500)
+    .max(fieldLimits.assetLine)
     .nullable()
     .optional()
     .describe("Expected impact of this lever."),
@@ -197,7 +202,7 @@ const metric = defineOp({
   positional: ["id", "label", "value"],
   input: z.strictObject({
     id: recordId,
-    label: line(60, "Metric name."),
+    label: line(fieldLimits.metricLabel, "Metric name."),
     value: z.number().describe("For metric, the measured number."),
     at: date.optional(),
   }),
@@ -219,7 +224,7 @@ const filters = z.strictObject({
   kind: kind.optional(),
   status: status.optional(),
   tag: line(40, "Exact tag.").optional(),
-  query: line(200, "Search portfolio text.").optional(),
+  query: line(fieldLimits.assetQuery, "Search portfolio text.").optional(),
   project: projectRef.optional(),
 });
 function listAssets(

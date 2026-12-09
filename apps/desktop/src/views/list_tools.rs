@@ -259,7 +259,6 @@ pub fn trash(state: &State) -> El {
                         )
                         .min_w(0.0)
                         .grow(1.0)
-                        .max_len(1500)
                         .on_edit(|state: &mut State| &mut state.lists.restore.as_mut().unwrap().1)
                         .on_submit(State::restore_task),
                     )

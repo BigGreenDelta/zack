@@ -8,6 +8,7 @@ import {
   keyLease,
 } from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, slug } from "./fields.ts";
 import { rotationReminder } from "./key-rotation.ts";
@@ -167,7 +168,7 @@ export const variable = storedVariable.refine(
   "This name is reserved for the system (like PATH, HOME or ZACK_…). Choose another name, like SPEECH_KEY.",
 );
 const metadata = {
-  purpose: requestLine(160),
+  purpose: requestLine(fieldLimits.keyPurpose),
   variables: z.array(variable).min(1).max(100),
   machines: z.array(slug).max(100),
   rotationUrl: z

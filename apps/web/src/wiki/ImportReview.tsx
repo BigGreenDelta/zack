@@ -260,7 +260,6 @@ export function ImportReview() {
                               <Textarea
                                 value={editingEntry.text}
                                 rows={2}
-                                maxLength={1500}
                                 onChange={(e) =>
                                   setEditingEntry({
                                     ...editingEntry,

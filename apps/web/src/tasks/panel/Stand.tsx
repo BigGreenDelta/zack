@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useRef, useState } from "react";
 import { op } from "../../lib/api";
 import { Button } from "../../ui/Button";
@@ -72,7 +73,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
             onChange={(value) =>
               setDraft((current) => ({
                 ...current,
-                [key]: value.slice(0, 300),
+                [key]: value.slice(0, fieldLimits.standLine),
               }))
             }
             onCancel={() => setOpen(false)}
@@ -81,7 +82,7 @@ export function TaskStand({ task }: { task: TaskDetail }) {
       ))}
       <FieldMessage>
         {save.isError
-          ? "Füll alle fünf Zeilen aus, jede höchstens 300 Zeichen."
+          ? `Füll alle fünf Zeilen aus, jede höchstens ${fieldLimits.standLine} Zeichen.`
           : null}
       </FieldMessage>
       <div className="flex gap-2">
@@ -194,7 +195,7 @@ function StandLine({
         id={id}
         value={value}
         placeholder={hint}
-        maxLength={300}
+        maxLength={fieldLimits.standLine}
         required
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {

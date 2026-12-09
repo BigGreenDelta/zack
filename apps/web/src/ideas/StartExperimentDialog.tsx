@@ -336,7 +336,9 @@ function StartExperimentBody({
               <span className="font-mono text-[11.5px] text-text-3">
                 +{step.dayOffset}T
               </span>
-              <span className="min-w-0 flex-1 text-text">{step.title}</span>
+              <span className="min-w-0 flex-1 break-words text-text">
+                {step.title}
+              </span>
               <span className="shrink-0 text-[12px] text-text-3">
                 {playbookAssigneeLabel[step.defaultAssignee]}
               </span>

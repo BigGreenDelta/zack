@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -361,7 +362,7 @@ function Form({
               type="password"
               autoComplete="new-password"
               spellCheck={false}
-              maxLength={8192}
+              maxLength={fieldLimits.credential}
               placeholder="Wert einfügen"
               onPaste={(event) => onPaste(event, "value")}
               onChange={(event) => {
@@ -401,7 +402,7 @@ function Form({
         <div className="flex gap-2 max-sm:flex-col">
           <Input
             value={fresh.name}
-            maxLength={60}
+            maxLength={fieldLimits.slug}
             placeholder="Name, z. B. Staging"
             aria-label="Name der neuen Sammlung"
             onChange={(event) =>
@@ -411,7 +412,7 @@ function Form({
           />
           <Input
             value={fresh.purpose}
-            maxLength={160}
+            maxLength={fieldLimits.keyPurpose}
             placeholder="Wofür, z. B. Sprach- und Suchtests"
             aria-label="Wofür die Sammlung ist"
             onChange={(event) =>
