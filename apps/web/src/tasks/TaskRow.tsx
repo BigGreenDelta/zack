@@ -9,9 +9,8 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
-import { isRepeatedRowClick, useSwipe } from "../ui/useSwipe";
+import { useSwipe } from "../ui/useSwipe";
 import { TaskRunStatus } from "./AgentRuns";
-import { useTaskActions } from "./actions";
 import { sideKey } from "./labels";
 import {
   type Actor,
@@ -48,7 +47,7 @@ export function TaskCheck({
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
-        if (!isRepeatedRowClick(event.detail)) onClick?.();
+        if (event.detail <= 1) onClick?.();
       }}
       className="relative z-10 -m-2 grid size-[38px] shrink-0 place-items-center rounded-full outline-none focus-visible:outline-solid max-sm:-m-2 max-sm:size-11 max-sm:[--ring:26px] pointer-coarse:-m-2 pointer-coarse:size-11"
     >
@@ -75,6 +74,7 @@ export type TaskRowProps = {
   timingActors?: Actor[];
   onOpen: (task: TaskCard) => void;
   onCheck: (task: TaskCard) => void;
+  onBacklog?: (task: TaskCard) => void;
   /** One-click keep for expiring backlog rows. */
   onExtend?: (task: TaskCard) => void;
   onHover?: (task: TaskCard) => void;
@@ -102,6 +102,7 @@ export const TaskRow = memo(function TaskRow({
   timingActors,
   onOpen,
   onCheck,
+  onBacklog,
   onExtend,
   onHover,
   actions,
@@ -155,13 +156,12 @@ export const TaskRow = memo(function TaskRow({
   const params = new URLSearchParams(search);
   params.set("t", String(task.num));
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
-  const taskActions = useTaskActions();
   const canSwipe = !draft && !done && task.status !== "trash";
   const swipe = useSwipe(
     (direction) => {
       if (!canSwipe) return;
       if (direction === "right") onCheck(task);
-      else if (task.status !== "backlog") void taskActions.toBacklog(task);
+      else if (task.status !== "backlog") onBacklog?.(task);
     },
     () => setMenu("sheet"),
   );
@@ -192,7 +192,7 @@ export const TaskRow = memo(function TaskRow({
       )}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the row delegates gestures to its keyboard-accessible link, check and menu. */}
       <div
-        {...swipe.handlers}
+        {...(onBacklog && swipe.handlers)}
         style={
           swipe.offset
             ? {
@@ -229,7 +229,8 @@ export const TaskRow = memo(function TaskRow({
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
-          "group relative touch-pan-y grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
+          "group relative grid min-h-[52px] grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3.5 rounded-card py-1.5 pr-3 pl-4 transition-[background-color] duration-150 ease-out select-none max-sm:min-h-[64px] max-sm:grid-cols-[28px_minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-x-3 max-sm:rounded-[18px] max-sm:py-2.5 max-sm:pr-1.5 max-sm:pl-3.5",
+          onBacklog && "[touch-action:pan-y_pinch-zoom]",
           // Urgency lights the row from its edge.
           high &&
             !selected &&
@@ -275,7 +276,7 @@ export const TaskRow = memo(function TaskRow({
                 return;
               event.preventDefault();
               if (
-                !isRepeatedRowClick(event.detail) &&
+                event.detail <= 1 &&
                 (!event.detail || !window.getSelection()?.toString())
               )
                 onOpen(task);

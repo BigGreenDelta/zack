@@ -7,10 +7,6 @@ import {
   useState,
 } from "react";
 
-export function isRepeatedRowClick(detail: number) {
-  return detail > 1;
-}
-
 type Direction = "left" | "right";
 export function swipeDirection(
   dx: number,

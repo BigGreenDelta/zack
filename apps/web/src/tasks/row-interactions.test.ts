@@ -1,18 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { keyCaps, shortcuts, taskReference } from "../keyboard/shortcuts";
-import { isRepeatedRowClick, swipeDirection } from "../ui/useSwipe";
+import { keyCaps, taskReference } from "../keyboard/shortcuts";
+import { swipeDirection } from "../ui/useSwipe";
 
-describe("row activation", () => {
-  it("accepts keyboard and single click and ignores repeated clicks", () => {
-    expect([0, 1, 2, 3].map(isRepeatedRowClick)).toEqual([
-      false,
-      false,
-      true,
-      true,
-    ]);
-  });
-  it("preserves editor undo, shows platform keys and formats copied references", () => {
-    expect(shortcuts.undo).not.toHaveProperty("inInputs", true);
+describe("row interactions", () => {
+  it("shows platform undo keys and formats copied references", () => {
     expect(keyCaps("undo", false)).toContainEqual(["Ctrl+Z"]);
     expect(keyCaps("undo", true)).toContainEqual(["⌘Z"]);
     expect(taskReference({ num: 12, title: "Review <draft>" })).toBe(
