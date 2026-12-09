@@ -284,6 +284,8 @@ impl State {
             Pick::Priority(task.clone())
         } else if hit(self, event, tx, "task.project") {
             Pick::Project(task.clone())
+        } else if crate::plan::plannable(task) && hit(self, event, tx, "task.plan") {
+            Pick::Plan(task.clone())
         } else {
             return false;
         };

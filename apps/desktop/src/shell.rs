@@ -37,6 +37,8 @@ pub enum TaskCommand {
     Due,
     /// Due on a day the palette's query named.
     DueOn(String),
+    /// The plan picker: the day the task is on the list.
+    Plan,
     /// To a person the palette's query named.
     AssignTo(String),
 }
@@ -82,6 +84,9 @@ pub fn task_commands(task: &Task, panel_open: bool) -> Vec<(&'static str, TaskCo
         list.push(("Als erledigt markieren", Command::Status(Status::Done)));
         list.push(("Auf morgen setzen", Command::Tomorrow));
         list.push(("Fällig setzen …", Command::Due));
+        if crate::plan::plannable(task) {
+            list.push(("Für Tag einplanen …", Command::Plan));
+        }
         list.push(("Zuweisen …", Command::Assign));
         list.push(if task.blocker.is_some() {
             ("Blocker aufheben", Command::Block)
@@ -169,6 +174,7 @@ impl State {
             }
             TaskCommand::AssignTo(handle) => return self.submit(Edit::Assign(task, Some(handle)), Submitted::None, tx),
             TaskCommand::Due => Pick::Due(task),
+            TaskCommand::Plan => Pick::Plan(task),
             TaskCommand::Assign => Pick::Assign(task),
             TaskCommand::Priority => Pick::Priority(task),
             TaskCommand::Project => Pick::Project(task),

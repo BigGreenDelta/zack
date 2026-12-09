@@ -483,6 +483,27 @@ fn toggle(player: &Player) {
     }
 }
 
+/// Record until stopped, then have the server write it down (`dictate.rs`). The recording is
+/// a temporary file that is gone when this returns; the demo writes down invented words.
+pub(crate) fn dictate(
+    stop: &AtomicU8,
+    demo: bool,
+    config: Option<&Config>,
+    meter: impl Fn(usize, f32),
+    recorded: impl Fn(),
+) -> Result<String, String> {
+    let recording = record(stop, demo, meter)?;
+    recorded();
+    if demo {
+        return Ok(crate::dictate::DEMO_TEXT.into());
+    }
+    let config = config.ok_or("Zack ist gerade nicht erreichbar.")?;
+    let file = upload(config, &recording.path, "Diktat.wav".into(), recording.mime)?;
+    api::Http::waiting(config.clone(), Duration::from_secs(90))
+        .and_then(|http| http.transcribe(&file))
+        .map_err(|error| error.one_line())
+}
+
 fn record(stop: &AtomicU8, demo: bool, meter: impl Fn(usize, f32)) -> Result<Attachment, String> {
     let config = AudioInputConfig::new(RATE as u32, 1);
     let (stream, feeder) = if demo {

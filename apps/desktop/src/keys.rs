@@ -121,6 +121,7 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "task.assign", keys: &["a"], label: "Zuweisen", group: Group::Aufgabe, scope: Scope::Keys },
     Binding { id: "task.priority", keys: &["p"], label: "Priorität", group: Group::Aufgabe, scope: Scope::Keys },
     Binding { id: "task.project", keys: &["[Shift]+#"], label: "Projekt", group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.plan", keys: &["d"], label: "Für Tag einplanen", group: Group::Aufgabe, scope: Scope::Keys },
     Binding { id: "task.today", keys: &["h"], label: "In Heute holen", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.extend", keys: &["v"], label: "Verlängern", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.drop", keys: &["w"], label: "Weg damit", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
