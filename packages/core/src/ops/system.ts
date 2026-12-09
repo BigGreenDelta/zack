@@ -47,7 +47,7 @@ import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
 import { renderManual } from "../manual.ts";
-import { eventVisible } from "../meetings/visibility.ts";
+import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
@@ -110,6 +110,7 @@ import {
 } from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
+import { searchPassages } from "./search-passages.ts";
 import {
   listTasks,
   moveDraft,
@@ -207,7 +208,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
       names: z
         .boolean()
         .optional()
-        .describe("Also list known project, person, asset and page names."),
+        .describe("List project, person, agent, asset, page names too."),
     }),
     async handler(ctx, { since, project, topic, task, maxTokens, names }) {
       // The brief only reads, so it is built outside the workspace write lock.
@@ -515,6 +516,36 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
     },
   });
 
+/**
+ * Platforms that bring this agent's person's meetings with something in
+ * them: a connection that is on, and a meeting of theirs that arrived through
+ * it with text. A connection alone says nothing about this person's calls.
+ */
+async function recordedBy(ctx: OpContext) {
+  const rows = await ctx.db
+    .selectDistinct({ provider: s.meeting.provider })
+    .from(s.meeting)
+    .innerJoin(
+      s.meetingConnection,
+      and(
+        eq(s.meetingConnection.provider, s.meeting.provider),
+        eq(s.meetingConnection.enabled, true),
+      ),
+    )
+    .where(
+      and(
+        eq(s.meeting.ownerId, ctx.actor.ownerId ?? ctx.actor.id),
+        inArray(s.meeting.provider, ["google", "slack"]),
+        ne(s.meeting.state, "empty"),
+        liveMeeting,
+      ),
+    );
+  return rows
+    .map(({ provider }) => provider)
+    .filter((provider) => provider === "google" || provider === "slack")
+    .sort();
+}
+
 /** The agent's manual (manual.ts) for this workspace as it is now. */
 async function agentManual(
   ctx: OpContext,
@@ -538,7 +569,9 @@ async function agentManual(
     : [];
   return renderManual({
     handle: ctx.actor.handle,
+    name: ctx.actor.name,
     person: person ?? null,
+    recordedBy: live.areas.meetings ? await recordedBy(ctx) : [],
     now: ctx.now,
     tz: timezone(ctx),
     has: (operation) => names.has(operation),
@@ -559,9 +592,10 @@ async function agentManual(
 
 /**
  * What Zack knows by name, for a hook that notices them in a prompt: open
- * projects, people, assets and wiki pages (areas that are on), each with
- * the reference that opens it. At most primeNameLimit; pages last, most
- * recently changed first.
+ * projects, people, the other agents, assets and wiki pages (areas that are
+ * on), each with the reference that opens it. An agent is named like a
+ * person, so a note that hands work to one can be resolved. At most
+ * primeNameLimit; pages last, most recently changed first.
  */
 async function knownNames(ctx: OpContext, areas: AreaState) {
   const [projects, people, assets, pages] = await Promise.all([
@@ -571,16 +605,20 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
       .where(isNull(s.project.archivedAt))
       .orderBy(s.project.sort, s.project.name),
     ctx.db
-      .select({ name: s.actor.name, handle: s.actor.handle })
+      .select({
+        name: s.actor.name,
+        handle: s.actor.handle,
+        kind: s.actor.kind,
+      })
       .from(s.actor)
       .where(
         and(
-          eq(s.actor.kind, "human"),
+          ne(s.actor.id, ctx.actor.id),
           isNull(s.actor.disabledAt),
           isNull(s.actor.removedAt),
         ),
       )
-      .orderBy(s.actor.name),
+      .orderBy(s.actor.kind, s.actor.name),
     areas.asse
       ? ctx.db
           .select({ name: s.asset.title, ref: s.asset.id })
@@ -600,9 +638,9 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
   ]);
   return [
     ...projects.map((row) => ({ ...row, kind: "project" as const })),
-    ...people.map(({ name, handle }) => ({
+    ...people.map(({ name, handle, kind }) => ({
       name,
-      kind: "person" as const,
+      kind: kind === "agent" ? ("agent" as const) : ("person" as const),
       ref: `@${handle}`,
     })),
     ...assets.map((row) => ({ ...row, kind: "asset" as const })),
@@ -615,7 +653,7 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
 const search = defineOp({
   name: "search",
   summary:
-    "Search tasks, projects, pages, people and timeline entries in enabled areas.",
+    "Search tasks, projects, pages, people, timeline and sources; passages carry source and date.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -638,12 +676,15 @@ const search = defineOp({
         : sql`false`;
     const ideaTitle = searchLike(s.idea.title, query);
     const areas = await readAreas(ctx.db);
-    const memory = await searchMemory(ctx, {
-      query,
-      limit: max,
-      includeArchived,
-      project,
-    });
+    const [memory, passages] = await Promise.all([
+      searchMemory(ctx, { query, limit: max, includeArchived, project }),
+      searchPassages(ctx, {
+        query,
+        project,
+        includeArchived,
+        wiki: areas.wiki,
+      }),
+    ]);
     // Ideas, portfolio and people belong to no project.
     const timelineTitle = searchLike(s.timelineEntry.title, query);
     const [ideas, portfolio, actors, timeline] = await Promise.all([
@@ -805,6 +846,9 @@ const search = defineOp({
       };
     });
     return {
+      // The paragraphs that answer the query, with source and date; the
+      // lists below name the records.
+      passages,
       tasks: memory.tasks,
       projects: memory.projects,
       docs: areas.wiki ? memory.docs : [],

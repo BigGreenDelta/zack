@@ -31,6 +31,30 @@ function scriptClock() {
   return (user + system) / 1000;
 }
 
+/** CLI shortcuts an agent carries over into Code Mode, as the call that exists. */
+const shortcuts: Record<string, string> = {
+  "zack.task.done":
+    'zack.task.status({ id: "Z-12", status: "done", note: "<one line of proof>" })',
+  "zack.task.start": 'zack.task.status({ id: "Z-12", status: "doing" })',
+  "zack.task.todo": 'zack.task.status({ id: "Z-12", status: "todo" })',
+  "zack.task.add": 'zack.task.create({ title: "…" })',
+  "zack.task.comment": 'zack.comment.add({ id: "Z-12", text: "…" })',
+};
+
+/** What a program called that is no operation, and what it can call. */
+function unknownOperation(name: string, methods: ReadonlyMap<string, unknown>) {
+  const shortcut = shortcuts[name];
+  if (shortcut) return `${name} is not an operation. Use ${shortcut}.`;
+  const group = name.slice(0, name.lastIndexOf("."));
+  const siblings = [...methods.keys()]
+    .filter((key) => key.startsWith(`${group}.`))
+    .map((key) => key.slice(group.length + 1))
+    .filter((key) => !key.includes("."));
+  if (!siblings.length) return `${name} is not an operation.`;
+  const listed = siblings.slice(0, 30).join(", ");
+  return `${name} is not an operation. ${group} has: ${listed}${siblings.length > 30 ? ", …" : ""}.`;
+}
+
 export async function executeCode(
   source: string,
   providers: CodeProvider[],
@@ -125,7 +149,7 @@ export async function executeCode(
       }
       const operation = vm.getString(name);
       if (!methods.has(operation)) {
-        fail("program", "Unknown operation.");
+        fail("program", unknownOperation(operation, methods));
         return vm.undefined;
       }
       try {
@@ -175,14 +199,27 @@ export async function executeCode(
             node[leaf] = async (input = {}) =>
               parse(await call(name, stringify(input)));
           }
-          function freeze(node) {
-            for (const value of Object.values(node)) {
-              if (typeof value === "object") freeze(value);
+          // A name that is no operation still reaches the host, which says
+          // which call exists instead of a bare "is not a function".
+          const plain = new Set(["then", "toJSON", "toString", "valueOf", "constructor"]);
+          function freeze(node, path) {
+            for (const [key, value] of Object.entries(node)) {
+              if (typeof value === "object") node[key] = freeze(value, path + "." + key);
             }
-            return Object.freeze(node);
+            return new Proxy(Object.freeze(node), {
+              get(target, key) {
+                if (typeof key !== "string" || key in target || plain.has(key))
+                  return target[key];
+                const name = path + "." + key;
+                return async () => {
+                  call(name, "{}");
+                  throw new TypeError(name + " is not an operation.");
+                };
+              },
+            });
           }
           for (const [key, provider] of Object.entries(root))
-            Object.defineProperty(globalThis, key, { value: freeze(provider) });
+            Object.defineProperty(globalThis, key, { value: freeze(provider, key) });
           const log = (...values) => print(stringify(values));
           Object.defineProperty(globalThis, "console", {
             value: Object.freeze({ log }),

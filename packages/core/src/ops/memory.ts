@@ -176,7 +176,7 @@ const verlaufFields = {
     .trim()
     .min(1)
     .max(fieldLimits.factSource)
-    .describe("Z-12, meeting:2026-12-08, a URL."),
+    .describe("notes.md, meeting:2026-12-08, URL."),
   sourceRef: z.string().trim().max(300).optional(),
   quote: z.string().trim().max(500).optional(),
   saidBy: z.string().trim().max(120).optional(),
@@ -794,10 +794,6 @@ async function writeFactCheck(
       .update(s.doc)
       .set({ factCheckedAt: run.now.toISOString(), factFlag })
       .where(eq(s.doc.id, doc.id));
-  if (result.verdict === "supported") {
-    await checked();
-    return "supported";
-  }
   const guarded = (fields: Record<string, string | null>) => {
     try {
       guardMemoryText(run, fields);
@@ -806,6 +802,16 @@ async function writeFactCheck(
       return false;
     }
   };
+  // A further statement no source supports stays on the page as
+  // "Nicht belegt", next to a proposed correction.
+  const alsoUnsupported =
+    result.unsupported && guarded({ unsupported: result.unsupported })
+      ? clipLine(result.unsupported, 300)
+      : null;
+  if (result.verdict === "supported" && !alsoUnsupported) {
+    await checked();
+    return "supported";
+  }
   const reason = guarded({ reason: result.reason, passage: result.passage })
     ? result.reason
     : "Die Quellenprüfung fand eine Abweichung, die sie nicht belegen konnte. Bitte den Stand selbst prüfen.";
@@ -815,6 +821,7 @@ async function writeFactCheck(
     return "flagged" as const;
   };
   if (result.verdict === "unsupported") return flag();
+  if (result.verdict === "supported") return flag(alsoUnsupported ?? reason);
 
   const source = input.sources.find((item) => item.ref === result.ref);
   const stand = doc.standMd ?? "";
@@ -857,7 +864,7 @@ async function writeFactCheck(
     },
   );
   await run.audit.flush(`Proposed a correction for ${doc.slug}.`);
-  await checked();
+  await checked(alsoUnsupported);
   return "proposed";
 }
 

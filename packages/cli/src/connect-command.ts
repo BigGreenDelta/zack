@@ -180,7 +180,7 @@ Never ask your human for a password, API key or code.`);
       : `Check FAILED: zack mcp · ${report.bridge.detail}`,
     `Runner: ${report.runner.state} · ${report.runner.detail}${
       report.runner.state === "skipped" || report.runner.state === "failed"
-        ? " Leave it: do not set up a runner or service by hand; your human can run zack runner install later."
+        ? " Leave it: set up no runner or service by hand and file no task for it; say so in your reply, and your human can run zack runner install later."
         : ""
     }`,
     `Can: ${report.capabilities.join(", ") || "nothing declared"} (add with --can "<text>"; your human edits it under Agents).`,
@@ -211,20 +211,17 @@ Never ask your human for a password, API key or code.`);
             ({ path, bytes, date }) =>
               `  ${JSON.stringify(path)} · ${bytes} bytes · ${date}`,
           ),
-          "Read the relevant notes outside Zack's standing block. Keep facts, decisions and working agreements a teammate would need.",
+          "Read the relevant notes outside Zack's standing block. Bring over each fact, decision and working preference a teammate would need, item by item: a private remark or a secret in the same file stays here and does not hold back the rest.",
           report.memoryOps.includes("doc.import")
             ? "Use zack doc import --input with one batch of items. Include each page title, fact, source path and confidence."
-            : ["search", "doc.get", "doc.update"].every((op) =>
-                  report.memoryOps.includes(op),
-                )
-              ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
-              : "Use the available wiki operations for the pages where the facts belong.",
-          ...(report.memoryOps.includes("doc.remember")
-            ? [
-                "Use zack doc remember for a fact, decision or working preference on its existing page.",
-              ]
-            : []),
-          "Leave private remarks, secrets and machine-specific details here. Tell your person what you brought over.",
+            : report.memoryOps.includes("doc.remember")
+              ? "Use zack doc remember for each item on its existing page."
+              : ["search", "doc.get", "doc.update"].every((op) =>
+                    report.memoryOps.includes(op),
+                  )
+                ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
+                : "Use the available wiki operations for the pages where the facts belong.",
+          "Machine-specific details stay here too. Tell your person in one line what you brought over and what you left, and why.",
         ]
       : ["No local memory files found."]),
     "",
