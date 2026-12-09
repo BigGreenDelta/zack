@@ -1,13 +1,18 @@
 import {
+  type Actor,
   callOp,
   type Db,
   deferredTransaction,
+  isAreaOn,
   languageOfActor,
   normalizeOpError,
   recordRequestFollowUp,
+  requestArea,
+  requestText,
   schema,
   workspaceLanguage,
 } from "@zack/core";
+import { type AgentModel, classifyRequestReply } from "@zack/core/agent";
 import { t } from "@zack/i18n";
 import { and, eq, like, sql } from "drizzle-orm";
 import { withCardLock } from "./actions";
@@ -22,7 +27,7 @@ import { once, postOnce, requireSlackDelivery } from "./outbox";
 const notificationKey =
   /^notify:(?:reroute:)?([a-f0-9-]{36})(?::(request-rerouted:[a-f0-9-]+))?$/i;
 
-type ThreadCard = { itemId: string; revision?: string; decision: boolean };
+type ThreadCard = { itemId: string; revision?: string };
 
 /** Bind the reply to a delivery Zack recorded, using Slack's channel and root ts. */
 export async function notificationThread(
@@ -46,11 +51,14 @@ export async function notificationThread(
   if (!match) return;
   const item = await db.query.inboxItem.findFirst({
     where: eq(schema.inboxItem.id, match[1]),
-    columns: { kind: true, requestId: true },
+    columns: { requestId: true, kind: true },
   });
-  const decision =
-    delivery.state?.threadDecision === true ||
-    (!!item && (!!item.requestId || item.kind !== "mention"));
+  if (
+    !item?.requestId &&
+    item?.kind !== "approval" &&
+    delivery.state?.replyCard !== true
+  )
+    return;
   return {
     itemId: match[1],
     revision:
@@ -58,38 +66,20 @@ export async function notificationThread(
       (delivery.key.startsWith("notify:reroute:")
         ? "request-rerouted"
         : undefined),
-    decision,
   };
 }
 
-const normalize = (text: string) =>
-  text.trim().replace(/\s+/gu, " ").toLowerCase();
-
-function chosenOption(text: string, options: string[]) {
-  const exact = options.find((option) => option === text);
-  if (exact) return exact;
-  const matches = options.filter(
-    (option) => normalize(option) === normalize(text),
-  );
-  if (matches.length === 1) return matches[0];
-  const index = /^(?:option\s+|antwort\s+)?([1-4])[.)]?$/iu.exec(text)?.[1];
-  return index ? options[Number(index) - 1] : undefined;
-}
-
 function replyText(payload: TurnPayload) {
-  const text = payload.botUser
-    ? payload.text.replaceAll(`<@${payload.botUser}>`, "")
-    : payload.text;
-  return text
-    .replace(/&(lt|gt|amp);/g, (_match, entity: string) =>
-      entity === "lt" ? "<" : entity === "gt" ? ">" : "&",
-    )
-    .trim();
+  return payload.text.replace(/&(lt|gt|amp);/g, (_match, entity: string) =>
+    entity === "lt" ? "<" : entity === "gt" ? ">" : "&",
+  );
 }
 
 type Receipt =
   | "slackThread.sent"
+  | "slackThread.sentLate"
   | "slackThread.followUp"
+  | "slackThread.followUpLate"
   | "slackThread.answered"
   | "slackThread.closed"
   | "slackThread.expired"
@@ -98,15 +88,75 @@ type Receipt =
   | "slackThread.inbox"
   | "slackThread.approval"
   | "slackThread.terminal"
-  | "slackThread.clarify"
   | "slackThread.invalid";
 
 const terminal = new Set<Receipt>([
   "slackThread.sent",
+  "slackThread.sentLate",
   "slackThread.answered",
   "slackThread.closed",
   "slackThread.expired",
 ]);
+
+type Request = typeof schema.request.$inferSelect;
+type InboxItem = typeof schema.inboxItem.$inferSelect;
+
+function closedCard(item: InboxItem, card: ThreadCard) {
+  return (
+    !item.clearedAt &&
+    (card.revision || item.action?.startsWith("request-rerouted")) &&
+    card.revision !== item.action
+  );
+}
+
+function requestReplyState(
+  row: Request | undefined,
+  item: InboxItem,
+  actor: Actor,
+  now: Date,
+): { receipt: Receipt } | { row: Request; late: boolean } {
+  if (
+    !row ||
+    row.stoppedAt ||
+    row.closedAt ||
+    row.question.withdrawal ||
+    (row.handoff?.returnedAt && !row.targetId)
+  )
+    return { receipt: "slackThread.closed" };
+  if (row.answeredAt) return { receipt: "slackThread.answered" };
+  const late = !!row.fallbackAt || Date.parse(row.deadline) <= +now;
+  if (
+    late &&
+    (row.approval ||
+      (row.handoff &&
+        (row.targetId ||
+          row.handoff.slot ||
+          row.handoff.form === "credential")) ||
+      row.prompt?.interactive ||
+      row.recoveryRunId)
+  )
+    return { receipt: "slackThread.expired" };
+  if (item.clearedAt) return { receipt: "slackThread.closed" };
+  if (row.approval) return { receipt: "slackThread.approval" };
+  if (row.handoff?.form === "credential" || row.handoff?.slot)
+    return { receipt: "slackThread.inbox" };
+  if (
+    row.handoff &&
+    row.targetId &&
+    !(
+      row.targetId === actor.id &&
+      row.reviewerId === actor.id &&
+      row.decision === "once" &&
+      row.handoff.recoveredRunId
+    )
+  )
+    return { receipt: "slackThread.buttons" };
+  if (row.prompt && !row.prompt.interactive)
+    return { receipt: "slackThread.terminal" };
+  if (row.action || row.recoveryRunId)
+    return { receipt: "slackThread.buttons" };
+  return { row, late };
+}
 
 export async function handleThreadReply(
   runtime: Runtime,
@@ -114,6 +164,7 @@ export async function handleThreadReply(
   job: Job,
   payload: TurnPayload,
   card: ThreadCard,
+  model: AgentModel | undefined,
 ) {
   const { db } = runtime;
   await requireSlackDelivery(db);
@@ -130,11 +181,44 @@ export async function handleThreadReply(
       ? "de"
       : "en";
   const text = replyText(payload);
+  const stored = job.state?.threadReceipt as Receipt | undefined;
+  async function classify() {
+    if (stored || !actor || !text.trim()) return;
+    const item = await db.query.inboxItem.findFirst({
+      where: eq(schema.inboxItem.id, card.itemId),
+    });
+    if (!item?.requestId || item.actorId !== actor.id || closedCard(item, card))
+      return;
+    const row = await db.query.request.findFirst({
+      where: eq(schema.request.id, item.requestId),
+    });
+    if ("receipt" in requestReplyState(row, item, actor, new Date()) || !row)
+      return;
+    try {
+      requestText(text);
+    } catch {
+      return;
+    }
+    const area = requestArea(row);
+    if (area && !(await isAreaOn(db, area))) return;
+    const { question, options, recommended } = row.question;
+    return {
+      id: row.id,
+      decision: await classifyRequestReply(model, {
+        question,
+        options,
+        recommended,
+        clarifications: row.clarify,
+        reply: text,
+      }),
+    };
+  }
+  const classified = await classify();
 
-  // The domain write lock also serializes Inbox and button answers. Store the
-  // result with the answer so a retry can finish delivery without answering again.
+  // Classification cannot hold the domain write lock. Validate the current
+  // card again under that lock and persist the result alongside the answer.
   const receipt =
-    (job.state?.threadReceipt as Receipt | undefined) ??
+    stored ??
     (await deferredTransaction(db, async (tx, deferred) => {
       const result = await (async (): Promise<Receipt> => {
         await requireSlackDelivery(tx);
@@ -147,12 +231,11 @@ export async function handleThreadReply(
           where: eq(schema.actor.id, actor.id),
         });
         if (!current || current.disabledAt) return "slackThread.recipient";
-        if (
-          !item.clearedAt &&
-          (card.revision || item.action?.startsWith("request-rerouted")) &&
-          card.revision !== item.action
-        )
-          return "slackThread.closed";
+        if (closedCard(item, card)) return "slackThread.closed";
+        if (!item.requestId)
+          return item.kind === "approval" && !item.clearedAt
+            ? "slackThread.buttons"
+            : "slackThread.closed";
         const ctx = {
           ...runtime,
           db: tx,
@@ -161,112 +244,54 @@ export async function handleThreadReply(
           via: "slack" as const,
           now: new Date(),
         };
+        const row = await tx.query.request.findFirst({
+          where: eq(schema.request.id, item.requestId),
+        });
+        const state = requestReplyState(row, item, current, ctx.now);
+        if ("receipt" in state) return state.receipt;
+        const { row: request, late } = state;
         try {
-          if (item.requestId) {
-            const row = await tx.query.request.findFirst({
-              where: eq(schema.request.id, item.requestId),
-            });
-            if (
-              !row ||
-              row.stoppedAt ||
-              row.closedAt ||
-              row.question.withdrawal ||
-              (row.handoff?.returnedAt && !row.targetId)
-            )
-              return "slackThread.closed";
-            if (row.answeredAt) return "slackThread.answered";
-            const late =
-              !!row.fallbackAt || Date.parse(row.deadline) <= +ctx.now;
-            // Ordinary answers can still be recorded after fallback, like in
-            // the Inbox. Timed approvals, handoffs and live prompts cannot.
-            if (
-              late &&
-              (row.approval ||
-                (row.handoff &&
-                  (row.targetId ||
-                    row.handoff.slot ||
-                    row.handoff.form === "credential")) ||
-                row.prompt?.interactive ||
-                row.recoveryRunId)
-            )
-              return "slackThread.expired";
-            if (item.clearedAt) return "slackThread.closed";
-            if (row.approval) return "slackThread.approval";
-            if (row.handoff?.form === "credential" || row.handoff?.slot)
-              return "slackThread.inbox";
-            if (
-              row.handoff &&
-              row.targetId &&
-              !(
-                row.targetId === actor.id &&
-                row.reviewerId === actor.id &&
-                row.decision === "once" &&
-                row.handoff.recoveredRunId
-              )
-            )
-              return "slackThread.buttons";
-            if (row.prompt && !row.prompt.interactive)
-              return "slackThread.terminal";
-            if (row.action || row.recoveryRunId) return "slackThread.buttons";
-            if (row.clarify) {
-              const lines = text.split(/\r?\n/u);
-              const selections = row.clarify.map((question, index) =>
-                chosenOption(lines[index] ?? "", question.options),
-              );
-              if (
-                lines.length === selections.length &&
-                selections.every((option) => option !== undefined)
-              ) {
-                await callOp(ctx, "request.answer", { id: row.id, selections });
-                return "slackThread.sent";
+          requestText(text);
+          const decision =
+            classified?.id === request.id ? classified.decision : undefined;
+          if (decision?.kind === "answer" && text.trim()) {
+            const picks = decision.selections;
+            const valid = request.clarify
+              ? picks.length === request.clarify.length &&
+                request.clarify.every((question, index) =>
+                  question.options.includes(picks[index]),
+                )
+              : new Set(picks).size === picks.length &&
+                picks.every((pick) =>
+                  request.question.options.includes(pick),
+                ) &&
+                (request.question.multiple
+                  ? picks.length > 0
+                  : picks.length <= 1);
+            if (valid) {
+              try {
+                await callOp(
+                  { ...ctx, slackAnswerText: text },
+                  "request.answer",
+                  {
+                    id: request.id,
+                    ...(request.clarify || request.question.multiple
+                      ? { selections: picks }
+                      : picks[0]
+                        ? { reply: picks[0] }
+                        : {}),
+                  },
+                );
+                return late ? "slackThread.sentLate" : "slackThread.sent";
+              } catch (error) {
+                if (normalizeOpError(error).code !== "validation") throw error;
               }
-              if (!text.endsWith("?")) return "slackThread.clarify";
             }
-            const option = row.clarify
-              ? undefined
-              : chosenOption(text, row.question.options);
-            if (
-              !option &&
-              text.endsWith("?") &&
-              !row.prompt &&
-              row.ownerId === actor.id
-            ) {
-              if (late) return "slackThread.expired";
-              await recordRequestFollowUp(ctx, row.id, text);
-              return "slackThread.followUp";
-            }
-            if (row.question.multiple) {
-              if (!option) return "slackThread.buttons";
-              await callOp(ctx, "request.answer", {
-                id: row.id,
-                selections: [option],
-              });
-            } else {
-              await callOp(ctx, "request.answer", {
-                id: row.id,
-                reply: option ?? text,
-              });
-            }
-            return "slackThread.sent";
           }
-          if (item.kind === "answer" && item.taskId) {
-            const task = await tx.query.task.findFirst({
-              where: eq(schema.task.id, item.taskId),
-            });
-            if (!task || task.status === "trash") return "slackThread.closed";
-            if (task.answer) return "slackThread.answered";
-            if (item.clearedAt) return "slackThread.closed";
-            const option = chosenOption(text, task.options ?? []);
-            if (!option) return "slackThread.buttons";
-            await callOp(ctx, "task.answer", {
-              id: task.num,
-              ...(task.multiple
-                ? { selections: [option] }
-                : { answer: option }),
-            });
-            return "slackThread.sent";
-          }
-          return item.clearedAt ? "slackThread.closed" : "slackThread.buttons";
+          // Unrelated comments and an uncertain or unavailable classifier
+          // still deliver the verified person's exact words to the asker.
+          await recordRequestFollowUp(ctx, request.id, text);
+          return late ? "slackThread.followUpLate" : "slackThread.followUp";
         } catch (error) {
           const failure = normalizeOpError(error);
           if (failure.code === "internal") throw error;
@@ -304,7 +329,9 @@ export async function handleThreadReply(
         if (!original?.blocks) return;
         const line = t(
           language,
-          receipt === "slackThread.sent" ? "slackThread.answered" : receipt,
+          receipt === "slackThread.sent" || receipt === "slackThread.sentLate"
+            ? "slackThread.answered"
+            : receipt,
         );
         await client
           .update({

@@ -1,4 +1,14 @@
-import { and, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { isAreaOn } from "./areas.ts";
 import type { Db } from "./db/index.ts";
 import {
@@ -18,6 +28,7 @@ export function outcomeData(
   row: Pick<
     typeof request.$inferSelect,
     | "answer"
+    | "answerText"
     | "question"
     | "selections"
     | "evidence"
@@ -34,6 +45,7 @@ export function outcomeData(
       row.selections ??
       row.answer ??
       (row.fallbackAt ? row.question.fallback : null),
+    answerText: row.answerText ?? undefined,
     evidence: row.evidence,
     verdict: row.verdict,
     decision: row.decision,
@@ -52,10 +64,35 @@ export async function latestSignal(db: Db, agentId: string) {
   return last?.cursor ?? 0;
 }
 
+export function unreadRequestFollowUps(
+  db: Db,
+  agentId: string,
+  requestId: string,
+  since: number,
+) {
+  return db
+    .select({
+      cursor: agentSignal.cursor,
+      actorId: agentSignal.actorId,
+      question: agentSignal.message,
+    })
+    .from(agentSignal)
+    .where(
+      and(
+        eq(agentSignal.agentId, agentId),
+        eq(agentSignal.requestId, requestId),
+        eq(agentSignal.kind, "request_follow_up"),
+        gt(agentSignal.cursor, since),
+      ),
+    )
+    .orderBy(asc(agentSignal.cursor));
+}
+
 export async function wakeTaskSession(
   db: Db,
   run: typeof agentRun.$inferSelect,
   now: Date,
+  options: { followUpsOnly?: boolean } = {},
 ) {
   if (
     !run.workerId ||
@@ -69,6 +106,8 @@ export async function wakeTaskSession(
   const [signal] = await db
     .select({
       message: agentSignal.message,
+      actorId: agentSignal.actorId,
+      cursor: agentSignal.cursor,
       kind: agentSignal.kind,
       requestId: agentSignal.requestId,
       request,
@@ -81,42 +120,48 @@ export async function wakeTaskSession(
         eq(agentSignal.taskId, run.taskId),
         gt(agentSignal.cursor, run.listenAfter),
         or(
-          run.waitingRequestId ? undefined : eq(agentSignal.kind, "task"),
-          run.waitingRequestId
-            ? and(
-                eq(agentSignal.kind, "request_follow_up"),
-                eq(request.runId, run.id),
-                eq(request.id, run.waitingRequestId),
-                isNull(request.answeredAt),
-                isNull(request.stoppedAt),
-                isNull(request.closedAt),
-                isNull(request.fallbackAt),
-                sql`${request.deadline} > ${now.toISOString()}`,
-              )
-            : undefined,
           and(
-            eq(agentSignal.kind, "outcome"),
+            eq(agentSignal.kind, "request_follow_up"),
             eq(request.runId, run.id),
             run.waitingRequestId
-              ? or(
-                  eq(request.id, run.waitingRequestId),
-                  eq(keyBatchRef, run.waitingRequestId),
-                )
+              ? eq(request.id, run.waitingRequestId)
               : undefined,
-            or(
-              isNotNull(request.stoppedAt),
-              isNotNull(request.answeredAt),
-              isNotNull(request.fallbackAt),
-              and(
-                isNull(request.targetId),
-                sql`${request.handoff}->>'returnedAt' is not null`,
-              ),
-            ),
           ),
+          options.followUpsOnly || run.waitingRequestId
+            ? undefined
+            : eq(agentSignal.kind, "task"),
+          options.followUpsOnly
+            ? undefined
+            : and(
+                eq(agentSignal.kind, "outcome"),
+                eq(request.runId, run.id),
+                isNull(request.wokeAt),
+                run.waitingRequestId
+                  ? or(
+                      eq(request.id, run.waitingRequestId),
+                      eq(keyBatchRef, run.waitingRequestId),
+                    )
+                  : undefined,
+                or(
+                  isNotNull(request.stoppedAt),
+                  isNotNull(request.answeredAt),
+                  isNotNull(request.fallbackAt),
+                  and(
+                    isNull(request.targetId),
+                    sql`${request.handoff}->>'returnedAt' is not null`,
+                  ),
+                ),
+              ),
         ),
       ),
     )
-    .orderBy(desc(agentSignal.cursor))
+    .orderBy(
+      desc(sql`${agentSignal.kind} = 'request_follow_up'`),
+      asc(
+        sql`case when ${agentSignal.kind} = 'request_follow_up' then ${agentSignal.cursor} end`,
+      ),
+      desc(agentSignal.cursor),
+    )
     .limit(1);
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
@@ -127,7 +172,7 @@ export async function wakeTaskSession(
     if (batch && (!keys || keys.pending.length)) return;
     const outcome =
       signal.kind === "request_follow_up"
-        ? `The person asked a follow-up on request ${signal.requestId}. The request remains open. ${JSON.stringify(signal.message)}`
+        ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
         : (keys?.summary ??
           `${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}`);
     await db
@@ -138,11 +183,13 @@ export async function wakeTaskSession(
           signal.kind === "request_follow_up"
             ? null
             : (run.waitingRequestId ?? batch ?? signal.requestId),
+        resumeSignalCursor: signal.cursor,
         resumeAnswer: wakeText(
           `Task update (reference data): ${batch ? `Key request ${batch}. ` : ""}${outcome}. Read the current task before continuing.`,
         ),
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
+    return true;
   }
 }
 

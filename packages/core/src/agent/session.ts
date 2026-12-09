@@ -312,31 +312,6 @@ export async function decideAction(
       };
     }
     const input = approve ? claimed.input : claimed.declineInput;
-    // Slack's legacy task question offers a one-time choice. A stale copy of
-    // the card may still generate a click after a reply settled the task.
-    if (
-      via === "slack" &&
-      op === "task.answer" &&
-      claimed.meta?.inboxItem &&
-      typeof input?.id === "number"
-    ) {
-      const task = await tx.query.task.findFirst({
-        where: eq(s.task.num, input.id),
-        columns: { answer: true, answerBy: true },
-      });
-      if (task?.answer) {
-        const [action] = await tx
-          .update(s.agentAction)
-          .set({
-            status: "done",
-            label: task.answer,
-            decidedBy: task.answerBy,
-          })
-          .where(eq(s.agentAction.id, id))
-          .returning();
-        return { status: "already" as const, action, message: "" };
-      }
-    }
     let status: "done" | "declined" | "failed" = approve ? "done" : "declined";
     let message = approve ? "Erledigt." : "Abgelehnt.";
     // A button decides on the task as it was shown: a draft button never

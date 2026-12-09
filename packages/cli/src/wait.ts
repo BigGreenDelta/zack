@@ -265,8 +265,18 @@ export async function waitForAnswer(
               ),
             );
             remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
-          } else if (row.followUp) {
-            return { id, status: row.status, followUp: row.followUp };
+          } else if (
+            row.followUp &&
+            row.state === "pending" &&
+            row.status !== "canceled" &&
+            row.status !== "rejected"
+          ) {
+            return {
+              id,
+              status: row.status,
+              followUp: row.followUp,
+              followUps: row.followUps,
+            };
           } else if (
             row.state !== "pending" ||
             row.status === "rejected" ||
@@ -287,6 +297,11 @@ export async function waitForAnswer(
                   : row.handoff?.returnedAt
                     ? row.question.blocker
                     : null),
+              answerText: row.answerText,
+              ...(row.followUps && {
+                followUp: row.followUp,
+                followUps: row.followUps,
+              }),
               verdict: row.verdict,
               evidence: row.evidence,
               credentialRef: row.credentialRef,

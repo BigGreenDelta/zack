@@ -16,7 +16,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { outcomeData, wakeTaskSession } from "../agent-signals.ts";
+import {
+  outcomeData,
+  unreadRequestFollowUps,
+  wakeTaskSession,
+} from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -834,6 +838,16 @@ const answer = defineOp({
       (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
     )
       forbidden("Only the addressed person can answer this question.");
+    if (
+      !reply &&
+      !credential &&
+      !verdict &&
+      !selections &&
+      ctx.via === "slack" &&
+      ctx.slackAnswerText
+    ) {
+      reply = ctx.slackAnswerText;
+    }
     if (row.handoff?.returnedAt && !row.targetId)
       conflict("This handoff was returned. Reoffer it as a new request.");
     if (tookOverHandoff(ctx, row)) {
@@ -957,6 +971,10 @@ const answer = defineOp({
       selections: keySelection ?? selections,
       fallbackAt: state(row, ctx.now) === "fallback" ? row.deadline : null,
       answer: text,
+      answerText:
+        ctx.via === "slack" && ctx.slackAnswerText !== undefined
+          ? requestText(ctx.slackAnswerText)
+          : undefined,
       answeredAt: ctx.now.toISOString(),
     });
     if (review && keySelection)
@@ -1058,6 +1076,11 @@ export async function queueRequestOutcome(ctx: RunContext, row: Request) {
     )
     .limit(1);
   if (!run) return;
+  if (
+    !batch &&
+    (await wakeTaskSession(ctx.db, run, ctx.now, { followUpsOnly: true }))
+  )
+    return;
   if (batch && !(await isAreaOn(ctx.db, "keys"))) return;
   const keys =
     batch &&
@@ -1085,7 +1108,8 @@ async function persistFallback(ctx: RunContext, row: Request) {
 }
 
 type RequestWaitRow = ReturnType<typeof presentation> & {
-  followUp?: { cursor: number; question: string };
+  followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
+  followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
 };
 
 async function settleWaitDeadline(
@@ -1136,16 +1160,25 @@ export async function recordRequestFollowUp(
   question: string,
 ) {
   const row = await requestById(ctx, id, true);
-  if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
+  if (
+    ctx.actor.kind !== "human" ||
+    (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
+  )
     forbidden("Only the addressed person can follow up on this request.");
-  if (state(row, ctx.now) !== "pending")
-    conflict("This request is no longer waiting.");
-  const text = requestText(line(fieldLimits.requestReply).parse(question));
+  if (row.answeredAt) conflict("This request already has an answer.");
+  const text = requestText(
+    z
+      .string()
+      .max(40_000)
+      .refine((value) => !!value.trim())
+      .parse(question),
+  );
   await ctx.db.insert(agentSignal).values({
     agentId: row.requesterId,
     taskId: row.taskId,
     requestId: row.id,
     kind: "request_follow_up",
+    actorId: ctx.actor.id,
     message: text,
   });
   const run =
@@ -1216,22 +1249,16 @@ const wait = defineOp({
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
         const current: RequestWaitRow = presentation(row, now());
-        if (current.state !== "pending" || current.status === "canceled")
-          return current;
-        const [followUp] = await ctx.db
-          .select({ cursor: agentSignal.cursor, question: agentSignal.message })
-          .from(agentSignal)
-          .where(
-            and(
-              eq(agentSignal.agentId, ctx.actor.id),
-              eq(agentSignal.requestId, id),
-              eq(agentSignal.kind, "request_follow_up"),
-              gt(agentSignal.cursor, since ?? 0),
-            ),
-          )
-          .orderBy(asc(agentSignal.cursor))
-          .limit(1);
-        if (followUp) current.followUp = followUp;
+        const followUps = await unreadRequestFollowUps(
+          ctx.db,
+          ctx.actor.id,
+          id,
+          since ?? 0,
+        );
+        if (followUps.length) {
+          current.followUp = followUps[0];
+          current.followUps = followUps;
+        }
         return current;
       },
       (row) =>
@@ -1245,7 +1272,13 @@ const wait = defineOp({
     if (result.state === "fallback" && !result.fallbackAt) {
       const settled = await settleWaitDeadline(ctx, id);
       await ctx.revalidate?.();
-      return settled;
+      return {
+        ...settled,
+        ...(result.followUps && {
+          followUp: result.followUp,
+          followUps: result.followUps,
+        }),
+      };
     }
     return result;
   },

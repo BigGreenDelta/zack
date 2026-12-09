@@ -346,7 +346,7 @@ function eventPlan(
     const { db } = await getRuntime();
     if (
       root !== event.ts &&
-      (await notificationThread(db, channel, String(root)))?.decision
+      (await notificationThread(db, channel, String(root)))
     )
       return turn;
     const known = await hasSession(db, key);

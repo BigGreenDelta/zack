@@ -133,6 +133,7 @@ export {
 export { inboxRoleSql, taskIsRecord } from "./ops/records.ts";
 export { canSeeRequestTask } from "./ops/request-access.ts";
 export { registerRequestSlot } from "./ops/request-slots.ts";
+export { requestText } from "./ops/request-text.ts";
 export {
   authorizeActionDispatch,
   consumeRequestApproval,

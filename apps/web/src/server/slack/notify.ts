@@ -106,9 +106,9 @@ export async function runNotify(
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
+  let replyCard = false;
   let requestSections: string[] = [];
   let threadHint: PlainKey | undefined;
-  let threadDecision = false;
   let handoffDecisions: ("once" | "deny")[] = [];
 
   if (typeof payload.event === "string") {
@@ -153,6 +153,7 @@ export async function runNotify(
     )
       return true;
     itemId = item.id;
+    replyCard = !!item.requestId || item.kind === "approval";
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
       const [row] = await db
@@ -187,7 +188,6 @@ export async function runNotify(
       ]);
       const q = row.question;
       const language = await languageOfActor(db, recipient);
-      threadDecision = true;
       const deadline = requestDeadlineFormat.format(new Date(row.deadline));
       lines = [
         `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
@@ -316,7 +316,6 @@ export async function runNotify(
         )
           return true;
       }
-      threadDecision = item.kind !== "mention";
       const from = by ? ` von @${by.handle}` : "";
       const ref = mrkdwnTask(config, task);
       const id = task.num;
@@ -458,7 +457,7 @@ export async function runNotify(
   let state = job.state as {
     actions?: string[];
     group?: string;
-    threadDecision?: boolean;
+    replyCard?: boolean;
   } | null;
   if (!state?.actions) {
     const actions: string[] = [];
@@ -511,7 +510,7 @@ export async function runNotify(
           })
         ).id,
       );
-    state = { actions, group, threadDecision };
+    state = { actions, group, replyCard };
     await db
       .update(schema.slackJob)
       .set({ state })

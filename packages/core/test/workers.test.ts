@@ -5,6 +5,7 @@ import { createTestDb } from "../src/db/testing.ts";
 import {
   callOp,
   type OpContext,
+  recordRequestFollowUp,
   schema,
   sendWorkNotices,
 } from "../src/index.ts";
@@ -48,6 +49,7 @@ afterAll(async () => {
 
 async function machine(
   overrides: { dailyCap?: number; concurrency?: number } = {},
+  runner = agent,
 ) {
   const pulse = {
     workerId: randomUUID(),
@@ -60,7 +62,7 @@ async function machine(
     allowedDirectories: 0,
     ...overrides,
   };
-  await callOp(ctx(agent), "worker.pulse", pulse);
+  await callOp(ctx(runner), "worker.pulse", pulse);
   return pulse;
 }
 
@@ -746,6 +748,103 @@ it.each([true, false])(
     ).rejects.toThrow();
   },
 );
+
+it("attributes a stored request follow-up to its verified sender", async () => {
+  const request = await callOp(ctx(other, 1), "request.ask", {
+    activity: "Testing a fixture.",
+    blocker: "The scope is unclear.",
+    question: "Which scope?",
+    options: ["One", "All"],
+    recommended: "One",
+    reason: "It is enough.",
+    fallback: "Pause.",
+    deadline: at(300).toISOString(),
+  });
+  const reply = "Which fixtures are covered?";
+  await recordRequestFollowUp(ctx(owner, 2), request.id, reply);
+  expect(
+    await callOp(ctx(other, 3), "request.wait", { id: request.id, seconds: 0 }),
+  ).toMatchObject({
+    state: "pending",
+    followUp: { question: reply, actorId: owner.id },
+  });
+});
+
+it("delivers both follow-ups when the second arrives after a worker wake was queued", async () => {
+  const worker = await machine({}, other);
+  const item = await task("Follow-up fixture", other.handle);
+  const run = await callOp(ctx(other, 1), "run.start", {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(other, 2), "run.heartbeat", { ...turn, launch: true });
+  const ask = await callOp(ctx(other, 3), "request.takeover", {
+    task: item.num,
+    instruction: "Confirm the fixture",
+    where: "Task",
+    deadline: at(300).toISOString(),
+  });
+  await callOp(ctx(other, 4), "run.finish", {
+    ...turn,
+    outcome: "needs_input",
+    externalRef: "follow-up-session",
+    waitingRequestId: ask.id,
+    evidence: "Waiting for a reply",
+  });
+  await recordRequestFollowUp(ctx(owner, 5), ask.id, "Which scope?");
+  await recordRequestFollowUp(
+    ctx(owner, 6),
+    ask.id,
+    "Should I include the fixture?",
+  );
+  const resume = await callOp(ctx(other, 7), "run.continue", {
+    id: run.id,
+    runner: run.runner,
+  });
+  expect(resume.answer).toContain("Which scope?");
+  const resumedTurn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: resume.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(other, 8), "run.heartbeat", {
+    ...resumedTurn,
+    launch: true,
+  });
+  await callOp(ctx(owner, 9), "request.answer", {
+    id: ask.id,
+    reply: "Erledigt",
+  });
+  await callOp(ctx(other, 10), "run.finish", {
+    ...resumedTurn,
+    outcome: "needs_input",
+    externalRef: "follow-up-session",
+    waitingRequestId: ask.id,
+    evidence: "Waiting for any other messages",
+  });
+  const second = await callOp(ctx(other, 11), "run.continue", {
+    id: run.id,
+    runner: run.runner,
+  });
+  expect.soft(second.answer).toContain("Should I include the fixture?");
+  expect(second.answer).not.toContain("Which scope?");
+  expect(
+    await callOp(ctx(other, 12), "request.wait", { id: ask.id, seconds: 0 }),
+  ).toMatchObject({
+    state: "answered",
+    followUps: [
+      { question: "Which scope?", actorId: owner.id },
+      { question: "Should I include the fixture?", actorId: owner.id },
+    ],
+  });
+});
 
 it("resumes a suspended session on its assignee's human comment", async () => {
   const worker = await machine();
