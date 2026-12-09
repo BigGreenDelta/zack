@@ -177,8 +177,7 @@ export const primeNameLimit = 500;
 const prime = (getManifest: () => readonly ManifestEntry[]) =>
   defineOp({
     name: "prime",
-    summary:
-      "Load my manual (what Zack holds, how to judge, the team's rules), my work and project context.",
+    summary: "Load my manual, my work and project context.",
     kind: "read",
     input: z.strictObject({
       since: z
@@ -188,9 +187,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
       names: z
         .boolean()
         .optional()
-        .describe(
-          "Also list the projects, people, assets and pages Zack knows, for a hook that spots them in a prompt.",
-        ),
+        .describe("Also list known project, person, asset and page names."),
     }),
     async handler(ctx, { since, names }) {
       const snapshot = async (db: RunContext["db"]) => {
@@ -582,7 +579,7 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
 const search = defineOp({
   name: "search",
   summary:
-    "Search tasks, projects, pages, people and timeline entries (meetings, calls, decisions) in enabled areas.",
+    "Search tasks, projects, pages, people and timeline entries in enabled areas.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({

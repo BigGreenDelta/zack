@@ -786,7 +786,7 @@ const create = defineOp({
       .boolean()
       .optional()
       .describe(
-        "Your person asked for exactly this task. Counts for you, your person and their agents; anyone else gets a draft.",
+        "Your person made this commitment or asked for this work; it then waits for nobody. Counts for you, your person and their agents; anyone else gets a draft.",
       ),
     status: z
       .enum(["draft", "todo", "backlog"])
@@ -796,9 +796,7 @@ const create = defineOp({
       .array(taskRef)
       .max(20)
       .optional()
-      .describe(
-        "Open tasks you checked that look similar but are different work.",
-      ),
+      .describe("Similar open tasks you checked that are different work."),
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
     const checked = new Set((notDuplicateOf ?? []).map(taskNo));

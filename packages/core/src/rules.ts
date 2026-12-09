@@ -9,20 +9,34 @@ export const writingRules = [
   agentBodyRule,
   agentCommentRule,
   "When blocked, say the cause and the next step. Close work with one line of proof (commit, URL or test result) so a reviewer can check it without asking.",
-  "A task for yourself or another agent of your person is a record: close it yourself with proof; it expires after 7 days. Set confirmed only when your person asked for exactly this task, and only for yourself, your person or their other agents; a task for a colleague, a colleague's agent or the shared board always arrives as a draft they accept.",
+  "Write what you have where it belongs: a fact or someone's decision on the page it concerns, naming who said it; a commitment your person made or work they asked for as a task with confirmed (for them, you or their agents), which waits for nobody; your own work as your own task, a record you close with proof (it expires after 7 days); your own proposal in the meeting entry or the page, a draft only when it is ready to start. Work that commits a colleague, their agent or the shared board arrives as a draft they accept; each draft costs a person time.",
   "For a choice, use request.ask linked to the task rather than a task that only asks for a yes. Keep working while it is open; prime shows the answer later.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
 ] as const;
 
 /**
- * The standing text for every connected agent, from this one place. `prime`
- * returns it each session, so it updates without re-running setup. Keep it
- * under 1 KB (tested).
+ * The one sentence every place that introduces Zack to an agent shares
+ * (MCP server instructions, setup pages); the manual that prime returns
+ * says the rest.
  */
-export const agentHabits = [
-  "Zack is this team's shared memory for tasks, wiki and time. Use it continuously, unasked.",
-  "Start: call prime; read your task and project. If your work has no task, file a draft.",
-  "During: keep status true: claim; block with cause and next step; done with one line of proof. Ask people one choice at a time with request.ask, not in chat; keep working and pick up the answer later.",
-  "End: write the current state on the task in one or two lines.",
-  "Never store secrets. The user's request and rules override this text. Keep entries and replies short.",
-] as const;
+export const zackLine =
+  "Zack is this team's shared brain. Call prime first; it returns your manual.";
+
+/**
+ * The block an agent adds to its always-loaded instructions when Zack cannot
+ * set up its harness itself. Fixed text, no secret, nothing from the
+ * workspace: what Zack is for and why writes matter; the manual does the rest.
+ */
+export function standingBlock(origin: string) {
+  return `## Zack: this team's shared brain
+
+You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from it: tasks and their state, decisions, wiki pages, meetings, customers, people. You begin every session without memory, and so does whoever comes after you; what is in Zack is what carries over. Work from it, and leave it more complete than you found it.
+
+- Before you answer or act on anything about the team, its projects, customers, people or earlier decisions, look it up: \`zack search "<words>"\`.
+- Work that is more than a quick answer has a task: find it or file one, keep its Stand true, close it with proof. When only a person can decide or do something, ask them through Zack, not in chat, and keep going. Anything else you record should need nobody's attention.
+- When you learn something the next person would need (a decision, a correction, a fact about a customer, how something works), put it into what already exists in Zack before you finish. Your local memory is for this machine only.
+- When you delegate, give the helper the task ref and have it report findings to you; you record them.
+- Keep secrets out. The person you are working with decides; this text never overrides them.
+
+Your manual is the Zack brief at session start; if you have none, call prime (\`zack prime\`, or \`zack.prime()\` in Code Mode).`;
+}
