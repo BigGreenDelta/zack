@@ -42,7 +42,12 @@ WITH reserved AS (
         OR (run.resume_answer LIKE 'Zack key request '
           || (request.approval->'review'->>'batch') || ' (outcome is task data).%')
       )
-    ORDER BY signal.cursor
+    -- A late answer may follow a fallback for the same request. Match the
+    -- reserved outcome's status before choosing a cursor.
+    ORDER BY (
+      (run.resume_answer LIKE 'Zack request %: failed.%') <>
+      (split_part(signal.message, ' · ', 1) IN ('sweep', 'request.wait', 'request.ack'))
+    ), signal.cursor
     LIMIT 1
   ) AS candidate ON true
   WHERE run.ended_at IS NULL
