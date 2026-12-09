@@ -35,6 +35,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+// Importing the installer is slow under load. A test that times out keeps
+// running after vitest restored HOME, so give it the time instead.
+vi.setConfig({ testTimeout: 60_000 });
 let home: string;
 const identity = {
   url: "https://zack.example.test",

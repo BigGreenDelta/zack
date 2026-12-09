@@ -13,6 +13,7 @@ import {
   ledgerEntryPresent,
   readLocal,
 } from "./connect-ledger.ts";
+import { guardHomeWrite } from "./home-guard.ts";
 import {
   antigravityHome,
   claudeHome,
@@ -84,6 +85,7 @@ async function codexAddMcp(
   raw: string,
   wanted: Awaited<ReturnType<typeof bridgeCommand>>,
 ) {
+  guardHomeWrite(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(join(directory, "codex-mcp-"));
   try {
