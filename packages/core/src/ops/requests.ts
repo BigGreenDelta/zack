@@ -1084,7 +1084,14 @@ async function persistFallback(ctx: RunContext, row: Request) {
   return settled;
 }
 
-async function settleWaitDeadline(ctx: RunContext, id: string) {
+type RequestWaitRow = ReturnType<typeof presentation> & {
+  followUp?: { cursor: number; question: string };
+};
+
+async function settleWaitDeadline(
+  ctx: RunContext,
+  id: string,
+): Promise<RequestWaitRow> {
   if (ctx.readonly)
     forbidden("Use a writable connection to settle this request deadline.");
   const { result, events } = await writeTransaction(ctx.db, async (db) => {
@@ -1204,13 +1211,11 @@ const wait = defineOp({
       ctx,
       seconds,
       (event) => event.entity === "request" && event.id === id,
-      async () => {
+      async (): Promise<RequestWaitRow> => {
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        const current: ReturnType<typeof presentation> & {
-          followUp?: { cursor: number; question: string };
-        } = presentation(row, now());
+        const current: RequestWaitRow = presentation(row, now());
         if (current.state !== "pending" || current.status === "canceled")
           return current;
         const [followUp] = await ctx.db
