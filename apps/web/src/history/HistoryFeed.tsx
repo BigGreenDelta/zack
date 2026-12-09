@@ -107,6 +107,12 @@ const Entry = memo(function Entry({
     event.entity !== "agent_run" &&
     event.entity !== "source";
   const via = viaKey[event.via] ? t(viaKey[event.via]) : undefined;
+  const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
+  const delegation =
+    event.forOwnerId &&
+    (owner
+      ? t("taskHandover.forOwner", { owner })
+      : t("taskHandover.forOwnPerson"));
   const line = (
     <>
       <span className={reverted ? "text-text-2" : "text-text"}>
@@ -121,7 +127,10 @@ const Entry = memo(function Entry({
             {event.actor ?? t("webHistory.someone")}
           </span>
         )}
-        {description.text}
+        {event.forOwnerId && event.op === "task.stand"
+          ? t("taskHandover.updatedStand")
+          : description.text}
+        {delegation && ` · ${delegation}`}
       </span>
       {(description.detail || via || reverted) && (
         <span className="mt-0.5 block line-clamp-2 text-meta text-text-3">

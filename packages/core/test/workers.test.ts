@@ -1250,7 +1250,7 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     await callOp(tick(owner, 46), "request.list", { task: child })
   ).requests.find((r) => r.recoveryRunId === run.id);
   if (!card) throw Error("missing recovery card");
-  // A recovery row from before generated-copy codes existed.
+  // This legacy blocker could have been copied from someone’s task.
   await database.db
     .update(schema.request)
     .set({
@@ -1270,10 +1270,13 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     id: card.id,
   });
   expect(recovered.requests[0]?.question).toMatchObject({
-    blocker: "Check the changes so far first.",
+    blocker: "Prüfe zuerst die bisherigen Änderungen.",
     fallback: "The task is waiting for your review.",
     recommended: "Take over yourself",
   });
+  expect(
+    recovered.requests[0]?.question.generatedCopy?.blocker,
+  ).toBeUndefined();
   await callOp(tick(owner, 46), "agent.profile", {
     agent: other.handle,
     ...profile,

@@ -252,6 +252,13 @@ export function History({ num }: { num: number }) {
             const change = fieldChange(event, lookup, language);
             const isOpen = expanded.has(event.id);
             const summary = describeTaskEvent(event, actors.byId, language);
+            const owner =
+              event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
+            const delegation =
+              event.forOwnerId &&
+              (owner
+                ? t("taskHandover.forOwner", { owner })
+                : t("taskHandover.forOwnPerson"));
             const line = (
               <>
                 <span className="block">
@@ -262,7 +269,10 @@ export function History({ num }: { num: number }) {
                       {t("webTasks.system")}
                     </span>
                   )}
-                  {summary.text}
+                  {event.forOwnerId && event.op === "task.stand"
+                    ? t("taskHandover.updatedStand")
+                    : summary.text}
+                  {delegation && ` · ${delegation}`}
                   {viaLabel[event.via] && (
                     <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
                       {viaLabel[event.via]}
