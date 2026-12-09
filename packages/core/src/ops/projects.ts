@@ -331,30 +331,31 @@ const create = defineOp({
         "Lowercase slug with hyphens. Derived from the name when omitted.",
       ),
     ...fields,
+    tier: fields.tier
+      .optional()
+      .describe("Tier (default: parent's, else produkt)."),
     color: fields.color.describe(
       "Display color. A top-level project gets a bead no other active one wears when omitted.",
     ),
   }),
-  async handler(ctx, { parent, client, slug: given, color, ...values }) {
+  async handler(ctx, { parent, client, slug: given, color, tier, ...rest }) {
     if (
       [
         client,
-        values.billable,
-        values.budgetMinutes,
-        values.hourlyRateCents,
-        values.budgetCents,
-        values.budgetMonthly,
+        rest.billable,
+        rest.budgetMinutes,
+        rest.hourlyRateCents,
+        rest.budgetCents,
+        rest.budgetMonthly,
       ].some((value) => value !== undefined)
     )
       requireEnabled(await readAreas(ctx.db), "time");
-    if (
-      values.hourlyRateCents !== undefined ||
-      values.budgetCents !== undefined
-    )
+    if (rest.hourlyRateCents !== undefined || rest.budgetCents !== undefined)
       await timeOwner(ctx);
+    const parentProject = parent ? await validParent(ctx, parent) : null;
+    const values = { ...rest, tier: tier ?? parentProject?.tier ?? "produkt" };
     if (values.focus && values.tier !== "produkt")
       validation("Only a product can have a focus.");
-    const parentProject = parent ? await validParent(ctx, parent) : null;
     if (parentProject) sameAreaAsParent(values.tier, parentProject);
     const parentId = parentProject?.id ?? null;
     const clientId = client ? (await getClient(ctx, client)).id : null;
@@ -609,6 +610,7 @@ const timelineAdd = defineOp({
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...timelineFields,
+    kind: timelineFields.kind.default("note").describe("Default note."),
   }),
   handler: addTimeline,
 });
@@ -835,6 +837,10 @@ async function updateDoc(
   values: Partial<typeof s.doc.$inferInsert>,
   reason?: string,
 ) {
+  // An emptied Stand or agent note is no text at all, like a task's body.
+  for (const key of ["standMd", "agentNotes"] as const)
+    if (typeof values[key] === "string" && !values[key].trim())
+      values = { ...values, [key]: null };
   const changes = Object.fromEntries(
     Object.entries(values).filter(
       ([key, value]) =>
@@ -848,8 +854,15 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  if (memoryWriteRoute(ctx, doc, changes) === "suggestion")
+  if (memoryWriteRoute(ctx, doc, changes) === "suggestion") {
+    // Only an agent's change becomes a suggestion, so only its reason has a cap.
+    if (reason && Array.from(reason).length > 300)
+      validation(
+        `reason too long: ${Array.from(reason).length}/300 characters.`,
+        "Say in one sentence why the page should change.",
+      );
     return createDocSuggestion(ctx, doc, patch, reason);
+  }
   checkDocPatch(ctx, patch, settings, doc);
   const now = new Date(
     Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
@@ -1193,7 +1206,6 @@ const docUpdate = defineOp({
     reason: z
       .string()
       .trim()
-      .max(300)
       .optional()
       .describe("Why (shown on suggestions)."),
     newSlug: slug.optional().describe("New URL slug."),
@@ -1258,7 +1270,7 @@ const docPlaybook = defineOp({
         .optional()
         .describe("Purpose, when to use, prerequisites and steps."),
       project: projectRef.optional().describe("Run it for this project."),
-      reason: z.string().trim().max(300).optional(),
+      reason: z.string().trim().optional(),
     })
     .refine(
       (input) => input.playbook || input.project,
@@ -1282,7 +1294,7 @@ const docEdit = defineOp({
     slug,
     old: z.string().min(1).describe("Exact text to replace."),
     new: z.string().describe("Replacement text."),
-    reason: z.string().trim().max(300).optional(),
+    reason: z.string().trim().optional(),
   }),
   async handler(ctx, { slug, old, new: replacement, reason }) {
     const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");

@@ -85,7 +85,6 @@ import { VoiceMemo } from "./VoiceMemo";
 
 const TOUCH_CHIP =
   "max-sm:h-11! max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11!";
-const MIN_RESTORE_REASON = 3;
 
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
 export function TaskPanel() {
@@ -201,7 +200,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const [addingTag, setAddingTag] = useState(false);
   const [addingLink, setAddingLink] = useState(false);
   const [blocking, setBlocking] = useState(false);
-  const [restoring, setRestoring] = useState(false);
   const [editingOptions, setEditingOptions] = useState(false);
   const [answeringFreely, setAnsweringFreely] = useState(false);
   useEffect(() => {
@@ -346,9 +344,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
     : trash
       ? [
           {
-            label: "Aus Papierkorb holen …",
+            label: "Aus Papierkorb holen",
             icon: <IconUndo size={14} />,
-            onSelect: () => setRestoring(true),
+            onSelect: () =>
+              void actions.restore(task, "", "backlog").catch(() => {}),
           },
         ]
       : [
@@ -754,13 +753,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         )}
         {trash && (
           <RestoreBanner
-            open={restoring}
-            onOpen={() => setRestoring(true)}
-            onCancel={() => setRestoring(false)}
-            onRestore={async (reason, status) => {
-              await actions.restore(task, reason, status);
-              setRestoring(false);
-            }}
+            onRestore={(status) => actions.restore(task, "", status)}
           />
         )}
         {expiring !== null && (
@@ -1100,122 +1093,38 @@ function AddMenuItem({
   );
 }
 
+/**
+ * Getting a task back out of the trash is one click, and undoable. A failure
+ * shows as a toast from the action runner.
+ */
 function RestoreBanner({
-  open,
-  onOpen,
-  onCancel,
   onRestore,
 }: {
-  open: boolean;
-  onOpen: () => void;
-  onCancel: () => void;
-  onRestore: (reason: string, status: "todo" | "backlog") => Promise<void>;
+  onRestore: (status: "todo" | "backlog") => Promise<unknown>;
 }) {
-  const [reason, setReason] = useState("");
-  const reasonRef = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState<string | null>(null);
-  const ready = reason.trim().length >= MIN_RESTORE_REASON;
-
-  const submit = async (status: "todo" | "backlog") => {
-    if (!ready) return;
-    try {
-      await onRestore(reason.trim(), status);
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
-
-  if (!open)
-    return (
-      <Banner tone="draft">
-        <span className="flex-1">
-          Im Papierkorb
-          <span className="block text-meta text-text-3">
-            Zum Zurückholen kurz sagen, warum sie wieder gebraucht wird.
-          </span>
-        </span>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<IconUndo size={14} />}
-          className="max-sm:h-11 pointer-coarse:h-11"
-          onClick={onOpen}
-        >
-          Zurückholen
-        </Button>
-      </Banner>
-    );
-
+  const restore = (status: "todo" | "backlog") =>
+    void onRestore(status).catch(() => {});
   return (
-    <form
-      className="flex flex-col gap-2 rounded-[16px] border border-line-strong bg-fill-1 p-3.5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit("backlog");
-      }}
-    >
-      <span className="relative">
-        <Input
-          autoFocus
-          ref={reasonRef}
-          aria-label="Warum soll die Aufgabe zurück?"
-          className="pr-12 max-sm:pr-14"
-          placeholder="Warum soll sie zurück?"
-          value={reason}
-          maxLength={1500}
-          aria-invalid={!!error}
-          onChange={(event) => {
-            setReason(event.target.value);
-            setError(null);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              onCancel();
-            }
-          }}
-        />
-        <span className="absolute top-1/2 right-1 -translate-y-1/2">
-          <DictateButton
-            field={reasonRef}
-            onText={(next) => {
-              setReason(next);
-              setError(null);
-            }}
-          />
-        </span>
-      </span>
-      <FieldMessage>{error}</FieldMessage>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          variant="secondary"
-          disabled={!ready}
-          className="max-sm:h-11 pointer-coarse:h-11"
-        >
-          In den Backlog
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={!ready}
-          className="max-sm:h-11 pointer-coarse:h-11"
-          onClick={() => void submit("todo")}
-        >
-          In Heute
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="max-sm:h-11 pointer-coarse:h-11"
-          onClick={onCancel}
-        >
-          Abbrechen
-        </Button>
-      </div>
-    </form>
+    <Banner tone="draft">
+      <span className="flex-1">Im Papierkorb</span>
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={<IconUndo size={14} />}
+        className="max-sm:h-11 pointer-coarse:h-11"
+        onClick={() => restore("backlog")}
+      >
+        Zurückholen
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="max-sm:h-11 pointer-coarse:h-11"
+        onClick={() => restore("todo")}
+      >
+        In Heute
+      </Button>
+    </Banner>
   );
 }
 

@@ -89,7 +89,9 @@ export async function createEntry(
     Entry,
     "taskId" | "description" | "startedAt" | "endedAt" | "tags" | "source"
   > &
-    Partial<Pick<Entry, "billable" | "cellDate" | "recordedManually">>,
+    Partial<
+      Pick<Entry, "billable" | "cellDate" | "recordedManually" | "externalRef">
+    >,
 ) {
   const projectId = project?.id ?? null;
   const interval = {

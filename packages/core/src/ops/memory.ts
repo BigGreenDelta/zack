@@ -95,7 +95,7 @@ export async function recordPlaybookLearning(
     docId: doc.id,
     at: stamp(ctx),
     kind: "learning",
-    text: text.length > 1500 ? `${text.slice(0, 1499)}…` : text,
+    text,
     source: `Z-${task.num}`,
     sourceRef: project ? `project:${project.slug}` : null,
     actorId: ctx.actor.id,
@@ -154,7 +154,7 @@ export async function insertMemoryDoc(
 }
 
 const verlaufFields = {
-  text: z.string().trim().min(1).max(1500).describe("One fact."),
+  text: z.string().trim().min(1).describe("One fact."),
   source: z
     .string()
     .trim()
@@ -186,8 +186,9 @@ const docRemember = defineOp({
   async handler(ctx, input) {
     const settings = await getMemorySettings(ctx);
     const vis = memoryVisibility(ctx.actor);
-    const max = ctx.actor.kind === "agent" ? 600 : 1500;
-    if (Array.from(input.text).length > max)
+    // A person's fact is never refused for its length; an agent's is one fact.
+    const max = 600;
+    if (ctx.actor.kind === "agent" && Array.from(input.text).length > max)
       validation(
         `text too long: ${Array.from(input.text).length}/${max} characters.`,
         "Write one fact per entry.",
@@ -1692,7 +1693,7 @@ const docImportReview = defineOp({
     doc: slug,
     decision: z.enum(["accept_all", "reject_all", "accept", "reject", "edit"]),
     entryId: recordId.optional(),
-    text: z.string().trim().min(1).max(1500).optional(),
+    text: z.string().trim().min(1).optional(),
   }),
   async handler(ctx, { importId, doc: docSlug, decision, entryId, text }) {
     human(ctx);

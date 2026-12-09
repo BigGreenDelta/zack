@@ -80,20 +80,22 @@ export const options = z
   )
   .describe("Two to four distinct answer choices.");
 
-// [person, agent]. Agents get the same caps as people: the cap only stops
+// [person, agent]. A person's text is never rejected for its length: the
+// interface may hint, the server does not refuse. An agent's cap only stops
 // dumps; what good text is lives in the writing rules prime returns.
 const textLimits = {
-  title: [120, 120],
-  body: [800, 800],
-  comment: [1500, 1500],
-  timelineTitle: [120, 120],
-  timelineBody: [400, 400],
-  status: [600, 600],
+  title: [Infinity, 120],
+  body: [Infinity, 800],
+  comment: [Infinity, 1500],
+  timelineTitle: [Infinity, 120],
+  timelineBody: [Infinity, 400],
+  status: [Infinity, 600],
   doc: [Infinity, 8000],
   docTitle: [Infinity, Infinity],
   ideaTitle: [140, 140],
   ideaShort: [600, 600],
   ideaNotes: [Infinity, 8000],
+  declineReason: [Infinity, 200],
 };
 const textLimitLabels: Record<keyof typeof textLimits, string> = {
   title: "Title",
@@ -107,6 +109,7 @@ const textLimitLabels: Record<keyof typeof textLimits, string> = {
   ideaTitle: "Idea title",
   ideaShort: "Idea summary",
   ideaNotes: "Idea notes",
+  declineReason: "Reason",
 };
 export function checkText(
   ctx: OpContext,

@@ -96,20 +96,23 @@ export function checkStandText(
   maxChars: number,
 ) {
   if (standMd == null) return;
-  checkLength(
-    "Stand",
-    standMd,
-    maxChars,
-    "Keep the Stand to what is true now in plain German; put identifiers into agentNotes and details into Verlauf entries.",
-  );
+  // A person's text is never refused for its length; an agent's cap stops dumps.
+  if (ctx.actor.kind === "agent")
+    checkLength(
+      "Stand",
+      standMd,
+      maxChars,
+      "Keep the Stand to what is true now in plain German; put identifiers into agentNotes and details into Verlauf entries.",
+    );
   checkText(ctx, "doc", standMd);
 }
 
 export function checkAgentNotesText(
+  ctx: OpContext,
   agentNotes: string | null | undefined,
   maxChars: number,
 ) {
-  if (agentNotes == null) return;
+  if (agentNotes == null || ctx.actor.kind !== "agent") return;
   checkLength(
     "agentNotes",
     agentNotes,
@@ -432,7 +435,7 @@ export function checkDocPatch(
   if (patch.standMd !== undefined)
     checkStandText(ctx, patch.standMd, settings.standMaxChars);
   if (patch.agentNotes !== undefined)
-    checkAgentNotesText(patch.agentNotes, settings.agentNotesMaxChars);
+    checkAgentNotesText(ctx, patch.agentNotes, settings.agentNotesMaxChars);
   // A small edit to a long page is judged by what it writes.
   if (patch.bodyMd !== undefined)
     checkText(

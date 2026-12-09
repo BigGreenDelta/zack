@@ -22,7 +22,12 @@ import { Menu } from "../ui/Menu";
 import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
 import { Away, awayLabels } from "./Away";
-import { type Step, useTimeSettings, useTimeWrite } from "./actions";
+import {
+  type Outcome,
+  type Step,
+  useTimeSettings,
+  useTimeWrite,
+} from "./actions";
 import { CalendarView } from "./Calendar";
 import { Split } from "./Day";
 import { type LineHandle, phraseOf, TimeLine, usePin } from "./Line";
@@ -587,6 +592,26 @@ function HandIn({
 }
 
 type Suggestion = OpOutput<"time.suggest_day">["suggestions"][number];
+/** "2 übernommen · 1 war schon da · 1 übersprungen: …", one part per outcome. */
+function acceptedLabel(done: number, failed: number, outcomes: Outcome[]) {
+  const there = outcomes.filter(
+    (outcome) =>
+      outcome.ok && (outcome.data as { existing?: boolean }).existing,
+  ).length;
+  const reason = outcomes.find((outcome) => !outcome.ok);
+  const parts = [
+    done - there
+      ? done - there === 1 && outcomes.length === 1
+        ? "Vorschlag übernommen"
+        : `${done - there} übernommen`
+      : "",
+    there ? `${there} ${there === 1 ? "war" : "waren"} schon da` : "",
+    failed && reason && !reason.ok
+      ? `${failed} übersprungen: ${reason.reason}`
+      : "",
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
 type Row =
   | { kind: "entry"; entry: Entry; start: number; end: number }
   | { kind: "gap"; start: number; end: number; before?: Entry }
@@ -695,24 +720,25 @@ function DayList({
       end: Date.parse(item.endedAt),
     });
   rows.sort((a, b) => a.start - b.start || (a.kind === "gap" ? -1 : 0));
+  // Safe to send again: the server books a suggestion once and rechecks
+  // tracked time when it writes. Each one is reported as it turned out.
   const accept = (items: Suggestion[]) =>
     void writeAll(
-      items
-        .filter((item) => item.project || item.task)
-        .map(
-          (item): Step => ({
-            name: "time.add",
-            input: {
-              project: item.task ? undefined : item.project?.slug,
-              task: item.task?.num,
-              start: item.startedAt,
-              end: item.endedAt,
-              description: item.description,
-              billable: item.billable,
-            },
-          }),
-        ),
-      items.length === 1 ? "Vorschlag übernommen" : "Vorschläge übernommen",
+      items.map(
+        (item): Step => ({
+          name: "time.add",
+          input: {
+            project: item.task ? undefined : item.project?.slug,
+            task: item.task?.num,
+            start: item.startedAt,
+            end: item.endedAt,
+            description: item.description,
+            billable: item.billable,
+            suggestion: item.fingerprint,
+          },
+        }),
+      ),
+      (done, failed, outcomes) => acceptedLabel(done, failed, outcomes),
     );
   const total = rows.reduce(
     (sum, row) =>

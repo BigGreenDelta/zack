@@ -35,6 +35,15 @@ export type InboxRowFacts = {
   portfolioSuggestionId?: string | null;
   week?: string | null;
   memoryDigestId?: string | null;
+  /** The handle of whoever made the thing the row is about. */
+  from?: string | null;
+  sourceId?: string | null;
+  createdAt?: string | null;
+  /** Who made the task the row is about, and for which person that maker works. */
+  creatorKind?: string | null;
+  creatorOwnerId?: string | null;
+  /** The person the assignee works for (an agent's owner). */
+  assigneeOwnerId?: string | null;
 };
 
 /** The fields of a request the role depends on (a request row has them). */
@@ -110,6 +119,27 @@ export function inboxCardKey(row: InboxRowFacts) {
   return `item:${row.id}`;
 }
 
+const minute = 60_000;
+
+/**
+ * A task an agent made for the person it works for (or another agent of that
+ * person) goes onto their list without asking: the row says so, it does not
+ * wait. Not for a task someone else made, and not for one handed back with a
+ * comment. The row does not tell whether the agent created the task
+ * confirmed or assigned it later: both are the agent putting work on its own
+ * person's list on their word (the circle rule, ops/records.ts).
+ */
+function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
+  return (
+    row.kind === "assigned" &&
+    !row.commentId &&
+    row.creatorKind === "agent" &&
+    !!row.creatorOwnerId &&
+    (row.creatorOwnerId === viewerId ||
+      row.creatorOwnerId === row.assigneeOwnerId)
+  );
+}
+
 function requestRole(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
@@ -172,10 +202,88 @@ export function inboxRowRole(
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
     if (row.task == null && row.idea == null) return "record";
-    return row.kind === "draft" && row.record ? "record" : "blocker";
+    if (row.kind === "draft") return row.record ? "record" : "blocker";
+    return ownAgentAssignment(row, viewerId) ? "record" : "blocker";
   }
   if (row.kind === "time_submitted") return row.week ? "blocker" : "record";
   return "record";
+}
+
+/**
+ * Drafts that one agent made for this person in one go are one card (a
+ * "burst"): the same maker, the rows of one source, or a stream with no gap
+ * longer than `burstGapMinutes` and no longer than `burstSpanHours` in all.
+ * A source is one go by definition however long its drafts took; a stream
+ * breaks into two cards when the agent pauses or keeps going for hours, so
+ * unrelated work from different hours is never glued. A single draft stays an
+ * ordinary card. Computed from what the rows carry (no stored batch), so
+ * every counter that counts cards follows.
+ */
+export const burstGapMinutes = 20;
+export const burstSpanHours = 2;
+
+export const isBurstCard = (card: string) => card.startsWith("burst:");
+
+/**
+ * The rows with their `card` replaced for drafts that form a burst. Only
+ * drafts that wait for the person (`role: "blocker"`) take part; an agent's
+ * own notes stay what they are. The key of a source's burst is fixed by the
+ * source; a stream's is anchored on its earliest draft.
+ */
+export function groupBursts<
+  T extends InboxRowFacts & { card: string; role: InboxRole },
+>(rows: readonly T[]): T[] {
+  const parties = new Map<string, T[]>();
+  for (const row of rows) {
+    if (
+      row.kind !== "draft" ||
+      row.role !== "blocker" ||
+      row.task == null ||
+      !row.from ||
+      !row.createdAt
+    )
+      continue;
+    const key = `${row.from}\u0000${row.sourceId ?? ""}`;
+    parties.set(key, [...(parties.get(key) ?? []), row]);
+  }
+  const keys = new Map<string, string>();
+  for (const party of parties.values()) {
+    const [first] = party;
+    const from = first.from as string;
+    if (first.sourceId) {
+      if (party.length > 1)
+        for (const row of party)
+          keys.set(row.id, `burst:${from}:source:${first.sourceId}`);
+      continue;
+    }
+    const sorted = [...party].sort(
+      (a, b) =>
+        Date.parse(a.createdAt as string) - Date.parse(b.createdAt as string) ||
+        (a.id < b.id ? -1 : 1),
+    );
+    let run: T[] = [];
+    const close = () => {
+      if (run.length > 1)
+        for (const row of run) keys.set(row.id, `burst:${from}:${run[0].id}`);
+      run = [];
+    };
+    for (const row of sorted) {
+      const at = Date.parse(row.createdAt as string);
+      const last = run.at(-1);
+      if (
+        last &&
+        (at - Date.parse(last.createdAt as string) > burstGapMinutes * minute ||
+          at - Date.parse(run[0].createdAt as string) >
+            burstSpanHours * 60 * minute)
+      )
+        close();
+      run.push(row);
+    }
+    close();
+  }
+  return rows.map((row) =>
+    keys.has(row.id) ? { ...row, card: keys.get(row.id) as string } : row,
+  );
 }
 
 /**

@@ -240,13 +240,19 @@ export function calculations(
  * to two decimals and the line amount as hours × rate, the way an invoice tool
  * computes it. Each entry's share of its line adds up to the line, so frozen
  * entries, the draft, the attachment and the invoice show the same figures.
- * Entries frozen already keep their figures.
+ * Entries frozen already keep their figures. The order of the rows does not
+ * matter: a cent left over by rounding always goes to the same entry.
  */
 export function invoiceFigures(
   ctx: OpContext,
   config: Settings,
-  rows: EntryRow[],
+  given: EntryRow[],
 ) {
+  const rows = [...given].sort(
+    (a, b) =>
+      Date.parse(a.entry.startedAt) - Date.parse(b.entry.startedAt) ||
+      a.entry.id.localeCompare(b.entry.id),
+  );
   type Share = { row: EntryRow; billedSeconds: number; amountCents: number };
   const lines = new Map<
     string,
@@ -342,6 +348,33 @@ export function revision(rows: EntryRow[]) {
         entry.tags,
       ]),
     );
+  return hash.digest("hex").slice(0, 16);
+}
+/**
+ * What an invoice for these entries bills, as a short fingerprint: the
+ * entries, what they record and what each is billed at. A hand-off or a
+ * marking names the revision the person looked at, so time added, changed or
+ * rerated since cannot be billed unseen.
+ */
+export function invoiceRevision(
+  rows: EntryRow[],
+  figures: ReturnType<typeof invoiceFigures>,
+  currency: string,
+) {
+  const hash = createHash("sha256").update(currency).update(revision(rows));
+  for (const { entry } of [...rows].sort((a, b) =>
+    a.entry.id.localeCompare(b.entry.id),
+  )) {
+    const share = figures.byEntry.get(entry.id);
+    hash.update(
+      JSON.stringify([
+        entry.id,
+        entry.rateCents,
+        share?.billedSeconds ?? 0,
+        share?.amountCents ?? 0,
+      ]),
+    );
+  }
   return hash.digest("hex").slice(0, 16);
 }
 /** A project as people without money rights see it: the hours budget, not the money one. */

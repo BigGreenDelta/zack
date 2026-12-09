@@ -95,7 +95,7 @@ import { expireRuns } from "./runs.ts";
 import {
   listTasks,
   moveDraft,
-  requireBigTaskDowngradeOwner,
+  requireBigTaskDowngradeHuman,
   settleDraft,
   transition,
 } from "./tasks.ts";
@@ -1130,7 +1130,7 @@ const revert = defineOp({
         change.after?.weight === "big" &&
         change.before.weight !== "big"
       )
-        requireBigTaskDowngradeOwner(ctx);
+        requireBigTaskDowngradeHuman(ctx);
       if (change.entity === "idea_round") {
         if (!change.before && change.after) {
           const [round] = await ctx.db
