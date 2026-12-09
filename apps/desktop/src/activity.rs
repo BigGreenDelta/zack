@@ -120,6 +120,10 @@ impl Edit {
                 .into(),
             ),
             Self::Extend(task) => (task.num, "Verlängert".into()),
+            Self::Plan(task, on) => (task.num, match on.as_deref().and_then(crate::views::due_label) {
+                Some((day, _)) => format!("Eingeplant für {day}"),
+                None => "Tagesplanung entfernt".into(),
+            }),
             Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
             Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
             Self::Clear(..) => return Some("Gesehen".into()),

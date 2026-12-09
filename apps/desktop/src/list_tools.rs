@@ -276,6 +276,7 @@ impl State {
             }
             "p" => Pick::Priority(task.clone()),
             "#" => Pick::Project(task.clone()),
+            "d" if crate::plan::plannable(task) => Pick::Plan(task.clone()),
             _ => return false,
         };
         self.picker = Some(Picker { pick, selected: 0 });

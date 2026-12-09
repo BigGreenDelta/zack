@@ -48,8 +48,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .children(panel.extra.detail_error.as_ref().map(|message| label(message, META, glut()).wrap().role("status")))
         // A choice is clicked, not read: the options come first.
         .children(answers(state, task))
-        .child(super::task_detail::editor(panel, TextField::Title))
-        .child(super::task_detail::editor(panel, TextField::Body))
+        .child(super::task_detail::editor(state, panel, TextField::Title))
+        .child(super::task_detail::editor(state, panel, TextField::Body))
         .children(super::task_detail::more(state, panel))
         .children(super::task_detail::forms(state, panel));
     body = body.children(super::memo::detail(state, task));
@@ -90,6 +90,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
                 .on_edit(|state: &mut State| &mut state.panel.as_mut().unwrap().input)
                 .on_submit(State::comment),
         )
+        .children(mic(state, crate::dictate::Spot::Comment).map(|mic| mic.mb(6.0)))
         .child(
             theme::orb(state.art.as_ref(), 40.0)
                 .mb(2.0)
@@ -272,6 +273,24 @@ fn fields(state: &State, task: &Task) -> El {
         )
         .label("Fällig"),
     );
+    // The planned day, as on the web: a chip while the task is open and planned.
+    if crate::plan::plannable(task)
+        && let Some((day, _)) = task.planned_on.as_deref().and_then(due_label)
+    {
+        let planned = task.clone();
+        chips = chips.child(
+            field(
+                "field-plan",
+                row().gap(7.0).center_y()
+                    .child(icon(&icons::TODAY, 13.0, strom()))
+                    .child(label(format!("Geplant · {day}"), META_STRONG, text_1())),
+                move |s: &mut State, _: &mut Tx| s.open_plan_picker(planned.clone()),
+            )
+            .label("Geplant")
+            .fill(strom().alpha(0.14))
+            .border(1.0, strom().alpha(0.35)),
+        );
+    }
     chips = chips.children(super::task_detail::side(state, task));
     for tag in task.tags.iter().flatten() {
         chips = chips.child(chip(label(format!("#{tag}"), META, text_2())));
