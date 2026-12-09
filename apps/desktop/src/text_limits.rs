@@ -13,6 +13,7 @@ pub const CREDENTIAL: usize = 8192;
 pub const KEY_PURPOSE: usize = 160;
 pub const SLUG: usize = 80;
 pub const REQUEST_REPLY: usize = 240;
+pub const REQUEST_STOP_REASON: usize = 240;
 pub const TIME_DESCRIPTION: usize = 600;
 pub const TIME_REJECT_NOTE: usize = 600;
 pub const SOURCE_INSTRUCTION: usize = 4000;

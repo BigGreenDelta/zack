@@ -347,6 +347,8 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
         "Entwürfe"
     } else if item.kind == InboxKind::Request {
         requests::eyebrow(item.request.as_deref())
+    } else if item.meeting.as_ref().is_some_and(|m| m.late) {
+        "Nachtrag"
     } else {
         eyebrow(item.kind)
     };

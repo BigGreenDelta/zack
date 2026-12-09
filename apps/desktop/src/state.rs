@@ -14,19 +14,21 @@ pub enum Screen {
     Wiki,
     Agents,
     Keys,
+    Meetings,
     Projects,
     Zeit,
 }
 
 impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects];
+    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Meetings, Screen::Projects];
 
     pub fn area(self) -> Option<&'static str> {
         match self {
             Self::Wiki => Some("wiki"),
             Self::Zeit => Some("time"),
             Self::Keys => Some("keys"),
+            Self::Meetings => Some("meetings"),
             _ => None,
         }
     }
@@ -44,6 +46,7 @@ impl Screen {
             Self::Wiki => "Wiki",
             Self::Agents => "Agents",
             Self::Keys => "Schlüssel",
+            Self::Meetings => "Meetings",
             Self::Projects => "Projekte",
             Self::Zeit => "Zeit",
         }
@@ -62,6 +65,7 @@ impl Screen {
             Self::Wiki => "wiki",
             Self::Agents => "agents",
             Self::Keys => "schluessel",
+            Self::Meetings => "meetings",
             Self::Projects => "projekte",
             Self::Zeit => "zeit",
         }
@@ -81,6 +85,7 @@ impl Screen {
             Self::Wiki => "/wiki",
             Self::Agents => "/agents",
             Self::Keys => "/schluessel",
+            Self::Meetings => "/meetings",
             Self::Projects => "/projekte",
             Self::Zeit => "/zeit",
         }
@@ -509,6 +514,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::KeyEnded => "Schlüssel",
         InboxKind::AgentConnected => "Neuer Agent",
         InboxKind::Notice => "Hinweis",
+        InboxKind::Meeting => "Meeting",
     }
 }
 
