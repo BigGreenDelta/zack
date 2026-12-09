@@ -1,4 +1,5 @@
 import type { ManifestEntry } from "../contract.ts";
+import { taskNumsIn } from "../ops/fields.ts";
 import { datesInText } from "../time/parse-date.ts";
 import type { AuthorizedWrite, DirectOp } from "./authorize.ts";
 
@@ -318,13 +319,7 @@ const urls = /https?:\/\/[^\s<>]+/giu;
  * this Zack instance's own origin ("<origin>/?t=12"). Other URLs never count.
  */
 function taskNumbers(request: string, appUrl?: string) {
-  const numbers = new Set(
-    [
-      ...request
-        .replace(urls, " ")
-        .matchAll(/(?<![\p{L}\p{N}_-])z-(\d{1,9})(?!\d)/giu),
-    ].map((match) => Number(match[1])),
-  );
+  const numbers = new Set(taskNumsIn(request.replace(urls, " ")));
   const origin = appUrl ? new URL(appUrl).origin : undefined;
   for (const [found] of request.matchAll(urls)) {
     // Punctuation after a link belongs to the sentence, not to the link.

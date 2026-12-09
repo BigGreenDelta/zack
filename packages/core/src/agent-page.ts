@@ -194,20 +194,46 @@ export async function readAgentPage(
 }
 
 /**
- * Nobody moves the page off its address, no agent creates a page there,
- * and no agent archives it. An agent's edit goes on as a suggestion.
+ * Nobody moves the page off its address; no agent creates a page there,
+ * gives any page its address or alias (not even its own draft), or archives
+ * it. An agent's edit goes on as a suggestion.
  */
 export function guardAgentPage(
   actor: { kind: string },
-  doc: { slug?: string },
-  change: { slug?: string } | "create" | "archive" = {},
+  doc: { slug?: string; aliases?: string[] | null },
+  change:
+    | { slug?: string | null; aliases?: string[] | null }
+    | "create"
+    | "archive" = {},
 ) {
-  if (doc.slug !== agentPageSlug) return;
-  if (actor.kind === "agent" && typeof change === "string")
+  const norm = (name?: string | null) => name?.trim().toLowerCase();
+  const aliases = (list?: string[] | null) => (list ?? []).map(norm);
+  // The address is compared with the address alone: an alias a person gave
+  // a draft never lets an agent make it the page's address.
+  const claimed =
+    change === "create"
+      ? [norm(doc.slug), ...aliases(doc.aliases)]
+      : typeof change === "object"
+        ? [
+            ...(norm(change.slug) !== norm(doc.slug)
+              ? [norm(change.slug)]
+              : []),
+            ...aliases(change.aliases).filter(
+              (name) =>
+                name !== norm(doc.slug) && !aliases(doc.aliases).includes(name),
+            ),
+          ]
+        : [];
+  if (
+    actor.kind === "agent" &&
+    (claimed.includes(agentPageSlug) ||
+      (change === "archive" && doc.slug === agentPageSlug))
+  )
     forbidden(
       "Only people keep the team's rules for agents (fuer-agenten).",
       "Propose a change with doc.update; a person accepts it, or tell your person.",
     );
+  if (doc.slug !== agentPageSlug) return;
   if (
     typeof change === "object" &&
     change.slug !== undefined &&
