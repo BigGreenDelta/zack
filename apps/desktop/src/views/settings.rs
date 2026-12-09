@@ -253,17 +253,29 @@ fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> E
     ];
     let group = if workspace { "workspace-language" } else { "language" };
     choices.into_iter().fold(row().gap(6.0), |controls, (code, caption)| {
-        let button = ghost(
+        let active = selected == code;
+        let button = ghost_frame(
             &format!("settings-{group}-{}", code.unwrap_or("default")),
             caption,
-            None,
-            move |state, tx| state.choose_language(code, workspace, tx),
-        );
-        controls.child(
-            (if selected == code { button.fill(fill_2()) } else { button })
-                .checked(selected == code)
-                .disabled(state.pending.is_some() || selected == code),
+            move |state, tx| {
+                if !active {
+                    state.choose_language(code, workspace, tx);
+                }
+            },
         )
+        .checked(active)
+        .disabled(state.pending.is_some());
+        let button = if active {
+            button
+                .fill(strom().alpha(0.27))
+                .hover_fill(strom().alpha(0.27))
+                .border(1.0, strom().alpha(0.75))
+                .hover_border(strom().alpha(0.75))
+                .child(icon(&icons::CHECK, 14.0, text_1()))
+        } else {
+            button
+        };
+        controls.child(button.child(label(caption, META_STRONG, text_1())))
     })
 }
 
@@ -381,6 +393,16 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     ),
                 ),
         )
+        .child(
+            col().w_full().gap(6.0)
+                .child(label(messages::settings_language(), EYEBROW, text_2()))
+                .child(label(messages::settings_language_hint(), META, text_3()).wrap())
+                .child(language_choices(state, me.language.as_deref(), false))
+                .children((me.role == "owner").then(|| col().w_full().gap(6.0)
+                    .child(label(messages::settings_workspace_language(), META_STRONG, text_2()))
+                    .child(language_choices(state, me.workspace_language.as_deref().or(Some("en")), true))
+                    .child(label(messages::settings_workspace_language_hint(), META, text_3()).wrap()))),
+        )
         .children(state.model.data.as_ref().filter(|data| data.me.role == "owner" && !data.areas.is_empty())
             .map(|data| col().w_full().gap(4.0)
                 .child(label("Bereiche", EYEBROW, text_2()))
@@ -490,17 +512,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     .disabled(state.auth_busy()),
                 ),
         )
-        .child(super::update::version_line(state))
-        .child(
-            col().w_full().gap(6.0)
-                .child(label(messages::settings_language(), EYEBROW, text_2()))
-                .child(label(messages::settings_language_hint(), META, text_3()).wrap())
-                .child(language_choices(state, me.language.as_deref(), false))
-                .children((me.role == "owner").then(|| col().w_full().gap(6.0)
-                    .child(label(messages::settings_workspace_language(), META_STRONG, text_2()))
-                    .child(language_choices(state, me.workspace_language.as_deref().or(Some("en")), true))
-                    .child(label(messages::settings_workspace_language_hint(), META, text_3()).wrap()))),
-        );
+        .child(super::update::version_line(state));
 
     let (title, content) = if settings.choose_areas {
         let data = state.model.data.as_ref().unwrap();

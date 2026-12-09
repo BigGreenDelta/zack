@@ -882,7 +882,7 @@ pub fn settings_handle_rule_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn settings_handle_rule() -> &'static str { settings_handle_rule_in(lang()) }
 pub fn settings_language_in(l: Lang) -> &'static str { match l { Lang::En => "Language", Lang::De => "Sprache" } }
 pub fn settings_language() -> &'static str { settings_language_in(lang()) }
-pub fn settings_language_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Browser", Lang::De => "Browser" } }
+pub fn settings_language_auto_in(l: Lang) -> &'static str { match l { Lang::En => "Device", Lang::De => "Gerät" } }
 pub fn settings_language_auto() -> &'static str { settings_language_auto_in(lang()) }
 pub fn settings_language_follow_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace default", Lang::De => "Standard des Workspaces" } }
 pub fn settings_language_follow() -> &'static str { settings_language_follow_in(lang()) }
