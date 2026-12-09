@@ -261,7 +261,7 @@ export async function endOwnKeyBatch(ctx: RunContext, id: string) {
   for (const { lease, bundle } of await parts(ctx.db, id, ctx.actor.id)) {
     if (lease.stage !== "ready") continue;
     if (!lease.revokedAt && Date.parse(lease.expiresAt ?? "") > +ctx.now)
-      await endKeyGrant(ctx, bundle, lease);
+      await endKeyGrant(ctx, bundle, lease, { endedByRequester: true });
     rotate.push(...lease.fetched.map((name) => keyRef(bundle, name)));
   }
   return { id, rotate };
@@ -385,6 +385,14 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
   const ended = items
     .filter((i) => i.state === "expired" || i.state === "revoked")
     .flatMap((i) => i.selected);
+  const selfEnded =
+    ended.length > 0 &&
+    all
+      .filter(({ lease }) => lease.revokedAt && !lease.context.withdrawn)
+      .every(({ lease }) => Boolean(lease.context.endedByRequester)) &&
+    all.some(({ lease }) =>
+      Boolean(lease.revokedAt && lease.context.endedByRequester),
+    );
   const withdrawn = items
     .filter((i) => i.state === "withdrawn")
     .flatMap((i) => i.requested);
@@ -410,7 +418,9 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
           ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
           : withdrawn.length && !refused.length
             ? "Next: nothing; ask again with key.request if you need keys later."
-            : "Next: tell your person; ask again only with a changed request.",
+            : selfEnded && !refused.length
+              ? "Next: the grant is ended; a new key.request starts a new grant."
+              : "Next: tell your person; ask again only with a changed request.",
     ]
       .filter(Boolean)
       .join(" "),

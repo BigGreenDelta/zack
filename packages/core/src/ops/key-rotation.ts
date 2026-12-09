@@ -9,10 +9,15 @@ export async function endKeyGrant(
   ctx: RunContext,
   bundle: typeof keyBundle.$inferSelect,
   lease: typeof keyLease.$inferSelect,
+  contextPatch?: Partial<typeof keyLease.$inferSelect.context>,
 ) {
   if (lease.revokedAt) return;
   const at = ctx.now.toISOString();
-  await ctx.audit.update("key_lease", lease, { revokedAt: at, remindedAt: at });
+  await ctx.audit.update("key_lease", lease, {
+    revokedAt: at,
+    remindedAt: at,
+    ...(contextPatch ? { context: { ...lease.context, ...contextPatch } } : {}),
+  });
   await rotationReminder(ctx, bundle, lease, ctx.actor.id);
 }
 

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseEnvBlock } from "../src/env.ts";
 import { pairingMinutes, pairingPrompt } from "../src/pairing.ts";
 
 // The desktop app (apps/desktop, Rust) keeps its own copies of a few server
@@ -65,6 +66,29 @@ const copies = [
         PAIRING_MINUTES: String(pairingMinutes),
       });
       expect(desk).toBe(pairingPrompt("<ORIGIN>", "<CODE>"));
+    },
+  },
+  {
+    name: "the shared .env cases (parseEnvBlock)",
+    server: "packages/core/test/env-cases.json",
+    check() {
+      const cases = JSON.parse(read("packages/core/test/env-cases.json")) as {
+        name: string;
+        input: string;
+        entries: [string, string][];
+        empty: string[];
+        invalid: string[];
+      }[];
+      expect(cases.length).toBeGreaterThan(0);
+      for (const fixture of cases) {
+        const parsed = parseEnvBlock(fixture.input);
+        expect(
+          parsed.entries.map((e) => [e.name, e.value]),
+          fixture.name,
+        ).toEqual(fixture.entries);
+        expect(parsed.empty, fixture.name).toEqual(fixture.empty);
+        expect(parsed.invalid, fixture.name).toEqual(fixture.invalid);
+      }
     },
   },
 ];
