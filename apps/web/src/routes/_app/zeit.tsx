@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
+import { useT } from "../../i18n";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { terms } from "../../shell/terms";
 import { useTimeSettings } from "../../time/actions";
 import { BillingView } from "../../time/Billing";
 import { MyTime } from "../../time/Mine";
@@ -14,10 +15,10 @@ import { WeekView } from "../../time/Week";
 import { PageTabs } from "../../ui/PageTabs";
 
 export const zeitTabs = [
-  { id: "meine", label: "Meine Zeit" },
-  { id: "team", label: "Team", owner: true },
-  { id: "abrechnung", label: "Abrechnung", owner: true },
-  { id: "auswertung", label: "Auswertung" },
+  { id: "meine", label: "webTime.meineZeit" },
+  { id: "team", label: "nav.team", owner: true },
+  { id: "abrechnung", label: "webTime.abrechnung", owner: true },
+  { id: "auswertung", label: "webTime.auswertung" },
 ] as const;
 // Links from before the redesign still land on the right surface.
 const legacy = ["tag", "woche", "kalender"] as const;
@@ -37,11 +38,14 @@ export const Route = createFileRoute("/_app/zeit")({
         : undefined,
     person: typeof search.person === "string" ? search.person : undefined,
   }),
-  head: () => ({ meta: [{ title: "Zeit · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webTime.zeitZack") }],
+  }),
   component: Zeit,
 });
 
 function Zeit() {
+  const t = useT();
   const timer = useTimer();
   const me = useMe();
   const { zone } = useTimeSettings();
@@ -72,14 +76,14 @@ function Zeit() {
   return (
     <PageColumn wide={tab === "auswertung" || tab === "team" || Boolean(other)}>
       <PageHeader
-        title="Zeit"
+        title={t("nav.time")}
         actions={<TimeSettingsButton />}
-        meta={terms.zeit}
+        meta={t("webTime.pageDescription")}
         tabs={
           visible.length > 1 ? (
             <PageTabs
-              label="Zeitansicht"
-              tabs={visible.map(({ id, label }) => ({ id, label }))}
+              label={t("webTime.zeitansicht")}
+              tabs={visible.map(({ id, label }) => ({ id, label: t(label) }))}
               value={tab}
               onChange={(id) =>
                 void navigate({

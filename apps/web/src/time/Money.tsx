@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
+import { useFormat, useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -24,6 +25,8 @@ export function Money({
   pick: (client: string) => void;
   children?: ReactNode;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const { config } = useTimeSettings();
   const currency = config?.currency ?? "EUR";
   const open = useQuery(
@@ -41,16 +44,23 @@ export function Money({
     .sort((a, b) => (b.amountCents ?? 0) - (a.amountCents ?? 0));
   return (
     <div className="space-y-6">
-      <section aria-label="Offen" className="space-y-3">
+      <section aria-label={t("webTime.offen")} className="space-y-3">
         <div className="px-1">
-          <p className="text-meta text-text-2">Offen zur Abrechnung</p>
+          <p className="text-meta text-text-2">
+            {t("webTime.offenZurAbrechnung")}
+          </p>
           <p className="text-[40px] leading-tight font-semibold tracking-[-0.02em] tabular-nums">
-            {open ? money(open.totals.amountCents ?? 0, currency) : "…"}
+            {open
+              ? money(open.totals.amountCents ?? 0, currency, language)
+              : "…"}
           </p>
           {open && (
             <p className="text-meta text-text-2">
-              {decimal(open.totals.roundedSeconds)} Std. bei {rows.length}{" "}
-              {rows.length === 1 ? "Kunde" : "Kunden"}
+              {t("webTime.stdBei", {
+                decimal: decimal(open.totals.roundedSeconds, language),
+              })}{" "}
+              {rows.length}{" "}
+              {rows.length === 1 ? t("webTime.kunde") : t("webTime.kunden")}
             </p>
           )}
         </div>
@@ -73,11 +83,13 @@ export function Money({
                     {row.label}
                   </span>
                   <span className="text-meta text-text-2">
-                    {decimal(row.roundedSeconds)} Std.
+                    {t("webTime.std6", {
+                      decimal: decimal(row.roundedSeconds, language),
+                    })}
                   </span>
                 </span>
                 <span className="shrink-0 text-lede font-semibold tabular-nums">
-                  {money(row.amountCents ?? 0, currency)}
+                  {money(row.amountCents ?? 0, currency, language)}
                 </span>
               </button>
               {picked === row.key && (
@@ -87,7 +99,7 @@ export function Money({
           ))}
           {open && !rows.length && (
             <p className="px-1 py-2 text-meta text-text-2">
-              Alles abgerechnet.
+              {t("webTime.allesAbgerechnet")}
             </p>
           )}
         </div>
@@ -97,13 +109,11 @@ export function Money({
   );
 }
 
-const monthName = (period: string) =>
-  new Intl.DateTimeFormat("de-DE", { month: "long", timeZone: "UTC" }).format(
-    new Date(`${period}-01`),
-  );
-
 /** Every budget, fullest first: hours and money, total or this month. */
 function Budgets({ today }: { today: string }) {
+  const { date } = useFormat();
+  const language = useLanguage();
+  const t = useT();
   const projects = useProjects();
   const items =
     useQuery(opQuery("time.budgets", { month: today.slice(0, 7) })).data
@@ -116,8 +126,8 @@ function Budgets({ today }: { today: string }) {
     }))
     .sort((a, b) => b.ratio - a.ratio);
   return (
-    <section aria-label="Budgets" className="space-y-2">
-      <h2 className="px-1 text-title font-semibold">Budgets</h2>
+    <section aria-label={t("webTime.budgets")} className="space-y-2">
+      <h2 className="px-1 text-title font-semibold">{t("webTime.budgets")}</h2>
       <div className="space-y-1">
         {rows.map(({ item, ratio }) => (
           <div
@@ -160,14 +170,21 @@ function Budgets({ today }: { today: string }) {
               </span>
               <span className="shrink-0 font-mono text-meta tabular-nums text-text-2">
                 {item.budgetMinutes != null &&
-                  `${decimal(item.usedSeconds)} von ${decimal(item.budgetMinutes * 60)} Std.`}
+                  t("webTime.vonStd", {
+                    decimal: decimal(item.usedSeconds, language),
+                    decimal2: decimal(item.budgetMinutes * 60, language),
+                  })}
                 {item.budgetMinutes != null &&
                   item.budgetCents != null &&
                   " · "}
                 {item.budgetCents != null &&
                   item.usedCents != null &&
-                  `${money(item.usedCents, item.currency)} von ${money(item.budgetCents, item.currency)}`}
-                {item.monthly && ` im ${monthName(item.period)}`}
+                  t("webTime.usedBudget", {
+                    used: money(item.usedCents, item.currency, language),
+                    budget: money(item.budgetCents, item.currency, language),
+                  })}
+                {item.monthly &&
+                  ` ${t("webTime.inMonth", { month: date(`${item.period}-01`, { month: "long", timeZone: "UTC" }) })}`}
               </span>
             </div>
           </div>

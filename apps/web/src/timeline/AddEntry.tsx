@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { isoDate } from "../tasks/model";
 import { Button } from "../ui/Button";
@@ -31,6 +32,7 @@ export function AddEntry({
   onAdd: (entry: NewEntry) => Promise<unknown>;
   onClose: () => void;
 }) {
+  const t = useT();
   const today = isoDate(new Date());
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<Kind>("note");
@@ -73,9 +75,9 @@ export function AddEntry({
         // biome-ignore lint/a11y/noAutofocus: opened on purpose to type a title
         autoFocus
         value={title}
-        aria-label="Titel des Eintrags"
+        aria-label={t("webTimeline.titelDesEintrags")}
         aria-invalid={error ? true : undefined}
-        placeholder="Was ist passiert?"
+        placeholder={t("webTimeline.wasIstPassiert")}
         onChange={(event) => {
           setTitle(event.target.value);
           setError(null);
@@ -85,12 +87,12 @@ export function AddEntry({
       <FieldMessage>{error}</FieldMessage>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <fieldset className="flex items-center gap-0.5">
-          <legend className="sr-only">Art</legend>
+          <legend className="sr-only">{t("webTimeline.art")}</legend>
           {kinds.map((value) => (
-            <Tooltip key={value} content={kindLabel[value]}>
+            <Tooltip key={value} content={t(kindLabel[value])}>
               <button
                 type="button"
-                aria-label={kindLabel[value]}
+                aria-label={t(kindLabel[value])}
                 aria-pressed={kind === value}
                 onClick={() => setKind(value)}
                 className={cx(
@@ -109,28 +111,28 @@ export function AddEntry({
           type="date"
           value={date}
           max={today}
-          aria-label="Datum"
+          aria-label={t("webTimeline.datum")}
           onChange={(event) => setDate(event.target.value || today)}
           className={cx(field, "tabular [color-scheme:dark]")}
         />
         <select
           value={level ?? defaultLevel[kind]}
-          aria-label="Ebene"
+          aria-label={t("webTimeline.ebene")}
           onChange={(event) => setLevel(Number(event.target.value) as Level)}
           className={cx(field, "select-field")}
         >
           {([1, 2, 3] as const).map((value) => (
             <option key={value} value={value}>
-              {levelName[value]}
+              {t(levelName[value])}
             </option>
           ))}
         </select>
         <div className="ml-auto flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onClose}>
-            Abbrechen
+            {t("webTimeline.abbrechen")}
           </Button>
           <Button size="sm" disabled={!title.trim()} onClick={submit}>
-            Eintragen
+            {t("webTimeline.eintragen")}
           </Button>
         </div>
       </div>

@@ -1,11 +1,15 @@
+import { parseTimePhrase } from "@zack/core/phrase";
 import { describe, expect, it } from "vitest";
 import { calendarLayout, calendarTicks, moveCalendar } from "./calendar";
 import {
   dateTime,
   durationInput,
   type Entry,
+  type Finding,
+  findingText,
   gridMove,
   previewDuration,
+  rangePrefill,
 } from "./model";
 
 describe("Zeit browser helpers", () => {
@@ -73,11 +77,47 @@ describe("Zeit browser helpers", () => {
         .slice(1, 4)
         .map(({ label }) => label),
     ).toEqual(["01:00", "03:00", "04:00"]);
-    expect(() => dateTime("2026-03-29T02:15", "Europe/Berlin")).toThrow(
-      "Zeitumstellung",
-    );
+    expect(() =>
+      dateTime("2026-03-29T02:15", "Europe/Berlin", { language: "de" }),
+    ).toThrow("Zeitumstellung");
     expect(dateTime("2026-10-25T02:15", "Europe/Berlin")).toBe(
       "2026-10-25T00:15:00.000Z",
     );
   });
 });
+
+it("keeps the original full ISO day in German audit findings", () => {
+  const finding: Finding = {
+    kind: "missing_day",
+    severity: "warning",
+    people: ["robin"],
+    entries: [],
+    tasks: [],
+    date: "2025-12-08",
+    numbers: {},
+  };
+  expect
+    .soft(findingText(finding, "de"))
+    .toBe("Keine Zeit erfasst am 2025-12-08");
+  expect(findingText(finding, "en")).toBe("No time logged on 8 Dec 2025");
+});
+
+it.each([
+  ["en", "09:30 to 11:15 "],
+  ["de", "09:30 bis 11:15 "],
+] as const)(
+  "prefills a %s time range that the bilingual parser reads",
+  (language, text) => {
+    const prefill = rangePrefill("09:30", "11:15", language);
+    expect(prefill).toBe(text);
+    for (const parserLanguage of [language, undefined]) {
+      expect(
+        parseTimePhrase(prefill, "2026-12-09", parserLanguage),
+      ).toMatchObject({
+        start: "09:30",
+        end: "11:15",
+        text: "",
+      });
+    }
+  },
+);

@@ -1,6 +1,14 @@
 import type { OpOutput } from "@zack/core";
+import {
+  formatClock,
+  formatDayMonth,
+  formatDayMonthYear,
+  formatWeekday,
+  type Language,
+} from "@zack/i18n";
 import type { ReactNode } from "react";
-import { clockTime, shortDate, toDate } from "../projects/time";
+import { type PlainKey, useLanguage, useT } from "../i18n";
+import { toDate } from "../projects/time";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { Bead } from "../ui/Bead";
@@ -11,18 +19,27 @@ export type MeetingCardData = OpOutput<"meeting.get">;
 export type MeetingTask = MeetingCardData["tasks"][number];
 
 export const providerName = {
-  google: "Google Meet",
-  upload: "Hinzugefügt",
-  slack: "Slack-Huddle",
+  google: "webMeetings.googleMeet",
+  upload: "webMeetings.uploaded",
+  slack: "webMeetings.slackHuddle",
 } as const;
 
+function shortMeetingDate(value: string | Date, language: Language) {
+  const date =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? new Date(`${value}T00:00:00`)
+      : toDate(value);
+  const format =
+    date.getFullYear() === new Date().getFullYear()
+      ? formatDayMonth
+      : formatDayMonthYear;
+  return format(language, date);
+}
+
 /** "Di., 8. Dez., 10:00" */
-export function when(at: string) {
+export function when(at: string, language: Language) {
   const date = toDate(at);
-  const day = new Intl.DateTimeFormat("de-DE", { weekday: "short" }).format(
-    date,
-  );
-  return `${day}, ${shortDate(date)}, ${clockTime(date)}`;
+  return `${formatWeekday(language, date)}, ${shortMeetingDate(date, language)}, ${formatClock(language, date)}`;
 }
 
 export function Section({
@@ -82,15 +99,15 @@ export function Points({ items, empty }: { items: string[]; empty?: string }) {
   );
 }
 
-const statusLabel: Record<string, string> = {
-  draft: "Vorschlag",
-  backlog: "Backlog",
-  todo: "Offen",
-  doing: "In Arbeit",
-  review: "Prüfen",
-  blocked: "Blockiert",
-  done: "Erledigt",
-  trash: "Verworfen",
+const statusLabel: Partial<Record<string, PlainKey>> = {
+  draft: "webMeetings.proposal",
+  backlog: "labels.statusBacklog",
+  todo: "labels.statusTodo",
+  doing: "labels.statusDoing",
+  review: "webMeetings.review",
+  blocked: "webMeetings.blocked",
+  done: "labels.statusDone",
+  trash: "webMeetings.discarded",
 };
 
 /** A task row: opens the task panel, where everything can be changed. */
@@ -107,9 +124,12 @@ export function TaskRow({
     done?: boolean;
   };
 }) {
+  const t = useT();
+  const language = useLanguage();
   const openTask = useOpenTask();
   const { hue } = useProjects();
   const status = task.status ?? (task.done ? "done" : "todo");
+  const statusKey = statusLabel[status];
   return (
     <li>
       <button
@@ -143,8 +163,14 @@ export function TaskRow({
             {task.project && <Bead hue={hue(task.project)} size={7} />}
             <span className="truncate">
               {[
-                task.assignee ? `@${task.assignee}` : "noch niemand",
-                task.dueOn ? `bis ${shortDate(task.dueOn)}` : null,
+                task.assignee
+                  ? `@${task.assignee}`
+                  : t("webMeetings.unassigned"),
+                task.dueOn
+                  ? t("webMeetings.dueBy", {
+                      date: shortMeetingDate(task.dueOn, language),
+                    })
+                  : null,
                 `Z-${task.num}`,
               ]
                 .filter(Boolean)
@@ -157,7 +183,7 @@ export function TaskRow({
             status === "draft" ? "draft" : status === "done" ? "ok" : "default"
           }
         >
-          {statusLabel[status] ?? status}
+          {statusKey ? t(statusKey) : status}
         </Chip>
       </button>
     </li>

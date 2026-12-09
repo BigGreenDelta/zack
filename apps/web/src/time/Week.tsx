@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
 import { useId, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -19,14 +20,15 @@ import {
   monday,
   plusDays,
   previewDuration,
+  shortDate,
   type Timesheet,
+  weekdayLabel,
   weekLabels,
   weekNumber,
 } from "./model";
 import { type Choice, TaskChoice } from "./TaskChoice";
 import { CapacityBar, PeriodNav, Quiet, TimeSection } from "./ui";
 
-const names = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 type Row = Timesheet["rows"][number];
 const rowKey = (row: Row) =>
   `${row.projectId ?? "none"}:${row.taskId ?? "none"}`;
@@ -42,16 +44,22 @@ export function WeekView({
   today: string;
   actor?: string;
 }) {
+  const language = useLanguage();
+  const t = useT();
   return (
     <div className="space-y-4">
       <PeriodNav
-        label={`KW ${weekNumber(week)} · ${dayLabel(week)} – ${dayLabel(plusDays(week, 6))}`}
+        label={t("webTime.kw", {
+          weekNumber: weekNumber(week),
+          dayLabel: dayLabel(week, undefined, language),
+          dayLabel2: dayLabel(plusDays(week, 6), undefined, language),
+        })}
         onBack={() => setWeek(plusDays(week, -7))}
         onNext={() => setWeek(plusDays(week, 7))}
         onToday={
           week !== monday(today) ? () => setWeek(monday(today)) : undefined
         }
-        todayLabel="Aktuelle Woche"
+        todayLabel={t("webTime.currentWeek")}
       />
       <WeekGrid key={week} week={week} today={today} actor={actor} />
     </div>
@@ -69,6 +77,8 @@ export function WeekGrid({
   today: string;
   review?: boolean;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const projects = useProjects();
   const { config } = useTimeSettings();
@@ -83,7 +93,7 @@ export function WeekGrid({
   const table = useRef<HTMLTableElement>(null);
   if (result.isError)
     return <FieldMessage>{errorText(result.error)}</FieldMessage>;
-  if (!data) return <Quiet>Woche wird geladen …</Quiet>;
+  if (!data) return <Quiet>{t("webTime.wocheWirdGeladen")}</Quiet>;
   const rows = [
     ...data.rows,
     ...extras.filter(
@@ -106,20 +116,22 @@ export function WeekGrid({
     void write(
       "time.copy_week",
       { from: plusDays(week, -7), to: week, withTime },
-      "Woche übernommen",
+      t("webTime.wocheUebernommen"),
     ).catch((error) => toast.error(errorText(error)));
   };
   return (
     <div className="space-y-4">
       <TimeSection
         title={
-          review ? `Stundenzettel · KW ${weekNumber(week)}` : "Stundenzettel"
+          review
+            ? t("webTime.stundenzettelKw", { weekNumber: weekNumber(week) })
+            : t("webTime.stundenzettel")
         }
         action={
           <span
             className={`rounded-full bg-fill-2 px-2.5 py-1 text-meta ${data.state === "approved" ? "text-minze" : data.state === "rejected" ? "text-bernstein" : "text-text-2"}`}
           >
-            {weekLabels[data.state]}
+            {t(weekLabels[data.state])}
           </span>
         }
       >
@@ -134,22 +146,22 @@ export function WeekGrid({
             <thead>
               <tr className="text-text-2">
                 <th scope="col" className="time-grid-label text-left">
-                  Projekt / Aufgabe
+                  {t("webTime.projektAufgabe")}
                 </th>
-                {data.days.map((day, i) => (
+                {data.days.map((day) => (
                   <th
                     scope="col"
                     key={day}
                     className={`px-1 py-2 text-center font-medium ${day === today ? "text-strom" : ""}`}
                   >
-                    {names[i]}{" "}
+                    {weekdayLabel(day, language)}{" "}
                     <span className="block font-mono text-[11px] text-text-3">
-                      {day.slice(8, 10)}.{day.slice(5, 7)}.
+                      {shortDate(day, language)}
                     </span>
                   </th>
                 ))}
                 <th scope="col" className="px-3 text-right font-medium">
-                  Summe
+                  {t("webTime.summe")}
                 </th>
               </tr>
             </thead>
@@ -169,7 +181,7 @@ export function WeekGrid({
                         }
                       />
                       <span className="truncate">
-                        {row.project?.name ?? "Ohne Projekt"}
+                        {row.project?.name ?? t("webTime.ohneProjekt")}
                       </span>
                     </span>
                     {row.task && (
@@ -182,13 +194,13 @@ export function WeekGrid({
                     const key = `${rowKey(row)}:${day}`;
                     const locked =
                       config?.lockedUntil && day <= config.lockedUntil
-                        ? "Zum Bearbeiten das Sperrdatum ändern."
+                        ? t("webTime.zumBearbeitenDasSperrdatum")
                         : data.state === "approved"
-                          ? "Zum Bearbeiten die Woche wieder öffnen."
+                          ? t("webTime.zumBearbeitenDieWoche")
                           : undefined;
                     const unavailable =
                       !mayEdit || Boolean(locked) || day > today;
-                    const cellLabel = `${row.task?.title ?? row.project?.name ?? "Ohne Projekt"} · ${dayLabel(day, true)}`;
+                    const cellLabel = `${row.task?.title ?? row.project?.name ?? t("webTime.ohneProjekt")} · ${dayLabel(day, true, language)}`;
                     return (
                       <td
                         key={day}
@@ -319,7 +331,7 @@ export function WeekGrid({
             <tfoot>
               <tr className="border-t border-line bg-fill-1 font-semibold">
                 <th scope="row" className="time-grid-label text-left">
-                  Gesamt
+                  {t("webTime.gesamt")}
                 </th>
                 {data.dayTotals.map((total, index) => (
                   <td
@@ -336,7 +348,7 @@ export function WeekGrid({
             </tfoot>
           </table>
         </div>
-        {!rows.length && <Quiet>Noch keine Zeiten in dieser Woche.</Quiet>}
+        {!rows.length && <Quiet>{t("webTime.nochKeineZeitenIn")}</Quiet>}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           {mayEdit && (
             <div className="flex flex-wrap items-center gap-1">
@@ -346,23 +358,29 @@ export function WeekGrid({
                 icon={<IconPlus size={14} />}
                 onClick={() => setAdding(true)}
               >
-                Zeile hinzufügen
+                {t("webTime.zeileHinzufuegen")}
               </Button>
               {(!actor || actor === me.handle) && (
                 <Menu
-                  label="Letzte Woche übernehmen"
+                  label={t("webTime.letzteWocheUebernehmen")}
                   trigger={
                     <Button
                       size="sm"
                       variant="ghost"
                       icon={<IconCopy size={14} />}
                     >
-                      Letzte Woche übernehmen
+                      {t("webTime.letzteWocheUebernehmen")}
                     </Button>
                   }
                   items={[
-                    { label: "Nur Zeilen", onSelect: () => run(false) },
-                    { label: "Zeilen und Zeiten", onSelect: () => run(true) },
+                    {
+                      label: t("webTime.nurZeilen"),
+                      onSelect: () => run(false),
+                    },
+                    {
+                      label: t("webTime.zeilenUndZeiten"),
+                      onSelect: () => run(true),
+                    },
                   ]}
                 />
               )}
@@ -372,10 +390,12 @@ export function WeekGrid({
       </TimeSection>
       <TimeSection>
         <div className="mb-2 flex items-center justify-between gap-2 text-meta">
-          <h2 className="font-semibold">Wochensumme</h2>
+          <h2 className="font-semibold">{t("webTime.wochensumme")}</h2>
           <span className="font-mono text-text-2">
             {duration(data.totalSeconds)}
-            {target !== null && ` / ${duration(target)}`} Std.
+            {t("webTime.std11", {
+              value: target !== null ? ` / ${duration(target)}` : "",
+            })}
           </span>
         </div>
         {target !== null && (
@@ -386,8 +406,7 @@ export function WeekGrid({
           (data.state === "open" || data.state === "rejected") && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
               <p className="text-meta text-text-2">
-                Einreichen ist freiwillig. Die Woche erscheint zur Freigabe in
-                der Inbox.
+                {t("webTime.einreichenIstFreiwilligDie")}
               </p>
               <Button
                 size="sm"
@@ -397,16 +416,20 @@ export function WeekGrid({
                   void write(
                     "time.submit",
                     { week },
-                    "Woche eingereicht",
+                    t("webTime.weekSubmittedToast"),
                   ).catch((error) => toast.error(errorText(error)));
                 }}
               >
-                Woche einreichen
+                {t("webTime.wocheEinreichen")}
               </Button>
             </div>
           )}
       </TimeSection>
-      <Dialog open={adding} onOpenChange={setAdding} title="Zeile hinzufügen">
+      <Dialog
+        open={adding}
+        onOpenChange={setAdding}
+        title={t("webTime.zeileHinzufuegen")}
+      >
         {adding && (
           <AddRow
             add={(row) => {
@@ -437,6 +460,7 @@ function CellEditor({
   cell: Omit<OpInput<"time.set">, "duration">;
   onSaved: (seconds: number) => void;
 }) {
+  const t = useT();
   const [original] = useState(initial ? duration(initial) : "");
   const [value, setValue] = useState(original);
   const [message, setMessage] = useState("");
@@ -450,7 +474,7 @@ function CellEditor({
       return;
     }
     if (previewDuration(value) === null) {
-      setMessage("Gib eine Dauer wie 1:30, 1,5 oder 90m ein.");
+      setMessage(t("webTime.gibEineDauerWie"));
       return;
     }
     pending.current = true;
@@ -459,7 +483,7 @@ function CellEditor({
       const saved = await write(
         "time.set",
         { ...cell, duration: durationInput(value || "0") },
-        "Stundenzettel geändert",
+        t("webTime.stundenzettelGeaendert"),
       );
       if (saved) {
         onSaved(saved.seconds);
@@ -501,6 +525,7 @@ function CellEditor({
 }
 
 function AddRow({ add }: { add: (row: Row) => void }) {
+  const t = useT();
   const projects = useProjects();
   const id = useId();
   const [slug, setSlug] = useState("");
@@ -524,7 +549,7 @@ function AddRow({ add }: { add: (row: Row) => void }) {
       }}
     >
       <label htmlFor={id} className="time-field">
-        Projekt
+        {t("labels.fieldProject")}
         <select
           className={`${field} h-11`}
           id={id}
@@ -535,7 +560,7 @@ function AddRow({ add }: { add: (row: Row) => void }) {
             setTask(undefined);
           }}
         >
-          <option value="">Projekt wählen</option>
+          <option value="">{t("webTime.projektWaehlen")}</option>
           {projects.list.map((project) => (
             <option key={project.id} value={project.slug}>
               {project.name}
@@ -546,14 +571,14 @@ function AddRow({ add }: { add: (row: Row) => void }) {
       <TaskChoice
         project={slug || undefined}
         value={task}
-        label="Aufgabe suchen (optional)"
+        label={t("webTime.aufgabeSuchenOptional")}
         onChange={(next) => {
           setTask(next);
           if (next?.project) setSlug(next.project);
         }}
       />
       <Button type="submit" variant="primary">
-        Zeile hinzufügen
+        {t("webTime.zeileHinzufuegen")}
       </Button>
     </form>
   );

@@ -46,7 +46,6 @@ import {
   authorizeActionDispatch,
   finishHandoffWork,
   offerRecovery,
-  queueRequestOutcome,
 } from "./requests.ts";
 import { requireStand, taskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
@@ -765,7 +764,6 @@ const finish = defineOp({
             eq(s.request.runId, run.id),
             eq(s.request.requesterId, run.agentId),
             eq(s.request.taskId, run.taskId),
-            isNull(s.request.wokeAt),
           ),
         })
       : null;
@@ -780,7 +778,6 @@ const finish = defineOp({
         resumeSignalCursor: null,
         waitingRequestId: waitingRequestId ?? null,
       });
-      if (requested) await queueRequestOutcome(ctx, requested);
       await wakeTaskSession(ctx.db, updated, ctx.now);
       return updated;
     }
@@ -1096,8 +1093,23 @@ const continueRun = defineOp({
     const deadline = new Date(
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
+    if (
+      run.resumeSignalCursor !== null &&
+      run.resumeSignalCursor > (run.listenAfter ?? 0)
+    )
+      await ctx.db
+        .insert(s.runSignalReceipt)
+        .select(
+          ctx.db
+            .select({
+              runId: sql<string>`${run.id}::uuid`.as("run_id"),
+              cursor: s.agentSignal.cursor,
+            })
+            .from(s.agentSignal)
+            .where(eq(s.agentSignal.cursor, run.resumeSignalCursor)),
+        )
+        .onConflictDoNothing();
     const resumed = await ctx.audit.update("agent_run", run, {
-      listenAfter: run.resumeSignalCursor ?? run.listenAfter,
       state: "running",
       turnLeaseId: randomUUID(),
       launchedAt: null,

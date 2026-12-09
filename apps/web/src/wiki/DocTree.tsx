@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -77,11 +78,12 @@ function useCollapsed() {
 
 /** The pages as sections and trees, from the cached list. */
 export function useSections() {
+  const language = useLanguage();
   const { data: docs = [] } = useQuery(docsQuery);
   const { list: projects } = useProjects();
   const sections = useMemo(
-    () => buildSections(docs, projects),
-    [docs, projects],
+    () => buildSections(docs, projects, language),
+    [docs, projects, language],
   );
   return { docs, sections };
 }
@@ -110,6 +112,7 @@ export function DocTree({
   /** Extra controls at the right of the tree's footer. */
   footer?: ReactNode;
 }) {
+  const t = useT();
   const { docs, sections } = useSections();
   const actions = useWikiActions();
   const [collapsed, setCollapsed] = useCollapsed();
@@ -269,7 +272,7 @@ export function DocTree({
 
   const rowMenu = (node: TreeNode) => (
     <Menu
-      label={`Aktionen für „${node.title}“`}
+      label={t("webWiki.aktionenFuer", { title: node.title })}
       open={menuFor === node.id}
       onOpenChange={(open) => setMenuFor(open ? node.id : null)}
       trigger={
@@ -279,28 +282,29 @@ export function DocTree({
       }
       items={[
         {
-          label: "Neue Unterseite",
+          label: t("webWiki.neueUnterseite"),
           icon: <IconPlus size={14} />,
           onSelect: () => newPage(node),
         },
         {
-          label: node.pinnedAt ? "Lösen" : "Anheften",
+          label: node.pinnedAt ? t("webWiki.loesen") : t("webWiki.anheften"),
           icon: <IconPin size={14} />,
           onSelect: () => void actions.setPinned(node, !node.pinnedAt),
         },
         {
-          label: "Link kopieren",
+          label: t("webWiki.linkKopieren"),
           icon: <IconLink size={14} />,
-          onSelect: () => void copyText(pageUrl(node.slug), "Link kopiert"),
+          onSelect: () =>
+            void copyText(pageUrl(node.slug), t("webWiki.linkCopied"), t),
         },
         {
-          label: "Verschieben …",
+          label: t("webWiki.verschieben"),
           icon: <IconForward size={14} />,
           onSelect: () => setMoving(node),
         },
         "separator",
         {
-          label: "Archivieren",
+          label: t("webWiki.archivieren"),
           icon: <IconTrash size={14} />,
           tone: "danger",
           onSelect: () => void actions.archive(node, current),
@@ -370,7 +374,9 @@ export function DocTree({
           <button
             type="button"
             tabIndex={-1}
-            aria-label={expanded ? "Zuklappen" : "Aufklappen"}
+            aria-label={
+              expanded ? t("webWiki.zuklappen") : t("webWiki.aufklappen")
+            }
             onClick={() => toggle(node)}
             className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text pointer-coarse:size-8"
             style={{ left: 4 + depth * 14 }}
@@ -419,11 +425,13 @@ export function DocTree({
             active && "pointer-coarse:opacity-100",
           )}
         >
-          <Tooltip content="Neue Unterseite">
+          <Tooltip content={t("webWiki.neueUnterseite")}>
             <button
               type="button"
               tabIndex={-1}
-              aria-label={`Neue Unterseite in „${node.title}“`}
+              aria-label={t("webWiki.newSubpageInPage", {
+                title: node.title,
+              })}
               onClick={() => newPage(node)}
               className={rowAction}
             >
@@ -476,11 +484,15 @@ export function DocTree({
             {section.project && <IconFolder size={12} className="shrink-0" />}
             <span className="truncate">{section.label}</span>
           </span>
-          <Tooltip content={`Neue Seite in ${section.label}`}>
+          <Tooltip
+            content={t("webWiki.newPageInSection", { label: section.label })}
+          >
             <button
               type="button"
               tabIndex={-1}
-              aria-label={`Neue Seite in ${section.label}`}
+              aria-label={t("webWiki.newPageInSection", {
+                label: section.label,
+              })}
               onClick={() => newPage(null, section.project)}
               className={cx(
                 rowAction,
@@ -529,18 +541,18 @@ export function DocTree({
             }}
             type="search"
             enterKeyHint="search"
-            placeholder="Seiten suchen"
-            aria-label="Seiten suchen"
+            placeholder={t("webWiki.seitenSuchen")}
+            aria-label={t("webWiki.seitenSuchen")}
             className="min-w-0 flex-1 bg-transparent text-meta text-text outline-none placeholder:text-text-3 pointer-coarse:text-base"
           />
           <Kbd shortcut="search" className="group-focus-within/search:hidden" />
         </label>
         {/* The start page has its own "Neue Seite": one way there, not two. */}
         {current !== undefined && (
-          <Tooltip content="Neue Seite" shortcut="wiki.new">
+          <Tooltip content={t("webWiki.neueSeite")} shortcut="wiki.new">
             <button
               type="button"
-              aria-label="Neue Seite"
+              aria-label={t("webWiki.neueSeite")}
               onClick={() => newPage()}
               className="press flex size-9 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-11"
             >
@@ -564,16 +576,19 @@ export function DocTree({
           <div
             ref={treeRef}
             role="tree"
-            aria-label="Seitenbaum"
+            aria-label={t("webWiki.seitenbaum")}
             tabIndex={-1}
             onKeyDown={onKeyDown}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pb-6"
           >
             {pinned.length > 0 && (
-              <section className="flex flex-col gap-px" aria-label="Angeheftet">
+              <section
+                className="flex flex-col gap-px"
+                aria-label={t("webWiki.angeheftet")}
+              >
                 <div className="flex h-8 items-center gap-1.5 pl-2.5 text-eyebrow font-semibold text-text-3">
                   <IconPin size={12} />
-                  Angeheftet
+                  {t("webWiki.angeheftet")}
                 </div>
                 {pinned.map((doc) => (
                   <Link
@@ -597,13 +612,13 @@ export function DocTree({
             {sections.map(renderSection)}
             {sections.length === 0 && (
               <div className="flex flex-col items-start gap-2 px-2.5 pt-2 text-meta text-text-3">
-                Noch keine Seiten.
+                {t("webWiki.nochKeineSeiten")}
                 <button
                   type="button"
                   onClick={() => newPage()}
                   className="press rounded-full bg-fill-2 px-3 py-1.5 font-medium text-text outline-none hover-fine:bg-fill-3 focus-visible:outline-solid"
                 >
-                  Erste Seite anlegen
+                  {t("webWiki.ersteSeiteAnlegen")}
                 </button>
               </div>
             )}
@@ -643,6 +658,7 @@ export function SearchResults({
   current?: string;
   onNavigate?: () => void;
 }) {
+  const t = useT();
   const { docs } = useSections();
   const deferred = useDeferredValue(query);
   const titles = useMemo(
@@ -712,19 +728,19 @@ export function SearchResults({
     >
       {titles.length > 0 && (
         <p className="px-2.5 pb-1 text-eyebrow font-semibold text-text-3">
-          Titel
+          {t("errors.fieldTitle")}
         </p>
       )}
       {titles.map((doc) => result(doc.slug, doc.title))}
       {inText.length > 0 && (
         <p className="px-2.5 pt-3 pb-1 text-eyebrow font-semibold text-text-3">
-          Im Text
+          {t("webWiki.imText")}
         </p>
       )}
       {inText.map((hit) => result(hit.slug, hit.title, hit.snippet))}
       {titles.length === 0 && inText.length === 0 && data && (
         <p className="px-2.5 pt-1 text-meta text-text-3">
-          Nichts gefunden für „{query}“. Versuch ein anderes Wort.
+          {t("webWiki.nichtsGefundenFuerVersuch", { query })}
         </p>
       )}
     </div>

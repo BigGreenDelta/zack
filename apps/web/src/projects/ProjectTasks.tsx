@@ -1,9 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useId, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { opQuery } from "../lib/api";
+import { opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
+import { useTaskActions } from "../tasks/actions";
 import {
   type Project,
   type Side,
@@ -14,9 +20,12 @@ import { TaskList, type TaskSection } from "../tasks/TaskList";
 import { cx } from "../ui/cx";
 import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { useMediaQuery } from "../ui/media";
+import { toast } from "../ui/Toast";
 import { FilterBar } from "../views/FilterBar";
 import { type AlleSearch, toTaskFilter } from "../views/filters";
 import { useRememberedFilters } from "../views/remember";
+import { useTaskSideDrag } from "./task-side-drag";
 
 export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
   opQuery("task.list", {
@@ -26,9 +35,12 @@ export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
     limit: 500,
   });
 
+type TaskGroup = { project: Project; tasks: TaskCard[] };
+type SideMove = { task: TaskCard; side: Side };
+
 /** Own tasks first, then one section per sub-project. */
 function sections(
-  groups: { project: Project; tasks: TaskCard[] }[],
+  groups: TaskGroup[],
   keep: (task: TaskCard) => boolean = () => true,
 ): TaskSection[] {
   return groups.map(({ project, tasks }, index) => ({
@@ -70,26 +82,64 @@ export function ProjectTasks({
   subprojects: Project[];
 }) {
   const me = useMe();
+  const t = useT();
+  const client = useQueryClient();
+  const actions = useTaskActions();
+  const pendingRef = useRef<SideMove | null>(null);
+  const [pending, setPending] = useState<SideMove>();
   const [filters, setFilters] = useRememberedFilters(
     me.id,
     `projekt.${project.slug}`,
   );
   const filtered = Object.keys(filters).some((key) => key !== "ordnung");
-  const { data, isPending } = useQuery(
-    projectTasksQuery(project.slug, filters),
-  );
+  const { data, isPending, isPlaceholderData } = useQuery({
+    ...projectTasksQuery(project.slug, filters),
+    placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
+  });
+  const loading = isPending || isPlaceholderData;
+  const moveSide = (task: TaskCard, side: Side) => {
+    if (pendingRef.current) return;
+    const move = { task, side };
+    pendingRef.current = move;
+    setPending(move);
+    return actions
+      .run({
+        task,
+        name: "task.update",
+        input: { id: task.num, side },
+        undoLabel: t(
+          side === "sales"
+            ? "projectTaskSide.movedSales"
+            : "projectTaskSide.movedProduct",
+        ),
+        inline: true,
+      })
+      .then(() => {
+        const queryKey = opKey("task.list");
+        // Keep the committed side in cached rows if the refresh fails.
+        client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
+          rows?.some((row) => row.num === task.num && row.side !== side)
+            ? rows.map((row) => (row.num === task.num ? { ...row, side } : row))
+            : undefined,
+        );
+        return client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+      })
+      .finally(() => {
+        pendingRef.current = null;
+        setPending(undefined);
+      });
+  };
   const groups = [project, ...subprojects].map((p) => ({
     project: p,
-    tasks: data?.filter((task) => task.project === p.slug) ?? [],
+    tasks:
+      data
+        ?.filter((task) => task.project === p.slug)
+        .map((task) =>
+          task.num === pending?.task.num
+            ? { ...task, side: pending.side }
+            : task,
+        ) ?? [],
   }));
-  const focus = project.focus;
-  const [active, setActive] = useState<Side>(focus ?? "sales");
-  const product = project.tier === "produkt";
-  useShortcut("list.left", () => setActive("sales"), { enabled: product });
-  useShortcut("list.right", () => setActive("produkt"), { enabled: product });
-
-  // Nothing yet: keep the space so the page does not jump when tasks arrive.
-  if (isPending) return <div className="min-h-48" />;
 
   // Nothing to filter in an empty project; the bar stays while a filter is on.
   const bar =
@@ -107,56 +157,219 @@ export function ProjectTasks({
     ? "Nichts passt zu diesen Filtern."
     : "Nichts offen in diesem Projekt.";
 
-  if (!product)
-    return (
+  if (project.tier !== "produkt")
+    return isPending ? (
+      <div className="min-h-48" />
+    ) : (
       <>
         {bar}
         <TaskList sections={sections(groups)} hideProject empty={none} />
       </>
     );
 
-  const sides: Side[] =
-    focus === "produkt" ? ["produkt", "sales"] : ["sales", "produkt"];
-  const occupied = sides.filter((side) =>
-    groups.some((group) => group.tasks.some((t) => t.side === side)),
-  );
-  const visible = occupied.length ? occupied : [focus ?? "produkt"];
   return (
     <>
-      {bar}
+      {loading ? <div className="min-h-48" /> : bar}
+      {!isPending && (
+        <div hidden={loading}>
+          <ProductTaskSides
+            key={project.slug}
+            project={project}
+            groups={groups}
+            filters={filters}
+            filtered={filtered}
+            loading={loading}
+            pending={pending}
+            moveSide={moveSide}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+const sides: Side[] = ["sales", "produkt"];
+const otherSide = (side: Side | null) =>
+  side === "sales" ? "produkt" : "sales";
+
+function ProductTaskSides({
+  project,
+  groups,
+  filters,
+  filtered,
+  loading,
+  pending,
+  moveSide,
+}: {
+  project: Project;
+  groups: TaskGroup[];
+  filters: AlleSearch;
+  filtered: boolean;
+  loading: boolean;
+  pending?: SideMove;
+  moveSide: (task: TaskCard, side: Side) => Promise<void> | undefined;
+}) {
+  const t = useT();
+  const me = useMe();
+  const [active, setActive] = useState<Side>(
+    project.focus ??
+      (groups.some((group) => group.tasks.some((task) => task.side === "sales"))
+        ? "sales"
+        : "produkt"),
+  );
+  const [selection, setSelection] = useState<{
+    side: Side;
+    num: number | null;
+  }>();
+  const label = {
+    sales: t("projectTaskSide.sales"),
+    produkt: t("projectTaskSide.product"),
+  };
+  const tabId = useId();
+  const narrow = useMediaQuery("(width < 64rem)");
+  const bySlug = new Map(groups.map((group) => [group.project.slug, group]));
+  const tasks = groups.flatMap((group) => group.tasks);
+  const newestFirst =
+    filters.ordnung === "geaendert" ||
+    (filters.status === "done" && filters.ordnung !== "faellig");
+  const editable = (task: TaskCard) =>
+    me.kind === "human" &&
+    task.status !== "trash" &&
+    task.project !== null &&
+    bySlug.get(task.project)?.project.tier === "produkt";
+  const move = (num: number, side: Side, focusRow = false) => {
+    const task = tasks.find((task) => task.num === num);
+    if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
+    const saving = moveSide(task, side);
+    if (!saving) return;
+    setActive(side);
+    setSelection(focusRow ? { side, num } : undefined);
+    void saving.catch(() => {
+      const original = task.side ?? "produkt";
+      setActive(original);
+      setSelection(focusRow ? { side: original, num } : undefined);
+      toast.error(t("projectTaskSide.moveFailed"));
+    });
+  };
+  const drag = useTaskSideDrag(move);
+  const moving = tasks.find((task) => task.num === drag.preview?.num);
+  const placeholder =
+    moving && (moving.side ?? "produkt") !== drag.preview?.target
+      ? drag.preview
+      : undefined;
+
+  const activate = (side: Side, event: KeyboardEvent) => {
+    setActive(side);
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.getAttribute("role") === "tab"
+    ) {
+      setSelection(undefined);
+      (side === "sales" ? drag.salesTab : drag.productTab).current?.focus();
+    } else if (side !== active) {
+      setSelection({ side, num: null });
+    }
+  };
+  useShortcut("list.left", (event) => activate("sales", event), {
+    enabled: !loading,
+  });
+  useShortcut("list.right", (event) => activate("produkt", event), {
+    enabled: !loading,
+  });
+
+  return (
+    <div ref={drag.scope}>
       <div
-        className={cx(
-          "grid gap-x-8 gap-y-3",
-          visible.length === 2 && "lg:grid-cols-2",
-        )}
+        role="tablist"
+        aria-label={t("projectTaskSide.sides")}
+        className="mb-3 flex gap-2 lg:hidden"
       >
-        {visible.map((side) => {
+        {sides.map((side) => (
+          <button
+            key={side}
+            ref={side === "sales" ? drag.salesTab : drag.productTab}
+            id={`${tabId}-${side}`}
+            type="button"
+            role="tab"
+            tabIndex={active === side ? 0 : -1}
+            aria-selected={active === side}
+            aria-controls={`${tabId}-panel-${side}`}
+            className={cx(
+              "press min-h-11 rounded-full px-4 text-meta font-medium",
+              active === side ? "glass-lit text-text" : "text-text-2",
+              drag.preview?.target === side &&
+                "bg-strom/15 ring-1 ring-strom/60",
+            )}
+            onClick={() => setActive(side)}
+          >
+            {label[side]}
+          </button>
+        ))}
+      </div>
+      <div className="grid gap-x-8 gap-y-3 lg:grid-cols-2">
+        {sides.map((side) => {
+          const previewTask = placeholder?.target === side ? moving : undefined;
+          const rows = sections(
+            groups,
+            (task) => (task.side ?? "produkt") === side,
+          );
+          for (const section of rows) {
+            const all = bySlug.get(section.id)?.tasks ?? [];
+            if (previewTask?.project === section.id) {
+              const index = newestFirst
+                ? 0
+                : all
+                    .slice(0, all.indexOf(previewTask))
+                    .filter((task) => (task.side ?? "produkt") === side).length;
+              section.tasks.splice(index, 0, previewTask);
+            }
+            // The side edit is the latest change until the server supplies its timestamp.
+            if (newestFirst && pending?.side === side) {
+              const index = section.tasks.findIndex(
+                (task) =>
+                  task.num === pending.task.num &&
+                  task.updatedAt === pending.task.updatedAt,
+              );
+              if (index >= 0)
+                section.tasks.unshift(...section.tasks.splice(index, 1));
+            }
+          }
           // With a filter on, the number is what is shown, not the project's.
           const count = filtered
             ? groups.reduce(
-                (n, g) => n + g.tasks.filter((t) => t.side === side).length,
+                (n, g) =>
+                  n +
+                  g.tasks.filter((task) => (task.side ?? "produkt") === side)
+                    .length,
                 0,
               )
             : groups.reduce((n, g) => n + g.project.open[side], 0);
-          const emphasized = !focus || focus === side;
+          const emphasized = !project.focus || project.focus === side;
           return (
             <section
               key={side}
-              aria-label={sideLabel[side]}
+              id={`${tabId}-panel-${side}`}
+              ref={side === "sales" ? drag.sales : drag.product}
+              data-project-side={side}
+              role={narrow ? "tabpanel" : undefined}
+              aria-labelledby={narrow ? `${tabId}-${side}` : undefined}
+              aria-label={narrow ? undefined : label[side]}
+              tabIndex={-1}
               onPointerDown={() => setActive(side)}
               onFocus={() => setActive(side)}
               className={cx(
-                "min-w-0",
-                visible.length === 2 &&
-                  (side === "sales" ? "lg:order-1" : "lg:order-2"),
+                "min-w-0 rounded-card transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+                active !== side && "hidden lg:block",
+                placeholder?.target === side &&
+                  "bg-strom/8 ring-1 ring-strom/45",
               )}
             >
               <h2 className="flex h-9 items-center gap-2.5 border-b border-line text-title font-semibold">
                 <span className={emphasized ? "text-text" : "text-text-2"}>
-                  {sideLabel[side]}
+                  {label[side]}
                 </span>
                 <span className="tabular text-text-3">{count}</span>
-                {focus === side && (
+                {project.focus === side && (
                   <span className="ml-auto rounded-full bg-strom/18 px-2.5 py-0.5 text-[12px] font-semibold text-[#cfdcff] shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]">
                     Fokus
                   </span>
@@ -170,9 +383,49 @@ export function ProjectTasks({
                 )}
               >
                 <TaskList
-                  sections={sections(groups, (t) => t.side === side)}
+                  sections={rows}
                   hideProject
-                  keyboard={visible.length === 1 || active === side}
+                  keyboard={!loading && active === side}
+                  selectNum={
+                    selection?.side === side ? selection.num : undefined
+                  }
+                  onSelectionFocused={(num) => {
+                    if (num === undefined)
+                      (side === "sales"
+                        ? drag.sales
+                        : drag.product
+                      ).current?.focus();
+                    setSelection(undefined);
+                  }}
+                  onMoveSide={(task, destination) =>
+                    move(task.num, destination, true)
+                  }
+                  rowRef={(task, element) =>
+                    editable(task) && !pending
+                      ? drag.bindRow(task, element)
+                      : undefined
+                  }
+                  rowMenuItem={(task) => {
+                    if (!editable(task)) return;
+                    const destination = otherSide(task.side);
+                    return {
+                      label: t(
+                        destination === "sales"
+                          ? "projectTaskSide.moveSales"
+                          : "projectTaskSide.moveProduct",
+                      ),
+                      shortcut:
+                        destination === "sales"
+                          ? "task.moveLeft"
+                          : "task.moveRight",
+                      disabled: Boolean(pending),
+                      onSelect: () => {
+                        move(task.num, destination, true);
+                      },
+                    };
+                  }}
+                  dragNum={drag.preview?.num}
+                  placeholder={previewTask ? placeholder : undefined}
                   empty={
                     <span className="text-text-3">
                       {filtered ? "Nichts passt." : "Nichts offen."}
@@ -184,12 +437,7 @@ export function ProjectTasks({
             </section>
           );
         })}
-        {sides
-          .filter((side) => !visible.includes(side))
-          .map((side) => (
-            <AddTask key={side} project={project.slug} side={side} />
-          ))}
       </div>
-    </>
+    </div>
   );
 }
