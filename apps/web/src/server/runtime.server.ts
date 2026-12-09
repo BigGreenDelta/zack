@@ -5,11 +5,13 @@ import {
   callOp,
   createDb,
   EventBus,
+  ensureAgentPage,
   registerMailer,
   resumeSources,
   schema,
   sendWorkNotices,
   settleStale,
+  writeTransaction,
 } from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
@@ -42,6 +44,10 @@ function createRuntime() {
   let stopNotices: (() => void) | undefined;
   let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
+    // Workspaces from before "Für Agenten" get the page without anyone acting.
+    void writeTransaction(db, (tx) => ensureAgentPage(tx, new Date())).catch(
+      () => console.error("Could not create the page Für Agenten."),
+    );
     const resume = () => {
       // Reservations a crashed process left open stay booked (unknown outcome).
       void settleStale(db).catch(() =>

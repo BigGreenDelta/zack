@@ -53,8 +53,8 @@ import {
   selectionList,
   stamp,
   type Task,
-  taskRef,
   taskNo,
+  taskRef,
   title,
   today,
   workspaceUrl,
@@ -907,8 +907,7 @@ async function similarOpenTasks(
     )
     .orderBy(desc(s.task.updatedAt))
     .limit(5000);
-  const found: (Omit<(typeof rows)[number], "body"> & { score: number })[] =
-    [];
+  const found: (Omit<(typeof rows)[number], "body"> & { score: number })[] = [];
   let left = rows.filter((row) => !checked.has(row.num));
   while (found.length < 3) {
     const best = nearDuplicate(input, left, workThresholds);

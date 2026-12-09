@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -834,6 +835,7 @@ async function updateDoc(
   values: Partial<typeof s.doc.$inferInsert>,
   writtenText = values.bodyMd,
 ) {
+  guardAgentPage(ctx.actor, doc, values);
   checkText(ctx, "doc", writtenText);
   checkText(ctx, "docTitle", values.title);
   const changed = await ctx.audit.update("doc", doc, {
@@ -917,6 +919,7 @@ const docCreate = defineOp({
     idempotencyKey: idempotencyKey.optional(),
   }),
   async handler(ctx, { project, parent, ...input }) {
+    guardAgentPage(ctx.actor, input);
     checkText(ctx, "doc", input.bodyMd);
     checkText(ctx, "docTitle", input.title);
     const placement = await docPlacement(ctx, project, parent);
@@ -1120,6 +1123,7 @@ const docArchive = defineOp({
   }),
   async handler(ctx, { slug, children }) {
     const doc = await getDoc(ctx, slug);
+    guardAgentPage(ctx.actor, doc);
     if (doc.archivedAt) return docView(ctx, doc);
     // The archive time says which pages were archived together (restore and
     // the Archiv list group by it), so it is never one another archive used.

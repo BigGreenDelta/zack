@@ -78,15 +78,10 @@ export function nearDuplicate<
     const titleScore = similarity(input.title, item.title);
     const other = sample(item.body);
     const bodyScore =
-      body.length >= limits.minBody &&
-      other.length >= limits.minBody
+      body.length >= limits.minBody && other.length >= limits.minBody
         ? similarity(body, other)
         : 0;
-    if (
-      titleScore < limits.title &&
-      bodyScore < limits.body
-    )
-      continue;
+    if (titleScore < limits.title && bodyScore < limits.body) continue;
     const score = Math.max(titleScore, bodyScore);
     if (!best || score > best.score) best = { item, score };
   }

@@ -71,7 +71,7 @@ export const operations = [
   ...deletePortfolioOps,
   ...connectionOps,
   ...pushOps,
-  ...systemOps,
+  ...systemOps((): ManifestEntry[] => manifest),
   ...runOps,
   ...workerOps,
   ...masterOps,
