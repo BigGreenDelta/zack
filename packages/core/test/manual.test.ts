@@ -229,8 +229,12 @@ describe("the manual", () => {
         has: () => true,
         hasField: () => false,
       }),
-    ).toMatch(/^# Zack manual: you are Takt \(@claude-code-nela\), agent of Nela Flock · /);
-    expect(without).toMatch(/^# Zack manual: you are @takt, agent of Nela Flock · /);
+    ).toMatch(
+      /^# Zack manual: you are Takt \(@claude-code-nela\), agent of Nela Flock · /,
+    );
+    expect(without).toMatch(
+      /^# Zack manual: you are @takt, agent of Nela Flock · /,
+    );
     expect(without).not.toContain("doc remember");
     const later = renderManual({
       ...base,
