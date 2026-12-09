@@ -188,9 +188,27 @@ async function registerClient(url: string, name: string) {
   return body.client_id as string;
 }
 
+function installationLabel(
+  harness: string,
+  host: string,
+  profileName: string,
+  limit: number,
+) {
+  const machine = ` auf ${host}`;
+  if (machine.length >= limit)
+    return host.length <= limit ? host : `${harness} (host omitted)`;
+  const title = harness.slice(0, limit - machine.length);
+  const remaining = limit - title.length - machine.length;
+  const profile =
+    profileName !== "default" && remaining >= 4
+      ? ` · ${profileName}`.slice(0, remaining)
+      : "";
+  return title + machine + profile;
+}
+
 async function startDevice(
   url: string,
-  name: string,
+  label: (limit: number) => string,
   level: Level,
   profileData: Awaited<ReturnType<typeof readProfile>>,
   bound: boolean,
@@ -204,9 +222,11 @@ async function startDevice(
     ((profileData.pending?.origin ?? profileData.url) === url &&
       !!profileData.pending &&
       profileData.pending.expiresAt > Date.now());
-  const clientName = replacesLiveRequest
-    ? `${name.slice(0, 68)} @ ${randomBytes(3).toString("hex")}`
-    : name;
+  const name = label(80);
+  const suffix = replacesLiveRequest
+    ? ` @ ${randomBytes(3).toString("hex")}`
+    : "";
+  const clientName = suffix ? `${label(80 - suffix.length)}${suffix}` : name;
   const clientId = await registerClient(url, clientName);
   const response = await fetchApi(
     url,
@@ -535,23 +555,26 @@ export async function login(options: {
     const harness =
       runningHarness() ?? (installed.length === 1 ? installed[0] : null);
     const profileName = profile();
-    const name =
-      options.name ??
-      `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}${profileName === "default" ? "" : ` · ${profileName}`}`.slice(
-        0,
-        80,
+    const host = hostname();
+    const label = (limit: number) =>
+      options.name?.slice(0, limit) ??
+      installationLabel(
+        harness ? harnessNames[harness] : "Zack CLI",
+        host,
+        profileName,
+        limit,
       );
     if (options.code)
       return pairWithCode(
         url,
         options.code,
-        name,
+        label(80),
         await writeConnectOptions(saved, url, options),
       );
     return {
       pending: await startDevice(
         url,
-        name,
+        label,
         options.level ?? "work",
         saved,
         !!(options.begin || options.restart),

@@ -1800,7 +1800,7 @@ it.each([
   },
   {
     bundle: "normalized-installation",
-    label: "Zack CLI auf Pine-Box · fixture @ a1b2c3",
+    label: "Zack CLI auf Pine-Box.example.test · fixture @ a1b2c3",
     machine: "  PINE-BOX.example.test  ",
     readOnly: false,
   },
@@ -1845,7 +1845,6 @@ it.each([
       id: cli.id,
       handle: agent.handle,
       machine: label,
-      host: readOnly ? "fern-box" : "pine-box",
     });
     await reviewer("request.answer", { id, verdict: "yes" });
     await expect(
@@ -1902,7 +1901,7 @@ it("resolves full hostnames exactly and short aliases only when unique", async (
   const bundle = "fqdn-resolution";
   const prod = "Zack CLI auf runner.prod.example";
   const dev = "Zack CLI auf runner.dev.example";
-  await installation(agent, prod);
+  const legacy = await installation(agent, "Zack CLI auf runner");
   await reviewer("key.create", {
     bundle,
     purpose: "Fixture",
@@ -1924,9 +1923,23 @@ it("resolves full hostnames exactly and short aliases only when unique", async (
     machine: "runner.dev.example",
     installation: false,
   });
+  await database.db
+    .update(schema.agentConnection)
+    .set({ revokedAt: now.toISOString() })
+    .where(eq(schema.agentConnection.id, legacy.id));
+  await installation(agent, prod);
+  expect.soft(await card("runner.dev.example")).toMatchObject({
+    machine: "runner.dev.example",
+    installation: false,
+  });
   expect
     .soft(await card("runner"))
     .toMatchObject({ machine: prod, installation: true });
+
+  expect.soft(await card("  RUNNER.PROD.EXAMPLE  ")).toMatchObject({
+    machine: prod,
+    installation: true,
+  });
 
   await installation(agent, dev);
   expect
@@ -1935,5 +1948,47 @@ it("resolves full hostnames exactly and short aliases only when unique", async (
   expect(await card("  RUNNER.DEV.EXAMPLE  ")).toMatchObject({
     machine: dev,
     installation: true,
+  });
+});
+
+it("offers distinct full hostname targets and refuses the release's own destination", async () => {
+  const reviewer = client(member);
+  const a = client(proofAgent);
+  const dev = await installation(proofAgent, "Zack CLI auf Runner.Dev.Example");
+  const prod = await installation(
+    proofAgent,
+    "Zack CLI auf runner.prod.example",
+  );
+  const bundle = "fqdn-extension";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: bundle,
+    machine: "runner.dev.example",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const { id } = asked.items[0];
+  const overview = await reviewer("key.overview", {});
+  const grant = overview.bundles.find((b) => b.name === bundle)?.grants[0];
+  expect
+    .soft(grant)
+    .toMatchObject({ extensionTargetIds: expect.arrayContaining([prod.id]) });
+  expect.soft(grant?.extensionTargetIds ?? []).not.toContain(dev.id);
+  await expect
+    .soft(reviewer("key.extend", { id, connection: dev.id }))
+    .rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    reviewer("key.extend", { id, connection: prod.id }),
+  ).resolves.toMatchObject({
+    originId: id,
+    machine: "Zack CLI auf runner.prod.example",
   });
 });

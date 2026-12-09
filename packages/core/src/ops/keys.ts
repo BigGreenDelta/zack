@@ -20,8 +20,13 @@ import {
   storedName,
   visibleBundle,
 } from "./key-bundles.ts";
-import { liveLeaseDestination, machineName } from "./key-destinations.ts";
-import { canExtend, extend, extensionTargets } from "./key-extensions.ts";
+import { liveLeaseDestination } from "./key-destinations.ts";
+import {
+  canExtend,
+  extend,
+  extensionTargets,
+  sameDestination,
+} from "./key-extensions.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
 import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
@@ -216,7 +221,11 @@ const overview = defineOp({
     const self = people.find((p) => p.id === me);
     const humans = people.filter((p) => p.kind === "human" && !p.disabledAt);
     return {
-      extensionTargets: targets,
+      extensionTargets: targets.map(({ id, handle, machine }) => ({
+        id,
+        handle,
+        machine: machine || id,
+      })),
       people: humans.map((p) => ({ ...who(p.id), role: p.role })),
       groups: groups.map((g) => ({
         name: g.name,
@@ -266,23 +275,33 @@ const overview = defineOp({
                   g.revision === b.revision &&
                   (mine || g.personId === me || g.requesterId === ctx.actor.id),
               )
-              .map((g) => ({
-                id: g.id,
-                batch: g.batchId,
-                to: who(g.requesterId),
-                person: who(g.personId),
-                names: g.selected,
-                fetched: g.fetched,
-                until: g.expiresAt,
-                automatic: g.automatic,
-                machine: g.machine,
-                host: g.connectionId ? null : machineName(g.machine),
-                connectionId: g.connectionId,
-                canExtend:
+              .map((g) => {
+                const extendable =
                   g.personId === ctx.actor.id &&
                   ctx.actor.kind === "human" &&
-                  canExtend(g),
-              })),
+                  canExtend(g);
+                return {
+                  id: g.id,
+                  batch: g.batchId,
+                  to: who(g.requesterId),
+                  person: who(g.personId),
+                  names: g.selected,
+                  fetched: g.fetched,
+                  until: g.expiresAt,
+                  automatic: g.automatic,
+                  machine: g.machine,
+                  connectionId: g.connectionId,
+                  canExtend: extendable,
+                  extensionTargetIds: extendable
+                    ? targets
+                        .filter(
+                          ({ agentId, machine, id }) =>
+                            !sameDestination(g, agentId, machine, id),
+                        )
+                        .map(({ id }) => id)
+                    : [],
+                };
+              }),
           };
         }),
       ),

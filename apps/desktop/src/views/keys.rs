@@ -1121,15 +1121,7 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
 fn extension_choices(state: &State, grant: &Grant) -> El {
     let mut list = col().w_full().gap(4.0);
     for target in state.keys.overview().into_iter().flat_map(|o| &o.extension_targets) {
-        let same_installation = if let Some(connection) = &grant.connection_id {
-            connection == &target.id
-        } else {
-            grant.machine.as_ref().is_none_or(|machine| match (&grant.host, &target.host) {
-                (Some(grant), Some(target)) => grant == target,
-                _ => machine == &target.machine,
-            })
-        };
-        if target.handle == grant.to.handle && same_installation {
+        if !grant.extension_target_ids.contains(&target.id) {
             continue;
         }
         let caption = messages::key_extensions_agent_on_machine(&target.handle, &target.machine);

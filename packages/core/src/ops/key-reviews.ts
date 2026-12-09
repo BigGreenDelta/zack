@@ -399,7 +399,6 @@ export async function applyKeyReview(
         ctx,
         prior.id,
         recipient,
-        lease.machine,
         lease.connectionId,
       );
       if (

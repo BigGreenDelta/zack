@@ -13,7 +13,7 @@ type Destination = Pick<
 >;
 
 /** Registration stores a label, optionally with a harness, profile and reconnect suffix. */
-function normalizedMachine(label?: string | null, registered = false) {
+export function machineName(label?: string | null, registered = false) {
   const name = label?.trim().toLowerCase();
   if (!name) return null;
   const host = registered
@@ -32,19 +32,13 @@ function shortMachineName(host: string) {
     : host.split(".", 1)[0];
 }
 
-export function machineName(label?: string | null, registered = false) {
-  const host = normalizedMachine(label, registered);
-  return host ? shortMachineName(host) : null;
-}
-
 function matchesMachine(host: string | null, registered: string | null) {
-  if (!host || !registered) return false;
-  if (host === registered) return true;
-  const shortHost = shortMachineName(host);
-  const shortRegistered = shortMachineName(registered);
   return (
-    (host === shortHost) !== (registered === shortRegistered) &&
-    shortHost === shortRegistered
+    !!host &&
+    !!registered &&
+    (host === registered ||
+      (host === shortMachineName(host) &&
+        host === shortMachineName(registered)))
   );
 }
 
@@ -116,9 +110,9 @@ export async function requestDestination(
       (row.softwareId === "zack-cli" || row.softwareId === "zack-pair"),
   );
   const current = installations.find((row) => row.id === ctx.connectionId);
-  const host = normalizedMachine(machine);
+  const host = machineName(machine);
   const matches = installations.filter((row) =>
-    matchesMachine(host, normalizedMachine(row.machine, true)),
+    matchesMachine(host, machineName(row.machine, true)),
   );
   const target = current ?? (matches.length === 1 ? matches[0] : undefined);
   return target

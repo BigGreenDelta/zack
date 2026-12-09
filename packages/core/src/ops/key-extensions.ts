@@ -16,7 +16,6 @@ import {
   connectionsFor,
   liveLeaseDestination,
   machineName,
-  matchesDestination,
 } from "./key-destinations.ts";
 import {
   assertRequestTaskAvailable,
@@ -78,14 +77,11 @@ export function sameDestination(
   machine: string | null,
   connectionId: string | null,
 ) {
-  return (
-    lease.requesterId === agentId &&
-    matchesDestination(
-      lease,
-      machineName(machine, !!connectionId),
-      connectionId,
-    )
-  );
+  if (lease.requesterId !== agentId) return false;
+  return lease.connectionId
+    ? lease.connectionId === connectionId
+    : !lease.machine ||
+        machineName(lease.machine) === machineName(machine, !!connectionId);
 }
 
 export function sameNames(a: string[], b: string[]) {
@@ -166,9 +162,9 @@ export async function extensionTargets(ctx: OpContext) {
       )
       .map((connection) => ({
         id: connection.id,
+        agentId: id,
         handle,
-        machine: connection.machine || connection.id,
-        host: machineName(connection.machine, true),
+        machine: connection.machine,
       })),
   );
 }
@@ -194,7 +190,6 @@ export async function extensionSource(
   ctx: RunContext,
   id: string,
   recipient: Actor,
-  machine: string | null,
   connectionId: string,
 ) {
   if (
@@ -226,7 +221,7 @@ export async function extensionSource(
       "The original release is unavailable or ended. Request fresh approval.",
     );
   const { lease } = source;
-  if (sameDestination(lease, recipient.id, machine, connectionId))
+  if (sameDestination(lease, recipient.id, destination.machine, connectionId))
     forbidden(
       "Choose a different agent or machine and keep a machine-bound release bound.",
     );
@@ -307,7 +302,6 @@ export const extend = defineOp({
       ctx,
       id,
       recipient,
-      machine,
       connection,
     );
     const existing = await existingExtension(ctx, id, recipient.id, connection);
