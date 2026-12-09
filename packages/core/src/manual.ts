@@ -144,7 +144,7 @@ function builtIn(input: ManualInput) {
     (has("key.fetch") || has("secret.get")) &&
       `Keys: ${[
         has("key.fetch") &&
-          "`zack keys run <collection> -- <program>` runs a project with its environment",
+          "Request in the CLI profile you use for `zack keys run <collection> -- <program>`. If refused, request here, share the card link and wait",
         has("secret.get") &&
           "`zack secret get <ref>` reads a `secret://` answer",
       ]

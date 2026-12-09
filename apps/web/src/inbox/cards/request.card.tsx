@@ -261,8 +261,8 @@ function RequestDetail({
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const me = useMe();
-  const language = useLanguage();
   const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   const actions = useTaskActions();
   const client = useQueryClient();

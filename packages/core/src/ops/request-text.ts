@@ -9,8 +9,9 @@ const credential =
  * What an agent does with a card it created for a person: pass the link on
  * and wait. One text for every request and key request, also in summaries.
  */
-export function cardNext(url: string | null, id: string) {
-  return `${url ? `Send the person this link to their card: ${url} Then wait` : "Wait"} with zack request wait ${id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`;
+export function cardNext(urls: (string | null)[], id: string) {
+  const links = urls.filter(Boolean);
+  return `${links.length > 1 ? `Send each reviewer the link to their card: ${links.join(" ")} Then wait` : links.length ? `Send the person this link to their card: ${links[0]} Then wait` : "Wait"} with zack request wait ${id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`;
 }
 
 // A wake-up still needs to reach the worker when the source text belongs in a private channel.

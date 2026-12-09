@@ -10,6 +10,7 @@
 //! copy that clears itself. Typed values live in secure fields (no undo, copy or accessibility
 //! text, wiped on drop) and move into a [`Secret`] for the one write that sends them.
 use super::*;
+use crate::i18n::messages;
 use crate::{
     Submitted,
     api::{
@@ -82,6 +83,7 @@ pub struct AddForm {
 pub struct Keys {
     pub overview: Option<Result<Overview>>,
     pub open: Option<Open>,
+    extending: Option<String>,
     pub search: TextEdit,
     /// Collections expanded manually in compact mode (when not searching).
     pub expanded: HashSet<String>,
@@ -176,7 +178,7 @@ fn bundle_label(bundle: &Bundle) -> String {
 
 /// "20:39" today, otherwise "10.12., 20:39", in local time. The server writes
 /// `2026-12-09 05:17:55.765+00` as well as RFC 3339.
-fn until(at: &str) -> String {
+pub(super) fn until(at: &str) -> String {
     let Some(at) = crate::api::parse_time(at) else {
         return at.to_string();
     };
@@ -284,6 +286,7 @@ impl State {
     /// Close a sheet and everything on it: a shown value and a typed one are wiped.
     pub fn close_keys_sheet(&mut self) -> bool {
         let open = self.keys.open.take().is_some();
+        self.keys.extending = None;
         self.hide_key_value();
         self.keys.new_value = secure();
         self.keys.erase = false;
@@ -296,6 +299,8 @@ impl State {
     pub fn keys_back(&mut self, tx: &mut Tx) -> bool {
         if self.keys.add.is_some() {
             self.close_add_keys(tx);
+            true
+        } else if self.keys.extending.take().is_some() {
             true
         } else if std::mem::take(&mut self.keys.erase) || std::mem::take(&mut self.keys.giving) {
             true
@@ -1144,14 +1149,41 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             line.push_str(" · nach Regel, ohne Nachfrage");
         }
         let id = grant.id.clone();
-        list = list.child(row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
+        let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
+        let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
-                .child(label(grantee(grant, me), BODY, text_1()).wrap())
+                .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
                 .child(label(line, META, text_3()).wrap()))
+            .children(grant.can_extend.then(|| {
+                let id = grant.id.clone();
+                ghost(&format!("key-extend-{id}"), messages::key_extensions_also_for(), None, move |s, _| {
+                    s.keys.extending = (s.keys.extending.as_deref() != Some(id.as_str())).then(|| id.clone());
+                }).disabled(state.pending.is_some())
+            }))
             .children((bundle.mine || grant.person.id == me).then(|| ghost(&format!("key-end-{}", grant.id), "Beenden", None,
-                move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some()))));
+                move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some())));
+        list = list.child(release);
+        if grant.can_extend && state.keys.extending.as_deref() == Some(grant.id.as_str()) {
+            list = list.child(extension_choices(state, grant));
+        }
     }
     part("Freigaben", Some("Wer den Schlüssel gerade benutzen darf, weil jemand die Anfrage in der Inbox freigegeben hat.".into()), list)
+}
+
+fn extension_choices(state: &State, grant: &Grant) -> El {
+    let mut list = col().w_full().gap(4.0);
+    for target in state.keys.overview().into_iter().flat_map(|o| &o.extension_targets) {
+        if !grant.extension_target_ids.contains(&target.id) {
+            continue;
+        }
+        let caption = messages::key_extensions_agent_on_machine(&target.handle, &target.machine);
+        let (id, connection) = (grant.id.clone(), target.id.clone());
+        list = list.child(ghost(&format!("key-extend-{id}-{connection}"), &caption, None, move |s, tx| {
+            s.keys.extending = None;
+            s.keys_submit(KeysEdit::Extend { id: id.clone(), connection: connection.clone() }, Action::Write, tx)
+        }).disabled(state.pending.is_some()));
+    }
+    list.child(label(messages::key_extensions_unknown_machine(), META, text_3()).wrap())
 }
 
 /// The retained older values; one comes back as the newest version.
