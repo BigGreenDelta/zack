@@ -137,9 +137,9 @@ export function visibleRequestEvent(
         when 'request_secret' then row->>'requestId' is not null and not (
           ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
         )
-        when 'inbox_item' then coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
+        when 'inbox_item' then (coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
           ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
-        )
+        )) or (row->>'kind' = 'key_ended' and row->>'actorId' <> ${person})
         else false
       end
     )`;

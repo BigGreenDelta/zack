@@ -110,6 +110,7 @@ export function visibleInboxRecord(
         where ${suggestion.id} = (${field("portfolioSuggestionId")})::uuid
           and not (${visibleSuggestion}))`
       : undefined,
+    areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
     areas.runner && areas.keys
       ? undefined
       : sql`not exists (select 1 from ${s.request}
@@ -137,6 +138,7 @@ async function inboxAreas(db: Db, row: s.Snapshot) {
     row.ideaId || row.experimentId || row.ideaCommentId
       ? ("ideas" as const)
       : undefined,
+    row.kind === "key_ended" ? ("keys" as const) : undefined,
     request && requestArea(request),
     ...(suggestion ? suggestionAreas(suggestion) : []),
   ];

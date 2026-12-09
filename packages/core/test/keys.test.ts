@@ -732,6 +732,18 @@ it("tells the approving person what was fetched and lets an agent withdraw a pen
   // an ended grant is a record, not a card that waits.
   expect(await roleOf(m, "ROLE_KEY beendet")).toBe("record");
   expect(await roleOf(a, "ROLE_KEY beendet")).toBe("record");
+  const note = (await rows(m)).find((row) => row.kind === "key_ended");
+  expect(note?.card).toBe(`key_ended:${note?.id}`);
+  expect(JSON.stringify(note)).not.toContain("demo-role-value");
+  // Each note is its recipient's. Reading it is an event of its own: the
+  // member's history shows it, the owner's does not, nor the other way round.
+  if (!note) throw new Error("Missing note");
+  await m("inbox.clear", { id: note.id, action: "read" });
+  const history = async (who: Call) =>
+    JSON.stringify(await who("history.list", { limit: 100 }));
+  expect(await history(m)).toContain("deines Agenten");
+  expect(await history(a)).not.toContain("deines Agenten");
+  expect(await history(m)).not.toContain("(Agent von");
 
   const pending = await b("key.request", {
     names: ["ROLE_KEY", "ROLE_SPARE"],

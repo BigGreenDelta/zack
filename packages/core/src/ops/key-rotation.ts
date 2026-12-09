@@ -1,7 +1,8 @@
 import { inArray } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import { actor, type keyBundle, type keyLease } from "../db/schema.ts";
+import { configuredPush, sendPush } from "../push.ts";
 import type { RunContext } from "./define.ts";
-import { notifyOwner } from "./requests.ts";
 
 /**
  * A grant whose values were fetched has ended (it expired, was ended, its
@@ -10,8 +11,10 @@ import { notifyOwner } from "./requests.ts";
  * values at the provider, and the person who approved their agent's use.
  * `skip` is whoever ended it just now and already holds the list.
  *
- * The note is a record under Notiert (inbox-cards.ts reads `action.rotate`):
- * nothing waits on it.
+ * The note is an inbox row of its own kind, `key_ended`: a record under
+ * Notiert that nothing waits on (inbox-cards.ts), shown only while the keys
+ * area is on and, in history, only to its recipient. The owner also gets a
+ * push, because only they can change the values.
  */
 export async function rotationReminder(
   ctx: RunContext,
@@ -47,25 +50,30 @@ export async function rotationReminder(
         : !forOwner
           ? `deines Agenten @${requester.handle}`
           : `@${requester.handle} (Agent von ${person?.name ?? "jemandem"})`;
-    const reminder = await ctx.audit.insert("request", {
-      ownerId: recipient,
-      requesterId: recipient,
-      action: { where: bundle.rotationUrl ?? bundle.name, rotate: names },
-      question: {
-        question: `Zugriff ${requester?.kind === "agent" && !forOwner ? who : `von ${who}`} auf ${list} beendet`,
-        activity: forOwner
-          ? `Beim Anbieter wechseln: ${list}.`
+    const title = `Zugriff ${requester?.kind === "agent" && !forOwner ? who : `von ${who}`} auf ${list} beendet`;
+    await ctx.audit.insert("inbox_item", {
+      actorId: recipient,
+      kind: "key_ended",
+      title,
+      meta: {
+        bundle: bundle.name,
+        where: bundle.rotationUrl ?? null,
+        fetched: names,
+        detail: forOwner
+          ? `Beim Anbieter wechseln: ${list}. Abgerufene Werte funktionieren weiter, bis du sie dort änderst.`
           : `Abgerufen: ${list}. Die Werte wechselt ${owner?.name ?? "die Person, der die Sammlung gehört"} beim Anbieter.`,
-        blocker: "",
-        options: [],
-        recommended: "",
-        reason: forOwner
-          ? "Diese Werte wurden abgerufen und funktionieren weiter, bis du sie beim Anbieter änderst."
-          : "Du hast diese Nutzung freigegeben. Hier steht, was damit abgerufen wurde.",
-        fallback: "Die Namen stehen im Verlauf.",
       },
-      deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
     });
-    await notifyOwner(ctx, reminder);
+    const push = ctx.push ?? configuredPush;
+    if (push && forOwner)
+      ctx.afterCommit.push(async (db) => {
+        if (!(await isAreaOn(db, "keys"))) return;
+        await sendPush(db, push, recipient, {
+          title: "Schlüssel wechseln",
+          body: title,
+          path: "/schluessel",
+          tag: `zack-key-ended-${lease.id}`,
+        });
+      });
   }
 }

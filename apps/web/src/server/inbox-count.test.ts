@@ -170,19 +170,14 @@ it("shows one number for the pile everywhere", async () => {
     reason: "Export testen",
     minutes: 10,
   });
-  // 10. A grant that ended after its values were fetched: a note to read.
-  const [ended] = await db
-    .insert(schema.request)
-    .values({
-      requesterId: owner.id,
-      ownerId: owner.id,
-      action: { where: "export-keys", rotate: ["EXPORT_KEY"] },
-      question: question("Zugriff von @helper auf EXPORT_KEY beendet"),
-      deadline: later,
-    })
-    .returning();
   await db.insert(schema.inboxItem).values([
-    { actorId: owner.id, kind: "request", requestId: ended.id },
+    // 10. A grant that ended after its values were fetched: a note to read.
+    {
+      actorId: owner.id,
+      kind: "key_ended",
+      title: "Zugriff von @helper auf EXPORT_KEY beendet",
+      meta: { bundle: "export-keys", fetched: ["EXPORT_KEY"] },
+    },
     { actorId: owner.id, kind: "request", requestId: prompt.id },
     { actorId: owner.id, kind: "request", requestId: returned.id },
     // 6. An informational notice from the background AI.
@@ -222,7 +217,7 @@ it("shows one number for the pile everywhere", async () => {
   expect(role((row) => row.requestId === keyRequest.items[0].reviewId)).toBe(
     "blocker",
   );
-  expect(role((row) => row.requestId === ended.id)).toBe("record");
+  expect(role((row) => row.kind === "key_ended")).toBe("record");
   expect(role((row) => row.kind === "notice")).toBe("record");
   expect(role((row) => row.kind === "time_budget")).toBe("record");
   expect(role((row) => row.kind === "agent_connected")).toBe("record");

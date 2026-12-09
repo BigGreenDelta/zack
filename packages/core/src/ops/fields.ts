@@ -249,6 +249,7 @@ export async function notify(
         | "time_budget"
         | "notice"
         | "agent_connected"
+        | "key_ended"
         | "request"
       >
     | "declined"
