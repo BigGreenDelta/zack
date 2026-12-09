@@ -2,7 +2,7 @@ import { t as message } from "@zack/i18n";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
-import { useMe } from "../shell/data";
+import { useMe, useWorkspaceLanguage } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
@@ -25,6 +25,7 @@ import { localizePlaybook } from "./built-in-copy";
 
 export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
   const language = useLanguage();
+  const workspaceLanguage = useWorkspaceLanguage();
   const t = useT();
   const [editing, setEditing] = useState<PlaybookItem | "new" | null>(null);
   const { run } = useIdeaMutations();
@@ -37,7 +38,9 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
       {
         slug: pb.slug,
         newSlug,
-        name: message("de", "webIdeas.templateCopyName", { name: pb.name }),
+        name: message(workspaceLanguage, "webIdeas.templateCopyName", {
+          name: localizePlaybook(pb, workspaceLanguage).name,
+        }),
       },
       t("webIdeas.vorlageKopiert", {
         name: localizePlaybook(pb, language).name,
@@ -115,7 +118,10 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
                       {
                         label: t("webIdeas.bearbeiten"),
                         icon: <IconPencil size={14} />,
-                        onSelect: () => setEditing(original),
+                        onSelect: () =>
+                          setEditing(
+                            localizePlaybook(original, workspaceLanguage),
+                          ),
                       },
                     ]}
                   />
@@ -182,7 +188,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
           editing === "new"
             ? t("webIdeas.neueVorlageAnlegen")
             : t("webIdeas.vorlageBearbeiten", {
-                value: editing ? localizePlaybook(editing, language).name : "",
+                value: editing?.name ?? "",
               })
         }
         className="sm:w-[min(680px,calc(100vw-32px))]"
@@ -207,11 +213,13 @@ function PlaybookEditor({
 }) {
   const t = useT();
   const me = useMe();
+  const workspaceLanguage = useWorkspaceLanguage();
   const [name, setName] = useState(initial?.name ?? "");
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [whenToUse, setWhenToUse] = useState(initial?.whenToUse ?? "");
   const [hypothesisTemplate, setHypothesisTemplate] = useState(
-    initial?.hypothesisTemplate ?? message("de", "webIdeas.mindestensXVonY"),
+    initial?.hypothesisTemplate ??
+      message(workspaceLanguage, "webIdeas.mindestensXVonY"),
   );
   const [metric, setMetric] = useState(initial?.metric ?? "");
   const [defaultThreshold, setDefaultThreshold] = useState(
@@ -221,14 +229,15 @@ function PlaybookEditor({
     initial?.typicalDurationDays ?? 7,
   );
   const [durationLabel, setDurationLabel] = useState(
-    initial?.durationLabel ?? message("de", "webIdeas.defaultTemplateDuration"),
+    initial?.durationLabel ??
+      message(workspaceLanguage, "webIdeas.defaultTemplateDuration"),
   );
   const [notice, setNotice] = useState(initial?.notice ?? "");
   const [steps, setSteps] = useState<(StepDraft & { _id: string })[]>(() =>
     (
       initial?.steps ?? [
         {
-          title: message("de", "webIdeas.ersterSchritt"),
+          title: message(workspaceLanguage, "webIdeas.ersterSchritt"),
           body: "",
           weight: "easy" as const,
           defaultAssignee: "agent" as const,
@@ -273,7 +282,7 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              message("de", "webIdeas.templateDuration", {
+              message(workspaceLanguage, "webIdeas.templateDuration", {
                 days: typicalDurationDays,
               }),
             steps: cleanSteps,
@@ -305,7 +314,7 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              message("de", "webIdeas.templateDuration", {
+              message(workspaceLanguage, "webIdeas.templateDuration", {
                 days: typicalDurationDays,
               }),
             steps: cleanSteps,

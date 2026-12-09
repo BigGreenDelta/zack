@@ -2,11 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, op, opKey } from "../lib/api";
-import { useActors, useProjects } from "../shell/data";
+import { useActors, useProjects, useWorkspaceLanguage } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -59,13 +60,12 @@ import { MovePicker } from "./MovePicker";
 import {
   ancestors,
   type DocDetail,
-  displayDocTitle,
   editedAt,
   findNode,
   freeSlug,
   type Heading,
   matchesTitle,
-  newDocTitle,
+  newDocTitleKey,
   outline,
   parseTime,
   type TreeNode,
@@ -264,6 +264,7 @@ function DocView({
   /** Addresses the server refused (archived pages keep theirs). */
   const clashes = useRef(new Set<string>());
   /** The address a fresh page should move to, once its title is set. */
+  const newDocTitle = message(useWorkspaceLanguage(), newDocTitleKey);
   const wantedSlug = useCallback(() => {
     const current = slugRef.current;
     if (!isFresh(current) || document.activeElement === titleRef.current)
@@ -278,7 +279,7 @@ function DocView({
     const next = freeSlug(name, taken);
     if (next === current) settleFresh(current);
     return next === current ? undefined : next;
-  }, [client]);
+  }, [client, newDocTitle]);
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
@@ -422,16 +423,14 @@ function DocView({
       const q = query.trim();
       const pages = docs
         .filter(
-          (d) =>
-            d.slug !== slugRef.current &&
-            (!q || matchesTitle(displayDocTitle(d, t), q)),
+          (d) => d.slug !== slugRef.current && (!q || matchesTitle(d.title, q)),
         )
         .slice(0, 6)
         .map(
           (d): PickItem => ({
             id: `page-${d.id}`,
             group: t("webWiki.pageGroup"),
-            title: displayDocTitle(d, t),
+            title: d.title,
             glyph: "▤",
             hint: d.project
               ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
@@ -802,7 +801,7 @@ function DocView({
                   params={{ slug: parent.slug }}
                   className="truncate rounded-[6px] px-1 outline-none hover-fine:text-text focus-visible:outline-solid"
                 >
-                  {displayDocTitle(parent, t)}
+                  {parent.title}
                 </Link>
               </span>
             ))}
@@ -937,15 +936,14 @@ function DocView({
         <header className="pt-6 pb-4 max-md:pt-3">
           {preview ? (
             <h1 className="text-page font-semibold break-words text-text max-md:text-[34px] max-md:leading-[40px]">
-              {displayDocTitle({ slug, title: preview.title }, t) ||
-                t("webWiki.ohneTitel")}
+              {preview.title || t("webWiki.ohneTitel")}
             </h1>
           ) : (
             <Textarea
               ref={titleRef}
               bare
               rows={1}
-              value={displayDocTitle({ slug, title }, t)}
+              value={title}
               aria-label={t("errors.fieldTitle")}
               placeholder={t("webWiki.ohneTitel")}
               onChange={(event) => {
@@ -1142,7 +1140,7 @@ function DocView({
                     <PageRow
                       key={child.id}
                       slug={child.slug}
-                      title={displayDocTitle(child, t)}
+                      title={child.title}
                     />
                   ))}
                 </ul>
@@ -1161,7 +1159,7 @@ function DocView({
                     <PageRow
                       key={link.slug}
                       slug={link.slug}
-                      title={displayDocTitle(link, t)}
+                      title={link.title}
                       detail={
                         link.project
                           ? (projects.find((p) => p.slug === link.project)

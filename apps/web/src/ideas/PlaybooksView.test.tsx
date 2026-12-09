@@ -33,6 +33,7 @@ vi.mock("../ui/Menu", () => ({
     return null;
   },
 }));
+vi.mock("../shell/data", () => ({ useWorkspaceLanguage: () => "de" }));
 vi.mock("./queries", () => ({ useIdeaMutations: () => ({ run }) }));
 
 it("shows an English card and passes the original built-in record to edit and copy", () => {
@@ -79,7 +80,10 @@ it("shows an English card and passes the original built-in record to edit and co
   items.find(({ label }) => label === "Copy")?.onSelect();
   expect(run).toHaveBeenCalledWith(
     "playbook.copy",
-    expect.objectContaining({ name: "Markt- und Wettbewerbscheck (Kopie)" }),
+    expect.objectContaining({
+      slug: original.slug,
+      name: "Markt- und Wettbewerbscheck (Kopie)",
+    }),
     expect.any(String),
   );
 });

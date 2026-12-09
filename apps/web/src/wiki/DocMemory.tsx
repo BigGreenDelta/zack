@@ -450,7 +450,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 {t("webWiki.technischerKontext")}{" "}
                 {doc.agentNotes
                   ? t("webWiki.zeichen", { length: doc.agentNotes.length })
-                  : "leer"}
+                  : t("webWiki.emptySection")}
                 )
               </span>
             </span>

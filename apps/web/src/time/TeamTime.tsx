@@ -2,9 +2,9 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
-import { useActors } from "../shell/data";
+import { useActors, useWorkspaceLanguage } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
-import { weightLabel } from "../tasks/model";
+import { weightKey } from "../tasks/labels";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -22,6 +22,7 @@ import {
   freezeReason,
   localDate,
   plusDays,
+  reviewTaskText,
 } from "./model";
 import { RangePicker, useRange } from "./Report";
 import { Sweep } from "./Sweep";
@@ -198,7 +199,7 @@ export function TeamTime({
                   <span className="text-[12px] text-text-3">
                     {row.key}
                     {tasks[i].data
-                      ? ` · ${weightLabel[tasks[i].data.weight]}`
+                      ? ` · ${t(weightKey[tasks[i].data.weight])}`
                       : ""}
                   </span>
                 </div>
@@ -411,6 +412,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
   const rows =
     query.data?.entries.filter((entry) => finding.entries.includes(entry.id)) ??
     [];
+  const workspaceLanguage = useWorkspaceLanguage();
   const [comment, setComment] = useState("");
   const id = useId();
   const { write, busy } = useTimeWrite();
@@ -473,8 +475,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
             void write(
               "task.create",
               {
-                title: t("webTime.zeiteintragPruefen"),
-                body: `${findingText(finding, language)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
+                ...reviewTaskText(finding, workspaceLanguage),
                 assignee: person,
                 project: rows[0]?.project?.slug,
               },

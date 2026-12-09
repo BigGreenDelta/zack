@@ -1003,6 +1003,10 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
     },
   });
 
+  await callOp(ctx(owner, `${day}T18:00:00+02:00`), "language.set", {
+    workspace: true,
+    language: "de",
+  });
   const beforeCount = await countEntries();
   const res = await callOp(
     ctx(member, `${day}T18:00:00+02:00`),
@@ -1032,6 +1036,22 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
   expect(englishRun?.description).toBe(
     "Review/Steuerung: Kleine Doku-Korrektur",
   );
+  await callOp(ctx(owner, `${day}T18:00:00+02:00`), "language.set", {
+    workspace: true,
+    language: "en",
+  });
+  const englishWorkspace = await callOp(at, "time.suggest_day", {
+    date: day,
+    language: "de",
+  });
+  expect(
+    englishWorkspace.suggestions.find((s) => s.sourceKind === "agent_run")
+      ?.description,
+  ).toBe("Review and guidance: Kleine Doku-Korrektur");
+  await callOp(ctx(owner, `${day}T18:00:00+02:00`), "language.set", {
+    workspace: true,
+    language: "de",
+  });
   const meeting = res.suggestions.find((s) => s.sourceKind === "meeting");
   expect(meeting).toBeDefined();
   if (!meeting) return;
@@ -1092,6 +1112,10 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
     suggestion: englishRun.fingerprint,
   });
   expect(acceptedRun.description).toBe(germanRun?.description);
+  await callOp(ctx(owner, `${day}T18:06:00+02:00`), "language.set", {
+    workspace: true,
+    language: "en",
+  });
 });
 
 it("books a suggestion accepted twice once and skips one that tracked time now covers", async () => {

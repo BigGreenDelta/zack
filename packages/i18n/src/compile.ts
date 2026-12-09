@@ -68,12 +68,15 @@ export function compile(areas: Record<string, Record<string, Entry>>) {
         problems.push(`${where}: defined twice`);
         continue;
       }
-      const clash = rust.get(rustName(key));
+      const name = rustName(key);
+      const explicitLanguageName = `${name}_in`;
+      const clash = rust.get(name) ?? rust.get(explicitLanguageName);
       if (clash) {
         problems.push(`${where}: Rust name clashes with "${clash}"`);
         continue;
       }
-      rust.set(rustName(key), key);
+      rust.set(name, key);
+      rust.set(explicitLanguageName, key);
       const missing = languages.filter(
         (language) =>
           typeof entry[language] !== "string" || !entry[language]?.trim(),

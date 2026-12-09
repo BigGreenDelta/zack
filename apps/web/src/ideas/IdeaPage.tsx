@@ -5,7 +5,8 @@ import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
-import { statusLabel, taskId } from "../tasks/model";
+import { statusKey } from "../tasks/labels";
+import { taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -78,10 +79,7 @@ const briefFields = [
   },
 ] as const;
 
-import {
-  experimentDisplayText,
-  localizeIdeaRecommendation,
-} from "./built-in-copy";
+import { localizeIdeaRecommendation } from "./built-in-copy";
 
 export function IdeaPage({ idea }: { idea: IdeaDetail }) {
   const language = useLanguage();
@@ -974,11 +972,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-body font-semibold text-text">
-                              {experimentDisplayText(
-                                exp.title,
-                                exp.playbookSlug,
-                                language,
-                              )}
+                              {exp.title}
                             </span>
                             {exp.state === "laeuft" ? (
                               <Chip
@@ -1012,11 +1006,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                             )}
                           </div>
                           <p className="mt-1 text-meta text-text-2">
-                            {experimentDisplayText(
-                              exp.hypothesis,
-                              exp.playbookSlug,
-                              language,
-                            )}
+                            {exp.hypothesis}
                           </p>
                         </div>
                         {exp.state === "laeuft" && (
@@ -1032,21 +1022,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
                       <div className="pl-1 text-[12.5px] text-text-3">
                         <span>
-                          {t("webIdeas.schwelle")}{" "}
-                          {experimentDisplayText(
-                            exp.threshold,
-                            exp.playbookSlug,
-                            language,
-                          )}
+                          {t("webIdeas.schwelle")} {exp.threshold}
                         </span>
                         {thresholdChanged && (
                           <span className="ml-2 text-bernstein">
                             {t("webIdeas.nachStartGeaendertStart", {
-                              initialThreshold: experimentDisplayText(
-                                exp.initialThreshold ?? "",
-                                exp.playbookSlug,
-                                language,
-                              ),
+                              initialThreshold: exp.initialThreshold ?? "",
                             })}
                           </span>
                         )}
@@ -1233,11 +1214,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       <option value="">{t("webIdeas.ohneExperiment")}</option>
                       {idea.experiments.map((exp) => (
                         <option key={exp.id} value={exp.id}>
-                          {experimentDisplayText(
-                            exp.title,
-                            exp.playbookSlug,
-                            language,
-                          )}
+                          {exp.title}
                         </option>
                       ))}
                     </select>
@@ -1606,24 +1583,26 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             </p>
           ) : (
             <ul className="flex flex-col gap-1.5">
-              {idea.tasks.map((t) => (
-                <li key={t.id}>
+              {idea.tasks.map((task) => (
+                <li key={task.id}>
                   <button
                     type="button"
-                    onClick={() => openTask(t.num)}
+                    onClick={() => openTask(task.num)}
                     className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-meta text-text transition-colors hover-fine:bg-fill-2"
                   >
                     <StateRing
                       size={16}
                       state={ringState({
-                        status: t.status,
+                        status: task.status,
                         blocker: null,
-                        assigneeKind: t.assigneeKind,
+                        assigneeKind: task.assigneeKind,
                       })}
                     />
-                    <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {task.title}
+                    </span>
                     <span className="shrink-0 font-mono text-[11.5px] text-text-3">
-                      {taskId(t.num)} · {statusLabel[t.status]}
+                      {taskId(task.num)} · {t(statusKey[task.status])}
                     </span>
                   </button>
                 </li>

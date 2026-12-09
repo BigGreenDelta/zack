@@ -6,6 +6,7 @@ import { useWikiActions } from "./actions";
 const { op } = vi.hoisted(() => ({
   op: vi.fn(async () => ({ slug: "neue-seite" })),
 }));
+vi.mock("../shell/data", () => ({ useWorkspaceLanguage: () => "de" }));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
   op,

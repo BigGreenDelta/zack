@@ -14,6 +14,7 @@ import {
 import { renderToReactElement } from "@tiptap/static-renderer/pm/react";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLanguage, useT } from "../../i18n";
+import { useWorkspaceLanguage } from "../../shell/data";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
 import {
@@ -190,6 +191,7 @@ export function useWikiEditor(
 ) {
   const t = useT();
   const language = useLanguage();
+  const workspaceLanguage = useWorkspaceLanguage();
   const hydrated = useHydrated();
   const router = useRouter();
   const callbacks = useRef<Callbacks>({
@@ -244,6 +246,7 @@ export function useWikiEditor(
             newSubpage: (e) => callbacks.current.onNewSubpage(e),
           },
           t,
+          workspaceLanguage,
         ),
         LinkPicker((query) => callbacks.current.lookup(query), t),
         PersonMarks(() => callbacks.current.people()),

@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
+import { t as message } from "@zack/i18n";
 import { useMemo } from "react";
 import { offerUndo, revertEvents } from "../history/undo";
 import { type Translate, useT } from "../i18n";
@@ -12,12 +13,12 @@ import {
   opQuery,
   opWithEvents,
 } from "../lib/api";
+import { useWorkspaceLanguage } from "../shell/data";
 import { toast } from "../ui/Toast";
 import {
   type DocItem,
-  displayDocTitle,
   freeSlug,
-  newDocTitle,
+  newDocTitleKey,
   subtree,
   type TreeNode,
 } from "./model";
@@ -105,6 +106,7 @@ export function downloadMarkdown(
 /** Every write on the wiki tree, with optimistic list updates and undo. */
 export function useWikiActions() {
   const t = useT();
+  const newDocTitle = message(useWorkspaceLanguage(), newDocTitleKey);
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMemo(() => {
@@ -131,6 +133,7 @@ export function useWikiActions() {
       project?: string | null;
       open?: boolean;
     } = {}) => {
+      const slugTitle = title === newDocTitle ? "neue-seite" : title;
       const docs = client.getQueryData(docsQuery.queryKey) ?? [];
       const taken = new Set(docs.map((doc) => doc.slug));
       const parentId = parent
@@ -151,8 +154,8 @@ export function useWikiActions() {
         // Archived pages keep their address: a clash tries the next number.
         const slug =
           attempt < 3
-            ? freeSlug(title, taken)
-            : `${freeSlug(title, taken)}-${Math.random().toString(36).slice(2, 6)}`;
+            ? freeSlug(slugTitle, taken)
+            : `${freeSlug(slugTitle, taken)}-${Math.random().toString(36).slice(2, 6)}`;
         try {
           const doc = await op("doc.create", {
             slug,
@@ -246,13 +249,10 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
-        offerUndo(
-          t("webWiki.pageMoved", { title: displayDocTitle(node, t) }),
-          async () => {
-            await revertEvents(events);
-            await refresh();
-          },
-        );
+        offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
+          await revertEvents(events);
+          await refresh();
+        });
       } catch (error) {
         restore();
         toast.error(errorText(error));
@@ -280,10 +280,10 @@ export function useWikiActions() {
         offerUndo(
           docs.length > 1
             ? t("webWiki.treeArchived", {
-                title: displayDocTitle(node, t),
+                title: node.title,
                 count: docs.length - 1,
               })
-            : t("webWiki.pageArchived", { title: displayDocTitle(node, t) }),
+            : t("webWiki.pageArchived", { title: node.title }),
           async () => {
             await op("doc.restore", { slug: node.slug });
             await refresh();
@@ -330,8 +330,8 @@ export function useWikiActions() {
         await op("doc.pin", { slug: doc.slug, pinned });
         toast(
           pinned
-            ? t("webWiki.pagePinned", { title: displayDocTitle(doc, t) })
-            : t("webWiki.pageUnpinned", { title: displayDocTitle(doc, t) }),
+            ? t("webWiki.pagePinned", { title: doc.title })
+            : t("webWiki.pageUnpinned", { title: doc.title }),
         );
       } catch (error) {
         restore();
@@ -345,5 +345,5 @@ export function useWikiActions() {
     };
 
     return { create, move, archive, restorePage, setPinned, refresh };
-  }, [client, navigate, t]);
+  }, [client, navigate, newDocTitle, t]);
 }

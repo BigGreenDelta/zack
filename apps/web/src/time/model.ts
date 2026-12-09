@@ -219,6 +219,13 @@ export function gridMove(row: number, col: number, key: string, rows: number) {
   };
 }
 
+export function reviewTaskText(finding: Finding, language: Language) {
+  return {
+    title: translator(language)("webTime.zeiteintragPruefen"),
+    body: `${findingText(finding, language)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
+  };
+}
+
 export function findingText(
   { kind, numbers, date }: Finding,
   language: Language = "de",
@@ -260,6 +267,10 @@ export function findingText(
     case "late_change":
       return t("webTime.eintragSpaeterErfasstOder", {
         lateDays: Number(numbers.lateDays),
+        rawCount:
+          language === "de"
+            ? String(numbers.lateDays)
+            : formatNumber(language, Number(numbers.lateDays)),
       });
     case "changed_after_approval":
       return t("webTime.eintragNachDerWochenfreigabe");
@@ -270,6 +281,10 @@ export function findingText(
     case "duplicate":
       return t("webTime.auditIdenticalEntries", {
         count: Number(numbers.count),
+        rawCount:
+          language === "de"
+            ? String(numbers.count)
+            : formatNumber(language, Number(numbers.count)),
       });
     case "weekend":
       return t("webTime.auditWeekend", { time });

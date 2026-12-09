@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
+import { useWorkspaceLanguage } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
@@ -62,7 +63,9 @@ function StartExperimentBody({
 }) {
   const t = useT();
   const language = useLanguage();
+  const workspaceLanguage = useWorkspaceLanguage();
   const { data: playbooks = [] } = usePlaybooks();
+  const picked = useRef(false);
   const [selected, setSelected] = useState<PlaybookItem | null>(null);
   const [hypothesis, setHypothesis] = useState("");
   const [metric, setMetric] = useState("");
@@ -76,22 +79,27 @@ function StartExperimentBody({
   const [busy, setBusy] = useState(false);
   const { run } = useIdeaMutations();
 
-  const pick = useCallback((item: PlaybookItem) => {
-    setSelected(item);
-    setHypothesis(item.hypothesisTemplate);
-    setMetric(item.metric);
-    setThreshold(item.defaultThreshold);
-    setDueOn(addDaysIso(item.typicalDurationDays));
-    setOverrideWarning(false);
-  }, []);
+  const pick = useCallback(
+    (original: PlaybookItem) => {
+      const item = localizePlaybook(original, workspaceLanguage);
+      picked.current = true;
+      setSelected(item);
+      setHypothesis(item.hypothesisTemplate);
+      setMetric(item.metric);
+      setThreshold(item.defaultThreshold);
+      setDueOn(addDaysIso(item.typicalDurationDays));
+      setOverrideWarning(false);
+    },
+    [workspaceLanguage],
+  );
 
   // Preselect suggested playbook if passed
   useEffect(() => {
-    if (initialPlaybookSlug && !selected && playbooks.length > 0) {
+    if (initialPlaybookSlug && !picked.current) {
       const found = playbooks.find((p) => p.slug === initialPlaybookSlug);
       if (found) pick(found);
     }
-  }, [initialPlaybookSlug, playbooks, selected, pick]);
+  }, [initialPlaybookSlug, playbooks, pick]);
 
   const showProtoWarning =
     selected?.slug === "prototyp-48h" && idea.prototypeWarning;
@@ -106,7 +114,6 @@ function StartExperimentBody({
         {
           id: idea.num,
           playbook: selected.slug,
-          title: selected.name,
           hypothesis: hypothesis.trim(),
           metric: metric.trim(),
           threshold: threshold.trim(),
@@ -115,7 +122,7 @@ function StartExperimentBody({
           overrideWarning: showProtoWarning ? overrideWarning : undefined,
         },
         t("webIdeas.experimentGestartetAufgabenAngelegt", {
-          name: localizePlaybook(selected, language).name,
+          name: selected.name,
           length: selected.steps.length,
         }),
       );
@@ -137,7 +144,7 @@ function StartExperimentBody({
               <button
                 key={pb.id}
                 type="button"
-                onClick={() => pick(pb)}
+                onClick={() => pick(item)}
                 className={cx(
                   "glass-tile group relative flex flex-col gap-1.5 rounded-card p-3.5 text-left transition-[filter,transform] duration-150 hover-fine:brightness-125 active:scale-[0.985]",
                   suggested && "shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]",
@@ -182,7 +189,6 @@ function StartExperimentBody({
     );
   }
 
-  const display = localizePlaybook(selected, language);
   return (
     <form
       onSubmit={submit}
@@ -190,9 +196,9 @@ function StartExperimentBody({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Chip>{display.name}</Chip>
+          <Chip>{selected.name}</Chip>
           <span className="font-mono text-[12px] text-text-3">
-            {display.durationLabel}
+            {selected.durationLabel}
           </span>
         </div>
         <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
@@ -222,7 +228,7 @@ function StartExperimentBody({
 
       {selected.notice && (
         <div className="rounded-card bg-fill-1 p-3 text-meta text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
-          {display.notice}
+          {selected.notice}
         </div>
       )}
 
@@ -235,11 +241,7 @@ function StartExperimentBody({
         </label>
         <Textarea
           id="exp-hypothesis"
-          value={
-            hypothesis === selected.hypothesisTemplate
-              ? display.hypothesisTemplate
-              : hypothesis
-          }
+          value={hypothesis}
           onChange={(e) => setHypothesis(e.target.value)}
           required
           className="min-h-[60px]"
@@ -256,7 +258,7 @@ function StartExperimentBody({
           </label>
           <Input
             id="exp-metric"
-            value={metric === selected.metric ? display.metric : metric}
+            value={metric}
             onChange={(e) => setMetric(e.target.value)}
             required
           />
@@ -286,11 +288,7 @@ function StartExperimentBody({
         </label>
         <Input
           id="exp-threshold"
-          value={
-            threshold === selected.defaultThreshold
-              ? display.defaultThreshold
-              : threshold
-          }
+          value={threshold}
           onChange={(e) => setThreshold(e.target.value)}
           required
         />
@@ -343,7 +341,7 @@ function StartExperimentBody({
           })}
         </p>
         <ul className="flex flex-col gap-1.5 text-meta">
-          {display.steps.map((step) => (
+          {selected.steps.map((step) => (
             <li
               key={`${step.dayOffset}-${step.title}`}
               className="flex items-baseline gap-2 text-text-2"

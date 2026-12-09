@@ -13,7 +13,7 @@ import { IconPin, IconPlus, IconSearch } from "../ui/icons";
 import { useWikiActions } from "./actions";
 import { SearchResults, useSections } from "./DocTree";
 import { type MemoryView, MemoryViewPage } from "./MemoryViews";
-import { type DocItem, displayDocTitle, parseTime } from "./model";
+import { type DocItem, parseTime } from "./model";
 
 const sectionTitle = "pb-2.5 text-eyebrow font-semibold text-text-2";
 
@@ -161,7 +161,7 @@ export function WikiHome({
                       className="glass-tile press flex min-h-[76px] flex-col justify-between gap-2 rounded-[18px] px-[18px] py-3.5 outline-none transition-[filter] duration-150 hover-fine:brightness-125 focus-visible:outline-solid"
                     >
                       <span className="line-clamp-2 text-title font-semibold text-balance text-text">
-                        {displayDocTitle(doc, t)}
+                        {doc.title}
                       </span>
                       <span className="flex min-w-0 items-center gap-[7px] text-meta text-text-2">
                         <Bead
@@ -192,7 +192,7 @@ export function WikiHome({
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-2 max-sm:w-full">
                       <span className="truncate text-body font-medium text-text">
-                        {displayDocTitle(doc, t)}
+                        {doc.title}
                       </span>
                       {doc.kind === "playbook" && (
                         <Chip className="h-[22px] shrink-0 text-[11px]">
@@ -249,9 +249,7 @@ export function WikiHome({
                           params={{ slug: node.slug }}
                           className="-mx-2 flex h-9 items-center rounded-[10px] px-2 text-[14px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
                         >
-                          <span className="truncate">
-                            {displayDocTitle(node, t)}
-                          </span>
+                          <span className="truncate">{node.title}</span>
                         </Link>
                       </li>
                     ))}

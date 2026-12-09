@@ -333,7 +333,7 @@ function Workspace({ config }: { config: Settings }) {
           onChange={(event) => setCurrency(event.target.value.toUpperCase())}
         />
         <TextField
-          label={t("webTime.kapazitaetProArbeitstagIn")}
+          label={t("webTime.capacityPerWorkdayMinutes")}
           required
           type="number"
           min={0}

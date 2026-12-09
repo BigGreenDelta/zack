@@ -11,7 +11,7 @@ import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { toast } from "../ui/Toast";
 import { MemoryPeriods } from "./MemoryPeriods";
-import { displayDocTitle, parseTime } from "./model";
+import { parseTime } from "./model";
 
 export function MemoryArchive() {
   const language = useLanguage();
@@ -169,7 +169,7 @@ export function MemoryArchive() {
                       params={{ slug: doc.slug }}
                       className="truncate text-title font-semibold text-text hover-fine:underline"
                     >
-                      {displayDocTitle(doc, t)}
+                      {doc.title}
                     </Link>
                     {doc.draft && (
                       <Chip tone="draft">{t("labels.statusDraft")}</Chip>

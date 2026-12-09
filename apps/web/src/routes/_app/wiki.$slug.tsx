@@ -1,10 +1,9 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
-import { t as translate, translator } from "@zack/i18n";
+import { t as translate } from "@zack/i18n";
 import { useT } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { docQuery, docsQuery } from "../../wiki/actions";
 import { DocPage } from "../../wiki/DocPage";
-import { displayDocTitle } from "../../wiki/model";
 import { WikiLayout } from "../../wiki/WikiLayout";
 
 export const Route = createFileRoute("/_app/wiki/$slug")({
@@ -18,15 +17,14 @@ export const Route = createFileRoute("/_app/wiki/$slug")({
       }),
       queryClient.query(docsQuery),
     ]);
-    return { slug: doc.slug, title: doc.title };
+    return { title: doc.title };
   },
   head: ({ loaderData, match }) => ({
     meta: [
       {
         title: translate(match.context.language, "webWiki.zack", {
-          value: loaderData
-            ? displayDocTitle(loaderData, translator(match.context.language))
-            : translate(match.context.language, "nav.wiki"),
+          value:
+            loaderData?.title ?? translate(match.context.language, "nav.wiki"),
         }),
       },
     ],

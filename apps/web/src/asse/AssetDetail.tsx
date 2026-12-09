@@ -5,7 +5,8 @@ import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
-import { statusLabel, taskId } from "../tasks/model";
+import { statusKey } from "../tasks/labels";
+import { taskId } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Sheet, SheetClose } from "../ui/Dialog";
 import { Input, Textarea } from "../ui/Input";
@@ -280,7 +281,7 @@ function Detail({
                         >
                           <span>{task.title}</span>
                           <small>
-                            {taskId(task.num)} · {statusLabel[task.status]}
+                            {taskId(task.num)} · {t(statusKey[task.status])}
                           </small>
                           <IconChevron size={14} />
                         </button>

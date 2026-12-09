@@ -5,7 +5,8 @@ import { opQuery } from "../lib/api";
 import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
-import { statusLabel, taskId } from "../tasks/model";
+import { statusKey } from "../tasks/labels";
+import { taskId } from "../tasks/model";
 import { weekdayLabel } from "../time/model";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input, Textarea } from "../ui/Input";
@@ -151,7 +152,7 @@ function RunList({
                 type="button"
                 onClick={() => run.task && openTask(run.task)}
               >
-                {taskId(run.task)} · {statusLabel[run.taskStatus]}
+                {taskId(run.task)} · {t(statusKey[run.taskStatus])}
               </button>
             ) : (
               run.skipped && <span>{t(skipLabel[run.skipped])}</span>

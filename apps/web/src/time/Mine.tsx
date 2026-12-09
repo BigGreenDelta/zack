@@ -1334,9 +1334,7 @@ function SuggestionRow({
             hue={item.project ? projects.hue(item.project.slug) : undefined}
           />
           <span className="truncate text-body text-text-2">
-            {item.sourceKind === "agent_run" && item.task
-              ? t("webTime.signalAgentDescription", { title: item.task.title })
-              : item.description}
+            {item.description}
           </span>
         </span>
         <span className="mt-0.5 block truncate pl-[18px] text-meta text-text-3">

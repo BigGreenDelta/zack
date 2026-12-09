@@ -1,21 +1,9 @@
 import type { OpOutput } from "@zack/core";
 import { formatClock, formatDate, type Language, translator } from "@zack/i18n";
-import type { Translate } from "../i18n";
 import type { Project } from "../tasks/model";
 
 export type DocItem = OpOutput<"doc.list">[number];
-// The stored placeholder predates per-person language. Its title also seeds the address.
-const newDocTitleKey = "webWiki.neueSeite";
-export const newDocTitle = translator("de")(newDocTitleKey);
-
-export function displayDocTitle(
-  doc: Pick<DocItem, "slug" | "title">,
-  t: Translate,
-) {
-  return doc.title === newDocTitle && /^neue-seite(?:-|$)/.test(doc.slug)
-    ? t(newDocTitleKey)
-    : doc.title;
-}
+export const newDocTitleKey = "webWiki.neueSeite";
 
 export type DocDetail = OpOutput<"doc.get">;
 export type DocVersion = OpOutput<"doc.history">[number];

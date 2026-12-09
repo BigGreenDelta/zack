@@ -11,7 +11,7 @@ import { IconClose, IconLink, IconPlus, IconTrash } from "../../ui/icons";
 import { Kbd } from "../../ui/Kbd";
 import { Tooltip } from "../../ui/Tooltip";
 import { useSections } from "../DocTree";
-import { displayDocTitle, matchesTitle } from "../model";
+import { matchesTitle } from "../model";
 import { blockTypes, currentBlock, keyCaps } from "./blocks";
 import { allowedHref } from "./nodes";
 
@@ -353,10 +353,8 @@ export function LinkEditor({
   const pages = useMemo(() => {
     const query = value.trim();
     if (!query || looksLikeUrl(query)) return [];
-    return docs
-      .filter((doc) => matchesTitle(displayDocTitle(doc, t), query))
-      .slice(0, 6);
-  }, [docs, value, t]);
+    return docs.filter((doc) => matchesTitle(doc.title, query)).slice(0, 6);
+  }, [docs, value]);
 
   const apply = (href: string, text?: string) => {
     const chain = editor.chain().focus();
@@ -470,7 +468,7 @@ export function LinkEditor({
                 onClick={() => apply(`/wiki/${page.slug}`, page.title)}
                 className="flex h-8 items-center rounded-[8px] px-2.5 text-left text-[13.5px] font-medium text-text-2 outline-none aria-selected:bg-fill-3 aria-selected:text-text pointer-coarse:h-10"
               >
-                <span className="truncate">{displayDocTitle(page, t)}</span>
+                <span className="truncate">{page.title}</span>
               </button>
             ))}
           </div>

@@ -10,7 +10,6 @@ import { EmptyState } from "../ui/EmptyState";
 import { Textarea } from "../ui/Input";
 import { IconCheck } from "../ui/icons";
 import { toast } from "../ui/Toast";
-import { displayDocTitle } from "./model";
 
 export function ImportReview() {
   const language = useLanguage();
@@ -153,7 +152,7 @@ export function ImportReview() {
                     params={{ slug: page.slug }}
                     className="truncate text-title font-semibold text-text hover-fine:underline"
                   >
-                    {displayDocTitle(page, t)}
+                    {page.title}
                   </Link>
                   {page.draft && (
                     <Chip tone="draft">{t("webWiki.neuerEntwurf")}</Chip>
@@ -182,7 +181,7 @@ export function ImportReview() {
                               decision: "accept_all",
                             }),
                           t("webWiki.pageImportAccepted", {
-                            title: displayDocTitle(page, t),
+                            title: page.title,
                           }),
                         )
                       }
@@ -203,7 +202,7 @@ export function ImportReview() {
                               decision: "reject_all",
                             }),
                           t("webWiki.allImportsRejected", {
-                            title: displayDocTitle(page, t),
+                            title: page.title,
                           }),
                         )
                       }

@@ -5,7 +5,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from "@tiptap/suggestion";
-import { t as message } from "@zack/i18n";
+import { type Language, t as message } from "@zack/i18n";
 import {
   forwardRef,
   useEffect,
@@ -36,7 +36,11 @@ export type SlashActions = {
 };
 
 /** The block menu (`/` and `+`), in the order of the design. */
-export function slashItems(actions: SlashActions, t: Translate): PickItem[] {
+export function slashItems(
+  actions: SlashActions,
+  t: Translate,
+  workspaceLanguage: Language,
+): PickItem[] {
   const block = (editor: Editor, range: Range) =>
     editor.chain().focus().deleteRange(range);
   const basics = t("webWiki.basicBlocks");
@@ -175,7 +179,10 @@ export function slashItems(actions: SlashActions, t: Translate): PickItem[] {
             type: "codeBlock",
             attrs: { language: MERMAID },
             content: [
-              { type: "text", text: message("de", "webWiki.diagramTemplate") },
+              {
+                type: "text",
+                text: message(workspaceLanguage, "webWiki.diagramTemplate"),
+              },
             ],
           })
           .run(),
@@ -194,7 +201,7 @@ export function slashItems(actions: SlashActions, t: Translate): PickItem[] {
             content: [
               {
                 type: "text", // i18n-ignore: HTML syntax for the editable example
-                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message("de", "webWiki.artifactExampleText")}\n</div>`,
+                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message(workspaceLanguage, "webWiki.artifactExampleText")}\n</div>`,
               },
             ],
           })
@@ -364,8 +371,12 @@ function popup(label: string, empty?: string) {
 }
 
 /** `/` at the start of a word opens the block menu (not inside code). */
-export function SlashCommand(actions: SlashActions, t: Translate) {
-  const items = slashItems(actions, t);
+export function SlashCommand(
+  actions: SlashActions,
+  t: Translate,
+  workspaceLanguage: Language,
+) {
+  const items = slashItems(actions, t, workspaceLanguage);
   return Extension.create({
     name: "slashCommand",
     addProseMirrorPlugins() {

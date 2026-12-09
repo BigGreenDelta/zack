@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { useLanguage, useT } from "../i18n";
+import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Input, Textarea } from "../ui/Input";
-import { experimentDisplayText } from "./built-in-copy";
 import type { ExperimentOutcome } from "./model";
 import { useIdeaMutations } from "./queries";
 
@@ -17,24 +16,18 @@ export function ConcludeExperimentDialog({
   experiment: {
     id: string;
     title: string;
-    playbookSlug?: string | null;
     hypothesis: string;
     threshold: string;
     initialThreshold?: string | null;
   };
 }) {
   const t = useT();
-  const language = useLanguage();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       title={t("webIdeas.experimentAuswerten")}
-      description={experimentDisplayText(
-        experiment.title,
-        experiment.playbookSlug,
-        language,
-      )}
+      description={experiment.title}
       className="sm:w-[min(540px,calc(100vw-32px))]"
     >
       {open && (
@@ -54,7 +47,6 @@ function ConcludeForm({
   experiment: {
     id: string;
     title: string;
-    playbookSlug?: string | null;
     hypothesis: string;
     threshold: string;
     initialThreshold?: string | null;
@@ -62,7 +54,6 @@ function ConcludeForm({
   close: () => void;
 }) {
   const t = useT();
-  const language = useLanguage();
   const [result, setResult] = useState("");
   const [outcome, setOutcome] = useState<ExperimentOutcome>("bestanden");
   const [learning, setLearning] = useState("");
@@ -94,30 +85,16 @@ function ConcludeForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-3.5 px-6 pt-4 pb-6">
       <div className="glass-tile rounded-card p-3 text-meta">
-        <p className="text-text-2">
-          {experimentDisplayText(
-            experiment.hypothesis,
-            experiment.playbookSlug,
-            language,
-          )}
-        </p>
+        <p className="text-text-2">{experiment.hypothesis}</p>
         <p className="mt-1.5 text-text">
           <span className="text-text-3">{t("webIdeas.schwelle")} </span>
-          {experimentDisplayText(
-            experiment.threshold,
-            experiment.playbookSlug,
-            language,
-          )}
+          {experiment.threshold}
         </p>
         {experiment.initialThreshold &&
           experiment.initialThreshold !== experiment.threshold && (
             <p className="mt-1 text-[12px] text-bernstein">
               {t("webIdeas.urspruenglicheSchwelleBeimStart")}{" "}
-              {experimentDisplayText(
-                experiment.initialThreshold,
-                experiment.playbookSlug,
-                language,
-              )}
+              {experiment.initialThreshold}
             </p>
           )}
       </div>

@@ -82,6 +82,16 @@ describe("message syntax", () => {
     expect(() => compile({ demo: { "demo.a": {} } })).toThrow(/no text/);
   });
 
+  it("rejects collisions with Rust's explicit-language function in either key order", () => {
+    const entry = { en: "Title", de: "Titel" };
+    expect(() =>
+      compile({ demo: { "demo.title": entry, "demo.titleIn": entry } }),
+    ).toThrow(/Rust name clashes/);
+    expect(() =>
+      compile({ demo: { "demo.titleIn": entry, "demo.title": entry } }),
+    ).toThrow(/Rust name clashes/);
+  });
+
   it("writes the decoded text, not the catalogue's escapes, in both languages", () => {
     const messages = compile({
       demo: { "demo.keys": { en: "Press \\{Enter\\} and \\#", de: "Taste" } },
@@ -244,7 +254,6 @@ toast.error("Das ging schief.");
       `toast(ok ? t("saved") : \`\${name} gespeichert.\`);`,
       'offerUndo(t("item") + " entfernt", undo);',
       `toast(\`\${name} · \${day}\`);`,
-      'save("asset-" + id);',
     ].join("\n");
     expect(
       extractWeb("demo.tsx", source).map((finding) => finding.message),

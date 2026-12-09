@@ -1,8 +1,14 @@
-import { type Language, languages, translator } from "@zack/i18n";
+import {
+  type Language,
+  languages,
+  resolveLanguage,
+  translator,
+} from "@zack/i18n";
 import { and, asc, eq, gte, inArray, lt, or } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
+import { workspaceLanguage } from "../language.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date } from "../ops/fields.ts";
 import { humanActor, isTimeOwner, subject } from "./access.ts";
@@ -477,6 +483,10 @@ const agentRunsProvider: DaySignalProvider = {
       .orderBy(asc(s.agentRun.createdAt));
 
     const signals: DaySignal[] = [];
+    if (!runs.length) return signals;
+    const workspaceText = translator(
+      resolveLanguage({ workspace: await workspaceLanguage(ctx.db) }),
+    );
     for (const { run, agent, task } of runs) {
       if (task.status === "trash") continue;
       const startMs = Date.parse(run.createdAt);
@@ -500,7 +510,7 @@ const agentRunsProvider: DaySignalProvider = {
         endedAt: iso(interval[1]),
         projectId: task.projectId,
         taskId: task.id,
-        description: translator("de")("webTime.signalAgentDescription", {
+        description: workspaceText("webTime.signalAgentDescription", {
           title: task.title,
         }),
       });

@@ -8,7 +8,7 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { IconArchive } from "../ui/icons";
 import { useWikiActions } from "./actions";
-import { type DocItem, displayDocTitle, parseTime } from "./model";
+import { type DocItem, parseTime } from "./model";
 
 export const archiveQuery = opQuery("doc.list", { limit: 500, archived: true });
 
@@ -75,7 +75,7 @@ export function ArchiveLink({ count }: { count: number }) {
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[14.5px] font-medium text-text">
-                  {displayDocTitle(doc, t) || t("webWiki.ohneTitel")}
+                  {doc.title || t("webWiki.ohneTitel")}
                 </span>
                 <span className="block truncate text-[12.5px] text-text-3">
                   {(doc.project && bySlug.get(doc.project)?.name) ||
