@@ -420,6 +420,12 @@ mod tests {
         let released = mock.snapshot().unwrap();
         assert_eq!(task(&released, 37).planned_on, None);
         mock.edit(Edit::Undo(release.undo.unwrap())).unwrap();
+        assert_eq!(task(&mock.snapshot().unwrap(), 37).planned_on, Some(date.clone()));
+        // Unassigning someone else's planned task clears the day the same way.
+        let planned = mock.snapshot().unwrap();
+        let unassign = mock.edit(Edit::Assign(task(&planned, 37).clone(), None)).unwrap();
+        assert_eq!(task(&mock.snapshot().unwrap(), 37).planned_on, None);
+        mock.edit(Edit::Undo(unassign.undo.unwrap())).unwrap();
         assert_eq!(task(&mock.snapshot().unwrap(), 37).planned_on, Some(date));
     }
 
