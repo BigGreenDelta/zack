@@ -16,9 +16,10 @@ import {
 } from "../ai/models.ts";
 import { priceOf } from "../ai/prices.ts";
 import { aiProvider } from "../ai/provider.ts";
-import { problemText } from "../ai/run.ts";
+import { aiProblemText, translateAiProblem } from "../ai/run.ts";
 import * as s from "../db/schema.ts";
 import { validation } from "../errors.ts";
+import { languageOfActor } from "../language.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { owner } from "./fields.ts";
 
@@ -33,6 +34,7 @@ async function usage(ctx: RunContext) {
     (await spendByJob(ctx.db, ctx.now)).map((row) => [row.job, row]),
   );
   const configured = !!aiProvider();
+  const language = await languageOfActor(ctx.db, ctx.actor);
   return {
     month: monthKey(ctx.now),
     budgetUsd: settings.aiBudgetCents / 100,
@@ -44,7 +46,9 @@ async function usage(ctx: RunContext) {
         : spent >= budget * softShare
           ? ("soft" as const)
           : ("ok" as const),
-    problem: configured ? settings.aiProblem : problemText.no_key,
+    problem: configured
+      ? translateAiProblem(settings.aiProblem, language)
+      : aiProblemText("no_key", language),
     problemAt: configured ? settings.aiProblemAt : null,
     tiers: allTiers.map((tier) => {
       const row = rows.find((item) => item.tier === tier);

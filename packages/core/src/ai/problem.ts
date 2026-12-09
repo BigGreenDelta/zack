@@ -1,3 +1,5 @@
+import { type Language, t } from "@zack/i18n";
+
 /**
  * Why a job ran without a model. `persistent` problems (no key, invalid key,
  * no credit, budget spent) will not go away by retrying soon: callers degrade
@@ -30,21 +32,51 @@ export class AiUnavailable extends Error {
     ].includes(this.problem);
   }
 }
+
+const problemKey = {
+  budget: "serverErrors.aiBudget",
+  no_key: "serverErrors.aiNoKey",
+  invalid_key: "serverErrors.aiInvalidKey",
+  no_credit: "serverErrors.aiNoCredit",
+  outage: "serverErrors.aiOutage",
+  no_model: "serverErrors.aiNoModel",
+  refused: "serverErrors.aiRefused",
+  invalid_output: "serverErrors.aiInvalidOutput",
+  failed: "serverErrors.aiFailed",
+} as const satisfies Record<AiProblem, string>;
+
+export function aiProblemText(
+  problem: AiProblem,
+  language: Language = "de",
+): string {
+  return t(language, problemKey[problem]);
+}
+
+/** Localizes a persisted AI problem string into the reader's language. */
+export function translateAiProblem(
+  message: string | null | undefined,
+  language: Language,
+): string | null {
+  if (!message) return null;
+  for (const problem of Object.keys(problemKey) as AiProblem[]) {
+    if (
+      message === aiProblemText(problem, "de") ||
+      message === aiProblemText(problem, "en")
+    )
+      return aiProblemText(problem, language);
+  }
+  return message;
+}
+
 /** Shown on shared surfaces (sources, tasks, Slack): no amounts. */
 export const problemText: Record<AiProblem, string> = {
-  budget:
-    "Das KI-Budget für diesen Monat ist aufgebraucht. Der Inhaber kann es auf der Agents-Seite erhöhen.",
-  no_key:
-    "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
-  invalid_key:
-    "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY.",
-  no_credit:
-    "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf.",
-  outage:
-    "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal.",
-  no_model:
-    "Anthropic bietet gerade kein Modell an, das Zack sicher nutzen kann. Ein Update von Zack behebt das.",
-  refused: "Die KI hat diese Auswertung abgelehnt.",
-  invalid_output: "Die KI hat kein gültiges Ergebnis geliefert.",
-  failed: "Die KI-Anfrage ist fehlgeschlagen. Versuch es später noch einmal.",
+  budget: aiProblemText("budget", "de"),
+  no_key: aiProblemText("no_key", "de"),
+  invalid_key: aiProblemText("invalid_key", "de"),
+  no_credit: aiProblemText("no_credit", "de"),
+  outage: aiProblemText("outage", "de"),
+  no_model: aiProblemText("no_model", "de"),
+  refused: aiProblemText("refused", "de"),
+  invalid_output: aiProblemText("invalid_output", "de"),
+  failed: aiProblemText("failed", "de"),
 };

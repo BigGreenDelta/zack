@@ -858,7 +858,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   type="button"
                   aria-label={
                     assignee
-                      ? `${t("labels.fieldAssignee")}: ${assignee.kind === "agent" ? assignee.handle : assignee.name}`
+                      ? t("webTasks.assigneeWithValue", {
+                          name:
+                            assignee.kind === "agent"
+                              ? assignee.handle
+                              : assignee.name,
+                        })
                       : t("labels.fieldAssignee")
                   }
                   className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 rounded-full bg-fill-1 pr-3 pl-1.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"

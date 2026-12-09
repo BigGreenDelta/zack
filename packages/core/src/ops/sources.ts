@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { formatDate, t } from "@zack/i18n";
 import {
   and,
   count,
@@ -427,11 +428,23 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         if (Object.keys(duplicates).length) meta.duplicates = duplicates;
         if (notFiled.length) meta.heldBack = notFiledNote(notFiled);
         if (alreadyThere.length) meta.alreadyThere = alreadyThere;
-        if (drafts.length > 7)
-          meta.furtherMentions = `${drafts.length - 7} weitere mögliche Aufgaben: ${drafts
-            .slice(7, 12)
-            .map((draft) => draft.title.replace(/\s+/gu, " "))
-            .join(", ")}`;
+        if (drafts.length > 7) {
+          const sourceLanguage = await languageOfActor(
+            ctx.db,
+            source.createdBy,
+          );
+          meta.furtherMentions = t(
+            sourceLanguage,
+            "serverErrors.sourceFurtherMentions",
+            {
+              count: drafts.length - 7,
+              titles: drafts
+                .slice(7, 12)
+                .map((draft) => draft.title.replace(/\s+/gu, " "))
+                .join(", "),
+            },
+          );
+        }
 
         const kind =
           source.kind === "transcript"
@@ -794,11 +807,14 @@ const voice = defineOp({
       .where(eq(s.source.voiceFileId, fileId));
     if (existing) return existing.task;
     const project = input.project ? await getProject(ctx, input.project) : null;
-    const date = new Intl.DateTimeFormat("de-DE", {
+    const speakerLanguage = await languageOfActor(ctx.db, ctx.actor);
+    const date = formatDate(speakerLanguage, ctx.now, {
       dateStyle: "medium",
       timeZone: ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin",
-    }).format(ctx.now);
-    const memoTitle = `Sprachnotiz vom ${date}`;
+    });
+    const memoTitle = t(speakerLanguage, "serverErrors.voiceMemoTitle", {
+      date,
+    });
     const configured = !!transcriberFor(ctx);
     const source = await ctx.audit.insert("source", {
       kind: "voice",

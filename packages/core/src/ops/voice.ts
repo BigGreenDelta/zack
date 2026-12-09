@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { eq } from "drizzle-orm";
 import {
   extractBatches,
@@ -6,12 +7,13 @@ import {
 } from "../ai/batches.ts";
 import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor } from "../ai/index.ts";
-import { AiUnavailable } from "../ai/run.ts";
+import { AiUnavailable, aiProblemText } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
+import { languageOfActor } from "../language.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
 
@@ -21,11 +23,10 @@ export const transcriberFor = (ctx: OpContext) =>
     ? createTranscriber(process.env)
     : ctx.transcriber;
 
-export const transcriptionUnavailable = "Transkription nicht eingerichtet.";
-const transcriptionFailed =
-  "Transkription fehlgeschlagen. Bitte erneut versuchen.";
-const summaryFailed =
-  "Aufgabentext konnte nicht erstellt werden. Bitte erneut versuchen.";
+export const transcriptionUnavailable = t(
+  "de",
+  "serverErrors.voiceUnavailable",
+);
 
 export async function processVoice(ctx: OpContext, source: Source) {
   async function save(
@@ -103,25 +104,26 @@ export async function processVoice(ctx: OpContext, source: Source) {
     return events !== null;
   }
 
+  const speakerLanguage = await languageOfActor(ctx.db, source.createdBy);
   let { text } = source;
   if (!text) {
     const provider = transcriberFor(ctx);
     if (!provider) {
       await save(
         { status: "untranscribed", error: null },
-        transcriptionUnavailable,
+        t(speakerLanguage, "serverErrors.voiceUnavailable"),
       );
       return;
     }
     try {
       const file = await getFile(ctx, source.voiceFileId ?? "");
-      text = (await provider.transcribe(file)).trim();
+      text = (
+        await provider.transcribe({ ...file, language: speakerLanguage })
+      ).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
-      await save(
-        { status: "failed", error: transcriptionFailed },
-        transcriptionFailed,
-      );
+      const failedMessage = t(speakerLanguage, "serverErrors.voiceFailed");
+      await save({ status: "failed", error: failedMessage }, failedMessage);
       return;
     }
     if (!(await save({ text }, "Sprachnotiz transkribiert."))) return;
@@ -168,7 +170,9 @@ export async function processVoice(ctx: OpContext, source: Source) {
     generated = { title: first.title, body };
   } catch (error) {
     const message =
-      error instanceof AiUnavailable ? error.message : summaryFailed;
+      error instanceof AiUnavailable
+        ? aiProblemText(error.problem, speakerLanguage)
+        : t(speakerLanguage, "serverErrors.voiceSummaryFailed");
     await save(
       { status: "failed", error: message },
       message,

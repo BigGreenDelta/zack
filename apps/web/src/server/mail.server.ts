@@ -42,7 +42,7 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
   if (!key || !from)
     throw new MailError(
       "ZACK_MAIL_NOT_CONFIGURED",
-      "E-Mail-Versand ist nicht eingerichtet.",
+      "Email sending is not set up.",
     );
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -63,7 +63,7 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
   if (!response?.ok)
     throw new MailError(
       "ZACK_MAIL_DELIVERY_FAILED",
-      "Die E-Mail konnte nicht gesendet werden.",
+      "The email could not be sent.",
     );
 }
 

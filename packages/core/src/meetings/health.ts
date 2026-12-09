@@ -1,3 +1,4 @@
+import { type Language, t } from "@zack/i18n";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -5,12 +6,22 @@ import { liveMeeting, meetingVisible } from "./visibility.ts";
 
 const day = 86_400_000;
 
+const autoNotesKey = {
+  google: "serverErrors.meetingAutoNotesGoogle",
+  slack: "serverErrors.meetingAutoNotesSlack",
+} as const;
+
+export function autoNotesPathFor(
+  provider: keyof typeof autoNotesKey,
+  language: Language = "de",
+) {
+  return t(language, autoNotesKey[provider]);
+}
+
 /** Where note-taking is switched on by default, per platform (setup step). */
 export const autoNotesPath = {
-  google:
-    "Admin-Konsole → Menü → Apps → Google Workspace → Google Meet → Meet-Videoeinstellungen: „Automatische Transkription“ und „Automatische Notizen“ auf an (Schritt 5)",
-  slack:
-    "in jedem Kanal mit Huddles: Kanalname → Einstellungen → „KI-Notizen für jedes Huddle automatisch starten“ (Schritt 4)",
+  google: autoNotesPathFor("google", "de"),
+  slack: autoNotesPathFor("slack", "de"),
 } as const;
 
 /**
@@ -25,7 +36,9 @@ export async function meetingHealth(
   connectedSince: string,
   now: Date,
   viewer: string,
+  language: Language = "de",
 ): Promise<string | null> {
+  const path = autoNotesPathFor(provider, language);
   const recent = await db
     .select({ state: s.meeting.state })
     .from(s.meeting)
@@ -42,7 +55,10 @@ export async function meetingHealth(
     );
   const empty = recent.filter((row) => row.state === "empty").length;
   if (recent.length >= 2 && empty === recent.length)
-    return `${empty} Meetings ohne Transkript und Notizen: ${autoNotesPath[provider]}.`;
+    return t(language, "serverErrors.meetingHealthEmpty", {
+      count: empty,
+      path,
+    });
 
   const starts = (
     await db
@@ -63,7 +79,10 @@ export async function meetingHealth(
   const quiet = (now.getTime() - since) / day;
   if (!starts.length)
     return quiet >= 3
-      ? `Seit der Verbindung vor ${Math.floor(quiet)} Tagen ist kein Meeting mit Text angekommen. Prüfe: ${autoNotesPath[provider]}.`
+      ? t(language, "serverErrors.meetingHealthNoneSinceConnect", {
+          days: Math.floor(quiet),
+          path,
+        })
       : null;
   if (starts.length < 3) return null;
   const gaps = starts
@@ -74,7 +93,13 @@ export async function meetingHealth(
   if (quiet <= Math.max(2 * usual, 2)) return null;
   const rhythm =
     usual < 1.5
-      ? "sonst fast täglich"
-      : `sonst etwa alle ${Math.round(usual)} Tage`;
-  return `Seit ${Math.floor(quiet)} Tagen kein Meeting angekommen, ${rhythm}. Prüfe: ${autoNotesPath[provider]}.`;
+      ? t(language, "serverErrors.meetingHealthDaily")
+      : t(language, "serverErrors.meetingHealthEveryDays", {
+          days: Math.round(usual),
+        });
+  return t(language, "serverErrors.meetingHealthQuiet", {
+    days: Math.floor(quiet),
+    rhythm,
+    path,
+  });
 }

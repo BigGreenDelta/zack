@@ -131,8 +131,11 @@ export function useTaskActions() {
           const entry: UndoEntry = { num: task?.num, events, tag };
           undoStack.push(entry);
           // A later step failed: the earlier writes stand and can be undone.
+          const baseLabel = failed
+            ? t("webTasks.partialUndo", { label: undoLabel })
+            : undoLabel;
           entry.toastId = undoToast(
-            `${failed ? t("webTasks.partialPrefix") : ""}${undoLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
+            `${baseLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
             () => void undoEntry(entry),
           );
         }

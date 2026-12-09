@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import {
   and,
   count,
@@ -17,6 +18,7 @@ import { z } from "zod";
 import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { languageOfActor } from "../language.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -122,14 +124,25 @@ async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
   );
 }
 
-const uncertainty =
-  "Verbindung verloren. Prüfe den letzten Stand vor einem neuen Lauf.";
+async function runLanguage(ctx: RunContext, run: Run): Promise<Language> {
+  const [agent] = await ctx.db
+    .select({ ownerId: s.actor.ownerId, language: s.actor.language })
+    .from(s.actor)
+    .where(eq(s.actor.id, run.agentId))
+    .limit(1);
+  if (agent?.ownerId) return languageOfActor(ctx.db, agent.ownerId);
+  return languageOfActor(ctx.db, ctx.actor);
+}
+
+const uncertaintyFor = (language: Language) =>
+  t(language, "serverErrors.runLostConnection");
 
 async function recordUncertainty(ctx: RunContext, task: Task, run: Run) {
   if (!run.workerId || !run.launchedAt || task.uncertainRunId) return task;
+  const language = await runLanguage(ctx, run);
   return ctx.audit.update("task", task, {
     uncertainRunId: run.id,
-    blocker: task.blocker ?? uncertainty,
+    blocker: task.blocker ?? uncertaintyFor(language),
   });
 }
 
@@ -144,8 +157,8 @@ async function loseChangedRun(
   run: Run,
   deferred = false,
 ) {
-  const message =
-    "Lauf beendet: Projekt oder Zuständigkeit der Aufgabe haben sich geändert.";
+  const language = await runLanguage(ctx, run);
+  const message = t(language, "serverErrors.runScopeChanged");
   if (!deferred) await recordUncertainty(ctx, task, run);
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
@@ -223,6 +236,8 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       await ctx.audit.flush("Antwort wartet auf den nächsten Start.");
       continue;
     }
+    const language = await runLanguage(ctx, run);
+    const uncertainty = uncertaintyFor(language);
     const t3 = !run.workerId && run.executor === "t3";
     const uncertain = !!run.workerId && !!run.launchedAt;
     task = await recordUncertainty(ctx, task, run);
@@ -232,17 +247,25 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
       ? `zack/Z-${task.num}-${run.id.slice(0, 8)}`
       : null;
     const reason = timedOut
-      ? "Zeitlimit erreicht. Prüfe das Ergebnis vor einem neuen Lauf."
+      ? t(language, "serverErrors.runTimedOut")
       : t3
-        ? `Für ${run.externalRef ? `T3-Thread ${run.externalRef}` : `T3-Aufgabe zack/Z-${task.num}-${run.id.slice(0, 8)}`} ist die Frist des lokalen Warteprozesses abgelaufen.`
+        ? t(language, "serverErrors.runT3Timeout", {
+            target: run.externalRef
+              ? t(language, "serverErrors.runT3Thread", {
+                  ref: run.externalRef,
+                })
+              : t(language, "serverErrors.runT3Task", {
+                  name: `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
+                }),
+          })
         : cancelled
           ? uncertain
-            ? "Lauf verloren: Der Stopp wurde nicht bestätigt."
-            : "Lauf abgebrochen: Der Runner hat sich nicht mehr gemeldet."
-          : "Lauf verloren: Der Runner hat sich nicht mehr gemeldet.";
+            ? t(language, "serverErrors.runStopUnconfirmed")
+            : t(language, "serverErrors.runCancelledOffline")
+          : t(language, "serverErrors.runLostOffline");
     const detail =
       uncertain && !timedOut && !cancelled
-        ? `${reason} Prüfe den letzten Stand.`
+        ? t(language, "serverErrors.runCheckLastState", { reason })
         : reason;
     const message = branch ? `${detail} Branch · ${branch}` : detail;
     const ended = await ctx.audit.update("agent_run", run, {
@@ -270,7 +293,10 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
         const blocked = await ctx.audit.update("task", queued, {
           previousRun,
           blocker:
-            task.blocker && task.blocker !== uncertainty
+            task.blocker &&
+            task.blocker !== uncertainty &&
+            task.blocker !== uncertaintyFor("de") &&
+            task.blocker !== uncertaintyFor("en")
               ? task.blocker
               : message,
           uncertainRunId: run.id,
@@ -280,9 +306,7 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
         await ctx.audit.update("task", queued, {
           blocker:
             task.blocker ??
-            (uncertain && !timedOut && !cancelled
-              ? "Verbindung verloren. Prüfe den letzten Stand vor einem neuen Lauf."
-              : message),
+            (uncertain && !timedOut && !cancelled ? uncertainty : message),
         });
     }
     await addComment(ctx, task, { body: message });
@@ -875,16 +899,24 @@ const finish = defineOp({
           task.stand.runId !== run.id ||
           task.stand.by !== ctx.actor.id)
       ) {
+        const language = await runLanguage(ctx, run);
         await taskStand.run(ctx, {
           id: task.num,
-          goal: `Aufgabe Z-${task.num} bearbeiten.`,
+          goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
           done: Array.from(evidence).slice(0, 110).join(""),
-          next:
+          next: t(
+            language,
             outcome === "done"
-              ? "Ergebnis prüfen."
-              : "Hindernis im Lauf prüfen.",
-          where: `Lauf ${run.id}`,
-          open: outcome === "done" ? "Abnahme." : "Siehe Beleg im Lauf.",
+              ? "serverErrors.runStandNextDone"
+              : "serverErrors.runStandNextBlocked",
+          ),
+          where: t(language, "serverErrors.runStandWhere", { id: run.id }),
+          open: t(
+            language,
+            outcome === "done"
+              ? "serverErrors.runStandOpenDone"
+              : "serverErrors.runStandOpenBlocked",
+          ),
         });
         task = await taskForRun(ctx, run);
       }
@@ -950,10 +982,12 @@ const finish = defineOp({
       await notify(ctx, review, "approval", await reviewers(ctx, review));
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
+      const language =
+        cancelled && run.workerId ? await runLanguage(ctx, run) : undefined;
       await ctx.audit.update("task", queued, {
         blocker: cancelled
           ? run.workerId
-            ? "Lauf abgebrochen. Prüfe den letzten Stand."
+            ? t(language ?? "en", "serverErrors.runCancelledCheckState")
             : `Run cancelled. ${evidence}`
           : evidence,
       });
@@ -1015,9 +1049,10 @@ async function finishWaitingCancellation(
 ) {
   const task = await taskForRun(ctx, run);
   if (stillAssigned(task, run) && !(await scopeChanged(ctx, task, run))) {
+    const language = await runLanguage(ctx, run);
     const queued = await transition(ctx, task, "todo");
     await ctx.audit.update("task", queued, {
-      blocker: "Lauf abgebrochen. Prüfe den letzten Stand.",
+      blocker: t(language, "serverErrors.runCancelledCheckState"),
     });
   }
   return ctx.audit.update("agent_run", run, {

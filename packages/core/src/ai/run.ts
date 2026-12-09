@@ -11,7 +11,13 @@ import { maxCostMicros, priceOf } from "./prices.ts";
 import { AiUnavailable, problemText } from "./problem.ts";
 import { type AiProvider, aiProvider, type CreateParams } from "./provider.ts";
 
-export { type AiProblem, AiUnavailable, problemText } from "./problem.ts";
+export {
+  type AiProblem,
+  AiUnavailable,
+  aiProblemText,
+  problemText,
+  translateAiProblem,
+} from "./problem.ts";
 
 export type AiContext = {
   db: Db;

@@ -3,11 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { Language } from "@zack/i18n";
 import { z } from "zod";
 import { audioFormat } from "../audio.ts";
 import { validation } from "../errors.ts";
 
-type Audio = { name: string; mime: string; data: Buffer };
+type Audio = { name: string; mime: string; data: Buffer; language?: Language };
 export interface Transcriber {
   transcribe(audio: Audio): Promise<string>;
 }
@@ -67,7 +68,10 @@ async function mp4ToMp3(data: Buffer): Promise<Buffer> {
 
 function multipart(audio: Audio, model: string) {
   const format = audioFormat(audio);
-  if (!format) validation("Dieses Audioformat wird nicht unterstützt.");
+  if (!format)
+    validation(
+      "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC.",
+    );
   const form = new FormData();
   form.set("model", model);
   form.set(
@@ -116,11 +120,11 @@ export function createTranscriber(
     case "cloudflare":
       if (!CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) return;
       return {
-        async transcribe({ data }) {
+        async transcribe({ data, language }) {
           const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/@cf/openai/whisper-large-v3-turbo`;
           const body = JSON.stringify({
             audio: data.toString("base64"),
-            language: "de",
+            language: language ?? "en",
             vad_filter: true,
           });
           const { result } = workersResult.parse(
@@ -136,10 +140,10 @@ export function createTranscriber(
         async transcribe(audio) {
           const form = multipart(audio, model);
           if (model === "gpt-transcribe") {
-            form.append("languages[]", "de");
-            form.append("languages[]", "en");
+            form.append("languages[]", audio.language ?? "en");
+            form.append("languages[]", audio.language === "de" ? "en" : "de");
           } else {
-            form.set("language", "de");
+            form.set("language", audio.language ?? "en");
           }
           return textResult.parse(
             await request(
@@ -167,7 +171,7 @@ export function createTranscriber(
                 }
               : audio;
           const form = multipart(input, model);
-          form.set("language", "de");
+          form.set("language", audio.language ?? "en");
           return textResult.parse(
             await request(
               "https://api.mistral.ai/v1/audio/transcriptions",
