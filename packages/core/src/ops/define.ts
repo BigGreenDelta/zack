@@ -16,6 +16,8 @@ export type OpContext = {
   db: Db;
   actor: Actor;
   via: (typeof via.enumValues)[number];
+  /** Original text from a verified Slack request reply, alongside its structured answer. */
+  slackAnswerText?: string;
   now: Date;
   clock?: () => Date;
   signal?: AbortSignal;

@@ -102,31 +102,32 @@ export function ProjectTasks({
     const move = { task, side };
     pendingRef.current = move;
     setPending(move);
-    return (
-      actions
-        .run({
-          task,
-          name: "task.update",
-          input: { id: task.num, side },
-          undoLabel: t(
-            side === "sales"
-              ? "projectTaskSide.movedSales"
-              : "projectTaskSide.movedProduct",
-          ),
-          inline: true,
-        })
-        // Join the refresh started by the action before removing the row's override.
-        .then(() =>
-          client.refetchQueries(
-            { queryKey: opKey("task.list"), type: "active" },
-            { cancelRefetch: false },
-          ),
-        )
-        .finally(() => {
-          pendingRef.current = null;
-          setPending(undefined);
-        })
-    );
+    return actions
+      .run({
+        task,
+        name: "task.update",
+        input: { id: task.num, side },
+        undoLabel: t(
+          side === "sales"
+            ? "projectTaskSide.movedSales"
+            : "projectTaskSide.movedProduct",
+        ),
+        inline: true,
+      })
+      .then(() => {
+        const queryKey = opKey("task.list");
+        // Keep the committed side in cached rows if the refresh fails.
+        client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
+          rows?.some((row) => row.num === task.num && row.side !== side)
+            ? rows.map((row) => (row.num === task.num ? { ...row, side } : row))
+            : undefined,
+        );
+        return client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+      })
+      .finally(() => {
+        pendingRef.current = null;
+        setPending(undefined);
+      });
   };
   const groups = [project, ...subprojects].map((p) => ({
     project: p,
@@ -216,7 +217,10 @@ function ProductTaskSides({
         ? "sales"
         : "produkt"),
   );
-  const [selection, setSelection] = useState<{ side: Side; num: number }>();
+  const [selection, setSelection] = useState<{
+    side: Side;
+    num: number | null;
+  }>();
   const label = {
     sales: t("projectTaskSide.sales"),
     produkt: t("projectTaskSide.product"),
@@ -259,8 +263,12 @@ function ProductTaskSides({
     if (
       event.target instanceof HTMLElement &&
       event.target.getAttribute("role") === "tab"
-    )
+    ) {
+      setSelection(undefined);
       (side === "sales" ? drag.salesTab : drag.productTab).current?.focus();
+    } else if (side !== active) {
+      setSelection({ side, num: null });
+    }
   };
   useShortcut("list.left", (event) => activate("sales", event), {
     enabled: !loading,
@@ -346,6 +354,7 @@ function ProductTaskSides({
               role={narrow ? "tabpanel" : undefined}
               aria-labelledby={narrow ? `${tabId}-${side}` : undefined}
               aria-label={narrow ? undefined : label[side]}
+              tabIndex={-1}
               onPointerDown={() => setActive(side)}
               onFocus={() => setActive(side)}
               className={cx(
@@ -380,7 +389,14 @@ function ProductTaskSides({
                   selectNum={
                     selection?.side === side ? selection.num : undefined
                   }
-                  onSelectionFocused={() => setSelection(undefined)}
+                  onSelectionFocused={(num) => {
+                    if (num === undefined)
+                      (side === "sales"
+                        ? drag.sales
+                        : drag.product
+                      ).current?.focus();
+                    setSelection(undefined);
+                  }}
                   onMoveSide={(task, destination) =>
                     move(task.num, destination, true)
                   }

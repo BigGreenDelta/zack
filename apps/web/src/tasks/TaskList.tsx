@@ -106,8 +106,9 @@ export function TaskList({
   ) => (() => void) | undefined;
   placeholder?: { num: number; height: number };
   dragNum?: number;
-  selectNum?: number;
-  onSelectionFocused?: () => void;
+  /** Focus this task, or the remembered selection when null. */
+  selectNum?: number | null;
+  onSelectionFocused?: (num?: number) => void;
   onMoveSide?: (task: TaskCard, side: Side) => void;
 }) {
   const me = useMe();
@@ -163,7 +164,14 @@ export function TaskList({
     if (virtual && list && (keyboard || list.getClientRects().length))
       setScrollMargin(list.offsetTop);
   }, [keyboard, virtual]);
-  const focusNum = selectNum ?? (keyboard && onMoveSide ? selectedNum : null);
+  const first = taskItems[0];
+  const requestedNum =
+    selectNum === null
+      ? (selectedTask?.num ??
+        (first?.type === "task" ? first.task.num : undefined))
+      : selectNum;
+  const focusNum =
+    requestedNum ?? (keyboard && onMoveSide ? selectedNum : null);
   const pinned = [dragNum, focusNum]
     .filter((num) => num != null)
     .map((num) =>
@@ -216,11 +224,17 @@ export function TaskList({
 
   // The target may arrive on a refetch or be outside the virtual range.
   useLayoutEffect(() => {
-    const num = selectNum ?? navigationFocus.current;
-    if (!keyboard || num === undefined || !focusRow(num)) return;
+    if (!keyboard) return;
+    const num =
+      selectNum === undefined ? navigationFocus.current : requestedNum;
+    if (num === undefined) {
+      if (selectNum === null) onSelectionFocused?.();
+      return;
+    }
+    if (!focusRow(num)) return;
     setSelectedNum(num);
     navigationFocus.current = undefined;
-    if (selectNum !== undefined) onSelectionFocused?.();
+    if (selectNum !== undefined) onSelectionFocused?.(num);
   });
 
   const move = (delta: number) => {
