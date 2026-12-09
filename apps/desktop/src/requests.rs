@@ -6,6 +6,7 @@
 //! and fields decode, and a request this version cannot read leaves a card that can still be
 //! cleared. The German text matches the web's `apps/web/src/inbox/cards/request.card.tsx`.
 
+use crate::i18n::messages;
 use crate::api::{InboxItem, InboxKind, Snapshot};
 use serde::Deserialize;
 use serde_json::Value;
@@ -296,7 +297,7 @@ impl Request {
     }
 
     pub fn who(&self) -> &str {
-        self.from.as_deref().unwrap_or("Ein Agent")
+        self.from.as_deref().unwrap_or(messages::desktop_requests_an_agent())
     }
 
     /// A harness prompt that can only be answered in its terminal.
@@ -305,33 +306,36 @@ impl Request {
     }
 }
 
+const ACK_DONE: &str = "Erledigt"; // i18n-ignore: existing acknowledgement sent to request.reply
+const ACK_SEEN: &str = "Gesehen"; // i18n-ignore: existing acknowledgement sent to request.reply
+
 /// The small label top right of the card.
 pub fn eyebrow(request: Option<&Request>) -> &'static str {
     if let Some(request) = request {
         if request.question.withdrawal.is_some() || request.state == RequestState::Withdrawn {
-            return "Zurückgezogen";
+            return messages::desktop_requests_withdrawn();
         }
         if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
-            return "Zurückgegeben";
+            return messages::desktop_requests_returned();
         }
         if request.key_review().is_some() {
-            return "Schlüssel-Anfrage";
+            return messages::desktop_requests_key_request();
         }
         if request.recovery_run_id.is_some() {
-            return "Verlorener Lauf";
+            return messages::desktop_requests_lost_run();
         }
         if request.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some()) {
-            return "Übergabe übernommen";
+            return messages::desktop_requests_taken_over();
         }
     }
     match request.map(Request::form) {
-        None => "Anfrage",
-        Some(Form::Ask) => "Frage an dich",
-        Some(Form::Approval) => "Freigabe",
-        Some(Form::Action) => "Kurz übernehmen",
-        Some(Form::Clarify) => "Auftrag klären",
-        Some(Form::Handoff) => "Übergabe prüfen",
-        Some(Form::Prompt) => "Sitzung wartet",
+        None => messages::desktop_requests_request(),
+        Some(Form::Ask) => messages::desktop_requests_question_for_you(),
+        Some(Form::Approval) => messages::desktop_requests_approval(),
+        Some(Form::Action) => messages::desktop_requests_step_in(),
+        Some(Form::Clarify) => messages::desktop_requests_clarify_task(),
+        Some(Form::Handoff) => messages::desktop_requests_review_handoff(),
+        Some(Form::Prompt) => messages::desktop_requests_session_waiting(),
     }
 }
 
@@ -339,48 +343,46 @@ pub fn eyebrow(request: Option<&Request>) -> &'static str {
 pub fn why(request: &Request) -> String {
     let who = request.who();
     if let Some((_, card)) = request.key_review() {
-        return format!("Wofür: {}", card.reason);
+        return messages::desktop_requests_purpose(&card.reason);
     }
     if request.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some()) {
-        return "Du hast diese Übergabe übernommen.".into();
+        return messages::desktop_requests_you_took_over().into();
     }
     match request.form() {
         Form::Ask => {
             let meanwhile = request.question.activity.trim();
             if meanwhile.is_empty() {
-                format!("{who} wartet auf deine Antwort.")
+                messages::desktop_requests_waiting(who)
             } else {
-                format!("{who} wartet auf deine Antwort. Währenddessen: {meanwhile}")
+                messages::desktop_requests_waiting_meanwhile(meanwhile, who)
             }
         }
-        Form::Approval => format!(
-            "{who} will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich."
-        ),
-        Form::Action => format!("{who} braucht kurz deine Hände."),
-        Form::Clarify => format!("{who} braucht eine Entscheidung, bevor es weitergeht."),
-        Form::Handoff => format!("{who} übergibt dir diese Aufgabe zur Prüfung."),
-        Form::Prompt => format!("{who}: eine Sitzung läuft. Nichts wartet auf dich."),
+        Form::Approval => messages::desktop_requests_irreversible(who),
+        Form::Action => messages::desktop_requests_needs_hand(who),
+        Form::Clarify => messages::desktop_requests_needs_decision(who),
+        Form::Handoff => messages::desktop_requests_hands_over(who),
+        Form::Prompt => messages::desktop_requests_session_running(who),
     }
 }
 
-const KINDS: [(&str, &str); 5] = [
-    ("move-money", "Geld bewegen"),
-    ("send-external", "Extern senden"),
-    ("delete", "Löschen"),
-    ("other", "Sonstige Aktion"),
-    ("run-task", "Aufgabe per Runner starten"),
-];
+fn action_name(kind: &str) -> &str {
+    match kind {
+        "move-money" => messages::desktop_requests_move_money(),
+        "send-external" => messages::desktop_requests_send_external(),
+        "delete" => messages::desktop_requests_delete(),
+        "other" => messages::desktop_requests_other_action(),
+        "run-task" => messages::desktop_requests_run_task(),
+        other => other,
+    }
+}
 
 /// Exactly what an approval is bound to: shown in full, never cut.
 pub fn facts(request: &Request) -> Vec<(String, String)> {
     let Some(payload) = request.approval.as_ref().and_then(|a| a.payload.as_ref()) else {
         return Vec::new();
     };
-    let kind = KINDS
-        .iter()
-        .find(|(key, _)| *key == payload.kind)
-        .map_or(payload.kind.as_str(), |(_, label)| label);
-    std::iter::once(("Art der Aktion".to_string(), kind.to_string()))
+    let kind = action_name(&payload.kind);
+    std::iter::once((messages::desktop_requests_action_type().to_string(), kind.to_string()))
         .chain(payload.values.iter().map(|fact| {
             let value = match &fact.value {
                 Value::String(text) => text.clone(),
@@ -396,19 +398,17 @@ pub fn until(request: &Request) -> Option<String> {
     let fallback = request.question.fallback.trim();
     match request.form() {
         Form::Approval if request.expired() => {
-            Some("Freigabe abgelaufen. Der Schritt bleibt angehalten.".into())
+            Some(messages::desktop_requests_expired().into())
         }
         Form::Handoff | Form::Clarify | Form::Action | Form::Approval if fallback.is_empty() => None,
         _ if request.terminal_only() => None,
-        _ if request.expired() => Some(format!(
-            "Ersatz angewendet · {fallback} Du kannst noch antworten."
-        )),
+        _ if request.expired() => Some(messages::desktop_requests_fallback_applied(fallback)),
         _ => {
             let at = deadline_label(&request.deadline)?;
             Some(if fallback.is_empty() {
-                format!("Antwort bis {at}")
+                messages::desktop_requests_reply_by(at)
             } else {
-                format!("Ohne Antwort bis {at} · {fallback}")
+                messages::desktop_requests_without_reply(fallback, at)
             })
         }
     }
@@ -416,7 +416,7 @@ pub fn until(request: &Request) -> Option<String> {
 
 pub fn deadline_label(at: &str) -> Option<String> {
     let at = crate::api::parse_time(at)?.with_timezone(&chrono::Local);
-    Some(at.format("%-d.%-m., %H:%M").to_string())
+    Some(at.format(messages::desktop_keys_until_format()).to_string())
 }
 
 /// A credential typed into the card. It is moved, never copied, out of the field, never shown
@@ -440,7 +440,7 @@ impl Clone for Secret {
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret([redacted])")
+        f.write_str("Secret([redacted])") // i18n-ignore: redacted debug representation
     }
 }
 
@@ -502,50 +502,44 @@ impl RequestEdit {
 
     /// The toast after it went through: what happened and where it went.
     pub fn caption(&self) -> String {
-        let who = self.item.request.as_ref().map_or("Der Agent", |r| r.who());
+        let who = self.item.request.as_ref().map_or(messages::desktop_requests_the_agent(), |r| r.who());
         let what = match &self.reply {
-            Reply::Text(text) if text == "Erledigt" => "Erledigt".to_string(),
-            Reply::Text(text) if text == "Gesehen" => "Gesehen".to_string(),
+            Reply::Text(text) if text == ACK_DONE => messages::labels_status_done().to_string(),
+            Reply::Text(text) if text == ACK_SEEN => messages::desktop_requests_seen().to_string(),
             Reply::Text(text) => format!("„{text}“"),
-            Reply::Verdict("yes", _) => "Freigegeben".into(),
-            Reply::Verdict("no", _) => "Abgelehnt".into(),
-            Reply::Verdict(..) => "Änderung erbeten".into(),
+            Reply::Verdict("yes", _) => messages::desktop_requests_approved().into(),
+            Reply::Verdict("no", _) => messages::desktop_requests_declined().into(),
+            Reply::Verdict(..) => messages::desktop_requests_change_requested().into(),
             Reply::Selections(picked) => picked.iter().map(|p| format!("„{p}“")).collect::<Vec<_>>().join(", "),
             Reply::Credential(_) => match self.item.request.as_ref().and_then(|r| r.credential_delivery()) {
-                Some(Some(slot)) => format!("Zugangsdaten an „{slot}“ übergeben"),
-                _ => "Zugangsdaten übergeben".into(),
+                Some(Some(slot)) => messages::desktop_requests_credentials_to_slot(slot),
+                _ => messages::desktop_requests_credential_delivered_status().into(),
             },
-            Reply::Decide("once" | "always") => "Erlaubt".into(),
-            Reply::Decide(_) => "Abgelehnt".into(),
-            Reply::Seen => return "Gesehen".into(),
+            Reply::Decide("once" | "always") => messages::desktop_requests_allowed().into(),
+            Reply::Decide(_) => messages::desktop_requests_declined().into(),
+            Reply::Seen => return messages::desktop_requests_seen().into(),
             // A key decision's own sentence comes from `key.status` once it went through.
-            Reply::Keys(keys) => return format!("{} für {} freigegeben", list_names(keys), key_agent(&self.item)),
-            Reply::KeysDeclined(_) => return format!("Anfrage von {} abgelehnt", key_agent(&self.item)),
-            Reply::Return(_) => return "Zurückgegeben".into(),
+            Reply::Keys(keys) => return messages::desktop_requests_approved_for_agent(key_agent(&self.item), list_names(keys)),
+            Reply::KeysDeclined(_) => return messages::desktop_requests_declined_agent(key_agent(&self.item)),
+            Reply::Return(_) => return messages::desktop_requests_returned().into(),
         };
-        format!("{what} · {who} arbeitet weiter")
+        messages::desktop_requests_working_on(what, who)
     }
 }
 
 /// "SPEECH_KEY", "SPEECH_KEY und SEARCH_KEY", "A, B und C" (the web's `listNames`).
 pub fn list_names(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} und {last}", rest.join(", ")),
-    }
+    crate::api::keys::list_names(names)
 }
 
-/// "10 Minuten", "2 Stunden", "1 Tag" (the web's `minutesText`).
+/// The largest exact unit for a whole number of minutes.
 pub fn minutes_text(minutes: u32) -> String {
     if minutes > 0 && minutes % 1440 == 0 {
-        let days = minutes / 1440;
-        format!("{days} {}", if days == 1 { "Tag" } else { "Tage" })
+        messages::desktop_requests_days(i64::from(minutes / 1440))
     } else if minutes > 0 && minutes % 60 == 0 {
-        let hours = minutes / 60;
-        format!("{hours} {}", if hours == 1 { "Stunde" } else { "Stunden" })
+        messages::desktop_requests_hours(i64::from(minutes / 60))
     } else {
-        format!("{minutes} {}", if minutes == 1 { "Minute" } else { "Minuten" })
+        messages::desktop_requests_minutes(i64::from(minutes))
     }
 }
 
@@ -554,18 +548,18 @@ fn key_agent(item: &InboxItem) -> String {
     match item.request.as_deref().and_then(Request::key_review) {
         Some((_, card)) if card.agent.kind == "agent" => format!("@{}", card.agent.handle),
         Some((_, card)) => card.person.name.clone(),
-        None => "den Agent".into(),
+        None => messages::desktop_requests_agent_recipient().into(),
     }
 }
 
 /// Where a key lives, in words: „praxis“, or someone's own keys.
 fn collection_words(part: &KeyPart) -> String {
-    if part.personal { format!("den eigenen von {}", part.owner.name) } else { format!("„{}“", part.bundle) }
+    if part.personal { messages::desktop_requests_personal_collection(&part.owner.name) } else { format!("„{}“", part.bundle) }
 }
 
 /// A collection's heading on the card: "Sammlung praxis", or "Robins eigene Schlüssel".
 pub fn collection_heading(part: &KeyPart) -> String {
-    if part.personal { format!("{}s eigene Schlüssel", part.owner.name) } else { format!("Sammlung {}", part.bundle) }
+    if part.personal { messages::desktop_requests_personal_keys(&part.owner.name) } else { messages::desktop_requests_collection(&part.bundle) }
 }
 
 /// Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“ und SPEECH_KEY aus …".
@@ -573,9 +567,9 @@ fn from_collections(parts: &[(&KeyPart, Vec<String>)]) -> String {
     parts
         .iter()
         .filter(|(_, keys)| !keys.is_empty())
-        .map(|(part, keys)| format!("{} aus {}", list_names(keys), collection_words(part)))
+        .map(|(part, keys)| messages::desktop_requests_keys_from(collection_words(part), list_names(keys)))
         .collect::<Vec<_>>()
-        .join(" und ")
+        .join(messages::desktop_requests_and_separator())
 }
 
 /// The value the server offered for a key of a collection: `collection/NAME` since keys are
@@ -586,10 +580,10 @@ pub fn offered(part: &KeyPart, key: &str, offered: &[String]) -> Option<String> 
 
 /// The checkboxes of a key request, one group per collection (the web's `keyGroups`). Each
 /// box is `(value, label)`: the value goes back to the server as it came, the label is the
-/// name. Anything offered that the card does not explain stays visible under "Weitere".
+/// name. Anything offered that the card does not explain stays visible under messages::desktop_requests_other().
 pub struct KeyGroup<'a> {
     pub heading: String,
-    /// The collection, or `None` for the "Weitere" group.
+    /// The collection, or `None` for the messages::desktop_requests_other() group.
     pub part: Option<&'a KeyPart>,
     pub choices: Vec<(String, String)>,
 }
@@ -612,7 +606,7 @@ pub fn key_groups<'a>(card: &'a KeyCard, offered_values: &[String]) -> Vec<KeyGr
     let rest: Vec<(String, String)> =
         offered_values.iter().filter(|v| !placed.contains(v)).map(|v| (v.clone(), v.clone())).collect();
     if !rest.is_empty() {
-        groups.push(KeyGroup { heading: "Weitere".into(), part: None, choices: rest });
+        groups.push(KeyGroup { heading: messages::desktop_requests_other().into(), part: None, choices: rest });
     }
     groups.retain(|g| !g.choices.is_empty());
     groups
@@ -624,20 +618,20 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     let all: Vec<String> = card.items.iter().flat_map(|part| part.keys.clone()).collect();
     let keys = if all.len() > 2 {
         match card.items.as_slice() {
-            [only] => format!("{} Schlüssel aus {}", all.len(), collection_words(only)),
-            _ => format!("{} Schlüssel", all.len()),
+            [only] => messages::desktop_requests_count_from(collection_words(only), all.len()),
+            _ => messages::desktop_requests_key_count(all.len()),
         }
     } else {
         from_collections(&card.items.iter().map(|part| (part, part.keys.clone())).collect::<Vec<_>>())
     };
     if card.agent.kind != "agent" {
         return if card.person.id == me {
-            format!("Du möchtest {keys} nutzen.")
+            messages::desktop_requests_you_want_keys(keys)
         } else {
-            format!("{} möchte {keys} nutzen.", card.person.name)
+            messages::desktop_requests_person_wants_keys(keys, &card.person.name)
         };
     }
-    format!("@{} möchte {keys} nutzen.", card.agent.handle)
+    messages::desktop_requests_agent_wants_keys(&card.agent.handle, keys)
 }
 
 /// When each ticked key starts to apply (the web's `keyTiming`): at this approval for keys
@@ -673,21 +667,21 @@ pub fn key_timing(card: &KeyCard, ticked: &[String]) -> String {
         }
     }
     if later.is_empty() {
-        return format!("Gilt {time} ab deiner Freigabe.");
+        return messages::desktop_requests_applies_for(time);
     }
     if now.is_empty() && later.len() == 1 {
         let name = &later[0].0;
-        return format!("Gilt {time}, sobald auch {name} freigibt, denn es ist die Sammlung von {name}.");
+        return messages::desktop_requests_applies_owner(name, time);
     }
     let mut parts = Vec::new();
     if !now.is_empty() {
         let count: usize = now.iter().map(|part| chosen(part).len()).sum();
-        parts.push(format!("{} {} ab deiner Freigabe", named(&now), if count > 1 { "gelten" } else { "gilt" }));
+        parts.push(messages::desktop_requests_applies_on_approval(count as i64, named(&now)));
     }
     for (name, items) in &later {
-        parts.push(format!("{} erst, wenn auch {name} freigibt", named(items)));
+        parts.push(messages::desktop_requests_applies_after(named(items), name));
     }
-    format!("Je {time}: {}.", parts.join(", "))
+    messages::desktop_requests_applies_separately(parts.join(", "), time)
 }
 
 /// What the person decides on, in full (the web's `keyFacts`).
@@ -697,9 +691,9 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         let removed = if vouched.removed.is_empty() {
             String::new()
         } else {
-            format!(" und {} herausgenommen", list_names(&vouched.removed))
+            messages::desktop_requests_removed_keys(list_names(&vouched.removed))
         };
-        facts.push(("Schon entschieden".to_string(), format!("{} hat zugestimmt{removed}.", card.person.name)));
+        facts.push((messages::desktop_requests_already_decided().to_string(), messages::desktop_requests_approved_by(&card.person.name, removed)));
     }
     for part in &card.items {
         let name = collection_heading(part);
@@ -707,10 +701,10 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
     if let Some(machine) = card.machine.as_ref().filter(|m| !m.is_empty()) {
-        facts.push(("Rechner".into(), machine.clone()));
+        facts.push((messages::desktop_requests_machine().into(), machine.clone()));
     }
     if let Some(task) = card.task {
-        facts.push(("Aufgabe".into(), format!("Z-{task}")));
+        facts.push((messages::desktop_requests_task().into(), format!("Z-{task}")));
     }
     facts
 }
@@ -719,9 +713,9 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
 /// for a person "„Breit“ · Antwort ist bei mara".
 pub fn answered_task(task: &crate::api::Task, answer: &str) -> String {
     match task.creator.as_deref().filter(|c| !c.is_empty()) {
-        Some(who) if task.creator_kind.as_deref() == Some("agent") => format!("„{answer}“ · {who} arbeitet weiter"),
-        Some(who) => format!("„{answer}“ · Antwort ist bei {who}"),
-        None => format!("„{answer}“ · Beantwortet"),
+        Some(who) if task.creator_kind.as_deref() == Some("agent") => messages::desktop_requests_answer_agent(answer, who),
+        Some(who) => messages::desktop_requests_answer_person(answer, who),
+        None => messages::desktop_requests_answered(answer),
     }
 }
 
@@ -770,15 +764,15 @@ impl Choice {
 /// A free-text answer on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
-    /// "Eigene Antwort" (key R).
+    /// messages::desktop_requests_own_reply() (key R).
     Reply,
-    /// "Was soll sich ändern?" on a Freigabe.
+    /// messages::desktop_requests_what_to_change() on a Freigabe.
     Change,
-    /// "Zugangsdaten übergeben": a private, masked field.
+    /// messages::desktop_requests_credentials_delivered(): a private, masked field.
     Credential,
-    /// "Mit Nachricht ablehnen" on a key request: the note the agent reads with the refusal.
+    /// messages::desktop_requests_decline_with_message() on a key request: the note the agent reads with the refusal.
     Decline,
-    /// "Zurückgeben" on a hand-over the person took over: the reason it goes back with.
+    /// messages::desktop_requests_send_back() on a hand-over the person took over: the reason it goes back with.
     Return,
 }
 
@@ -794,20 +788,20 @@ impl Field {
     }
     pub fn caption(self) -> &'static str {
         match self {
-            Field::Reply => "Antworten",
-            Field::Change => "Ändern",
-            Field::Credential => "Zugangsdaten übergeben",
-            Field::Decline => "Mit Nachricht ablehnen",
-            Field::Return => "Zurückgeben",
+            Field::Reply => messages::desktop_requests_reply(),
+            Field::Change => messages::desktop_requests_change(),
+            Field::Credential => messages::desktop_requests_credentials_delivered(),
+            Field::Decline => messages::desktop_requests_decline_with_message(),
+            Field::Return => messages::desktop_requests_send_back(),
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            Field::Reply => "Eigene Antwort",
-            Field::Change => "Was soll sich ändern?",
-            Field::Credential => "Zugangsdaten",
-            Field::Decline => "Nachricht an den Agent",
-            Field::Return => "Grund für die Rückgabe",
+            Field::Reply => messages::desktop_requests_own_reply(),
+            Field::Change => messages::desktop_requests_what_to_change(),
+            Field::Credential => messages::desktop_requests_credentials(),
+            Field::Decline => messages::desktop_requests_message_to_agent(),
+            Field::Return => messages::desktop_requests_return_reason(),
         }
     }
 }
@@ -816,7 +810,7 @@ impl Field {
 /// the keys of a key request the person unticked.
 pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], may_grant: bool) -> (Vec<Choice>, Vec<Field>) {
     let seen = || {
-        let mut seen = Choice::new("Gesehen", Reply::Seen);
+        let mut seen = Choice::new(messages::desktop_requests_seen(), Reply::Seen);
         seen.side = Some(Side::Right);
         seen
     };
@@ -840,20 +834,20 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
         let mut out = Vec::new();
         if !values.is_empty() {
             let label = if values.len() == review.keys.len() {
-                if review.keys.len() == 1 { "Freigeben".to_string() } else { "Alle freigeben".to_string() }
+                if review.keys.len() == 1 { messages::desktop_requests_approve().to_string() } else { messages::desktop_requests_approve_all().to_string() }
             } else {
-                format!("{} von {} freigeben", values.len(), review.keys.len())
+                messages::desktop_requests_approve_count(values.len(), review.keys.len())
             };
             let mut yes = Choice::new(label, Reply::Keys(values));
             yes.side = Some(Side::Right);
             yes.arm = true;
             yes.hint_text = Some(match card.items.iter().find_map(|part| part.next.as_ref()) {
-                Some(next) => format!("danach {}", next.name),
+                Some(next) => messages::desktop_requests_next_approver(&next.name),
                 None => minutes_text(card.minutes),
             });
             out.push(yes);
         }
-        let mut no = Choice::new("Ablehnen", Reply::KeysDeclined(None));
+        let mut no = Choice::new(messages::desktop_requests_decline(), Reply::KeysDeclined(None));
         no.side = Some(Side::Down);
         no.danger = true;
         out.push(no);
@@ -870,19 +864,19 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             }
             let mut out = Vec::new();
             if payload.is_some() {
-                let mut yes = Choice::new("Freigeben", Reply::Verdict("yes", None));
+                let mut yes = Choice::new(messages::desktop_requests_approve(), Reply::Verdict("yes", None));
                 yes.side = Some(Side::Right);
                 yes.arm = true;
                 out.push(yes);
             }
-            let mut no = Choice::new("Nein", Reply::Verdict("no", None));
+            let mut no = Choice::new(messages::desktop_requests_no(), Reply::Verdict("no", None));
             no.side = Some(Side::Down);
             no.danger = true;
             out.push(no);
             (out, if payload.is_some() { vec![Field::Change] } else { vec![] })
         }
         Form::Action => {
-            let mut done = Choice::new("Erledigt", Reply::Text("Erledigt".into()));
+            let mut done = Choice::new(messages::labels_status_done(), Reply::Text(ACK_DONE.into()));
             done.side = Some(Side::Right);
             (vec![done], vec![])
         }
@@ -900,7 +894,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                     chosen.push(option.clone());
                     let mut choice = Choice::new(option, Reply::Selections(chosen));
                     choice.recommended = *option == current.recommended;
-                    choice.hint = choice.recommended.then_some("Empfohlen");
+                    choice.hint = choice.recommended.then_some(messages::desktop_requests_recommended());
                     choice.side = choice.recommended.then_some(Side::Right);
                     choice.step = !last;
                     choice
@@ -913,10 +907,10 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if expired || request.decision.is_some() || !mine {
                 return (vec![seen()], vec![]);
             }
-            let mut once = Choice::new("Einmal erlauben", Reply::Decide("once"));
+            let mut once = Choice::new(messages::desktop_requests_allow_once(), Reply::Decide("once"));
             once.side = Some(Side::Right);
             once.arm = true;
-            let mut deny = Choice::new("Ablehnen", Reply::Decide("deny"));
+            let mut deny = Choice::new(messages::desktop_requests_decline(), Reply::Decide("deny"));
             deny.side = Some(Side::Down);
             deny.arm = true;
             deny.danger = true;
@@ -924,7 +918,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if let Some(handoff) = request.handoff.as_ref().filter(|handoff| {
                 may_grant && handoff.shared && handoff.form == "text"
             }) && let Some(capability) = handoff.capability.as_ref().filter(|tag| !tag.is_empty()) {
-                let mut always = Choice::new("Bis Mitternacht erlauben", Reply::Decide("always"));
+                let mut always = Choice::new(messages::desktop_requests_allow_until_midnight(), Reply::Decide("always"));
                 always.hint_text = Some(capability.clone());
                 always.arm = true;
                 options.push(always);
@@ -936,9 +930,9 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                 let pending = request.prompt.as_ref().is_some_and(|p| !p.interactive)
                     && request.state == RequestState::Pending;
                 let mut only = if pending {
-                    Choice::new("Gesehen", Reply::Text("Gesehen".into()))
+                    Choice::new(messages::desktop_requests_seen(), Reply::Text(ACK_SEEN.into()))
                 } else {
-                    Choice::new("Gesehen", Reply::Seen)
+                    Choice::new(messages::desktop_requests_seen(), Reply::Seen)
                 };
                 only.side = Some(Side::Right);
                 return (vec![only], vec![]);
@@ -963,7 +957,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                     let reply = if q.multiple { Reply::Selections(vec![option.clone()]) } else { Reply::Text(option.clone()) };
                     let mut choice = Choice::new(option, reply);
                     choice.recommended = *option == q.recommended;
-                    choice.hint = choice.recommended.then_some("Empfohlen");
+                    choice.hint = choice.recommended.then_some(messages::desktop_requests_recommended());
                     choice.side = choice.recommended.then_some(Side::Right);
                     choice
                 })
@@ -1071,11 +1065,11 @@ pub fn sender(item: &InboxItem, data: &Snapshot) -> Sender {
         Some(owner) => {
             let name = data
                 .actor(Some(owner), None)
-                .map_or_else(|| "jemand anderem".to_string(), |o| o.name.clone());
+                .map_or_else(|| messages::desktop_requests_someone_else().to_string(), |o| o.name.clone());
             Sender::TheirAgent(handle, name)
         }
         None if item.kind == InboxKind::Request => Sender::MyAgent(handle),
-        None => Sender::TheirAgent(handle, "jemand anderem".into()),
+        None => Sender::TheirAgent(handle, messages::desktop_requests_someone_else().into()),
     }
 }
 
@@ -1083,11 +1077,11 @@ impl Sender {
     pub fn agent(&self) -> bool {
         matches!(self, Sender::MyAgent(_) | Sender::TheirAgent(..))
     }
-    /// "Dein Agent", "Agent von Mara Feld", "" for people.
+    /// messages::desktop_requests_your_agent(), "Agent von Mara Feld", "" for people.
     pub fn relation(&self) -> Option<String> {
         match self {
-            Sender::MyAgent(_) => Some("Dein Agent".into()),
-            Sender::TheirAgent(_, owner) => Some(format!("Agent von {owner}")),
+            Sender::MyAgent(_) => Some(messages::desktop_requests_your_agent().into()),
+            Sender::TheirAgent(_, owner) => Some(messages::desktop_requests_agent_of(owner)),
             Sender::Person(_) | Sender::System => None,
         }
     }
@@ -1103,12 +1097,12 @@ impl Sender {
 pub fn notification(item: &InboxItem) -> (String, String) {
     if let Some(request) = &item.request {
         let title = match request.form() {
-            Form::Approval => "Freigabe erforderlich",
-            Form::Action => "Kurz übernehmen",
-            Form::Clarify => "Auftrag klären",
-            Form::Handoff => "Übergabe prüfen",
-            Form::Prompt => "Sitzung wartet auf dich",
-            Form::Ask => "Frage an dich",
+            Form::Approval => messages::desktop_requests_needs_approval(),
+            Form::Action => messages::desktop_requests_step_in(),
+            Form::Clarify => messages::desktop_requests_clarify_task(),
+            Form::Handoff => messages::desktop_requests_review_handoff(),
+            Form::Prompt => messages::desktop_requests_session_waiting_for_you(),
+            Form::Ask => messages::desktop_requests_question_for_you(),
         };
         let body = if request.question.question.trim().is_empty() {
             facts(request).first().map(|(_, v)| v.clone()).unwrap_or_default()
@@ -1117,8 +1111,8 @@ pub fn notification(item: &InboxItem) -> (String, String) {
         };
         return (format!("{title} · {}", request.who()), body);
     }
-    let title = item.task.as_ref().map_or("Neuer Eintrag", |t| t.title.as_str());
-    ("Neu in deiner Inbox".into(), title.into())
+    let title = item.task.as_ref().map_or(messages::desktop_requests_new_item(), |t| t.title.as_str());
+    (messages::desktop_requests_new_in_inbox().into(), title.into())
 }
 
 #[cfg(test)]
@@ -1130,7 +1124,7 @@ mod tests {
         }))
         .unwrap();
         let (choices, fields) = choices(&request, "me", &[], &[], true);
-        assert!(choices.iter().all(|c| c.label != "Freigeben"));
+        assert!(choices.iter().all(|c| c.label != messages::desktop_requests_approve()));
         assert!(fields.is_empty());
     }
 
@@ -1142,7 +1136,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let yes = |request: &Request| choices(request, "me", &[], &[], true).0.iter().any(|c| c.label == "Freigeben");
+        let yes = |request: &Request| choices(request, "me", &[], &[], true).0.iter().any(|c| c.label == messages::desktop_requests_approve());
         assert!(yes(&approval(serde_json::json!([{ "name": "Betrag", "value": 12 }, { "name": "An", "value": "a@b.example" }]))));
         for broken in [
             serde_json::json!([{ "name": "Betrag", "value": 12 }, { "value": "a@b.example" }]),
@@ -1177,7 +1171,7 @@ mod tests {
             "question": { "question": "Welche Variante?", "options": ["A", "B"], "recommended": "A" }
         })).unwrap()));
         let (options, fields) = item_choices(&item, "me", &[], &[], true);
-        assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Gesehen"]);
+        assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), [messages::desktop_requests_seen()]);
         assert!(fields.is_empty());
     }
 
@@ -1274,7 +1268,7 @@ mod tests {
         let (options, fields) = choices(&asked, "me", &[], &[], true);
         assert_eq!(options.len(), 3);
         assert_eq!(options.iter().filter(|o| o.side == Some(Side::Right)).count(), 1);
-        assert_eq!(options[1].hint, Some("Empfohlen"));
+        assert_eq!(options[1].hint, Some(messages::desktop_requests_recommended()));
         assert_eq!(fields, [Field::Reply, Field::Credential]);
         assert!(until(&asked).unwrap().ends_with("Ich nehme Breit."));
     }
@@ -1292,7 +1286,7 @@ mod tests {
         }));
         assert_eq!(approval.form(), Form::Approval);
         let facts = facts(&approval);
-        assert_eq!(facts[0], ("Art der Aktion".into(), "Extern senden".into()));
+        assert_eq!(facts[0], (messages::desktop_requests_action_type().into(), messages::desktop_requests_send_external().into()));
         assert_eq!(facts[2].1, "129900");
         let (options, fields) = choices(&approval, "me", &[], &[], true);
         assert!(options[0].arm && options[0].side == Some(Side::Right));
@@ -1366,7 +1360,7 @@ mod tests {
         let review = odd.approval.as_mut().unwrap().review.as_mut().unwrap();
         let card = review.card.as_ref().unwrap();
         let groups = key_groups(card, &review.keys);
-        assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some(("Weitere", vec![("other/TOKEN".into(), "other/TOKEN".into())])));
+        assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some((messages::desktop_requests_other(), vec![("other/TOKEN".into(), "other/TOKEN".into())])));
         // One collection, two keys: the title names where they come from.
         let one = key_request(&["praxis/DATABASE_URL"], &[]);
         let mut card = one.key_review().unwrap().1.clone();
