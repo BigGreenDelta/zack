@@ -414,9 +414,18 @@ const update = defineOp({
     name: fields.name.optional(),
     tier: fields.tier.optional(),
     slug: projectRef,
+    before: projectRef
+      .optional()
+      .describe("Place immediately before this sibling."),
+    after: projectRef
+      .optional()
+      .describe("Place immediately after this sibling."),
     newSlug: slug.optional().describe("New project slug."),
   }),
-  async handler(ctx, { slug, newSlug, parent, client, ...values }) {
+  async handler(
+    ctx,
+    { slug, newSlug, parent, before, after, client, ...values },
+  ) {
     if (
       [
         client,
@@ -497,6 +506,52 @@ const update = defineOp({
         : client
           ? (await getClient(ctx, client)).id
           : null;
+    if (before || after) {
+      if ((before && after) || values.sort !== undefined)
+        validation("Choose one of before, after or sort.");
+      const destinationId =
+        parentId === undefined ? project.parentId : parentId;
+      const siblings = (
+        await ctx.db
+          .select()
+          .from(s.project)
+          .where(
+            and(
+              eq(s.project.tier, tier),
+              isNull(s.project.archivedAt),
+              destinationId
+                ? eq(s.project.parentId, destinationId)
+                : isNull(s.project.parentId),
+            ),
+          )
+          .orderBy(s.project.sort, s.project.name)
+      ).filter((row) => row.id !== project.id);
+      const anchor = siblings.findIndex(
+        (row) => row.slug === (before ?? after),
+      );
+      if (anchor < 0) validation("The destination must be a sibling.");
+      const index = anchor + (after ? 1 : 0);
+      const lower = siblings[index - 1]?.sort ?? -2147483649;
+      const upper = siblings[index]?.sort ?? 2147483648;
+      if (upper - lower > 1) {
+        values.sort =
+          lower < -2147483648
+            ? upper - 1
+            : upper > 2147483647
+              ? lower + 1
+              : Math.floor((lower + upper) / 2);
+      } else {
+        // Integer ranks can tie, including old projects created with sort 0.
+        // Re-space just this family in the same audited transaction.
+        siblings.splice(index, 0, project);
+        values.sort = index * 10;
+        for (const [position, row] of siblings.entries()) {
+          const sort = position * 10;
+          if (row.id !== project.id && sort !== row.sort)
+            await ctx.audit.update("project", row, { sort });
+        }
+      }
+    }
     const updated = await ctx.audit.update("project", project, {
       ...values,
       tier,

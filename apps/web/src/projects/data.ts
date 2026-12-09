@@ -72,6 +72,8 @@ export function existingProject(
   return same.find((p) => !p.archivedAt) ?? same[0];
 }
 
+import { type Placement, planPlacement, savePlacement } from "./placement";
+
 const projectsKey = shellQueries.projects.queryKey;
 
 /** Project writes with optimistic cache updates, rollback and undo. */
@@ -122,6 +124,39 @@ export function useProjectActions() {
         list.map((p) => (p.slug === slug ? { ...p, ...values } : p));
 
     return {
+      move: (slug: string, targetSlug: string, place: Placement) => {
+        const list = snapshot();
+        const source = list.find((p) => p.slug === slug);
+        const target = list.find((p) => p.slug === targetSlug);
+        if (!source || !target) return;
+        return savePlacement(source.id, async () => {
+          const plan = planPlacement(list, source, target, place);
+          if (plan.refused) {
+            toast.error(t(plan.refused));
+            return;
+          }
+          try {
+            const { events } = await optimistic(
+              () => plan.ordered,
+              () => opWithEvents("project.update", plan.input),
+              source.tier !== target.tier,
+            );
+            if (events.length)
+              offerUndo(
+                t("webProjects.moved", { name: source.name }),
+                async () => {
+                  try {
+                    await revertEvents(events);
+                  } finally {
+                    settle(true);
+                  }
+                },
+              );
+          } catch (error) {
+            toast.error(errorText(error, language));
+          }
+        });
+      },
       create: (values: { name: string; tier: Tier; parent?: Project }) => {
         const all = [
           ...snapshot(),

@@ -10,6 +10,7 @@ import { cx } from "../ui/cx";
 import { IconArchive, IconMore, IconPencil, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { StandInline } from "./Stand";
+import { useProjectDrag } from "./useProjectDrag";
 
 /** Open tasks of a product per side; the focus side reads brighter. */
 function SideSplit({
@@ -61,6 +62,7 @@ export type ProjectRowProps = {
   onSelect: (project: Project) => void;
   onAddChild: (project: Project) => void;
   onArchive: (project: Project) => void;
+  onMove: (project: Project) => void;
   onEdit: (project: Project) => void;
 };
 
@@ -77,19 +79,24 @@ export const ProjectRow = memo(function ProjectRow({
   onAddChild,
   onArchive,
   onEdit,
+  onMove,
 }: ProjectRowProps) {
   const t = useT();
+  const drag = useProjectDrag(project);
   const count = project.open;
   const product = project.tier === "produkt";
   const pending = project.id.startsWith("temp-");
   const { hue } = useProjects();
   return (
     <div
+      ref={drag.ref}
       data-project={project.slug}
       onPointerDown={() => onSelect(project)}
       className={cx(
         "group relative flex min-h-[64px] items-center gap-3.5 rounded-[16px] py-2.5 pr-2 pl-4 transition-[background-color] duration-150",
         selected ? "glass-lit" : "hover-fine:bg-fill-1",
+        drag.style,
+        "select-none",
         pending && "opacity-60",
       )}
     >
@@ -101,6 +108,7 @@ export const ProjectRow = memo(function ProjectRow({
             params={{ slug: project.slug }}
             tabIndex={selected ? 0 : -1}
             disabled={pending}
+            draggable={false}
             onFocus={() => onSelect(project)}
             className={cx(
               "min-w-0 truncate text-title font-semibold text-text outline-none after:absolute after:inset-0 after:rounded-[16px] focus-visible:after:outline-2 focus-visible:after:outline-strom",
@@ -146,6 +154,7 @@ export const ProjectRow = memo(function ProjectRow({
             />
           }
           items={[
+            { label: t("webProjects.move"), onSelect: () => onMove(project) },
             {
               label: t("webProjects.edit"),
               icon: <IconPencil size={14} />,
