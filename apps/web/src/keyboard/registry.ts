@@ -18,6 +18,8 @@ export const pass = Symbol("pass");
 
 type Handler = {
   scope: Scope[] | "*";
+  /** Only these of the shortcut's keys; the others pass on. */
+  keys?: readonly string[];
   run: (event: KeyboardEvent) => unknown;
 };
 
@@ -121,7 +123,7 @@ function rowControl(event: KeyboardEvent) {
 }
 
 /** Runs the active handler of a shortcut; false when none took the event. */
-function dispatch(id: ShortcutId, event: KeyboardEvent) {
+function dispatch(id: ShortcutId, event: KeyboardEvent, keys: string) {
   const def: ShortcutDef = shortcuts[id];
   // A field that handled the key itself (⌘K for a link in the wiki editor) keeps it.
   if (event.defaultPrevented) return false;
@@ -132,7 +134,11 @@ function dispatch(id: ShortcutId, event: KeyboardEvent) {
   const scope = activeScope();
   const handler = handlers
     .get(id)
-    ?.findLast((entry) => entry.scope === "*" || entry.scope.includes(scope));
+    ?.findLast(
+      (entry) =>
+        (entry.scope === "*" || entry.scope.includes(scope)) &&
+        (!entry.keys || entry.keys.includes(keys)),
+    );
   if (!handler) return false;
   // A handler that returns `pass` leaves the key to others (and the browser).
   if (handler.run(event) === pass) return false;
@@ -156,7 +162,7 @@ export function useKeyboardRoot() {
     const map = Object.fromEntries(
       [...byKeys].map(([keys, ids]) => [
         keys,
-        (event: KeyboardEvent) => ids.some((id) => dispatch(id, event)),
+        (event: KeyboardEvent) => ids.some((id) => dispatch(id, event, keys)),
       ]),
     );
     const unwatch = watchTyping();
@@ -180,9 +186,16 @@ export function useShortcut(
   {
     scope = "app",
     enabled = true,
-  }: { scope?: Scope | Scope[] | "*"; enabled?: boolean } = {},
+    keys,
+  }: {
+    scope?: Scope | Scope[] | "*";
+    enabled?: boolean;
+    /** Take only these of the shortcut's keys (e.g. J but not ↓). */
+    keys?: readonly string[];
+  } = {},
 ) {
   const scopeKey = scope === "*" ? "*" : [scope].flat().sort().join(" ");
+  const keyList = keys?.join("\n");
   const latest = useRef(run);
   useLayoutEffect(() => {
     latest.current = run;
@@ -191,6 +204,7 @@ export function useShortcut(
     if (!enabled) return;
     const handler: Handler = {
       scope: scopeKey === "*" ? "*" : (scopeKey.split(" ") as Scope[]),
+      keys: keyList?.split("\n"),
       run: (event) => latest.current(event),
     };
     handlers.set(id, [...(handlers.get(id) ?? []), handler]);
@@ -200,7 +214,7 @@ export function useShortcut(
         (handlers.get(id) ?? []).filter((entry) => entry !== handler),
       );
     };
-  }, [id, scopeKey, enabled]);
+  }, [id, scopeKey, keyList, enabled]);
 }
 
 /** Pushes a scope while `active` is true (e.g. while a dialog is open). */
