@@ -22,6 +22,12 @@ export type OpContext = {
   revalidate?: () => Promise<void>;
   readonly?: boolean;
   /**
+   * The request carries the desktop app's own sign-in (an app-session
+   * token minted from a browser session). It counts as the signed-in app
+   * for the browser-only operations; `via` still says "api".
+   */
+  app?: boolean;
+  /**
    * The scopes of the agent connection a request came through (OAuth).
    * Undefined means the actor's full rights: a browser session or a classic
    * `zk_` token. Checked by `permits` in access.ts.
@@ -77,10 +83,13 @@ export type GrantService = {
   /**
    * Approve (with the chosen scope) or deny a device request. Approving
    * returns its device code, the exact grant the approval is bound to.
+   * `tx` is the operation's transaction: the desktop app's decision is
+   * written there, so it commits or rolls back with its connection.
    */
   decideDevice(
     userCode: string,
     decision: { approve: true; scope: string } | { approve: false },
+    tx: Db,
   ): Promise<string | null>;
   /** Describe the OAuth client behind a signed authorization query. */
   authorizationRequest(query: string): Promise<DeviceRequest>;
