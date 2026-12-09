@@ -107,9 +107,11 @@ export {
 } from "./ops/invitations.ts";
 export {
   actorForUser,
+  appSessionDays,
   authenticateToken,
   authenticateTokenRecord,
   loginRemoved,
+  mintAppSession,
   provisionActor,
 } from "./ops/people.ts";
 export { inboxRoleSql, taskIsRecord } from "./ops/records.ts";

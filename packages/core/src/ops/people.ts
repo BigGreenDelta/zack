@@ -7,7 +7,7 @@ import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
-import type { EventBus } from "../events.ts";
+import { Audit, type EventBus } from "../events.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
 import {
@@ -234,9 +234,13 @@ export async function authenticateToken(
 ) {
   return (await authenticateTokenRecord(db, token, now))?.actor ?? null;
 }
+/** An app session ends after this many days without use; each use extends it. */
+export const appSessionDays = 30;
+
 /**
  * The actor behind a `zk_` token and whether the token is the desktop app's
- * own sign-in (see token.app-session).
+ * own sign-in (see mintAppSession). An app session unused for
+ * appSessionDays is no longer accepted.
  */
 export async function authenticateTokenRecord(
   db: Db,
@@ -244,6 +248,9 @@ export async function authenticateTokenRecord(
   now: Date | null = new Date(),
 ) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const cutoff = new Date(
+    (now ?? new Date()).getTime() - appSessionDays * 86_400_000,
+  ).toISOString();
   const [record] = await db
     .select({ token: s.apiToken, actor: s.actor })
     .from(s.apiToken)
@@ -253,6 +260,7 @@ export async function authenticateTokenRecord(
         eq(s.apiToken.prefix, token.slice(0, 15)),
         isNull(s.apiToken.revokedAt),
         isNull(s.actor.disabledAt),
+        sql`(not ${s.apiToken.appSession} or coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}) > ${cutoff})`,
       ),
     );
   const hash = record
@@ -490,41 +498,41 @@ const tokenCreate = defineOp({
 });
 /**
  * The desktop app's sign-in: a token that stands for the signed-in app, so
- * it may pair and approve agents like the web app. Only a browser session
- * (the email code sign-in) can mint one; no token of any kind can, and
- * token.create never sets the mark. It is listed and revoked like any token.
+ * it may pair and approve agents like the web app. Only the desktop's own
+ * email-code verification mints one (the web server calls this as that
+ * sign-in succeeds); no session or token of any kind can, and token.create
+ * never sets the mark. It is listed and revoked like any token.
  */
-const tokenAppSession = defineOp({
-  name: "token.app-session",
-  mcp: "code-only",
-  summary: "Sign in the desktop app on this device (browser session only).",
-  kind: "write",
-  input: z.strictObject({
-    device: z
-      .string()
-      .trim()
-      .min(1)
-      .max(80)
-      .describe("The device the app runs on, shown in the token list."),
-  }),
-  async handler(ctx, input) {
-    human(ctx);
-    if (ctx.via !== "ui")
-      forbidden(
-        "Only a sign-in with the email code can start an app session.",
-        "Sign in to the desktop app with your email address.",
-      );
+export async function mintAppSession(
+  db: Db,
+  userId: string,
+  device: string,
+  now = new Date(),
+) {
+  const place = device.trim().slice(0, 80) || "Desktop";
+  return writeTransaction(db, async (tx) => {
+    const actor = await actorForUser(tx, userId);
+    if (actor?.kind !== "human" || actor.disabledAt || actor.removedAt)
+      forbidden("This person may not sign in to the workspace.");
+    const audit = new Audit(tx, {
+      actorId: actor.id,
+      via: "ui",
+      at: now.toISOString(),
+      op: "token.app-session",
+      proposed: false,
+    });
     const token = `zk_${randomBytes(32).toString("base64url")}`;
-    const { tokenHash: _hash, ...info } = await ctx.audit.insert("api_token", {
-      actorId: ctx.actor.id,
-      name: `Desktop-App · ${input.device}`,
+    const row = await audit.insert("api_token", {
+      actorId: actor.id,
+      name: `Desktop-App · ${place}`,
       prefix: token.slice(0, 15),
       tokenHash: sha256(token).toString("hex"),
       appSession: true,
     });
-    return { ...info, token };
-  },
-});
+    await audit.flush(`Signed in the desktop app on ${place}.`);
+    return { id: row.id, name: row.name, token };
+  });
+}
 const tokenList = defineOp({
   name: "token.list",
   mcp: "code-only",
@@ -598,7 +606,6 @@ export const peopleOps = [
   update,
   agent,
   tokenCreate,
-  tokenAppSession,
   tokenList,
   tokenRevoke,
 ] as const;

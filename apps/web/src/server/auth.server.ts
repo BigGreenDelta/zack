@@ -1,6 +1,5 @@
 import {
   createHash,
-  createHmac,
   randomBytes,
   randomUUID,
   timingSafeEqual,
@@ -19,6 +18,7 @@ import {
   grantDigest,
   invited,
   loginRemoved,
+  mintAppSession,
   OpError,
   peekInvitation,
   provisionActor,
@@ -200,53 +200,18 @@ async function rememberRequest(
 }
 
 /**
- * Runs `use` with headers that carry a Better Auth session for `userId`.
- * The desktop app's app session (token.app-session) approves agents, and
- * Better Auth's device and consent endpoints read the person only from a
- * session cookie. This session lives on the server for the one call: it is
- * never sent to the app, is deleted when `use` ends and expires in minutes
- * if the process dies first.
- *
- * It is written past the session hooks on purpose. connection.decide calls
- * this inside its write transaction, and the hook's admission check takes
- * the same write lock on another connection: it would wait for ever. The
- * check is already done: the app session was just authenticated for this
- * person, who is still active.
+ * The header by which the desktop app marks its own email-code sign-in. The
+ * value names the device, URL-encoded.
  */
-export async function asSignedIn<T>(
-  userId: string,
-  use: (headers: Headers) => Promise<T>,
-): Promise<T> {
-  const context = await (await getAuth()).$context;
-  const now = new Date();
-  const token = randomBytes(24).toString("base64url");
-  await context.adapter.create({
-    model: "session",
-    data: {
-      token,
-      userId,
-      expiresAt: new Date(now.getTime() + 5 * 60_000),
-      createdAt: now,
-      updatedAt: now,
-      ipAddress: "",
-      userAgent: "",
-    },
-  });
+export const appDeviceHeader = "x-zack-app-device";
+
+function appDevice(headers: Headers | undefined) {
+  const value = headers?.get(appDeviceHeader);
+  if (value == null) return null;
   try {
-    const signature = createHmac("sha256", context.secret)
-      .update(token)
-      .digest("base64");
-    const value = encodeURIComponent(`${token}.${signature}`);
-    return await use(
-      new Headers({
-        cookie: `${context.authCookies.sessionToken.name}=${value}`,
-      }),
-    );
-  } finally {
-    await context.adapter.delete({
-      model: "session",
-      where: [{ field: "token", value: token }],
-    });
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
 }
 
@@ -371,6 +336,27 @@ function createAuth(
     logger: { disabled: true },
     hooks: {
       after: createAuthMiddleware(async (ctx) => {
+        // The desktop app's own code sign-in ends in an app session, never
+        // a cookie: the session Better Auth just issued is gone before the
+        // response, its cookie too. No other sign-in can mint one.
+        const device =
+          ctx.path === "/sign-in/email-otp"
+            ? appDevice(ctx.request?.headers ?? ctx.headers)
+            : null;
+        const signed = ctx.context.newSession;
+        if (device !== null && signed) {
+          await ctx.context.internalAdapter.deleteSession(signed.session.token);
+          ctx.context.responseHeaders?.delete("set-cookie");
+          const app = await mintAppSession(db, signed.user.id, device).catch(
+            (error: unknown) => {
+              if (!(error instanceof OpError)) throw error;
+              throw new APIError("FORBIDDEN", {
+                message: "Diese Adresse darf sich nicht anmelden.",
+              });
+            },
+          );
+          return ctx.json({ appSession: app });
+        }
         // Remember where a device request came from, for the consent page.
         if (ctx.path !== "/device/code") return;
         const returned = ctx.context.returned as { user_code?: unknown } | null;
