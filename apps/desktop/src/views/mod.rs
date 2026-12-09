@@ -44,6 +44,7 @@ pub use sheets::due_options;
 
 pub use sheets::{palette_entries, pick_options, run_palette};
 
+use crate::i18n::messages;
 use crate::{
     State, i18n, icons,
     state::Screen,
@@ -166,12 +167,12 @@ pub fn mic(state: &State, spot: crate::dictate::Spot) -> Option<El> {
     let busy = state.dictate.active.is_some() && active.is_none() || state.voice.recording.is_some();
     let (caption, inside, live) = match active.map(|d| &d.phase) {
         Some(Phase::Listening { seconds, level }) => (
-            format!("Diktat beenden ({seconds} s)"),
+            messages::desktop_app_stop_dictation(seconds),
             el().size(10.0, 10.0).radius(2.0).fill(glut()).scale(1.0 + level * 0.25),
             true,
         ),
-        Some(Phase::Writing) => ("Wird abgeschrieben …".to_string(), label("…", META, text_2()), false),
-        None => ("Diktieren".to_string(), icon(&icons::MIC, 15.0, text_3()), false),
+        Some(Phase::Writing) => (messages::desktop_app_transcribing().to_string(), label("…", META, text_2()), false),
+        None => (messages::desktop_app_dictate().to_string(), icon(&icons::MIC, 15.0, text_3()), false),
     };
     let mut button = el().key(spot.key())
         .role("button")
@@ -433,7 +434,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         use crate::api::Api;
         if let Some(mock) = &mut state.mock {
             if let Some(task) = mock.data.tasks.iter_mut().find(|task| task.num == 51) {
-                task.title = "Übergabe".into();
+                task.title = messages::desktop_app_handoff().into();
             }
             if let Ok(snapshot) = mock.snapshot() {
                 state.model.replace(snapshot);
@@ -575,10 +576,10 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     let body = if state.model.data.is_none() {
         let status = match state.sync_error.as_ref() {
             Some(error) if error.code == "invalid_response" => {
-                "Zacks Antwort konnte nicht gelesen werden. Zack versucht es weiter."
+                messages::desktop_app_snapshot_unreadable()
             }
-            Some(_) => "Verbindung fehlgeschlagen. Zack versucht es weiter.",
-            None => "Zack wird verbunden …",
+            Some(_) => messages::desktop_app_connection_failed(),
+            None => messages::desktop_app_connecting(),
         };
         col()
             .key("connecting")
@@ -685,7 +686,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     let sync_error = state.sync_error.as_ref().map(crate::api::ApiError::one_line);
     let error = state.error.as_ref().or(sync_error.as_ref());
     let error = if state.wiki_exit_waiting_for_uploads() {
-        Some(error_toast("Dateilinks werden noch eingefügt.", look, true))
+        Some(error_toast(messages::desktop_app_adding_file_links(), look, true))
     } else {
         error.map(|message| toast(message, look))
     };
@@ -699,13 +700,13 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     capture::window_drop(state, root, look).children(context::view(state, cx.window_size()))
 }
 
-/// The floating "Neue Aufgabe" pill at the bottom of the work surface.
+/// The floating messages::desktop_app_new_task() pill at the bottom of the work surface.
 fn pill(state: &State, look: Look) -> El {
     let mut pill = float(
         row()
             .key("new-task")
             .role("button")
-            .label("Neue Aufgabe")
+            .label(messages::desktop_app_new_task())
             .focusable(true)
             .press_on_return()
             .h(52.0)
@@ -722,7 +723,7 @@ fn pill(state: &State, look: Look) -> El {
     )
     .child(theme::orb(state.art.as_ref(), 36.0).child(icon(&icons::PLUS, 18.0, on_chrome())))
     .w(420.0)
-    .child(label("Neue Aufgabe", LEDE, text_1()).grow(1.0))
+    .child(label(messages::desktop_app_new_task(), LEDE, text_1()).grow(1.0))
     .child(keycap("C"));
     if !look.reduced && !state.composer {
         pill = pill.transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()));
@@ -753,7 +754,7 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
     .child(bead(glut(), 8.0))
     .child(label(message, META, text_1()).wrap().min_w(0.0).shrink())
     .children(upload_exit.then(|| ghost(
-        "wiki-exit-without-links", "Ohne Dateilinks fortfahren", None, State::wiki_allow_exit_without_uploads,
+        "wiki-exit-without-links", messages::desktop_app_continue_without_links(), None, State::wiki_allow_exit_without_uploads,
     )));
     if !look.reduced {
         toast = sheets::overlay_motion(toast, look, Transition::offset(0.0, 10.0));
@@ -859,7 +860,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .child(shortcut_keys());
     let data = state.model.data.as_ref();
     let screen = state.model.screen;
-    // "Neue Aufgabe" lives in the rail on every screen, as on the web; list screens add the
+    // messages::desktop_app_new_task() lives in the rail on every screen, as on the web; list screens add the
     // floating pill over their rows.
     let new_task = row()
         .key("rail-new-task")
@@ -1057,7 +1058,7 @@ pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
 }
 
 pub fn browser_button() -> El {
-    round("open-browser", "Im Browser öffnen", &icons::EXTERNAL, State::open_in_browser)
+    round("open-browser", messages::desktop_app_open_in_browser(), &icons::EXTERNAL, State::open_in_browser)
 }
 
 /// The activity notice ("Timer gestartet · Rückgängig") sits centred in the header
@@ -1073,7 +1074,7 @@ fn activity_toast(state: &State) -> Option<El> {
                 row().key("activity-toast").role("status").max_w(440.0)
                     .padding(10.0).gap(8.0).center_y().radius(16.0)
                     .child(label(caption, META_STRONG, text_1()).wrap())
-                    .children((*undo).then(|| ghost("activity-undo", "Rückgängig", None, State::undo_last))),
+                    .children((*undo).then(|| ghost("activity-undo", messages::desktop_app_undo(), None, State::undo_last))),
             )),
     )
 }

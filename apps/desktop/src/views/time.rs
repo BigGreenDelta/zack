@@ -44,13 +44,13 @@ pub fn shell_timer(state: &State) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .child(
-                    row()
+                    label(reminder, META, text_1())
+                        .w_full()
+                        .wrap()
                         .role("button")
-                        .label(&reminder)
                         .focusable(true)
                         .press_on_return()
-                        .on_press_tx(State::time_open_quick_start)
-                        .child(label(reminder, META, text_1()).min_w(0.0).wrap()),
+                        .on_press_tx(State::time_open_quick_start),
                 )
                 .child(label(&what, KEY, text_3()).truncate()),
         )

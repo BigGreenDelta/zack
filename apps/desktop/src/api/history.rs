@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 
 pub const PAGE_SIZE: usize = 100;
@@ -89,16 +90,16 @@ impl Http {
 pub(super) fn revert_error(mut error: ApiError) -> ApiError {
     for (prefix, translation) in [
         (
-            "This record changed after the event",
-            "Das wurde danach noch einmal geändert. Erst die neueren Änderungen rückgängig machen.",
+            "This record changed after the event", // i18n-ignore: server error discriminator
+            messages::desktop_history_changed_since(),
         ),
         (
-            "This event has already been reverted",
-            "Das ist schon rückgängig gemacht.",
+            "This event has already been reverted", // i18n-ignore: server error discriminator
+            messages::desktop_history_already_undone(),
         ),
         (
-            "Agents may only revert",
-            "Agents dürfen nur Änderungen von Agents rückgängig machen.",
+            "Agents may only revert", // i18n-ignore: server error discriminator
+            messages::desktop_history_agent_only(),
         ),
     ] {
         if error.message.starts_with(prefix) {
