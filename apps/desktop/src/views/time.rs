@@ -2646,8 +2646,8 @@ fn der_tag_section(state: &State) -> El {
                     local_clock(&sug.started_at, zone),
                     local_clock(&sug.ended_at, zone),
                 );
-                let description = sug.saved_description();
-                let title = if sug.title.is_empty() { description } else { &sug.title };
+                let description = sug.saved_description(state.workspace_language());
+                let title = if sug.title.is_empty() { description.as_ref() } else { &sug.title };
                 body = body.child(
                     row()
                         .key(format!("zeit-suggestion-{idx}"))
@@ -2667,7 +2667,7 @@ fn der_tag_section(state: &State) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(label(messages::desktop_time_suggestion_named(title), META_STRONG, text_1()).truncate())
-                                .children((description != title).then(|| label(description, KEY, text_2()).wrap()))
+                                .children((description != title).then(|| label(description.as_ref(), KEY, text_2()).wrap()))
                                 .child(label(&sug.evidence, KEY, text_3()).truncate()),
                         )
                         .child(label(format_duration(sug.seconds, false), MONO, text_2()))
