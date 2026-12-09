@@ -532,7 +532,7 @@ async function agentManual(
         field
       ],
     areas: new Set(areaIds.filter((area) => live.areas[area])),
-    team: live.areas.wiki ? await readAgentPage(ctx.db) : null,
+    team: live.areas.wiki ? await readAgentPage(ctx.db, ctx.actor) : null,
     tasks: live.tasks.slice(0, 20),
     moreTasks: live.tasks.length > 20,
     waiting: live.waiting,

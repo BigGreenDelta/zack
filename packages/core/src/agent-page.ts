@@ -1,10 +1,11 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { systemAudit } from "./ai/notice.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, validation } from "./errors.ts";
 import { recipientLanguage } from "./language.ts";
+import { extractWikiLinks, textArrayOverlap } from "./ops/memory-core.ts";
+import { discoverableDoc, memoryVisibility } from "./ops/memory-visibility.ts";
 
 /**
  * "Für Agenten": the one wiki page in which a team tells every agent how it
@@ -116,7 +117,10 @@ export type AgentPage = {
 };
 
 /** The page as the manual shows it, or null when there is none or it is archived. */
-export async function readAgentPage(db: Db): Promise<AgentPage | null> {
+export async function readAgentPage(
+  db: Db,
+  reader: { id: string },
+): Promise<AgentPage | null> {
   const [page] = await db
     .select({
       id: s.doc.id,
@@ -138,25 +142,46 @@ export async function readAgentPage(db: Db): Promise<AgentPage | null> {
     )
     .where(eq(s.doc.slug, agentPageSlug));
   if (!page || page.archivedAt || page.draft) return null;
-  const stand = (page.standMd ?? "").trim();
+  // A line break written as CR is a line break (the manual quotes by line).
+  const stand = (page.standMd ?? "").replace(/\r\n?/g, "\n").trim();
   let text = stand.slice(0, agentPageChars);
   if (text.length < stand.length) {
     const end = text.lastIndexOf("\n");
     if (end > agentPageChars / 2) text = text.slice(0, end);
   }
-  const target = alias(s.doc, "target");
-  const links = await db
-    .selectDistinct({ title: target.title, slug: target.slug })
-    .from(s.docLink)
-    .innerJoin(target, eq(target.id, s.docLink.targetDocId))
-    .where(
-      and(
-        eq(s.docLink.fromDocId, page.id),
-        isNull(target.archivedAt),
-        eq(target.draft, false),
-      ),
-    )
-    .orderBy(target.title);
+  // The reading list comes from the Stand alone, which only people approve;
+  // the page's Verlauf takes agents' entries directly.
+  const keys = extractWikiLinks([stand])
+    .filter((link) => link.targetKind === "doc")
+    .map((link) => link.rawTarget)
+    .filter((key) => key !== agentPageSlug);
+  const found = keys.length
+    ? await db
+        .select({
+          title: s.doc.title,
+          slug: s.doc.slug,
+          aliases: s.doc.aliases,
+        })
+        .from(s.doc)
+        .where(
+          and(
+            discoverableDoc(memoryVisibility(reader)),
+            or(
+              inArray(s.doc.slug, keys),
+              textArrayOverlap(s.doc.aliases, keys),
+            ),
+          ),
+        )
+    : [];
+  const links = keys.flatMap((key) => {
+    const doc =
+      found.find((row) => row.slug === key) ??
+      found.find((row) => row.aliases.includes(key));
+    return doc ? [{ title: doc.title, slug: doc.slug }] : [];
+  });
+  const unique = links.filter(
+    (link, index) => links.findIndex((l) => l.slug === link.slug) === index,
+  );
   return {
     title: page.title,
     slug: page.slug,
@@ -164,7 +189,7 @@ export async function readAgentPage(db: Db): Promise<AgentPage | null> {
     more: text.length < stand.length,
     updatedAt: new Date(page.updatedAt).toISOString(),
     updatedBy: page.updatedBy,
-    links,
+    links: unique,
   };
 }
 

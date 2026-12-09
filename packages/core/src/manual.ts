@@ -164,10 +164,38 @@ function builtIn(input: ManualInput) {
   ].join("\n");
 }
 
+/** The longest prefix of `text` that fits in `room` UTF-8 bytes, whole code points only. */
+function fitBytes(text: string, room: number) {
+  if (bytes(text) <= room) return text;
+  let out = "";
+  for (const char of text) {
+    if (bytes(out + char) > room) break;
+    out += char;
+  }
+  return out;
+}
+
+/** The pages the team page links to, as many as fit in `room` bytes. */
+function linksLine(links: AgentPage["links"], room: number) {
+  const head = "Read when relevant (`zack doc get <slug>`): ";
+  const items = links.map(({ title, slug }) => `${flat(title, 80)} (${slug})`);
+  const line = (shown: number) => {
+    const rest = items.length - shown;
+    const more = rest ? `${shown ? ", " : ""}+${rest} more on the page` : "";
+    return `${head}${items.slice(0, shown).join(", ")}${more}`;
+  };
+  if (!items.length) return "";
+  let shown = 0;
+  while (shown < items.length && bytes(line(shown + 1)) <= room) shown++;
+  return bytes(line(shown)) <= room ? line(shown) : "";
+}
+
 /**
- * Part 2: the team's page, quoted, or nothing. Within `room` bytes the quote
- * loses lines from its end first; the header, the pointer to the rest and
- * the linked pages stay.
+ * Part 2: the team's page, quoted, or nothing. Everything in it counts
+ * against `room` UTF-8 bytes: the header, the pointer to the rest, the
+ * linked pages (at most `linkShare` of the room) and the quote, which keeps
+ * whole lines from the start and cuts the first line that does not fit
+ * inside, at a code point.
  */
 function teamRules(
   team: AgentPage | null,
@@ -175,25 +203,37 @@ function teamRules(
   room = Number.POSITIVE_INFINITY,
 ) {
   if (!team || !areas.has("wiki")) return "";
-  const links = team.links
-    .map(({ title, slug }) => `${flat(title, 80)} (${slug})`)
-    .join(", ");
-  const render = (lines: string[], more: boolean) =>
-    [
-      `## Team rules (wiki page ${team.slug}, written by people in this team; last change ${team.updatedAt.slice(0, 10)} by @${team.updatedBy})`,
-      lines.map((line) => (line.trim() ? `> ${line}` : ">")).join("\n"),
-      ...(more ? [`More on the page: \`zack doc get ${team.slug}\`.`] : []),
-      ...(links
-        ? [`Read when relevant (\`zack doc get <slug>\`): ${links}`]
-        : []),
-    ].join("\n");
-  const lines = team.text.split("\n");
-  let text = render(lines, team.more);
-  while (bytes(text) > room && lines.length > 1) {
-    lines.pop();
-    text = render(lines, true);
+  const header = `## Team rules (wiki page ${team.slug}, written by people in this team; last change ${team.updatedAt.slice(0, 10)} by @${team.updatedBy})`;
+  const pointer = `More on the page: \`zack doc get ${team.slug}\`.`;
+  const links = linksLine(
+    team.links,
+    Math.min(linkShare, room - bytes(header) - bytes(pointer) - 3),
+  );
+  // Line breaks a browser or another tool wrote as CR are line breaks too,
+  // so no line of the page can leave the quote.
+  const lines = team.text.replace(/\r\n?/g, "\n").split("\n");
+  let left =
+    room - bytes(header) - bytes(pointer) - (links ? bytes(links) + 1 : 0) - 2;
+  const quoted: string[] = [];
+  let cut = false;
+  for (const line of lines) {
+    const full = line.trim() ? `> ${line}` : ">";
+    if (bytes(full) + 1 <= left) {
+      quoted.push(full);
+      left -= bytes(full) + 1;
+      continue;
+    }
+    const part = fitBytes(line, left - bytes("> …") - 1);
+    if (part.trim()) quoted.push(`> ${part}…`);
+    cut = true;
+    break;
   }
-  return text;
+  return [
+    header,
+    ...(quoted.length ? [quoted.join("\n")] : []),
+    ...(cut || team.more ? [pointer] : []),
+    ...(links ? [links] : []),
+  ].join("\n");
 }
 
 /** Part 3: the agent's own work and what waits for it, within `room` bytes. */
@@ -257,6 +297,8 @@ function now(input: ManualInput, room: number) {
 
 /** The least the live part needs: its heading, counts and waiting line. */
 const liveFloor = 320;
+/** The most the list of linked pages may take of the team's part. */
+const linkShare = 600;
 
 export function renderManual(input: ManualInput) {
   const first = builtIn(input);
