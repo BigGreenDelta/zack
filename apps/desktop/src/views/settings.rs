@@ -99,7 +99,7 @@ impl State {
         if self.mock.is_none() && next.save().is_err() {
             if let Some(settings) = &mut self.settings {
                 settings.device_error =
-                    Some("Die Einstellungen konnten nicht gespeichert werden.".into());
+                    Some(messages::desktop_settings_save_failed().into());
             }
             return false;
         }
@@ -156,14 +156,14 @@ impl State {
 
     fn test_notification(&mut self, _: &mut Tx) {
         if self.mock.is_some() {
-            self.notice("Test gesendet.", false);
+            self.notice(messages::desktop_settings_test_sent(), false);
             return;
         }
         let Some(session) = self.config.as_ref().map(|config| config.id.clone()) else { return; };
         self.notification_job(move |reply| {
             let success = rune_notify::post(
                 &Notification::new("zack-desktop-test", "Zack")
-                    .body("Das ist eine Testbenachrichtigung.")
+                    .body(messages::desktop_settings_test_notification())
                     .info("session", session)
                     .info("target", "zack://einstellungen"),
             );
@@ -184,11 +184,11 @@ impl State {
             NotificationReply::Permission(permission) => {
                 self.notification_permission = Some(permission)
             }
-            NotificationReply::Test(true) => self.notice("Test gesendet.", false),
+            NotificationReply::Test(true) => self.notice(messages::desktop_settings_test_sent(), false),
             NotificationReply::Test(false) => {
                 if let Some(settings) = &mut self.settings {
                     settings.device_error =
-                        Some("Die Testbenachrichtigung konnte nicht gesendet werden.".into());
+                        Some(messages::desktop_settings_send_test_failed().into());
                 }
             }
         }
@@ -283,12 +283,12 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     let me = &state.model.data.as_ref().unwrap().me;
     let dirty = me.name != settings.name.text.trim() || me.handle != settings.handle.text.trim();
     let perms = match state.notification_permission {
-        Some(Permission::Allowed) => "Vom System erlaubt.",
-        Some(Permission::Provisional) => "Das System stellt sie leise zu.",
-        Some(Permission::Denied) => "In den Systemeinstellungen ausgeschaltet.",
-        Some(Permission::NotDetermined) => "Die Systemberechtigung wurde noch nicht erteilt.",
-        Some(_) => "Auf diesem Gerät ist kein Benachrichtigungsdienst verfügbar.",
-        None => "Systemberechtigung wird geprüft …",
+        Some(Permission::Allowed) => messages::desktop_settings_system_allowed(),
+        Some(Permission::Provisional) => messages::desktop_settings_system_quiet(),
+        Some(Permission::Denied) => messages::desktop_settings_system_disabled(),
+        Some(Permission::NotDetermined) => messages::desktop_settings_system_not_determined(),
+        Some(_) => messages::desktop_settings_system_unavailable(),
+        None => messages::desktop_settings_system_checking(),
     };
     let can_test = state.preferences.notifications
         && state
@@ -302,7 +302,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     {
         notification_buttons = notification_buttons.child(ghost(
             "notification-permission",
-            "Erlauben",
+            messages::desktop_settings_allow(),
             None,
             |s, _| s.refresh_notification_permission(true),
         ));
@@ -310,7 +310,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     notification_buttons = notification_buttons.child(
         ghost(
             "notification-test",
-            "Test senden",
+            messages::settings_send_test(),
             None,
             State::test_notification,
         )
@@ -333,16 +333,16 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             col()
                 .w_full()
                 .gap(6.0)
-                .child(label("Name", META_STRONG, text_2()))
+                .child(label(messages::settings_name(), META_STRONG, text_2()))
                 .child(
-                    input(&settings.name, "settings-name", "Name", "")
+                    input(&settings.name, "settings-name", messages::settings_name(), "")
                         .max_len(crate::text_limits::DISPLAY_NAME)
                         .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().name)
                         .on_submit(State::save_profile),
                 )
-                .child(label("Kürzel", META_STRONG, text_2()))
+                .child(label(messages::settings_handle(), META_STRONG, text_2()))
                 .child(
-                    input(&settings.handle, "settings-handle", "Kürzel", "")
+                    input(&settings.handle, "settings-handle", messages::settings_handle(), "")
                         .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().handle)
                         .on_input_change(|s: &mut State, _| {
                             if let Some(settings) = &mut s.settings {
@@ -359,7 +359,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 )
                 .child(
                     label(
-                        "Damit erwähnen und weisen dich andere zu, auch Agents.",
+                        messages::desktop_settings_handle_hint(),
                         META,
                         text_3(),
                     )
@@ -377,9 +377,9 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                             state,
                             "settings-save",
                             if state.pending.is_some() {
-                                "Speichert …"
+                                messages::settings_saving()
                             } else {
-                                "Speichern"
+                                messages::settings_save()
                             },
                             112.0,
                             State::save_profile,
@@ -405,17 +405,17 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
         )
         .children(state.model.data.as_ref().filter(|data| data.me.role == "owner" && !data.areas.is_empty())
             .map(|data| col().w_full().gap(4.0)
-                .child(label("Bereiche", EYEBROW, text_2()))
+                .child(label(messages::settings_areas(), EYEBROW, text_2()))
                 .child(super::areas::view(state, data, true))))
         .child(
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Töne auf diesem Gerät", EYEBROW, text_2()))
+                .child(label(messages::settings_sounds(), EYEBROW, text_2()))
                 .child(toggle(
                     "complete-sound",
-                    "Ton beim Erledigen",
-                    "Ein leiser Klick, wenn du eine Aufgabe abhakst.",
+                    messages::desktop_settings_complete_sound(),
+                    messages::desktop_settings_complete_sound_hint(),
                     state.preferences.completion_sound,
                     |s, _| {
                         let next = Preferences {
@@ -429,8 +429,8 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 ))
                 .child(toggle(
                     "copy-sound",
-                    "Ton beim Prompt kopieren",
-                    "Der kurze Klick auf der Agents-Seite.",
+                    messages::desktop_settings_copy_prompt_sound(),
+                    messages::settings_sound_copy_hint(),
                     state.preferences.copy_sound,
                     |s, _| {
                         let next = Preferences {
@@ -447,10 +447,10 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             col()
                 .w_full()
                 .gap(5.0)
-                .child(label("Benachrichtigungen", EYEBROW, text_2()))
+                .child(label(messages::settings_notifications(), EYEBROW, text_2()))
                 .child(toggle(
                     "notifications-enabled",
-                    "Benachrichtigungen auf diesem Gerät",
+                    messages::desktop_settings_device_notifications(),
                     perms,
                     state.preferences.notifications,
                     |s, _| {
@@ -474,16 +474,16 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
         // The workspace's own setup, for its owners; Meetings only while the area is on.
         .children((state.model.data.as_ref().is_some_and(|d| d.me.role == "owner") && state.area_on("meetings")).then(|| {
             col().w_full().gap(4.0)
-                .child(label("Workspace", EYEBROW, text_2()))
-                .child(row().key("settings-meetings").role("button").label("Meetings").focusable(true).press_on_return()
+                .child(label(messages::settings_workspace(), EYEBROW, text_2()))
+                .child(row().key("settings-meetings").role("button").label(messages::settings_meetings()).focusable(true).press_on_return()
                     .w_full().min_h(48.0).gap(12.0).center_y().radius(10.0).hover_fill(fill_1())
                     .on_press_tx(|s: &mut State, tx| {
                         s.settings = None;
                         s.show(Screen::Meetings, tx);
                     })
                     .child(col().grow(1.0).min_w(0.0)
-                        .child(label("Meetings", STRONG, text_1()))
-                        .child(label("Google Meet und Slack-Huddles verbinden, Regeln.", META, text_2()).wrap()))
+                        .child(label(messages::settings_meetings(), STRONG, text_1()))
+                        .child(label(messages::desktop_settings_meetings_hint(), META, text_2()).wrap()))
                     .child(icon(&icons::CHEVRON, 14.0, text_2())))
         }))
         .child(
@@ -494,7 +494,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 .pt(10.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], line())
                 .child(
-                    label(format!("Angemeldet als @{}", me.handle), META, text_2())
+                    label(messages::desktop_settings_signed_in_as(&me.handle), META, text_2())
                         .grow(1.0)
                         .min_w(0.0)
                         .wrap(),
@@ -502,7 +502,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 .child(
                     ghost(
                         "settings-sign-out",
-                        "Abmelden",
+                        messages::settings_sign_out(),
                         Some(&icons::LOGOUT),
                         |s, tx| {
                             s.settings = None;
@@ -516,7 +516,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
 
     let (title, content) = if settings.choose_areas {
         let data = state.model.data.as_ref().unwrap();
-        ("Was braucht ihr?", col()
+        (messages::desktop_settings_choose_areas(), col()
             .min_h(0.0)
             .max_h((height - 150.0).max(0.0))
             .shrink()
@@ -524,7 +524,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(super::areas::view(state, data, false))
             .child(row().w_full().justify_end().gap(8.0)
-                .child(primary(state, "areas-done", "Fertig", 90.0, State::close_settings))))
+                .child(primary(state, "areas-done", messages::settings_areas_done(), 90.0, State::close_settings))))
     } else {
         (messages::settings_title(), content)
     };
@@ -549,7 +549,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .child(label(title, PANEL, text_1()).grow(1.0))
             .child(round(
                 "settings-close",
-                "Schließen",
+                messages::common_close(),
                 &icons::CLOSE,
                 State::close_settings,
             )),
