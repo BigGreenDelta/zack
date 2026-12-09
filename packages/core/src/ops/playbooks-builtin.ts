@@ -1,3 +1,4 @@
+import { type Language, type PlainKey, t } from "@zack/i18n";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { PlaybookStep } from "../db/schema.ts";
 import * as schema from "../db/schema.ts";
@@ -15,70 +16,85 @@ export type BuiltInPlaybook = {
   notice: string | null;
 };
 
-/**
- * The nine built-in validation playbooks shipped with Zack.
- * Each playbook defines a concrete recipe that turns into real Zack tasks
- * when an experiment starts.
- */
-export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
+type BuiltInStepDef = {
+  titleKey: PlainKey;
+  bodyKey: PlainKey;
+  weight: PlaybookStep["weight"];
+  defaultAssignee: PlaybookStep["defaultAssignee"];
+  dayOffset: number;
+};
+
+type BuiltInPlaybookDef = {
+  slug: string;
+  nameKey: PlainKey;
+  whenToUseKey: PlainKey;
+  hypothesisTemplateKey: PlainKey;
+  metricKey: PlainKey;
+  defaultThresholdKey: PlainKey;
+  typicalDurationDays: number;
+  durationLabelKey: PlainKey;
+  noticeKey: PlainKey | null;
+  steps: readonly BuiltInStepDef[];
+};
+
+const builtInPlaybookDefs: readonly BuiltInPlaybookDef[] = [
   {
     slug: "grundausstattung",
-    name: "Grundausstattung",
-    whenToUse:
-      "Wenn eine Idee eine echte Außenfläche braucht: Domain, Landingpage, Kontakt, Analyse, Warteliste und Rechtstexte.",
-    hypothesisTemplate:
-      "Mindestens 100 % der Basisseite inklusive Preis, Warteliste und Rechtstexten sind innerhalb von 2 Tagen live.",
-    metric: "Vollständige Checkliste und funktionierender Double-Opt-in-Test",
-    defaultThreshold: "Alle 6 Bausteine live und Ende-zu-Ende getestet",
+    nameKey: "serverPlaybooks.grundausstattung.name",
+    whenToUseKey: "serverPlaybooks.grundausstattung.whenToUse",
+    hypothesisTemplateKey:
+      "serverPlaybooks.grundausstattung.hypothesisTemplate",
+    metricKey: "serverPlaybooks.grundausstattung.metric",
+    defaultThresholdKey: "serverPlaybooks.grundausstattung.defaultThreshold",
     typicalDurationDays: 3,
-    durationLabel: "2–3 Tage",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.grundausstattung.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "Domain-Vorschläge prüfen und freie .de/.com-Optionen listen",
-        body: "5–8 kurze, aussprechbare Domains prüfen, Markenkonflikte grob abklopfen und Favoriten markieren.",
+        titleKey: "serverPlaybooks.grundausstattung.step1.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step1.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "Domain kaufen und DNS auf die Zielseite schalten",
-        body: "Favorisierte Domain registrieren und DNS-Einträge inklusive TLS aktivieren.",
+        titleKey: "serverPlaybooks.grundausstattung.step2.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step2.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 1,
       },
       {
-        title: "Landingpage mit klarer Headline, Preis und einem CTA bauen",
-        body: "Nutzenversprechen, konkreten Preis und genau eine Handlungsaufforderung umsetzen.",
+        titleKey: "serverPlaybooks.grundausstattung.step3.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step3.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 1,
       },
       {
-        title: "Kontaktadresse und cookiefreie Analyse einrichten",
-        body: "E-Mail-Weiterleitung einrichten und datenschutzfreundliche Seitenmessung ohne Cookie-Banner einbinden.",
+        titleKey: "serverPlaybooks.grundausstattung.step4.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step4.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 1,
       },
       {
-        title: "Warteliste mit Double-Opt-in anschließen",
-        body: "Anmeldeformular mit Bestätigungsmail einrichten und einmal selbst komplett durchtesten.",
+        titleKey: "serverPlaybooks.grundausstattung.step5.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step5.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 2,
       },
       {
-        title: "Impressum und Datenschutzerklärung aus Firmenvorlagen einfügen",
-        body: "Standard-Rechtstexte einsetzen, Kontaktdaten prüfen und auf der Seite verlinken.",
+        titleKey: "serverPlaybooks.grundausstattung.step6.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step6.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 2,
       },
       {
-        title: "Texte, Preis und Rechtstexte final freigeben",
-        body: "Headline, Preisangabe, CTA und Pflichtangaben gegenlesen und für den Test freigeben.",
+        titleKey: "serverPlaybooks.grundausstattung.step7.title",
+        bodyKey: "serverPlaybooks.grundausstattung.step7.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 2,
@@ -87,44 +103,41 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "markt-wettbewerbscheck",
-    name: "Markt- und Wettbewerbscheck",
-    whenToUse:
-      "Ganz am Anfang einer Idee, bevor Zeit in Gespräche, Seiten oder Prototypen fließt.",
-    hypothesisTemplate:
-      "Mindestens 5 zahlende Lösungen oder Workarounds zeigen klaren Bedarf und mindestens einen wiederkehrenden Schmerzpunkt in Bewertungen.",
-    metric:
-      "Anzahl belegter Wettbewerber mit Preisen und wiederkehrenden Beschwerden",
-    defaultThreshold:
-      "Belege für bestehende Ausgaben oder Zeitaufwand plus mindestens ein scharfer ungelöster Schmerzpunkt",
+    nameKey: "serverPlaybooks.marktWettbewerbscheck.name",
+    whenToUseKey: "serverPlaybooks.marktWettbewerbscheck.whenToUse",
+    hypothesisTemplateKey:
+      "serverPlaybooks.marktWettbewerbscheck.hypothesisTemplate",
+    metricKey: "serverPlaybooks.marktWettbewerbscheck.metric",
+    defaultThresholdKey:
+      "serverPlaybooks.marktWettbewerbscheck.defaultThreshold",
     typicalDurationDays: 1,
-    durationLabel: "2–4 Stunden",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.marktWettbewerbscheck.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "5–10 Wettbewerber und Workarounds mit Preisen erfassen",
-        body: "Direkte Tools, Excel-Workarounds und Dienstleister samt Preismodell als Belege festhalten.",
+        titleKey: "serverPlaybooks.marktWettbewerbscheck.step1.title",
+        bodyKey: "serverPlaybooks.marktWettbewerbscheck.step1.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "Wiederkehrende Beschwerden in Reviews und Foren sammeln",
-        body: "Negative Bewertungen (G2, OMR, Foren, App-Stores) nach konkreten Schmerzpunkten auswerten.",
+        titleKey: "serverPlaybooks.marktWettbewerbscheck.step2.title",
+        bodyKey: "serverPlaybooks.marktWettbewerbscheck.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title:
-          "Suchnachfrage und offensichtliche Rechts- oder Plattformhürden prüfen",
-        body: "Typische Suchbegriffe, regulatorische Auflagen (DSGVO, Branchenrecht) und API-Abhängigkeiten prüfen.",
+        titleKey: "serverPlaybooks.marktWettbewerbscheck.step3.title",
+        bodyKey: "serverPlaybooks.marktWettbewerbscheck.step3.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "15-Minuten-Review: Keil und riskanteste Annahme benennen",
-        body: "Recherche durchgehen, unseren schärfsten Einstiegspunkt formulieren und die riskanteste Annahme festlegen.",
+        titleKey: "serverPlaybooks.marktWettbewerbscheck.step4.title",
+        bodyKey: "serverPlaybooks.marktWettbewerbscheck.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 1,
@@ -133,42 +146,39 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "bekannte-fragen",
-    name: "Bekannte fragen",
-    whenToUse:
-      "Um schnell herauszufinden, ob die Zielgruppe das Problem im Alltag wirklich hat und schon Zeit oder Geld investiert.",
-    hypothesisTemplate:
-      "Mindestens 6 von 10 passenden Kontakten schildern ein wiederkehrendes Problem mit Workaround und mindestens 3 machen einen konkreten nächsten Schritt fest.",
-    metric: "Anteil bestätigter Problemfälle und konkreter Zusagen (Einsatz)",
-    defaultThreshold:
-      "Mindestens 6 von 10 mit wiederkehrendem Problem/Workaround und mindestens 3 echte Zusagen",
+    nameKey: "serverPlaybooks.bekannteFragen.name",
+    whenToUseKey: "serverPlaybooks.bekannteFragen.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.bekannteFragen.hypothesisTemplate",
+    metricKey: "serverPlaybooks.bekannteFragen.metric",
+    defaultThresholdKey: "serverPlaybooks.bekannteFragen.defaultThreshold",
     typicalDurationDays: 7,
-    durationLabel: "5–10 Tage",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.bekannteFragen.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "20 passende Kontakte aus dem eigenen Netzwerk zusammenstellen",
-        body: "Personen auflisten, die das Problem selbst haben – keine höflichen Freunde außerhalb der Zielgruppe.",
+        titleKey: "serverPlaybooks.bekannteFragen.step1.title",
+        bodyKey: "serverPlaybooks.bekannteFragen.step1.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 0,
       },
       {
-        title: "Kurzen Gesprächsleitfaden ohne Pitch vorbereiten",
-        body: "5 Fragen zum letzten konkreten Vorfall: Was ist passiert? Wie wurde es gelöst? Was hat es gekostet?",
+        titleKey: "serverPlaybooks.bekannteFragen.step2.title",
+        bodyKey: "serverPlaybooks.bekannteFragen.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "8–10 kurze Gespräche führen (nicht pitchen)",
-        body: "15 Minuten zuhören, wie sie das Problem zuletzt gelöst haben. Am Ende um einen konkreten nächsten Schritt bitten.",
+        titleKey: "serverPlaybooks.bekannteFragen.step3.title",
+        bodyKey: "serverPlaybooks.bekannteFragen.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 5,
       },
       {
-        title: "Jedes Gespräch als Beleg mit Stärke erfassen und auswerten",
-        body: "Klare Trennung zwischen netter Meinung und echtem Einsatz (Termin, Daten, Intro, Pilot-Zusage).",
+        titleKey: "serverPlaybooks.bekannteFragen.step4.title",
+        bodyKey: "serverPlaybooks.bekannteFragen.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 7,
@@ -177,50 +187,46 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "landingpage-test",
-    name: "Landingpage-Test",
-    whenToUse:
-      "Wenn das Problem verstanden ist und geprüft werden soll, ob Fremde beim echten Preis aktiv reagieren.",
-    hypothesisTemplate:
-      "Mindestens 5 % von 250 gezielten Kalt-Besuchern (15 % warm) bestätigen die Anmeldung und mindestens 20 % antworten auf die persönliche Rückfrage.",
-    metric: "Double-Opt-in-Anmelderate und Antwortrate auf 24h-Rückfrage",
-    defaultThreshold:
-      "Mindestens 5 % bestätigte Anmeldungen (kalt) bzw. 15 % (warm) und >= 20 % Antworten",
+    nameKey: "serverPlaybooks.landingpageTest.name",
+    whenToUseKey: "serverPlaybooks.landingpageTest.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.landingpageTest.hypothesisTemplate",
+    metricKey: "serverPlaybooks.landingpageTest.metric",
+    defaultThresholdKey: "serverPlaybooks.landingpageTest.defaultThreshold",
     typicalDurationDays: 10,
-    durationLabel: "7–14 Tage",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.landingpageTest.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "Hypothese, Preisanker und Zielgruppe vorab festschreiben",
-        body: "Sichtbaren Preis und genau einen Call-to-Action festlegen, bevor die Seite gebaut wird.",
+        titleKey: "serverPlaybooks.landingpageTest.step1.title",
+        bodyKey: "serverPlaybooks.landingpageTest.step1.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 0,
       },
       {
-        title: "Grundausstattung für die Test-Landingpage aufsetzen",
-        body: "Domain, Seite mit Preis, Double-Opt-in-Warteliste, cookiefreie Messung und Rechtstexte live stellen.",
+        titleKey: "serverPlaybooks.landingpageTest.step2.title",
+        bodyKey: "serverPlaybooks.landingpageTest.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 2,
       },
       {
-        title: "Mindestens 250 gezielte Besucher auf die Seite bringen",
-        body: "Über passende Kanäle (Suchanzeigen, Fachgruppen, Netzwerk) gezielten Traffic steuern.",
+        titleKey: "serverPlaybooks.landingpageTest.step3.title",
+        bodyKey: "serverPlaybooks.landingpageTest.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 7,
       },
       {
-        title:
-          "Jeder bestätigten Anmeldung innerhalb von 24 Stunden persönlich schreiben",
-        body: "Eine kurze Frage zum konkreten Auslöser stellen und Antworten als Belege (Einsatz) festhalten.",
+        titleKey: "serverPlaybooks.landingpageTest.step4.title",
+        bodyKey: "serverPlaybooks.landingpageTest.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 9,
       },
       {
-        title: "Besucher, Bestätigungen und Antworten gegen Schwelle auswerten",
-        body: "Zahlen als Beleg eintragen und Experiment abschließen.",
+        titleKey: "serverPlaybooks.landingpageTest.step5.title",
+        bodyKey: "serverPlaybooks.landingpageTest.step5.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 10,
@@ -229,44 +235,40 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "anzeigen-preistest",
-    name: "Anzeigen- und Preistest",
-    whenToUse:
-      "Um Zahlungsbereitschaft und verschiedene Botschaften mit festem kleinem Budget messbar zu vergleichen.",
-    hypothesisTemplate:
-      "Mindestens 3,5 % CTR bei Suchanzeigen (0,45 % LinkedIn), mindestens 3 % klicken auf „Pilot anfragen“ am echten Preis und 20 % füllen die 3 Fragen aus.",
-    metric: "Anzeigen-CTR, Preis-CTA-Klickrate und ausgefüllte 3-Fragen-Quote",
-    defaultThreshold:
-      "Suche CTR >= 3,5 % (LinkedIn >= 0,45 %), CTA >= 3 %, Fragen >= 20 %",
+    nameKey: "serverPlaybooks.anzeigenPreistest.name",
+    whenToUseKey: "serverPlaybooks.anzeigenPreistest.whenToUse",
+    hypothesisTemplateKey:
+      "serverPlaybooks.anzeigenPreistest.hypothesisTemplate",
+    metricKey: "serverPlaybooks.anzeigenPreistest.metric",
+    defaultThresholdKey: "serverPlaybooks.anzeigenPreistest.defaultThreshold",
     typicalDurationDays: 10,
-    durationLabel: "7–14 Tage",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.anzeigenPreistest.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "2–3 Anzeigen-Winkel und festes Testbudget festlegen",
-        body: "Unterschiedliche Schmerzpunkte formulieren und ein hartes Budgetlimit vorab definieren.",
+        titleKey: "serverPlaybooks.anzeigenPreistest.step1.title",
+        bodyKey: "serverPlaybooks.anzeigenPreistest.step1.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title:
-          "Preisseite mit „Pilot anfragen“, ehrlicher Auflösung und 3 Fragen bauen",
-        body: "Nach Klick auf den echten Preis offen sagen, dass wir im Pilotaufbau sind, und 3 kurze Fragen stellen.",
+        titleKey: "serverPlaybooks.anzeigenPreistest.step2.title",
+        bodyKey: "serverPlaybooks.anzeigenPreistest.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 2,
       },
       {
-        title: "Kampagne mit Budgetdeckel starten und Tracking prüfen",
-        body: "Anzeigen live schalten, Klicks und Ereignisse sauber verifizieren.",
+        titleKey: "serverPlaybooks.anzeigenPreistest.step3.title",
+        bodyKey: "serverPlaybooks.anzeigenPreistest.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 3,
       },
       {
-        title:
-          "Kampagne nach Ablauf stoppen und Kennzahlen als Belege eintragen",
-        body: "CTR, CTA-Rate und Antworten je Winkel vergleichen und Ergebnis bewerten.",
+        titleKey: "serverPlaybooks.anzeigenPreistest.step4.title",
+        bodyKey: "serverPlaybooks.anzeigenPreistest.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 10,
@@ -275,51 +277,46 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "email-outreach",
-    name: "E-Mail-Outreach",
-    whenToUse:
-      "Für präzise Ansprache von Kontakten mit Einwilligung, Bestandskunden, warmem Netzwerk oder zulässigen Märkten.",
-    hypothesisTemplate:
-      "Mindestens 5 % der angeschriebenen Kontakte antworten positiv auf unsere kurze Klartext-Mail.",
-    metric: "Anteil positiver Antworten je Versandwelle",
-    defaultThreshold: "Mindestens 5 % positive Antworten",
+    nameKey: "serverPlaybooks.emailOutreach.name",
+    whenToUseKey: "serverPlaybooks.emailOutreach.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.emailOutreach.hypothesisTemplate",
+    metricKey: "serverPlaybooks.emailOutreach.metric",
+    defaultThresholdKey: "serverPlaybooks.emailOutreach.defaultThreshold",
     typicalDurationDays: 12,
-    durationLabel: "10–14 Tage",
-    notice:
-      "Hinweis: In Deutschland ist Werbe-E-Mail ohne vorherige Einwilligung unzulässig, auch im B2B (UWG § 7); Direktnachrichten auf LinkedIn oder XING gelten ebenso. Nutze diese Vorlage nur für Personen mit Einwilligung, Bestandskunden, dein warmes Netzwerk oder Märkte, in denen es zulässig ist. Allgemeine Information, keine Rechtsberatung.",
+    durationLabelKey: "serverPlaybooks.emailOutreach.durationLabel",
+    noticeKey: "serverPlaybooks.emailOutreach.notice",
     steps: [
       {
-        title:
-          "Kleine, präzise Empfängerliste mit zulässiger Grundlage zusammenstellen",
-        body: "25–60 Kontakte (Einwilligung, Bestandskunden, warmes Netzwerk oder zulässiger Markt) sauber prüfen.",
+        titleKey: "serverPlaybooks.emailOutreach.step1.title",
+        bodyKey: "serverPlaybooks.emailOutreach.step1.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 0,
       },
       {
-        title:
-          "Eine kurze Klartext-Mail mit genau einer Frage und zwei Follow-ups entwerfen",
-        body: "Kein HTML-Newsletter, kein Pitch-Roman – ein konkreter Anlass und eine leicht beantwortbare Frage.",
+        titleKey: "serverPlaybooks.emailOutreach.step2.title",
+        bodyKey: "serverPlaybooks.emailOutreach.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 1,
       },
       {
-        title: "Erstversand freigeben und abschicken",
-        body: "Nachricht prüfen, persönlich versenden und Versandzeitpunkt festhalten.",
+        titleKey: "serverPlaybooks.emailOutreach.step3.title",
+        bodyKey: "serverPlaybooks.emailOutreach.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 2,
       },
       {
-        title: "Zwei Follow-ups im Abstand von 3–4 Tagen senden",
-        body: "Kurz nachfassen bei allen, die noch nicht geantwortet haben.",
+        titleKey: "serverPlaybooks.emailOutreach.step4.title",
+        bodyKey: "serverPlaybooks.emailOutreach.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 8,
       },
       {
-        title: "Antworten kategorisieren und als Belege dokumentieren",
-        body: "Positive Rückmeldungen, Einwände und gebuchte Termine mit Stärke erfassen.",
+        titleKey: "serverPlaybooks.emailOutreach.step5.title",
+        bodyKey: "serverPlaybooks.emailOutreach.step5.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 12,
@@ -328,44 +325,39 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "cold-calling-b2b",
-    name: "Cold Calling (B2B)",
-    whenToUse:
-      "Um im B2B innerhalb weniger Tage direktes, ungefiltertes Feedback von Entscheidern zu bekommen.",
-    hypothesisTemplate:
-      "Mindestens 10 echte Gespräche und 3 gebuchte Folgetermine je 100–150 Wählversuche.",
-    metric: "Echte Gespräche und gebuchte Folgetermine je 100–150 Anrufe",
-    defaultThreshold:
-      "Mindestens 10 echte Gespräche und 3 gebuchte Folgetermine je 100–150 Wählversuche",
+    nameKey: "serverPlaybooks.coldCallingB2b.name",
+    whenToUseKey: "serverPlaybooks.coldCallingB2b.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.coldCallingB2b.hypothesisTemplate",
+    metricKey: "serverPlaybooks.coldCallingB2b.metric",
+    defaultThresholdKey: "serverPlaybooks.coldCallingB2b.defaultThreshold",
     typicalDurationDays: 4,
-    durationLabel: "3–5 Tage",
-    notice:
-      "Hinweis: Anrufe bei Verbrauchern erfordern eine Einwilligung; Anrufe im B2B erfordern einen konkreten, dokumentierten Anlass für ein mutmaßliches Interesse (UWG § 7). Allgemeine Information, keine Rechtsberatung.",
+    durationLabelKey: "serverPlaybooks.coldCallingB2b.durationLabel",
+    noticeKey: "serverPlaybooks.coldCallingB2b.notice",
     steps: [
       {
-        title: "50–100 Zielunternehmen mit dokumentiertem Anlass recherchieren",
-        body: "Für jedes Unternehmen konkret notieren, warum gerade dort ein mutmaßliches Interesse besteht.",
+        titleKey: "serverPlaybooks.coldCallingB2b.step1.title",
+        bodyKey: "serverPlaybooks.coldCallingB2b.step1.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "Problem-first-Opener und Einwand-Notizen vorbereiten",
-        body: "Kurzer Gesprächseinstieg über das konkrete Problem statt Produktpitch.",
+        titleKey: "serverPlaybooks.coldCallingB2b.step2.title",
+        bodyKey: "serverPlaybooks.coldCallingB2b.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title:
-          "2–3 fokussierte Anrufblöcke durchführen und jedes Gespräch loggen",
-        body: "Feste 90-Minuten-Blöcke telefonieren; Ergebnis, Zitat und Folgeschritt direkt notieren.",
+        titleKey: "serverPlaybooks.coldCallingB2b.step3.title",
+        bodyKey: "serverPlaybooks.coldCallingB2b.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 3,
       },
       {
-        title: "Gesprächszahlen und Folgetermine als Belege auswerten",
-        body: "Wählversuche, echte Gespräche und gebuchte Termine gegen die Schwelle legen.",
+        titleKey: "serverPlaybooks.coldCallingB2b.step4.title",
+        bodyKey: "serverPlaybooks.coldCallingB2b.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 4,
@@ -374,43 +366,39 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "prototyp-48h",
-    name: "Prototyp in 48 Stunden",
-    whenToUse:
-      "Wenn die Nachfrage belegt ist oder eine riskante technische Machbarkeitsfrage im Mittelpunkt steht.",
-    hypothesisTemplate:
-      "Der Prototyp läuft innerhalb von 48 Stunden und mindestens 2 von 5 Live-Demos führen zu bezahltem Pilot, unterschriebenem LOI oder echten Kundendaten.",
-    metric:
-      "Machbarkeit in der Zeitbox und verbindliche Zusagen nach Live-Demos",
-    defaultThreshold:
-      "Läuft in 48 h und >= 2 von 5 Demos führen zu bezahltem Pilot, LOI oder echten Daten",
+    nameKey: "serverPlaybooks.prototyp48h.name",
+    whenToUseKey: "serverPlaybooks.prototyp48h.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.prototyp48h.hypothesisTemplate",
+    metricKey: "serverPlaybooks.prototyp48h.metric",
+    defaultThresholdKey: "serverPlaybooks.prototyp48h.defaultThreshold",
     typicalDurationDays: 5,
-    durationLabel: "3–5 Tage (max. 2 Tage Code)",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.prototyp48h.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title: "Genau einen Screen oder das riskanteste Technikstück abgrenzen",
-        body: "Alles weglassen, was nicht direkt die Kernannahme testet (kein Auth, kein Billing, kein Feinschliff).",
+        titleKey: "serverPlaybooks.prototyp48h.step1.title",
+        bodyKey: "serverPlaybooks.prototyp48h.step1.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 0,
       },
       {
-        title: "Prototyp innerhalb der 48-Stunden-Zeitbox bauen",
-        body: "Fokussierte Umsetzung mit Agent-Unterstützung; nach 48 Stunden harter Baustopp.",
+        titleKey: "serverPlaybooks.prototyp48h.step2.title",
+        bodyKey: "serverPlaybooks.prototyp48h.step2.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 2,
       },
       {
-        title: "Live-Demos mit 5–8 passenden Personen durchführen",
-        body: "Echt durchspielen statt Folien zeigen und jede Demo mit einer konkreten Bitte beenden.",
+        titleKey: "serverPlaybooks.prototyp48h.step3.title",
+        bodyKey: "serverPlaybooks.prototyp48h.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 4,
       },
       {
-        title: "Demo-Zusagen und technische Befunde als Belege festhalten",
-        body: "Trennen zwischen Lob (Meinung) und echtem Einsatz (Pilot, LOI, echte Daten).",
+        titleKey: "serverPlaybooks.prototyp48h.step4.title",
+        bodyKey: "serverPlaybooks.prototyp48h.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 5,
@@ -419,50 +407,46 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
   },
   {
     slug: "vorverkauf-pilot",
-    name: "Vorverkauf / Pilot",
-    whenToUse:
-      "Der härteste Test vor dem vollen Produktbau: zahlen echte Kunden und nutzen sie die Lösung wiederholt?",
-    hypothesisTemplate:
-      "Mindestens 3 zahlende Pilotkunden nutzen die Lösung aktiv über zwei Runden und wollen zum vollen Preis weitermachen.",
-    metric: "Zahlende Pilotkunden mit Nutzung über zwei Runden",
-    defaultThreshold:
-      "Mindestens 3 zahlende Kunden, die es über zwei Runden aktiv nutzen",
+    nameKey: "serverPlaybooks.vorverkaufPilot.name",
+    whenToUseKey: "serverPlaybooks.vorverkaufPilot.whenToUse",
+    hypothesisTemplateKey: "serverPlaybooks.vorverkaufPilot.hypothesisTemplate",
+    metricKey: "serverPlaybooks.vorverkaufPilot.metric",
+    defaultThresholdKey: "serverPlaybooks.vorverkaufPilot.defaultThreshold",
     typicalDurationDays: 21,
-    durationLabel: "2–4 Wochen",
-    notice: null,
+    durationLabelKey: "serverPlaybooks.vorverkaufPilot.durationLabel",
+    noticeKey: null,
     steps: [
       {
-        title:
-          "Einseitiges Pilotangebot mit klarem Preis und Lieferumfang schreiben",
-        body: "Leistung, Laufzeit, Preis und Erfolgskriterium auf eine Seite bringen.",
+        titleKey: "serverPlaybooks.vorverkaufPilot.step1.title",
+        bodyKey: "serverPlaybooks.vorverkaufPilot.step1.body",
         weight: "easy",
         defaultAssignee: "agent",
         dayOffset: 0,
       },
       {
-        title: "3–5 Pilotkunden verbindlich abschließen",
-        body: "Angebot vorlegen und schriftliche Zusage oder Anzahlung einsammeln (Beleg: Einsatz).",
+        titleKey: "serverPlaybooks.vorverkaufPilot.step2.title",
+        bodyKey: "serverPlaybooks.vorverkaufPilot.step2.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 5,
       },
       {
-        title: "Runde 1 von Hand oder mit Skripten liefern",
-        body: "Ergebnis sauber ausliefern und tatsächliche Nutzung sowie Reibungspunkte protokollieren.",
+        titleKey: "serverPlaybooks.vorverkaufPilot.step3.title",
+        bodyKey: "serverPlaybooks.vorverkaufPilot.step3.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 12,
       },
       {
-        title: "Runde 2 liefern und nach Verlängerung zum vollen Preis fragen",
-        body: "Nach der zweiten Nutzung aktiv um Fortsetzung zum regulären Preis bitten.",
+        titleKey: "serverPlaybooks.vorverkaufPilot.step4.title",
+        bodyKey: "serverPlaybooks.vorverkaufPilot.step4.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 19,
       },
       {
-        title: "Pilot-Zahlen als Belege sichern und Bau-Entscheidung treffen",
-        body: "Zahlende Kunden, Wiedernutzung und Weiterführung festhalten und Idee entscheiden.",
+        titleKey: "serverPlaybooks.vorverkaufPilot.step5.title",
+        bodyKey: "serverPlaybooks.vorverkaufPilot.step5.body",
         weight: "hard",
         defaultAssignee: "owner",
         dayOffset: 21,
@@ -470,6 +454,124 @@ export const builtInPlaybooks: readonly BuiltInPlaybook[] = [
     ],
   },
 ];
+
+const builtInPlaybookDefBySlug = new Map(
+  builtInPlaybookDefs.map((def) => [def.slug, def]),
+);
+
+function renderBuiltInPlaybook(
+  def: BuiltInPlaybookDef,
+  language: Language,
+): BuiltInPlaybook {
+  return {
+    slug: def.slug,
+    name: t(language, def.nameKey),
+    whenToUse: t(language, def.whenToUseKey),
+    hypothesisTemplate: t(language, def.hypothesisTemplateKey),
+    metric: t(language, def.metricKey),
+    defaultThreshold: t(language, def.defaultThresholdKey),
+    typicalDurationDays: def.typicalDurationDays,
+    durationLabel: t(language, def.durationLabelKey),
+    notice: def.noticeKey ? t(language, def.noticeKey) : null,
+    steps: def.steps.map((step) => ({
+      title: t(language, step.titleKey),
+      body: t(language, step.bodyKey),
+      weight: step.weight,
+      defaultAssignee: step.defaultAssignee,
+      dayOffset: step.dayOffset,
+    })),
+  };
+}
+
+/** One built-in playbook rendered from the shared catalogue in `language`. */
+export function builtInPlaybookIn(
+  slug: string,
+  language: Language,
+): BuiltInPlaybook | null {
+  const def = builtInPlaybookDefBySlug.get(slug);
+  return def ? renderBuiltInPlaybook(def, language) : null;
+}
+
+/** All nine built-in validation playbooks rendered in `language`. */
+export function builtInPlaybooksIn(language: Language): BuiltInPlaybook[] {
+  return builtInPlaybookDefs.map((def) => renderBuiltInPlaybook(def, language));
+}
+
+/**
+ * Resolves untouched built-in playbook fields and steps into `language` while
+ * preserving any custom text a person edited onto the playbook row.
+ */
+export function resolvePlaybookForLanguage<
+  T extends Pick<
+    BuiltInPlaybook,
+    | "slug"
+    | "name"
+    | "whenToUse"
+    | "hypothesisTemplate"
+    | "metric"
+    | "defaultThreshold"
+    | "durationLabel"
+    | "steps"
+    | "notice"
+  > & { builtIn?: boolean },
+>(pb: T, language: Language): T {
+  if (!pb.builtIn) return pb;
+  const de = builtInPlaybookIn(pb.slug, "de");
+  const en = builtInPlaybookIn(pb.slug, "en");
+  const target = builtInPlaybookIn(pb.slug, language);
+  if (!de || !en || !target) return pb;
+
+  const pick = <V extends string | null | undefined>(
+    current: V,
+    deVal: V,
+    enVal: V,
+    targetVal: V,
+  ): V => (current === deVal || current === enVal ? targetVal : current);
+
+  return {
+    ...pb,
+    name: pick(pb.name, de.name, en.name, target.name),
+    whenToUse: pick(pb.whenToUse, de.whenToUse, en.whenToUse, target.whenToUse),
+    hypothesisTemplate: pick(
+      pb.hypothesisTemplate,
+      de.hypothesisTemplate,
+      en.hypothesisTemplate,
+      target.hypothesisTemplate,
+    ),
+    metric: pick(pb.metric, de.metric, en.metric, target.metric),
+    defaultThreshold: pick(
+      pb.defaultThreshold,
+      de.defaultThreshold,
+      en.defaultThreshold,
+      target.defaultThreshold,
+    ),
+    durationLabel: pick(
+      pb.durationLabel,
+      de.durationLabel,
+      en.durationLabel,
+      target.durationLabel,
+    ),
+    notice: pick(pb.notice, de.notice, en.notice, target.notice),
+    steps: pb.steps.map((step, index) => {
+      const deStep = de.steps[index];
+      const enStep = en.steps[index];
+      const targetStep = target.steps[index];
+      if (!deStep || !enStep || !targetStep) return step;
+      return {
+        ...step,
+        title: pick(step.title, deStep.title, enStep.title, targetStep.title),
+        body: pick(step.body, deStep.body, enStep.body, targetStep.body),
+      };
+    }),
+  };
+}
+
+/**
+ * The nine built-in validation playbooks shipped with Zack (canonical German
+ * seed rows for database installation).
+ */
+export const builtInPlaybooks: readonly BuiltInPlaybook[] =
+  builtInPlaybooksIn("de");
 
 /**
  * Installs the nine built-in validation playbooks idempotently right after

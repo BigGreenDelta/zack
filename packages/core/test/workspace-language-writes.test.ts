@@ -10,6 +10,7 @@ import {
   schema,
 } from "../src/index.ts";
 import { receiveMeeting } from "../src/meetings/arrive.ts";
+import { builtInPlaybookIn } from "../src/ops/playbooks-builtin.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor;
@@ -35,6 +36,7 @@ beforeAll(async () => {
   owner = await provisionActor(database.db, first);
   member = await provisionActor(database.db, second);
   await callOp(ctx(owner), "area.set", { area: "meetings", enabled: true });
+  await callOp(ctx(owner), "area.set", { area: "ideas", enabled: true });
 }, 30_000);
 
 afterAll(async () => {
@@ -191,5 +193,120 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
     );
     expect(sourceRow.text).toContain("## Transcript\nHello");
     expect(sourceRow.text).toContain("## Notes\nPoint 1");
+  });
+
+  it("writes built-in playbook copies, experiments and generated step tasks in workspaceLanguage", async () => {
+    const dePb = builtInPlaybookIn("markt-wettbewerbscheck", "de");
+    const enPb = builtInPlaybookIn("markt-wettbewerbscheck", "en");
+    if (!dePb || !enPb) throw new Error("missing built-in playbook");
+
+    // 1. German workspace with an English-language actor -> byte-identical German stored records.
+    await callOp(ctx(owner), "language.set", {
+      language: "de",
+      workspace: true,
+    });
+    await callOp(ctx(owner), "language.set", { language: "en" });
+
+    const copiedDe = await callOp(ctx(owner), "playbook.copy", {
+      slug: "markt-wettbewerbscheck",
+      newSlug: "markt-check-de-kopie",
+    });
+    expect(copiedDe.name).toBe(`${dePb.name} (Kopie)`);
+    expect(copiedDe.whenToUse).toBe(dePb.whenToUse);
+    expect(copiedDe.hypothesisTemplate).toBe(dePb.hypothesisTemplate);
+    expect(copiedDe.metric).toBe(dePb.metric);
+    expect(copiedDe.defaultThreshold).toBe(dePb.defaultThreshold);
+    expect(copiedDe.durationLabel).toBe(dePb.durationLabel);
+    expect(copiedDe.steps).toEqual(dePb.steps);
+
+    const ideaDe = await callOp(ctx(owner), "idea.create", {
+      title: "German workspace idea",
+      briefSolution: "Direct export",
+    });
+    const startedDe = await callOp(ctx(owner), "experiment.start", {
+      id: ideaDe.num,
+      playbook: "markt-wettbewerbscheck",
+    });
+    expect(startedDe.experiment.title).toBe(dePb.name);
+    expect(startedDe.experiment.hypothesis).toBe(dePb.hypothesisTemplate);
+    expect(startedDe.experiment.metric).toBe(dePb.metric);
+    expect(startedDe.experiment.threshold).toBe(dePb.defaultThreshold);
+    expect(startedDe.tasks.map((task) => task.title)).toEqual(
+      dePb.steps.map((step) => step.title),
+    );
+    expect(startedDe.tasks.map((task) => task.body)).toEqual(
+      dePb.steps.map((step) => step.body),
+    );
+
+    const promotedDe = await callOp(ctx(owner), "idea.promote", {
+      id: ideaDe.num,
+      to: "task",
+    });
+    expect(promotedDe.to).toBe("task");
+    if (promotedDe.to === "task") {
+      expect(promotedDe.task.body).toBe(
+        `Lösung: Direct export\nAus Idee I-${ideaDe.num}`,
+      );
+    }
+
+    // 2. English workspace with a German-language actor -> English stored records.
+    await callOp(ctx(owner), "language.set", {
+      language: "en",
+      workspace: true,
+    });
+    await callOp(ctx(owner), "language.set", { language: "de" });
+
+    const copiedEn = await callOp(ctx(owner), "playbook.copy", {
+      slug: "markt-wettbewerbscheck",
+      newSlug: "markt-check-en-copy",
+    });
+    expect(copiedEn.name).toBe(`${enPb.name} (Copy)`);
+    expect(copiedEn.whenToUse).toBe(enPb.whenToUse);
+    expect(copiedEn.hypothesisTemplate).toBe(enPb.hypothesisTemplate);
+    expect(copiedEn.metric).toBe(enPb.metric);
+    expect(copiedEn.defaultThreshold).toBe(enPb.defaultThreshold);
+    expect(copiedEn.durationLabel).toBe(enPb.durationLabel);
+    expect(copiedEn.steps).toEqual(enPb.steps);
+
+    const ideaEn = await callOp(ctx(owner), "idea.create", {
+      title: "English workspace idea",
+      briefSolution: "Direct export",
+    });
+    const startedEn = await callOp(ctx(owner), "experiment.start", {
+      id: ideaEn.num,
+      playbook: "markt-wettbewerbscheck",
+    });
+    expect(startedEn.experiment.title).toBe(enPb.name);
+    expect(startedEn.experiment.hypothesis).toBe(enPb.hypothesisTemplate);
+    expect(startedEn.experiment.metric).toBe(enPb.metric);
+    expect(startedEn.experiment.threshold).toBe(enPb.defaultThreshold);
+    expect(startedEn.tasks.map((task) => task.title)).toEqual(
+      enPb.steps.map((step) => step.title),
+    );
+    expect(startedEn.tasks.map((task) => task.body)).toEqual(
+      enPb.steps.map((step) => step.body),
+    );
+
+    const promotedEn = await callOp(ctx(owner), "idea.promote", {
+      id: ideaEn.num,
+      to: "task",
+    });
+    expect(promotedEn.to).toBe("task");
+    if (promotedEn.to === "task") {
+      expect(promotedEn.task.body).toBe(
+        `Solution: Direct export\nFrom idea I-${ideaEn.num}`,
+      );
+    }
+
+    // 3. Human edits on a built-in playbook are preserved verbatim.
+    await callOp(ctx(owner), "playbook.update", {
+      slug: "bekannte-fragen",
+      name: "Our own interview script",
+    });
+    const copiedCustom = await callOp(ctx(owner), "playbook.copy", {
+      slug: "bekannte-fragen",
+      newSlug: "custom-interviews",
+    });
+    expect(copiedCustom.name).toBe("Our own interview script (Copy)");
   });
 });

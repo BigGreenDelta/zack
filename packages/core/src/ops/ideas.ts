@@ -18,6 +18,7 @@ import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { languageOfActor, workspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
 import { textLimits } from "../text-limits.ts";
@@ -49,7 +50,10 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { handleBase } from "./people.ts";
-import { builtInPlaybooks } from "./playbooks-builtin.ts";
+import {
+  builtInPlaybooks,
+  resolvePlaybookForLanguage,
+} from "./playbooks-builtin.ts";
 import { createTask } from "./tasks.ts";
 
 export type Idea = typeof s.idea.$inferSelect;
@@ -607,11 +611,14 @@ const ideaUpdate = defineOp({
           waiting.push(key);
         }
       }
+      const wsLanguage = await workspaceLanguage(ctx.db);
       const comment = await ctx.audit.insert("idea_comment", {
         ideaId: currentIdea.id,
         authorId: ctx.actor.id,
         kind: "suggestion",
-        body: `Änderungsvorschlag für ${waiting.join(", ")}`,
+        body: t(wsLanguage, "serverPlaybooks.ideaSuggestionBody", {
+          fields: waiting.join(", "),
+        }),
         patch,
       });
       const recipientId = await resolveHumanRecipient(
@@ -798,11 +805,12 @@ const ideaReopen = defineOp({
       updatedAt: stamp(ctx),
     });
     if (reason) {
+      const wsLanguage = await workspaceLanguage(ctx.db);
       await ctx.audit.insert("idea_comment", {
         ideaId: existing.id,
         authorId: ctx.actor.id,
         kind: "comment",
-        body: `Wieder geöffnet: ${reason}`,
+        body: t(wsLanguage, "serverPlaybooks.ideaReopened", { reason }),
       });
     }
     await clearIdeaInbox(ctx, {
@@ -1115,20 +1123,26 @@ const ideaPromote = defineOp({
               .where(eq(s.project.id, existing.projectId))
           )[0]?.slug
         : undefined;
+      const wsLanguage = await workspaceLanguage(ctx.db);
+      const fromIdea = t(wsLanguage, "serverPlaybooks.ideaPromoteSource", {
+        num: existing.num,
+      });
       const bodyText =
         input.body ??
         (existing.summary || existing.briefSolution || existing.briefProblem
           ? [
               existing.summary,
               existing.briefSolution
-                ? `Lösung: ${existing.briefSolution}`
+                ? t(wsLanguage, "serverPlaybooks.ideaPromoteSolution", {
+                    solution: existing.briefSolution,
+                  })
                 : null,
-              `Aus Idee I-${existing.num}`,
+              fromIdea,
             ]
               .filter(Boolean)
               .join("\n")
               .slice(0, 800)
-          : `Aus Idee I-${existing.num}`);
+          : fromIdea);
       const task = await createTask(ctx, {
         title: (input.title ?? existing.title).slice(0, 120),
         body: bodyText,
@@ -2284,9 +2298,8 @@ async function activateExperiment(
     !overrideWarning &&
     shouldWarnPrototype(assumptionRows, evidenceRows)
   ) {
-    conflict(
-      "Erst prüfen, ob es jemand will? Für diese Idee gibt es noch keinen stützenden Beleg zu „Wollen sie es?“ und die riskanteste Annahme ist nicht technisch. Mit overrideWarning: true kannst du trotzdem starten.",
-    );
+    const actorLanguage = await languageOfActor(ctx.db, ctx.actor);
+    conflict(t(actorLanguage, "serverPlaybooks.prototypeDemandWarning"));
   }
 
   const dueOn =
@@ -2323,8 +2336,10 @@ async function activateExperiment(
   }
 
   // Generate real Zack tasks from playbook steps (state transition above prevents double generation).
+  const wsLanguage = await workspaceLanguage(ctx.db);
+  const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
   const createdTasks: (typeof s.task.$inferSelect)[] = [];
-  if (pb && pb.steps.length > 0) {
+  if (resolvedPb && resolvedPb.steps.length > 0) {
     const ownerId = exp.ownerId ?? ideaRow.ownerId ?? ctx.actor.id;
     const [ownerRow] = ownerId
       ? await ctx.db
@@ -2343,7 +2358,7 @@ async function activateExperiment(
         )[0]?.slug
       : undefined;
 
-    for (const step of pb.steps) {
+    for (const step of resolvedPb.steps) {
       const assignee =
         step.defaultAssignee === "owner"
           ? ownerHandle
@@ -2453,10 +2468,12 @@ const experimentCreate = defineOp({
   async handler(ctx, input) {
     const ideaRow = await getIdea(ctx, input.idea);
     const pb = input.playbook ? await getPlaybook(ctx, input.playbook) : null;
-    const title = input.title ?? pb?.name;
-    const hypothesis = input.hypothesis ?? pb?.hypothesisTemplate;
-    const metric = input.metric ?? pb?.metric;
-    const threshold = input.threshold ?? pb?.defaultThreshold;
+    const wsLanguage = await workspaceLanguage(ctx.db);
+    const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
+    const title = input.title ?? resolvedPb?.name;
+    const hypothesis = input.hypothesis ?? resolvedPb?.hypothesisTemplate;
+    const metric = input.metric ?? resolvedPb?.metric;
+    const threshold = input.threshold ?? resolvedPb?.defaultThreshold;
     if (!title || !hypothesis || !metric || !threshold) {
       validation(
         "Provide a playbook or specify title, hypothesis, metric and threshold.",
@@ -2565,7 +2582,11 @@ const experimentUpdate = defineOp({
       updates.thresholdChangedAt = stamp(ctx);
       updates.thresholdChangedBy = ctx.actor.id;
       updates.thresholdChangeReason =
-        thresholdChangeReason ?? "Schwelle nach Start angepasst";
+        thresholdChangeReason ??
+        t(
+          await workspaceLanguage(ctx.db),
+          "serverPlaybooks.thresholdChangedDefault",
+        );
     }
     const updated = await ctx.audit.update("experiment", existing, updates);
     if (fields.dueOn !== undefined && fields.dueOn !== existing.dueOn) {
@@ -2669,14 +2690,19 @@ const experimentStart = defineOp({
       const { riskiestId } = rankAssumptions(openAssumptions);
       if (riskiestId) assumptionIds = [riskiestId];
     }
+    const wsLanguage = await workspaceLanguage(ctx.db);
+    const resolvedPb = pb ? resolvePlaybookForLanguage(pb, wsLanguage) : null;
     const created = await ctx.audit.insert("experiment", {
       ideaId: ideaRow.id,
       playbookId: pb?.id ?? null,
       playbookSlug: pb?.slug ?? null,
-      title: input.title ?? pb?.name ?? "Experiment",
-      hypothesis: input.hypothesis ?? pb?.hypothesisTemplate ?? "",
-      metric: input.metric ?? pb?.metric ?? "",
-      threshold: input.threshold ?? pb?.defaultThreshold ?? "",
+      title:
+        input.title ??
+        resolvedPb?.name ??
+        t(wsLanguage, "serverPlaybooks.defaultExperimentTitle"),
+      hypothesis: input.hypothesis ?? resolvedPb?.hypothesisTemplate ?? "",
+      metric: input.metric ?? resolvedPb?.metric ?? "",
+      threshold: input.threshold ?? resolvedPb?.defaultThreshold ?? "",
       assumptionIds,
       state: "entwurf",
       dueOn: input.dueOn ?? null,
@@ -3233,6 +3259,7 @@ const playbookCreate = defineOp({
   async handler(ctx, input) {
     human(ctx);
     checkSteps(ctx, input.steps);
+    const wsLanguage = await workspaceLanguage(ctx.db);
     const row = await ctx.audit.insert("playbook", {
       slug: input.slug,
       name: input.name,
@@ -3241,7 +3268,11 @@ const playbookCreate = defineOp({
       metric: input.metric,
       defaultThreshold: input.defaultThreshold,
       typicalDurationDays: input.typicalDurationDays,
-      durationLabel: input.durationLabel ?? `${input.typicalDurationDays} Tage`,
+      durationLabel:
+        input.durationLabel ??
+        t(wsLanguage, "serverPlaybooks.defaultDurationDays", {
+          days: input.typicalDurationDays,
+        }),
       steps: input.steps ?? [],
       notice: input.notice ?? null,
       builtIn: false,
@@ -3295,17 +3326,21 @@ const playbookCopy = defineOp({
   async handler(ctx, { slug: sourceSlug, newSlug, name }) {
     human(ctx);
     const source = await getPlaybook(ctx, sourceSlug);
+    const wsLanguage = await workspaceLanguage(ctx.db);
+    const resolved = resolvePlaybookForLanguage(source, wsLanguage);
     const row = await ctx.audit.insert("playbook", {
       slug: newSlug,
-      name: name ?? `${source.name} (Kopie)`,
-      whenToUse: source.whenToUse,
-      hypothesisTemplate: source.hypothesisTemplate,
-      metric: source.metric,
-      defaultThreshold: source.defaultThreshold,
-      typicalDurationDays: source.typicalDurationDays,
-      durationLabel: source.durationLabel,
-      steps: source.steps,
-      notice: source.notice,
+      name:
+        name ??
+        t(wsLanguage, "serverPlaybooks.copyName", { name: resolved.name }),
+      whenToUse: resolved.whenToUse,
+      hypothesisTemplate: resolved.hypothesisTemplate,
+      metric: resolved.metric,
+      defaultThreshold: resolved.defaultThreshold,
+      typicalDurationDays: resolved.typicalDurationDays,
+      durationLabel: resolved.durationLabel,
+      steps: resolved.steps,
+      notice: resolved.notice,
       builtIn: false,
       creatorId: ctx.actor.id,
       updatedAt: stamp(ctx),
