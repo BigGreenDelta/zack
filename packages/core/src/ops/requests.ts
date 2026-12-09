@@ -35,6 +35,7 @@ import {
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp, idempotencyKey } from "./define.ts";
@@ -798,7 +799,10 @@ const answer = defineOp({
   positional: ["id", "reply"],
   input: z.strictObject({
     id: recordId,
-    reply: line(240, "One option or short free text.").optional(),
+    reply: line(
+      fieldLimits.requestReply,
+      "One option or short free text.",
+    ).optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
     // collection/NAME, as long as key.request allows.
@@ -1791,7 +1795,7 @@ const returnHandoff = defineOp({
   positional: ["id", "reason"],
   input: z.strictObject({
     id: recordId,
-    reason: line(300, "Why you return it."),
+    reason: line(fieldLimits.requestReturnReason, "Why you return it."),
   }),
   async handler(ctx, { id, reason }) {
     const row = await requestById(ctx, id, true);
@@ -2048,7 +2052,10 @@ const stop = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    reason: line(240, "Why it is no longer needed.").optional(),
+    reason: line(
+      fieldLimits.requestStopReason,
+      "Why it is no longer needed.",
+    ).optional(),
   }),
   async handler(ctx, { id, reason }) {
     // A key request is known to its asker by its own id (key.request,
@@ -2181,7 +2188,7 @@ export const capabilityProfile = defineOp({
   input: z.strictObject({
     agent: actorRef,
     description: line(
-      200,
+      fieldLimits.agentProfile,
       "In your own words, what this agent can reach and do.",
     ),
     tags: tagList,

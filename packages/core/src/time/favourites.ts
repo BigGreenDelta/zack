@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { forbidden, found } from "../errors.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { actorRef, projectRef, recordId, taskRef } from "../ops/fields.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { humanActor, settings, subject } from "./access.ts";
 import { description, getEntry } from "./entries.ts";
 import { placement, requirement } from "./mutations.ts";
@@ -265,7 +266,7 @@ const saveFavourite = defineOp({
     label: z
       .string()
       .trim()
-      .max(120)
+      .max(fieldLimits.favouriteLabel)
       .nullable()
       .optional()
       .describe("Optional short label."),

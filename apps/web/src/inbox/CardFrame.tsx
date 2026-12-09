@@ -487,7 +487,7 @@ function ReplyRow({
             disabled={disabled}
             tabIndex={disabled ? -1 : 0}
             {...(secret ? {} : { value })}
-            maxLength={reply.maxLength ?? 240}
+            maxLength={reply.maxLength}
             placeholder={reply.placeholder}
             title={secret ? text.secret : undefined}
             onChange={(event) =>

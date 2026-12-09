@@ -24,7 +24,8 @@ pub fn multiline(value: &TextEdit, key: &str, caption: &str, height: f32) -> El 
 
 /// A message field (comments, answers): Enter sends, Shift+Enter breaks the line, and it
 /// grows with what is typed. Long-form text (a description, a wiki page) uses `multiline`.
-pub fn message(value: &TextEdit, key: &str, caption: &str, height: f32, limit: usize) -> El {
+/// The server never refuses a person's comment for its length, so the field does not cap it.
+pub fn message(value: &TextEdit, key: &str, caption: &str, height: f32) -> El {
     well(
         text_input(value, BODY)
             .key(key)
@@ -36,8 +37,7 @@ pub fn message(value: &TextEdit, key: &str, caption: &str, height: f32, limit: u
             .px(14.0)
             .py(11.0)
             .radius(14.0)
-            .color(text_1())
-            .max_len(limit),
+            .color(text_1()),
     )
 }
 
@@ -160,7 +160,7 @@ pub fn fields(state: &State) -> El {
             let name = format!("Option {}", index + 1);
             options = options.child(
                 input(answer, &format!("compose-option-{index}"), &name, &name)
-                    .max_len(120)
+                    .max_len(crate::text_limits::ANSWER_OPTION)
                     .on_edit(move |state: &mut State| &mut state.compose.answers[index])
                     .on_submit(|state: &mut State, tx| state.create(false, tx)),
             );

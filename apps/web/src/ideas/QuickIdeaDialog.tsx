@@ -1,5 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { inputLimit } from "../lib/limits";
+import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { Dialog } from "../ui/Dialog";
@@ -37,6 +39,7 @@ export function QuickIdeaDialog() {
 }
 
 function QuickIdeaForm({ close }: { close: () => void }) {
+  const me = useMe();
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -90,7 +93,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
       <Input
         ref={titleRef}
         autoFocus
-        maxLength={140}
+        maxLength={inputLimit("ideaTitle", me.kind)}
         placeholder="Idee in einem Satz …"
         value={title}
         onChange={(e) => setTitle(e.target.value)}

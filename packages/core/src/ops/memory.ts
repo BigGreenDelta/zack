@@ -29,6 +29,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
+import { fieldLimits, textLimit } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
@@ -174,7 +175,7 @@ const verlaufFields = {
     .string()
     .trim()
     .min(1)
-    .max(200)
+    .max(fieldLimits.factSource)
     .describe("Z-12, meeting:2026-12-08, a URL."),
   sourceRef: z.string().trim().max(300).optional(),
   quote: z.string().trim().max(500).optional(),
@@ -208,8 +209,8 @@ const docRemember = defineOp({
     const settings = await getMemorySettings(ctx);
     const vis = memoryVisibility(ctx.actor);
     // A person's fact is never refused for its length; an agent's is one fact.
-    const max = 600;
-    if (ctx.actor.kind === "agent" && Array.from(input.text).length > max)
+    const max = textLimit("fact", ctx.actor.kind);
+    if (Array.from(input.text).length > max)
       validation(
         `text too long: ${Array.from(input.text).length}/${max} characters.`,
         "Write one fact per entry.",
@@ -473,6 +474,7 @@ export async function runPlaybook(
     const task = await createTask(ctx, {
       title: step.title,
       body: step.body ?? `Playbook: [[${doc.slug}]]`,
+      fromPlaybook: true,
       project: project.slug,
       weight,
       assignee,

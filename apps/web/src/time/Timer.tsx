@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { OpInput, OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   createContext,
   type FormEvent,
@@ -384,7 +385,7 @@ function StopDescription({
           id={id}
           autoFocus
           required
-          maxLength={600}
+          maxLength={fieldLimits.timeDescription}
           value={description}
           onChange={(event) => setDescription(event.target.value)}
         />
