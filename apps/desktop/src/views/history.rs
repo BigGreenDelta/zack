@@ -1053,6 +1053,17 @@ mod tests {
     }
 
     #[test]
+    fn delegated_summary_uses_the_viewer_language() {
+        let mut entry = event("task.stand", "task", json!({ "num": 7 }));
+        entry.for_owner_id = Some("owner".into());
+        let expected = match crate::i18n::lang() {
+            crate::i18n::Lang::En => "updated the summary · on behalf of their owner",
+            crate::i18n::Lang::De => "hat den Stand aktualisiert · im Auftrag der eigenen Person",
+        };
+        assert_eq!(event_text(&entry, None, &[]), expected);
+    }
+
+    #[test]
     fn describe_resolves_ids_like_the_web() {
         let data = Snapshot {
             actors: vec![Actor {
