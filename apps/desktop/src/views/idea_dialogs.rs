@@ -6,7 +6,7 @@ use crate::{
     },
     ideas::{
         ConcludeExpDraft, DecisionDraft, ExpDialogMode, PlaybookDraft, PlaybookStepDraft,
-        QuickIdeaDraft, RoundDialogDraft, StartDraftConfirm, StartExpDraft,
+        QuickIdeaDraft, StartDraftConfirm, StartExpDraft,
         apply_playbook_to_draft, stage_tone_color,
     },
 };
@@ -28,9 +28,6 @@ pub fn overlays(state: &State, look: Look, size: (f32, f32)) -> Vec<El> {
     }
     if let Some(draft) = &state.ideas.conclude_exp {
         out.push(conclude_experiment_dialog(state, draft, look, size));
-    }
-    if let Some(draft) = &state.ideas.round_dialog {
-        out.push(round_dialog(state, draft, look, size));
     }
     if let Some(draft) = &state.ideas.playbook_dialog {
         out.push(playbook_dialog(state, draft, look, size));
@@ -113,7 +110,7 @@ pub fn dialog_shell(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(body),
     );
-    sheets::scrim(&format!("{key}-overlay"), look).child(
+    sheets::scrim(&format!("{key}-overlay")).child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))
             .center()
@@ -190,7 +187,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
         .gap(12.0)
         .child(
             input(&draft.title, "quick-idea-title", "Idee", "Idee in einem Satz …")
-                .max_len(140)
+                .max_len(crate::text_limits::IDEA_TITLE)
                 .on_edit(|s: &mut State| &mut s.ideas.quick.as_mut().unwrap().title)
                 .on_submit(|s: &mut State, tx| s.submit_quick_idea(true, tx)),
         )
@@ -202,7 +199,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
                 "Wer hat welches Problem? (optional, 1–2 Sätze)",
                 72.0,
             )
-            .max_len(600)
+            .max_len(crate::text_limits::IDEA_SHORT)
             .on_edit(|s: &mut State| &mut s.ideas.quick.as_mut().unwrap().summary),
         );
     if !similar.is_empty() {
@@ -956,63 +953,6 @@ fn conclude_experiment_dialog(
         "Experiment auswerten",
         Some(&draft.title),
         540.0,
-        size,
-        look,
-        body,
-    )
-}
-
-fn round_dialog(state: &State, draft: &RoundDialogDraft, look: Look, size: (f32, f32)) -> El {
-    let body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .child(label("Dauer (Minuten)", EYEBROW, text_3()))
-                        .child(
-                            input(&draft.minutes, "round-minutes", "Dauer", "5")
-                                .on_edit(|s: &mut State| &mut s.ideas.round_dialog.as_mut().unwrap().minutes),
-                        ),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .child(label("Stimmen pro Person", EYEBROW, text_3()))
-                        .child(
-                            input(&draft.votes_each, "round-votes", "Stimmen", "3")
-                                .on_edit(|s: &mut State| &mut s.ideas.round_dialog.as_mut().unwrap().votes_each),
-                        ),
-                ),
-        )
-        .children(error_line(draft.error.as_deref()))
-        .child(
-            row()
-                .w_full()
-                .pt(6.0)
-                .gap(8.0)
-                .justify_end()
-                .center_y()
-                .child(ghost("round-cancel", "Abbrechen", None, |s, tx| {
-                    s.close_idea_dialogs(tx);
-                }))
-                .child(primary(state, "round-start-submit", "Runde starten", 136.0, |s, tx| {
-                    s.start_blind_round(tx);
-                })),
-        );
-    dialog_shell(
-        "round-dialog",
-        "Verdeckte Abstimmung starten",
-        Some("Alle stimmen gleichzeitig ab. Niemand sieht die Stimmen der anderen, bis die Runde aufgedeckt wird."),
-        450.0,
         size,
         look,
         body,

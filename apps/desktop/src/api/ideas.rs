@@ -40,6 +40,52 @@ pub struct EvidenceCounts {
     pub supports: usize,
     #[serde(default)]
     pub contradicts: usize,
+    #[serde(default)]
+    pub einsatz_supports: usize,
+    #[serde(default)]
+    pub einsatz_contradicts: usize,
+}
+
+/// What the evidence says, in words: one headline and the counts behind it, as the web's
+/// `verdict` (`apps/web/src/ideas/model.ts`). Only Einsatz counts as proof; opinions are named
+/// as opinions, and when the two disagree the headline says so.
+pub fn verdict(summary: &EvidenceCounts) -> (&'static str, String) {
+    let (einsatz, meinung) = (summary.einsatz, summary.meinung);
+    let (supports, contradicts) = (summary.supports, summary.contradicts);
+    let (real_for, real_against) = (summary.einsatz_supports, summary.einsatz_contradicts);
+    if supports == 0 && contradicts == 0 && einsatz == 0 && meinung == 0 {
+        return (
+            "Noch nichts belegt.",
+            "Ein erster Test klärt, ob jemand dafür Zeit oder Geld gibt.".into(),
+        );
+    }
+    let opinion_for = supports.saturating_sub(real_for);
+    let opinion_against = contradicts.saturating_sub(real_against);
+    let detail = format!(
+        "Einsatz: {real_for} dafür, {real_against} dagegen. Meinung: {opinion_for} dafür, {opinion_against} dagegen."
+    );
+    let real = (real_for as i64 - real_against as i64).signum();
+    let opinion = (opinion_for as i64 - opinion_against as i64).signum();
+    let headline = if real > 0 && real_against > 0 {
+        "Echter Einsatz spricht überwiegend dafür."
+    } else if real < 0 && real_for > 0 {
+        "Echter Einsatz spricht überwiegend dagegen."
+    } else if real > 0 {
+        if opinion < 0 { "Echter Einsatz spricht dafür, Meinungen dagegen." } else { "Spricht dafür, mit echtem Einsatz." }
+    } else if real < 0 {
+        if opinion > 0 { "Echter Einsatz spricht dagegen, Meinungen dafür." } else { "Spricht dagegen, mit echtem Einsatz." }
+    } else if real_for > 0 {
+        "Echter Einsatz hält sich die Waage."
+    } else if opinion > 0 {
+        "Spricht dafür, bisher nur als Meinung."
+    } else if opinion < 0 {
+        "Spricht eher dagegen, bisher nur als Meinung."
+    } else if opinion_for > 0 {
+        "Noch unentschieden."
+    } else {
+        "Noch kein klares Urteil."
+    };
+    (headline, detail)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -463,46 +509,6 @@ pub struct PlaybookItem {
     pub archived_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundResult {
-    pub idea_id: String,
-    pub num: u32,
-    pub title: String,
-    pub stage: String,
-    pub votes: usize,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundStatus {
-    pub id: String,
-    pub minutes: u32,
-    pub votes_each: usize,
-    pub ends_at: String,
-    #[serde(default)]
-    pub closed_at: Option<String>,
-    #[serde(default)]
-    pub my_votes: Vec<u32>,
-    #[serde(default)]
-    pub participants: Option<usize>,
-    #[serde(default)]
-    pub total_votes_cast: Option<usize>,
-    #[serde(default)]
-    pub results: Option<Vec<RoundResult>>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PortfolioLink {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-    pub label: String,
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
 /// Idea-specific fields on an inbox card (`experiment_due`, `idea_revisit`, `idea_draft`, `idea_suggestion`).
 #[derive(Clone, Debug, Default)]
 pub struct InboxIdea {
@@ -523,38 +529,16 @@ pub struct InboxIdea {
 }
 
 #[derive(Clone, Debug, Default)]
-pub enum RoundState {
-    #[default]
-    Unknown,
-    Known(Option<RoundStatus>),
-}
-
-impl RoundState {
-    pub fn is_known(&self) -> bool {
-        matches!(self, Self::Known(_))
-    }
-
-    pub fn as_option(&self) -> Option<&RoundStatus> {
-        match self {
-            Self::Known(r) => r.as_ref(),
-            Self::Unknown => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
 pub struct IdeasBundle {
     pub active: Vec<IdeaListItem>,
     pub all: Vec<IdeaListItem>,
     pub experiments: Vec<ExperimentItem>,
     pub playbooks: Vec<PlaybookItem>,
-    pub round: RoundState,
 }
 
 #[derive(Clone, Debug)]
 pub struct IdeaDetailBundle {
     pub detail: IdeaDetail,
-    pub links: Vec<PortfolioLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -562,7 +546,6 @@ pub enum IdeasPage {
     Overview,
     Detail(u32),
     ProjectIdeas(String),
-    RoundStatus,
 }
 
 #[derive(Clone, Debug)]
@@ -570,7 +553,6 @@ pub enum IdeasLoaded {
     Overview(IdeasBundle),
     Detail(IdeaDetailBundle),
     ProjectIdeas(String, Vec<IdeaListItem>),
-    RoundStatus(Option<RoundStatus>),
 }
 
 #[derive(Clone, Debug)]
@@ -609,39 +591,61 @@ impl Http {
                 let playbooks: Vec<PlaybookItem> = self
                     .call("playbook.list", json!({}))
                     .unwrap_or_default();
-                let round = match self.call::<Option<RoundStatus>>("idea.round.status", json!({})) {
-                    Ok(r) => RoundState::Known(r),
-                    Err(_) => RoundState::Unknown,
-                };
                 Ok(IdeasLoaded::Overview(IdeasBundle {
                     active,
                     all,
                     experiments,
                     playbooks,
-                    round,
                 }))
             }
             IdeasPage::Detail(num) => {
                 let detail: IdeaDetail = self.call("idea.get", json!({ "id": num }))?;
-                let links: Vec<PortfolioLink> = self
-                    .call("link.list", json!({ "of": format!("idea:{}", detail.id) }))
-                    .unwrap_or_default();
-                Ok(IdeasLoaded::Detail(IdeaDetailBundle { detail, links }))
+                Ok(IdeasLoaded::Detail(IdeaDetailBundle { detail }))
             }
             IdeasPage::ProjectIdeas(slug) => {
                 let items: Vec<IdeaListItem> =
                     self.call("idea.list", json!({ "project": slug, "limit": 50 }))?;
                 Ok(IdeasLoaded::ProjectIdeas(slug.clone(), items))
             }
-            IdeasPage::RoundStatus => {
-                let round: Option<RoundStatus> = self.call("idea.round.status", json!({}))?;
-                Ok(IdeasLoaded::RoundStatus(round))
-            }
         }
     }
 
     pub(super) fn edit_idea(&self, edit: IdeaEdit) -> Result<Outcome> {
-        let (data, mut events) = self.send::<Value>(edit.op, edit.payload)?;
+        // Every operation the Ideen screens write, spelled out so a typo fails here and the
+        // parity check sees which ones the desktop sends.
+        let op = match edit.op {
+            "assumption.add" => "assumption.add",
+            "assumption.remove" => "assumption.remove",
+            "assumption.update" => "assumption.update",
+            "evidence.add" => "evidence.add",
+            "evidence.remove" => "evidence.remove",
+            "evidence.update" => "evidence.update",
+            "experiment.conclude" => "experiment.conclude",
+            "experiment.create" => "experiment.create",
+            "experiment.start" => "experiment.start",
+            "experiment.update" => "experiment.update",
+            "idea.approve" => "idea.approve",
+            "idea.archive" => "idea.archive",
+            "idea.comment.add" => "idea.comment.add",
+            "idea.create" => "idea.create",
+            "idea.decide" => "idea.decide",
+            "idea.promote" => "idea.promote",
+            "idea.rate" => "idea.rate",
+            "idea.reject" => "idea.reject",
+            "idea.reopen" => "idea.reopen",
+            "idea.stage" => "idea.stage",
+            "idea.suggestion.apply" => "idea.suggestion.apply",
+            "idea.suggestion.dismiss" => "idea.suggestion.dismiss",
+            "idea.unvote" => "idea.unvote",
+            "idea.update" => "idea.update",
+            "idea.vote" => "idea.vote",
+            "playbook.archive" => "playbook.archive",
+            "playbook.copy" => "playbook.copy",
+            "playbook.create" => "playbook.create",
+            "playbook.update" => "playbook.update",
+            other => return Err(ApiError::local(format!("Unbekannte Ideen-Operation {other}"))),
+        };
+        let (data, mut events) = self.send::<Value>(op, edit.payload)?;
         events.reverse();
         let idea_outcome = match edit.op {
             "idea.create" => data

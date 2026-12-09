@@ -6,7 +6,7 @@ use crate::{
     },
     ideas::{
         ArchiveFilter, ArchiveSort, DecisionDraft, IdeaAction, IdeaTab, PipelineCol,
-        PlaybookDraft, RoundDialogDraft, WandFilter, WandSort, stage_tone_color,
+        PlaybookDraft, WandFilter, WandSort, stage_tone_color,
     },
 };
 use rune::{Drag, Phase, ScrollSpec};
@@ -76,60 +76,18 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
         overview.active.len()
     );
 
-    let mut tabs = row()
-        .key("ideas-tabs")
-        .padding(3.0)
-        .gap(2.0)
-        .radius(999.0)
-        .fill(shade(0.32))
-        .border(1.0, line());
-    for tab in IdeaTab::ALL {
-        let active = state.ideas.tab == tab;
-        let mut btn = row()
-            .key(format!("idea-tab-{}", tab.slug()))
-            .role("button")
-            .label(tab.label())
-            .help(tab.hint())
-            .a11y_selected(active)
-            .focusable(true)
-            .press_on_return()
-            .h(28.0)
-            .px(11.0)
-            .center_y()
-            .radius(999.0)
-            .hover_fill(fill_1())
-            .press_scale(0.97)
-            .focus_ring(2.0, 2.0, strom().alpha(0.7))
-            .on_press_tx(move |s: &mut State, tx| s.set_idea_tab(tab, tx))
-            .child(label(tab.label(), META_STRONG, if active { text_1() } else { text_2() }));
-        if active {
-            btn = lit(btn.fill(Color::WHITE.alpha(0.08)));
-        }
-        tabs = tabs.child(btn);
-    }
-
     let head = col()
         .w_full()
         .gap(12.0)
         .pb(16.0)
         .child(
-            row()
+            col()
                 .w_full()
-                .gap(12.0)
-                .items_end()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(label("Ideen", PAGE, text_1()))
-                        .child(label(lede, META, text_2())),
-                )
-                .child(primary(state, "ideas-new-btn", "Idee festhalten", 148.0, |s, tx| {
-                    s.open_quick_idea(tx);
-                })),
+                .gap(4.0)
+                .child(label("Ideen", PAGE, text_1()))
+                .child(label(lede, META, text_2())),
         )
-        .child(row().w_full().child(tabs).child(el().grow(1.0)));
+        .child(view_switch(state));
 
     let content = match state.ideas.tab {
         IdeaTab::Wand => wand_view(state, overview, content_w),
@@ -141,6 +99,70 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
     };
 
     wrap_page(content_w, col().key("ideas-page").w_full().child(head).child(content))
+}
+
+/// Wand and Archiv as tabs, the other views behind "Mehr Ansichten" (lit with the open one's
+/// name); the web shows them in a menu, the desktop unfolds them in place.
+fn view_switch(state: &State) -> El {
+    let segment = |tab: IdeaTab, active: bool| {
+        super::projects::selected_button(
+            ghost(&format!("idea-tab-{}", tab.slug()), tab.switch_label(), None, move |s, tx| s.set_idea_tab(tab, tx))
+                .role("tab")
+                .help(tab.hint()),
+            active,
+        )
+    };
+    let mut tabs = row().key("ideas-tabs").role("tablist").w_full().gap(5.0).flex_wrap();
+    for tab in IdeaTab::TABS {
+        tabs = tabs.child(segment(tab, state.ideas.tab == tab));
+    }
+    let toggle = |s: &mut State, _: &mut Tx| s.ideas.more_open = !s.ideas.more_open;
+    let more = match IdeaTab::MORE.into_iter().find(|tab| *tab == state.ideas.tab) {
+        Some(open) => super::projects::selected_button(
+            ghost("idea-tab-more", open.label(), Some(&icons::MORE), toggle).help("Mehr Ansichten"),
+            true,
+        ),
+        None => round("idea-tab-more", "Mehr Ansichten", &icons::MORE, toggle),
+    };
+    tabs = tabs.child(more);
+    if state.ideas.more_open {
+        for tab in IdeaTab::MORE.into_iter().filter(|tab| *tab != state.ideas.tab) {
+            tabs = tabs.child(segment(tab, false));
+        }
+    }
+    tabs
+}
+
+/// A row with a chevron that opens its body in place (the web's `Fold` and `FoldCard`); which
+/// ones are open is remembered per key while the app runs.
+pub(super) fn fold(state: &State, key: &str, summary: El, body: El) -> El {
+    let open = state.ideas.folds.contains(key);
+    let owned = key.to_owned();
+    let head = row()
+        .key(key)
+        .role("button")
+        .expanded(open)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(36.0)
+        .gap(8.0)
+        .center_y()
+        .radius(10.0)
+        .hover_fill(fill_1())
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, _| {
+            if !s.ideas.folds.remove(&owned) {
+                s.ideas.folds.insert(owned.clone());
+            }
+        })
+        .child(icon(&icons::CHEVRON, 12.0, text_2()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(summary);
+    let mut out = col().w_full().gap(8.0).child(head);
+    if open {
+        out = out.child(body);
+    }
+    out
 }
 
 fn wrap_page(content_w: f32, body: El) -> El {
@@ -192,12 +214,6 @@ fn chip_btn(
 // ============================================================================
 
 fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: f32) -> El {
-    let round_known = bundle.round.is_known();
-    let round = bundle.round.as_option();
-    let round_active = round.is_some_and(|r| r.closed_at.is_none());
-    let countdown = state.ideas.round_countdown();
-    let round_expired = round_active && countdown.as_ref().is_some_and(|(_, exp)| *exp);
-
     let similar = find_similar(&state.ideas.wand_title.text, &bundle.all);
 
     // Fast capture bar
@@ -214,7 +230,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                         "Neue Idee festhalten",
                         "Neue Idee festhalten …",
                     )
-                    .max_len(140)
+                    .max_len(crate::text_limits::IDEA_TITLE)
                     .grow(1.0)
                     .min_w(0.0)
                     .on_edit(|s: &mut State| &mut s.ideas.wand_title)
@@ -239,7 +255,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                 "Kurzbeschreibung",
                 "Wer hat welches Problem? (1–2 Sätze, optional)",
             )
-            .max_len(600)
+            .max_len(crate::text_limits::IDEA_SHORT)
             .on_edit(|s: &mut State| &mut s.ideas.wand_summary)
             .on_submit(|s: &mut State, tx| s.submit_wand_capture(tx)),
         );
@@ -291,113 +307,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
 
     let mut page = col().key("wand-view").w_full().gap(16.0).child(capture);
 
-    // Active blind round banner
-    if let Some(round) = round.filter(|_| round_active) {
-        let remaining = round.votes_each.saturating_sub(round.my_votes.len());
-        let timer_text = countdown
-            .as_ref()
-            .map(|(s, _)| s.as_str())
-            .unwrap_or("Zeit abgelaufen");
-        let desc = if round_expired {
-            "Abstimmungszeit abgelaufen · Aufdecken, um die Ergebnisse anzuzeigen.".to_string()
-        } else {
-            format!(
-                "Du hast noch {remaining} von {} Stimmen frei · Ergebnisse erst beim Aufdecken sichtbar.",
-                round.votes_each
-            )
-        };
-        page = page.child(
-            tile(
-                row()
-                    .key("blind-round-banner")
-                    .w_full()
-                    .padding(14.0)
-                    .gap(12.0)
-                    .center_y()
-                    .radius(18.0),
-            )
-            .border(1.0, strom().alpha(0.45))
-            .child(el().w(3.0).h(36.0).radius(2.0).fill(strom()))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(4.0)
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(label("Verdeckte Abstimmung läuft", STRONG, text_1()))
-                            .child(super::lists::capsule(timer_text, strom())),
-                    )
-                    .child(label(desc, META, text_2()).wrap()),
-            )
-            .child(primary(state, "round-close-btn", "Aufdecken", 118.0, |s, tx| {
-                s.close_blind_round(tx);
-            })),
-        );
-    }
-
-    // Closed round revealed results banner
-    if let Some(round) = round.filter(|r| {
-        r.closed_at.is_some()
-            && r.results.as_ref().is_some_and(|res| !res.is_empty())
-            && state.ideas.dismissed_round.as_deref() != Some(r.id.as_str())
-    }) {
-        let round_id = round.id.clone();
-        let results = round.results.as_deref().unwrap_or(&[]);
-        let mut pills = row().w_full().gap(8.0).flex_wrap();
-        for (idx, res) in results.iter().take(6).enumerate() {
-            let num = res.num;
-            let mut pill = row()
-                .key(format!("round-res-{num}"))
-                .role("button")
-                .label(&res.title)
-                .focusable(true)
-                .press_on_return()
-                .h(30.0)
-                .px(12.0)
-                .gap(7.0)
-                .center_y()
-                .radius(999.0)
-                .fill(if idx == 0 { strom().alpha(0.22) } else { fill_1() })
-                .border(1.0, if idx == 0 { strom().alpha(0.55) } else { line() })
-                .hover_fill(fill_2())
-                .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
-                .child(label(format!("{}×", res.votes), MONO, text_1()))
-                .child(label(format!("I-{num}"), MONO, text_3()))
-                .child(label(&res.title, META, text_1()).max_w(200.0).truncate());
-            if idx == 0 {
-                pill = lit(pill);
-            }
-            pills = pills.child(pill);
-        }
-        page = page.child(
-            tile(col().key("round-results-banner").w_full().padding(14.0).gap(10.0).radius(18.0))
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .child(
-                            label(
-                                format!(
-                                    "Ergebnis der letzten Abstimmung ({} Stimmgeber)",
-                                    round.participants.unwrap_or(0)
-                                ),
-                                META_STRONG,
-                                text_1(),
-                            )
-                            .grow(1.0),
-                        )
-                        .child(ghost("round-dismiss", "Ausblenden", None, move |s, _| {
-                            s.ideas.dismissed_round = Some(round_id.clone());
-                        })),
-                )
-                .child(pills),
-        );
-    }
-
-    // Filter, sort, blind round trigger
+    // Filter and sort, folded as on the web ("Filtern und sortieren").
     let mut filters = row().gap(6.0).flex_wrap();
     for f in WandFilter::ALL {
         filters = filters.child(chip_btn(
@@ -416,27 +326,12 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
             move |s, _| s.ideas.wand_sort = s_opt,
         ));
     }
-    if !round_active {
-        sort_bar = sort_bar.child(ghost(
-            "round-start-btn",
-            "Abstimmung starten",
-            Some(&icons::CLOCK),
-            |s, tx| {
-                s.ideas.round_dialog = Some(RoundDialogDraft::default());
-                tx.focus("round-minutes", true);
-            },
-        ));
-    }
-    page = page.child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .flex_wrap()
-            .child(filters)
-            .child(el().grow(1.0))
-            .child(sort_bar),
-    );
+    page = page.child(fold(
+        state,
+        "wand-filters",
+        label("Filtern und sortieren", META_STRONG, text_2()),
+        row().w_full().gap(10.0).center_y().flex_wrap().child(filters).child(el().grow(1.0)).child(sort_bar),
+    ));
 
     // Filtered & sorted cards
     let mut visible: Vec<&IdeaListItem> = bundle
@@ -475,7 +370,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     for chunk in visible.chunks(cols) {
         let mut r = row().w_full().gap(12.0).items_stretch();
         for item in chunk {
-            r = r.child(wand_card(state, item, round, round_known, round_active, round_expired));
+            r = r.child(wand_card(state, item));
         }
         for _ in chunk.len()..cols {
             r = r.child(el().grow(1.0).w(0.0));
@@ -485,43 +380,22 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     page.child(grid)
 }
 
-fn wand_card(
-    state: &State,
-    item: &IdeaListItem,
-    round: Option<&crate::api::ideas::RoundStatus>,
-    round_known: bool,
-    round_active: bool,
-    round_expired: bool,
-) -> El {
+fn wand_card(state: &State, item: &IdeaListItem) -> El {
     let data = state.model.data.as_ref();
     let owner = item
         .owner
         .as_deref()
         .and_then(|h| data.and_then(|d| d.actor(None, Some(h))));
-    let voted_in_round = round_active && round.is_some_and(|r| r.my_votes.contains(&item.num));
-    let is_voted = if !round_known {
-        false
-    } else if round_active {
-        voted_in_round
-    } else {
-        item.my_vote
-    };
+    let is_voted = item.my_vote;
     let num = item.num;
     let my_vote = item.my_vote;
-    let can_vote = round_known && !round_expired;
-    let vote_caption = if !round_known {
-        "…".into()
-    } else if round_active {
-        if voted_in_round { "✓".into() } else { "+1".into() }
-    } else {
-        item.votes.to_string()
-    };
+    let vote_caption = item.votes.to_string();
 
-    let mut vote_btn = row()
+    let vote_btn = row()
         .key(format!("wand-vote-{num}"))
         .role("button")
         .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
-        .focusable(can_vote)
+        .focusable(true)
         .press_on_return()
         .h(28.0)
         .px(10.0)
@@ -533,10 +407,8 @@ fn wand_card(
         .hover_fill(fill_2())
         .press_scale(0.95)
         .child(icon(&icons::ARROW_UP, 12.0, if is_voted { text_1() } else { text_2() }))
-        .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }));
-    if can_vote {
-        vote_btn = vote_btn.on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(num, my_vote, tx));
-    }
+        .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }))
+        .on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(num, my_vote, tx));
 
     let mut top = row()
         .w_full()
@@ -579,18 +451,8 @@ fn wand_card(
     }
     if item.running_experiments > 0 {
         let col_c = if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() };
-        stats = stats.child(label(format!("{} Exp.", item.running_experiments), META, col_c));
-    }
-    if let Some(w) = item.avg_wert {
-        stats = stats.child(label(
-            format!(
-                "W{w:.1}·A{:.1}·S{:.1}",
-                item.avg_aufwand.unwrap_or(0.0),
-                item.avg_sicherheit.unwrap_or(0.0)
-            ),
-            MONO,
-            text_3(),
-        ));
+        let word = if item.running_experiments == 1 { "Experiment" } else { "Experimente" };
+        stats = stats.child(label(format!("{} {word}", item.running_experiments), META, col_c));
     }
     let mut footer = row().w_full().gap(8.0).center_y().pt(4.0).child(stats);
     if owner.is_some() {
@@ -1870,7 +1732,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
         };
         let was = match item.avg_wert {
             Some(w) => format!(
-                "{w:.1}/{:.1}/{:.1}",
+                "{w:.1} / {:.1} / {:.1}",
                 item.avg_aufwand.unwrap_or(0.0),
                 item.avg_sicherheit.unwrap_or(0.0)
             ),
@@ -1981,12 +1843,71 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
 }
 
 fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
-    let is_open = state.ideas.playbook_expanded.as_deref() == Some(pb.slug.as_str());
-    let slug_toggle = pb.slug.clone();
     let pb_copy = pb.clone();
     let pb_edit = pb.clone();
+    let slug = pb.slug.clone();
+    let actions_open = state.ideas.playbook_actions.as_deref() == Some(pb.slug.as_str());
 
-    let mut card = tile(
+    // "Aktionen für …" is a menu on the web; here its two entries unfold next to it.
+    let mut actions = row().gap(6.0).center_y().child(round(
+        &format!("pb-actions-{}", pb.slug),
+        &format!("Aktionen für {}", pb.name),
+        &icons::MORE,
+        move |s, _| {
+            s.ideas.playbook_actions =
+                if s.ideas.playbook_actions.as_deref() == Some(slug.as_str()) { None } else { Some(slug.clone()) };
+        },
+    ));
+    if actions_open {
+        actions = actions
+            .child(ghost(&format!("pb-copy-{}", pb.slug), "Kopieren", Some(&icons::COPY), move |s, tx| {
+                s.ideas.playbook_actions = None;
+                s.copy_playbook(&pb_copy, tx);
+            }))
+            .child(ghost(&format!("pb-edit-{}", pb.slug), "Bearbeiten", None, move |s, tx| {
+                s.ideas.playbook_actions = None;
+                s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb_edit)));
+                tx.focus("pb-name", true);
+            }));
+    }
+    let meta = if pb.built_in { pb.duration_label.clone() } else { format!("{} · eigene Vorlage", pb.duration_label) };
+
+    let mut steps = col().w_full().gap(10.0);
+    let mut list = col().w_full().gap(6.0);
+    for step in &pb.steps {
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(label(format!("+{}T", step.day_offset), MONO, text_3()))
+                .child(label(&step.title, META, text_1()).grow(1.0).min_w(0.0).wrap())
+                .child(label(playbook_assignee_label(&step.default_assignee), META, text_3())),
+        );
+    }
+    steps = steps.child(list).child(
+        col()
+            .w_full()
+            .padding(11.0)
+            .gap(4.0)
+            .radius(12.0)
+            .fill(fill_1())
+            .child(label(format!("Hypothese: {}", clean_math(&pb.hypothesis_template)), META, text_1()).wrap())
+            .child(label(format!("Schwelle: {}", clean_math(&pb.default_threshold)), META, text_2()).wrap()),
+    );
+    if let Some(notice) = &pb.notice {
+        steps = steps.child(
+            el().w_full()
+                .padding(10.0)
+                .radius(12.0)
+                .fill(bernstein().alpha(0.11))
+                .border(1.0, bernstein().alpha(0.32))
+                .child(label(notice, META, text_2()).wrap()),
+        );
+    }
+    let word = if pb.steps.len() == 1 { "Schritt" } else { "Schritte" };
+
+    tile(
         col()
             .key(format!("playbook-card-{}", pb.slug))
             .grow(1.0)
@@ -2008,96 +1929,17 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
                     .min_w(0.0)
                     .gap(5.0)
                     .child(label(&pb.name, TITLE, text_1()).w_full().wrap())
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .center_y()
-                            .flex_wrap()
-                            .child(super::lists::capsule(
-                                if pb.built_in { "Standard" } else { "Eigen" },
-                                if pb.built_in { text_2() } else { minze() },
-                            ))
-                            .child(label(format!("{} · {}", pb.slug, pb.duration_label), MONO, text_3()).truncate()),
-                    ),
+                    .child(label(meta, META, text_3()).truncate()),
             )
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(ghost(&format!("pb-copy-{}", pb.slug), "Kopieren", Some(&icons::COPY), move |s, tx| {
-                        s.copy_playbook(&pb_copy, tx);
-                    }))
-                    .child(ghost(&format!("pb-edit-{}", pb.slug), "Bearbeiten", None, move |s, tx| {
-                        s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb_edit)));
-                        tx.focus("pb-name", true);
-                    })),
-            ),
+            .child(actions),
     )
     .child(label(&pb.when_to_use, META, text_2()).wrap())
-    .child(
-        col()
-            .w_full()
-            .padding(11.0)
-            .gap(4.0)
-            .radius(12.0)
-            .fill(fill_1())
-            .child(label(format!("Hypothese: {}", clean_math(&pb.hypothesis_template)), META, text_1()).wrap())
-            .child(label(format!("Schwelle: {}", clean_math(&pb.default_threshold)), META, text_2()).wrap()),
-    );
-
-    if let Some(notice) = &pb.notice {
-        card = card.child(
-            el().w_full()
-                .padding(10.0)
-                .radius(12.0)
-                .fill(bernstein().alpha(0.11))
-                .border(1.0, bernstein().alpha(0.32))
-                .child(label(notice, META, text_2()).wrap()),
-        );
-    }
-
-    let toggle_label = if is_open {
-        format!("Schritte ausblenden ({})", pb.steps.len())
-    } else {
-        format!("{} Schritte anzeigen", pb.steps.len())
-    };
-    let mut steps_box = col().w_full().gap(8.0).child(
-        row()
-            .key(format!("pb-steps-toggle-{}", pb.slug))
-            .role("button")
-            .label(&toggle_label)
-            .focusable(true)
-            .press_on_return()
-            .on_press_tx(move |s: &mut State, _| {
-                if s.ideas.playbook_expanded.as_deref() == Some(slug_toggle.as_str()) {
-                    s.ideas.playbook_expanded = None;
-                } else {
-                    s.ideas.playbook_expanded = Some(slug_toggle.clone());
-                }
-            })
-            .child(label(toggle_label, META_STRONG, strom())),
-    );
-    if is_open {
-        let mut list = col()
-            .w_full()
-            .pt(8.0)
-            .gap(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], line());
-        for step in &pb.steps {
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_start()
-                    .child(label(format!("+{}T", step.day_offset), MONO, text_3()))
-                    .child(label(&step.title, META, text_1()).grow(1.0).min_w(0.0).wrap())
-                    .child(label(playbook_assignee_label(&step.default_assignee), META, text_3())),
-            );
-        }
-        steps_box = steps_box.child(list);
-    }
-    card.child(steps_box)
+    .child(fold(
+        state,
+        &format!("pb-steps-{}", pb.slug),
+        label(format!("{} {word}", pb.steps.len()), META_STRONG, text_2()),
+        steps,
+    ))
 }
 
 pub mod scenes {
@@ -2107,6 +1949,15 @@ pub mod scenes {
     pub fn wand(state: &mut State) {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
+    }
+
+    /// The workspace has Ideen switched off: no rail entry, no G D, no I.
+    pub fn off(state: &mut State) {
+        let mut tx = Tx::default();
+        state.show(Screen::Today, &mut tx);
+        if let Some(area) = state.model.data.as_mut().and_then(|d| d.areas.iter_mut().find(|a| a.id == "ideas")) {
+            area.enabled = false;
+        }
     }
 
     pub fn pipeline(state: &mut State) {
@@ -2153,7 +2004,6 @@ pub mod scenes {
             all: Vec::new(),
             experiments: Vec::new(),
             playbooks: Vec::new(),
-            round: crate::api::ideas::RoundState::Known(None),
         }));
     }
 
@@ -2182,13 +2032,6 @@ pub mod scenes {
             "Automatischer Praxis-Check für Bestandskunden".into(),
             "bauen",
         ));
-    }
-
-    pub fn round(state: &mut State) {
-        let mut tx = Tx::default();
-        state.show(Screen::Ideen, &mut tx);
-        state.ideas.round_dialog = Some(RoundDialogDraft::default());
-        state.start_blind_round(&mut tx);
     }
 
     /// A 48-hour prototype draft on an idea without demand proof, after "Starten".
@@ -2231,7 +2074,6 @@ pub mod scenes {
                     comment_id: None,
                     patch: None,
                     created_at: Some(chrono::Utc::now().to_rfc3339()),
-                    also: Vec::new(),
                     idea: Some(InboxIdea {
                         num: 1,
                         title: "Automatischer Praxis-Check für Bestandskunden".into(),
@@ -2250,9 +2092,11 @@ pub mod scenes {
                         comment: None,
                         patch: None,
                     }),
+                    ..Default::default()
                 },
             );
         }
+        state.bring_card("idea-exp-due-1");
     }
 }
 
@@ -2262,6 +2106,35 @@ mod tests {
     use crate::api::Api;
     use super::super::sheets::{Entry, palette_entries};
 
+    /// The workspace's "ideas" area, as Einstellungen → Bereiche switches it.
+    fn set_ideas_area(state: &mut State, on: bool) {
+        let areas = &mut state.model.data.as_mut().unwrap().areas;
+        areas.iter_mut().find(|area| area.id == "ideas").expect("ideas area").enabled = on;
+    }
+
+    #[test]
+    fn the_pipeline_moves_a_card_with_shift_and_an_arrow() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.show(Screen::Ideen, &mut tx);
+        let page = crate::api::ideas::IdeasPage::Overview;
+        let loaded = state.mock.as_mut().unwrap().load(&crate::api::Page::Ideas(page.clone()));
+        state.ideas_loaded(page, loaded);
+        state.set_idea_tab(crate::ideas::IdeaTab::Pipeline, &mut tx);
+        let press = |state: &mut State, key: rune::Key, shift: bool| {
+            let mods = rune::Mods { shift, ..Default::default() };
+            let mut tx = Tx::default();
+            state.ideas_capture(&rune::KeyEvent { key, mods }, &mut tx)
+        };
+        assert!(press(&mut state, rune::Key::Down, false));
+        let num = state.ideas.pipeline_selected.expect("a card is selected");
+        assert!(press(&mut state, rune::Key::Right, true), "Shift+→ is the pipeline's");
+        assert_eq!(state.ideas.pipeline_selected, Some(num));
+    }
+
     #[test]
     fn one_switch_hides_the_whole_area() {
         let mut state = State::new();
@@ -2270,7 +2143,7 @@ mod tests {
         state.mock = Some(mock);
         let mut tx = Tx::default();
         state.show(Screen::Today, &mut tx);
-        state.ideas.area_off = true;
+        set_ideas_area(&mut state, false);
 
         state.show(Screen::Ideen, &mut tx);
         assert_eq!(state.model.screen, Screen::Today, "rail, menu and G D go through show");
@@ -2286,7 +2159,7 @@ mod tests {
             Entry::Idea(..) | Entry::Command("new-idea", _) | Entry::Screen(Screen::Ideen)
         ));
         assert!(!ideas_listed(&state), "palette");
-        state.ideas.area_off = false;
+        set_ideas_area(&mut state, true);
         assert!(ideas_listed(&state));
     }
 }

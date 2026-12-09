@@ -3,9 +3,9 @@ use crate::{
     api::{
         self, Edit, Loaded, Page,
         ideas::{
-            Assumption, EvidenceItem, IdeaDetail, IdeaDetailBundle, IdeaEdit, IdeaExperiment,
+            EvidenceItem, IdeaDetail, IdeaDetailBundle, IdeaEdit, IdeaExperiment,
             IdeaListItem, IdeaOutcome, IdeasBundle, IdeasLoaded, IdeasPage, PlaybookItem,
-            PlaybookStep, RoundState, RoundStatus, decision_reason_label, stage_label,
+            PlaybookStep, decision_reason_label, stage_label,
         },
     },
     state::Screen,
@@ -14,17 +14,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx, WakeKey};
 use serde_json::json;
 use std::collections::HashMap;
 
-pub const ROUND_WAKE: WakeKey = WakeKey::new(41);
 pub const COPY_LINK_WAKE: WakeKey = WakeKey::new(42);
-
-pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("G D", "Ideen öffnen"),
-    ("I", "Idee festhalten"),
-    ("1–6", "Ideen-Ansicht wechseln"),
-    ("J/K · ←/→", "Pipeline / Matrix navigieren"),
-    ("Umschalt+←/→", "Idee in Pipeline verschieben / Matrix ändern"),
-    ("Enter", "Ausgewählte Idee öffnen"),
-];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IdeaTab {
@@ -38,14 +28,14 @@ pub enum IdeaTab {
 }
 
 impl IdeaTab {
-    pub const ALL: [Self; 6] = [
-        Self::Wand,
-        Self::Pipeline,
-        Self::Matrix,
-        Self::Experimente,
-        Self::Archiv,
-        Self::Vorlagen,
-    ];
+    /// The two tabs; the rest sit behind "Mehr Ansichten", as on the web (`shell/views.ts`).
+    pub const TABS: [Self; 2] = [Self::Wand, Self::Archiv];
+    pub const MORE: [Self; 4] = [Self::Pipeline, Self::Matrix, Self::Experimente, Self::Vorlagen];
+
+    /// The name in the view switch: the page is called Ideen, its first view is the wall of them.
+    pub fn switch_label(self) -> &'static str {
+        if self == Self::Wand { "Ideen" } else { self.label() }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -320,24 +310,6 @@ pub struct ConcludeExpDraft {
 }
 
 #[derive(Clone, Debug)]
-pub struct RoundDialogDraft {
-    pub id: DraftId,
-    pub minutes: TextEdit,
-    pub votes_each: TextEdit,
-    pub error: Option<String>,
-}
-
-impl Default for RoundDialogDraft {
-    fn default() -> Self {
-        let mut minutes = TextEdit::default();
-        minutes.text = "5".into();
-        let mut votes_each = TextEdit::default();
-        votes_each.text = "3".into();
-        Self { id: DraftId::default(), minutes, votes_each, error: None }
-    }
-}
-
-#[derive(Clone, Debug)]
 pub struct PlaybookStepDraft {
     pub title: TextEdit,
     pub weight: &'static str,
@@ -484,10 +456,6 @@ pub struct DetailDraft {
     pub ev_assumption: Option<String>,
     pub ev_experiment: Option<String>,
     pub comment: TextEdit,
-    pub link_open: bool,
-    pub link_target: Option<String>,
-    pub link_label: TextEdit,
-    pub link_note: TextEdit,
 }
 
 impl DetailDraft {
@@ -534,10 +502,6 @@ impl DetailDraft {
             ev_assumption: None,
             ev_experiment: None,
             comment: TextEdit::default(),
-            link_open: false,
-            link_target: None,
-            link_label: TextEdit::default(),
-            link_note: TextEdit::default(),
         }
     }
 
@@ -604,7 +568,6 @@ pub enum IdeaAction {
     StartExp { draft: DraftId },
     StartDraftExp { draft: DraftId },
     ConcludeExp { draft: DraftId },
-    RoundStart { draft: DraftId },
     PlaybookSave { draft: DraftId },
     PlaybookCopy,
     PlaybookArchive { draft: DraftId },
@@ -616,7 +579,6 @@ pub enum IdeaAction {
     SaveAssumption { num: u32, id: String, statement: String },
     AddEvidence { num: u32, editing_id: Option<String>, text: String, value: String, source: String, link: String },
     AddComment { num: u32, text: String },
-    AddLink { num: u32, label: String, note: String },
     PromoteTask,
     Generic,
 }
@@ -624,6 +586,12 @@ pub enum IdeaAction {
 #[derive(Default)]
 pub struct Ideas {
     pub tab: IdeaTab,
+    /// The rare views shown next to the tabs ("Mehr Ansichten" open).
+    pub more_open: bool,
+    /// Folded parts the person opened (filters, the idea page's cards), by key.
+    pub folds: std::collections::HashSet<String>,
+    /// The idea page's "Anders entscheiden" choices are shown.
+    pub decide_more: bool,
     pub open: Option<u32>,
     pub overview: Option<api::Result<IdeasBundle>>,
     pub detail: Option<(u32, api::Result<IdeaDetailBundle>)>,
@@ -634,7 +602,6 @@ pub struct Ideas {
     pub wand_show_summary: bool,
     pub wand_filter: WandFilter,
     pub wand_sort: WandSort,
-    pub dismissed_round: Option<String>,
     pub pipeline_selected: Option<u32>,
     pub pipeline_drop: Option<PipelineCol>,
     pub matrix_include_decided: bool,
@@ -644,21 +611,17 @@ pub struct Ideas {
     pub archive_query: TextEdit,
     pub archive_sort: ArchiveSort,
     pub archive_asc: bool,
-    pub playbook_expanded: Option<String>,
+    /// The playbook whose actions (Kopieren, Bearbeiten) are unfolded.
+    pub playbook_actions: Option<String>,
     pub quick: Option<QuickIdeaDraft>,
     pub decision: Option<DecisionDraft>,
     pub start_exp: Option<StartExpDraft>,
     pub start_draft_confirm: Option<StartDraftConfirm>,
     pub conclude_exp: Option<ConcludeExpDraft>,
-    pub round_dialog: Option<RoundDialogDraft>,
     pub playbook_dialog: Option<PlaybookDraft>,
     pub archive_confirm: Option<(DraftId, u32, String)>,
     pub copied_until: Option<f64>,
-    pub next_round_poll: f64,
-    pub next_round_tick: f64,
     pub loads: IdeaLoads,
-    /// Hides the whole area; read only through [`State::ideas_on`].
-    pub area_off: bool,
 }
 
 /// Seconds after which an unanswered idea read counts as lost (for example after a reconnect).
@@ -710,7 +673,6 @@ impl Ideas {
             || self.start_exp.is_some()
             || self.start_draft_confirm.is_some()
             || self.conclude_exp.is_some()
-            || self.round_dialog.is_some()
             || self.playbook_dialog.is_some()
             || self.archive_confirm.is_some()
     }
@@ -734,35 +696,6 @@ impl Ideas {
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(&[], |b| b.playbooks.as_slice())
-    }
-
-    pub fn round_known(&self) -> bool {
-        self.overview
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .is_some_and(|b| b.round.is_known())
-    }
-
-    pub fn round(&self) -> Option<&RoundStatus> {
-        self.overview
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|b| b.round.as_option())
-    }
-
-    pub fn round_active(&self) -> bool {
-        self.round().is_some_and(|r| r.closed_at.is_none())
-    }
-
-    pub fn round_countdown(&self) -> Option<(String, bool)> {
-        let round = self.round().filter(|r| r.closed_at.is_none())?;
-        let ends = api::parse_time(&round.ends_at)?;
-        let secs = (ends - chrono::Utc::now()).num_seconds();
-        if secs <= 0 {
-            Some(("Zeit abgelaufen".into(), true))
-        } else {
-            Some((format!("{}:{:02}", secs / 60, secs % 60), false))
-        }
     }
 
     pub fn current_detail(&self) -> Option<&IdeaDetailBundle> {
@@ -901,9 +834,9 @@ pub fn slugify_german(name: &str) -> String {
 impl State {
     /// The one switch for the whole Ideen area: the rail, the palette, the shortcuts (`G D`,
     /// `I`) and every deep link (`zack://ideen/…`, wiki `/ideen/…`, Inbox, task and project
-    /// chips) ask only this. When per-workspace areas land, return `self.area_on("ideas")`.
+    /// chips) ask only this. It is the workspace's "ideas" area (off unless turned on).
     pub fn ideas_on(&self) -> bool {
-        !self.ideas.area_off
+        self.area_on("ideas")
     }
 
     fn load_idea_page(&mut self, page: IdeasPage) {
@@ -935,6 +868,7 @@ impl State {
         self.model.show(Screen::Ideen);
         self.close_overlays(tx);
         self.ideas.open = Some(num);
+        self.ideas.decide_more = false;
         if self.ideas.overview.is_none() {
             self.load_ideas_overview();
         }
@@ -950,6 +884,7 @@ impl State {
 
     pub fn set_idea_tab(&mut self, tab: IdeaTab, tx: &mut Tx) {
         self.ideas.tab = tab;
+        self.ideas.more_open = false;
         self.ideas.open = None;
         if self.ideas.overview.is_none() {
             self.load_ideas_overview();
@@ -985,7 +920,6 @@ impl State {
             || self.ideas.start_exp.take().is_some()
             || self.ideas.start_draft_confirm.take().is_some()
             || self.ideas.conclude_exp.take().is_some()
-            || self.ideas.round_dialog.take().is_some()
             || self.ideas.playbook_dialog.take().is_some()
         {
             tx.blur();
@@ -1000,7 +934,6 @@ impl State {
         self.ideas.start_exp = None;
         self.ideas.start_draft_confirm = None;
         self.ideas.conclude_exp = None;
-        self.ideas.round_dialog = None;
         self.ideas.playbook_dialog = None;
         self.ideas.archive_confirm = None;
     }
@@ -1010,18 +943,7 @@ impl State {
             self.load_idea_page(page.clone());
         }
         match (page, result) {
-            (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(mut bundle)))) => {
-                if !bundle.round.is_known() {
-                    if let Some(Ok(prev)) = &self.ideas.overview {
-                        if prev.round.is_known() {
-                            bundle.round = prev.round.clone();
-                        }
-                    }
-                }
-                if self.ideas.playbook_expanded.is_none() {
-                    self.ideas.playbook_expanded =
-                        bundle.playbooks.first().map(|p| p.slug.clone());
-                }
+            (IdeasPage::Overview, Ok(Loaded::Ideas(IdeasLoaded::Overview(bundle)))) => {
                 self.ideas.overview = Some(Ok(bundle));
             }
             (IdeasPage::Overview, Err(err)) => {
@@ -1054,31 +976,15 @@ impl State {
             ) => {
                 self.ideas.project_ideas.insert(slug, items);
             }
-            (IdeasPage::RoundStatus, Ok(Loaded::Ideas(IdeasLoaded::RoundStatus(round)))) => {
-                if let Some(Ok(bundle)) = &mut self.ideas.overview {
-                    bundle.round = RoundState::Known(round);
-                }
-            }
             _ => {}
         }
     }
 
-    pub fn poll_ideas(&mut self, clock: f64, tx: &mut Tx) -> bool {
+    pub fn poll_ideas(&mut self, clock: f64, _tx: &mut Tx) -> bool {
         let mut changed = false;
         if self.ideas.copied_until.is_some_and(|until| clock >= until) {
             self.ideas.copied_until = None;
             changed = true;
-        }
-        if self.model.screen == Screen::Ideen && self.ideas.round_active() {
-            if clock >= self.ideas.next_round_tick {
-                self.ideas.next_round_tick = clock + 1.0;
-                tx.wake_at_key(ROUND_WAKE, self.ideas.next_round_tick);
-                changed = true;
-            }
-            if self.mock.is_none() && clock >= self.ideas.next_round_poll {
-                self.ideas.next_round_poll = clock + 10.0;
-                self.load_idea_page(IdeasPage::RoundStatus);
-            }
         }
         changed
     }
@@ -1178,14 +1084,6 @@ impl State {
                     self.ideas.conclude_exp = None;
                 }
             }
-            IdeaAction::RoundStart { draft } => {
-                if self.ideas.round_dialog.as_ref().is_some_and(|d| d.id == draft) {
-                    self.ideas.round_dialog = None;
-                }
-                self.ideas.next_round_tick = self.shell.clock + 1.0;
-                self.ideas.next_round_poll = self.shell.clock + 10.0;
-                tx.wake_at_key(ROUND_WAKE, self.ideas.next_round_tick);
-            }
             IdeaAction::PlaybookSave { draft } | IdeaAction::PlaybookArchive { draft } => {
                 if self.ideas.playbook_dialog.as_ref().is_some_and(|d| d.id == draft) {
                     self.ideas.playbook_dialog = None;
@@ -1270,15 +1168,6 @@ impl State {
                     }
                 }
             }
-            IdeaAction::AddLink { num, label, note } => {
-                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
-                    if d.link_label.text == label && d.link_note.text == note {
-                        d.link_label.clear();
-                        d.link_note.clear();
-                        d.link_open = false;
-                    }
-                }
-            }
             IdeaAction::PromoteTask => {
                 if let Some(IdeaOutcome::PromotedTask { num }) = outcome {
                     self.notice(format!("Aufgabe Z-{num} angelegt"), false);
@@ -1318,12 +1207,6 @@ impl State {
             IdeaAction::ConcludeExp { draft } => {
                 if let Some(c) = self.ideas.conclude_exp.as_mut().filter(|c| c.draft_id == *draft) {
                     c.error = Some(message.to_owned());
-                    return true;
-                }
-            }
-            IdeaAction::RoundStart { draft } => {
-                if let Some(r) = self.ideas.round_dialog.as_mut().filter(|r| r.id == *draft) {
-                    r.error = Some(message.to_owned());
                     return true;
                 }
             }
@@ -1410,63 +1293,8 @@ impl State {
     }
 
     pub fn toggle_idea_vote(&mut self, num: u32, my_vote: bool, tx: &mut Tx) {
-        if !self.ideas.round_known() {
-            return;
-        }
-        if let Some(round) = self.ideas.round().filter(|r| r.closed_at.is_none()).cloned() {
-            if self.ideas.round_countdown().is_some_and(|(_, exp)| exp) {
-                return;
-            }
-            let voted = round.my_votes.contains(&num);
-            let mut body = json!({ "idea": num, "roundId": round.id });
-            if voted {
-                body["remove"] = json!(true);
-            }
-            self.submit_idea("idea.round.vote", body, None, false, IdeaAction::Generic, tx);
-            return;
-        }
         let op = if my_vote { "idea.unvote" } else { "idea.vote" };
         self.submit_idea(op, json!({ "id": num }), None, false, IdeaAction::Generic, tx);
-    }
-
-    pub fn start_blind_round(&mut self, tx: &mut Tx) {
-        let Some(draft) = &mut self.ideas.round_dialog else {
-            return;
-        };
-        let draft_id = draft.id;
-        let minutes = draft.minutes.text.trim().parse::<u32>().unwrap_or(0);
-        let votes_each = draft.votes_each.text.trim().parse::<u32>().unwrap_or(0);
-        if !(1..=120).contains(&minutes) {
-            draft.error = Some("Dauer muss zwischen 1 und 120 Minuten liegen.".into());
-            return;
-        }
-        if !(1..=10).contains(&votes_each) {
-            draft.error = Some("Stimmen pro Person müssen zwischen 1 und 10 liegen.".into());
-            return;
-        }
-        draft.error = None;
-        self.submit_idea(
-            "idea.round.start",
-            json!({ "minutes": minutes, "votesEach": votes_each }),
-            Some(format!("Verdeckte Abstimmung gestartet ({minutes} Min.)")),
-            false,
-            IdeaAction::RoundStart { draft: draft_id },
-            tx,
-        );
-    }
-
-    pub fn close_blind_round(&mut self, tx: &mut Tx) {
-        let Some(id) = self.ideas.round().map(|r| r.id.clone()) else {
-            return;
-        };
-        self.submit_idea(
-            "idea.round.close",
-            json!({ "id": id }),
-            Some("Abstimmung aufgedeckt".into()),
-            false,
-            IdeaAction::Generic,
-            tx,
-        );
     }
 
     pub fn pipeline_move(&mut self, num: u32, target: PipelineCol, tx: &mut Tx) {
@@ -2317,44 +2145,6 @@ impl State {
         );
     }
 
-    pub fn submit_idea_link(&mut self, tx: &mut Tx) {
-        let Some((detail, draft)) = self
-            .ideas
-            .current_detail()
-            .map(|b| b.detail.clone())
-            .zip(self.ideas.detail_draft.as_ref().cloned())
-        else {
-            return;
-        };
-        let Some(to) = draft.link_target else {
-            self.error = Some("Bitte Ziel auswählen.".into());
-            return;
-        };
-        let raw_label = draft.link_label.text.clone();
-        let raw_note = draft.link_note.text.clone();
-        let label = raw_label.trim().to_string();
-        if label.is_empty() {
-            self.error = Some("Bitte eine kurze Beziehung eingeben.".into());
-            return;
-        }
-        let mut body = json!({
-            "from": format!("idea:{}", detail.id),
-            "to": to,
-            "label": label,
-        });
-        let note = raw_note.trim();
-        if !note.is_empty() {
-            body["note"] = json!(note);
-        }
-        self.submit_idea(
-            "link.add",
-            body,
-            Some("Verbindung hinzugefügt".into()),
-            true,
-            IdeaAction::AddLink { num: detail.num, label: raw_label, note: raw_note },
-            tx,
-        );
-    }
 
     pub fn copy_idea_link(&mut self, num: u32, tx: &mut Tx) {
         let link = format!("zack://ideen/I-{num}");
@@ -2383,9 +2173,6 @@ impl State {
     }
 
     pub fn ideas_capture(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let letter = |c: char| {
-            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
-        };
         let ctrl = event.mods.ctrl || event.mods.cmd || event.mods.logo;
 
         // Global Cmd/Ctrl+Enter inside QuickIdeaDialog submits "Speichern & nächste"
@@ -2405,43 +2192,26 @@ impl State {
         if tx.text_focused() || ctrl || event.mods.alt {
             return false;
         }
-        // Global `i` shortcut opens QuickIdeaDialog (or focuses Wand capture on Wand)
-        if !event.mods.shift && letter('i') && !self.composer && self.panel.is_none() && !self.capture.visible {
+        // `idea.new` (I) opens QuickIdeaDialog, or focuses the Wand's capture on the Wand.
+        if crate::keys::hit(self, event, tx, "idea.new") && !self.composer && self.panel.is_none() && !self.capture.visible {
             self.open_quick_idea(tx);
             return true;
         }
-        if self.model.screen != Screen::Ideen {
+        if self.model.screen != Screen::Ideen || self.ideas.open.is_some() {
             return false;
         }
-        // On IdeaPage detail view:
-        if self.ideas.open.is_some() {
-            if let Some(draft) = self.ideas.detail_draft.as_ref() {
-                if draft.assumption_mode == AssumptionMode::Matrix {
-                    if self.assumption_matrix_key(event, tx) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-        // Switch tabs with 1..6
-        if !event.mods.shift {
-            if let Some(idx) = ('1'..='6').position(letter) {
-                self.set_idea_tab(IdeaTab::ALL[idx], tx);
-                return true;
-            }
-        }
+        // The pipeline takes the web's list keys; the other views are pointer only, as there.
         match self.ideas.tab {
             IdeaTab::Pipeline => self.pipeline_key(event, tx),
-            IdeaTab::Matrix => self.matrix_key(event, tx),
             _ => false,
         }
     }
 
     fn pipeline_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let letter = |c: char| {
-            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
-        };
+        let hit = |state: &State, id: &str| crate::keys::hit(state, event, tx, id);
+        let (move_left, move_right) = (hit(self, "task.moveLeft"), hit(self, "task.moveRight"));
+        let (down, up) = (hit(self, "list.down"), hit(self, "list.up"));
+        let (left, right, open) = (hit(self, "list.left"), hit(self, "list.right"), hit(self, "list.open"));
         let cols: [Vec<u32>; 4] = {
             let raw = self.ideas.pipeline_columns();
             [
@@ -2462,9 +2232,9 @@ impl State {
                 .find_map(|(c, list)| list.first().map(|n| (c, *n)))
         };
 
-        if event.mods.shift && matches!(event.key, Key::Left | Key::Right) {
+        if move_left || move_right {
             if let Some((col_idx, _)) = pos {
-                let delta: isize = if event.key == Key::Left { -1 } else { 1 };
+                let delta: isize = if move_left { -1 } else { 1 };
                 let next_col = col_idx as isize + delta;
                 if (0..4).contains(&next_col) {
                     if let Some(num) = self.ideas.pipeline_selected {
@@ -2474,10 +2244,7 @@ impl State {
             }
             return true;
         }
-        if event.mods.shift {
-            return false;
-        }
-        if event.key == Key::Down || letter('j') {
+        if down {
             match pos {
                 Some((c, r)) => {
                     let next = (r + 1).min(cols[c].len().saturating_sub(1));
@@ -2489,7 +2256,7 @@ impl State {
             }
             return true;
         }
-        if event.key == Key::Up || letter('k') {
+        if up {
             match pos {
                 Some((c, r)) => {
                     self.ideas.pipeline_selected = cols[c].get(r.saturating_sub(1)).copied();
@@ -2500,8 +2267,8 @@ impl State {
             }
             return true;
         }
-        if matches!(event.key, Key::Left | Key::Right) {
-            let delta: isize = if event.key == Key::Left { -1 } else { 1 };
+        if left || right {
+            let delta: isize = if left { -1 } else { 1 };
             match pos {
                 Some((c, r)) => {
                     let mut col = c as isize + delta;
@@ -2520,157 +2287,11 @@ impl State {
             }
             return true;
         }
-        if event.key == Key::Enter {
+        if open {
             if let Some(num) = self.ideas.pipeline_selected {
                 self.open_idea(num, tx);
                 return true;
             }
-        }
-        false
-    }
-
-    fn matrix_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let letter = |c: char| {
-            matches!(&event.key, Key::Text(s) if s.eq_ignore_ascii_case(&c.to_string()))
-        };
-        let rated: Vec<IdeaListItem> = self.ideas.matrix_rated().into_iter().cloned().collect();
-        if rated.is_empty() {
-            return false;
-        }
-        // Shift+Arrows nudge Aufwand (Left/Right) or Wert (Up/Down) for the selected point
-        if event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
-            let Some(item) = self
-                .ideas
-                .matrix_selected
-                .and_then(|num| rated.iter().find(|i| i.num == num))
-            else {
-                self.ideas.matrix_selected = Some(rated[0].num);
-                return true;
-            };
-            let mut aufwand = item
-                .my_rating
-                .as_ref()
-                .map(|r| r.aufwand)
-                .unwrap_or_else(|| item.avg_aufwand.unwrap_or(3.0).round() as u8) as i8;
-            let mut wert = item
-                .my_rating
-                .as_ref()
-                .map(|r| r.wert)
-                .unwrap_or_else(|| item.avg_wert.unwrap_or(3.0).round() as u8) as i8;
-            let sicherheit = item
-                .my_rating
-                .as_ref()
-                .map(|r| r.sicherheit)
-                .unwrap_or_else(|| item.avg_sicherheit.unwrap_or(3.0).round() as u8);
-            match event.key {
-                Key::Left => aufwand = (aufwand - 1).clamp(1, 5),
-                Key::Right => aufwand = (aufwand + 1).clamp(1, 5),
-                Key::Up => wert = (wert + 1).clamp(1, 5),
-                Key::Down => wert = (wert - 1).clamp(1, 5),
-                _ => {}
-            }
-            self.submit_idea(
-                "idea.rate",
-                json!({ "id": item.num, "wert": wert, "aufwand": aufwand, "sicherheit": sicherheit }),
-                Some(format!("I-{} bewertet: Wert {wert}, Aufwand {aufwand}", item.num)),
-                false,
-                IdeaAction::Generic,
-                tx,
-            );
-            return true;
-        }
-        if event.mods.shift {
-            return false;
-        }
-        let step = if matches!(event.key, Key::Right | Key::Down) || letter('j') {
-            1isize
-        } else if matches!(event.key, Key::Left | Key::Up) || letter('k') {
-            -1isize
-        } else {
-            0
-        };
-        if step != 0 {
-            let cur = self
-                .ideas
-                .matrix_selected
-                .and_then(|num| rated.iter().position(|i| i.num == num));
-            let next = match cur {
-                Some(idx) => (idx as isize + step).rem_euclid(rated.len() as isize) as usize,
-                None => 0,
-            };
-            self.ideas.matrix_selected = Some(rated[next].num);
-            return true;
-        }
-        if event.key == Key::Enter {
-            if let Some(num) = self.ideas.matrix_selected {
-                self.open_idea(num, tx);
-                return true;
-            }
-        }
-        false
-    }
-
-    fn assumption_matrix_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(bundle) = self.ideas.current_detail().cloned() else {
-            return false;
-        };
-        let open: Vec<&Assumption> = bundle
-            .detail
-            .assumptions
-            .iter()
-            .filter(|a| a.state == "offen" || a.state == "wird_geprueft")
-            .collect();
-        if open.is_empty() {
-            return false;
-        }
-        let selected = self
-            .ideas
-            .detail_draft
-            .as_ref()
-            .and_then(|d| d.assumption_selected.clone());
-        if event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
-            let Some(item) = selected
-                .as_deref()
-                .and_then(|id| open.iter().find(|a| a.id == id))
-            else {
-                if let Some(d) = &mut self.ideas.detail_draft {
-                    d.assumption_selected = Some(open[0].id.clone());
-                }
-                return true;
-            };
-            let uncertainty = match event.key {
-                Key::Left => "niedrig",
-                Key::Right => "hoch",
-                _ => item.uncertainty.as_str(),
-            };
-            let importance = match event.key {
-                Key::Down => "niedrig",
-                Key::Up => "hoch",
-                _ => item.importance.as_str(),
-            };
-            self.submit_idea(
-                "assumption.update",
-                json!({ "id": item.id, "uncertainty": uncertainty, "importance": importance }),
-                Some("Annahme neu eingeordnet".into()),
-                false,
-                IdeaAction::Generic,
-                tx,
-            );
-            return true;
-        }
-        if !event.mods.shift && matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down) {
-            let delta: isize = if matches!(event.key, Key::Right | Key::Down) { 1 } else { -1 };
-            let cur = selected
-                .as_deref()
-                .and_then(|id| open.iter().position(|a| a.id == id));
-            let next = match cur {
-                Some(idx) => (idx as isize + delta).rem_euclid(open.len() as isize) as usize,
-                None => 0,
-            };
-            if let Some(d) = &mut self.ideas.detail_draft {
-                d.assumption_selected = Some(open[next].id.clone());
-            }
-            return true;
         }
         false
     }
@@ -2904,51 +2525,6 @@ mod tests {
         let dialog = state.ideas.playbook_dialog.as_ref().expect("copied playbook editor should open");
         assert_eq!(dialog.editing_slug.as_deref(), Some("prototyp-48h-kopie-999"));
         assert_eq!(dialog.name.text, "48h-Prototyp (Kopie)");
-    }
-
-    #[test]
-    fn s6_failed_round_status_preserves_active_blind_round_and_unknown_blocks_voting() {
-        let (mut state, mut tx) = mock_state_on_ideen();
-        let active_round = RoundStatus {
-            id: "round-live".into(),
-            minutes: 15,
-            votes_each: 3,
-            ends_at: "2099-12-08T10:15:00Z".into(),
-            closed_at: None,
-            my_votes: vec![1],
-            participants: Some(2),
-            total_votes_cast: Some(2),
-            results: None,
-        };
-        let mut overview = state.ideas.overview.as_ref().unwrap().as_ref().unwrap().clone();
-        overview.round = RoundState::Known(Some(active_round));
-        state.ideas_loaded(
-            IdeasPage::Overview,
-            Ok(Loaded::Ideas(IdeasLoaded::Overview(overview.clone()))),
-        );
-        assert!(state.ideas.round_known());
-        assert!(state.ideas.round_active());
-
-        // Subsequent overview reload where `idea.round.status` failed returns RoundState::Unknown.
-        let mut failed_round_overview = overview.clone();
-        failed_round_overview.round = RoundState::Unknown;
-        state.ideas_loaded(
-            IdeasPage::Overview,
-            Ok(Loaded::Ideas(IdeasLoaded::Overview(failed_round_overview))),
-        );
-        assert!(state.ideas.round_known(), "last known round state must be preserved");
-        assert_eq!(state.ideas.round().map(|r| r.id.as_str()), Some("round-live"));
-
-        // When round status has never been known, voting is disabled (sends nothing).
-        let mut unknown_overview = overview;
-        unknown_overview.round = RoundState::Unknown;
-        state.ideas.overview = Some(Ok(unknown_overview));
-        assert!(!state.ideas.round_known());
-        let before = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().votes;
-        let my_vote = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().my_vote;
-        state.toggle_idea_vote(1, my_vote, &mut tx);
-        let after = state.ideas.active_ideas().iter().find(|i| i.num == 1).unwrap().votes;
-        assert_eq!(before, after, "voting must be a no-op while round status is unknown");
     }
 
     #[test]

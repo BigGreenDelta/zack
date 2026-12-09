@@ -4,7 +4,19 @@ import * as s from "../db/schema.ts";
 import { conflict, validation } from "../errors.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, projectRef, stamp, taskRef } from "../ops/fields.ts";
-import { checkEditable, type Settings, settings, subject } from "./access.ts";
+import {
+  effectiveDayCapacity,
+  loadCalendarContexts,
+  targetMinutes,
+} from "./absences.ts";
+import {
+  checkEditable,
+  readsPersonalTime,
+  type Settings,
+  settings,
+  subject,
+} from "./access.ts";
+import { checkProjectBudgets } from "./budgets.ts";
 import {
   duration,
   elapsed,
@@ -17,7 +29,7 @@ import {
   timezone,
   weekday,
 } from "./calendar.ts";
-import { queryEntries } from "./entries.ts";
+import { queryEntries, revision } from "./entries.ts";
 import { createEntry, placement, requirement } from "./mutations.ts";
 import { description } from "./tracking.ts";
 
@@ -95,17 +107,52 @@ async function grid(
         [...rows.values()].flatMap((row) => row.taskId ?? []),
       ),
     );
-  const dailyCapacity =
-    (person.dailyCapacityMinutes ?? config.dailyCapacityMinutes) * 60;
-  const capacitySeconds = days.map((day) =>
-    config.workdays.includes(weekday(day)) ? dailyCapacity : 0,
+  const contexts = await loadCalendarContexts(
+    ctx,
+    config,
+    [person.id],
+    week,
+    plusDays(week, 6),
   );
+  const personContext = contexts.get(person.id);
+  // Colleagues see the hours an absence leaves, not what the absence was.
+  const personal = await readsPersonalTime(ctx, person.id);
+  const dayInfo = days.map((day) =>
+    effectiveDayCapacity(config, person, day, zone, personContext),
+  );
+  const capacitySeconds = dayInfo.map((info) => info.seconds);
+  // Targets show only for people who set their own daily target.
+  const own = (await targetMinutes(ctx, [person.id])).get(person.id) ?? null;
+  const target =
+    own === null
+      ? null
+      : days.map(
+          (day) =>
+            effectiveDayCapacity(
+              config,
+              { ...person, dailyCapacityMinutes: own },
+              day,
+              zone,
+              personContext,
+            ).seconds,
+        );
   return {
     actor: person.handle,
     week,
     state: saved?.state ?? ("open" as const),
     approval: saved ?? null,
     days,
+    holidays: dayInfo.map((info) => info.holiday),
+    absences: dayInfo.map((info) =>
+      info.absence && personal
+        ? {
+            id: info.absence.id,
+            kind: info.absence.kind,
+            halfDay: info.absence.halfDay,
+            note: info.absence.note,
+          }
+        : null,
+    ),
     rows: [...rows.values()]
       .map((row) => ({
         ...row,
@@ -119,7 +166,10 @@ async function grid(
           (a.task?.num ?? 0) - (b.task?.num ?? 0),
       ),
     dayTotals: total,
+    /** Pass to time.approve: it fails if the week changed since. */
+    revision: revision(entries),
     capacitySeconds,
+    target,
     totalSeconds: total.reduce((sum, value) => sum + value, 0),
   };
 }
@@ -281,6 +331,9 @@ async function setCell(
       source: ctx.actor.kind === "agent" ? "agent" : "manual",
     });
   }
+  if (projectId) {
+    await checkProjectBudgets(ctx, [projectId]);
+  }
   return desired;
 }
 const set = defineOp({
@@ -297,7 +350,7 @@ const set = defineOp({
     description: description.optional(),
     defaultDescription: description
       .optional()
-      .describe("Description to use when there is no existing one."),
+      .describe("Used when the cell has no description yet."),
   }),
   async handler(ctx, input) {
     const person = await subject(ctx, input.actor, true);

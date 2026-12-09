@@ -4,7 +4,15 @@ import { useTasks } from "../tasks/queries";
 import { TaskList } from "../tasks/TaskList";
 import type { ViewProps } from "./registry";
 
-const order: Status[] = ["doing", "review", "todo", "backlog", "draft", "done"];
+const order: Status[] = [
+  "doing",
+  "review",
+  "todo",
+  "backlog",
+  "draft",
+  "done",
+  "trash",
+];
 
 /** The plain list, grouped by status; the default view. */
 export function ListView({ filter, empty, emptyHint }: ViewProps) {

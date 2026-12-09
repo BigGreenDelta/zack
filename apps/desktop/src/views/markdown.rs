@@ -26,10 +26,12 @@ enum Block {
     /// A list item: nesting depth, kind, text and the source line (for checking boxes).
     Item(usize, Item, String, usize),
     Quote(Vec<Block>),
+    Callout(crate::wiki::doc::CalloutKind, String),
+    Toggle(String, String),
     Code(String, String),
     Table(Vec<Vec<String>>),
     Rule,
-    Image(String, String),
+    Image(String, String, Option<u32>),
     File(String, String),
 }
 
@@ -88,6 +90,7 @@ fn starts_block(line: &str) -> bool {
         || crate::wiki::model::fence_marker(line).is_some()
         || trimmed.starts_with('|')
         || trimmed.starts_with('>')
+        || trimmed.starts_with("<details")
         || is_rule(trimmed)
         || list_item(line).is_some()
 }
@@ -121,16 +124,20 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// `![alt](src)` items separated by spaces, if that is all the paragraph holds.
-fn images_only(text: &str) -> Option<Vec<(String, String)>> {
+/// `![alt](src)` (optional `"=480"` width) items separated by spaces, if that is all the paragraph holds.
+fn images_only(text: &str) -> Option<Vec<(String, String, Option<u32>)>> {
+    if let Some((alt, src, width)) = crate::wiki::doc::parse_image_only(text) {
+        return Some(vec![(alt, src, width)]);
+    }
     let mut rest = text.trim();
     let mut out = Vec::new();
     while !rest.is_empty() {
         let body = rest.strip_prefix("![")?;
         let mid = body.find("](")?;
         let close = body[mid + 2..].find(')')?;
-        let target = body[mid + 2..mid + 2 + close].split_whitespace().next().unwrap_or_default();
-        out.push((unescape(&body[..mid]), target.to_string()));
+        let inner = &body[mid + 2..mid + 2 + close];
+        let target = inner.split_whitespace().next().unwrap_or_default();
+        out.push((unescape(&body[..mid]), target.to_string(), None));
         rest = body[mid + 2 + close + 1..].trim_start();
     }
     (!out.is_empty()).then_some(out)
@@ -234,12 +241,47 @@ fn blocks(source: &str) -> Vec<Block> {
             out.push(Block::Table(rows));
             continue;
         }
+        if trimmed.starts_with("<details") {
+            let mut raw = Vec::new();
+            let mut closed = false;
+            while i < lines.len() {
+                raw.push(lines[i]);
+                if lines[i].trim().ends_with("</details>") {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if closed {
+                let joined = raw.join("\n");
+                if let (Some(so), Some(sc)) = (joined.find("<summary>"), joined.find("</summary>")) {
+                    if sc >= so + 9 {
+                        let summary = joined[so + 9..sc].trim().to_string();
+                        let end = joined.rfind("</details>").unwrap_or(joined.len());
+                        let body = joined[sc + 10..end].trim().to_string();
+                        out.push(Block::Toggle(summary, body));
+                        continue;
+                    }
+                }
+            }
+            out.push(Block::Paragraph(raw.join("\n")));
+            continue;
+        }
         if trimmed.starts_with('>') {
             let mut quote = Vec::new();
             while i < lines.len() && lines[i].trim_start().starts_with('>') {
                 let inner = lines[i].trim_start()[1..].strip_prefix(' ').unwrap_or(&lines[i].trim_start()[1..]);
                 quote.push(inner);
                 i += 1;
+            }
+            if let Some(first) = quote.first() {
+                if let Some(tag) = first.trim().strip_prefix("[!").and_then(|s| s.strip_suffix(']')) {
+                    if let Some(kind) = crate::wiki::doc::CalloutKind::from_token(tag) {
+                        out.push(Block::Callout(kind, quote[1..].join("\n").trim().to_string()));
+                        continue;
+                    }
+                }
             }
             out.push(Block::Quote(blocks(&quote.join("\n"))));
             continue;
@@ -262,7 +304,7 @@ fn blocks(source: &str) -> Vec<Block> {
             i += 1;
         }
         if let Some(images) = images_only(&paragraph) {
-            out.extend(images.into_iter().map(|(alt, src)| Block::Image(alt, src)));
+            out.extend(images.into_iter().map(|(alt, src, width)| Block::Image(alt, src, width)));
         } else if let Some((name, src)) = file_only(&paragraph) {
             out.push(Block::File(name, src));
         } else {
@@ -301,6 +343,15 @@ fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, Stri
                 let (inner, ..) = inline(&body[..end]);
                 text.push_str(&inner);
                 spans.push(Span::new(start, text.len()).weight(650.0).color(text_1()));
+                rest = &body[end + 2..];
+                continue;
+            }
+        }
+        if let Some(body) = rest.strip_prefix("==") {
+            if let Some(end) = body.find("==").filter(|e| *e > 0) {
+                let start = text.len();
+                text.push_str(&unescape(&body[..end]));
+                spans.push(Span::new(start, text.len()).color(text_1()).bg(bernstein().alpha(0.24), 4.0));
                 rest = &body[end + 2..];
                 continue;
             }
@@ -350,7 +401,7 @@ fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, Stri
         }
         // Step past the first scalar, not the first byte: German text starts with Ü or Ä.
         let first = rest.chars().next().map_or(1, char::len_utf8);
-        let next = rest[first..].find(['*', '`', '[', '_', '~', '!', '\\']).map_or(rest.len(), |i| i + first);
+        let next = rest[first..].find(['*', '`', '[', '_', '~', '=', '!', '\\']).map_or(rest.len(), |i| i + first);
         text.push_str(&rest[..next]);
         rest = &rest[next..];
     }
@@ -370,27 +421,7 @@ fn rich(source: &str, font: TextStyle, color: Color) -> El {
 }
 
 fn follow(state: &mut State, target: &str, tx: &mut Tx) {
-    if let Some(slug) = target.strip_prefix("/wiki/") {
-        let slug = slug.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
-        state.wiki_open(slug, tx);
-    } else if let Some(rest) = target.strip_prefix("/ideen/") {
-        let seg = rest.trim_end_matches('/').split(['#', '?']).next().unwrap_or_default();
-        if let Some(num) = crate::desktop::parse_idea_num(seg) {
-            state.open_idea(num, tx);
-        } else {
-            state.show(Screen::Ideen, tx);
-        }
-    } else if target == "/ideen" || target == "/ideen/" {
-        state.show(Screen::Ideen, tx);
-    } else if let Some(id) = target.strip_prefix(FILES) {
-        state.wiki_open_file(id, tx);
-    } else if target.starts_with("zack://") {
-        State::follow_link(state, target, tx);
-    } else if target.starts_with("https://") || target.starts_with("http://") || target.starts_with("mailto:") {
-        state.open_url(target, tx);
-    } else if let Some(origin) = state.origin().filter(|_| target.starts_with('/')) {
-        state.open_url(&format!("{origin}{target}"), tx);
-    }
+    state.wiki_follow_link(target, true, None, tx);
 }
 
 fn marker(content: El, body: El, depth: usize) -> El {
@@ -465,21 +496,19 @@ fn artifact() -> El {
         .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
 }
 
-fn file_id(src: &str) -> Option<&str> {
-    src.strip_prefix(FILES).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
-}
-
-fn image(state: &State, alt: &str, src: &str) -> El {
-    let Some(id) = file_id(src) else {
-        // An image from elsewhere: a link to it.
-        return rich(&format!("[{}]({src})", if alt.is_empty() { "Bild" } else { alt }), LEDE, text_2());
+fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
+    let Some(id) = crate::wiki::doc::file_id(src) else {
+        // An image from elsewhere does not load by itself (as on the web): a link to it.
+        let _ = alt;
+        return super::wiki_editor::external_image(src, crate::wiki::doc::hash_key(src));
     };
     let open = id.to_string();
     match state.wiki.image(id) {
         Some(crate::wiki::Image::Ready(picture)) if picture.is_ready() => {
             let [w, h] = picture.size().unwrap_or([1, 1]);
             let ratio = w.max(1) as f32 / h.max(1) as f32;
-            col().w_full().items_start().child(
+            let cap_w = width.map_or(w as f32, |cap| (cap as f32).min(w as f32));
+            col().w_full().items_start().gap(6.0).child(
                 el().key(format!("wiki-image-{id}"))
                     .role("button")
                     .label(if alt.is_empty() { "Bild öffnen" } else { alt })
@@ -487,14 +516,14 @@ fn image(state: &State, alt: &str, src: &str) -> El {
                     .focusable(true)
                     .press_on_return()
                     .w_full()
-                    .max_w(w as f32)
+                    .max_w(cap_w)
                     .aspect_ratio(ratio)
                     .radius(14.0)
                     .clip_rounded(14.0)
                     .pixels_fit(picture.pixels(), rune::SurfaceFit::Fit)
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
                     .on_press_tx(move |s: &mut State, tx| s.wiki_open_file(&open, tx)),
-            )
+            ).children((!alt.is_empty()).then(|| label(alt, META, text_3())))
         }
         Some(crate::wiki::Image::Ready(picture)) if picture.error().is_some() => file_card(alt, src, Some("Dieses Bildformat zeigt Zack hier nicht an.")),
         Some(crate::wiki::Image::Failed(message)) => file_card(alt, src, Some(message)),
@@ -511,7 +540,7 @@ fn image(state: &State, alt: &str, src: &str) -> El {
 }
 
 fn file_card(name: &str, src: &str, note: Option<&str>) -> El {
-    let id = file_id(src).unwrap_or_default().to_string();
+    let id = crate::wiki::doc::file_id(src).unwrap_or_default().to_string();
     let name = if name.is_empty() { "Datei".to_string() } else { name.to_string() };
     let (open, save, keep) = (id.clone(), id.clone(), name.clone());
     tile(row().key(format!("wiki-file-{id}")).w_full().min_h(56.0).px(14.0).py(10.0).gap(12.0).center_y().radius(16.0))
@@ -612,15 +641,47 @@ fn render_blocks(state: &State, parsed: Vec<Block>, interactive: bool) -> Vec<El
                 .pl(16.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], strom())
                 .children(render_blocks(state, inner, false)),
+            Block::Callout(kind, body) => {
+                let accent = super::wiki_editor::callout_color(kind);
+                col()
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(6.0)
+                    .radius(12.0)
+                    .fill(accent.alpha(0.08))
+                    .border(1.0, accent.alpha(0.28))
+                    .border_sides([0.0, 0.0, 0.0, 3.0], accent)
+                    .child(label(kind.label(), META_STRONG, accent))
+                    .child(rich(&body, BODY, text_1()))
+            }
+            Block::Toggle(summary, body) => tile(col().w_full().px(14.0).py(10.0).gap(6.0).radius(12.0))
+                .child(label(summary, STRONG, text_1()))
+                .child(rich(&body, BODY, text_2())),
             Block::Rule => el().w_full().h(1.0).my(6.0).fill(line()),
             Block::Code(info, code) if info.split_whitespace().next() == Some("mermaid") => mermaid(&code),
             Block::Code(info, _) if info.split_whitespace().any(|w| w == "artifact") => artifact(),
             Block::Code(_, code) => code_card(&code, None),
             Block::Table(rows) => table(&rows),
-            Block::Image(alt, src) => image(state, &alt, &src),
+            Block::Image(alt, src, width) => image(state, &alt, &src, width),
             Block::File(name, src) => file_card(&name, &src, None),
         })
         .collect()
+}
+
+/// An embedded block of a read-only page (a version preview), drawn like the blocks above.
+pub fn embed(state: &State, embed: &crate::wiki::doc::Embed) -> El {
+    use crate::wiki::doc::Embed;
+    match embed {
+        Embed::Table { rows, .. } => table(rows),
+        Embed::Image { alt, src, width } => image(state, alt, src, *width),
+        Embed::File { name, src } => file_card(name, src, None),
+        Embed::Callout { kind, body } => render_blocks(state, vec![Block::Callout(*kind, body.clone())], false).remove(0),
+        Embed::Toggle { summary, body, .. } => render_blocks(state, vec![Block::Toggle(summary.clone(), body.clone())], false).remove(0),
+        Embed::Mermaid { code } => mermaid(code),
+        Embed::Artifact { .. } => artifact(),
+        Embed::Raw { markdown } => code_card(markdown, None),
+    }
 }
 
 /// A page body. `interactive` makes checklist boxes toggle (and save) the open page.
@@ -684,7 +745,7 @@ mod tests {
         let parsed = blocks("| Zack   | alle | Aufgaben \\| Wiki |\n| --- | --- | --- |\n| a<br>b | | x |\n\n````md\n```\ninnen\n```\n````\n\n![Skizze](/api/v1/files/f1)\n\n[Plan \\[v2\\].pdf](/api/v1/files/f2)\n\n> Zitat mit [Link](/wiki/a)\n> - Punkt");
         assert_eq!(parsed[0], Block::Table(vec![vec!["Zack".into(), "alle".into(), "Aufgaben \\| Wiki".into()], vec!["a\nb".into(), "".into(), "x".into()]]));
         assert_eq!(parsed[1], Block::Code("md".into(), "```\ninnen\n```".into()));
-        assert_eq!(parsed[2], Block::Image("Skizze".into(), "/api/v1/files/f1".into()));
+        assert_eq!(parsed[2], Block::Image("Skizze".into(), "/api/v1/files/f1".into(), None));
         assert_eq!(parsed[3], Block::File("Plan [v2].pdf".into(), "/api/v1/files/f2".into()));
         assert!(matches!(&parsed[4], Block::Quote(inner) if inner.len() == 2));
         let (text, ..) = inline("Aufgaben \\| Wiki, ~~alt~~ und 2 \\* 3");

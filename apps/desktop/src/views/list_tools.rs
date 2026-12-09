@@ -133,7 +133,7 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
                 width,
             ));
         }
-        body = body.child(line);
+        body = body.child(super::context::task(line, task));
     }
     col()
         .key("table-viewport")
@@ -259,7 +259,6 @@ pub fn trash(state: &State) -> El {
                         )
                         .min_w(0.0)
                         .grow(1.0)
-                        .max_len(1500)
                         .on_edit(|state: &mut State| &mut state.lists.restore.as_mut().unwrap().1)
                         .on_submit(State::restore_task),
                     )
@@ -280,7 +279,7 @@ pub fn trash(state: &State) -> El {
                     )),
             );
         }
-        column = column.child(item);
+        column = column.child(super::context::task(item, task));
     }
     column
 }

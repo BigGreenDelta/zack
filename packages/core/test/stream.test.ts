@@ -9,7 +9,7 @@ vi.mock("../../../apps/web/src/server/runtime.server", () => ({
   getRuntime: runtime.get,
 }));
 vi.mock("../../../apps/web/src/server/auth.server", () => ({
-  sessionActor: runtime.session,
+  sessionIdentity: runtime.session,
   getAuth: vi.fn(),
 }));
 
@@ -96,15 +96,17 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
     );
 
     let session: Actor | null = actor;
-    runtime.session.mockImplementation(async () => session);
+    runtime.session.mockImplementation(async () =>
+      session ? { actor: session } : null,
+    );
     await check({}, async () => {
       session = null;
     });
-    const checking = Promise.withResolvers<Actor>();
+    const checking = Promise.withResolvers<{ actor: Actor }>();
     runtime.session
-      .mockResolvedValueOnce(actor)
+      .mockResolvedValueOnce({ actor })
       .mockReturnValueOnce(checking.promise)
-      .mockResolvedValue(actor);
+      .mockResolvedValue({ actor });
     const controller = new AbortController();
     const response = await stream(
       new Request("http://localhost:4310/api/v1/stream", {
@@ -135,7 +137,7 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
         { ...write, op: "task.status" },
       ];
       bus.publish(events);
-      checking.resolve(actor);
+      checking.resolve({ actor });
       for (const expected of events) {
         const { value } = await reader.read();
         expect(new TextDecoder().decode(value)).toBe(
@@ -147,6 +149,37 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
     }
   } finally {
     vi.useRealTimers();
+    await close();
+  }
+}, 30_000);
+
+it("streams pin events only to the person who pinned", async () => {
+  const { db, close } = await createTestDb();
+  const bus = new EventBus();
+  runtime.get.mockResolvedValue({ db, bus });
+  const [actor] = await db
+    .insert(schema.actor)
+    .values({ handle: "pin-reader", name: "Reader", kind: "human" })
+    .returning();
+  runtime.session.mockResolvedValue({ actor });
+  const controller = new AbortController();
+  try {
+    const response = await stream(
+      new Request("http://localhost:4310/api/v1/stream", {
+        signal: controller.signal,
+      }),
+    );
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing stream body");
+    await reader.read();
+    const pin = { entity: "doc_pin", id: actor.id, op: "doc.pin" };
+    const own = { ...pin, actorId: actor.id };
+    bus.publish([{ ...pin, actorId: "someone-else" }, own]);
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+      `data: ${JSON.stringify(own)}\n\n`,
+    );
+  } finally {
+    controller.abort();
     await close();
   }
 }, 30_000);

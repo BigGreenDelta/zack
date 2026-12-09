@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { opQuery } from "../lib/api";
+import { inputLimit } from "../lib/limits";
+import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { statusLabel, taskId } from "../tasks/model";
 import { Button } from "../ui/Button";
@@ -277,7 +278,11 @@ function RoutineForm({
   const { list: projects } = useProjects();
   const { list: actors } = useActors();
   const me = useMe();
-  const { data: levers } = useQuery(opQuery("asset.list", { kind: "hebel" }));
+  const asse = useAreaOn("asse");
+  const { data: levers } = useQuery({
+    ...opQuery("asset.list", { kind: "hebel" }),
+    enabled: asse,
+  });
   const [error, setError] = useState("");
   const { write, busy } = usePortfolioWrite();
   return (
@@ -301,7 +306,9 @@ function RoutineForm({
           time: formString(data, "time"),
           everyWeeks: Number(formString(data, "everyWeeks")),
           weekdays: chosen,
-          assetId: assetId ?? (formString(data, "assetId") || null),
+          ...(asse
+            ? { assetId: assetId ?? (formString(data, "assetId") || null) }
+            : {}),
         };
         if (
           routine
@@ -314,7 +321,7 @@ function RoutineForm({
       <Field label="Aufgabentitel">
         <Input
           required
-          maxLength={120}
+          maxLength={inputLimit("title", me.kind)}
           name="title"
           defaultValue={routine?.title}
           placeholder="Was soll regelmäßig passieren?"
@@ -323,7 +330,7 @@ function RoutineForm({
       <Field label="Beschreibung">
         <Textarea
           name="body"
-          maxLength={800}
+          maxLength={inputLimit("body", me.kind)}
           defaultValue={routine?.body ?? ""}
           placeholder="Was gehört dazu?"
         />
@@ -364,7 +371,7 @@ function RoutineForm({
             ))}
           </Select>
         </Field>
-        {!assetId && (
+        {asse && !assetId && (
           <Field label="Hebel">
             <Select name="assetId" defaultValue={routine?.assetId ?? ""}>
               <option value="">Ohne Hebel</option>
@@ -449,16 +456,5 @@ export function RoutinesPage({
 }: {
   openTask: (num: number) => void;
 }) {
-  return (
-    <div>
-      <Link
-        className="asse-text-link mb-4"
-        to="/asse"
-        search={{ tab: "hebel" }}
-      >
-        ← Hebel
-      </Link>
-      <RoutineSection openTask={openTask} />
-    </div>
-  );
+  return <RoutineSection openTask={openTask} />;
 }

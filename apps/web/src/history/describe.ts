@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { areaDefinitions } from "@zack/core/area-definitions";
 import {
   type Actor,
   type Project,
@@ -31,12 +32,39 @@ export type Lookup = {
   task: (id: unknown) => { num: number; title: string } | undefined;
   project: (id: unknown) => Project | undefined;
   actor: (id: unknown) => Actor | undefined;
+  idea?: (id: unknown) => { num: number; title: string } | undefined;
   /** An earlier event in the loaded feed, for "rückgängig gemacht". */
   event: (id: string) => HistoryEvent | undefined;
+  /** The viewer's person: only their own personal keys are "deine". */
+  me?: string;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const quote = (value: unknown) => `„${str(value)}“`;
+
+const dateFormat = new Intl.DateTimeFormat("de-DE", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+/** First non-empty line of a note or observation, quoted for scannable feeds. */
+export function excerpt(value: unknown, max = 96): string | undefined {
+  const line = str(value)
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find(Boolean);
+  if (!line) return undefined;
+  const compact = line.replace(/\s+/g, " ");
+  const short =
+    compact.length > max ? `${compact.slice(0, max - 1).trimEnd()}…` : compact;
+  return `„${short}“`;
+}
+
+function joinDetail(...parts: Array<string | undefined | null | false>) {
+  const clean = parts.filter((part): part is string => Boolean(part));
+  return clean.length ? clean.join(" · ") : undefined;
+}
 
 const statusVerb: Record<string, string> = {
   done: "erledigt",
@@ -52,7 +80,7 @@ const entityLabel: Record<string, string> = {
   task: "eine Aufgabe",
   comment: "einen Kommentar",
   project: "ein Projekt",
-  doc: "ein Dokument",
+  doc: "eine Wiki-Seite",
   timeline: "einen Timeline-Eintrag",
   actor: "ein Profil",
   source: "eine Quelle",
@@ -78,6 +106,11 @@ const entityLabel: Record<string, string> = {
   win: "einen Erfolg",
   routine: "eine Routine",
   routine_run: "einen Routinendurchlauf",
+  invitation: "eine Einladung",
+  meeting: "ein Meeting",
+  meeting_proposal: "einen Meeting-Vorschlag",
+  meeting_series: "eine Meeting-Reihe",
+  meeting_connection: "eine Meeting-Verbindung",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -123,6 +156,18 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
 
+  if (event.keys) return describeKey(event, event.keys, lookup);
+  if (
+    event.entity === "workspace_area" &&
+    typeof row.area === "string" &&
+    Object.hasOwn(areaDefinitions, row.area)
+  ) {
+    const area = areaDefinitions[row.area as keyof typeof areaDefinitions];
+    return {
+      text: `hat ${area.name} ${row.enabled ? "eingeschaltet" : "ausgeschaltet"}`,
+    };
+  }
+
   switch (event.op) {
     case "task.create":
       return task(
@@ -132,6 +177,24 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       );
     case "task.status":
       return task(`hat ${ref} ${statusVerb[str(after?.status)] ?? "geändert"}`);
+    // What the owner accepted from a meeting: the task, note or decision,
+    // never the meeting (its own records are its owner's).
+    case "meeting.accept":
+      if (event.entity === "task")
+        return task(`hat ${ref} aus einem Meeting angelegt`);
+      if (event.entity === "meeting_proposal")
+        return { text: "hat Vorschläge aus einem Meeting angenommen" };
+      return { text: "hat etwas aus einem Meeting übernommen" };
+    case "meeting.file":
+      return row.sharedAt
+        ? {
+            text: "hat ein Meeting mit dem Team geteilt",
+            detail: str(row.title),
+          }
+        : {
+            text: "hat ein Meeting einem Projekt zugeordnet",
+            detail: str(row.title),
+          };
     case "task.claim":
       return task(`hat ${ref} übernommen`);
     case "sweep": {
@@ -143,11 +206,16 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       return task(moved[str(after?.status)] ?? `${ref} wurde aufgeräumt`);
     }
     case "task.update": {
-      if (event.entity === "comment")
-        return viaTask(
+      if (event.entity === "comment") {
+        const base = viaTask(
           row.taskId,
           (r) => `hat eine Änderung an ${r} vorgeschlagen`,
         );
+        return {
+          ...base,
+          detail: joinDetail(excerpt(row.body), base.detail),
+        };
+      }
       const keys = changedKeys(before, after);
       if (keys.includes("priority"))
         return task(
@@ -180,17 +248,25 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
           : `hat die Zuweisung von ${ref} entfernt`,
       );
     }
+    case "todo.plan": {
+      const on = str(after?.plannedOn);
+      return task(
+        on
+          ? `hat ${ref} für den ${dateFormat.format(new Date(`${on}T12:00:00`))} eingeplant`
+          : `hat ${ref} aus der Tagesplanung genommen`,
+      );
+    }
     case "task.block":
       return task(
         `hat ${ref} blockiert`,
-        str(after?.blocker) || str(row.title),
+        joinDetail(excerpt(after?.blocker), str(row.title)),
       );
     case "task.unblock":
       return task(`hat den Blocker von ${ref} aufgehoben`);
     case "task.answer":
       return task(
         `hat ${ref} beantwortet`,
-        str(after?.answer) || str(row.title),
+        joinDetail(excerpt(after?.answer), str(row.title)),
       );
     case "task.approve":
       return task(`hat ${ref} freigegeben`);
@@ -227,11 +303,13 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         target: from ? { to: "task", num: from.num } : undefined,
       };
     }
-    case "comment.add":
+    case "comment.add": {
+      const base = viaTask(row.taskId, (r) => `hat ${r} kommentiert`);
       return {
-        ...viaTask(row.taskId, (r) => `hat ${r} kommentiert`),
-        detail: str(row.body) || undefined,
+        ...base,
+        detail: joinDetail(excerpt(row.body), base.detail),
       };
+    }
     case "suggestion.apply":
       if (
         ["asset", "win", "routine", "portfolio_suggestion"].includes(
@@ -320,7 +398,18 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         "run.finish": " beendet",
         "run.cancel": " angefordert",
       };
-      return viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+      const base = viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+      const runNote =
+        event.op === "run.finish"
+          ? (excerpt(after?.evidence) ??
+            (Array.isArray(after?.bullets)
+              ? excerpt(after.bullets[0])
+              : undefined))
+          : undefined;
+      return {
+        ...base,
+        detail: joinDetail(runNote, base.detail),
+      };
     }
     case "push.subscribe":
       return { text: "hat Benachrichtigungen für ein Gerät aktiviert" };
@@ -362,6 +451,12 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         };
       return { text: `hat das Projekt ${name} geändert`, target };
     }
+    case "doc.pin":
+      return {
+        text: after
+          ? "hat eine Wiki-Seite angeheftet"
+          : "hat eine Wiki-Seite vom Anheften gelöst",
+      };
     case "timeline.add":
     case "timeline.remove": {
       const project = lookup.project(row.projectId);
@@ -383,7 +478,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "doc.restore": {
       const title = quote(row.title);
       const verbs: Record<string, string> = {
-        "doc.create": `hat das Dokument ${title} angelegt`,
+        "doc.create": `hat die Seite ${title} angelegt`,
         "doc.update": `hat ${title} bearbeitet`,
         "doc.edit": `hat ${title} bearbeitet`,
         "doc.move": `hat ${title} verschoben`,
@@ -445,15 +540,50 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         detail: str(row.result) || str(row.hypothesis) || undefined,
       };
     case "evidence.add":
+    case "evidence.update":
+    case "evidence.remove": {
+      const idea = lookup.idea?.(row.ideaId);
+      const iRef = idea ? `I-${idea.num}` : undefined;
+      const strength = row.strength === "einsatz" ? "Einsatz" : "Meinung";
+      const source = str(row.sourceLabel).trim();
+      const value = str(row.value).trim();
+      const snippet = excerpt(row.text);
+      const verb =
+        event.op === "evidence.update"
+          ? iRef
+            ? `hat einen Beleg zu ${iRef} aktualisiert`
+            : "hat einen Beleg aktualisiert"
+          : event.op === "evidence.remove"
+            ? iRef
+              ? `hat einen Beleg zu ${iRef} entfernt`
+              : "hat einen Beleg entfernt"
+            : iRef
+              ? `hat einen Beleg (${strength}) zu ${iRef} festgehalten`
+              : source
+                ? `hat einen Beleg (${strength}) aus ${quote(source)} festgehalten`
+                : `hat einen Beleg (${strength}) festgehalten`;
       return {
-        text: `hat einen Beleg (${row.strength === "einsatz" ? "Einsatz" : "Meinung"}) festgehalten`,
-        detail: str(row.text) || undefined,
+        text: verb,
+        detail: joinDetail(
+          value,
+          snippet,
+          idea?.title,
+          !snippet && iRef ? source : undefined,
+        ),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
       };
-    case "assumption.add":
+    }
+    case "assumption.add": {
+      const idea = lookup.idea?.(row.ideaId);
+      const iRef = idea ? `I-${idea.num}` : undefined;
       return {
-        text: "hat eine Annahme hinzugefügt",
-        detail: str(row.statement) || undefined,
+        text: iRef
+          ? `hat eine Annahme zu ${iRef} hinzugefügt`
+          : "hat eine Annahme hinzugefügt",
+        detail: joinDetail(excerpt(row.statement), idea?.title),
+        target: idea ? { to: "idea", num: idea.num } : undefined,
       };
+    }
     case "actor.provision":
       return { text: "ist dazugekommen" };
     case "actor.update":
@@ -470,6 +600,21 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     }
     case "token.revoke":
       return { text: `hat den Token ${quote(row.name)} widerrufen` };
+    // The address never reaches the history; the invited person's name does.
+    case "invite.create":
+    case "invite.resend":
+    case "invite.withdraw": {
+      const name = lookup.actor(row.actorId)?.name;
+      const to = name ? `die Einladung an ${name}` : "eine Einladung";
+      return {
+        text:
+          event.op === "invite.create"
+            ? `hat ${name ?? "jemanden"} eingeladen`
+            : event.op === "invite.resend"
+              ? `hat ${to} erneut gesendet`
+              : `hat ${to} zurückgezogen`,
+      };
+    }
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)
@@ -497,12 +642,6 @@ export type FieldChange = {
   /** A body: clamp both sides to a few lines. */
   long: boolean;
 };
-
-const dateFormat = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
 
 /** Fields of `task.update`, in the order `describe` names them. */
 const updateFields = [
@@ -538,6 +677,7 @@ export function fieldChange(
     "task.decline": "assigneeId",
     "task.block": "blocker",
     "task.unblock": "blocker",
+    "todo.plan": "plannedOn",
   };
   const field =
     event.op === "task.update"
@@ -566,6 +706,10 @@ export function fieldChange(
         return str(value)
           ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
           : "Kein Datum";
+      case "plannedOn":
+        return str(value)
+          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
+          : "Kein Tag";
       case "body":
         return str(value).trim() || "Keine Beschreibung";
       case "blocker":
@@ -579,4 +723,161 @@ export function fieldChange(
     after: show(after[field]),
     long: field === "body",
   };
+}
+
+type KeyFacts = NonNullable<HistoryEvent["keys"]>;
+
+const clock = new Intl.DateTimeFormat("de-DE", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Europe/Berlin",
+});
+const pgTime = (at: string) =>
+  new Date(at.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
+
+function names(list: string[]) {
+  if (list.length < 2) return list.join("") || "einen Schlüssel";
+  return `${list.slice(0, -1).join(", ")} und ${list.at(-1)}`;
+}
+
+/**
+ * Key events in words: "hat SPEECH_KEY für @funke bis 20:39 freigegeben".
+ * Names come from the server's facts about the event, never values.
+ */
+function describeKey(
+  event: HistoryEvent,
+  facts: KeyFacts,
+  lookup: Lookup,
+): Description {
+  // A person's own collection is stored as personal-<person id>; a project
+  // may still be called personal-abteilung.
+  const rest = facts.bundle?.startsWith("personal-")
+    ? facts.bundle.slice("personal-".length)
+    : null;
+  const personal =
+    rest &&
+    (rest === lookup.me ||
+      lookup.actor(rest) ||
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rest))
+      ? rest
+      : null;
+  // The server names keys with their collection (praxis/DATABASE_URL),
+  // since two projects may each have a DATABASE_URL.
+  const from = (collection: string) =>
+    collection !== "personal"
+      ? `„${collection}“`
+      : !personal || personal === lookup.me
+        ? "deinen eigenen Schlüsseln"
+        : `den eigenen Schlüsseln von ${lookup.actor(personal)?.name ?? "jemandem"}`;
+  const refs = (list: string[]) => {
+    const groups = new Map<string, string[]>();
+    for (const ref of list) {
+      const at = ref.indexOf("/");
+      const collection = at < 0 ? "" : ref.slice(0, at);
+      groups.set(collection, [
+        ...(groups.get(collection) ?? []),
+        ref.slice(at + 1),
+      ]);
+    }
+    if (!groups.size) return names([]);
+    return [...groups]
+      .map(([collection, keys]) =>
+        collection ? `${names(keys)} aus ${from(collection)}` : names(keys),
+      )
+      .join(" und ");
+  };
+  const keys = refs(facts.names);
+  const bundle = personal
+    ? personal === lookup.me
+      ? "deine eigenen Schlüssel"
+      : `die eigenen Schlüssel von ${lookup.actor(personal)?.name ?? "jemandem"}`
+    : facts.bundle
+      ? `„${facts.bundle}“`
+      : "eine Sammlung";
+  const to = facts.to ? lookup.actor(facts.to) : undefined;
+  const whom = to ? (to.kind === "agent" ? `@${to.handle}` : to.name) : "";
+  const subject = (entry: string) => {
+    if (entry === "role:member") return "allen Mitgliedern";
+    if (entry === "role:owner") return "der Workspace-Leitung";
+    if (entry.startsWith("group:")) return `der Gruppe ${entry.slice(6)}`;
+    const person = lookup.actor(entry);
+    return person ? person.name : "jemandem";
+  };
+  const after = event.after as Snapshot | null;
+  const until = facts.until ? ` bis ${clock.format(pgTime(facts.until))}` : "";
+  if (facts.action === "attempt")
+    return { text: "hat versucht, einen Schlüssel abzurufen" };
+  switch (event.op) {
+    case "key.create":
+      return { text: `hat die Sammlung ${bundle} angelegt` };
+    case "key.update":
+      return { text: `hat die Sammlung ${bundle} geändert` };
+    case "key.archive":
+      return { text: `hat die Sammlung ${bundle} archiviert` };
+    case "key.set":
+      return {
+        text:
+          typeof after?.version === "number" && after.version > 1
+            ? `hat einen neuen Wert für ${keys} gespeichert`
+            : `hat ${keys} gespeichert`,
+      };
+    case "key.import":
+      return { text: `hat ${keys} gespeichert` };
+    case "key.restore":
+      return { text: `hat einen früheren Wert von ${keys} zurückgeholt` };
+    case "key.erase":
+      return { text: `hat ${keys} gelöscht` };
+    case "key.move":
+      return { text: `hat ${keys} verschoben` };
+    case "key.grant":
+      return {
+        text: `hat ${facts.granted.map(subject).join(", ") || "jemandem"} Zugriff auf ${bundle} gegeben`,
+      };
+    case "key.revoke":
+      return {
+        text: `hat ${facts.revoked.map(subject).join(", ") || "jemandem"} den Zugriff auf ${bundle} entzogen`,
+      };
+    case "key.rule":
+      return { text: `hat eine Regel für ${bundle} gesetzt` };
+    case "key.group":
+      return { text: "hat eine Schlüssel-Gruppe geändert" };
+    case "key.request":
+      return { text: `hat ${keys} angefragt` };
+    case "key.end":
+      return {
+        text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet`,
+      };
+    case "key.reveal":
+      return {
+        text:
+          facts.action === "copy"
+            ? `hat ${keys} kopiert`
+            : `hat ${keys} angezeigt`,
+      };
+    case "key.fetch":
+      return { text: `hat ${keys} abgerufen` };
+    case "key.rewrap":
+      return { text: "hat die Schlüssel neu verschlüsselt" };
+    case "key.ssh-register":
+      return { text: "hat einen SSH-Schlüssel hinterlegt" };
+    case "request.answer": {
+      const answered = (event.after ?? {}) as Snapshot;
+      const selections = Array.isArray(answered.selections)
+        ? answered.selections
+        : [];
+      if (answered.verdict !== "yes" || !selections.length)
+        return {
+          text: `hat die Anfrage${whom ? ` von ${whom}` : ""} nach ${keys} abgelehnt`,
+        };
+      return {
+        text: `hat ${refs(selections.map(String))}${whom ? ` für ${whom}` : ""}${until} freigegeben`,
+      };
+    }
+    case "sweep":
+      return {
+        text: `Die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} ist abgelaufen`,
+      };
+    default:
+      return { text: `hat ${keys} geändert` };
+  }
 }

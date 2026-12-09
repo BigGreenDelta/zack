@@ -1,9 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
+import { Autonomy } from "../../agents/Autonomy";
+import { BackgroundAi } from "../../agents/BackgroundAi";
 import { ConnectionSnippets, RecentAgentWork } from "../../agents/Connect";
+import { Connections } from "../../agents/Connections";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
+import { WorkerList } from "../../agents/Workers";
+import { HandoffLog } from "../../inbox/RequestCards";
+import { useAreaOn } from "../../shell/areas";
+import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 
 export const Route = createFileRoute("/_app/agents")({
@@ -43,31 +50,11 @@ function Section({
   );
 }
 
-function Code({ children }: { children: ReactNode }) {
-  return (
-    <code className="rounded-[7px] bg-well px-1.5 py-0.5 font-mono text-[0.86em] whitespace-nowrap text-text shadow-[inset_0_0_0_1px_var(--color-line)] max-sm:whitespace-normal">
-      {children}
-    </code>
-  );
-}
-
-function Step({ n, children }: { n: number; children: ReactNode }) {
-  return (
-    <li className="flex gap-3 py-3">
-      <span
-        aria-hidden="true"
-        className="tabular mt-px grid size-[22px] shrink-0 place-items-center rounded-full bg-fill-2 text-[12px] font-semibold text-text"
-      >
-        {n}
-      </span>
-      <span className="min-w-0 leading-[23px]">{children}</span>
-    </li>
-  );
-}
-
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
   const { neu } = Route.useSearch();
+  const runner = useAreaOn("runner");
+  const me = useMe();
   return (
     <PageColumn>
       <PageHeader
@@ -78,49 +65,52 @@ function Agents() {
         <PromptHero />
         <Section
           id="my-agents"
-          title="Agents"
-          hint="Jeder Agent hat ein eigenes Kürzel und eigene Tokens. So siehst du im Verlauf, wer was getan hat."
+          title="Deine Agents"
+          hint="Was du verbunden hast und was sie dürfen. Trennen wirkt sofort."
         >
+          <Connections />
+          <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        <Section
-          id="my-tokens"
-          title="Deine Tokens"
-          hint="Für die CLI oder Skripte, die als du arbeiten."
-        >
-          <div className="glass-tile rounded-[18px] px-4 py-2">
-            <Tokens />
-          </div>
-        </Section>
-        <Section
-          id="runner"
-          title="Leichte Aufgaben automatisch starten"
-          hint="Ein Runner auf deinem Rechner nimmt dem Agent zugewiesene Aufgaben und führt sie aus."
-        >
-          <div className="glass-tile rounded-[18px] px-4 py-1.5 text-body text-text-2">
-            <ol className="flex flex-col divide-y divide-line">
-              <Step n={1}>Melde dich in der CLI mit dem Agent-Token an.</Step>
-              <Step n={2}>
-                Verknüpfe ein Projekt mit{" "}
-                <Code>zack work map &lt;projekt&gt; &lt;repo&gt;</Code> und
-                starte die Ausführung mit <Code>zack work</Code>.
-              </Step>
-              <Step n={3}>
-                Weise dem Agent eine leichte Aufgabe zu. Nach der Ausführung
-                landet sie bei dir zur Freigabe.
-              </Step>
-            </ol>
-          </div>
-          <p className="px-1 text-meta text-text-2">
-            Der Agent arbeitet mit den Rechten des lokalen Kontos, das{" "}
-            <Code>zack work</Code> startet. Starte den Runner nur mit einem
-            Konto und in Repos, für die das in Ordnung ist.
-          </p>
-        </Section>
-        <ConnectionSnippets />
         <Section id="agent-work" title="Zuletzt von Agents">
           <RecentAgentWork />
+          <HandoffLog />
         </Section>
+        <details className="group flex flex-col gap-3">
+          <summary className="cursor-pointer rounded-control px-1 py-2 text-title font-semibold text-text outline-none focus-visible:outline-2 focus-visible:outline-strom">
+            Erweitert
+            <span className="ml-2 text-meta font-normal text-text-2">
+              Tokens für Skripte, Rechner für Agent-Aufgaben, Anschlüsse von
+              Hand
+            </span>
+          </summary>
+          <div className="mt-3 flex flex-col gap-10">
+            <Section
+              id="my-tokens"
+              title="Deine Tokens"
+              hint="Für Skripte, die als du arbeiten. Agents verbindest du mit dem Prompt oben."
+            >
+              <div className="glass-tile rounded-[18px] px-4 py-2">
+                <Tokens />
+              </div>
+            </Section>
+            {runner && (
+              <Section id="runner" title="Rechner für Agent-Aufgaben">
+                <WorkerList />
+              </Section>
+            )}
+            {me.role === "owner" && (
+              <Section
+                id="background-ai"
+                title="KI im Hintergrund"
+                hint="Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent."
+              >
+                <BackgroundAi />
+              </Section>
+            )}
+            <ConnectionSnippets />
+          </div>
+        </details>
       </div>
     </PageColumn>
   );

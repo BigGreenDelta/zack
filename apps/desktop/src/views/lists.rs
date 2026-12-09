@@ -24,7 +24,7 @@ pub fn view(state: &State, look: Look) -> El {
                 .filter(|t| t.status != crate::api::Status::Draft)
                 .take(16usize.saturating_sub(done))
             {
-                blocks = blocks.child(day_block(Some(task)));
+                blocks = blocks.child(super::context::task(day_block(Some(task)), task));
             }
             let progress = row()
                 .key("day-blocks")
@@ -40,7 +40,9 @@ pub fn view(state: &State, look: Look) -> El {
                 );
             header("Heute", Some(long_date(today_date())), Some(
                 col().gap(8.0).items_end()
-                    .child(super::capture::button())
+                    .child(row().gap(8.0).center_y()
+                        .children(super::time::today_time(state))
+                        .child(super::capture::button()))
                     .child(progress),
             ))
         }
@@ -94,7 +96,8 @@ pub fn view(state: &State, look: Look) -> El {
         .max_w(if screen == Screen::Alle && (state.model.board || state.model.table || state.model.graph) { 1180.0 } else { COLUMN + 32.0 })
         .grow(1.0)
         .min_h(0.0)
-        .child(header);
+        .child(header)
+        .children((screen == Screen::Today).then(|| super::areas::setup_link(state)).flatten());
     if screen == Screen::Alle && !state.model.graph {
         column = column.child(filters(state));
     }
@@ -155,6 +158,24 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         }
         return list;
     }
+    if screen == Screen::Alle {
+        let keys = std::rc::Rc::new(tasks.iter().map(|task| (task.num, task.row_key())).collect::<Vec<_>>());
+        let keys_for_label = keys.clone();
+        let selected = keys.get(state.model.selected).map(|(_, key)| key.as_str());
+        return list.child(col().key("all-task-rows").w_full().gap(2.0)
+            .growth(rune::GrowthSpec::default())
+            .virtual_selected_row(selected)
+            .virtual_rows(keys.len(), 58.0,
+                move |_: &State, index| keys_for_label[index].1.clone().into(),
+                move |state: &State, index| {
+                    let num = keys[index].0;
+                    let data = state.model.data.as_ref().unwrap();
+                    data.tasks.iter().chain(&state.model.all_done)
+                        .find(|task| task.num == num)
+                        .map_or_else(el, |task| task_row(state, task, index, look))
+                },
+            ));
+    }
     let mut group = 0;
     for (index, task) in tasks.iter().enumerate() {
         let next = state.model.group(task);
@@ -189,6 +210,7 @@ fn meta_line(state: &State, task: &Task) -> El {
             .child(bead(project_hue(data, project), 6.0))
             .child(label(&project.name, META, text_3()));
     }
+    meta = meta.children(super::time::task_row_meta(state, task));
     if task.side.as_deref() == Some("sales") {
         meta = meta.child(label("Sales", EYEBROW, text_2()).pl(2.0));
     }
@@ -223,6 +245,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         .key(task.row_key())
         .role("listitem")
         .label(&task.title)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .a11y_selected(selected)
         .w_full()
         .h(56.0)
@@ -335,6 +360,9 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         ));
     }
     right = right.child(weight_bars(task.weight.as_deref(), text_3()));
+    if !finishing {
+        right = right.children(super::time::task_row_timer_button(state, task));
+    }
     if screen == Screen::Pinnwand {
         let claim = task.clone();
         right = right.child(ghost(
@@ -349,12 +377,13 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     }
     item = item.child(right);
     let opened = task.clone();
-    item.on_press_tx(move |state: &mut State, tx| {
+    let item = item.on_press_tx(move |state: &mut State, tx| {
         if let Some(current) = state.model.tasks().iter().position(|task| task.id == opened.id) {
             state.model.selected = current;
         }
         state.open_panel(opened.clone(), tx);
-    })
+    });
+    super::context::task(item, task)
 }
 
 pub fn capsule(caption: &str, color: Color) -> El {
@@ -408,7 +437,7 @@ fn segmented(state: &State) -> El {
         .child(option("view-board", "Board", &icons::BOARD, true))
         .child(option("view-table", "Tabelle", &icons::ALL, false))
         .child(super::projects::selected_button(ghost("view-graph", "Graph", Some(&icons::LINK),
-            State::show_alle_graph).h(28.0).px(10.0).help(super::graph::SHORTCUTS[0].0), state.model.graph))
+            State::show_alle_graph).h(28.0).px(10.0).help(crate::keys::hint("alle.graph")), state.model.graph))
 }
 
 fn filters(state: &State) -> El {
@@ -560,7 +589,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             if task.priority == Priority::High {
                 card = card.border(1.0, glut().alpha(0.45));
             }
-            column = column.child(card);
+            column = column.child(super::context::task(card, task));
         }
         board = board.child(super::list_tools::target(column, state, status));
     }

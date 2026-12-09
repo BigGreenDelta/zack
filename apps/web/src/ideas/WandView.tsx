@@ -1,14 +1,15 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
-import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { Fold } from "../ui/Fold";
 import { Input } from "../ui/Input";
-import { IconArrowUp, IconClock, IconSpark } from "../ui/icons";
+import { IconArrowUp, IconSpark } from "../ui/icons";
 import {
   findSimilarIdeas,
   type IdeaListItem,
@@ -16,37 +17,7 @@ import {
   ideaId,
   stageLabel,
 } from "./model";
-import { useIdeaMutations, useRoundStatus } from "./queries";
-
-function useCountdown(endsAt: string | null | undefined, active: boolean) {
-  const [state, setState] = useState<{ label: string; expired: boolean }>({
-    label: "",
-    expired: false,
-  });
-  useEffect(() => {
-    if (!endsAt || !active) {
-      setState({ label: "", expired: false });
-      return;
-    }
-    const update = () => {
-      const diff = new Date(endsAt).getTime() - Date.now();
-      if (diff <= 0) {
-        setState({ label: "Zeit abgelaufen", expired: true });
-        return;
-      }
-      const mins = Math.floor(diff / 60_000);
-      const secs = Math.floor((diff % 60_000) / 1000);
-      setState({
-        label: `${mins}:${String(secs).padStart(2, "0")}`,
-        expired: false,
-      });
-    };
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [endsAt, active]);
-  return state;
-}
+import { useIdeaMutations } from "./queries";
 
 export function WandView({
   ideas,
@@ -63,18 +34,10 @@ export function WandView({
   const [busy, setBusy] = useState(false);
   const [stageFilter, setStageFilter] = useState<"aktiv" | IdeaStage>("aktiv");
   const [sort, setSort] = useState<"newest" | "votes" | "wert">("newest");
-  const [roundDialogOpen, setRoundDialogOpen] = useState(false);
-  const [roundMinutes, setRoundMinutes] = useState(5);
-  const [roundVotesEach, setRoundVotesEach] = useState(3);
-  const [dismissedRoundId, setDismissedRoundId] = useState<string | null>(null);
 
   const me = useMe();
   const actors = useActors();
   const { run } = useIdeaMutations();
-  const { data: round } = useRoundStatus();
-  const roundActive = Boolean(round && !round.closedAt);
-  const countdown = useCountdown(round?.endsAt, roundActive);
-  const roundExpired = roundActive && countdown.expired;
   const localRef = useRef<HTMLInputElement>(null);
   const inputRef = captureRef ?? localRef;
 
@@ -116,6 +79,7 @@ export function WandView({
         `${ideaId(0).replace("0", "")}Idee auf der Wand`,
         true,
       );
+      if (!created) return;
       setTitle("");
       setSummary("");
       setShowSummary(false);
@@ -127,36 +91,8 @@ export function WandView({
   }
 
   async function toggleVote(item: IdeaListItem) {
-    if (roundActive && round) {
-      if (roundExpired) return;
-      const voted = round.myVotes.includes(item.num);
-      await run("idea.round.vote", {
-        idea: item.num,
-        roundId: round.id,
-        remove: voted || undefined,
-      });
-      return;
-    }
     await run(item.myVote ? "idea.unvote" : "idea.vote", { id: item.num });
   }
-
-  async function startRound(e: React.FormEvent) {
-    e.preventDefault();
-    await run(
-      "idea.round.start",
-      { minutes: roundMinutes, votesEach: roundVotesEach },
-      `Verdeckte Abstimmung gestartet (${roundMinutes} Min.)`,
-    );
-    setRoundDialogOpen(false);
-  }
-
-  async function closeRound() {
-    if (!round) return;
-    await run("idea.round.close", { id: round.id }, "Abstimmung aufgedeckt");
-  }
-
-  const remainingRoundVotes =
-    roundActive && round ? round.votesEach - round.myVotes.length : 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -168,7 +104,7 @@ export function WandView({
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input
             ref={inputRef}
-            maxLength={140}
+            maxLength={inputLimit("ideaTitle", me.kind)}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Neue Idee festhalten …"
@@ -197,7 +133,7 @@ export function WandView({
 
         {showSummary && (
           <Input
-            maxLength={600}
+            maxLength={inputLimit("ideaShort", me.kind)}
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
             placeholder="Wer hat welches Problem? (1–2 Sätze, optional)"
@@ -233,148 +169,50 @@ export function WandView({
         )}
       </form>
 
-      {/* Active blind voting round banner */}
-      {roundActive && round && (
-        <div className="glass-tile relative overflow-hidden rounded-[18px] p-4 shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)]">
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-3 bottom-3 left-0 w-[3px] rounded-full bg-strom shadow-[0_0_14px_var(--color-strom)]"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3 pl-2">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-body font-semibold text-text">
-                  Verdeckte Abstimmung läuft
-                </span>
-                <Chip className="h-6 font-mono text-[12px]">
-                  <IconClock size={12} />
-                  {countdown.label || "Zeit abgelaufen"}
-                </Chip>
-              </div>
-              <p className="text-meta text-text-2">
-                {roundExpired ? (
-                  "Abstimmungszeit abgelaufen · Aufdecken, um die Ergebnisse anzuzeigen."
-                ) : (
-                  <>
-                    Du hast noch{" "}
-                    <strong className="font-semibold text-text">
-                      {remainingRoundVotes} von {round.votesEach}
-                    </strong>{" "}
-                    Stimmen frei · Ergebnisse erst beim Aufdecken sichtbar.
-                  </>
+      <Fold summary="Filtern und sortieren">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["aktiv", "Aktiv"],
+                ["funke", "Funke"],
+                ["auswahl", "Auswahl"],
+                ["validierung", "Validierung"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={stageFilter === key}
+                onClick={() => setStageFilter(key)}
+                className={cx(
+                  "press h-8 rounded-full px-3 text-meta font-medium transition-colors",
+                  stageFilter === key
+                    ? "glass-lit text-text"
+                    : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
                 )}
-              </p>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => void closeRound()}
-            >
-              Aufdecken
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Revealed results banner from most recent closed round */}
-      {round?.closedAt &&
-        round.results &&
-        round.results.length > 0 &&
-        dismissedRoundId !== round.id && (
-          <div className="glass-tile rounded-[18px] p-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <p className="text-meta font-semibold text-text">
-                Ergebnis der letzten Abstimmung ({round.participants}{" "}
-                {round.participants === 1 ? "Stimmgeber" : "Stimmgeber"})
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setDismissedRoundId(round.id)}
               >
-                Ausblenden
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {round.results.slice(0, 6).map((res, idx) => (
-                <Link
-                  key={res.ideaId}
-                  to="/ideen/$ref"
-                  params={{ ref: ideaId(res.num) }}
-                  className={cx(
-                    "inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-meta transition-colors hover-fine:bg-fill-3",
-                    idx === 0
-                      ? "bg-strom/20 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]"
-                      : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)]",
-                  )}
-                >
-                  <span className="tabular font-mono text-[12px] font-semibold text-text">
-                    {res.votes}×
-                  </span>
-                  <span className="font-mono text-[11.5px] text-text-3">
-                    {ideaId(res.num)}
-                  </span>
-                  <span className="max-w-[200px] truncate">{res.title}</span>
-                </Link>
-              ))}
-            </div>
+                {label}
+              </button>
+            ))}
           </div>
-        )}
 
-      {/* Filter, sort, and blind round trigger */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ["aktiv", "Aktiv"],
-              ["funke", "Funke"],
-              ["auswahl", "Auswahl"],
-              ["validierung", "Validierung"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={stageFilter === key}
-              onClick={() => setStageFilter(key)}
-              className={cx(
-                "press h-8 rounded-full px-3 text-meta font-medium transition-colors",
-                stageFilter === key
-                  ? "glass-lit text-text"
-                  : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
-              )}
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Sortierung"
+              value={sort}
+              onChange={(e) =>
+                setSort(e.target.value as "newest" | "votes" | "wert")
+              }
+              className="select-capsule"
             >
-              {label}
-            </button>
-          ))}
+              <option value="newest">Neueste</option>
+              <option value="votes">Meiste Stimmen</option>
+              <option value="wert">Höchster Wert</option>
+            </select>
+          </div>
         </div>
-
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Sortierung"
-            value={sort}
-            onChange={(e) =>
-              setSort(e.target.value as "newest" | "votes" | "wert")
-            }
-            className="select-capsule"
-          >
-            <option value="newest">Neueste</option>
-            <option value="votes">Meiste Stimmen</option>
-            <option value="wert">Höchster Wert</option>
-          </select>
-          {!roundActive && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-9 px-3.5"
-              onClick={() => setRoundDialogOpen(true)}
-            >
-              Abstimmung starten
-            </Button>
-          )}
-        </div>
-      </div>
-
+      </Fold>
       {/* Idea cards grid */}
       {visible.length === 0 ? (
         <EmptyState>
@@ -386,11 +224,6 @@ export function WandView({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {visible.map((item) => {
             const owner = item.owner ? actors.byHandle.get(item.owner) : null;
-            const votedInRound = Boolean(
-              roundActive && round?.myVotes.includes(item.num),
-            );
-            const isVoted = roundActive ? votedInRound : item.myVote;
-
             return (
               <article
                 key={item.id}
@@ -435,31 +268,20 @@ export function WandView({
                   </div>
                   <button
                     type="button"
-                    disabled={roundExpired}
                     onClick={() => void toggleVote(item)}
-                    aria-pressed={isVoted}
+                    aria-pressed={item.myVote}
                     aria-label={
-                      roundExpired
-                        ? "Abstimmungszeit abgelaufen"
-                        : roundActive
-                          ? votedInRound
-                            ? "Verdeckte Stimme zurücknehmen"
-                            : "Verdeckt abstimmen"
-                          : item.myVote
-                            ? "Stimme zurücknehmen"
-                            : "Idee unterstützen"
+                      item.myVote ? "Stimme zurücknehmen" : "Idee unterstützen"
                     }
                     className={cx(
                       "press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold transition-colors outline-none focus-visible:outline-solid disabled:pointer-events-none disabled:opacity-45",
-                      isVoted
+                      item.myVote
                         ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]"
                         : "bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover-fine:bg-fill-2 hover-fine:text-text",
                     )}
                   >
                     <IconArrowUp size={12} />
-                    <span className="tabular">
-                      {roundActive ? (votedInRound ? "✓" : "+1") : item.votes}
-                    </span>
+                    <span className="tabular">{item.votes}</span>
                   </button>
                 </div>
 
@@ -508,11 +330,6 @@ export function WandView({
                         : "Experimente"}
                     </span>
                   )}
-                  {item.avgWert !== null && (
-                    <span className="tabular font-mono text-[11.5px]">
-                      W{item.avgWert}·A{item.avgAufwand}·S{item.avgSicherheit}
-                    </span>
-                  )}
                   <span className="ml-auto flex items-center gap-1.5">
                     {owner && (
                       <Avatar
@@ -528,63 +345,6 @@ export function WandView({
           })}
         </div>
       )}
-
-      {/* Start blind voting round dialog */}
-      <Dialog
-        open={roundDialogOpen}
-        onOpenChange={setRoundDialogOpen}
-        title="Verdeckte Abstimmung starten"
-        description="Alle stimmen gleichzeitig ab. Niemand sieht die Stimmen der anderen, bis die Runde aufgedeckt wird."
-        className="sm:w-[min(440px,calc(100vw-32px))]"
-      >
-        <form
-          onSubmit={startRound}
-          className="flex flex-col gap-4 px-6 pt-4 pb-6"
-        >
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="round-minutes"
-                className="text-eyebrow font-medium text-text-3"
-              >
-                Dauer (Minuten)
-              </label>
-              <Input
-                id="round-minutes"
-                type="number"
-                min={1}
-                max={120}
-                value={roundMinutes}
-                onChange={(e) => setRoundMinutes(Number(e.target.value) || 5)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="round-votes"
-                className="text-eyebrow font-medium text-text-3"
-              >
-                Stimmen pro Person
-              </label>
-              <Input
-                id="round-votes"
-                type="number"
-                min={1}
-                max={10}
-                value={roundVotesEach}
-                onChange={(e) => setRoundVotesEach(Number(e.target.value) || 3)}
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRoundDialogOpen(false)}>
-              Abbrechen
-            </Button>
-            <Button variant="primary" type="submit">
-              Runde starten
-            </Button>
-          </div>
-        </form>
-      </Dialog>
     </div>
   );
 }

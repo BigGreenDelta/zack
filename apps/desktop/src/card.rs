@@ -1,0 +1,547 @@
+//! What a card in the Inbox offers, as the web's card contract (`apps/web/src/inbox/contract.ts`,
+//! `docs/INBOX-CARDS.md`): up to four options, chosen with 1 to 4; at most one option per
+//! direction, → the affirmative or recommended one, ← no or not now; an option that cannot be
+//! taken back is only armed by an arrow or a swipe. Every card type is drawn from here, in the
+//! pile and in the Notiert list, so keys, clicks, swipes and the Notiert rows all choose the
+//! same thing. The German text matches the web's card files.
+
+use crate::{
+    State,
+    api::{InboxAction, InboxItem, InboxKind},
+    requests::{self, Reply, Side},
+};
+
+/// The meaning of a swipe or an arrow key, the same on every card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    /// → : yes, confirm, the recommended option.
+    Right,
+    /// ← : no, not now (discard, give back, back to the backlog).
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// The one chrome button.
+    Primary,
+    /// Glut: discarding, declining.
+    Danger,
+    #[default]
+    Plain,
+}
+
+/// What choosing an option does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    /// A task card's write (`Edit::Inbox`); `Pass` first asks who to hand it to.
+    Task(InboxAction),
+    /// The request's own answer number `n` (`requests::choices`).
+    Request(usize),
+    /// Only take note: `inbox.clear` with this action on every row of the card.
+    Clear(&'static str),
+    /// A burst: take (`true`) or discard these drafts, by row id, as one undoable step.
+    Drafts(bool, Vec<String>),
+    /// A step inside a burst card: untick every draft.
+    Untick,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardOption {
+    pub label: String,
+    /// What it does, in two or three words.
+    pub hint: Option<String>,
+    pub tone: Tone,
+    pub swipe: Option<Dir>,
+    /// An arrow or a swipe only arms it; its number or a click does it.
+    pub arm: bool,
+    /// A step inside the card, not a decision: the card stays.
+    pub step: bool,
+    pub run: Run,
+}
+
+impl CardOption {
+    fn new(label: impl Into<String>, run: Run) -> Self {
+        Self { label: label.into(), hint: None, tone: Tone::Plain, swipe: None, arm: false, step: false, run }
+    }
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+    fn primary(mut self) -> Self {
+        self.tone = Tone::Primary;
+        self
+    }
+    fn danger(mut self) -> Self {
+        self.tone = Tone::Danger;
+        self
+    }
+    fn right(mut self) -> Self {
+        self.swipe = Some(Dir::Right);
+        self
+    }
+    fn left(mut self) -> Self {
+        self.swipe = Some(Dir::Left);
+        self
+    }
+    fn armed(mut self) -> Self {
+        self.arm = true;
+        self
+    }
+}
+
+/// How many drafts a burst card shows before "… und k weitere".
+pub const PREVIEW: usize = 3;
+
+impl State {
+    /// The options of a card, in the order 1 to 4 choose them.
+    pub fn card_options(&self, item: &InboxItem) -> Vec<CardOption> {
+        use InboxAction::{Accept, Answer, Drop, Later, Pass};
+        if item.is_burst() {
+            return self.burst_options(item);
+        }
+        match item.kind {
+            InboxKind::Request => return self.request_options(item),
+            InboxKind::MemoryDigest => {
+                return vec![CardOption::new("Erledigt", Run::Clear("done")).right()];
+            }
+            InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
+                return vec![CardOption::new("Gelesen", Run::Clear("read")).right()];
+            }
+            _ => {}
+        }
+        // The idea kinds, with the web's options (`task.card.tsx`).
+        if item.idea.is_some() {
+            let idea = |action| Run::Task(action);
+            match item.kind {
+                InboxKind::ExperimentDue => {
+                    return vec![
+                        CardOption::new("Auswerten", idea(Accept)).primary(),
+                        CardOption::new("Erledigt", idea(Drop)).right(),
+                    ];
+                }
+                InboxKind::IdeaRevisit => {
+                    return vec![
+                        CardOption::new("Wieder öffnen", idea(Accept)).primary().right(),
+                        CardOption::new("Weiter parken", idea(Drop)).left(),
+                    ];
+                }
+                InboxKind::IdeaDraft => {
+                    return vec![
+                        CardOption::new("Übernehmen", idea(Accept)).hint("Funke").primary().right(),
+                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                    ];
+                }
+                InboxKind::IdeaSuggestion if item.idea.as_ref().is_some_and(|i| i.comment_id.is_some()) => {
+                    return vec![
+                        CardOption::new("Übernehmen", idea(Accept)).primary().right(),
+                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                    ];
+                }
+                _ => {}
+            }
+        }
+        let Some(task) = item.task.as_ref().filter(|_| item.kind != InboxKind::Unknown) else {
+            // A row no card type draws: its title and one way to take note of it.
+            return vec![CardOption::new("Gesehen", Run::Clear("seen")).right()];
+        };
+        let noted = item.is_record();
+        let question = matches!(item.kind, InboxKind::Answer | InboxKind::Assigned)
+            && task.answer.is_none()
+            && task.options.as_ref().is_some_and(|options| !options.is_empty());
+        let task_run = |action| Run::Task(action);
+        match item.kind {
+            _ if question => task
+                .options
+                .iter()
+                .flatten()
+                .take(4)
+                .enumerate()
+                .map(|(index, answer)| CardOption::new(answer, task_run(Answer(index))))
+                .collect(),
+            InboxKind::Assigned | InboxKind::Answer => vec![
+                if noted {
+                    CardOption::new("Gesehen", task_run(Accept)).hint("Bleibt, wie es ist")
+                } else {
+                    CardOption::new("Annehmen", task_run(Accept)).hint("Heute")
+                }
+                .primary()
+                .right(),
+                CardOption::new("Backlog", task_run(Later)).hint("für später"),
+                CardOption::new("Weitergeben …", task_run(Pass(None))),
+                CardOption::new("Zurückgeben", task_run(Drop)).hint("an Absender").left(),
+            ],
+            InboxKind::Draft => {
+                let mut options = vec![
+                    if noted {
+                        CardOption::new("Festschreiben", task_run(Accept)).hint("Bleibt als Eintrag")
+                    } else {
+                        CardOption::new("Auf den Plan setzen", task_run(Accept)).hint("Startet nichts")
+                    }
+                    .primary()
+                    .right(),
+                    CardOption::new("Verwerfen", task_run(Drop)).danger().left(),
+                ];
+                if !noted {
+                    options.push(CardOption::new("Weitergeben …", task_run(Pass(None))));
+                }
+                options
+            }
+            InboxKind::Approval => vec![
+                CardOption::new("Abnehmen", task_run(Accept)).hint("Wird erledigt").primary().right(),
+                CardOption::new("Zurückgeben", task_run(Drop)).left(),
+            ],
+            InboxKind::Expiry => vec![
+                CardOption::new("Verlängern", task_run(Accept)).hint("7 Tage").primary().right(),
+                CardOption::new("Weg damit", task_run(Drop)).danger().left(),
+            ],
+            InboxKind::Suggestion => vec![
+                CardOption::new("Übernehmen", task_run(Accept)).primary().right(),
+                CardOption::new("Verwerfen", task_run(Drop)).danger().left(),
+            ],
+            InboxKind::Mention => vec![
+                CardOption::new("Öffnen", task_run(Accept)).primary(),
+                CardOption::new("Gelesen", task_run(Drop)).right(),
+            ],
+            _ => vec![CardOption::new("Gesehen", Run::Clear("seen")).right()],
+        }
+    }
+
+    /// A request card's answers, from the request itself.
+    fn request_options(&self, item: &InboxItem) -> Vec<CardOption> {
+        let (choices, _) = self.request_choices(item);
+        choices
+            .into_iter()
+            .enumerate()
+            .take(4)
+            .map(|(index, choice)| CardOption {
+                hint: choice.hint_text.clone().or_else(|| choice.hint.map(str::to_string)),
+                tone: if choice.danger {
+                    Tone::Danger
+                } else if choice.recommended || (choice.side == Some(Side::Right) && !matches!(choice.reply, Reply::Seen)) {
+                    Tone::Primary
+                } else {
+                    Tone::Plain
+                },
+                swipe: match choice.side {
+                    Some(Side::Right) => Some(Dir::Right),
+                    Some(Side::Down) => Some(Dir::Left),
+                    None => None,
+                },
+                arm: choice.arm,
+                step: choice.step,
+                label: choice.label,
+                run: Run::Request(index),
+            })
+            .collect()
+    }
+
+    /// The drafts of a burst the person ticked, by row id; none ticked is "all".
+    pub fn burst_ticked(&self, item: &InboxItem) -> Vec<String> {
+        let ticked = self.inbox_ui.ticked.get(&item.id).map_or(&[][..], Vec::as_slice);
+        item.rows.iter().map(|row| row.id.clone()).filter(|id| ticked.contains(id)).collect()
+    }
+
+    /// Take all, discard all; with some ticked: take those, discard the rest, or untick.
+    fn burst_options(&self, item: &InboxItem) -> Vec<CardOption> {
+        let all: Vec<String> = item.rows.iter().map(|row| row.id.clone()).collect();
+        let chosen = self.burst_ticked(item);
+        let rest: Vec<String> = all.iter().filter(|id| !chosen.contains(id)).cloned().collect();
+        let drafts = |count: usize| if count == 1 { "1 Entwurf".to_string() } else { format!("{count} Entwürfe") };
+        if !chosen.is_empty() && chosen.len() < all.len() {
+            let mut untick = CardOption::new("Auswahl aufheben", Run::Untick);
+            untick.step = true;
+            return vec![
+                CardOption::new(format!("{} übernehmen", chosen.len()), Run::Drafts(true, chosen))
+                    .hint("Der Rest bleibt hier")
+                    .primary()
+                    .right(),
+                CardOption::new("Rest verwerfen", Run::Drafts(false, rest.clone()))
+                    .hint(drafts(rest.len()))
+                    .danger()
+                    .left()
+                    .armed(),
+                untick,
+            ];
+        }
+        vec![
+            CardOption::new("Alle übernehmen", Run::Drafts(true, all.clone()))
+                .hint(if all.len() == 1 { "1 Aufgabe".to_string() } else { format!("{} Aufgaben", all.len()) })
+                .primary()
+                .right(),
+            CardOption::new("Alle verwerfen", Run::Drafts(false, all.clone()))
+                .hint(drafts(all.len()))
+                .danger()
+                .left()
+                .armed(),
+        ]
+    }
+
+    /// The option a Notiert row's main button runs: the card's right-hand one, or its only one
+    /// (the web's `keepOf`).
+    pub fn keep_of(&self, item: &InboxItem) -> Option<CardOption> {
+        let options = self.card_options(item);
+        options
+            .iter()
+            .find(|option| option.swipe == Some(Dir::Right))
+            .cloned()
+            .or_else(|| (options.len() == 1).then(|| options[0].clone()))
+    }
+
+    /// The option a Notiert row's second button runs: the card's left-hand one.
+    pub fn drop_of(&self, item: &InboxItem) -> Option<CardOption> {
+        self.card_options(item).into_iter().find(|option| option.swipe == Some(Dir::Left))
+    }
+}
+
+/// "47 Entwürfe von @agent".
+pub fn burst_title(item: &InboxItem) -> String {
+    format!("{} Entwürfe von @{}", item.rows.len(), item.from.as_deref().unwrap_or("agent"))
+}
+
+/// Where a burst came from: its source, or when the agent made it.
+pub fn burst_origin(item: &InboxItem) -> String {
+    let times: Vec<chrono::DateTime<chrono::Local>> = item
+        .rows
+        .iter()
+        .filter_map(|row| row.created_at.as_deref().and_then(crate::api::parse_time))
+        .map(|at| at.with_timezone(&chrono::Local))
+        .collect();
+    let (Some(first), Some(last)) = (times.first(), times.last()) else {
+        return "Vorgeschlagen in einem Zug.".into();
+    };
+    let day = first.format("%-d.%-m.").to_string();
+    let (from, to) = (first.format("%H:%M").to_string(), last.format("%H:%M").to_string());
+    if from == to {
+        format!("Vorgeschlagen am {day} um {from} Uhr.")
+    } else {
+        format!("Vorgeschlagen am {day}, {from} bis {to} Uhr.")
+    }
+}
+
+/// The first drafts of a burst, then how many more.
+pub fn burst_preview(item: &InboxItem) -> Vec<String> {
+    let mut lines: Vec<String> = item
+        .rows
+        .iter()
+        .take(PREVIEW)
+        .map(|row| format!("• {}", row.task.as_ref().map_or("Entwurf", |t| t.title.as_str())))
+        .collect();
+    if item.rows.len() > PREVIEW {
+        lines.push(format!("… und {} weitere", item.rows.len() - PREVIEW));
+    }
+    lines
+}
+
+/// The line under a burst: what to do, or what is ticked.
+pub fn burst_ask(state: &State, item: &InboxItem) -> String {
+    let chosen = state.burst_ticked(item).len();
+    if chosen > 0 && chosen < item.rows.len() {
+        format!("{chosen} ausgewählt, {} weitere offen.", item.rows.len() - chosen)
+    } else {
+        "Alle übernehmen oder erst durchsehen?".into()
+    }
+}
+
+/// The key request behind a card, when it is one this person decides now.
+pub fn key_card(item: &InboxItem) -> Option<(&requests::KeyReview, &requests::KeyCard)> {
+    let request = item.request.as_deref().filter(|r| !r.expired())?;
+    request.key_review()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Api, mock::Mock, requests::Field, state::Screen};
+    use rune::Tx;
+
+    /// Tonight's case on the mock: one agent's 25 and 20 drafts, a second agent's three, a
+    /// single draft, two questions, a key request, the day's digest.
+    fn stapel() -> (State, Tx) {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        state.model.show(Screen::Inbox);
+        state.assume_presented();
+        (state, Tx::default())
+    }
+
+    fn burst(state: &State, size: usize) -> InboxItem {
+        state.model.inbox().into_iter().find(|c| c.is_burst() && c.rows.len() == size).cloned().unwrap()
+    }
+
+    fn on_top(state: &mut State, id: &str) {
+        state.bring_card(id);
+        state.assume_presented();
+        assert_eq!(state.card().unwrap().id, id);
+    }
+
+    #[test]
+    fn fifty_four_rows_are_eight_cards_and_the_count_says_eight() {
+        let (state, _) = stapel();
+        let pile = state.model.inbox();
+        let sizes: Vec<usize> = pile.iter().filter(|c| c.is_burst()).map(|c| c.rows.len()).collect();
+        assert_eq!(sizes.len(), 3, "{sizes:?}");
+        for size in [25, 20, 3] {
+            assert!(sizes.contains(&size), "{sizes:?}");
+        }
+        assert_eq!(pile.len(), 8, "{:?}", pile.iter().map(|c| &c.card).collect::<Vec<_>>());
+        assert_eq!(state.model.waiting(), 8);
+        let first = burst(&state, 25);
+        assert_eq!(burst_title(&first), "25 Entwürfe von @claude-robin");
+        assert_eq!(first.id, first.card);
+        assert!(first.card.starts_with("burst:claude-robin:"));
+    }
+
+    #[test]
+    fn an_assignment_from_ones_own_agent_is_a_record_not_a_card() {
+        let (state, _) = stapel();
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-380"));
+        let noted = state.model.records();
+        let assigned = noted.iter().find(|c| c.id == "in-380").unwrap();
+        assert_eq!(state.keep_of(assigned).unwrap().label, "Gesehen");
+        // So are an ended key grant and a withdrawn question, each with its own button.
+        assert_eq!(state.keep_of(noted.iter().find(|c| c.id == "in-e1").unwrap()).unwrap().label, "Gelesen");
+        assert_eq!(state.keep_of(noted.iter().find(|c| c.id == "in-w1").unwrap()).unwrap().label, "Gesehen");
+    }
+
+    #[test]
+    fn some_of_a_burst_are_taken_in_one_step_undone_in_one_step_and_the_rest_discarded() {
+        let (mut state, mut tx) = stapel();
+        let card = burst(&state, 25);
+        on_top(&mut state, &card.id);
+        let waiting = state.model.waiting();
+        let labels = |state: &State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
+        assert_eq!(labels(&state), ["Alle übernehmen", "Alle verwerfen"]);
+        for row in card.rows.iter().take(3) {
+            state.tick_draft(&card.id, &row.id);
+        }
+        assert_eq!(labels(&state), ["3 übernehmen", "Rest verwerfen", "Auswahl aufheben"]);
+        // Taking three keeps the card, with the same key, where it was.
+        assert!(!state.inbox_option(0, &mut tx));
+        let left = state.card().unwrap().clone();
+        assert_eq!((left.id.as_str(), left.rows.len()), (card.id.as_str(), 22));
+        assert_eq!(state.model.waiting(), waiting);
+        let todo = |state: &State, n: usize| state.model.data.as_ref().unwrap().tasks.iter()
+            .filter(|t| card.rows.iter().take(n).any(|r| r.task.as_ref().is_some_and(|rt| rt.id == t.id)))
+            .all(|t| t.status == crate::api::Status::Todo);
+        assert!(todo(&state, 3));
+        // One undo brings all three back, into the same card.
+        state.undo_last(&mut tx);
+        let back = state.model.inbox().into_iter().find(|c| c.id == card.id).cloned().unwrap();
+        assert_eq!(back.rows.len(), 25);
+        assert!(state.undo.is_none());
+        // Discarding the rest: armed by ←, done by a second ←, one write for all of them.
+        on_top(&mut state, &card.id);
+        for row in card.rows.iter().take(3) {
+            state.tick_draft(&card.id, &row.id);
+        }
+        assert!(!state.inbox_direct(Dir::Left, &mut tx), "the first ← only arms");
+        assert_eq!(state.card().unwrap().rows.len(), 25);
+        assert!(!state.inbox_direct(Dir::Left, &mut tx));
+        assert_eq!(state.card().unwrap().rows.len(), 3);
+        // Then the three are taken: the card leaves the pile, the count drops by one.
+        assert!(state.inbox_direct(Dir::Right, &mut tx));
+        assert!(state.model.inbox().iter().all(|c| c.id != card.id));
+        assert_eq!(state.model.waiting(), waiting - 1);
+    }
+
+    #[test]
+    fn a_new_draft_joins_its_open_burst_without_the_card_moving() {
+        let (mut state, _) = stapel();
+        let card = burst(&state, 20);
+        let order: Vec<String> = state.model.inbox().iter().map(|c| c.id.clone()).collect();
+        // The server lists one more draft of the same go: same card key, one more row.
+        let mut snapshot = state.mock.as_mut().unwrap().snapshot().unwrap();
+        let at = snapshot.inbox.iter().position(|c| c.id == card.id).unwrap();
+        let mut extra = snapshot.inbox[at].rows[0].clone();
+        extra.id = "in-399".into();
+        extra.created_at = Some((chrono::Utc::now() - chrono::TimeDelta::minutes(35)).to_rfc3339());
+        let mut rows = snapshot.inbox[at].rows.clone();
+        rows.push(extra);
+        snapshot.inbox.remove(at);
+        let mut regrouped = crate::api::cards(rows);
+        snapshot.inbox.insert(at, regrouped.remove(0));
+        state.model.replace(snapshot);
+        assert_eq!(state.model.inbox().iter().map(|c| c.id.clone()).collect::<Vec<_>>(), order);
+        assert_eq!(burst(&state, 21).id, card.id);
+    }
+
+    #[test]
+    fn a_key_request_is_approved_in_part_or_declined_with_a_message() {
+        let (mut state, mut tx) = stapel();
+        on_top(&mut state, "in-k1");
+        let card = state.card().unwrap().clone();
+        let (_, key) = key_card(&card).unwrap();
+        // Every name with its collection, and when it applies.
+        let parts: Vec<(&str, Option<&str>)> = key.items.iter().map(|p| (p.bundle.as_str(), p.next.as_ref().map(|n| n.handle.as_str()))).collect();
+        assert_eq!(parts, [("lantern-test", None), ("lantern-webhooks", Some("jonas"))]);
+        let labels = |state: &State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
+        assert_eq!(labels(&state), ["Alle freigeben", "Ablehnen"]);
+        // The boxes carry what the server offered (collection/NAME) and go back as they came.
+        state.tick_key("k1", "lantern-webhooks/LANTERN_WEBHOOK_SECRET");
+        assert_eq!(labels(&state), ["1 von 2 freigeben", "Ablehnen"]);
+        let (choices, fields) = state.request_choices(&card);
+        assert!(matches!(&choices[0].reply, requests::Reply::Keys(keys) if keys == &["lantern-test/LANTERN_TEST_TOKEN".to_string()]));
+        assert_eq!(fields, [Field::Decline]);
+        // Declined with a message instead: the note goes with it.
+        assert!(state.request_field(Some(Field::Decline), &mut tx));
+        state.inbox_ui.decline.replace_text("Bitte erst nächste Woche");
+        state.request_send(Field::Decline, &mut tx);
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+        assert!(state.inbox_ui.decline.text.is_empty());
+        let receipt = state.inbox_ui.receipt.as_ref().unwrap();
+        assert_eq!(receipt.text, "Anfrage von @scout-robin abgelehnt");
+    }
+
+    #[test]
+    fn a_digest_line_is_settled_in_place_and_the_card_leaves_when_all_are() {
+        let (mut state, mut tx) = stapel();
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
+        let lines = digest.digest.clone().unwrap().lines;
+        assert_eq!(digest.digest.as_ref().unwrap().open(), 4);
+        let settle = |state: &mut State, tx: &mut Tx, id: &str| {
+            let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
+            state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, tx);
+        };
+        settle(&mut state, &mut tx, "d-3");
+        let now = state.model.inbox().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
+        assert_eq!(now.digest.as_ref().unwrap().open(), 3);
+        assert!(now.digest.as_ref().unwrap().lines.iter().any(|l| l.id == "d-3" && l.resolved));
+        // The suggestions and the draft are decided on their pages; here they are done.
+        for id in ["d-1", "d-2", "d-4"] {
+            settle(&mut state, &mut tx, id);
+        }
+        assert!(state.model.inbox().iter().all(|c| c.id != digest.id));
+        assert!(state.model.records().iter().any(|c| c.id == digest.id));
+    }
+
+    #[test]
+    fn keys_choose_options_by_number_and_direction_and_move_through_the_pile() {
+        let (mut state, mut tx) = stapel();
+        let order: Vec<String> = state.model.inbox().iter().map(|c| c.id.clone()).collect();
+        // ↓ puts the top card behind the others; ↑ brings the last one back to the front.
+        assert!(state.inbox_move(1));
+        assert_eq!(state.card().unwrap().id, order[1]);
+        assert_eq!(state.model.inbox().last().unwrap().id, order[0]);
+        state.assume_presented();
+        assert!(state.inbox_move(-1));
+        assert_eq!(state.card().unwrap().id, order[0]);
+        // ← on a card without a "no" (the digest only has "Erledigt") skips it.
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).map(|c| c.id.clone()).unwrap();
+        on_top(&mut state, &digest);
+        assert!(state.inbox_direct(Dir::Left, &mut tx));
+        assert_eq!(state.model.inbox().last().unwrap().id, digest);
+        assert_eq!(state.model.waiting(), 8);
+        // 2 on the second question chooses its second option.
+        on_top(&mut state, "in-r6");
+        assert!(state.inbox_option(1, &mut tx));
+        assert!(state.inbox_ui.receipt.as_ref().unwrap().text.contains("An das ganze Team"));
+        // A number past the options does nothing.
+        state.assume_presented();
+        let top = state.card().unwrap().id.clone();
+        assert!(!state.inbox_option(3, &mut tx));
+        assert_eq!(state.card().unwrap().id, top);
+    }
+}

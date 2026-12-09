@@ -1,7 +1,11 @@
 import { z } from "zod";
+import { namespaceArea } from "../area-definitions.ts";
+import { readAreas, requireEnabled, visibleManifest } from "../areas.ts";
 import type { ManifestEntry } from "../contract.ts";
-import { bundledDoc, bundledDocs } from "../docs.ts";
+import { bundledDoc, bundledDocs, guideArea } from "../docs.ts";
 import { OpError } from "../errors.ts";
+import { groupedMcpManifest, groupedMcpUnavailable } from "../mcp.ts";
+import { groupedAddress } from "../tools.ts";
 import { defineOp } from "./define.ts";
 
 const docsList = defineOp({
@@ -9,12 +13,14 @@ const docsList = defineOp({
   kind: "read",
   summary: "List Zack's bundled help and operation reference.",
   input: z.strictObject({}),
-  async handler() {
+  async handler(ctx) {
     return [
-      ...[...bundledDocs().values()].map(({ name, title }) => ({
-        name,
-        title,
-      })),
+      ...[...bundledDocs(await readAreas(ctx.db)).values()].map(
+        ({ name, title }) => ({
+          name,
+          title,
+        }),
+      ),
       {
         name: "operations",
         title: "Operation reference with live input schemas",
@@ -32,9 +38,7 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
       name: z
         .string()
         .max(80)
-        .describe(
-          "Guide name from docs.list, such as time, skill or operations.",
-        ),
+        .describe("Guide name from docs.list, such as skill or operations."),
       operation: z
         .string()
         .trim()
@@ -42,13 +46,20 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
         .max(80)
         .optional()
         .describe(
-          "For operations, an exact operation name or namespace such as time.add or time.",
+          "For operations, an exact operation name or namespace such as task.claim or task.",
         ),
     }),
-    async handler(_, { name, operation }) {
+    async handler(ctx, { name, operation }) {
+      const areas = await readAreas(ctx.db);
       const key = name.replace(/\.md$/, "");
       if (key === "operations") {
-        const entries = getManifest().filter(
+        const area = operation && namespaceArea(operation);
+        if (area && area !== "core") requireEnabled(areas, area);
+        const catalog = visibleManifest(getManifest(), areas);
+        const grouped = new Set(
+          groupedMcpManifest(catalog).map(({ name }) => name),
+        );
+        const entries = catalog.filter(
           (op) =>
             !operation ||
             op.name === operation ||
@@ -65,17 +76,22 @@ const docsGet = (getManifest: () => ManifestEntry[]) =>
           title: "Operation reference",
           markdown: [
             "# Zack operations",
-            "Send JSON to POST /api/v1/op/<name>. In the CLI, split the operation name into command words and use kebab-case flags. In MCP, use the namespace tool and the action suffix. Use the full operation name as the action for actor, agent, person and token operations in zack_people, and suggestion operations in zack_comment. Use zack_people action me for me and zack_task action sweep for sweep. Send assumption.* and multi-part idea.* names as full actions to zack_idea, and evidence.* as full actions to zack_experiment. For inbox.clear, send the dismissal reason as resolution.",
-            ...entries.map(
-              (op) =>
-                `## ${op.name}\n\n${op.summary} (${op.kind})\n\n\`\`\`json\n${JSON.stringify(op.input, null, 2)}\n\`\`\``,
-            ),
+            "Send JSON to POST /api/v1/op/<name>. In the CLI, split the operation name into command words and use kebab-case flags. For inbox.clear in grouped MCP, send the dismissal reason as resolution.",
+            ...entries.map((op) => {
+              const [group, action] = groupedAddress(op.name);
+              const availability = grouped.has(op.name)
+                ? `Grouped MCP: zack_${group} with action "${action}".`
+                : groupedMcpUnavailable(op.name).message;
+              return `## ${op.name}\n\n${op.summary} (${op.kind})\n\n${availability}\n\n\`\`\`json\n${JSON.stringify(op.input, null, 2)}\n\`\`\``;
+            }),
           ].join("\n\n"),
         };
       }
       if (operation !== undefined)
         throw new OpError("validation", "Use operation with name=operations.");
-      const guide = bundledDoc(key);
+      const area = guideArea(key);
+      if (area) requireEnabled(areas, area);
+      const guide = bundledDoc(key, areas);
       if (!guide)
         throw new OpError(
           "not_found",

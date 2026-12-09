@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -22,7 +23,9 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconMore, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
+import { AgentProfile } from "./AgentProfile";
 import { Tokens } from "./Tokens";
+import { WorkerDelivery } from "./Workers";
 
 /**
  * My agents (the owner sees every agent), each with its tokens, plus an
@@ -159,7 +162,16 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
+            {owner?.id === me.id && (
+              <AgentProfile
+                handle={agent.handle}
+                profile={agent.capabilityProfile}
+                policy={agent.actionPolicy}
+                preset={me.autonomyPreset ?? "safe"}
+              />
+            )}
             <Tokens actor={agent.handle} />
+            <WorkerDelivery agent={agent.handle} />
           </article>
         );
       })}
@@ -238,7 +250,7 @@ function NewAgent({ onDone }: { onDone: () => void }) {
             id={nameId}
             autoFocus
             value={name}
-            maxLength={120}
+            maxLength={fieldLimits.displayName}
             placeholder="Claude Code auf dem Laptop"
             onChange={(event) => {
               setName(event.target.value);

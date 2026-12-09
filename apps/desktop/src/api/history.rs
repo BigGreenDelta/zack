@@ -10,6 +10,14 @@ pub struct HistoryFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub agents_only: bool,
+    /// A day range (`YYYY-MM-DD`), as the web's `/verlauf?ab=&bis=`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// How the range was named ("Letzte Woche"), for its chip.
+    #[serde(skip)]
+    pub range_label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

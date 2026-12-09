@@ -5,10 +5,7 @@ import * as s from "../db/schema.ts";
 import { conflict, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
-import {
-  projectDependencies,
-  projectDependencyCounts,
-} from "../ops/delete-portfolio.ts";
+import { projectDependencies } from "../ops/delete-portfolio.ts";
 import { blocked, counted, dryRun } from "../ops/deletion.ts";
 import {
   actorRef,
@@ -686,6 +683,7 @@ async function applyBatch(ctx: RunContext, input: z.output<typeof schema>) {
 
 const clockifyImport = defineOp({
   name: "time.import",
+  mcp: "code-only",
   kind: "write",
   summary: "Plan or apply a normalized Clockify import batch.",
   input: schema,
@@ -753,9 +751,9 @@ async function importedMasterInUse(ctx: RunContext, change: s.Change) {
   }
   if (entity === "project")
     return Boolean(
-      projectDependencyCounts(
+      Object.values(
         await projectDependencies(ctx, [id], [`project:${change.after?.slug}`]),
-      ).length ||
+      ).some((rows) => rows.length) ||
         (await db.query.project.findFirst({
           where: eq(s.project.parentId, id),
         })) ||
@@ -893,6 +891,7 @@ class RevertPreview extends Error {
 
 const revertImport = defineOp({
   name: "time.import_revert",
+  mcp: "code-only",
   kind: "destructive",
   summary:
     "Owner only. Undo Clockify batches in reverse order, keeping people, projects and clients that have since been used or changed. Preview with dryRun.",

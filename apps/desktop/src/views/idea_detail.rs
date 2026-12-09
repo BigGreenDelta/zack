@@ -100,7 +100,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                     text_input(&draft.title, PANEL)
                         .key("idea-detail-title")
                         .label("Ideentitel")
-                        .max_len(140)
+                        .max_len(crate::text_limits::IDEA_TITLE)
                         .w_full()
                         .px(12.0)
                         .py(8.0)
@@ -191,31 +191,13 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         );
     }
 
-    let round_known = state.ideas.round_known();
-    let round_active = state.ideas.round_active();
-    let round_expired = round_active && state.ideas.round_countdown().is_some_and(|(_, exp)| exp);
-    let voted_in_round = round_active
-        && state.ideas.round().is_some_and(|r| r.my_votes.contains(&idea_num));
-    let is_voted = if !round_known {
-        false
-    } else if round_active {
-        voted_in_round
-    } else {
-        my_vote
-    };
-    let can_vote = round_known && !round_expired;
-    let vote_caption = if !round_known {
-        "…".into()
-    } else if round_active {
-        if voted_in_round { "✓".into() } else { "+1".into() }
-    } else {
-        idea.votes.count.to_string()
-    };
-    let mut detail_vote_btn = row()
+    let is_voted = my_vote;
+    let vote_caption = idea.votes.count.to_string();
+    let detail_vote_btn = row()
         .key("idea-detail-vote")
         .role("button")
         .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
-        .focusable(can_vote)
+        .focusable(true)
         .press_on_return()
         .h(32.0)
         .px(12.0)
@@ -225,11 +207,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .fill(if is_voted { strom().alpha(0.26) } else { fill_1() })
         .border(1.0, if is_voted { strom().alpha(0.6) } else { line() })
         .child(icon(&icons::ARROW_UP, 13.0, if is_voted { text_1() } else { text_2() }))
-        .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }));
-    if can_vote {
-        detail_vote_btn =
-            detail_vote_btn.on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(idea_num, my_vote, tx));
-    }
+        .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }))
+        .on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(idea_num, my_vote, tx));
     let mut right_meta = row()
         .gap(6.0)
         .center_y()
@@ -274,7 +253,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             "Kurzbeschreibung: Wer hat welches Problem? (1–2 Sätze)",
             54.0,
         )
-        .max_len(600)
+        .max_len(crate::text_limits::IDEA_SHORT)
         .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().summary),
     );
 
@@ -324,7 +303,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
     page = page.child(if is_decided {
         decision_record(state, idea)
     } else {
-        stage_and_decision_bar(idea)
+        stage_and_decision_bar(state, idea)
     });
 
     // 6. Riskiest assumption + next step callout
@@ -339,7 +318,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .min_w(0.0)
         .gap(16.0)
         .child(brief_section(idea, draft))
-        .child(assumptions_section(idea, draft, left_w))
+        .child(assumptions_section(state, idea, draft, left_w))
         .child(experiments_section(state, idea))
         .child(evidence_section(state, idea, draft))
         .child(notes_and_comments_section(state, idea, draft));
@@ -348,9 +327,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .w(if two_col { 336.0 } else { max_w })
         .min_w(0.0)
         .gap(16.0)
-        .child(ratings_section(idea))
+        .child(verdict_section(state, idea))
         .child(tasks_section(idea))
-        .child(links_section(state, bundle, draft))
         .children(idea.source_quote.as_deref().map(|q| {
             tile(col().w_full().padding(14.0).gap(6.0).radius(18.0))
                 .child(label("AUS EINEM TRANSKRIPT", EYEBROW, text_3()))
@@ -369,6 +347,36 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
     };
 
     wrap(max_w, page.child(body))
+}
+
+/// A section's title that opens and closes it, with its count (the web's `FoldCard`). The
+/// working parts of the page start closed, so it opens on the verdict and the next step.
+fn fold_title(state: &State, key: &'static str, title: &str, count: Option<usize>) -> (El, bool) {
+    let open = state.ideas.folds.contains(key);
+    let mut head = row()
+        .key(key)
+        .role("button")
+        .expanded(open)
+        .focusable(true)
+        .press_on_return()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(32.0)
+        .gap(9.0)
+        .center_y()
+        .radius(10.0)
+        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .on_press_tx(move |s: &mut State, _| {
+            if !s.ideas.folds.remove(key) {
+                s.ideas.folds.insert(key.to_owned());
+            }
+        })
+        .child(icon(&icons::CHEVRON, 13.0, text_2()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(label(title, TITLE, text_1()));
+    if let Some(count) = count {
+        head = head.child(label(count.to_string(), BODY, text_3()));
+    }
+    (head, open)
 }
 
 fn wrap(max_w: f32, content: El) -> El {
@@ -428,7 +436,7 @@ fn next_human_owner(state: &State, current: Option<&str>) -> Option<String> {
     }
 }
 
-fn stage_and_decision_bar(idea: &IdeaDetail) -> El {
+fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
     let num = idea.num;
     let title = idea.title.clone();
     let mut stages = row().gap(6.0).flex_wrap();
@@ -480,39 +488,50 @@ fn stage_and_decision_bar(idea: &IdeaDetail) -> El {
     )
     .child(stages)
     .child(el().grow(1.0))
-    .child(
-        row()
+    .child({
+        // "Anders entscheiden" is a menu on the web; here it unfolds its two choices in place.
+        let more_open = state.ideas.decide_more;
+        let mut actions = row()
             .gap(8.0)
             .center_y()
-            .child(ghost("idea-decide-bauen", "Bauen", None, move |s, tx| {
+            .child(ghost("idea-decide-bauen", "Als Projekt starten", None, move |s, tx| {
                 s.ideas.decision = Some(DecisionDraft::new(num, t1.clone(), "bauen"));
                 tx.focus("decision-learning", true);
             }))
-            .child(ghost("idea-decide-parken", "Parken", None, move |s, tx| {
-                s.ideas.decision = Some(DecisionDraft::new(num, t2.clone(), "geparkt"));
-                tx.focus("decision-learning", true);
-            }))
-            .child(
-                row()
-                    .key("idea-decide-verwerfen")
-                    .role("button")
-                    .label("Verwerfen")
-                    .focusable(true)
-                    .press_on_return()
-                    .h(32.0)
-                    .px(13.0)
-                    .center_y()
-                    .radius(999.0)
-                    .fill(glut().alpha(0.18))
-                    .border(1.0, glut().alpha(0.5))
-                    .hover_fill(glut().alpha(0.28))
-                    .on_press_tx(move |s: &mut State, tx| {
-                        s.ideas.decision = Some(DecisionDraft::new(num, t3.clone(), "verworfen"));
-                        tx.focus("decision-learning", true);
-                    })
-                    .child(label("Verwerfen", META_STRONG, hex("#ffb59e"))),
-            ),
-    )
+            .child(round("idea-decide-more", "Anders entscheiden", &icons::MORE, |s, _| {
+                s.ideas.decide_more = !s.ideas.decide_more;
+            }));
+        if more_open {
+            actions = actions
+                .child(ghost("idea-decide-parken", "Parken …", None, move |s, tx| {
+                    s.ideas.decide_more = false;
+                    s.ideas.decision = Some(DecisionDraft::new(num, t2.clone(), "geparkt"));
+                    tx.focus("decision-learning", true);
+                }))
+                .child(
+                    row()
+                        .key("idea-decide-verwerfen")
+                        .role("button")
+                        .label("Verwerfen …")
+                        .focusable(true)
+                        .press_on_return()
+                        .h(32.0)
+                        .px(13.0)
+                        .center_y()
+                        .radius(999.0)
+                        .fill(glut().alpha(0.18))
+                        .border(1.0, glut().alpha(0.5))
+                        .hover_fill(glut().alpha(0.28))
+                        .on_press_tx(move |s: &mut State, tx| {
+                            s.ideas.decide_more = false;
+                            s.ideas.decision = Some(DecisionDraft::new(num, t3.clone(), "verworfen"));
+                            tx.focus("decision-learning", true);
+                        })
+                        .child(label("Verwerfen …", META_STRONG, hex("#ffb59e"))),
+                );
+        }
+        actions
+    })
 }
 
 fn decision_record(state: &State, idea: &IdeaDetail) -> El {
@@ -729,7 +748,8 @@ fn brief_section(_idea: &IdeaDetail, draft: &DetailDraft) -> El {
     card
 }
 
-fn assumptions_section(idea: &IdeaDetail, draft: &DetailDraft, left_w: f32) -> El {
+fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, left_w: f32) -> El {
+    let (title, open) = fold_title(state, "idea-fold-assumptions", "Annahmen", Some(idea.assumptions.len()));
     let seg = row()
         .padding(2.0)
         .gap(2.0)
@@ -752,9 +772,12 @@ fn assumptions_section(idea: &IdeaDetail, draft: &DetailDraft, left_w: f32) -> E
             row()
                 .w_full()
                 .center_y()
-                .child(label(format!("Annahmen ({})", idea.assumptions.len()), TITLE, text_1()).grow(1.0))
-                .child(seg),
+                .child(title)
+                .children(open.then_some(seg)),
         );
+    if !open {
+        return card;
+    }
 
     if draft.assumption_mode == AssumptionMode::Matrix {
         let points: Vec<MatrixPoint> = idea
@@ -1055,17 +1078,21 @@ fn assumptions_section(idea: &IdeaDetail, draft: &DetailDraft, left_w: f32) -> E
     card
 }
 
-fn experiments_section(_state: &State, idea: &IdeaDetail) -> El {
+fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
+    let (title, open) = fold_title(state, "idea-fold-experiments", "Experimente", Some(idea.experiments.len()));
     let mut card = tile(col().key("idea-experiments").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .child(label(format!("Experimente ({})", idea.experiments.len()), TITLE, text_1()).grow(1.0))
-                .child(ghost("idea-exp-new", "Aus Vorlage starten", Some(&icons::PLUS), |s, tx| {
+                .child(title)
+                .children(open.then(|| ghost("idea-exp-new", "Aus Vorlage starten", Some(&icons::PLUS), |s, tx| {
                     s.open_start_experiment(None, tx);
-                })),
+                }))),
         );
+    if !open {
+        return card;
+    }
 
     if idea.experiments.is_empty() {
         return card.child(
@@ -1245,6 +1272,7 @@ fn experiments_section(_state: &State, idea: &IdeaDetail) -> El {
 }
 
 fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El {
+    let (title, open) = fold_title(state, "idea-fold-evidence", "Belege", Some(idea.evidence.len()));
     let mut card = tile(col().key("idea-evidence").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
@@ -1252,21 +1280,18 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .gap(8.0)
                 .center_y()
                 .flex_wrap()
-                .child(label(format!("Belege ({})", idea.evidence.len()), TITLE, text_1()))
-                .child(super::lists::capsule(
-                    &format!("{} Einsatz", idea.evidence_summary.einsatz),
-                    if idea.evidence_summary.einsatz > 0 { minze() } else { text_2() },
-                ))
-                .child(super::lists::capsule(&format!("{} Meinung", idea.evidence_summary.meinung), text_3()))
-                .child(el().grow(1.0))
-                .child(ghost("idea-ev-toggle", "Beleg hinzufügen", Some(&icons::PLUS), |s, tx| {
+                .child(title)
+                .children(open.then(|| ghost("idea-ev-toggle", "Beleg hinzufügen", Some(&icons::PLUS), |s, tx| {
                     if let Some(d) = &mut s.ideas.detail_draft {
                         d.evidence_open = !d.evidence_open;
                         d.editing_evidence_id = None;
                     }
                     tx.focus("evidence-text", true);
-                })),
+                }))),
         );
+    if !open {
+        return card;
+    }
 
     if draft.evidence_open {
         let next_verdict = cycle_str(draft.ev_verdict, &["stuetzt", "widerspricht", "neutral"]);
@@ -1514,18 +1539,23 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
 fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El {
     let data = state.model.data.as_ref();
     let notes_dirty = draft.notes.text.trim() != idea.notes_md.as_deref().unwrap_or("");
-    let mut card = tile(col().key("idea-notes").w_full().padding(16.0).gap(12.0).radius(20.0))
+    let (title, open) = fold_title(state, "idea-fold-notes", "Notizen & Diskussion", None);
+    let card = tile(col().key("idea-notes").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .child(label("Notizen & Diskussion", TITLE, text_1()).grow(1.0))
-                .children(notes_dirty.then(|| {
+                .child(title)
+                .children((open && notes_dirty).then(|| {
                     ghost("idea-notes-save", "Notizen speichern", None, |s, tx| {
                         s.save_idea_notes(tx);
                     })
                 })),
-        )
+        );
+    if !open {
+        return card;
+    }
+    let mut card = card
         .child(
             super::idea_dialogs::multiline_input(
                 &draft.notes,
@@ -1624,20 +1654,30 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
     )
 }
 
-fn ratings_section(idea: &IdeaDetail) -> El {
+/// The verdict in words, the scorecard folded under it (web: "Urteil", "Bewerten").
+fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
     let high_conf_no_proof =
         idea.ratings.averages.sicherheit.unwrap_or(0.0) >= 4.0 && idea.evidence_summary.einsatz == 0;
     let vote_word = if idea.ratings.count == 1 { "Stimme" } else { "Stimmen" };
+    let (headline, detail) = crate::api::ideas::verdict(&idea.evidence_summary);
 
-    let mut card = tile(col().key("idea-ratings").w_full().padding(16.0).gap(12.0).radius(20.0))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(label("Bewertung", TITLE, text_1()).grow(1.0))
-                .child(label(format!("{} {vote_word}", idea.ratings.count), META, text_3())),
+    let mut verdict_box = col()
+        .key("idea-verdict")
+        .w_full()
+        .padding(12.0)
+        .gap(3.0)
+        .radius(14.0)
+        .fill(if high_conf_no_proof { bernstein().alpha(0.13) } else { fill_1() })
+        .border(1.0, if high_conf_no_proof { bernstein().alpha(0.4) } else { line() })
+        .child(label(headline, META_STRONG, text_1()).wrap())
+        .child(label(detail, META, if high_conf_no_proof { bernstein() } else { text_2() }).wrap());
+    if high_conf_no_proof {
+        verdict_box = verdict_box.child(
+            label("Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.", META, bernstein()).wrap(),
         );
+    }
 
+    let mut scores = col().w_full().gap(14.0);
     for (field, caption, avg) in [
         ("wert", "Wert", idea.ratings.averages.wert),
         ("aufwand", "Aufwand", idea.ratings.averages.aufwand),
@@ -1669,7 +1709,7 @@ fn ratings_section(idea: &IdeaDetail) -> El {
                     .child(label(n.to_string(), MONO, if active { text_1() } else { text_2() })),
             );
         }
-        card = card.child(
+        scores = scores.child(
             col()
                 .w_full()
                 .gap(6.0)
@@ -1684,31 +1724,19 @@ fn ratings_section(idea: &IdeaDetail) -> El {
         );
     }
 
-    let mut proof_box = col()
-        .w_full()
-        .padding(12.0)
-        .gap(4.0)
-        .radius(14.0)
-        .fill(if high_conf_no_proof { bernstein().alpha(0.13) } else { fill_1() })
-        .border(1.0, if high_conf_no_proof { bernstein().alpha(0.4) } else { line() })
-        .child(label("Was die Belege sagen", META_STRONG, text_1()))
-        .child(
+    tile(col().key("idea-ratings").w_full().padding(16.0).gap(8.0).radius(20.0))
+        .child(label("Urteil", TITLE, text_1()))
+        .child(verdict_box)
+        .child(super::ideas::fold(
+            state,
+            "idea-fold-ratings",
             row()
                 .gap(6.0)
-                .flex_wrap()
-                .child(label(format!("{} Einsatz", idea.evidence_summary.einsatz), META_STRONG, minze()))
-                .child(label(format!("· {} Meinung", idea.evidence_summary.meinung), META, text_2()))
-                .child(label(format!("· {} stützen", idea.evidence_summary.supports), META, text_2()))
-                .children((idea.evidence_summary.contradicts > 0).then(|| {
-                    label(format!("· {} widersprechen", idea.evidence_summary.contradicts), META, hex("#ffb7a3"))
-                })),
-        );
-    if high_conf_no_proof {
-        proof_box = proof_box.child(
-            label("Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.", META, bernstein()).wrap(),
-        );
-    }
-    card.child(proof_box)
+                .center_y()
+                .child(label("Bewerten", META_STRONG, text_1()))
+                .child(label(format!("{} {vote_word}", idea.ratings.count), META, text_3())),
+            scores,
+        ))
 }
 
 fn tasks_section(idea: &IdeaDetail) -> El {
@@ -1773,159 +1801,7 @@ fn tasks_section(idea: &IdeaDetail) -> El {
     card
 }
 
-fn links_section(state: &State, bundle: &IdeaDetailBundle, draft: &DetailDraft) -> El {
-    let self_ref = format!("idea:{}", bundle.detail.id);
-    let mut card = tile(col().key("idea-links").w_full().padding(16.0).gap(10.0).radius(20.0))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(label(format!("Verknüpfungen ({})", bundle.links.len()), TITLE, text_1()).grow(1.0))
-                .child(ghost("idea-link-toggle", "Verknüpfen", Some(&icons::PLUS), |s, tx| {
-                    if let Some(d) = &mut s.ideas.detail_draft {
-                        d.link_open = !d.link_open;
-                    }
-                    tx.focus("idea-link-label", true);
-                })),
-        );
 
-    if draft.link_open {
-        let mut targets: Vec<(String, String)> = Vec::new();
-        if let Some(data) = &state.model.data {
-            for p in &data.projects {
-                targets.push((format!("project:{}", p.slug), format!("Projekt: {}", p.name)));
-            }
-        }
-        for other in state.ideas.active_ideas() {
-            if other.id != bundle.detail.id {
-                targets.push((
-                    format!("idea:{}", other.id),
-                    format!("I-{} · {}", other.num, other.title.chars().take(28).collect::<String>()),
-                ));
-            }
-        }
-        let target_ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
-        let cur_label = draft
-            .link_target
-            .as_deref()
-            .and_then(|t| targets.iter().find(|(id, _)| id == t))
-            .map(|(_, l)| l.clone())
-            .unwrap_or_else(|| "Ziel wählen …".into());
-
-        card = card.child(
-            col()
-                .key("idea-link-form")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(14.0)
-                .fill(fill_1())
-                .border(1.0, line_strong())
-                .child(ghost("idea-link-target", &cur_label, Some(&icons::LINK), move |s, _| {
-                    if let Some(d) = &mut s.ideas.detail_draft {
-                        d.link_target = cycle_opt(d.link_target.as_deref(), &target_ids);
-                    }
-                }))
-                .child(
-                    input(&draft.link_label, "idea-link-label", "Beziehung", "z. B. baut auf, teilt Zielgruppe")
-                        .max_len(60)
-                        .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().link_label)
-                        .on_submit(|s: &mut State, tx| s.submit_idea_link(tx)),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .justify_end()
-                        .child(ghost("idea-link-cancel", "Abbrechen", None, |s, _| {
-                            if let Some(d) = &mut s.ideas.detail_draft {
-                                d.link_open = false;
-                            }
-                        }))
-                        .child(ghost("idea-link-submit", "Speichern", None, |s, tx| {
-                            s.submit_idea_link(tx);
-                        })),
-                ),
-        );
-    }
-
-    if bundle.links.is_empty() && !draft.link_open {
-        return card.child(label("Noch keine Verbindungen zu Projekten oder anderen Ideen.", META, text_3()).wrap());
-    }
-
-    for link in &bundle.links {
-        let other = if link.from == self_ref { &link.to } else { &link.from };
-        let (other_label, open_project, open_idea_num) = resolve_portfolio_ref(state, other);
-        let lid = link.id.clone();
-
-        let mut row_btn = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .center_y()
-            .child(icon(&icons::LINK, 13.0, text_3()))
-            .child(label(&link.label, META, text_2()))
-            .child(label(other_label, META_STRONG, text_1()).truncate());
-        if let Some(slug) = open_project {
-            row_btn = row_btn
-                .role("button")
-                .label(format!("Projekt {slug} öffnen"))
-                .focusable(true)
-                .press_on_return()
-                .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx));
-        } else if let Some(num) = open_idea_num {
-            row_btn = row_btn
-                .role("button")
-                .label(format!("Idee I-{num} öffnen"))
-                .focusable(true)
-                .press_on_return()
-                .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx));
-        }
-
-        card = card.child(
-            row()
-                .key(format!("idea-link-{}", link.id))
-                .w_full()
-                .h(34.0)
-                .px(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(10.0)
-                .hover_fill(fill_1())
-                .child(row_btn)
-                .child(round(&format!("idea-link-rm-{}", link.id), "Verbindung entfernen", &icons::CLOSE, move |s, tx| {
-                    s.submit_idea(
-                        "link.remove",
-                        json!({ "id": lid }),
-                        Some("Verbindung entfernt".into()),
-                        true,
-                        IdeaAction::Generic,
-                        tx,
-                    );
-                })),
-        );
-    }
-    card
-}
-
-fn resolve_portfolio_ref(state: &State, target: &str) -> (String, Option<String>, Option<u32>) {
-    if let Some(slug) = target.strip_prefix("project:") {
-        let name = state
-            .model
-            .data
-            .as_ref()
-            .and_then(|d| d.projects.iter().find(|p| p.slug == slug))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| slug.to_owned());
-        return (name, Some(slug.to_owned()), None);
-    }
-    if let Some(id) = target.strip_prefix("idea:") {
-        if let Some(item) = state.ideas.all_ideas().iter().find(|i| i.id == id) {
-            return (format!("I-{} · {}", item.num, item.title), None, Some(item.num));
-        }
-    }
-    (target.to_owned(), None, None)
-}
 
 fn mode_pill(
     key: &str,

@@ -1,10 +1,19 @@
 import { useState } from "react";
+import { inputLimit } from "../lib/limits";
+import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { Fold } from "../ui/Fold";
 import { Input, Textarea } from "../ui/Input";
-import { IconCopy, IconPlus, IconTrash } from "../ui/icons";
+import {
+  IconCopy,
+  IconMore,
+  IconPencil,
+  IconPlus,
+  IconTrash,
+} from "../ui/icons";
+import { Menu } from "../ui/Menu";
 import { type PlaybookItem, playbookAssigneeLabel } from "./model";
 import { useIdeaMutations } from "./queries";
 
@@ -12,9 +21,6 @@ type StepDraft = PlaybookItem["steps"][number];
 
 export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
   const [editing, setEditing] = useState<PlaybookItem | "new" | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(
-    playbooks[0]?.slug ?? null,
-  );
   const { run } = useIdeaMutations();
 
   async function copyPlaybook(pb: PlaybookItem) {
@@ -57,100 +63,93 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
         </EmptyState>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {playbooks.map((pb) => {
-            const isOpen = expanded === pb.slug;
-            return (
-              <article
-                key={pb.id}
-                id={`playbook-${pb.slug}`}
-                className="glass-tile flex flex-col gap-3 rounded-[18px] p-4 sm:p-5"
-              >
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-title font-semibold text-text">
-                        {pb.name}
-                      </h3>
-                      <Chip className="h-5 px-2 text-[11px]">
-                        {pb.builtIn ? "Standard" : "Eigen"}
-                      </Chip>
-                    </div>
-                    <p className="mt-0.5 font-mono text-[12px] text-text-3">
-                      {pb.slug} · {pb.durationLabel}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+          {playbooks.map((pb) => (
+            <article
+              key={pb.id}
+              id={`playbook-${pb.slug}`}
+              className="glass-tile flex flex-col gap-2 rounded-[18px] p-4 sm:p-5"
+            >
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-title font-semibold text-text">
+                    {pb.name}
+                  </h3>
+                  <p className="mt-0.5 text-meta text-text-3">
+                    {pb.durationLabel}
+                    {!pb.builtIn && " · eigene Vorlage"}
+                  </p>
+                </div>
+                <Menu
+                  label={`Aktionen für ${pb.name}`}
+                  trigger={
                     <Button
                       variant="ghost"
                       size="sm"
-                      icon={<IconCopy size={13} />}
-                      onClick={() => void copyPlaybook(pb)}
-                    >
-                      Kopieren
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setEditing(pb)}
-                    >
-                      Bearbeiten
-                    </Button>
+                      square
+                      aria-label={`Aktionen für ${pb.name}`}
+                      icon={<IconMore size={14} />}
+                      className="-mt-1 -mr-2"
+                    />
+                  }
+                  items={[
+                    {
+                      label: "Kopieren",
+                      icon: <IconCopy size={14} />,
+                      onSelect: () => void copyPlaybook(pb),
+                    },
+                    {
+                      label: "Bearbeiten",
+                      icon: <IconPencil size={14} />,
+                      onSelect: () => setEditing(pb),
+                    },
+                  ]}
+                />
+              </div>
+
+              <p className="text-meta text-text-2">{pb.whenToUse}</p>
+
+              <Fold
+                className="mt-auto pt-1"
+                summary={`${pb.steps.length} ${pb.steps.length === 1 ? "Schritt" : "Schritte"}`}
+              >
+                <div className="flex flex-col gap-3 pt-1">
+                  <ol className="flex flex-col gap-1.5 text-meta">
+                    {pb.steps.map((step) => (
+                      <li
+                        key={`${step.dayOffset}-${step.title}`}
+                        className="flex items-baseline gap-2"
+                      >
+                        <span className="w-8 shrink-0 font-mono text-[11.5px] text-text-3">
+                          +{step.dayOffset}T
+                        </span>
+                        <span className="min-w-0 flex-1 break-words text-text">
+                          {step.title}
+                        </span>
+                        <span className="shrink-0 text-[11.5px] text-text-3">
+                          {playbookAssigneeLabel[step.defaultAssignee]}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="rounded-card bg-fill-1 px-3 py-2.5 text-meta">
+                    <p className="text-text">
+                      <span className="text-text-3">Hypothese: </span>
+                      {pb.hypothesisTemplate}
+                    </p>
+                    <p className="mt-1 text-text-2">
+                      <span className="text-text-3">Schwelle: </span>
+                      {pb.defaultThreshold}
+                    </p>
                   </div>
-                </div>
-
-                <p className="text-meta text-text-2">{pb.whenToUse}</p>
-
-                <div className="rounded-card bg-fill-1 px-3 py-2.5 text-meta">
-                  <p className="text-text">
-                    <span className="text-text-3">Hypothese: </span>
-                    {pb.hypothesisTemplate}
-                  </p>
-                  <p className="mt-1 text-text-2">
-                    <span className="text-text-3">Schwelle: </span>
-                    {pb.defaultThreshold}
-                  </p>
-                </div>
-
-                {pb.notice && (
-                  <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
-                    {pb.notice}
-                  </p>
-                )}
-
-                <div className="mt-auto pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setExpanded(isOpen ? null : pb.slug)}
-                    className="text-meta font-medium text-strom hover-fine:underline"
-                  >
-                    {isOpen
-                      ? `Schritte ausblenden (${pb.steps.length})`
-                      : `${pb.steps.length} Schritte anzeigen`}
-                  </button>
-                  {isOpen && (
-                    <ol className="mt-2.5 flex flex-col gap-1.5 border-t border-line pt-2.5 text-meta">
-                      {pb.steps.map((step) => (
-                        <li
-                          key={`${step.dayOffset}-${step.title}`}
-                          className="flex items-baseline gap-2"
-                        >
-                          <span className="shrink-0 font-mono text-[11.5px] text-text-3">
-                            +{step.dayOffset}T
-                          </span>
-                          <span className="min-w-0 flex-1 text-text">
-                            {step.title}
-                          </span>
-                          <span className="shrink-0 text-[11.5px] text-text-3">
-                            {playbookAssigneeLabel[step.defaultAssignee]}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
+                  {pb.notice && (
+                    <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
+                      {pb.notice}
+                    </p>
                   )}
                 </div>
-              </article>
-            );
-          })}
+              </Fold>
+            </article>
+          ))}
         </div>
       )}
 
@@ -184,6 +183,7 @@ function PlaybookEditor({
   initial: PlaybookItem | null;
   close: () => void;
 }) {
+  const me = useMe();
   const [name, setName] = useState(initial?.name ?? "");
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [whenToUse, setWhenToUse] = useState(initial?.whenToUse ?? "");
@@ -229,7 +229,7 @@ function PlaybookEditor({
     const cleanSteps = steps
       .filter((s) => s.title.trim())
       .map((s) => ({
-        title: s.title.trim().slice(0, 100),
+        title: s.title.trim(),
         body: s.body?.trim() || null,
         weight: s.weight,
         defaultAssignee: s.defaultAssignee,
@@ -486,6 +486,7 @@ function PlaybookEditor({
           >
             <Input
               value={step.title}
+              maxLength={inputLimit("title", me.kind)}
               onChange={(e) => updateStep(idx, { title: e.target.value })}
               placeholder="Aufgabentitel"
               className="h-9 text-meta"

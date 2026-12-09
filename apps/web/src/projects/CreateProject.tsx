@@ -1,12 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { fieldLimits } from "@zack/core/text-limits";
+import { useEffect, useState } from "react";
 import { ApiError, errorText } from "../lib/api";
+import { useInstanceTickets } from "../lib/draft";
 import { shellQueries, useProjects } from "../shell/data";
-import { type Project, type Tier, tierLabel } from "../tasks/model";
+import { tierHint } from "../shell/terms";
+import { type Project, type Tier, tierLabel, tiers } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
-import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import {
   archivedProjectsQuery,
@@ -78,12 +80,14 @@ function Existing({
  */
 export function CreateProject({
   tier,
+  onTierChange,
   parent,
   open,
   onOpenChange,
   onCreated,
 }: {
   tier: Tier;
+  onTierChange?: (tier: Tier) => void;
   parent?: Project;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -97,29 +101,22 @@ export function CreateProject({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Project | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  // An answer only counts for the form that sent the request: not after it
+  // was closed (the person may have a newer form open by then).
+  const ticket = useInstanceTickets(open);
+  useEffect(() => {
+    if (open) return;
+    setPending(false);
+    setName("");
+    setError(null);
+    setExisting(null);
+  }, [open]);
+
   const label = parent
     ? `Unterprojekt von ${parent.name}`
     : `Projekt in ${tierLabel[tier]}`;
 
-  if (!open)
-    return parent ? null : (
-      <button
-        ref={opener}
-        type="button"
-        onClick={() => onOpenChange(true)}
-        className="press group flex h-11 w-full items-center gap-3 rounded-card px-3.5 text-meta text-text-3 outline-none transition-colors duration-150 hover-fine:bg-white/[0.025] hover-fine:text-text-2 focus-visible:outline-solid"
-      >
-        <span className="flex size-1.5 items-center justify-center">
-          <IconPlus size={14} className="shrink-0" />
-        </span>
-        <span className="flex-1 text-left">{label}</span>
-        <Kbd
-          shortcut="project.new"
-          className="opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-        />
-      </button>
-    );
+  if (!open) return null;
 
   const close = () => {
     setName("");
@@ -142,13 +139,18 @@ export function CreateProject({
     // The line stays (disabled) until the server answers, so a failure keeps
     // the name, the message and the way forward.
     setPending(true);
+    const current = ticket();
     actions.create({ name: value, tier, parent }).then(
       (project) => {
+        // The project exists either way; only a form still on screen is
+        // closed, and only then does the page follow it.
+        if (!current()) return;
         setPending(false);
         close();
         onCreated(project.slug);
       },
       async (failure) => {
+        if (!current()) return;
         setPending(false);
         // Someone else may have just created or archived it: fetch both
         // lists again and look in what came back, not in the old ones.
@@ -161,6 +163,7 @@ export function CreateProject({
               ),
             archived.refetch(),
           ]);
+          if (!current()) return;
           const found = existingProject(
             value,
             [...(fresh ?? []), ...(gone.data ?? [])],
@@ -188,7 +191,7 @@ export function CreateProject({
           aria-label={label}
           aria-invalid={error ? true : undefined}
           placeholder={parent ? "Name des Unterprojekts" : "Name des Projekts"}
-          maxLength={120}
+          maxLength={fieldLimits.projectName}
           onChange={(event) => {
             setName(event.target.value);
             setError(null);
@@ -204,19 +207,45 @@ export function CreateProject({
               event.stopPropagation();
               close();
               // Back to the button that opened it, once the input is gone.
-              requestAnimationFrame(() => opener.current?.focus());
+              if (parent)
+                requestAnimationFrame(() =>
+                  document
+                    .querySelector<HTMLAnchorElement>(
+                      `[data-project="${parent.slug}"] a`,
+                    )
+                    ?.focus(),
+                );
             }
           }}
-          onBlur={() => !name.trim() && !existing && !pending && close()}
           className="min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-3"
         />
-        <span className="shrink-0 text-meta text-text-3 max-sm:hidden">
-          {tierLabel[tier]}
-        </span>
+        {onTierChange && (
+          <select
+            className="select-capsule"
+            aria-label="Kategorie"
+            value={tier}
+            onChange={(event) => {
+              const next = tiers.find((t) => t === event.target.value);
+              if (next) onTierChange(next);
+            }}
+            disabled={pending}
+          >
+            {tiers.map((t) => (
+              <option key={t} value={t}>
+                {tierLabel[t]}
+              </option>
+            ))}
+          </select>
+        )}
         <Kbd keys={["Enter"]} className="pointer-coarse:hidden" />
       </div>
       {/* Pointer and touch need buttons too, not only Enter and Esc. */}
-      <div className="mt-1.5 flex justify-end gap-1.5">
+      <div className="mt-1.5 flex items-center justify-end gap-1.5">
+        {onTierChange && !error && !existing && (
+          <p className="mr-auto min-w-0 truncate px-1 text-meta text-text-3 max-sm:hidden">
+            {tierHint[tier]}
+          </p>
+        )}
         <Button
           size="sm"
           variant="ghost"

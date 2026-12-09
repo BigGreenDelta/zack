@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
@@ -91,7 +92,7 @@ export function AssetsList({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Suchen …"
-              maxLength={200}
+              maxLength={fieldLimits.assetQuery}
             />
           </div>
           {kind !== "kontakt" && (
@@ -132,11 +133,7 @@ export function AssetsList({
                 Matrix
               </button>
             </fieldset>
-            <Link
-              className="asse-text-link"
-              to="/asse"
-              search={{ tab: "routinen" }}
-            >
+            <Link className="asse-text-link" to="/" search={{ routinen: true }}>
               <IconClock size={16} /> Routinen
             </Link>
           </div>
@@ -224,7 +221,7 @@ function InlineAsset({
         aria-label={`Name für den Eintrag ${category[kind]}`}
         placeholder={`${category[kind]} benennen …`}
         required
-        maxLength={120}
+        maxLength={fieldLimits.assetTitle}
       />
       <Button variant="ghost" onClick={close}>
         Abbrechen

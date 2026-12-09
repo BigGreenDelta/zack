@@ -10,6 +10,68 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /Too big: expected string to have <=(\d+) characters/,
+    (m) => `Zu lang: höchstens ${m[1]} Zeichen. Bitte kürzen.`,
+  ],
+  [
+    /ist in diesem Workspace ausgeschaltet\./,
+    (match) => match.input ?? match[0],
+  ],
+  // Keys: what a person meets on the Schlüssel page and the Inbox card.
+  [
+    /^Key changes cannot be undone from history/,
+    "Schlüsselaktionen lassen sich im Verlauf nicht zurücknehmen. Ändere den Schlüssel auf der Seite Schlüssel.",
+  ],
+  [
+    /^([A-Z][A-Z0-9_]*) already exists in bundle (\S+?)\./,
+    (m) =>
+      `${m[1]} gibt es schon in ${/^personal-[0-9a-f-]{36}$/.test(m[2]) ? "deinen eigenen Schlüsseln" : m[2]}.`,
+  ],
+  [
+    /^(\S+) already holds ([A-Z][A-Z0-9_]*)\./,
+    (m) => `In ${m[1]} liegt schon ein ${m[2]}.`,
+  ],
+  [
+    /^You have no access to ([A-Z][A-Z0-9_]*)\. Ask @(\S+?) /,
+    (m) => `Du hast keinen Zugriff auf ${m[1]}. Frag @${m[2]}.`,
+  ],
+  [
+    /^Bundle (\S+) not found/,
+    (m) => `Die Sammlung ${m[1]} gibt es nicht mehr.`,
+  ],
+  [
+    /^Key name: This name is reserved/,
+    "Diesen Namen braucht das System (wie PATH oder ZACK_…). Nimm einen anderen.",
+  ],
+  [
+    /^Key name:/,
+    "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel SPEECH_KEY.",
+  ],
+  [
+    /^(Supply a value of 1 to 8192|Limit a value to 8192)/,
+    "Ein Wert darf höchstens 8192 Bytes lang sein.",
+  ],
+  [
+    /^A bundle holds up to 100 names/,
+    "Eine Sammlung fasst höchstens 100 Schlüssel.",
+  ],
+  [
+    /^Too many key access attempts/,
+    "Zu viele Abrufe in kurzer Zeit. Warte eine Minute.",
+  ],
+  [
+    /^Only the (human )?bundle owner/,
+    "Das kann nur die Person, der die Sammlung gehört.",
+  ],
+  [
+    /^Use HTTPS for private key transfers/,
+    "Schlüsselwerte gehen nur über HTTPS.",
+  ],
+  [
+    /^Erase a removed key with key\.erase first/,
+    "Lösch den Schlüssel zuerst, dann kannst du ihn aus der Sammlung nehmen.",
+  ],
+  [
     /^Too many prose (paragraphs|sentences): (\d+) \(limit (\d+)\)/,
     (m) =>
       `Zu viel Fließtext: ${m[2]}/${m[3]} ${m[1] === "paragraphs" ? "Absätze" : "Sätze"}. Als Stichpunkte schreiben.`,
@@ -30,6 +92,27 @@ const known: Known[] = [
   [
     /^Other records depend on this change/,
     "Daran hängt noch etwas anderes. Räum das zuerst auf.",
+  ],
+  [
+    /^This address was removed from the workspace/,
+    "Diese Adresse wurde entfernt. Hol die Person zuerst im Verlauf zurück.",
+  ],
+  [/^@(\S+) already uses Zack/, (m) => `@${m[1]} nutzt Zack schon.`],
+  [
+    /^This address is already invited/,
+    "Diese Adresse ist schon eingeladen. Sende die Einladung erneut.",
+  ],
+  [
+    /^@(\S+) has already signed in/,
+    (m) => `@${m[1]} hat sich schon angemeldet.`,
+  ],
+  [
+    /^The invitation mail could not be sent/,
+    "Die Einladung ließ sich nicht senden. Es wurde nichts gespeichert, versuch es noch mal.",
+  ],
+  [
+    /^Zack cannot send mail here/,
+    "Hier ist kein E-Mail-Versand eingerichtet (RESEND_API_KEY, RESEND_FROM).",
   ],
   [/^Only a product can have a focus/, "Einen Fokus haben nur Produkte."],
   [
@@ -63,10 +146,6 @@ const known: Known[] = [
   [
     /^Only trashed tasks can be restored/,
     "Die Aufgabe liegt nicht mehr im Papierkorb.",
-  ],
-  [
-    /^Use task\.restore with a reason/,
-    "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund.",
   ],
   [
     /^Only humans can restore/,
@@ -172,14 +251,69 @@ const known: Known[] = [
   ],
   [/^This actor is disabled/, "Dein Zugang ist deaktiviert. Frag den Inhaber."],
   [
+    /^Transcription is not configured/,
+    "Diktieren ist hier noch nicht eingerichtet. Der Inhaber hinterlegt dafür einen Schlüssel für die Transkription.",
+  ],
+  [/^Transcription failed/, "Nicht verstanden. Sprich es noch mal ein."],
+  [
+    /^Only your own recording/,
+    "Nur deine eigenen Aufnahmen lassen sich abschreiben.",
+  ],
+  [
+    /^Choose an audio file in WebM/,
+    "Das ist keine Audiodatei, die Zack lesen kann (WebM, MP4, M4A, MP3, WAV, Ogg oder FLAC).",
+  ],
+  [
+    /^Answer options must be distinct/,
+    "Antwortoptionen müssen unterschiedlich sein.",
+  ],
+  [
+    /^options(?:\.\d+)?:.*(?:too big|<=120|at most 120)/i,
+    "Eine Antwortoption ist zu lang (höchstens 120 Zeichen).",
+  ],
+  [/^title: Too small/, "Gib zuerst einen Titel ein."],
+  [
+    /^Choose a valid IANA time zone/,
+    "Unbekannte Zeitzone. Verwende z. B. Europe/Berlin.",
+  ],
+  [
     /^(Task|Project|Document|Actor|Comment|Agent|Token|Source|File|Event)[\w ]* not found/,
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   ],
+  // What the person saw is what gets billed or booked: say what to look at again.
+  [
+    /^The open time for (.+) changed after you looked at the draft/,
+    (m) =>
+      `Für ${m[1]} ist seitdem Zeit dazugekommen oder hat sich geändert. Sieh dir die Rechnung noch mal an.`,
+  ],
+  [
+    /^These entries changed after you looked at them/,
+    "Die Leistungen haben sich geändert, seit du sie angesehen hast. Sieh dir die Beträge noch mal an.",
+  ],
+  [
+    /^Time is already tracked in this interval, so the suggestion/,
+    "In dieser Zeit ist schon etwas erfasst.",
+  ],
 ];
+
+const germanField: Record<string, string> = {
+  Title: "Titel",
+  Body: "Details",
+  Comment: "Kommentar",
+  "Timeline title": "Titel",
+  "Timeline body": "Beschreibung",
+  Status: "Stand",
+  Document: "Dokument",
+  "Document title": "Dokumenttitel",
+  "Idea title": "Ideentitel",
+  "Idea summary": "Kurzbeschreibung",
+  "Idea notes": "Notizen",
+};
 
 const byCode: Record<ErrorCode, string> = {
   unauthorized: "Bitte neu anmelden.",
   forbidden: "Das darfst du hier nicht.",
+  area_disabled: "Dieser Bereich ist in diesem Workspace ausgeschaltet.",
   not_found:
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
   conflict: "Das hat sich gerade geändert. Lade neu und versuch es noch mal.",
@@ -207,11 +341,22 @@ export function translateError(
   message: string,
   hint?: string,
 ) {
-  const long = /^Too long: (\d+)\/(\d+)\./.exec(message);
-  if (long)
-    return hint?.startsWith("Rewrite")
-      ? `Zu lang: ${long[1]}/${long[2]} Zeichen. Als höchstens 4 Stichpunkte schreiben.`
-      : `Zu lang: ${long[1]}/${long[2]} Zeichen. Bitte kürzen.`;
+  const long =
+    /^(?:(Title|Body|Comment|Timeline title|Timeline body|Status|Document|Document title|Idea title|Idea summary|Idea notes) is too long|Too long): (\d+)\/(\d+)/.exec(
+      message,
+    );
+  if (long) {
+    const fieldName = long[1] ? germanField[long[1]] : null;
+    const count = Number(long[2]);
+    const cap = Number(long[3]);
+    const over = count - cap;
+    const subject = fieldName ? `${fieldName} zu lang` : "Zu lang";
+    if (hint?.startsWith("Rewrite"))
+      return `${subject}: ${count}/${cap} Zeichen. Als höchstens 4 Stichpunkte schreiben.`;
+    return over > 0
+      ? `${subject}: ${count}/${cap} Zeichen. Kürze um ${over} Zeichen.`
+      : `${subject}: ${count}/${cap} Zeichen. Bitte kürzen.`;
+  }
   for (const [pattern, text] of known) {
     const match = pattern.exec(message);
     if (match) return typeof text === "string" ? text : text(match);

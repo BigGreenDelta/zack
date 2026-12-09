@@ -29,21 +29,21 @@ enum Outcome {
     CodeSent(String),
     SignedIn(Config),
     RevocationUnconfirmed,
-    SignedOut { local_only: bool, cleanup_error: Option<String> },
+    SignedOut { local_only: bool, cleanup_error: Option<String>, expired: bool },
 }
 
 fn client() -> Result<Client, String> {
     client_builder()
         .timeout(Duration::from_secs(8))
-        .cookie_store(true)
         .build()
         .map_err(|_| OFFLINE.into())
 }
 
-fn auth_ok(response: reqwest::Result<Response>, message: &str) -> Result<(), String> {
-    let status = response.map_err(|_| OFFLINE)?.status();
+fn auth_ok(response: reqwest::Result<Response>, message: &str) -> Result<Response, String> {
+    let response = response.map_err(|_| OFFLINE)?;
+    let status = response.status();
     if status.is_success() {
-        Ok(())
+        Ok(response)
     } else {
         Err(match status.as_u16() {
             403 => "Diese E-Mail-Adresse ist nicht zugelassen.",
@@ -62,6 +62,7 @@ fn send_code(url: &str, email: &str) -> Result<(), String> {
             .send(),
         "Code konnte nicht gesendet werden.",
     )
+    .map(drop)
 }
 
 fn device_name() -> String {
@@ -72,52 +73,56 @@ fn device_name() -> String {
             .filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
     });
-    let device: String = name
-        .as_deref()
-        .unwrap_or(std::env::consts::OS)
-        .trim()
-        .chars()
-        .take(40)
-        .collect();
-    format!("Zack Desktop ({device})")
+    // The server names the token "Desktop-App · <device>".
+    let device: String = name.as_deref().unwrap_or("").trim().chars().take(40).collect();
+    if device.is_empty() {
+        std::env::consts::OS.into()
+    } else {
+        device
+    }
+}
+
+/// The header by which the server knows its own desktop app's sign-in: the code's
+/// verification then returns the app session instead of a browser cookie.
+const APP_DEVICE: &str = "x-zack-app-device";
+
+/// A header value carries only visible ASCII: the device name goes percent-encoded.
+fn header_value(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 fn sign_in(url: String, email: String, otp: String) -> Result<Config, String> {
-    let client = client()?;
-    auth_ok(
-        client
-            .post(format!("{url}/api/auth/sign-in/email-otp"))
-            .json(&json!({"email": email, "otp": otp}))
-            .send(),
-        "Der Code stimmt nicht oder ist abgelaufen.",
-    )?;
     #[derive(Deserialize)]
     struct Minted {
         id: String,
         token: String,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Reply {
-        data: Minted,
+        app_session: Minted,
     }
-    // The cookie jar exists only for this exchange with the OTP-authenticated session.
-    let minted = client
-        .post(format!("{url}/api/v1/op/token.create"))
-        .header(reqwest::header::ORIGIN, &url)
-        .json(&json!({"name": device_name()}))
-        .send()
-        .and_then(Response::error_for_status)
-        .and_then(Response::json::<Reply>);
-    let _ = client
-        .post(format!("{url}/api/auth/sign-out"))
-        .header(reqwest::header::ORIGIN, &url)
-        .json(&json!({}))
-        .send();
+    let response = auth_ok(
+        client()?
+            .post(format!("{url}/api/auth/sign-in/email-otp"))
+            .header(APP_DEVICE, header_value(&device_name()))
+            .json(&json!({"email": email, "otp": otp}))
+            .send(),
+        "Der Code stimmt nicht oder ist abgelaufen.",
+    )?;
     let Reply {
-        data: Minted { id, token },
-    } = minted
+        app_session: Minted { id, token },
+    } = response
+        .json()
         .map_err(|_| "Die Geräteanmeldung ist fehlgeschlagen. Fordere einen neuen Code an.")?;
-    let config = Config { id, token, url };
+    let config = Config { id, token, url, app: true };
     if let Err(message) = config.save() {
         let _ = revoke(&config);
         return Err(message);
@@ -218,7 +223,7 @@ impl State {
 
     pub fn sign_out(&mut self, _: &mut Tx) {
         if self.wiki.revoked {
-            self.end_revoked_session(true);
+            self.end_revoked_session(true, false);
             return;
         }
         // Wiki text still on its way is saved (or kept on disk) while the token still works;
@@ -231,7 +236,7 @@ impl State {
                 if revoke(&config).is_err() {
                     return Ok(Outcome::RevocationUnconfirmed);
                 }
-                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
+                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err(), expired: false })
             });
         }
         if self.sign_in.job.is_none() {
@@ -240,18 +245,24 @@ impl State {
     }
 
     pub fn finish_device_revocation(&mut self) {
-        self.end_revoked_session(false);
+        self.end_revoked_session(false, false);
+    }
+
+    /// The server no longer takes the app's sign-in (revoked, or 30 days unused): the
+    /// sign-in sheet opens with the sentence that asks to sign in again.
+    pub fn end_expired_session(&mut self) {
+        self.end_revoked_session(false, true);
     }
 
     /// The token is gone: wiki text the server can no longer take is kept on disk first.
     /// Text that can be kept nowhere holds the session until the user signs out again.
-    fn end_revoked_session(&mut self, confirmed: bool) {
+    fn end_revoked_session(&mut self, confirmed: bool, expired: bool) {
         if !self.wiki_revoked(confirmed) {
             return;
         }
         if let Some(config) = self.config.clone() {
             self.auth_job(move || {
-                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err() })
+                Ok(Outcome::SignedOut { local_only: false, cleanup_error: config.remove().err(), expired })
             });
         }
         if self.sign_in.job.is_none() {
@@ -261,7 +272,7 @@ impl State {
 
     pub fn sign_out_locally(&mut self, _: &mut Tx) {
         if self.wiki.revoked {
-            self.end_revoked_session(true);
+            self.end_revoked_session(true, false);
             return;
         }
         if let Some(config) = self
@@ -274,7 +285,7 @@ impl State {
             }
             self.auth_job(move || {
                 config.remove()?;
-                Ok(Outcome::SignedOut { local_only: true, cleanup_error: None })
+                Ok(Outcome::SignedOut { local_only: true, cleanup_error: None, expired: false })
             });
             if self.sign_in.job.is_none() {
                 self.wiki_unlock();
@@ -310,7 +321,7 @@ impl State {
                 self.sign_in.local_sign_out_available = true;
                 self.error = Some("Zum Abmelden braucht Zack eine Verbindung zum Server.".into());
             }
-            Ok(Outcome::SignedOut { local_only, cleanup_error }) => {
+            Ok(Outcome::SignedOut { local_only, cleanup_error, expired }) => {
                 self.sign_in = SignIn::default();
                 self.config = None;
                 self.worker = None;
@@ -333,17 +344,22 @@ impl State {
                 self.history = crate::views::history::History::default();
                 tx.clear_secret_clipboard();
                 self.agents = crate::views::agents::Agents::default();
+                self.keys = crate::views::keys::Keys::default();
+                self.dictate.active = None;
                 self.settings = None;
                 self.projects = crate::views::projects::Projects::default();
                 self.timeline = crate::views::timeline::Timeline::default();
                 self.graph = crate::views::graph::Graph::default();
                 self.wiki = crate::wiki::Wiki::default();
                 self.ideas = crate::ideas::Ideas::default();
+                self.time = crate::time::TimeState::default();
+                tx.set_title("Zack");
                 self.finishing.clear();
                 self.sync_error = None;
                 crate::desktop::badge(0);
                 self.error = cleanup_error.map(|error| format!("Abgemeldet. {error}"))
-                    .or_else(|| local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into()));
+                    .or_else(|| local_only.then(|| "Widerrufe den Geräte-Token unter Agents.".into()))
+                    .or_else(|| expired.then(|| crate::api::EXPIRED.into()));
                 self.focus_login(tx);
             }
             Ok(Outcome::Loaded(None)) => self.focus_login(tx),
@@ -367,5 +383,16 @@ impl State {
             },
             true,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_device_name_travels_as_a_visible_header() {
+        assert_eq!(header_value("Studio Mac Pro"), "Studio%20Mac%20Pro");
+        assert_eq!(header_value("büro-1"), "b%C3%BCro-1");
     }
 }

@@ -4,32 +4,31 @@ import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { terms } from "../../shell/terms";
 import { useTimeSettings } from "../../time/actions";
 import { BillingView } from "../../time/Billing";
-import { CalendarView } from "../../time/Calendar";
-import { DayView } from "../../time/Day";
+import { MyTime } from "../../time/Mine";
 import { localDate, monday } from "../../time/model";
 import { ReportView } from "../../time/Report";
 import { TeamTime } from "../../time/TeamTime";
 import { useTimer } from "../../time/Timer";
 import { TimeSettingsButton } from "../../time/TimeSettings";
 import { WeekView } from "../../time/Week";
-import { Button } from "../../ui/Button";
-import { IconClock } from "../../ui/icons";
 import { PageTabs } from "../../ui/PageTabs";
 
-const tabs = [
-  { id: "tag", label: "Tag" },
-  { id: "woche", label: "Woche" },
-  { id: "kalender", label: "Kalender" },
-  { id: "auswertung", label: "Auswertung" },
+export const zeitTabs = [
+  { id: "meine", label: "Meine Zeit" },
   { id: "team", label: "Team", owner: true },
   { id: "abrechnung", label: "Abrechnung", owner: true },
+  { id: "auswertung", label: "Auswertung" },
 ] as const;
-export type TimeTab = (typeof tabs)[number]["id"];
+// Links from before the redesign still land on the right surface.
+const legacy = ["tag", "woche", "kalender"] as const;
+export type TimeTab = (typeof zeitTabs)[number]["id"] | (typeof legacy)[number];
 type TimeSearch = { tab?: TimeTab; week?: string; person?: string };
 
 export const Route = createFileRoute("/_app/zeit")({
   validateSearch: (search: Record<string, unknown>): TimeSearch => ({
-    tab: tabs.find(({ id }) => id === search.tab)?.id,
+    tab: [...zeitTabs.map(({ id }) => id), ...legacy].find(
+      (id) => id === search.tab,
+    ),
     week:
       typeof search.week === "string" &&
       /^\d{4}-\d{2}-\d{2}$/.test(search.week) &&
@@ -51,8 +50,8 @@ function Zeit() {
   const today = timer?.today ?? localDate(new Date(), zone);
   const week = search.week ?? monday(today);
   const owner = me.role === "owner";
-  const visible = tabs.filter((item) => !("owner" in item) || owner);
-  const tab = visible.find(({ id }) => id === search.tab)?.id ?? "tag";
+  const visible = zeitTabs.filter((item) => !("owner" in item) || owner);
+  const tab = visible.find(({ id }) => id === search.tab)?.id ?? "meine";
   const setWeek = (next: string) => {
     void navigate({
       search: (previous) => ({
@@ -62,43 +61,39 @@ function Zeit() {
       resetScroll: false,
     });
   };
+  // The owner opening someone's week from the Inbox sees that person's grid.
+  const other =
+    owner &&
+    search.tab === "woche" &&
+    search.person &&
+    search.person !== me.handle
+      ? search.person
+      : undefined;
   return (
-    <PageColumn wide>
+    <PageColumn wide={tab === "auswertung" || tab === "team" || Boolean(other)}>
       <PageHeader
         title="Zeit"
-        actions={
-          <>
-            <Button
-              variant="secondary"
-              className={timer?.entry ? "max-md:hidden" : undefined}
-              icon={<IconClock size={17} />}
-              onClick={timer?.entry ? timer.stop : timer?.openStart}
-            >
-              {timer?.entry ? "Timer stoppen" : "Timer starten"}
-            </Button>
-            <TimeSettingsButton />
-          </>
-        }
+        actions={<TimeSettingsButton />}
         meta={terms.zeit}
         tabs={
-          <PageTabs
-            label="Zeitansicht"
-            tabs={visible.map(({ id, label }) => ({ id, label }))}
-            value={tab}
-            onChange={(id) =>
-              void navigate({
-                // A team review link's person stays behind: Woche is yours.
-                search: (previous) => ({ week: previous.week, tab: id }),
-                resetScroll: false,
-              })
-            }
-          />
+          visible.length > 1 ? (
+            <PageTabs
+              label="Zeitansicht"
+              tabs={visible.map(({ id, label }) => ({ id, label }))}
+              value={tab}
+              onChange={(id) =>
+                void navigate({
+                  search: (previous) => ({ week: previous.week, tab: id }),
+                  resetScroll: false,
+                })
+              }
+            />
+          ) : undefined
         }
       />
-      {tab === "kalender" && (
-        <CalendarView week={week} setWeek={setWeek} today={today} />
-      )}
-      {tab === "team" && (
+      {other ? (
+        <WeekView week={week} setWeek={setWeek} today={today} actor={other} />
+      ) : tab === "team" ? (
         <TeamTime
           today={today}
           openReview={
@@ -107,23 +102,13 @@ function Zeit() {
               : undefined
           }
         />
+      ) : tab === "abrechnung" ? (
+        <BillingView today={today} />
+      ) : tab === "auswertung" ? (
+        <ReportView today={today} />
+      ) : (
+        <MyTime today={today} week={week} setWeek={setWeek} />
       )}
-      {tab === "abrechnung" && <BillingView today={today} />}
-      {tab === "auswertung" && <ReportView today={today} />}
-      {tab === "tag" && (
-        <DayView key={week} week={week} setWeek={setWeek} today={today} />
-      )}
-      {tab === "woche" &&
-        (me.role === "owner" && search.person && search.person !== me.handle ? (
-          <WeekView
-            week={week}
-            setWeek={setWeek}
-            today={today}
-            actor={search.person}
-          />
-        ) : (
-          <WeekView week={week} setWeek={setWeek} today={today} />
-        ))}
     </PageColumn>
   );
 }

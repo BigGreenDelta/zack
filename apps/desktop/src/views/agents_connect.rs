@@ -1,0 +1,1023 @@
+//! Connecting agents as on the web's Agents page and `/verbinden`: the copied
+//! single-use prompt (`connection.pair`), the approval of a code an agent shows
+//! (`connection.request`, `connection.decide`) and the list of connections
+//! (`connection.list`, `.update`, `.revoke`).
+use super::*;
+use crate::{
+    Submitted,
+    api::{ApiError, Edit, Page, Result, agents::*},
+};
+use chrono::{DateTime, Utc};
+use serde_json::json;
+
+const POLL_WAKE: rune::WakeKey = rune::WakeKey::new(36);
+const ARM_WAKE: rune::WakeKey = rune::WakeKey::new(37);
+
+/// A copied prompt waiting for its agent.
+pub struct Pairing {
+    pub id: String,
+    pub expires: DateTime<Utc>,
+}
+
+pub enum Stage {
+    Entering,
+    Loading(String),
+    Ready(String, ConnectRequest),
+    /// A browser authorization: it returns to the agent through the browser, so it is
+    /// confirmed there. The app shows who asks and opens the page.
+    Browser { url: String, request: Option<ConnectRequest> },
+    Done { approved: bool, handle: Option<String> },
+    Failed(String),
+}
+
+/// The approval of a code an agent showed, with the web page's choices.
+pub struct Consent {
+    pub code: TextEdit,
+    pub stage: Stage,
+    /// Reconnect this agent of mine; None makes a new one named `name`.
+    pub agent: Option<String>,
+    pub name: TextEdit,
+    pub access: String,
+    pub days: Option<u32>,
+    pub error: Option<String>,
+    /// The consent page to open for the browser authorization being loaded.
+    pub browser: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Connect {
+    pub connections: Option<Result<Vec<Connection>>>,
+    pub paired: Option<Pairing>,
+    pub consent: Option<Consent>,
+    /// The capability list being edited: connection, chosen items, free text.
+    pub capabilities: Option<(String, Vec<String>, TextEdit)>,
+    /// A level chosen and not yet saved, per connection: the control shows it and waits.
+    pub saving: Option<(String, String)>,
+    pub armed_all: Option<f64>,
+    /// Why pairing or approving needs a new sign-in: an older sign-in, or an ended one.
+    pub reauth: Option<&'static str>,
+    next_poll: f64,
+}
+
+/// The one sentence for a desktop that signed in before app sessions existed.
+pub const REAUTH: &str =
+    "Diese Anmeldung ist älter und darf keine Agents verbinden. Melde dich einmal neu an, dann geht es.";
+
+/// "12. Dez." as the web's `de-DE` day and short month.
+pub fn short_date(iso: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez.",
+    ];
+    crate::api::parse_time(iso)
+        .map(|at| {
+            use chrono::Datelike;
+            let at = at.with_timezone(&chrono::Local);
+            format!("{}. {}", at.day(), MONTHS[at.month0() as usize])
+        })
+        .unwrap_or_default()
+}
+
+/// What the code field took: a code, or a link an agent sent.
+#[derive(Debug, PartialEq)]
+pub enum Entered {
+    Code(String),
+    /// The signed query of a browser authorization (the consent page's search string).
+    Authorization(String),
+    /// The authorization endpoint itself, not yet signed: the browser goes there first.
+    Authorize(String),
+}
+
+fn decoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b'+', ..) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A pasted link from an agent, or the code it showed.
+pub fn entered(text: &str) -> Entered {
+    let text = text.trim();
+    let Some((path, query)) = text.split_once('?') else {
+        return Entered::Code(clean_code(text));
+    };
+    let query = query.split('#').next().unwrap_or_default();
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .map(decoded)
+    };
+    if path.ends_with("/oauth2/authorize") {
+        Entered::Authorize(query.into())
+    } else if param("sig").is_some() {
+        Entered::Authorization(query.into())
+    } else {
+        Entered::Code(clean_code(&param("user_code").unwrap_or_default()))
+    }
+}
+
+/// Codes as the web's code page takes them: letters and digits, upper case.
+pub fn clean_code(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+impl State {
+    fn app_refused(&self, error: &ApiError) -> bool {
+        error.code == "forbidden" && self.config.as_ref().is_some_and(|config| !config.app)
+    }
+
+    pub fn load_connections(&mut self) {
+        self.load(Page::Agents(AgentsPage::Connections));
+    }
+
+    pub fn copy_pairing_prompt(&mut self, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.agents.connect.reauth = None;
+        self.submit(Edit::Agents(AgentsEdit::Pair), Submitted::Agents(super::agents::Action::Pair), tx);
+    }
+
+    pub(super) fn paired(&mut self, paired: Paired, tx: &mut Tx) {
+        let origin = self.origin().unwrap_or_default();
+        let prompt = paired.prompt.clone().unwrap_or_else(|| pairing_prompt(&origin, &paired.code));
+        tx.copy_then(prompt, |s: &mut State, result, tx| {
+            if result.is_ok() {
+                let at = tx.clock() + 1.6;
+                s.agents.copied = Some(("copy-prompt".into(), at));
+                tx.wake_at_key(super::agents::COPY_WAKE, at);
+                s.play_feedback(crate::preferences::Sound::Copy);
+            } else {
+                s.error = Some("Kopieren nicht möglich. Versuch es noch einmal.".into());
+            }
+        });
+        let expires = crate::api::parse_time(&paired.expires_at)
+            .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(PAIRING_MINUTES.into()));
+        self.agents.connect.paired = Some(Pairing { id: paired.id, expires });
+        self.agents.connect.next_poll = tx.clock() + 4.0;
+        tx.wake_at_key(POLL_WAKE, self.agents.connect.next_poll);
+        self.load_connections();
+    }
+
+    /// The connection a copied prompt made, once its agent is there.
+    fn made(&self) -> Option<&Connection> {
+        let paired = self.agents.connect.paired.as_ref()?;
+        let Some(Ok(rows)) = &self.agents.connect.connections else { return None };
+        rows.iter().find(|row| row.pairing.as_deref() == Some(paired.id.as_str()))
+    }
+
+    /// The live stream refreshes the list on the web; here a light poll covers the wait.
+    pub(super) fn poll_pairing(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let waiting = self
+            .agents
+            .connect
+            .paired
+            .as_ref()
+            .is_some_and(|paired| paired.expires > Utc::now());
+        let armed = self.agents.connect.armed_all.take_if(|at| clock >= *at).is_some();
+        if !waiting || self.made().is_some() || self.model.screen != Screen::Agents {
+            return armed;
+        }
+        if clock >= self.agents.connect.next_poll {
+            self.agents.connect.next_poll = clock + 4.0;
+            self.load_connections();
+        }
+        tx.wake_at_key(POLL_WAKE, self.agents.connect.next_poll);
+        true
+    }
+
+    pub fn enter_code(&mut self, tx: &mut Tx) {
+        self.agents.connect.consent = Some(Consent {
+            code: TextEdit::default(),
+            stage: Stage::Entering,
+            agent: None,
+            name: TextEdit::default(),
+            access: "work".into(),
+            days: Some(90),
+            error: None,
+            browser: None,
+        });
+        tx.focus("consent-code", true);
+    }
+
+    fn submit_code(&mut self, _: &mut Tx) {
+        let origin = self.origin().unwrap_or_default();
+        let Some(consent) = &mut self.agents.connect.consent else { return };
+        consent.error = None;
+        consent.browser = None;
+        match entered(&consent.code.text) {
+            Entered::Code(code) if code.len() < 6 => {
+                consent.error = Some("Gib den Code ein, den dein Agent dir geschickt hat.".into());
+            }
+            Entered::Code(code) => {
+                consent.stage = Stage::Loading(code.clone());
+                self.load(Page::Agents(AgentsPage::Request(code)));
+            }
+            Entered::Authorization(query) => {
+                consent.browser = Some(format!("{origin}/verbinden?{query}"));
+                consent.stage = Stage::Loading(query.clone());
+                self.load(Page::Agents(AgentsPage::Authorization(query)));
+            }
+            Entered::Authorize(query) => {
+                consent.stage = Stage::Browser {
+                    url: format!("{origin}/api/auth/oauth2/authorize?{query}"),
+                    request: None,
+                };
+            }
+        }
+    }
+
+    fn reauth_for(&self, error: &ApiError) -> Option<&'static str> {
+        if error.code == "unauthorized" {
+            Some(crate::api::EXPIRED)
+        } else {
+            self.app_refused(error).then_some(REAUTH)
+        }
+    }
+
+    pub(super) fn request_loaded(&mut self, code: String, result: Result<ConnectRequest>) {
+        let reauth = result.as_ref().err().and_then(|error| self.reauth_for(error));
+        let Some(consent) = self
+            .agents
+            .connect
+            .consent
+            .as_mut()
+            .filter(|consent| matches!(&consent.stage, Stage::Loading(c) if *c == code))
+        else {
+            return;
+        };
+        match result {
+            Ok(request) if consent.browser.is_some() => {
+                let url = consent.browser.take().unwrap_or_default();
+                consent.stage = Stage::Browser { url, request: Some(request) };
+            }
+            Ok(request) => {
+                consent.agent = request.current_agent.clone();
+                consent.name.text = request.suggested_name.clone();
+                consent.access = if request.access.is_empty() { "work".into() } else { request.access.clone() };
+                consent.days = request.days;
+                consent.stage = Stage::Ready(code, request);
+            }
+            Err(_) if reauth.is_some() => {
+                self.agents.connect.consent = None;
+                self.agents.connect.reauth = reauth;
+            }
+            Err(error) => consent.stage = Stage::Failed(error.one_line()),
+        }
+    }
+
+    fn decide(&mut self, approve: bool, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(consent) = &mut self.agents.connect.consent else { return };
+        let Stage::Ready(code, _) = &consent.stage else { return };
+        consent.error = None;
+        let name = consent.name.text.trim();
+        let edit = AgentsEdit::Decide {
+            code: code.clone(),
+            approve,
+            agent: consent.agent.clone(),
+            // An empty name takes the harness name on the server.
+            name: (consent.agent.is_none() && !name.is_empty()).then(|| name.chars().take(crate::text_limits::CONNECTION_NAME).collect()),
+            access: consent.access.clone(),
+            days: consent.days,
+        };
+        self.submit(Edit::Agents(edit), Submitted::Agents(super::agents::Action::Decide), tx);
+    }
+
+    pub(super) fn decided(&mut self, decided: Decided) {
+        if let Some(consent) = &mut self.agents.connect.consent {
+            consent.stage = Stage::Done {
+                approved: decided.decision == "approved",
+                handle: decided.agent.map(|agent| agent.handle),
+            };
+        }
+        self.load_connections();
+    }
+
+    /// Shown where the action was: the consent sheet, or the sentence that asks to sign in again.
+    pub(super) fn connect_failed(&mut self, pairing: bool, error: &ApiError) -> bool {
+        if let Some(reauth) = self.reauth_for(error) {
+            self.agents.connect.consent = None;
+            self.agents.connect.reauth = Some(reauth);
+            return true;
+        }
+        if pairing {
+            return false;
+        }
+        match &mut self.agents.connect.consent {
+            Some(consent) => {
+                consent.error = Some(error.one_line());
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn update_connection(&mut self, row: &Connection, change: serde_json::Value, notice: Option<String>, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.submit(
+            Edit::Agents(AgentsEdit::Connection { id: row.id.clone(), change }),
+            Submitted::Agents(super::agents::Action::Saved { notice, reload: vec![AgentsPage::Connections] }),
+            tx,
+        );
+    }
+
+    fn disconnect(&mut self, id: Option<String>, notice: String, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.submit(
+            Edit::Agents(AgentsEdit::Disconnect(id)),
+            Submitted::Agents(super::agents::Action::Saved {
+                notice: Some(notice),
+                reload: vec![AgentsPage::Connections],
+            }),
+            tx,
+        );
+    }
+
+    fn save_capabilities(&mut self, tx: &mut Tx) {
+        let Some((id, mut items, text)) = self.agents.connect.capabilities.take() else { return };
+        let extra = text.text.trim();
+        if !extra.is_empty() && items.len() < CAPABILITY_ITEMS {
+            items.push(extra.chars().take(CAPABILITY_LENGTH).collect());
+        }
+        let mut unique = Vec::new();
+        for item in items {
+            if !unique.contains(&item) {
+                unique.push(item);
+            }
+        }
+        let row = Connection { id, ..Connection::default() };
+        self.update_connection(&row, json!({"capabilities": unique}), None, tx);
+    }
+
+    fn add_capability(&mut self) {
+        let Some((_, items, text)) = &mut self.agents.connect.capabilities else { return };
+        let item: String = text.text.trim().chars().take(CAPABILITY_LENGTH).collect();
+        if !item.is_empty() && !items.contains(&item) && items.len() < CAPABILITY_ITEMS {
+            items.push(item);
+        }
+        text.text.clear();
+    }
+}
+
+fn line(text: impl Into<String>) -> El {
+    label(text.into(), META, text_2()).wrap()
+}
+
+/// One segment of a pill-shaped choice, as the list's view switch.
+pub fn segment(
+    key: &str,
+    caption: &str,
+    help: &str,
+    active: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut button = row()
+        .key(key)
+        .role("button")
+        .label(caption)
+        .help(help)
+        .a11y_selected(active)
+        .focusable(true)
+        .press_on_return()
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .radius(999.0)
+        .hover_fill(fill_1())
+        .on_press_tx(press)
+        .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
+    if active {
+        button = lit(button.fill(Color::WHITE.alpha(0.06)));
+    }
+    button
+}
+
+pub fn segments(children: Vec<El>) -> El {
+    row()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(999.0)
+        .fill(shade(0.3))
+        .border(1.0, line_color())
+        .children(children)
+}
+
+fn line_color() -> Color {
+    theme::line()
+}
+
+/// The copy button and what follows the copy: waiting, connected (with "not me") or expired.
+pub fn hero(state: &State) -> El {
+    let connect = &state.agents.connect;
+    let rows = match &connect.connections {
+        Some(Ok(rows)) => rows.as_slice(),
+        _ => &[],
+    };
+    let copied = state.agents.copied.as_ref().is_some_and(|(id, _)| id == "copy-prompt");
+    let caption = if copied {
+        "Kopiert"
+    } else if connect.paired.is_some() {
+        "Neuen Prompt kopieren"
+    } else {
+        "Prompt kopieren"
+    };
+    let button = theme::chrome_face(state.art.as_ref(), 220.0, 40.0)
+        .key("copy-prompt")
+        .role("button")
+        .label(caption)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 3.0, strom().alpha(0.8))
+        .press_scale(0.965)
+        .on_press_tx(State::copy_pairing_prompt)
+        .child(label(caption, STRONG, on_chrome()));
+    let reauth = connect.reauth.map(|sentence| {
+        col()
+            .key("agents-reauth")
+            .items_center()
+            .gap(8.0)
+            .child(label(sentence, META, glut()).wrap().max_w(460.0).role("status"))
+            .child(ghost("agents-sign-in-again", "Neu anmelden", None, |s, tx| s.sign_out(tx)))
+    });
+    let enter = ghost("enter-code", "Code eingeben", None, |s, tx| s.enter_code(tx))
+        .disabled(connect.consent.is_some());
+    // Once something is connected, connecting another is one line.
+    if connect.paired.is_none() && !rows.is_empty() {
+        return tile(col().w_full().padding(14.0).gap(10.0).radius(18.0))
+            .key("connect-hero")
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(label("Noch einen Agent verbinden", BODY, text_1()).wrap())
+                            .child(label("Prompt kopieren, ihm geben, fertig.", META, text_2()).wrap()),
+                    )
+                    .child(enter)
+                    .child(button),
+            )
+            .children(reauth);
+    }
+    let made = state.made();
+    let waiting = connect.paired.as_ref().is_some_and(|paired| paired.expires > Utc::now());
+    let status = match (made, &connect.paired) {
+        (Some(row), _) => {
+            let row = row.clone();
+            Some(
+                col()
+                    .items_center()
+                    .gap(8.0)
+                    .role("status")
+                    .child(label(
+                        format!(
+                            "{} ist verbunden als @{} · Mitarbeiten",
+                            row.client.as_deref().unwrap_or(&row.agent_name),
+                            row.agent
+                        ),
+                        BODY,
+                        text_1(),
+                    ).wrap())
+                    .child(ghost("not-me", "Nicht ich? Trennen", None, move |s, tx| {
+                        s.agents.connect.paired = None;
+                        s.disconnect(Some(row.id.clone()), format!("@{} ist getrennt.", row.agent), tx);
+                    })),
+            )
+        }
+        (None, Some(_)) if waiting => Some(line(format!(
+            "Gilt {PAIRING_MINUTES} Minuten und für einen Agent. Sobald er sich verbindet, siehst du ihn hier."
+        )).role("status")),
+        (None, Some(_)) => Some(line("Dieser Prompt ist abgelaufen. Kopier einen neuen.").role("status")),
+        _ => None,
+    };
+    let link = match &state.agents.prompt {
+        Some(Ok(_)) => state.origin().map(|origin| format!("{origin}/a")),
+        _ => None,
+    };
+    tile(col().w_full().items_center().padding(22.0).gap(12.0).radius(24.0))
+        .key("connect-hero")
+        .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]))
+        .child(label("Einen Agent verbinden", PANEL, text_1()))
+        .child(
+            label(
+                "Kopier den Prompt und gib ihn deinem Agent. Das Kopieren ist die Freigabe: Er richtet sich selbst ein und fragt dich nichts.",
+                BODY,
+                text_2(),
+            )
+            .max_w(460.0)
+            .wrap(),
+        )
+        .child(button)
+        .children(status)
+        .children(reauth)
+        .child(
+            col()
+                .items_center()
+                .gap(6.0)
+                .max_w(460.0)
+                .child(line("Für jemand anderen oder zum Weitergeben: der allgemeine Link, dort bestätigst du per Klick."))
+                .children(link.map(|link| label(link, MONO, text_1()).key("generic-link")))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(label("Dein Agent zeigt dir einen Code?", META, text_2()))
+                        .child(enter),
+                ),
+        )
+}
+
+/// The approval sheet: the code, then who, what and how long, then approve or decline.
+pub fn consent(state: &State) -> Option<El> {
+    let consent = state.agents.connect.consent.as_ref()?;
+    let close = ghost("consent-close", "Schließen", None, |s, tx| {
+        s.agents.connect.consent = None;
+        tx.focus("enter-code", true);
+    });
+    let mut sheet = tile(col().w_full().padding(18.0).gap(12.0).radius(22.0)).key("consent");
+    let error = consent.error.as_deref().map(|error| label(error, META, glut()).wrap().role("status"));
+    sheet = match &consent.stage {
+        Stage::Entering | Stage::Loading(_) => sheet
+            .child(label("Agent verbinden", TITLE, text_1()))
+            .child(line("Gib den Code oder den Link ein, den dein Agent dir geschickt hat."))
+            .child(
+                input(&consent.code, "consent-code", "Code oder Link", "ABCD-EFGH")
+                    .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().code)
+                    .on_submit(State::submit_code),
+            )
+            .children(error)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
+                    .child(close)
+                    .child(
+                        ghost("consent-next", "Weiter", None, State::submit_code)
+                            .disabled(matches!(consent.stage, Stage::Loading(_))),
+                    ),
+            ),
+        Stage::Browser { url, request } => {
+            let url = url.clone();
+            let who = request
+                .as_ref()
+                .and_then(|request| request.client_name.as_deref())
+                .unwrap_or("Ein Agent");
+            let mut sheet = sheet
+                .child(label("Im Browser bestätigen", TITLE, text_1()))
+                .child(line(format!(
+                    "{who} verbindet sich über den Browser. Die Freigabe geht dort an ihn zurück, darum bestätigst du sie im Browser."
+                )));
+            if let Some(request) = request {
+                let claimed = request
+                    .verified_host
+                    .as_ref()
+                    .map_or("Angabe des Agents, nicht geprüft".into(), |host| format!("geprüft: {host}"));
+                sheet = sheet.child(line(format!("Absender: {claimed}")));
+            }
+            sheet.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
+                    .child(close)
+                    .child(ghost("consent-browser", "Im Browser bestätigen", None, move |s, tx| {
+                        s.open_url(&url, tx);
+                        s.agents.connect.consent = None;
+                    })),
+            )
+        }
+        Stage::Failed(message) => sheet
+            .child(label("Das klappt so nicht", TITLE, text_1()))
+            .child(line(message.clone()))
+            .child(row().w_full().justify_end().child(close)),
+        Stage::Done { approved, handle } => sheet
+            .child(label(if *approved { "Verbunden" } else { "Abgelehnt" }, TITLE, text_1()))
+            .child(line(if *approved {
+                format!(
+                    "Der Agent arbeitet jetzt als @{}. Er macht von selbst weiter.",
+                    handle.as_deref().unwrap_or("agent")
+                )
+            } else {
+                "Der Agent bekommt keinen Zugang.".into()
+            }))
+            .child(row().w_full().justify_end().child(close)),
+        Stage::Ready(code, request) if request.status != "pending" => sheet
+            .child(label("Schon entschieden", TITLE, text_1()))
+            .child(line(format!(
+                "Diese Anfrage wurde bereits {}.",
+                if request.status == "approved" { "bestätigt" } else { "abgelehnt" }
+            )))
+            .child(label(format!("Code {code}"), META, text_3()))
+            .child(row().w_full().justify_end().child(close)),
+        Stage::Ready(code, request) => {
+            let claimed = request
+                .verified_host
+                .as_ref()
+                .map_or("Angabe des Agents, nicht geprüft".into(), |host| format!("geprüft: {host}"));
+            let mut facts = col()
+                .gap(4.0)
+                .child(line(format!("Absender: {claimed}")));
+            if let Some(at) = ago(request.requested_at.as_deref()) {
+                facts = facts.child(line(format!(
+                    "Angefragt: {at}{}",
+                    request.ip.as_ref().map_or(String::new(), |ip| format!(" · von {ip}"))
+                )));
+            }
+            let shown = if code.len() > 4 { format!("{}-{}", &code[..4], &code[4..]) } else { code.clone() };
+            facts = facts.child(line(format!("Code: {shown}")));
+            if let Some(data) = &state.model.data {
+                facts = facts.child(line(format!("Für: {}", data.me.name)));
+            }
+            let mut who = col()
+                .gap(6.0)
+                .child(label("Wer ist das?", META_STRONG, text_1()))
+                .child(super::time::checkbox("consent-new-agent", "Neuer Agent", consent.agent.is_none(), |s, _| {
+                    if let Some(consent) = &mut s.agents.connect.consent {
+                        consent.agent = None;
+                    }
+                }));
+            if consent.agent.is_none() {
+                who = who.child(
+                    input(&consent.name, "consent-name", "Name des Agents", &request.suggested_name)
+                        .max_len(crate::text_limits::CONNECTION_NAME)
+                        .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().name),
+                );
+            }
+            for agent in &request.agents {
+                let handle = agent.handle.clone();
+                who = who.child(super::time::checkbox(
+                    &format!("consent-agent-{}", agent.handle),
+                    &format!("{} @{}", agent.name, agent.handle),
+                    consent.agent.as_deref() == Some(agent.handle.as_str()),
+                    move |s, _| {
+                        if let Some(consent) = &mut s.agents.connect.consent {
+                            consent.agent = Some(handle.clone());
+                        }
+                    },
+                ));
+            }
+            let mut access = col().gap(6.0).child(label("Was darf er?", META_STRONG, text_1()));
+            for level in ACCESS_LEVELS {
+                let (title, detail, _) = access_label(level);
+                access = access.child(
+                    col()
+                        .gap(2.0)
+                        .child(super::time::checkbox(
+                            &format!("consent-access-{level}"),
+                            title,
+                            consent.access == level,
+                            move |s, _| {
+                                if let Some(consent) = &mut s.agents.connect.consent {
+                                    consent.access = level.into();
+                                }
+                            },
+                        ))
+                        .child(label(detail, META, text_2()).wrap().pl(32.0)),
+                );
+            }
+            let spans = SPANS
+                .iter()
+                .map(|(days, caption)| {
+                    let days = *days;
+                    segment(
+                        &format!("consent-days-{}", days.map_or("none".into(), |d| d.to_string())),
+                        caption,
+                        caption,
+                        consent.days == days,
+                        move |s, _| {
+                            if let Some(consent) = &mut s.agents.connect.consent {
+                                consent.days = days;
+                            }
+                        },
+                    )
+                })
+                .collect();
+            sheet
+                .child(label("Agent verbinden?", TITLE, text_1()))
+                .child(
+                    label(
+                        format!(
+                            "{} möchte mit deinem Zack arbeiten.",
+                            request.client_name.as_deref().unwrap_or("Ein unbenannter Agent")
+                        ),
+                        BODY,
+                        text_1(),
+                    )
+                    .wrap(),
+                )
+                .child(facts)
+                .child(
+                    label(
+                        "Nicht von dir gestartet? Dann Ablehnen. Zack fragt nie nach Passwort oder Code im Chat.",
+                        META,
+                        bernstein(),
+                    )
+                    .wrap(),
+                )
+                .child(who)
+                .child(access)
+                .child(col().gap(6.0).child(label("Wie lange?", META_STRONG, text_1())).child(segments(spans)))
+                .children(error)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .justify_end()
+                        .child(close)
+                        .child(
+                            ghost("consent-decline", "Ablehnen", None, |s, tx| s.decide(false, tx))
+                                .disabled(state.pending.is_some()),
+                        )
+                        .child(
+                            ghost("consent-approve", "Verbinden", None, |s, tx| s.decide(true, tx))
+                                .disabled(state.pending.is_some()),
+                        ),
+                )
+                .child(label("Jederzeit änderbar oder trennbar unter Agents.", META, text_3()))
+        }
+    };
+    Some(sheet)
+}
+
+fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
+    if let Some((id, items, text)) = &state.agents.connect.capabilities {
+        if *id == conn.id {
+            let mut chips = super::agents::wrap_row();
+            for item in items {
+                let remove = item.clone();
+                chips = chips.child(ghost(&format!("capability-{item}"), &format!("{item} ×"), None, move |s, _| {
+                    if let Some((_, items, _)) = &mut s.agents.connect.capabilities {
+                        items.retain(|other| *other != remove);
+                    }
+                }));
+            }
+            for item in SUGGESTED_CAPABILITIES.iter().filter(|item| !items.iter().any(|other| other == *item)) {
+                let add = (*item).to_owned();
+                chips = chips.child(ghost(&format!("suggest-{item}"), &format!("+ {item}"), None, move |s, _| {
+                    if let Some((_, items, _)) = &mut s.agents.connect.capabilities {
+                        if items.len() < CAPABILITY_ITEMS {
+                            items.push(add.clone());
+                        }
+                    }
+                }));
+            }
+            return col()
+                .w_full()
+                .gap(6.0)
+                .child(chips)
+                .child(
+                    input(text, "capability-text", "Was kann er noch?", "Was kann er noch?")
+                        .max_len(CAPABILITY_LENGTH)
+                        .on_edit(|s: &mut State| &mut s.agents.connect.capabilities.as_mut().unwrap().2)
+                        .on_submit(|s: &mut State, _| s.add_capability()),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .justify_end()
+                        .child(ghost("capabilities-cancel", "Abbrechen", None, |s, _| {
+                            s.agents.connect.capabilities = None
+                        }))
+                        .child(ghost("capabilities-save", "Speichern", None, State::save_capabilities)),
+                );
+        }
+    }
+    let mut chips = super::agents::wrap_row();
+    if conn.capabilities.is_empty() {
+        chips = chips.child(label("Kann: nichts angegeben", META, text_3()));
+    }
+    for item in &conn.capabilities {
+        chips = chips.child(chip(label(item, META, text_1())));
+    }
+    if editable {
+        let (id, items) = (conn.id.clone(), conn.capabilities.clone());
+        chips = chips.child(
+            ghost(&format!("capabilities-{}", conn.id), "Bearbeiten", None, move |s, tx| {
+                s.agents.connect.capabilities = Some((id.clone(), items.clone(), TextEdit::default()));
+                tx.focus("capability-text", true);
+            })
+            .label(format!("Was @{} kann, bearbeiten", conn.agent))
+            .disabled(state.agents.connect.capabilities.is_some()),
+        );
+    }
+    chips
+}
+
+/// Everything connected: who, from where, since when, last use and access, each changeable.
+pub fn connections(state: &State) -> El {
+    let mut list = col().key("connections").w_full().gap(8.0);
+    let rows = match &state.agents.connect.connections {
+        Some(Ok(rows)) => rows,
+        Some(Err(error)) => return list.child(label(error.one_line(), META, glut()).wrap()),
+        None => return list.child(line("Verbindungen werden geladen …")),
+    };
+    if rows.is_empty() {
+        return list.child(line("Noch nichts verbunden. Kopier oben den Prompt für deinen Agent."));
+    }
+    let me = state.model.data.as_ref().map(|data| (data.me.handle.clone(), data.me.role == "owner"));
+    let (me, owner) = me.unwrap_or_default();
+    for conn in rows {
+        let editable = conn.owner == me || owner;
+        let mut meta = String::new();
+        if let Some(host) = &conn.verified_host {
+            meta.push_str(&format!("{host} · "));
+        }
+        meta.push_str(&format!("verbunden {}", ago(Some(&conn.created_at)).unwrap_or_default()));
+        meta.push_str(&match ago(conn.last_used_at.as_deref()) {
+            Some(at) => format!(" · zuletzt {at}"),
+            None => " · noch nicht benutzt".into(),
+        });
+        if let Some(expires) = &conn.expires_at {
+            meta.push_str(&format!(" · bis {}", short_date(expires)));
+        }
+        if conn.owner != me {
+            meta.push_str(&format!(" · von @{}", conn.owner));
+        }
+        let shown = state
+            .agents
+            .connect
+            .saving
+            .as_ref()
+            .filter(|(id, _)| *id == conn.id)
+            .map(|(_, level)| level.clone())
+            .or_else(|| conn.access.clone())
+            .unwrap_or_default();
+        let saving = state.agents.connect.saving.as_ref().is_some_and(|(id, _)| *id == conn.id);
+        let levels = ACCESS_LEVELS
+            .iter()
+            .map(|level| {
+                let (title, detail, short) = access_label(level);
+                let target = conn.clone();
+                let level = *level;
+                segment(
+                    &format!("access-{}-{level}", conn.id),
+                    short,
+                    detail,
+                    shown == level,
+                    move |s, tx| {
+                        let current = s.agents.connect.saving.is_some();
+                        if current || target.access.as_deref() == Some(level) {
+                            return;
+                        }
+                        s.agents.connect.saving = Some((target.id.clone(), level.into()));
+                        s.update_connection(
+                            &target,
+                            json!({"access": level}),
+                            Some(format!("@{}: {title}", target.agent)),
+                            tx,
+                        );
+                    },
+                )
+                .disabled(saving || !editable)
+            })
+            .collect();
+        let anyone = conn.work_from == "anyone";
+        let target = conn.clone();
+        let work_from = super::time::checkbox(
+            &format!("work-from-{}", conn.id),
+            "Startet auch Aufgaben, die andere ihm zuweisen",
+            anyone,
+            move |s, tx| {
+                let next = if anyone { "owner" } else { "anyone" };
+                let notice = if anyone {
+                    format!("@{} startet nur deine Aufgaben", target.agent)
+                } else {
+                    format!("@{} startet auch Aufgaben von anderen", target.agent)
+                };
+                s.update_connection(&target, json!({"workFrom": next}), Some(notice), tx);
+            },
+        );
+        let target = conn.clone();
+        let item = tile(col().w_full().padding(12.0).gap(8.0).radius(16.0))
+            .key(format!("connection-{}", conn.id))
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(label(conn.client.as_deref().unwrap_or(&conn.agent_name), META_STRONG, text_1()).wrap())
+                    .child(label(format!("@{}", conn.agent), MONO, text_2())),
+            )
+            .child(line(meta))
+            .children(conn.hooks.iter().filter_map(|(harness, state)| {
+                hook_note(state).map(|note| {
+                    label(format!("{}: {note}", hook_harness(harness)), META, text_1())
+                        .wrap()
+                        .key(format!("hooks-{}-{harness}", conn.id))
+                })
+            }))
+            .child(capabilities(state, conn, editable))
+            .children(editable.then_some(work_from))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(segments(levels))
+                    .child(el().grow(1.0))
+                    .children(editable.then(|| {
+                        ghost(&format!("disconnect-{}", conn.id), "Trennen", None, move |s, tx| {
+                            s.disconnect(Some(target.id.clone()), format!("@{} getrennt", target.agent), tx)
+                        })
+                        .disabled(state.pending.is_some())
+                    })),
+            );
+        list = list.child(item);
+    }
+    let mine = rows.iter().filter(|conn| conn.owner == me).count();
+    if mine > 1 {
+        let armed = state.agents.connect.armed_all.is_some();
+        list = list.child(
+            row().child(
+                ghost(
+                    "disconnect-all",
+                    &if armed { format!("Wirklich alle {mine} trennen?") } else { "Alle trennen".into() },
+                    None,
+                    |s, tx| {
+                        if s.agents.connect.armed_all.take().is_some() {
+                            s.disconnect(None, "Alle deine Agents getrennt".into(), tx);
+                        } else {
+                            let at = tx.clock() + 4.0;
+                            s.agents.connect.armed_all = Some(at);
+                            tx.wake_at_key(ARM_WAKE, at);
+                        }
+                    },
+                )
+                .on_focus_change(|s: &mut State, focused, _| {
+                    if !focused {
+                        s.agents.connect.armed_all = None;
+                    }
+                })
+                .disabled(state.pending.is_some()),
+            ),
+        );
+    }
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_typed_as_on_the_web() {
+        assert_eq!(clean_code(" abcd-efgh "), "ABCDEFGH");
+        assert_eq!(clean_code("ab"), "AB");
+    }
+
+    #[test]
+    fn a_pasted_link_is_a_code_or_a_browser_authorization() {
+        assert_eq!(entered("abcd-efgh"), Entered::Code("ABCDEFGH".into()));
+        assert_eq!(
+            entered("https://zack.example.test/verbinden?user_code=ABCD-EFGH"),
+            Entered::Code("ABCDEFGH".into())
+        );
+        assert_eq!(
+            entered(" https://zack.example.test/verbinden?client_id=x&scope=zack%3Awork&exp=9&sig=a%2Bb#top "),
+            Entered::Authorization("client_id=x&scope=zack%3Awork&exp=9&sig=a%2Bb".into())
+        );
+        assert_eq!(
+            entered("https://zack.example.test/api/auth/oauth2/authorize?response_type=code&client_id=x"),
+            Entered::Authorize("response_type=code&client_id=x".into())
+        );
+        assert_eq!(decoded("a%2Bb+c%3"), "a+b c%3");
+    }
+
+    #[test]
+    fn dates_read_as_the_server_writes_them() {
+        // Rows come back as Postgres writes timestamps, results of a write as ISO.
+        assert_eq!(short_date("2026-12-09 12:41:33.123+00"), "9. Dez.");
+        assert_eq!(short_date("2026-03-02T12:00:00.000Z"), "2. März");
+        assert_eq!(short_date("gestern"), "");
+    }
+}

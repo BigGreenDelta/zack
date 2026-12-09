@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { conflict, found } from "../errors.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { date, recordId, stamp } from "../ops/fields.ts";
+import { fieldLimits } from "../text-limits.ts";
 import {
   type Client,
   isTimeOwner,
@@ -12,6 +13,7 @@ import {
   timeOwner,
 } from "./access.ts";
 import { timezone } from "./calendar.ts";
+import { germanState } from "./holidays.ts";
 
 export const cents = z.number().int().min(0).max(2147483647);
 export const capacity = z.number().int().min(0).max(1440);
@@ -43,7 +45,12 @@ function publicClient(client: Client, owner: boolean) {
   return { ...profile, ...(owner ? { roundingMinutes } : {}) };
 }
 const clientFields = {
-  name: z.string().trim().min(1).max(120).describe("Client name."),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(fieldLimits.clientName)
+    .describe("Client name."),
   note: note.describe("Client note."),
   address: note.describe("Billing address."),
   roundingMinutes: roundingMinutes
@@ -53,6 +60,7 @@ const clientFields = {
 };
 const clientList = defineOp({
   name: "client.list",
+  mcp: "code-only",
   kind: "read",
   summary: "List workspace clients.",
   input: z.strictObject({
@@ -70,6 +78,7 @@ const clientList = defineOp({
 });
 const clientCreate = defineOp({
   name: "client.create",
+  mcp: "code-only",
   kind: "write",
   summary: "Create a client.",
   positional: ["name"],
@@ -81,6 +90,7 @@ const clientCreate = defineOp({
 });
 const clientUpdate = defineOp({
   name: "client.update",
+  mcp: "code-only",
   kind: "write",
   summary: "Change a client's billing details.",
   positional: ["client"],
@@ -99,6 +109,7 @@ const clientUpdate = defineOp({
 });
 const clientArchive = defineOp({
   name: "client.archive",
+  mcp: "code-only",
   kind: "destructive",
   summary: "Archive or restore a client.",
   positional: ["client"],
@@ -150,6 +161,7 @@ export async function assertCurrencyChangeSafe(
 }
 const settingsUpdate = defineOp({
   name: "time.settings_update",
+  mcp: "code-only",
   kind: "write",
   summary: "Change workspace time settings.",
   input: z.strictObject({
@@ -183,7 +195,9 @@ const settingsUpdate = defineOp({
     requireProject: z
       .boolean()
       .optional()
-      .describe("Require a project for new time."),
+      .describe(
+        "Require a project on every entry of a week before it can be submitted. Never blocks starting a timer.",
+      ),
     requireDescription: z
       .boolean()
       .optional()
@@ -196,6 +210,9 @@ const settingsUpdate = defineOp({
     companyAddress: note.describe(
       "Company billing address for invoice attachments.",
     ),
+    holidayState: germanState
+      .optional()
+      .describe("Default German federal state for public holidays."),
   }),
   async handler(ctx, input): Promise<Settings> {
     await timeOwner(ctx);
