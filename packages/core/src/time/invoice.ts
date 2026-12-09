@@ -147,6 +147,20 @@ async function invoiceSet(ctx: RunContext, config: Settings, scope: Scope) {
 const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
 
 /**
+ * The invoice task's title, written by the server for whoever hands off. It
+ * fits an agent's 120-character title, so an owner's agent can hand off a
+ * client with a long name too: the period goes first, then the name is
+ * shortened with a visible ellipsis. The body keeps the full name and period.
+ */
+function invoiceTitle(name: string, period: string) {
+  const fits = (text: string) => Array.from(text).length <= 120;
+  if (fits(`Rechnung für ${name} · ${period}`))
+    return `Rechnung für ${name} · ${period}`;
+  if (fits(`Rechnung für ${name}`)) return `Rechnung für ${name}`;
+  return `Rechnung für ${Array.from(name).slice(0, 106).join("").trimEnd()}…`;
+}
+
+/**
  * The read half of invoicing: what an invoice for one client (or for a
  * selection of entries) needs, in one call, so any agent can write it in any
  * tool and then mark the entries with `time.invoice`. The figures and the
@@ -321,9 +335,9 @@ const handoff = defineOp({
       conflict("These entries were just handed off or invoiced. Look again.");
     const project = set.figures.lines.find((line) => line.project)?.project;
     const task = await createTask(ctx, {
-      title: `Rechnung für ${client.name} · ${range(set.from, set.to)}`,
+      title: invoiceTitle(client.name, range(set.from, set.to)),
       body: [
-        `Rechnung für **${client.name}** schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} Einträge. Sie sind für diese Aufgabe reserviert.`,
+        `Rechnung für **${client.name}** schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} ${ids.length === 1 ? "Eintrag" : "Einträge"}. Sie sind für diese Aufgabe reserviert.`,
         `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` "${client.id}", den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
         "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt, mit seiner `revision`. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
       ].join("\n\n"),
