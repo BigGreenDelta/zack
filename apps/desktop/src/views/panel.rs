@@ -74,6 +74,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .children(super::task_detail::creator(state, task));
     body = body.child(super::task_detail::links(state, panel));
     body = body.children(super::time::task_panel_time(state, task));
+    body = body.children(super::task_detail::dispatch(state, task));
     body = body.children(state.area_on("runner").then(|| super::task_detail::run_section(state, panel.extra.runs.as_ref(), false)).flatten())
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));

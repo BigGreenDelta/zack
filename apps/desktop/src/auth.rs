@@ -72,14 +72,13 @@ fn device_name() -> String {
             .filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
     });
-    let device: String = name
-        .as_deref()
-        .unwrap_or(std::env::consts::OS)
-        .trim()
-        .chars()
-        .take(40)
-        .collect();
-    format!("Zack Desktop ({device})")
+    // The server names the token "Desktop-App · <device>".
+    let device: String = name.as_deref().unwrap_or("").trim().chars().take(40).collect();
+    if device.is_empty() {
+        std::env::consts::OS.into()
+    } else {
+        device
+    }
 }
 
 fn sign_in(url: String, email: String, otp: String) -> Result<Config, String> {
@@ -100,11 +99,12 @@ fn sign_in(url: String, email: String, otp: String) -> Result<Config, String> {
     struct Reply {
         data: Minted,
     }
-    // The cookie jar exists only for this exchange with the OTP-authenticated session.
+    // The cookie jar exists only for this exchange with the OTP-authenticated session: it
+    // mints the app's own session, which may pair and approve agents like the web app.
     let minted = client
-        .post(format!("{url}/api/v1/op/token.create"))
+        .post(format!("{url}/api/v1/op/token.app-session"))
         .header(reqwest::header::ORIGIN, &url)
-        .json(&json!({"name": device_name()}))
+        .json(&json!({"device": device_name()}))
         .send()
         .and_then(Response::error_for_status)
         .and_then(Response::json::<Reply>);
@@ -117,7 +117,7 @@ fn sign_in(url: String, email: String, otp: String) -> Result<Config, String> {
         data: Minted { id, token },
     } = minted
         .map_err(|_| "Die Geräteanmeldung ist fehlgeschlagen. Fordere einen neuen Code an.")?;
-    let config = Config { id, token, url };
+    let config = Config { id, token, url, app: true };
     if let Err(message) = config.save() {
         let _ = revoke(&config);
         return Err(message);

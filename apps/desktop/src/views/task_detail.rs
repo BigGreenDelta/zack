@@ -673,8 +673,17 @@ pub fn run_section(
                     )
                 })),
         );
+        if let Some(machine) = run.machine.as_ref().filter(|_| !team) {
+            item = item.child(label(format!("{machine} · {}", run.executor), META, text_3()));
+        }
+        if let Some(message) = run.final_message.as_ref().filter(|m| Some(*m) != run.evidence.as_ref()) {
+            item = item.child(label(message, META, text_2()).wrap().selectable(true));
+        }
         if let Some(evidence) = &run.evidence {
             item = item.child(label(evidence, META, text_2()).wrap().selectable(true));
+        }
+        if !team {
+            item = item.children(run_details(state, run));
         }
         if let Some(url) = run
             .url
@@ -692,4 +701,251 @@ pub fn run_section(
         group = group.child(item);
     }
     Some(group)
+}
+
+/// Waiting runs take an answer; finished and live ones show what they retained.
+fn run_details(state: &State, run: &Run) -> Vec<El> {
+    let mut parts = Vec::new();
+    let Some(panel) = &state.panel else { return parts };
+    let human = state.model.data.as_ref().is_some_and(|data| !data.me.agent());
+    if run.awaiting_answer && human {
+        let id = run.id.clone();
+        let typing = panel.extra.run_answer.as_ref().filter(|(open, _)| *open == run.id);
+        let empty = TextEdit::default();
+        let value = typing.map_or(&empty, |(_, text)| text);
+        let send = {
+            let id = id.clone();
+            move |s: &mut State, tx: &mut Tx| {
+                let Some(answer) = s
+                    .panel
+                    .as_ref()
+                    .and_then(|panel| panel.extra.run_answer.as_ref())
+                    .filter(|(open, text)| *open == id && !text.text.trim().is_empty())
+                    .map(|(_, text)| text.text.trim().chars().take(500).collect::<String>())
+                else {
+                    return;
+                };
+                if let Some(panel) = &mut s.panel {
+                    panel.extra.run_answer = None;
+                }
+                s.submit(
+                    Edit::Panel(Write::Resume { id: id.clone(), answer }),
+                    Submitted::PanelRun,
+                    tx,
+                );
+            }
+        };
+        let edit_id = id.clone();
+        parts.push(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    input(value, &format!("run-answer-{id}"), "Antwort für diese Sitzung", "Antwort ohne Zugangsdaten")
+                        .max_len(500)
+                        .grow(1.0)
+                        .on_edit(move |s: &mut State| {
+                            let panel = s.panel.as_mut().unwrap();
+                            if panel.extra.run_answer.as_ref().is_none_or(|(open, _)| *open != edit_id) {
+                                panel.extra.run_answer = Some((edit_id.clone(), TextEdit::default()));
+                            }
+                            &mut panel.extra.run_answer.as_mut().unwrap().1
+                        })
+                        .on_submit(send.clone()),
+                )
+                .child(
+                    ghost(&format!("run-resume-{id}"), "Sitzung fortsetzen", None, send)
+                        .disabled(state.pending.is_some() || value.text.trim().is_empty()),
+                ),
+        );
+    }
+    if run.has_output {
+        let open = panel.extra.run_output.as_ref().filter(|(open, _)| *open == run.id);
+        let id = run.id.clone();
+        parts.push(
+            row().child(
+                ghost(&format!("run-output-{}", run.id), "Letzte Ausgaben", None, move |s, _| {
+                    let Some(panel) = &mut s.panel else { return };
+                    if panel.extra.run_output.take().is_some_and(|(open, _)| open == id) {
+                        return;
+                    }
+                    panel.extra.run_output = Some((id.clone(), None));
+                    s.load(Page::Agents(crate::api::agents::AgentsPage::RunOutput(id.clone())));
+                })
+                .a11y_selected(open.is_some()),
+            ),
+        );
+        if let Some((_, output)) = open {
+            parts.push(match output {
+                Some(Ok(output)) => well(
+                    label(output, MONO, text_2()).w_full().wrap().selectable(true).padding(10.0).radius(10.0),
+                ),
+                Some(Err(error)) => label(error.one_line(), META, glut()).wrap(),
+                None => label("Lädt …", META, text_3()),
+            });
+        }
+    }
+    parts
+}
+
+/// "Soll es ein Agent lösen?" and where it stands, as the web's task dispatch.
+pub fn dispatch(state: &State, task: &Task) -> Option<El> {
+    if !state.area_on("runner") {
+        return None;
+    }
+    let data = state.model.data.as_ref()?;
+    let mut parts = Vec::new();
+    if let Some(run) = task.uncertain_run_id.clone() {
+        let num = task.num;
+        let mut notice = col()
+            .key("uncertain-run")
+            .gap(6.0)
+            .child(
+                label(
+                    "Der vorige Lauf könnte Änderungen hinterlassen haben. Prüfe den letzten Stand.",
+                    META,
+                    bernstein(),
+                )
+                .wrap(),
+            );
+        if !data.me.agent() {
+            notice = notice.child(row().child(
+                ghost("run-acknowledge", "Geprüft – weitere Läufe erlauben", None, move |s, tx| {
+                    s.submit(
+                        Edit::Panel(Write::Acknowledge { task: num, run: run.clone() }),
+                        Submitted::PanelRun,
+                        tx,
+                    )
+                })
+                .disabled(state.pending.is_some()),
+            ));
+        }
+        parts.push(notice);
+    }
+    let easy = task.weight.as_deref() == Some("easy")
+        && matches!(task.status, Status::Todo | Status::Backlog | Status::Doing);
+    if data.me.agent() || !easy {
+        return (!parts.is_empty()).then(|| col().w_full().gap(8.0).children(parts));
+    }
+    let workers = match &state.agents.runner.workers {
+        Some(Ok(workers)) => workers.as_slice(),
+        _ => &[],
+    };
+    let runs = match state.panel.as_ref().and_then(|panel| panel.extra.runs.as_ref()) {
+        Some(Ok(runs)) => runs.as_slice(),
+        _ => &[],
+    };
+    let active = runs.iter().find(|run| run.active);
+    let pref = task.run_preference.as_ref();
+    let target = pref.and_then(|pref| {
+        workers.iter().find(|worker| {
+            worker.agent_id == pref.agent_id
+                && worker.harnesses.contains(&pref.harness)
+                && match &pref.worker_id {
+                    Some(id) => worker.id == *id,
+                    None => worker.online && worker.state == "ready",
+                }
+        })
+    });
+    let name = target.map(|worker| worker.machine.clone()).or_else(|| {
+        pref.map(|pref| {
+            data.actors
+                .iter()
+                .find(|actor| actor.id == pref.agent_id)
+                .map_or("Agent".into(), |actor| actor.handle.clone())
+        })
+    });
+    let line = match (active, &name) {
+        (Some(run), _) => Some(format!(
+            "{}{}",
+            if run.state == "needs_input" { "Wartet auf eine Antwort" } else { "Läuft jetzt" },
+            run.machine.as_ref().map_or(String::new(), |machine| format!(" auf {machine}"))
+        )),
+        (None, Some(name)) => Some(if task.blocker.is_some() {
+            "Blockiert".into()
+        } else if let Some(channel) = &task.agent_delivery {
+            format!(
+                "Benachrichtigung für {name} per {}",
+                if channel == "slack" { "Slack" } else { "Webhook" }
+            )
+        } else if task.status == Status::Backlog {
+            format!("Verpasst · {name} hat die Aufgabe noch offen")
+        } else if target.is_some_and(|worker| worker.online && worker.state == "ready") {
+            format!("Eingeplant auf {name}")
+        } else {
+            format!("Wartet, bis {name} online ist")
+        }),
+        (None, None) => None,
+    };
+    let mut block = col().key("dispatch").w_full().gap(8.0).label("Agent zuweisen");
+    if let Some(line) = line {
+        block = block.child(label(line, META, text_2()).wrap());
+    }
+    let open = task.options.as_ref().is_none_or(Vec::is_empty) || task.answer.is_some();
+    let default = match &state.agents.runner.defaults {
+        Some(Ok(defaults)) => defaults.personal.is_some() || defaults.workspace.is_some(),
+        _ => false,
+    };
+    let picking = state.panel.as_ref().is_some_and(|panel| panel.extra.picking);
+    let num = task.num;
+    if active.is_none() && task.blocker.is_none() && open {
+        let mut buttons = row().gap(8.0).child(
+            ghost("dispatch-agent", "Soll es ein Agent lösen?", None, move |s, tx| {
+                if default {
+                    s.submit(Edit::Panel(Write::Assign { task: num, selection: None }), Submitted::PanelRun, tx);
+                } else if let Some(panel) = &mut s.panel {
+                    panel.extra.picking = !panel.extra.picking;
+                }
+            })
+            .disabled(state.pending.is_some()),
+        );
+        if default {
+            buttons = buttons.child(
+                ghost("dispatch-pick", "Rechner wählen", None, |s, _| {
+                    if let Some(panel) = &mut s.panel {
+                        panel.extra.picking = !panel.extra.picking;
+                    }
+                })
+                .a11y_selected(picking),
+            );
+        }
+        block = block.child(buttons);
+    }
+    if picking && active.is_none() {
+        let mut choices = row().w_full().gap(6.0).flex_wrap();
+        let available: Vec<_> = workers.iter().filter(|worker| worker.online && worker.state == "ready").collect();
+        for worker in &available {
+            for harness in &worker.harnesses {
+                let selection = serde_json::json!({
+                    "agent": worker.handle,
+                    "workerId": worker.id,
+                    "harness": harness,
+                });
+                choices = choices.child(
+                    ghost(
+                        &format!("dispatch-{}-{harness}", worker.id),
+                        &format!("{} · {harness}", worker.machine),
+                        None,
+                        move |s, tx| {
+                            if let Some(panel) = &mut s.panel {
+                                panel.extra.picking = false;
+                            }
+                            s.submit(
+                                Edit::Panel(Write::Assign { task: num, selection: Some(selection.clone()) }),
+                                Submitted::PanelRun,
+                                tx,
+                            )
+                        },
+                    )
+                    .disabled(state.pending.is_some()),
+                );
+            }
+        }
+        if !available.iter().any(|worker| !worker.harnesses.is_empty()) {
+            choices = choices.child(label("Kein Rechner online. Lege unter Agents einen Standard fest.", META, text_2()).wrap());
+        }
+        block = block.child(choices);
+    }
+    parts.push(block);
+    Some(col().w_full().gap(8.0).children(parts))
 }
