@@ -8,6 +8,7 @@ import {
   variable,
   visibleBundle,
 } from "./key-bundles.ts";
+import { matchesDestination } from "./key-destinations.ts";
 import { activeGrants, approvedKey, explainMissing } from "./key-grants.ts";
 import { countAttempt, readValue, versionsOf } from "./key-values.ts";
 import { requestLine } from "./request-text.ts";
@@ -37,8 +38,8 @@ export const fetchKeys = defineOp({
     const catalog = (await ctx.db.select().from(keyBundle)).filter((b) =>
       visibleBundle(ctx, b),
     );
-    const usable = active.grants.filter(
-      ({ lease }) => !lease.machine || lease.machine === input.machine,
+    const usable = active.grants.filter(({ lease }) =>
+      matchesDestination(lease, input.machine, ctx.connectionId),
     );
     const covers = (bundleId: string, name: string) =>
       usable.some(

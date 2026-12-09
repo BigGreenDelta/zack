@@ -415,7 +415,7 @@ it("lets a collection name win over an alias, and never lets another collection'
   });
   // Never asked: the refusal says so and what to run.
   await expect(b("key.fetch", { names: ["atelier"] })).rejects.toThrow(
-    "No grant for atelier. Request it with key.request atelier, a reason and minutes.",
+    "No grant for atelier. Request it again from here with key.request atelier, a reason and minutes. Pass the card link to your person and wait.",
   );
   // A grant for werkstatt's key, asked through its alias.
   const sync = await b("key.request", {
@@ -479,7 +479,7 @@ it("lets a collection name win over an alias, and never lets another collection'
   const lease = (await d("key.leases", { bundle: "kueche" }))[0];
   await d("key.end", { id: lease.lease.id });
   await expect(b("key.fetch", { names: ["kueche"] })).rejects.toThrow(
-    "The grant for kueche was ended. Request it with key.request kueche, a reason and minutes.",
+    "The grant for kueche was ended. Request it again from here with key.request kueche, a reason and minutes. Pass the card link to your person and wait.",
   );
 });
 
@@ -596,7 +596,7 @@ it("says a whole-collection request expired once its deadline passed unanswered"
     "expired",
   );
   await expect(b("key.fetch", { names: ["kasse"] })).rejects.toThrow(
-    /^The request for kasse expired at .+ without an answer\. Request it with key\.request kasse, a reason and minutes\.$/,
+    /^The request for kasse expired at .+ without an answer\. Request it again from here with key\.request kasse, a reason and minutes\. Pass the card link to your person and wait\.$/,
   );
 });
 

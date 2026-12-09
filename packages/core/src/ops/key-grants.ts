@@ -4,6 +4,10 @@ import { conflict, forbidden, validation } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { collectionOf, grantedIn, keyRef, standing } from "./key-bundles.ts";
 import {
+  liveLeaseDestination,
+  matchesDestination,
+} from "./key-destinations.ts";
+import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
 } from "./request-access.ts";
@@ -27,6 +31,8 @@ export async function activeGrants(ctx: RunContext) {
         eq(keyLease.requesterId, ctx.actor.id),
         eq(keyLease.personId, person.id),
         eq(keyLease.stage, "ready"),
+        isNull(keyLease.reusedId),
+        liveLeaseDestination(ctx.db, ctx.now),
         gt(keyLease.expiresAt, ctx.now.toISOString()),
         isNull(keyLease.revokedAt),
         isNull(keyBundle.archivedAt),
@@ -47,7 +53,7 @@ export async function approvedKey(
   const { grants, mode, person } = active;
   const hits = grants.filter(
     ({ lease, bundle }) =>
-      (!lease.machine || lease.machine === machine) &&
+      matchesDestination(lease, machine, ctx.connectionId) &&
       (!bundleId || bundle.id === bundleId) &&
       lease.selected.includes(bundle.aliases[inputName] ?? inputName),
   );
@@ -133,7 +139,7 @@ export async function explainMissing(
     : whole
       ? collectionOf(known)
       : keyRef(known, known.aliases[inputName] ?? inputName);
-  const ask = `Request it with key.request ${shown}, a reason and minutes.`;
+  const ask = `Request it again from here with key.request ${shown}, a reason and minutes. Pass the card link to your person and wait.`;
   if (!hit) {
     if (ctx.actor.kind === "human" && known) {
       const owner = await ctx.db.query.actor.findFirst({
@@ -173,9 +179,7 @@ export async function explainMissing(
     conflict(
       `The grant for ${shown} ended because its access or values changed. ${ask}`,
     );
-  if (lease.machine && lease.machine !== machine)
-    conflict(
-      `${shown} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,
-    );
+  if (!matchesDestination(lease, machine, ctx.connectionId))
+    conflict(`No grant for ${shown} here. ${ask}`);
   conflict(`The grant for ${shown} is no longer valid. ${ask}`);
 }
