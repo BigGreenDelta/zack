@@ -101,7 +101,7 @@ export function sessionResume(args: string[]) {
         signal,
       });
       child.once("error", reject);
-      child.stdin.on("error", (error) => {
+      child.stdin?.on("error", (error) => {
         if ((error as NodeJS.ErrnoException).code !== "EPIPE") reject(error);
       });
       child.once("close", (code, reason) =>
@@ -113,7 +113,7 @@ export function sessionResume(args: string[]) {
               ),
             ),
       );
-      child.stdin.end(harness === "cursor" ? undefined : prompt);
+      child.stdin?.end(harness === "cursor" ? undefined : prompt);
     });
   };
   return Object.assign(resume, { session: id, harness });
