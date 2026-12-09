@@ -32,6 +32,7 @@ fn card_key(row: &InboxItem) -> String {
         (MemoryDigest, ..) => format!("memory_digest:{}", row.id),
         (AgentConnected, ..) => format!("agent_connected:{}", row.id),
         (KeyEnded, ..) => format!("key_ended:{}", row.id),
+        (DocChange, ..) => format!("doc_change:{}", row.id),
         (Notice, ..) => format!("notice:{}", row.id),
         (Meeting, ..) => format!("meeting:{}", row.meeting.as_ref().map_or(row.id.as_str(), |m| m.id.as_str())),
         (_, Some(request), _) => format!("request:{}", request.id),
@@ -51,7 +52,7 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
         return Role::Record;
     }
     match row.kind {
-        AgentConnected | KeyEnded | Notice | Unknown => Role::Record,
+        AgentConnected | KeyEnded | DocChange | Notice | Unknown => Role::Record,
         // Waits while Zack asks whether to read it or proposals are open; else a record.
         Meeting => record(!row.meeting.as_ref().is_some_and(|m| m.asking() || m.open() > 0)),
         MemoryDigest => record(row.digest.as_ref().is_none_or(|d| d.open() == 0)),

@@ -33,6 +33,9 @@ pub struct InboxUi {
     pub open: Option<String>,
     /// The opened card's task in full, with its latest comments.
     pub detail: Option<(Task, Vec<Comment>)>,
+    /// The digest correction "Ansehen" opened the card for: first in the opened card, read from
+    /// its top down to its "Übernehmen".
+    pub look_at: Option<String>,
     /// A card, the index of its choice that a key or swipe armed, and until when.
     pub armed: Option<(String, usize, f64)>,
     pub receipt: Option<Receipt>,
@@ -277,6 +280,10 @@ impl State {
                 self.submit(Edit::Clear(item, action), Submitted::Inbox, tx);
                 true
             }
+            Run::Revert(event) => {
+                self.submit(Edit::RevertChange(item, event), Submitted::Inbox, tx);
+                true
+            }
             Run::Untick => {
                 self.inbox_ui.ticked.remove(&item.id);
                 false
@@ -510,9 +517,21 @@ impl State {
         true
     }
 
+    /// "Ansehen" on a digest correction too long for the stack: the card opens with that line
+    /// first, scrolled to its top.
+    pub fn open_card_at(&mut self, line: &str, tx: &mut Tx) {
+        let Some(id) = self.card().map(|item| item.id.clone()) else { return };
+        if self.inbox_ui.open.as_deref() != Some(id.as_str()) {
+            self.toggle_card(tx);
+        }
+        self.inbox_ui.look_at = Some(line.to_string());
+        tx.scroll_into_view(format!("card-title-{id}"));
+    }
+
     /// Enter or a click: open the top card in place, or close it again.
     pub fn toggle_card(&mut self, tx: &mut Tx) -> bool {
         let Some(item) = self.card().cloned() else { return false };
+        self.inbox_ui.look_at = None;
         if self.inbox_ui.open.as_deref() == Some(item.id.as_str()) {
             self.inbox_ui.open = None;
             return true;

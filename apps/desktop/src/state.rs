@@ -476,6 +476,7 @@ impl Model {
         if let Some(digest) = data.inbox.iter_mut().find(|item| item.id == row).and_then(|item| item.digest.as_mut()) {
             if let Some(line) = digest.lines.iter_mut().find(|l| l.id == line) {
                 line.resolved = true;
+                line.resolution = Some(line.settled_as().into());
             }
         }
     }
@@ -515,6 +516,7 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::MemoryDigest => "Gedächtnis",
         InboxKind::KeyEnded => "Schlüssel",
         InboxKind::AgentConnected => "Neuer Agent",
+        InboxKind::DocChange => "Wiki",
         InboxKind::Notice => "Hinweis",
         InboxKind::Meeting => "Meeting",
     }

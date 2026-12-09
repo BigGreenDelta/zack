@@ -383,34 +383,82 @@ impl State {
 // The one proposal review
 // ---------------------------------------------------------------------------
 
+/// Where a review is shown: how much of it is seen at once, how wide its text runs, and how much
+/// of that height is taken above it (a card's title).
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub height: f32,
+    pub width: f32,
+    pub above: f32,
+}
+
+/// What a proposal is and what goes with it: "Aufgabe · @mara · lichtpunkt · bis …", a note's
+/// task, a decision's day (the Verlauf dates it to that day).
+fn eyebrow(proposal: &Proposal) -> String {
+    let p = &proposal.proposed;
+    let kind = match proposal.kind.as_str() {
+        "task" => "Aufgabe",
+        "update" => "Notiz zu einer Aufgabe",
+        "decision" => "Entscheidung",
+        _ => "Vorschlag",
+    };
+    let details: Vec<String> = [
+        p.task.filter(|_| proposal.kind == "update").map(|n| format!("Z-{n}")),
+        p.assignee.as_ref().map(|a| format!("@{a}")),
+        p.project.clone(),
+        p.due_on.as_ref().map(|d| format!("bis {d}")),
+        p.decided_on.as_ref().map(|d| format!("entschieden am {}", day(d))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if details.is_empty() { kind.to_string() } else { format!("{kind} · {}", details.join(" · ")) }
+}
+
+/// How tall a proposal's entry is, a little more than it will be: its padding, the eyebrow, the
+/// title (a one-line field of 44 points, or its lines), the text (a field of at least 64 points,
+/// or its lines), the quote, the buttons and the gaps (the inbox's estimate: 8 points a
+/// character, 22 a line of BODY, 20 of META, 18 of EYEBROW).
+fn proposal_height(proposal: &Proposal, width: f32, decides: bool) -> f32 {
+    let lines = |text: &str, width: f32| super::inbox_cards::lines(text, width);
+    let p = &proposal.proposed;
+    let mut height = 24.0 + lines(&eyebrow(proposal), width) * 18.0;
+    let title = (lines(&p.title, width) * 22.0).max(22.0);
+    let body = proposal.shown_body();
+    if decides {
+        if proposal.kind != "update" {
+            height += 8.0 + 44.0;
+        }
+        if proposal.kind != "decision" {
+            height += 8.0 + (lines(body, width - 24.0) * 22.0 + 24.0).max(64.0);
+        }
+        height += 8.0 + 32.0;
+    } else {
+        height += 8.0 + title;
+        if !body.trim().is_empty() {
+            height += 8.0 + lines(body, width) * 20.0;
+        }
+    }
+    height + 8.0 + lines(&format!("„{}“", proposal.evidence.quote), width) * 20.0 + 1.0
+}
+
+/// Whether the whole list, with the row of buttons under it, fits in what `seen` shows at once.
+fn seen_whole(proposals: &[&Proposal], seen: Seen) -> bool {
+    seen.above + proposals.iter().map(|p| proposal_height(p, seen.width, true)).sum::<f32>() + 42.0 <= seen.height
+}
+
 /// The proposals of meeting `id`, each with the wording the team will read (editable when the
-/// person decides them), the quote it rests on and its own "Verwerfen" / "Annehmen"; under a
-/// list of several, "Alle verwerfen" / "Alle annehmen" for exactly the ones listed.
-pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, bulk: bool) -> El {
+/// person decides them), the quote it rests on and its own "Verwerfen" / "Annehmen" under it;
+/// under a list of several, "Alle verwerfen" and, only where the whole list is seen at once
+/// (`seen`, from its first word to its last without scrolling), "Alle annehmen" for exactly the
+/// ones listed. An accept never sits where the text it accepts is not all in view.
+pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, seen: Option<Seen>) -> El {
     let busy = state.pending.is_some();
     let mut list = col().key(format!("proposals-{id}")).w_full();
     for (index, proposal) in proposals.iter().enumerate() {
         let p = &proposal.proposed;
-        let kind = match proposal.kind.as_str() {
-            "task" => "Aufgabe",
-            "update" => "Notiz zu einer Aufgabe",
-            "decision" => "Entscheidung",
-            _ => "Vorschlag",
-        };
-        let details: Vec<String> = [
-            p.task.filter(|_| proposal.kind == "update").map(|n| format!("Z-{n}")),
-            p.assignee.as_ref().map(|a| format!("@{a}")),
-            p.project.clone(),
-            p.due_on.as_ref().map(|d| format!("bis {d}")),
-            // The Verlauf dates the decision to this day.
-            p.decided_on.as_ref().map(|d| format!("entschieden am {}", day(d))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let eyebrow = if details.is_empty() { kind.to_string() } else { format!("{kind} · {}", details.join(" · ")) };
         let mut entry = col().key(format!("proposal-{}", proposal.id)).w_full().gap(8.0).py(12.0)
-            .child(label(eyebrow, EYEBROW, text_3()).wrap());
+            .child(label(eyebrow(proposal), EYEBROW, text_3()).wrap());
         if index > 0 {
             entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], line());
         }
@@ -473,14 +521,18 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, b
         list = list.child(entry);
     }
     let mut out = col().w_full().gap(6.0).child(list);
-    if decides && bulk && proposals.len() > 1 {
+    if decides && proposals.len() > 1
+        && let Some(seen) = seen
+    {
+        let whole = seen_whole(proposals, seen);
         let ids: Vec<String> = proposals.iter().map(|p| p.id.clone()).collect();
         let (mid, mid2, ids2) = (id.to_string(), id.to_string(), ids.clone());
-        out = out.child(
-            row().w_full().gap(8.0).justify_end().pt(4.0)
-                .child(ghost("proposals-discard-all", "Alle verwerfen", None, move |s, tx| s.decide_meeting(&mid, false, &ids, tx)).disabled(busy))
-                .child(ghost("proposals-accept-all", "Alle annehmen", Some(&icons::CHECK), move |s, tx| s.decide_meeting(&mid2, true, &ids2, tx)).disabled(busy)),
-        );
+        let mut buttons = row().w_full().gap(8.0).justify_end().pt(4.0)
+            .child(ghost("proposals-discard-all", "Alle verwerfen", None, move |s, tx| s.decide_meeting(&mid, false, &ids, tx)).disabled(busy));
+        if whole {
+            buttons = buttons.child(ghost("proposals-accept-all", "Alle annehmen", Some(&icons::CHECK), move |s, tx| s.decide_meeting(&mid2, true, &ids2, tx)).disabled(busy));
+        }
+        out = out.child(buttons);
     }
     out
 }
@@ -543,9 +595,9 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         .child(chip(label(status_label(&status), META, text_2())))
 }
 
-pub fn view(state: &State, _look: Look) -> El {
+pub fn view(state: &State, _look: Look, window: (f32, f32)) -> El {
     let body = match &state.meetings.open {
-        Some(_) => meeting_page(state),
+        Some(_) => meeting_page(state, window),
         None => list_page(state),
     };
     col().key("meetings").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
@@ -809,7 +861,7 @@ fn recent_row(state: &State, meeting: &Row) -> El {
     line
 }
 
-fn meeting_page(state: &State) -> El {
+fn meeting_page(state: &State, window: (f32, f32)) -> El {
     let back = row().w_full().pb(6.0).child(ghost("meeting-back", "Alle Meetings", None, |s, tx| {
         s.meetings_back(tx);
     }));
@@ -854,7 +906,13 @@ fn meeting_page(state: &State) -> El {
             "meeting-proposed",
             &format!("Für dich zu entscheiden ({})", mine.len()),
             Some("Von Zack aus dem Gesagten gelesen. Was du annimmst, sieht das Team so, wie es hier steht; passe den Text vorher an."),
-            tile(review(state, &id, &mine, true, true).w_full().px(14.0).py(2.0).radius(18.0)),
+            // The page's scroller below the back button, the header and this section's title:
+            // measured at about 270 points; a little more keeps it on the safe side.
+            tile(review(state, &id, &mine, true, Some(Seen {
+                height: (window.1 - 300.0).max(0.0),
+                width: COLUMN.min(window.0 - 240.0 - 56.0) - 28.0,
+                above: 0.0,
+            })).w_full().px(14.0).py(2.0).radius(18.0)),
         ));
     }
     let others = meeting.others();
@@ -863,7 +921,7 @@ fn meeting_page(state: &State) -> El {
             "meeting-proposed-others",
             &format!("Offen ({})", others.len()),
             Some("Darüber entscheidet, wem das Meeting gehört."),
-            tile(review(state, &id, &others, false, false).w_full().px(14.0).py(2.0).radius(18.0)),
+            tile(review(state, &id, &others, false, None).w_full().px(14.0).py(2.0).radius(18.0)),
         ));
     }
     let mut summary = col().gap(14.0)
@@ -1095,5 +1153,18 @@ mod tests {
         );
         // Nothing typed at all: Zack's wording, as shown.
         assert!(wording(&[&task], &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn all_are_accepted_at_once_only_where_all_are_in_view() {
+        let task = proposal("p1", "task", "Messplan schreiben", Some("Eine Seite."), None);
+        let decision = proposal("p2", "decision", "Wir bleiben beim Start am 18. Januar", None, None);
+        let long = proposal("p3", "task", "Messplan schreiben", Some(&"Ein langer Text für das Team. ".repeat(40)), None);
+        // A card in a 1440 × 1000 window: 560 points seen at once, 516 wide, two title lines.
+        let card = Seen { height: 560.0, width: 516.0, above: 80.0 };
+        assert!(seen_whole(&[&task, &decision], card));
+        assert!(!seen_whole(&[&task, &decision, &long], card));
+        // The smallest window shows none of it whole.
+        assert!(!seen_whole(&[&task, &decision], Seen { height: 120.0, ..card }));
     }
 }
