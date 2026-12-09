@@ -1505,7 +1505,7 @@ it("binds pickup to the authenticated installation across hostname changes and r
     verdict: "yes",
   });
   await expect(
-    legacy("key.fetch", { names: [name], machine: "LEGACY-BOX.example.test" }),
+    legacy("key.fetch", { names: [name], machine: "legacy-box" }),
   ).resolves.toMatchObject({
     values: { FIXTURE_KEY: "invented-installation" },
   });
@@ -1855,3 +1855,85 @@ it.each([
     });
   },
 );
+
+it("requires the exact hostname for an automatic fallback release", async () => {
+  const reviewer = client(member);
+  const mcp = await installation(proofAgent, "Alder MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const a = client(proofAgent, mcp.id, "mcp");
+  const pickup = client(proofAgent, mcp.id, "api");
+  const bundle = "exact-fallback";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+    lowRisk: true,
+  });
+  await reviewer("key.set", {
+    name: `${bundle}/KEY`,
+    credential: "invented-exact",
+  });
+  await reviewer("key.rule", { bundle, maxMinutes: 5 });
+  const asked = await a("key.request", {
+    name: bundle,
+    machine: "alder-box",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  expect(asked.approved).toEqual([`${bundle}/KEY`]);
+  expect(asked.items[0].reviewId).toBeNull();
+  const fetch = (machine: string) =>
+    pickup("key.fetch", { names: [bundle], machine });
+  await expect.soft(fetch("ALDER-BOX")).rejects.toThrow(noGrant);
+  await expect.soft(fetch("alder-box.example.test")).rejects.toThrow(noGrant);
+  await expect(fetch("alder-box")).resolves.toMatchObject({
+    values: { KEY: "invented-exact" },
+  });
+});
+
+it("resolves full hostnames exactly and short aliases only when unique", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Runner MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const a = client(agent, mcp.id, "mcp");
+  const bundle = "fqdn-resolution";
+  const prod = "Zack CLI auf runner.prod.example";
+  const dev = "Zack CLI auf runner.dev.example";
+  await installation(agent, prod);
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const card = async (machine: string) => {
+    const asked = await a("key.request", {
+      name: bundle,
+      machine,
+      reason: "Fixture",
+      minutes: 5,
+    });
+    const [row] = (
+      await reviewer("request.list", { id: required(asked.items[0].reviewId) })
+    ).requests;
+    return row.approval?.review?.card;
+  };
+  expect.soft(await card("runner.dev.example")).toMatchObject({
+    machine: "runner.dev.example",
+    installation: false,
+  });
+  expect
+    .soft(await card("runner"))
+    .toMatchObject({ machine: prod, installation: true });
+
+  await installation(agent, dev);
+  expect
+    .soft(await card("runner"))
+    .toMatchObject({ machine: "runner", installation: false });
+  expect(await card("  RUNNER.DEV.EXAMPLE  ")).toMatchObject({
+    machine: dev,
+    installation: true,
+  });
+});
