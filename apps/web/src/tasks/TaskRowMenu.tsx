@@ -1,8 +1,10 @@
+import { createContext, useContext } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useShell } from "../shell/shell-state";
 import { useTimer } from "../time/Timer";
 import { Button } from "../ui/Button";
+import { BottomSheet } from "../ui/Dialog";
 import {
   IconBacklog,
   IconBlock,
@@ -22,6 +24,12 @@ import { useTaskActions } from "./actions";
 import { nextPlanDay, type TaskCard } from "./model";
 import { requestBlocker } from "./TaskPanel";
 
+type RowMenuMode = "menu" | "sheet" | null;
+export const RowMenuContext = createContext<{
+  menu: RowMenuMode;
+  setMenu: (mode: RowMenuMode) => void;
+} | null>(null);
+
 /**
  * The unified row menu across Heute, Alle, Backlog and Projekte:
  * day planning (separate from deadline), status, assignee, timer and trash.
@@ -36,6 +44,7 @@ export function TaskRowMenu({
   onOpen: (task: TaskCard) => void;
   extra?: MenuEntry;
 }) {
+  const context = useContext(RowMenuContext);
   const t = useT();
   const language = useLanguage();
   const actions = useTaskActions();
@@ -209,20 +218,56 @@ export function TaskRowMenu({
           },
         ];
 
+  const entries = extra ? [extra, "separator" as const, ...items] : items;
   return (
-    <Menu
-      label={t("webTasks.actions")}
-      trigger={
-        <Button
-          variant="ghost"
-          size="sm"
-          square
-          aria-label={t("webTasks.actionsFor", { title: task.title })}
-          className="max-sm:size-11 pointer-coarse:size-11"
-          icon={<IconMore size={16} />}
-        />
-      }
-      items={extra ? [extra, "separator", ...items] : items}
-    />
+    <>
+      {context?.menu === "sheet" && (
+        <BottomSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) context.setMenu(null);
+          }}
+          title={t("webTasks.actions")}
+        >
+          <div className="min-h-0 overflow-y-auto p-2">
+            {entries.map((item) =>
+              item === "separator" ? null : (
+                <button
+                  key={item.id ?? item.label}
+                  type="button"
+                  disabled={item.disabled}
+                  className="flex min-h-11 w-full items-center gap-3 rounded-control px-4 text-left disabled:opacity-40"
+                  onClick={() => {
+                    context.setMenu(null);
+                    item.onSelect();
+                  }}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ),
+            )}
+          </div>
+        </BottomSheet>
+      )}
+      <Menu
+        open={context ? context.menu === "menu" : undefined}
+        onOpenChange={
+          context ? (open) => context.setMenu(open ? "menu" : null) : undefined
+        }
+        label={t("webTasks.actions")}
+        trigger={
+          <Button
+            variant="ghost"
+            size="sm"
+            square
+            aria-label={t("webTasks.actionsFor", { title: task.title })}
+            className="max-sm:size-11 pointer-coarse:size-11"
+            icon={<IconMore size={16} />}
+          />
+        }
+        items={entries}
+      />
+    </>
   );
 }
