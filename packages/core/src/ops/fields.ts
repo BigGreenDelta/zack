@@ -254,6 +254,7 @@ export async function notify(
         | "notice"
         | "agent_connected"
         | "key_ended"
+        | "doc_change"
         | "request"
       >
     | "declined"

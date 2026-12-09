@@ -111,6 +111,7 @@ export function visibleInboxRecord(
           and not (${visibleSuggestion}))`
       : undefined,
     areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
+    areas.wiki ? undefined : sql`${field("kind")}::text <> 'doc_change'`,
     areas.runner && areas.keys
       ? undefined
       : sql`not exists (select 1 from ${s.request}
@@ -139,6 +140,7 @@ async function inboxAreas(db: Db, row: s.Snapshot) {
       ? ("ideas" as const)
       : undefined,
     row.kind === "key_ended" ? ("keys" as const) : undefined,
+    row.kind === "doc_change" ? ("wiki" as const) : undefined,
     request && requestArea(request),
     ...(suggestion ? suggestionAreas(suggestion) : []),
   ];

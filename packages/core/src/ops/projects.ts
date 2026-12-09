@@ -47,15 +47,19 @@ import {
 } from "./fields.ts";
 import { insertMemoryDoc, runPlaybook } from "./memory.ts";
 import {
+  checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
   type DocPatch,
   docPlaybookSchema,
   findDuplicateDoc,
   getMemorySettings,
+  guardMemoryText,
   isDocStale,
   markDigestLineResolved,
   memoryWriteRoute,
+  recordAppliedChange,
+  requireCurrentPage,
   resolveDocBySlugOrAlias,
   resolvePendingLinks,
   suggestableDocFields,
@@ -827,15 +831,17 @@ async function version(ctx: RunContext, doc: Doc) {
 }
 /**
  * Every page write in this file goes through here. The memory write policy
- * decides: humans write directly, an agent writes its own draft directly,
- * and an agent's change to a published page becomes a suggestion (or is
- * refused for fields only a human may change).
+ * decides: humans write directly, an agent writes its own draft directly; an
+ * agent's change to a published page is applied and recorded when its
+ * `standSources` name Verlauf entries of this page, and otherwise becomes a
+ * suggestion (or is refused for fields only a human may change).
  */
 async function updateDoc(
   ctx: RunContext,
   doc: Doc,
   values: Partial<typeof s.doc.$inferInsert>,
   reason?: string,
+  expectedUpdatedAt?: string,
 ) {
   // An emptied Stand or agent note is no text at all, like a task's body.
   for (const key of ["standMd", "agentNotes"] as const)
@@ -854,7 +860,15 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  if (memoryWriteRoute(ctx, doc, changes) === "suggestion") {
+  const sources = await pageEntrySources(ctx, doc, patch.standSources);
+  const route = memoryWriteRoute(ctx, doc, changes, sources.length > 0);
+  if (
+    route !== "applied" &&
+    expectedUpdatedAt !== undefined &&
+    expectedUpdatedAt !== doc.updatedAt
+  )
+    conflict("The document changed since it was read.");
+  if (route === "suggestion") {
     // Only an agent's change becomes a suggestion, so only its reason has a cap.
     if (reason && Array.from(reason).length > 300)
       validation(
@@ -864,6 +878,12 @@ async function updateDoc(
     return createDocSuggestion(ctx, doc, patch, reason);
   }
   checkDocPatch(ctx, patch, settings, doc);
+  if (route === "applied") {
+    await checkAgentDailyLimit(ctx, "suggestion", settings);
+    guardMemoryText(ctx, { reason });
+    // An agent's applied rewrite gets the current text with its refusal.
+    requireCurrentPage(doc, patch, expectedUpdatedAt);
+  }
   const now = new Date(
     Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
   ).toISOString();
@@ -887,11 +907,43 @@ async function updateDoc(
       changed.slug,
       ...changed.aliases,
     ]);
-  return version(ctx, changed);
+  const view = await version(ctx, changed);
+  if (route === "applied")
+    await recordAppliedChange(ctx, doc, changed, sources.join("; "));
+  return view;
+}
+
+/**
+ * The sources behind a Stand: the `source` of each named Verlauf entry of
+ * this page. Empty when any id is not an entry of this page, so a made-up
+ * id never counts as a source.
+ */
+async function pageEntrySources(
+  ctx: RunContext,
+  doc: Doc,
+  ids: string[] | undefined,
+) {
+  const wanted = [...new Set(ids ?? [])].filter((id) =>
+    /^[0-9a-f-]{36}$/i.test(id),
+  );
+  if (!wanted.length || wanted.length !== new Set(ids).size) return [];
+  const entries = await ctx.db
+    .select({ source: s.docEntry.source })
+    .from(s.docEntry)
+    .where(
+      and(
+        eq(s.docEntry.docId, doc.id),
+        inArray(s.docEntry.id, wanted),
+        eq(s.docEntry.reviewState, "accepted"),
+      ),
+    );
+  return entries.length === wanted.length
+    ? [...new Set(entries.map((entry) => entry.source))]
+    : [];
 }
 const docList = defineOp({
   name: "doc.list",
-  summary: "List wiki documents.",
+  summary: "List wiki pages.",
   kind: "read",
   input: z.strictObject({
     project: projectRef.optional(),
@@ -1149,7 +1201,7 @@ const docGet = defineOp({
 });
 const docCreate = defineOp({
   name: "doc.create",
-  summary: "Create a page (an agent's page is a draft).",
+  summary: "Create a page (an agent's is a draft).",
   kind: "write",
   positional: ["slug", "title"],
   input: z.strictObject({
@@ -1189,7 +1241,7 @@ const docCreate = defineOp({
 });
 const docUpdate = defineOp({
   name: "doc.update",
-  summary: "Update a page (an agent's change is a suggestion).",
+  summary: "Update a page (agents: unsourced = suggestion).",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -1203,6 +1255,7 @@ const docUpdate = defineOp({
     entityType: docFields.entityType,
     aliases: docFields.aliases,
     owner: actorRef.nullable().optional().describe("New page owner handle."),
+    fixed: z.boolean().optional().describe("Human-only."),
     reason: z
       .string()
       .trim()
@@ -1221,8 +1274,6 @@ const docUpdate = defineOp({
     { slug, newSlug, expectedUpdatedAt, owner: ownerHandle, reason, ...values },
   ) {
     const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
-    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== doc.updatedAt)
-      conflict("The document changed since it was read.");
 
     const ownerId =
       ownerHandle === undefined
@@ -1253,6 +1304,7 @@ const docUpdate = defineOp({
         slug: newSlug,
       },
       reason,
+      expectedUpdatedAt,
     );
   },
 });
@@ -1339,7 +1391,7 @@ function siblingDocs(
 
 const docMove = defineOp({
   name: "doc.move",
-  summary: "Move or reorder a wiki document.",
+  summary: "Move or reorder a page.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -1442,8 +1494,7 @@ async function docDescendants(ctx: RunContext, root: Doc) {
 }
 const docArchive = defineOp({
   name: "doc.archive",
-  summary:
-    "Archive a wiki document (children: its subpages too); this rejects an agent's draft.",
+  summary: "Archive a page (children: subpages too); rejects an agent's draft.",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({
@@ -1476,7 +1527,7 @@ const docArchive = defineOp({
 });
 const docHistory = defineOp({
   name: "doc.history",
-  summary: "List versions of a wiki document.",
+  summary: "List versions of a page.",
   kind: "read",
   positional: ["slug"],
   input: z.strictObject({ slug, limit }),

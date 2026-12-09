@@ -15,8 +15,10 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import {
+  type FactSource,
   type MemoryJob,
   type MemoryJobInput,
+  type MemoryJobOutput,
   type MemoryModel,
   memoryModelAvailable,
   runMemoryJob,
@@ -25,7 +27,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { ensureAiActor } from "./ai-actor.ts";
+import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
   date,
@@ -58,6 +60,9 @@ import {
   type MemoryConfig,
   markDigestLineResolved,
   memoryWriteRoute,
+  personApproves,
+  recordAppliedChange,
+  requireCurrentPage,
   resolveDocBySlugOrAlias,
   resolveDocSuggestion,
   resolvePendingLinks,
@@ -160,7 +165,7 @@ const verlaufFields = {
     .trim()
     .min(1)
     .max(200)
-    .describe("Z-12, meeting:2026-12-08, a URL."),
+    .describe("Z-12, meeting:2026-12-08, wiki:slug, a URL."),
   sourceRef: z.string().trim().max(300).optional(),
   quote: z.string().trim().max(500).optional(),
   saidBy: z.string().trim().max(120).optional(),
@@ -169,7 +174,7 @@ const verlaufFields = {
 const docRemember = defineOp({
   name: "doc.remember",
   summary:
-    "Write back a sourced fact: Verlauf entry; a new page is a draft, Stand changes a suggestion.",
+    "Write back a sourced fact (Verlauf); a new page is a draft, a Stand applies.",
   kind: "write",
   positional: ["text"],
   input: z.strictObject({
@@ -181,6 +186,12 @@ const docRemember = defineOp({
     at: datetime.optional(),
     standMd: z.string().optional(),
     agentNotes: z.string().optional(),
+    expectedUpdatedAt: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe("Current updatedAt from doc.get."),
     entityType: z.string().trim().max(40).optional(),
   }),
   async handler(ctx, input) {
@@ -304,7 +315,14 @@ const docRemember = defineOp({
     )
       changed.agentNotes = patch.agentNotes;
     if (Object.keys(changed).length && outcome !== "draft") {
-      if (memoryWriteRoute(ctx, target, changed) === "suggestion") {
+      // A remembered fact names its source, so an agent's Stand is applied
+      // unless the page waits for a person.
+      const route = memoryWriteRoute(ctx, target, changed, true);
+      if (route === "applied") {
+        await checkAgentDailyLimit(ctx, "suggestion", settings);
+        requireCurrentPage(target, changed, input.expectedUpdatedAt);
+      }
+      if (route === "suggestion") {
         const suggestion = await createDocSuggestion(
           ctx,
           target,
@@ -332,6 +350,13 @@ const docRemember = defineOp({
           updatedAt: now,
         });
         await versionDoc(ctx, updated);
+        if (route === "applied") {
+          // The links belong to the change that taking it back reverts.
+          await syncDocLinks(ctx, target.id);
+          await recordAppliedChange(ctx, target, updated, input.source, {
+            quote: input.quote,
+          });
+        }
         outcome = "verlauf+stand";
       }
     }
@@ -514,7 +539,13 @@ const docSettings = defineOp({
 // ---- Nightly upkeep ----
 
 /** What one pass may change, so a backlog spreads over nights instead of landing at once. */
-export const upkeepCaps = { dormant: 5, stale: 10, faded: 10, modelJobs: 3 };
+export const upkeepCaps = {
+  dormant: 5,
+  stale: 10,
+  faded: 10,
+  modelJobs: 3,
+  factChecks: 5,
+};
 const digestMaxLines = 15;
 
 function berlinHour(now: Date) {
@@ -655,6 +686,15 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
           at,
         }),
       };
+      if (work.job === "fact_check") {
+        await writeFactCheck(
+          run,
+          doc,
+          result as MemoryJobOutput["fact_check"],
+          work.input as MemoryJobInput["fact_check"],
+        ).catch(() => upkeepTask(base, doc, ...work.fallback));
+        return;
+      }
       try {
         await createDocSuggestion(
           run,
@@ -675,6 +715,161 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
       }
     });
   });
+}
+
+const normalize = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[„“”"'‚‘’]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Writes what the source check found. A correction must quote its source
+ * word for word (checked here, not trusted): it becomes a Verlauf entry of
+ * kind correction with that quote, and the Stand is corrected at once and
+ * recorded for the page's owner with one step to take it back; on a page a
+ * person approves (fixed, or the page for agents) it is a suggestion
+ * instead. A fact no source supports is flagged as a record.
+ */
+async function writeFactCheck(
+  run: RunContext,
+  doc: Doc,
+  result: MemoryJobOutput["fact_check"],
+  input: MemoryJobInput["fact_check"],
+) {
+  if (result.verdict === "supported") return;
+  const quoted =
+    result.quote &&
+    input.sources.some((source) =>
+      normalize(`${source.text} ${source.quote ?? ""}`).includes(
+        normalize(result.quote ?? ""),
+      ),
+    );
+  const owner = await docEffectiveOwnerId(run, doc);
+  if (result.verdict === "unsupported" || !result.standMd || !quoted) {
+    await run.audit.insert("inbox_item", {
+      actorId: owner,
+      kind: "doc_change",
+      title: `Nicht belegt in „${doc.title}“`,
+      meta: {
+        doc: doc.slug,
+        docTitle: doc.title,
+        agent: run.actor.handle,
+        agentId: run.actor.id,
+        source: "Quellenprüfung",
+        fields: [],
+        flag: result.reason,
+        eventId: null,
+      },
+    });
+    await run.audit.flush(`Flagged an unsupported fact on ${doc.slug}.`);
+    return;
+  }
+  const source = result.ref ?? "Quellenprüfung";
+  const entry = await run.audit.insert("doc_entry", {
+    docId: doc.id,
+    at: stamp(run),
+    kind: "correction",
+    text: result.reason,
+    source,
+    quote: result.quote,
+    actorId: run.actor.id,
+  });
+  const standSources = [...new Set([...doc.standSources, entry.id])];
+  if (personApproves(doc)) {
+    await createDocSuggestion(
+      run,
+      doc,
+      { standMd: result.standMd, standSources },
+      `Laut ${source}: „${result.quote}“`.slice(0, 300),
+    );
+    await run.audit.flush(`Proposed a correction for ${doc.slug}.`);
+    return;
+  }
+  const settings = await getMemorySettings(run);
+  checkDocPatch(run, { standMd: result.standMd }, settings, doc);
+  const now = new Date(
+    Math.max(run.now.getTime(), Date.parse(doc.updatedAt) + 1),
+  ).toISOString();
+  const updated = await run.audit.update("doc", doc, {
+    standMd: result.standMd,
+    standSources,
+    standUpdatedAt: now,
+    standUpdatedBy: run.actor.id,
+    updatedBy: run.actor.id,
+    updatedAt: now,
+  });
+  await versionDoc(run, updated);
+  await recordAppliedChange(run, doc, updated, source, {
+    quote: result.quote,
+    summary: `Corrected ${doc.slug} from ${source}.`,
+  });
+  await run.audit.flush(`Recorded the correction of ${doc.slug}.`);
+}
+
+/**
+ * What a page's Stand is checked against: its newest Verlauf entries, the
+ * tasks they or the Stand name (Z-12), and the meetings and threads the
+ * entries point to. Only what the page's owner may read.
+ */
+async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
+  const entries = await ctx.db
+    .select()
+    .from(s.docEntry)
+    .where(
+      and(eq(s.docEntry.docId, doc.id), eq(s.docEntry.reviewState, "accepted")),
+    )
+    .orderBy(desc(s.docEntry.at))
+    .limit(12);
+  const nums = new Set<number>();
+  for (const text of [
+    doc.standMd ?? "",
+    ...entries.map((e) => `${e.source} ${e.sourceRef ?? ""}`),
+  ])
+    for (const match of text.matchAll(/\bZ-(\d{1,7})\b/g))
+      nums.add(Number(match[1]));
+  const sourceIds = entries
+    .map((e) => e.sourceRef)
+    .filter((ref): ref is string => /^[0-9a-f-]{36}$/i.test(ref ?? ""));
+  const vis = memoryVisibility({ id: await docEffectiveOwnerId(ctx, doc) });
+  const [tasks, meetings] = await Promise.all([
+    nums.size
+      ? ctx.db
+          .select()
+          .from(s.task)
+          .where(
+            and(inArray(s.task.num, [...nums].slice(0, 10)), vis.canSeeTask()),
+          )
+      : [],
+    sourceIds.length
+      ? ctx.db
+          .select()
+          .from(s.source)
+          .where(inArray(s.source.id, sourceIds.slice(0, 5)))
+      : [],
+  ]);
+  return [
+    ...entries.map((e) => ({
+      ref: `entry:${e.id}`,
+      kind: "entry" as const,
+      at: e.at,
+      text: `${e.text} (Quelle: ${e.source})`,
+      quote: e.quote,
+    })),
+    ...tasks.map((t) => ({
+      ref: `Z-${t.num}`,
+      kind: "task" as const,
+      at: t.updatedAt,
+      text: `${t.title} [${t.status}]\n${(t.body ?? "").slice(0, 2000)}`,
+    })),
+    ...meetings.map((m) => ({
+      ref: `source:${m.id}`,
+      kind: "source" as const,
+      at: m.occurredAt,
+      text: `${m.title}\n${m.text.slice(0, 6000)}`,
+    })),
+  ];
 }
 
 export async function runMemoryUpkeep(
@@ -996,6 +1191,71 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     });
   }
 
+  // 7. Facts against their sources, for pages changed since the last pass
+  // or due for a check: by the server model, else by a connected agent.
+  const agentsConnected = await hasConnectedAgent(ctx);
+  const dueToCheck = pages
+    .filter(
+      (doc) =>
+        doc.standMd &&
+        (now - Date.parse(doc.updatedAt) < days(1) ||
+          staleFlagged.includes(doc.slug)),
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, upkeepCaps.factChecks);
+  let factChecks = 0;
+  let factChecksHandedOff = 0;
+  let factChecksUnchecked = 0;
+  for (const doc of dueToCheck) {
+    if (await hasOpenSuggestion(ctx, doc.id)) continue;
+    const sources = await factSources(ctx, doc);
+    if (!sources.length) continue;
+    const item: ModelWork = {
+      job: "fact_check",
+      doc,
+      input: {
+        slug: doc.slug,
+        title: doc.title,
+        standMd: doc.standMd,
+        agentNotes: doc.agentNotes,
+        sources,
+        standMaxChars: settings.standMaxChars,
+      },
+      fallback: [
+        `upkeep:check:${doc.id}`,
+        `Fakten von „${doc.title}“ gegen ihre Quellen prüfen`,
+        `Prüfe den Stand von \`${doc.slug}\` gegen seine Quellen: Verlauf, genannte Aufgaben, Meetings. Was eine Quelle anders sagt, korrigierst du mit \`doc.remember\` (kind correction, source, quote mit dem entscheidenden Satz, standMd, expectedUpdatedAt). Das gilt sofort, und der Seitenbesitzer sieht es. Was keine Quelle belegt, schreibst du als Kommentar an diese Aufgabe.`,
+      ],
+    };
+    if (model) {
+      factChecks++;
+      queueModelWork(ctx, item);
+    } else if (agentsConnected) {
+      if (await upkeepTask(ctx, doc, ...item.fallback)) factChecksHandedOff++;
+    } else factChecksUnchecked++;
+  }
+
+  // 8. Open tasks that look like each other (trigram similarity of titles,
+  // the same measure as for pages until tasks get their own).
+  const duplicateTasks = rows<{
+    a: number;
+    aTitle: string;
+    b: number;
+    bTitle: string;
+    similarity: number;
+  }>(
+    await ctx.db.execute(sql`
+      select a.num as a, a.title as "aTitle", b.num as b, b.title as "bTitle",
+        similarity(lower(a.title), lower(b.title))::float as similarity
+      from task a join task b on lower(a.title) % lower(b.title) and a.num < b.num
+      where a.status not in ('done', 'trash') and b.status not in ('done', 'trash')
+        and similarity(lower(a.title), lower(b.title)) >= 0.6
+      order by similarity desc limit 5`),
+  ).map((pair) => ({
+    ...pair,
+    similarity: Number(pair.similarity.toFixed(2)),
+  }));
+
   return {
     dormantProjects,
     dormantWaiting: Math.max(0, dueToSleep.length - dormantProjects.length),
@@ -1019,7 +1279,35 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     },
     modelJobs,
     upkeepTasks,
+    factCheck: {
+      byModel: factChecks,
+      handedToAgents: factChecksHandedOff,
+      unchecked: factChecksUnchecked,
+      note: factChecksUnchecked
+        ? `Niemand hat ${factChecksUnchecked} ${factChecksUnchecked === 1 ? "Seite" : "Seiten"} gegen ihre Quellen geprüft: kein Modell eingerichtet und kein Agent verbunden.`
+        : null,
+    },
+    duplicateTasks,
   };
+}
+
+/** Whether an agent other than Zack KI can pick up upkeep work: it has a live token. */
+async function hasConnectedAgent(ctx: RunContext) {
+  const [row] = await ctx.db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .innerJoin(s.apiToken, eq(s.apiToken.actorId, s.actor.id))
+    .where(
+      and(
+        eq(s.actor.kind, "agent"),
+        isNull(s.actor.disabledAt),
+        isNull(s.actor.removedAt),
+        isNull(s.apiToken.revokedAt),
+        sql`not ${aiIdentity}`,
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }
 
 /** At most one digest per person and day, at most 15 lines; what does not fit is counted, not dropped. */
@@ -1151,6 +1439,25 @@ async function deliverDigests(
               label: `${summary.lint.brokenLinks.length} Links zeigen ins Leere, z. B. in „${summary.lint.brokenLinks[0].doc}“.`,
               ref: summary.lint.brokenLinks[0].doc,
               actionId: `broken:${summary.lint.brokenLinks[0].doc}`,
+            },
+          ]
+        : []),
+      // Near-duplicate open tasks: one line for the workspace owner.
+      ...(person.id === workspaceOwner?.id && summary?.duplicateTasks?.[0]
+        ? [
+            {
+              kind: "task_duplicates" as const,
+              label: `Sehen gleich aus: ${summary.duplicateTasks
+                .slice(0, 3)
+                .map(
+                  (pair) =>
+                    `Z-${pair.a} und Z-${pair.b} („${pair.bTitle.slice(0, 40)}“)`,
+                )
+                .join(
+                  ", ",
+                )}${summary.duplicateTasks.length > 3 ? ` und ${summary.duplicateTasks.length - 3} weitere` : ""}.`,
+              ref: `Z-${summary.duplicateTasks[0].a}`,
+              actionId: `tasks:${summary.duplicateTasks.map((pair) => `${pair.a}-${pair.b}`).join(",")}`,
             },
           ]
         : []),

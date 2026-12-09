@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { errorText, op, opKey } from "../lib/api";
 import { shellQueries } from "../shell/data";
+import { useOpenTask } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { IconCheck, IconWiki } from "../ui/icons";
@@ -20,6 +21,7 @@ const lineBadge: Record<
   stale_doc: { label: "Stimmt das noch?", tone: "warn" },
   dormant_project: { label: "Ruhend", tone: "default" },
   lint: { label: "Hinweis", tone: "default" },
+  task_duplicates: { label: "Doppelt?", tone: "warn" },
   more: { label: "Später", tone: "default" },
 };
 
@@ -46,6 +48,7 @@ function formatBerlinDay(day: string | null) {
  */
 export function DigestBody({ item }: { item: InboxItem }) {
   const client = useQueryClient();
+  const openTask = useOpenTask();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [doneIds, setDoneIds] = useState<Record<string, string>>({});
 
@@ -125,6 +128,16 @@ export function DigestBody({ item }: { item: InboxItem }) {
                       >
                         {line.label}
                       </Link>
+                    ) : line.kind === "task_duplicates" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openTask(Number(line.ref.replace(/^Z-/, "")))
+                        }
+                        className="text-left hover-fine:underline"
+                      >
+                        {line.label}
+                      </button>
                     ) : (
                       <Link
                         to="/wiki/$slug"

@@ -252,7 +252,7 @@ export function guardMemoryText(
 
 // ---- The one rule for writes into a page's published faces ----
 
-export type MemoryRoute = "direct" | "suggestion" | "draft";
+export type MemoryRoute = "direct" | "suggestion" | "draft" | "applied";
 
 /** Fields an agent may propose for a published page; anything else is human-only. */
 export const suggestableDocFields = new Set<string>([
@@ -266,10 +266,28 @@ export const suggestableDocFields = new Set<string>([
 ]);
 
 /**
+ * The team's page for agents. Its text is injected into every agent's
+ * session, so a person approves every change to it.
+ */
+export const agentManualSlug = "fuer-agenten";
+
+/** A page whose every agent change waits for a person: fixed, or the page for agents. */
+export function personApproves(doc: Pick<Doc, "fixed" | "slug" | "aliases">) {
+  return (
+    doc.fixed ||
+    doc.slug === agentManualSlug ||
+    doc.aliases.includes(agentManualSlug)
+  );
+}
+
+/**
  * Decides how a write lands: humans write directly; an agent's new page is a
- * draft; an agent may edit its own unpublished draft; every other agent change
- * to a page is a suggestion for the page's owner. Fields that cannot be
- * suggested (owner, placement, archive, slug, aliases, review period) are
+ * draft; an agent may edit its own unpublished draft. An agent's change to a
+ * published page that names its source is applied at once and recorded for
+ * the page's owner, who can take it back in one step (`applied`); a change
+ * without a source, and any change to a fixed page or to the page for
+ * agents, is a suggestion for the owner. Fields that cannot be suggested
+ * (owner, placement, archive, slug, aliases, review period, fixed) are
  * human-only on published pages, and ownership is human-only everywhere.
  * Every entry point that writes page text calls this.
  */
@@ -277,6 +295,7 @@ export function memoryWriteRoute(
   ctx: OpContext,
   doc: Doc | null,
   patch: Record<string, unknown> = {},
+  sourced = false,
 ): MemoryRoute {
   if (ctx.actor.kind !== "agent") return "direct";
   if (patch.ownerId !== undefined)
@@ -291,7 +310,81 @@ export function memoryWriteRoute(
     forbidden(
       `Only a human can change ${humanOnly.join(", ")} of a published page. Ask the page owner, or propose text with doc.update.`,
     );
-  return "suggestion";
+  return sourced && !personApproves(doc) ? "applied" : "suggestion";
+}
+
+const rewritable = ["title", "standMd", "agentNotes", "bodyMd"] as const;
+
+/**
+ * An agent's change that is applied without a person must be made against
+ * the page as it is now: several agents writing one page must not overwrite
+ * each other. A rewrite against an older version is refused with the current
+ * text, so the agent merges and sends again; nothing is merged blindly.
+ * Verlauf entries are additions and never need this.
+ */
+export function requireCurrentPage(
+  doc: Doc,
+  patch: DocPatch,
+  expectedUpdatedAt: string | undefined,
+) {
+  const touched = rewritable.filter((key) => patch[key] !== undefined);
+  if (!touched.length || expectedUpdatedAt === doc.updatedAt) return;
+  const current = [
+    `updatedAt: ${doc.updatedAt}`,
+    ...touched.map(
+      (key) =>
+        `${key}: ${clip(doc[key], key === "bodyMd" ? 3000 : 2000) || "(leer)"}`,
+    ),
+  ].join("\n");
+  conflict(
+    `${expectedUpdatedAt ? "The page changed since you read it." : "Say which version you rewrote: pass expectedUpdatedAt."} Current page:\n${current}`,
+    "Merge your change into the current text and send it again with this updatedAt as expectedUpdatedAt.",
+  );
+}
+
+/**
+ * Records an agent's applied change for the page's owner: who, which page,
+ * which source, what changed, and the event that takes it back in one step
+ * (`history.revert`). The change is its own event, so taking it back never
+ * touches anything else. A record, never a card in the pile.
+ */
+export async function recordAppliedChange(
+  ctx: RunContext,
+  before: Doc,
+  after: Doc,
+  source: string,
+  options: { quote?: string | null; summary?: string } = {},
+) {
+  const fields = patchFields.filter(
+    (key) =>
+      JSON.stringify(before[key] ?? null) !==
+      JSON.stringify(after[key] ?? null),
+  );
+  const event = await ctx.audit.flush(
+    options.summary ?? `@${ctx.actor.handle} changed ${after.slug}.`,
+    undefined,
+    { entity: "doc", id: after.id },
+  );
+  const recipientId = await docEffectiveOwnerId(ctx, after);
+  if (recipientId === ctx.actor.id) return;
+  await ctx.audit.insert("inbox_item", {
+    actorId: recipientId,
+    kind: "doc_change",
+    title: `@${ctx.actor.handle} hat „${after.title}“ geändert`,
+    meta: {
+      doc: after.slug,
+      docTitle: after.title,
+      agent: ctx.actor.handle,
+      agentId: ctx.actor.id,
+      source,
+      fields,
+      eventId: event?.id ?? null,
+      ...(fields.includes("standMd")
+        ? { before: clip(before.standMd, 400), after: clip(after.standMd, 400) }
+        : {}),
+      ...(options.quote ? { quote: clip(options.quote, 500) } : {}),
+    },
+  });
 }
 
 /** Pages or suggestions this agent has created since midnight in Berlin. */
@@ -314,7 +407,19 @@ async function agentDailyCount(ctx: OpContext, kind: "page" | "suggestion") {
               gte(s.docSuggestion.createdAt, since),
             ),
           );
-  return total;
+  if (kind === "page") return total;
+  // Changes applied at once count against the same cap as suggestions.
+  const [{ applied }] = await ctx.db
+    .select({ applied: count() })
+    .from(s.inboxItem)
+    .where(
+      and(
+        eq(s.inboxItem.kind, "doc_change"),
+        sql`${s.inboxItem.meta}->>'agentId' = ${ctx.actor.id}`,
+        gte(s.inboxItem.createdAt, since),
+      ),
+    );
+  return total + applied;
 }
 
 /**
@@ -495,7 +600,11 @@ export async function createDocSuggestion(
     suggested: true as const,
     suggestionId: suggestion.id,
     recipient: recipient?.handle ?? null,
-    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest.`,
+    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest. ${
+      personApproves(doc)
+        ? "A person approves every change to this page."
+        : "A change that names its source applies at once: doc.remember with standMd, or standSources with Verlauf entry IDs of this page."
+    }`,
   };
 }
 
