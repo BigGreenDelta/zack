@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -86,6 +87,7 @@ const clockQueries = new Set([
 ]);
 
 function useTimerStatus(zone: string, enabled: boolean) {
+  const language = useLanguage();
   const client = useQueryClient();
   const { data, refetch } = useQuery({
     queryKey: timerKey,
@@ -123,7 +125,10 @@ function useTimerStatus(zone: string, enabled: boolean) {
       previousDay.current = today;
       setDay(today);
       const midnight = Date.parse(
-        dateTime(`${plusDays(today, 1)}T00:00`, zone, { shiftPastGap: true }),
+        dateTime(`${plusDays(today, 1)}T00:00`, zone, {
+          language,
+          shiftPastGap: true,
+        }),
       );
       alarm = setTimeout(
         () => {
@@ -150,7 +155,7 @@ function useTimerStatus(zone: string, enabled: boolean) {
       window.removeEventListener("pageshow", resume);
       window.removeEventListener("focus", resume);
     };
-  }, [client, clock, refetch, zone, enabled]);
+  }, [client, clock, refetch, zone, enabled, language]);
   return {
     entry: data?.entry ?? null,
     runaway: data?.runaway ?? null,
@@ -160,6 +165,8 @@ function useTimerStatus(zone: string, enabled: boolean) {
 }
 
 export function TimeProvider({ children }: { children: ReactNode }) {
+  const language = useLanguage();
+  const t = useT();
   const [quick, setQuick] = useState<{ text?: string; day?: string }>();
   const [confirm, setConfirm] = useState<TimerAction>();
   const [asking, setAsking] = useState(false);
@@ -199,9 +206,15 @@ export function TimeProvider({ children }: { children: ReactNode }) {
   const request = useCallback(
     async (action: TimerAction) => {
       if (action.entry) {
-        const lock = freezeReason(action.entry, config, zone);
+        const lock = freezeReason(
+          action.entry,
+          config,
+          zone,
+          undefined,
+          language,
+        );
         if (lock.frozen) {
-          toast.error(lock.label ?? "Dieser Timer ist gesperrt.");
+          toast.error(lock.label ?? t("webTime.dieserTimerIstGesperrt"));
           return;
         }
       }
@@ -213,7 +226,7 @@ export function TimeProvider({ children }: { children: ReactNode }) {
         setConfirm(action);
       else await perform(action);
     },
-    [config, perform, zone],
+    [config, perform, zone, language, t],
   );
   const start = useCallback(
     (choice: Choice, billable?: boolean, description?: string) =>
@@ -225,25 +238,29 @@ export function TimeProvider({ children }: { children: ReactNode }) {
           billable,
           description,
         },
-        label: entry ? "Timer gewechselt" : "Timer gestartet",
+        label: entry
+          ? t("webTime.timerGewechselt")
+          : t("webTime.timerGestartet"),
       }),
-    [entry, request],
+    [entry, request, t],
   );
   const stop = useCallback(() => {
     if (!entry) return;
     if (runaway) return setAsking(true);
-    void request({ entry, label: "Timer gestoppt" }).catch((error) =>
+    void request({ entry, label: t("webTime.timerGestoppt") }).catch((error) =>
       toast.error(errorText(error)),
     );
-  }, [entry, request, runaway]);
+  }, [entry, request, runaway, t]);
   const startInput = useCallback(
     (input: OpInput<"time.start">, label?: string) =>
       request({
         entry,
         start: input,
-        label: label ?? (entry ? "Timer gewechselt" : "Timer gestartet"),
+        label:
+          label ??
+          (entry ? t("webTime.timerGewechselt") : t("webTime.timerGestartet")),
       }),
-    [entry, request],
+    [entry, request, t],
   );
   const ask = useCallback(() => setAsking(true), []);
   const continueEntry = useCallback(
@@ -251,10 +268,10 @@ export function TimeProvider({ children }: { children: ReactNode }) {
       void request({
         entry,
         start: { from: id },
-        label: "Timer fortgesetzt",
+        label: t("webTime.timerFortgesetzt"),
       }).catch((error) => toast.error(errorText(error)));
     },
-    [entry, request],
+    [entry, request, t],
   );
   const openStart = useCallback(() => setQuick({}), []);
   const openLine = useCallback(
@@ -303,7 +320,11 @@ export function TimeProvider({ children }: { children: ReactNode }) {
           <Dialog
             open={Boolean(quick)}
             onOpenChange={(open) => !open && setQuick(undefined)}
-            title={quick?.text ? "Zeit erfassen" : "Woran arbeitest du?"}
+            title={
+              quick?.text
+                ? t("webTime.zeitErfassen")
+                : t("webTime.woranArbeitestDu")
+            }
             placement="top"
             className="overflow-visible"
           >
@@ -321,7 +342,7 @@ export function TimeProvider({ children }: { children: ReactNode }) {
           <Dialog
             open={asking && Boolean(entry)}
             onOpenChange={setAsking}
-            title="Was ist passiert?"
+            title={t("webTime.wasIstPassiert")}
             placement="top"
           >
             {asking && entry && (
@@ -333,7 +354,11 @@ export function TimeProvider({ children }: { children: ReactNode }) {
             onOpenChange={(open) => {
               if (!open && !busy) setConfirm(undefined);
             }}
-            title={confirm?.start ? "Timer wechseln" : "Timer stoppen"}
+            title={
+              confirm?.start
+                ? t("webTime.timerWechseln")
+                : t("webTime.timerStoppen")
+            }
           >
             {confirm?.entry && (
               <StopDescription
@@ -364,12 +389,15 @@ function StopDescription({
   busy: boolean;
   confirm: (text: string) => Promise<void>;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const id = useId();
   const [description, setDescription] = useState("");
   const [message, setMessage] = useState("");
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!description.trim()) return setMessage("Gib eine Beschreibung ein.");
+    if (!description.trim())
+      return setMessage(t("webTime.gibEineBeschreibungEin"));
     setMessage("");
     try {
       await confirm(description.trim());
@@ -380,7 +408,7 @@ function StopDescription({
   return (
     <form className="space-y-3 p-5" onSubmit={(event) => void submit(event)}>
       <label className="time-field" htmlFor={id}>
-        Beschreibung für {entryLabel(entry)}
+        {t("webTime.beschreibungFuer")} {entryLabel(entry, language)}
         <Input
           id={id}
           autoFocus
@@ -392,7 +420,7 @@ function StopDescription({
       </label>
       <FieldMessage>{message}</FieldMessage>
       <Button type="submit" variant="primary" disabled={busy}>
-        {switching ? "Timer wechseln" : "Timer stoppen"}
+        {switching ? t("webTime.timerWechseln") : t("webTime.timerStoppen")}
       </Button>
     </form>
   );
@@ -418,6 +446,7 @@ export function LiveDigits({
   startedAt: string;
   clock: Clock;
 }) {
+  const t = useT();
   const [now, setNow] = useState<number>();
   useEffect(() => {
     const tick = () => setNow(nowFrom(clock));
@@ -427,7 +456,7 @@ export function LiveDigits({
   }, [clock]);
   return (
     <span className="font-mono tabular-nums">
-      <span className="sr-only">Laufende Zeit </span>
+      <span className="sr-only">{t("webTime.laufendeZeit")} </span>
       {now ? duration((now - Date.parse(startedAt)) / 1000, true) : "0:00:00"}
     </span>
   );
@@ -464,6 +493,7 @@ export function ShellTimer({
   collapsed?: boolean;
   onStart?: () => void;
 }) {
+  const t = useT();
   const timer = useTimer();
   const openTask = useOpenTask();
   if (!timer) return null;
@@ -477,17 +507,18 @@ export function ShellTimer({
         square={collapsed}
         className={collapsed ? "" : "w-full !justify-start"}
         icon={<IconClock size={17} />}
-        aria-label="Timer starten"
+        aria-label={t("webTime.timerStarten")}
         onClick={() => {
           onStart?.();
           timer.openStart();
         }}
       >
-        {!collapsed && "Timer starten"}
+        {!collapsed && t("webTime.timerStarten")}
       </Button>
     );
   }
-  const label = entry.task?.title ?? entry.project?.name ?? "Timer läuft";
+  const label =
+    entry.task?.title ?? entry.project?.name ?? t("webTime.timerLaeuft");
   const overdue = Boolean(timer.runaway);
   if (collapsed)
     return (
@@ -495,7 +526,7 @@ export function ShellTimer({
         square
         variant="secondary"
         title={label}
-        aria-label="Timer stoppen"
+        aria-label={t("webTime.timerStoppen")}
         icon={<IconPause size={15} />}
         onClick={timer.stop}
       />
@@ -513,8 +544,8 @@ export function ShellTimer({
           type="button"
           onClick={timer.ask}
           className="size-2 shrink-0 rounded-full bg-glut"
-          aria-label="Timer läuft zu lange: fragen, was passiert ist"
-          title="Läuft zu lange"
+          aria-label={t("webTime.timerLaeuftZuLange")}
+          title={t("webTime.laeuftZuLange")}
         />
       ) : (
         <span className="size-1.5 shrink-0 rounded-full bg-strom" />
@@ -550,8 +581,8 @@ export function ShellTimer({
         size="sm"
         square
         variant="ghost"
-        aria-label="Timer stoppen"
-        title="Timer stoppen"
+        aria-label={t("webTime.timerStoppen")}
+        title={t("webTime.timerStoppen")}
         icon={<IconPause size={15} />}
         disabled={timer.busy}
         onClick={timer.stop}
@@ -567,6 +598,7 @@ export function TaskTimerButton({
   task: Pick<TaskCard, "num" | "title" | "project" | "status">;
   compact?: boolean;
 }) {
+  const t = useT();
   const timer = useTimer();
   if (!timer) return null;
   const mine = timer.entry?.task?.num === task.num;
@@ -578,7 +610,7 @@ export function TaskTimerButton({
       task.status === "done")
   )
     return null;
-  const label = mine ? "Timer stoppen" : "Timer starten";
+  const label = mine ? t("webTime.timerStoppen") : t("webTime.timerStarten");
   return (
     <Button
       type="button"
@@ -603,6 +635,7 @@ export function TaskTimerButton({
 }
 
 export function PersonTimer({ handle }: { handle: string }) {
+  const t = useT();
   const entry = useQuery(opQuery("time.active", {})).data?.find(
     (row) => row.person.handle === handle,
   );
@@ -623,18 +656,19 @@ export function PersonTimer({ handle }: { handle: string }) {
           </button>
         ) : (
           <span className="truncate">
-            {entry.project?.name ?? "Timer läuft"}
+            {entry.project?.name ?? t("webTime.timerLaeuft")}
           </span>
         )}
       </span>
       <span className="shrink-0 text-text-2">
-        seit {clockTime(entry.startedAt, zone)}
+        {t("webTime.seit")} {clockTime(entry.startedAt, zone)}
       </span>
     </div>
   );
 }
 
 export function TodayTime() {
+  const t = useT();
   const me = useMe();
   const { zone } = useTimeSettings();
   const day = useTimer()?.today ?? localDate(new Date(), zone);
@@ -650,7 +684,7 @@ export function TodayTime() {
     <Link
       to="/zeit"
       className="flex items-center justify-end gap-2 text-meta text-text-2"
-      aria-label="Arbeitszeit heute"
+      aria-label={t("webTime.arbeitszeitHeute")}
     >
       <IconClock size={14} />
       <span className="font-mono tabular-nums">
@@ -688,6 +722,8 @@ export function RunAway({
   onDone?: () => void;
   inline?: boolean;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const timer = useTimer();
   const { zone } = useTimeSettings();
   const { write, busy } = useTimeWrite();
@@ -703,25 +739,27 @@ export function RunAway({
   const today = timer?.today ?? localDate(new Date(), zone);
   const when =
     day === today
-      ? `heute ${from}`
+      ? t("webTime.todayAt", { time: from })
       : day === plusDays(today, -1)
-        ? `gestern ${from}`
-        : `${dayLabel(day, true)}, ${from}`;
+        ? t("webTime.yesterdayAt", { time: from })
+        : `${dayLabel(day, true, language)}, ${from}`;
   async function resolve(decision: "cut" | "keep" | "discard") {
     setMessage("");
     try {
       const at =
         decision === "cut"
-          ? dateTime(`${end <= from ? plusDays(day, 1) : day}T${end}`, zone)
+          ? dateTime(`${end <= from ? plusDays(day, 1) : day}T${end}`, zone, {
+              language,
+            })
           : undefined;
       await write(
         "time.resolve_runaway",
         { id: entry.id, decision, ...(at ? { end: at } : {}) },
         decision === "cut"
-          ? `Timer um ${end} beendet`
+          ? t("webTime.timerUmBeendet", { end })
           : decision === "keep"
-            ? "Timer läuft weiter"
-            : "Timer verworfen",
+            ? t("webTime.timerLaeuftWeiter")
+            : t("webTime.timerVerworfen"),
       );
       onDone?.();
     } catch (error) {
@@ -731,13 +769,15 @@ export function RunAway({
   return (
     <div className={inline ? "space-y-3" : "space-y-4 p-5 pt-3"}>
       <p className="text-body text-text-2">
-        <span className="text-text">{entryLabel(entry)}</span> läuft seit {when}{" "}
-        · <span className="font-mono tabular-nums">{duration(ran)}</span> Std.
-        {inline && " Was ist passiert?"}
+        <span className="text-text">{entryLabel(entry, language)}</span>{" "}
+        {t("webTime.laeuftSeit")} {when} ·{" "}
+        <span className="font-mono tabular-nums">{duration(ran)}</span>{" "}
+        {t("webTime.std9")}
+        {inline && t("webTime.wasIstPassiert2")}
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={id} className="sr-only">
-          Ende
+          {t("webTime.ende")}
         </label>
         <Input
           id={id}
@@ -751,21 +791,21 @@ export function RunAway({
           disabled={busy || !end}
           onClick={() => void resolve("cut")}
         >
-          Um {end || "…"} beenden
+          {t("webTime.umBeenden", { value: end || "…" })}
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
           onClick={() => void resolve("keep")}
         >
-          Läuft wirklich noch
+          {t("webTime.laeuftWirklichNoch")}
         </Button>
         <Button
           variant="ghost"
           disabled={busy}
           onClick={() => void resolve("discard")}
         >
-          Verwerfen
+          {t("webTime.verwerfen")}
         </Button>
       </div>
       <FieldMessage>{message}</FieldMessage>

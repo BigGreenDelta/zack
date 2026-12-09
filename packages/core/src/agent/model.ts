@@ -16,6 +16,7 @@ export type AgentModelRequest = {
   /** "none" forces a final text answer (used when the step cap is reached). */
   toolChoice: "auto" | "none";
   maxTokens: number;
+  outputFormat?: Anthropic.JSONOutputFormat;
 };
 export type AgentReplyBlock =
   | Anthropic.TextBlock
@@ -77,6 +78,9 @@ export class AiAgentModel implements AgentModel {
         ...(acceptsThinking(model, "between_tools")
           ? { thinking: { type: "between_tools" as const } }
           : {}),
+        ...(request.outputFormat && {
+          output_config: { format: request.outputFormat },
+        }),
         messages,
       }),
     );

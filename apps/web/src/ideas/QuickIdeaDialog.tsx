@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -15,6 +16,7 @@ export function openQuickIdea() {
 }
 
 export function QuickIdeaDialog() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const show = () => setOpen(true);
@@ -28,8 +30,8 @@ export function QuickIdeaDialog() {
     <Dialog
       open={open}
       onOpenChange={setOpen}
-      title="Idee festhalten"
-      description="Titel reicht für den Anfang. Alles Weitere füllst du später aus."
+      title={t("webIdeas.ideeFesthalten")}
+      description={t("webIdeas.titelReichtFuerDen")}
       placement="center"
       className="sm:w-[min(560px,calc(100vw-32px))]"
     >
@@ -39,6 +41,7 @@ export function QuickIdeaDialog() {
 }
 
 function QuickIdeaForm({ close }: { close: () => void }) {
+  const t = useT();
   const me = useMe();
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -63,7 +66,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
           title: clean,
           summary: summary.trim() || undefined,
         },
-        `Idee ${ideaId(0).replace("0", "")}gespeichert`,
+        t("webIdeas.ideeGespeichert", { replace: ideaId(0).replace("0", "") }),
         true,
       );
       if (openAfter) {
@@ -94,7 +97,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         ref={titleRef}
         autoFocus
         maxLength={inputLimit("ideaTitle", me.kind)}
-        placeholder="Idee in einem Satz …"
+        placeholder={t("webIdeas.ideeInEinemSatz")}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => {
@@ -105,7 +108,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
         }}
       />
       <Textarea
-        placeholder="Wer hat welches Problem? (optional, 1–2 Sätze)"
+        placeholder={t("webIdeas.werHatWelchesProblem")}
         value={summary}
         onChange={(e) => setSummary(e.target.value)}
         className="min-h-[68px]"
@@ -113,7 +116,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
       {similar.length > 0 && (
         <div className="glass-tile rounded-card px-3.5 py-2.5">
           <p className="mb-1.5 text-eyebrow font-medium text-text-3">
-            Ähnliche Ideen bereits vorhanden
+            {t("webIdeas.aehnlicheIdeenBereitsVorhanden")}
           </p>
           <ul className="flex flex-col gap-1">
             {similar.map((item) => (
@@ -138,7 +141,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
                     }
                     className="h-5 px-2 text-[11.5px]"
                   >
-                    {stageLabel[item.stage]}
+                    {t(stageLabel[item.stage])}
                   </Chip>
                 </Link>
               </li>
@@ -148,14 +151,14 @@ function QuickIdeaForm({ close }: { close: () => void }) {
       )}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webIdeas.abbrechen")}
         </Button>
         <Button
           variant="secondary"
           disabled={!title.trim() || busy}
           onClick={() => void submit(false)}
         >
-          Speichern & nächste
+          {t("webIdeas.speichernNaechste")}
         </Button>
         <Button
           variant="primary"
@@ -163,7 +166,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
           data-sound="press"
           disabled={!title.trim() || busy}
         >
-          Festhalten
+          {t("webIdeas.festhalten")}
         </Button>
       </div>
     </form>

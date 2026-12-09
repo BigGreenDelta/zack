@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../../i18n";
 
 /**
  * The policy every HTML artifact runs under. Scripts and styles inline, a
@@ -46,6 +47,7 @@ export function ArtifactFrame({
   source: string;
   title: string;
 }) {
+  const t = useT();
   const [height, setHeight] = useState(MIN_HEIGHT);
   const [leftFor, setLeftFor] = useState<string | null>(null);
   const window_ = useRef<Window | null>(null);
@@ -67,7 +69,7 @@ export function ArtifactFrame({
   if (leftFor === source)
     return (
       <p className="flex h-[120px] items-center justify-center px-4 text-center text-meta text-text-2">
-        Das Artefakt wollte eine andere Seite laden. Das ist hier gesperrt.
+        {t("webWiki.dasArtefaktWollteEine")}
       </p>
     );
 

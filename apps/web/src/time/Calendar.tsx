@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -27,6 +28,7 @@ import {
   freezeReason,
   monday,
   plusDays,
+  rangePrefill,
   weekNumber,
 } from "./model";
 import { useTimer } from "./Timer";
@@ -61,6 +63,8 @@ export function CalendarView({
   /** Off where the page already shows the week and its arrows. */
   nav?: boolean;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const phone = usePhone();
   const me = useMe();
   const { config, zone } = useTimeSettings();
@@ -118,10 +122,12 @@ export function CalendarView({
   // A drawn block becomes words in the line: say what it was, press Enter.
   function seed(day: CalendarDay, start: number, end: number) {
     const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
-    timer?.openLine(`${at(start)} bis ${at(end)} `, day.date);
+    timer?.openLine(rangePrefill(at(start), at(end), language), day.date);
   }
   function blankClick(date: CalendarDay) {
-    const start = Date.parse(dateTime(`${date.date}T09:00`, zone));
+    const start = Date.parse(
+      dateTime(`${date.date}T09:00`, zone, { language }),
+    );
     seed(date, start, Math.min(date.end, start + 3600000));
   }
   function begin(
@@ -136,7 +142,8 @@ export function CalendarView({
     if (event.button !== 0 || !column || event.pointerType !== "mouse") return;
     if (
       mode !== "create" &&
-      (!block?.entry.endedAt || freezeReason(block.entry, config, zone).frozen)
+      (!block?.entry.endedAt ||
+        freezeReason(block.entry, config, zone, undefined, language).frozen)
     )
       return;
     event.preventDefault();
@@ -263,7 +270,7 @@ export function CalendarView({
     void write(
       "time.update",
       { id: entry.id, start, end },
-      "Zeit verschoben",
+      t("webTime.zeitVerschoben"),
       () => {
         const previous = client.getQueryData(query.queryKey);
         client.setQueryData(
@@ -300,13 +307,10 @@ export function CalendarView({
     <div className="space-y-4">
       {hint && !phone && (
         <p className="flex items-start justify-between gap-3 rounded-card bg-fill-1 px-3.5 py-2.5 text-meta text-text-2">
-          <span>
-            Die Blöcke sind deine Einträge. Auf freier Fläche ziehen trägt Zeit
-            ein, an der Kante eines Blocks ziehen ändert sie.
-          </span>
+          <span>{t("webTime.dieBloeckeSindDeine")}</span>
           <button
             type="button"
-            aria-label="Hinweis schließen"
+            aria-label={t("webTime.hinweisSchliessen")}
             className="press -my-1 -mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-3 hover-fine:bg-fill-2 hover-fine:text-text"
             onClick={closeHint}
           >
@@ -320,8 +324,12 @@ export function CalendarView({
         <PeriodNav
           label={
             phone
-              ? dayLabel(day, true)
-              : `KW ${weekNumber(week)} · ${dayLabel(week)} – ${dayLabel(weekEnd)}`
+              ? dayLabel(day, true, language)
+              : t("webTime.kw", {
+                  weekNumber: weekNumber(week),
+                  dayLabel: dayLabel(week, undefined, language),
+                  dayLabel2: dayLabel(weekEnd, undefined, language),
+                })
           }
           onBack={() => {
             if (!phone) setWeek(plusDays(week, -7));
@@ -345,7 +353,7 @@ export function CalendarView({
           }}
         />
         <Button variant="primary" onClick={() => timer?.openLine()}>
-          Zeit erfassen
+          {t("webTime.zeitErfassen")}
         </Button>
       </div>
       {result.isError && <FieldMessage>{errorText(result.error)}</FieldMessage>}
@@ -361,10 +369,12 @@ export function CalendarView({
               key={date.date}
               className={`border-l border-line p-2 text-center text-meta font-medium ${date.date === today ? "text-strom" : "text-text-2"}`}
             >
-              {dayLabel(date.date, true)}
+              {dayLabel(date.date, true, language)}
               {date.end - date.start !== 86400000 && (
                 <span className="block text-[11px] text-text-3">
-                  {(date.end - date.start) / 3600000} Stunden
+                  {t("webTime.stunden", {
+                    value: (date.end - date.start) / 3600000,
+                  })}
                 </span>
               )}
             </div>
@@ -417,13 +427,14 @@ export function CalendarView({
                       className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
                       style={{
                         top: toPixels(
-                          Date.parse(dateTime(`${date.date}T10:00`, zone)) -
-                            date.start,
+                          Date.parse(
+                            dateTime(`${date.date}T10:00`, zone, { language }),
+                          ) - date.start,
                         ),
                         height: toPixels(90 * 60000),
                       }}
                     >
-                      Hier ziehen, um Zeit einzutragen
+                      {t("webTime.hierZiehenUmZeit")}
                     </div>
                   )}
                   {days.length > 1 &&
@@ -442,7 +453,9 @@ export function CalendarView({
                   <button
                     type="button"
                     className="absolute inset-0 w-full touch-pan-y"
-                    aria-label={`Zeit eintragen · ${dayLabel(date.date, true)}`}
+                    aria-label={t("webTime.zeitEintragen", {
+                      dayLabel: dayLabel(date.date, true, language),
+                    })}
                     onPointerDown={(event) => begin(event, date, "create")}
                     {...pointer}
                     onClick={(event) => {
@@ -473,7 +486,8 @@ export function CalendarView({
                     const allowed =
                       !phone &&
                       entry.endedAt &&
-                      !freezeReason(entry, config, zone).frozen;
+                      !freezeReason(entry, config, zone, undefined, language)
+                        .frozen;
                     const overlap = block.lanes > 1;
                     return (
                       <div
@@ -503,7 +517,7 @@ export function CalendarView({
                               begin(event, date, "move", block);
                           }}
                           {...pointer}
-                          title={`${entryLabel(entry)}${overlap ? " · Überschneidung" : ""}`}
+                          title={`${entryLabel(entry, language)}${overlap ? ` · ${t("webTime.ueberschneidung")}` : ""}`}
                           onClick={(event) => {
                             if (
                               event.detail === 0 ||
@@ -516,23 +530,25 @@ export function CalendarView({
                           }}
                         >
                           <span className="block max-w-full truncate font-semibold">
-                            {entryLabel(entry)}
+                            {entryLabel(entry, language)}
                           </span>
                           <span className="block max-w-full truncate font-mono text-[10px] text-text-2">
                             {clockTime(entry.startedAt, zone)}–
                             {entry.endedAt
                               ? clockTime(entry.endedAt, zone)
-                              : "läuft"}
+                              : t("webTime.laeuft")}
                           </span>
                           {overlap && (
-                            <span className="sr-only">Überschneidung</span>
+                            <span className="sr-only">
+                              {t("webTime.ueberschneidung")}
+                            </span>
                           )}
                         </button>
                         {allowed && !prevDay && (
                           <button
                             type="button"
                             tabIndex={-1}
-                            aria-label="Startzeit ziehen"
+                            aria-label={t("webTime.startzeitZiehen")}
                             className="absolute inset-x-1 top-0 h-1.5 cursor-ns-resize"
                             onPointerDown={(event) =>
                               begin(event, date, "start", block)
@@ -544,7 +560,7 @@ export function CalendarView({
                           <button
                             type="button"
                             tabIndex={-1}
-                            aria-label="Endzeit ziehen"
+                            aria-label={t("webTime.endzeitZiehen")}
                             className="absolute inset-x-1 bottom-0 h-1.5 cursor-ns-resize"
                             onPointerDown={(event) =>
                               begin(event, date, "end", block)
@@ -571,14 +587,14 @@ export function CalendarView({
         onOpenChange={(open) => {
           if (!open) setEdit(undefined);
         }}
-        title="Zeiteintrag"
+        title={t("webTime.zeiteintrag")}
         className="max-h-[80vh] overflow-y-auto"
       >
         {selected && (
           <div className="p-5">
             <EntryLine
               entry={selected}
-              lock={freezeReason(selected, config, zone)}
+              lock={freezeReason(selected, config, zone, undefined, language)}
             />
           </div>
         )}

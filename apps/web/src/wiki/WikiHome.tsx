@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useProjects } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { timeAgo } from "../tasks/model";
@@ -17,6 +18,7 @@ import { type DocItem, parseTime } from "./model";
 const sectionTitle = "pb-2.5 text-eyebrow font-semibold text-text-2";
 
 function Edited({ doc }: { doc: DocItem }) {
+  const language = useLanguage();
   const { byHandle } = useActors();
   const editor = doc.editor ? byHandle.get(doc.editor) : undefined;
   return (
@@ -24,7 +26,11 @@ function Edited({ doc }: { doc: DocItem }) {
       {editor && <ActorName actor={editor} className="truncate text-text-2" />}
       {editor && <span aria-hidden="true">·</span>}
       <span suppressHydrationWarning className="shrink-0">
-        {timeAgo(new Date(parseTime(doc.updatedAt)).toISOString())}
+        {timeAgo(
+          new Date(parseTime(doc.updatedAt)).toISOString(),
+          undefined,
+          language,
+        )}
       </span>
     </span>
   );
@@ -44,6 +50,7 @@ export function WikiHome({
   /** One of the quiet views behind the tree instead of the start page. */
   view?: MemoryView;
 }) {
+  const t = useT();
   const navigate = useNavigate({ from: "/wiki/" });
   const actions = useWikiActions();
   const { docs, sections } = useSections();
@@ -76,13 +83,13 @@ export function WikiHome({
     [docs],
   );
   const projectName = (slug: string | null) =>
-    (slug && bySlug.get(slug)?.name) || "Allgemein";
+    (slug && bySlug.get(slug)?.name) || t("webWiki.allgemein");
 
   return (
     <PageColumn>
       <PageHeader
-        title="Wiki"
-        meta={docs.length === 1 ? "1 Seite" : `${docs.length} Seiten`}
+        title={t("areas.wikiName")}
+        meta={t("webWiki.pageCount", { count: docs.length })}
         actions={
           <>
             {/* An empty wiki offers "Erste Seite anlegen" instead. */}
@@ -93,7 +100,7 @@ export function WikiHome({
                 onClick={() => void actions.create()}
                 className="max-sm:[&_kbd]:hidden"
               >
-                Neue Seite
+                {t("webWiki.neueSeite")}
               </Button>
             )}
             {treeButton}
@@ -110,8 +117,8 @@ export function WikiHome({
           }}
           type="search"
           enterKeyHint="search"
-          placeholder="Seiten suchen"
-          aria-label="Seiten suchen"
+          placeholder={t("webWiki.seitenSuchen")}
+          aria-label={t("webWiki.seitenSuchen")}
           className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-text-3"
         />
       </label>
@@ -129,12 +136,11 @@ export function WikiHome({
               icon={<IconPlus />}
               onClick={() => void actions.create()}
             >
-              Erste Seite anlegen
+              {t("webWiki.ersteSeiteAnlegen")}
             </Button>
           }
         >
-          Hier sammelt ihr, was alle wissen sollten: Abläufe, Entscheidungen,
-          Anleitungen.
+          {t("webWiki.hierSammeltIhrWas")}
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-10">
@@ -143,7 +149,7 @@ export function WikiHome({
               <h2 id="wiki-pinned" className={sectionTitle}>
                 <span className="flex items-center gap-1.5">
                   <IconPin size={13} />
-                  Angeheftet
+                  {t("webWiki.angeheftet")}
                 </span>
               </h2>
               <ul className="grid gap-3 sm:grid-cols-2">
@@ -174,7 +180,7 @@ export function WikiHome({
 
           <section aria-labelledby="wiki-recent">
             <h2 id="wiki-recent" className={sectionTitle}>
-              Zuletzt bearbeitet
+              {t("webWiki.zuletztBearbeitet")}
             </h2>
             <ul className="flex flex-col">
               {recent.map((doc) => (
@@ -190,7 +196,7 @@ export function WikiHome({
                       </span>
                       {doc.kind === "playbook" && (
                         <Chip className="h-[22px] shrink-0 text-[11px]">
-                          Playbook
+                          {t("webWiki.playbook")}
                         </Chip>
                       )}
                       {doc.stale && (
@@ -198,7 +204,7 @@ export function WikiHome({
                           tone="warn"
                           className="h-[22px] shrink-0 text-[11px]"
                         >
-                          Prüfen
+                          {t("webWiki.pruefen")}
                         </Chip>
                       )}
                     </span>
@@ -221,7 +227,7 @@ export function WikiHome({
 
           <section aria-labelledby="wiki-projects">
             <h2 id="wiki-projects" className={sectionTitle}>
-              Nach Projekt
+              {t("webWiki.nachProjekt")}
             </h2>
             <div className="grid gap-x-6 gap-y-6 sm:grid-cols-2">
               {sections.map((section) => (
@@ -250,7 +256,9 @@ export function WikiHome({
                   </ul>
                   {section.nodes.length > 5 && (
                     <p className="pt-1 text-meta text-text-3">
-                      und {section.nodes.length - 5} weitere im Seitenbaum
+                      {t("webWiki.undWeitereImSeitenbaum", {
+                        value: section.nodes.length - 5,
+                      })}
                     </p>
                   )}
                 </div>

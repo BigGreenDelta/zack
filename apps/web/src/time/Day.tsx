@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useOpenTask } from "../shell/shell-state";
 import { Bead } from "../ui/Bead";
@@ -40,6 +41,8 @@ export function EntryLine({
   canEdit?: boolean;
   clip?: { start: number; end: number };
 }) {
+  const language = useLanguage();
+  const t = useT();
   const [edit, setEdit] = useState(false);
   const changeEdit = (open: boolean) => {
     setEdit(open);
@@ -54,7 +57,7 @@ export function EntryLine({
   const warnings = findings
     .filter((item) => item.severity !== "info" || item.kind === "agent_written")
     .slice(0, 3);
-  const project = entry.project?.name ?? "Ohne Projekt";
+  const project = entry.project?.name ?? t("webTime.ohneProjekt");
   const displayStart = clip
     ? new Date(Math.max(clip.start, Date.parse(entry.startedAt))).toISOString()
     : entry.startedAt;
@@ -71,7 +74,7 @@ export function EntryLine({
           ),
         )
       : entry.seconds;
-  const label = entryLabel(entry);
+  const label = entryLabel(entry, language);
   return (
     <article id={`entry-${entry.id}`} className="py-2.5">
       {edit ? (
@@ -87,7 +90,7 @@ export function EntryLine({
               <button
                 type="button"
                 className="block max-w-full truncate text-left text-title font-medium hover-fine:text-strom"
-                title="Eintrag bearbeiten"
+                title={t("webTime.eintragBearbeiten")}
                 onClick={() => changeEdit(true)}
               >
                 {label}
@@ -113,58 +116,58 @@ export function EntryLine({
               )}
               <span className="font-mono text-[12px]">
                 {clockTime(displayStart, zone)}–
-                {displayEnd ? clockTime(displayEnd, zone) : "läuft"}
+                {displayEnd ? clockTime(displayEnd, zone) : t("webTime.laeuft")}
               </span>
               {entry.billable && (
-                <span className="text-text-3">Abrechenbar</span>
+                <span className="text-text-3">{t("webTime.abrechenbar")}</span>
               )}
             </div>
           </div>
           <div className="flex items-center gap-1">
             <span className="font-mono text-meta tabular-nums text-text">
-              {entry.endedAt ? duration(displaySeconds) : "Läuft"}
+              {entry.endedAt ? duration(displaySeconds) : t("webTime.laeuft2")}
             </span>
             <Menu
-              label="Eintragaktionen"
+              label={t("webTime.eintragaktionen")}
               trigger={
                 <Button
                   size="sm"
                   square
                   variant="ghost"
-                  aria-label="Eintragaktionen"
+                  aria-label={t("webTime.eintragaktionen")}
                   icon={<IconMore size={16} />}
                 />
               }
               items={[
                 {
-                  label: "Timer fortsetzen",
+                  label: t("webTime.timerFortsetzen"),
                   icon: <IconPlay size={14} />,
                   disabled: !entry.endedAt,
                   onSelect: () => timer?.continueEntry(entry.id),
                 },
                 {
-                  label: "Bearbeiten",
+                  label: t("webTime.bearbeiten"),
                   disabled: !editable,
                   onSelect: () => changeEdit(true),
                 },
                 {
-                  label: "Teilen",
+                  label: t("webTime.teilen"),
                   disabled: !editable || !entry.endedAt,
                   onSelect: () => setSplit(true),
                 },
                 {
-                  label: "An anderen Tag kopieren",
+                  label: t("webTime.anAnderenTagKopieren"),
                   disabled: !entry.endedAt,
                   onSelect: () => timer?.openLine(phraseOf(entry)),
                 },
                 {
-                  label: "Löschen",
+                  label: t("webTime.loeschen"),
                   disabled: !editable,
                   onSelect: () => {
                     void write(
                       "time.delete",
                       { id: entry.id },
-                      "Zeit gelöscht",
+                      t("webTime.zeitGeloescht"),
                       onOptimisticDelete,
                     ).catch((error) => toast.error(errorText(error)));
                   },
@@ -184,14 +187,18 @@ export function EntryLine({
                   }
                   key={`${item.kind}-${item.entries.join("-")}`}
                 >
-                  {findingText(item)}
+                  {findingText(item, language)}
                 </span>
               ))}
             </div>
           )}
         </div>
       )}
-      <Dialog open={split} onOpenChange={setSplit} title="Zeiteintrag teilen">
+      <Dialog
+        open={split}
+        onOpenChange={setSplit}
+        title={t("webTime.zeiteintragTeilen")}
+      >
         {split && <Split entry={entry} close={() => setSplit(false)} />}
       </Dialog>
     </article>
@@ -199,6 +206,8 @@ export function EntryLine({
 }
 
 export function Split({ entry, close }: { entry: Entry; close: () => void }) {
+  const language = useLanguage();
+  const t = useT();
   const { zone } = useTimeSettings();
   const [at, setAt] = useState(() =>
     localInput(
@@ -222,8 +231,8 @@ export function Split({ entry, close }: { entry: Entry; close: () => void }) {
           try {
             await write(
               "time.split",
-              { id: entry.id, at: dateTime(at, zone) },
-              "Zeit geteilt",
+              { id: entry.id, at: dateTime(at, zone, { language }) },
+              t("webTime.timeSplit"),
             );
             close();
           } catch (error) {
@@ -233,7 +242,7 @@ export function Split({ entry, close }: { entry: Entry; close: () => void }) {
       }}
     >
       <label htmlFor={id} className="time-field">
-        Teilen um{" "}
+        {t("webTime.teilenUm")}{" "}
         <Input
           id={id}
           required
@@ -244,7 +253,7 @@ export function Split({ entry, close }: { entry: Entry; close: () => void }) {
       </label>
       <FieldMessage>{message}</FieldMessage>
       <Button type="submit" variant="primary" disabled={busy}>
-        Eintrag teilen
+        {t("webTime.eintragTeilen")}
       </Button>
     </form>
   );

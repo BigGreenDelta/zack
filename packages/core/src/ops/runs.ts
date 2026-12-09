@@ -777,6 +777,7 @@ const finish = defineOp({
     async function suspend(patch: Partial<Run>) {
       const updated = await ctx.audit.update("agent_run", run, {
         ...patch,
+        resumeSignalCursor: null,
         waitingRequestId: waitingRequestId ?? null,
       });
       if (requested) await queueRequestOutcome(ctx, requested);
@@ -1055,7 +1056,10 @@ const resume = defineOp({
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       conflict("The task changed after the session started.");
     await checkHandoffText(ctx, run.taskId, [answer]);
-    await ctx.audit.update("agent_run", run, { resumeAnswer: answer });
+    await ctx.audit.update("agent_run", run, {
+      resumeAnswer: answer,
+      resumeSignalCursor: null,
+    });
     return { id, queued: true };
   },
 });
@@ -1093,7 +1097,7 @@ const continueRun = defineOp({
       ctx.now.getTime() + minutes * 60_000,
     ).toISOString();
     const resumed = await ctx.audit.update("agent_run", run, {
-      listenAfter: await latestSignal(ctx.db, ctx.actor.id),
+      listenAfter: run.resumeSignalCursor ?? run.listenAfter,
       state: "running",
       turnLeaseId: randomUUID(),
       launchedAt: null,

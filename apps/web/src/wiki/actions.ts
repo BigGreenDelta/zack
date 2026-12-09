@@ -1,8 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
+import { t as message } from "@zack/i18n";
 import { useMemo } from "react";
 import { offerUndo, revertEvents } from "../history/undo";
+import { type Translate, useT } from "../i18n";
 import {
   ApiError,
   errorText,
@@ -12,8 +14,15 @@ import {
   opWithEvents,
 } from "../lib/api";
 import { copyTick, playSound } from "../settings/sound";
+import { useWorkspaceLanguage } from "../shell/data";
 import { toast } from "../ui/Toast";
-import { type DocItem, freeSlug, subtree, type TreeNode } from "./model";
+import {
+  type DocItem,
+  freeSlug,
+  newDocTitleKey,
+  subtree,
+  type TreeNode,
+} from "./model";
 
 export const docsQuery = opQuery("doc.list", { limit: 500 });
 export const docQuery = (slug: string) => opQuery("doc.get", { slug });
@@ -21,9 +30,6 @@ export const historyQuery = (slug: string) =>
   opQuery("doc.history", { slug, limit: 50 });
 export const backlinksQuery = (slug: string) =>
   opQuery("doc.backlinks", { slug });
-
-/** The title a new page starts with; typing replaces it. */
-export const NEW_TITLE = "Neue Seite";
 
 /** Where a dragged or keyboard-moved page should land. */
 export type Target =
@@ -72,16 +78,14 @@ export function pageUrl(slug: string) {
   return `${window.location.origin}/wiki/${slug}`;
 }
 
-export async function copyText(text: string, done: string) {
+export async function copyText(text: string, done: string, t: Translate) {
   try {
     await navigator.clipboard.writeText(text);
     copyTick();
     toast(done);
   } catch {
     playSound("error");
-    toast.error(
-      "Kopieren ging nicht. Markiere den Text und kopiere ihn selbst.",
-    );
+    toast.error(t("webWiki.kopierenGingNichtMarkiere"));
   }
 }
 
@@ -104,6 +108,8 @@ export function downloadMarkdown(
 
 /** Every write on the wiki tree, with optimistic list updates and undo. */
 export function useWikiActions() {
+  const t = useT();
+  const newDocTitle = message(useWorkspaceLanguage(), newDocTitleKey);
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMemo(() => {
@@ -120,7 +126,7 @@ export function useWikiActions() {
      * `open: false` it only creates it (a link to it is written first).
      */
     const create = async ({
-      title = NEW_TITLE,
+      title = newDocTitle,
       parent,
       project,
       open = true,
@@ -130,6 +136,7 @@ export function useWikiActions() {
       project?: string | null;
       open?: boolean;
     } = {}) => {
+      const slugTitle = title === newDocTitle ? "neue-seite" : title;
       const docs = client.getQueryData(docsQuery.queryKey) ?? [];
       const taken = new Set(docs.map((doc) => doc.slug));
       const parentId = parent
@@ -150,8 +157,8 @@ export function useWikiActions() {
         // Archived pages keep their address: a clash tries the next number.
         const slug =
           attempt < 3
-            ? freeSlug(title, taken)
-            : `${freeSlug(title, taken)}-${Math.random().toString(36).slice(2, 6)}`;
+            ? freeSlug(slugTitle, taken)
+            : `${freeSlug(slugTitle, taken)}-${Math.random().toString(36).slice(2, 6)}`;
         try {
           const doc = await op("doc.create", {
             slug,
@@ -166,10 +173,10 @@ export function useWikiActions() {
           });
           await refresh();
           if (!open) return doc;
-          if (title === NEW_TITLE) fresh.add(doc.slug);
+          if (title === newDocTitle) fresh.add(doc.slug);
           pendingFocus = {
             slug: doc.slug,
-            target: title === NEW_TITLE ? "title" : "body",
+            target: title === newDocTitle ? "title" : "body",
           };
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
@@ -178,7 +185,9 @@ export function useWikiActions() {
           if (
             error instanceof ApiError &&
             error.code === "conflict" &&
+            // i18n-ignore: protocol error prefixes used for conflict retries
             (error.message.startsWith("Wiki slug") ||
+              // i18n-ignore: generic legacy protocol error prefix
               error.message.startsWith("A record already uses"))
           ) {
             taken.add(slug);
@@ -188,7 +197,7 @@ export function useWikiActions() {
           return;
         }
       }
-      toast.error("Die Seite ließ sich nicht anlegen. Versuch es noch einmal.");
+      toast.error(t("webWiki.dieSeiteLiessSich"));
     };
 
     const move = async (node: TreeNode, target: Target) => {
@@ -243,7 +252,7 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
-        offerUndo(`„${node.title}“ verschoben`, async () => {
+        offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
           await revertEvents(events);
           await refresh();
         });
@@ -273,8 +282,11 @@ export function useWikiActions() {
         await op("doc.archive", { slug: node.slug, children: true });
         offerUndo(
           docs.length > 1
-            ? `„${node.title}“ und ${docs.length - 1} Unterseiten archiviert`
-            : `„${node.title}“ archiviert`,
+            ? t("webWiki.treeArchived", {
+                title: node.title,
+                count: docs.length - 1,
+              })
+            : t("webWiki.pageArchived", { title: node.title }),
           async () => {
             await op("doc.restore", { slug: node.slug });
             await refresh();
@@ -292,7 +304,7 @@ export function useWikiActions() {
     const restorePage = async (slug: string) => {
       try {
         await op("doc.restore", { slug });
-        toast("Wiederhergestellt");
+        toast(t("webWiki.wiederhergestellt"));
       } catch (error) {
         toast.error(errorText(error));
       } finally {
@@ -319,7 +331,11 @@ export function useWikiActions() {
         });
       try {
         await op("doc.pin", { slug: doc.slug, pinned });
-        toast(pinned ? `„${doc.title}“ angeheftet` : `„${doc.title}“ gelöst`);
+        toast(
+          pinned
+            ? t("webWiki.pagePinned", { title: doc.title })
+            : t("webWiki.pageUnpinned", { title: doc.title }),
+        );
       } catch (error) {
         restore();
         toast.error(errorText(error));
@@ -332,5 +348,5 @@ export function useWikiActions() {
     };
 
     return { create, move, archive, restorePage, setPinned, refresh };
-  }, [client, navigate]);
+  }, [client, navigate, newDocTitle, t]);
 }

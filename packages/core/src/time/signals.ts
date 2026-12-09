@@ -1,7 +1,14 @@
+import {
+  type Language,
+  languages,
+  resolveLanguage,
+  translator,
+} from "@zack/i18n";
 import { and, asc, eq, gte, inArray, lt, or } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
+import { workspaceLanguage } from "../language.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date } from "../ops/fields.ts";
 import { humanActor, isTimeOwner, subject } from "./access.ts";
@@ -44,6 +51,7 @@ export type DaySignalContext = {
   dayStart: number;
   dayEnd: number;
   zone: string;
+  language?: Language;
 };
 
 export interface DaySignalProvider {
@@ -146,7 +154,7 @@ function mentionsPerson(
 /** 1. Meetings that arrived as sources (with their start and end). */
 const meetingsProvider: DaySignalProvider = {
   id: "meetings",
-  async collect({ ctx, person, date, dayStart, dayEnd }) {
+  async collect({ ctx, person, date, dayStart, dayEnd, language = "de" }) {
     const ownedAgents = await ctx.db
       .select({ id: s.actor.id })
       .from(s.actor)
@@ -199,10 +207,12 @@ const meetingsProvider: DaySignalProvider = {
       signals.push({
         fingerprint: `meeting:${src.id}`,
         sourceKind: "meeting",
-        title: `Meeting: ${src.title}`,
+        title: translator(language)("webTime.signalMeetingTitle", {
+          title: src.title,
+        }),
         evidence: explicitEnd
-          ? `Meeting-Quelle (${date})`
-          : "Meeting-Transkript",
+          ? translator(language)("webTime.signalMeetingSource", { date })
+          : translator(language)("webTime.signalMeetingTranscript"),
         startedAt: iso(interval[0]),
         endedAt: iso(interval[1]),
         projectId: src.projectId,
@@ -217,7 +227,7 @@ const meetingsProvider: DaySignalProvider = {
 /** 2. Tasks moved or worked on by the person during the day. */
 const taskEventsProvider: DaySignalProvider = {
   id: "task_events",
-  async collect({ ctx, person, dayStart, dayEnd }) {
+  async collect({ ctx, person, dayStart, dayEnd, language = "de" }) {
     const events = await ctx.db
       .select()
       .from(s.event)
@@ -286,7 +296,9 @@ const taskEventsProvider: DaySignalProvider = {
               fingerprint: `task-span:${task.id}:${Math.floor(interval[0] / 60_000)}`,
               sourceKind: "task_event",
               title: `Z-${task.num} ${task.title}`,
-              evidence: `Aufgabe in Arbeit bis ${afterStatus}`,
+              evidence: translator(language)("webTime.signalTaskSpan", {
+                status: afterStatus ?? "",
+              }),
               startedAt: iso(interval[0]),
               endedAt: iso(interval[1]),
               projectId: task.projectId,
@@ -331,7 +343,9 @@ const taskEventsProvider: DaySignalProvider = {
           fingerprint: `task:${task.id}:${Math.floor(firstMs / (30 * 60_000))}`,
           sourceKind: "task_event",
           title: `Z-${task.num} ${task.title}`,
-          evidence: `Aufgabe bewegt (${ops})`,
+          evidence: translator(language)("webTime.signalTaskMoved", {
+            operations: ops,
+          }),
           startedAt: iso(interval[0]),
           endedAt: iso(interval[1]),
           projectId: task.projectId,
@@ -347,7 +361,7 @@ const taskEventsProvider: DaySignalProvider = {
 /** 3. Comments written by the person on tasks during the day. */
 const commentsProvider: DaySignalProvider = {
   id: "comments",
-  async collect({ ctx, person, dayStart, dayEnd }) {
+  async collect({ ctx, person, dayStart, dayEnd, language = "de" }) {
     const comments = await ctx.db
       .select({
         comment: s.comment,
@@ -413,10 +427,9 @@ const commentsProvider: DaySignalProvider = {
           fingerprint: `comment:${taskId}:${Math.floor(firstMs / (30 * 60_000))}`,
           sourceKind: "comment",
           title: `Z-${task.num} ${task.title}`,
-          evidence:
-            cluster.length === 1
-              ? "Kommentar geschrieben"
-              : `${cluster.length} Kommentare geschrieben`,
+          evidence: translator(language)("webTime.signalComments", {
+            count: cluster.length,
+          }),
           startedAt: iso(interval[0]),
           endedAt: iso(interval[1]),
           projectId: task.projectId,
@@ -432,7 +445,7 @@ const commentsProvider: DaySignalProvider = {
 /** 4. Agent runs owned/supervised by the person on that day. */
 const agentRunsProvider: DaySignalProvider = {
   id: "agent_runs",
-  async collect({ ctx, person, dayStart, dayEnd }) {
+  async collect({ ctx, person, dayStart, dayEnd, language = "de" }) {
     const ownedAgents = await ctx.db
       .select({ id: s.actor.id, handle: s.actor.handle })
       .from(s.actor)
@@ -470,6 +483,10 @@ const agentRunsProvider: DaySignalProvider = {
       .orderBy(asc(s.agentRun.createdAt));
 
     const signals: DaySignal[] = [];
+    if (!runs.length) return signals;
+    const workspaceText = translator(
+      resolveLanguage({ workspace: await workspaceLanguage(ctx.db) }),
+    );
     for (const { run, agent, task } of runs) {
       if (task.status === "trash") continue;
       const startMs = Date.parse(run.createdAt);
@@ -486,12 +503,16 @@ const agentRunsProvider: DaySignalProvider = {
         fingerprint: `agent_run:${run.id}`,
         sourceKind: "agent_run",
         title: `Z-${task.num} ${task.title}`,
-        evidence: `Agent-Lauf begleitet (@${agent.handle})`,
+        evidence: translator(language)("webTime.signalAgentRun", {
+          name: agent.handle,
+        }),
         startedAt: iso(interval[0]),
         endedAt: iso(interval[1]),
         projectId: task.projectId,
         taskId: task.id,
-        description: `Review/Steuerung: ${task.title}`,
+        description: workspaceText("webTime.signalAgentDescription", {
+          title: task.title,
+        }),
       });
     }
     return signals;
@@ -575,12 +596,21 @@ const suggestDay = defineOp({
     actor: actorRef
       .optional()
       .describe("Person handle (defaults to your human identity)."),
+    language: z
+      .enum(languages)
+      .optional()
+      .describe(
+        "Language for suggestion text. Defaults to German for existing callers.",
+      ),
     includeDismissed: z
       .boolean()
       .optional()
       .describe("Include suggestions the person already dismissed."),
   }),
-  async handler(ctx, { date: targetDate, actor, includeDismissed = false }) {
+  async handler(
+    ctx,
+    { date: targetDate, actor, includeDismissed = false, language },
+  ) {
     const zone = timezone(ctx);
     const day = targetDate ?? dayAt(ctx.now, zone);
     const me = await humanActor(ctx);
@@ -611,6 +641,7 @@ const suggestDay = defineOp({
       dayStart,
       dayEnd,
       zone,
+      language,
     };
 
     const [collected, existingEntries, dismissals] = await Promise.all([

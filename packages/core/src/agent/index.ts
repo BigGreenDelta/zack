@@ -56,6 +56,7 @@ export {
   verifyEntry,
 } from "./policy.ts";
 export { agentSystemPrompt } from "./prompt.ts";
+export { classifyRequestReply } from "./request-reply.ts";
 export type { ActionOutcome, AgentActionRow, Session } from "./session.ts";
 export {
   claimLease,

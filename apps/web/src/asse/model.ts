@@ -1,7 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
+import { formatDate, formatNumber } from "@zack/i18n";
 import { useState } from "react";
 import { useUndo } from "../history/undo";
+import { type Language, useT } from "../i18n";
 import { errorText, op, opWithEvents } from "../lib/api";
 import { toast } from "../ui/Toast";
 
@@ -14,49 +16,53 @@ export type Portfolio = OpOutput<"asset.map">;
 export type Node = Portfolio["nodes"][number];
 
 export const category = {
-  produkt: "Produkt",
-  kontakt: "Kontakt",
-  hebel: "Hebel",
-};
+  produkt: "labels.sideProduct",
+  kontakt: "webAsse.contact",
+  hebel: "webAsse.hebel",
+} as const;
 export const categoryTab = {
   produkt: "produkte",
   kontakt: "kontakte",
   hebel: "hebel",
 } as const;
-export const nodeKind = { ...category, project: "Projekt", idea: "Idee" };
+export const nodeKind = {
+  ...category,
+  project: "labels.fieldProject",
+  idea: "webAsse.idea",
+} as const;
 export const winKinds = {
-  "zahlender-kunde": "Zahlender Kunde",
-  lob: "Lob / Zitat",
-  launch: "Launch",
-  abschluss: "Abschluss",
-  zahl: "Zahl",
-  meilenstein: "Meilenstein",
-};
+  "zahlender-kunde": "webAsse.zahlenderKunde",
+  lob: "webAsse.lobZitat",
+  launch: "webAsse.launch",
+  abschluss: "webAsse.closedWin",
+  zahl: "webAsse.numberWin",
+  meilenstein: "webAsse.milestone",
+} as const;
 export const assetState = {
-  aktiv: "Aktiv",
-  "läuft von selbst": "Läuft von selbst",
-  geparkt: "Geparkt",
-  eingestellt: "Eingestellt",
-  idee: "Idee",
-  läuft: "Läuft",
-  automatisiert: "Automatisiert",
-  beendet: "Beendet",
-};
+  aktiv: "webAsse.active",
+  "läuft von selbst": "webAsse.laeuftVonSelbst",
+  geparkt: "webAsse.parked",
+  eingestellt: "webAsse.discontinued",
+  idee: "webAsse.idea",
+  läuft: "webAsse.running",
+  automatisiert: "webAsse.automatisiert",
+  beendet: "webAsse.ended",
+} as const;
 export const stateByKind = {
   produkt: ["aktiv", "läuft von selbst", "geparkt", "eingestellt"],
   kontakt: [],
   hebel: ["idee", "läuft", "automatisiert", "beendet"],
 } as const;
-export const number = new Intl.NumberFormat("de-DE", {
-  maximumFractionDigits: 2,
-});
-const calendar = new Intl.DateTimeFormat("de-DE", {
+export const number = (value: number, language: Language) =>
+  formatNumber(language, value, { maximumFractionDigits: 2 });
+const calendar = {
   day: "numeric",
   month: "short",
   year: "numeric",
   timeZone: "Europe/Berlin",
-});
-export const formatDay = (at: string) => calendar.format(new Date(at));
+} as const;
+export const formatDay = (at: string, language: Language) =>
+  formatDate(language, at, calendar);
 export const weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 export const refFor = (id: string) => `asset:${id}`;
 export const shortTitle = (title: string) =>
@@ -72,6 +78,7 @@ export function formString(data: FormData, key: string) {
 }
 
 export function usePortfolioWrite() {
+  const t = useT();
   const client = useQueryClient();
   const offerUndo = useUndo();
   const [busy, setBusy] = useState(false);
@@ -86,7 +93,7 @@ export function usePortfolioWrite() {
       const { data, events } = await opWithEvents(name, input);
       await client.invalidateQueries({ queryKey: ["op"] });
       if (data && typeof data === "object" && "suggestionId" in data)
-        toast("Als Vorschlag in der Inbox abgelegt.");
+        toast(t("webAsse.alsVorschlagInDer"));
       if (undoText && events[0]) {
         const [id] = events;
         offerUndo(undoText, async () => {

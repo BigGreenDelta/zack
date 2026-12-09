@@ -13,12 +13,12 @@ export function isTranscriptFile(name: string) {
  * `Weekly 2026-12-07.vtt` → `Weekly 2026-12-07`, whole: `source.ingest`
  * takes a title of any length.
  */
-export function titleFromFile(name: string) {
+export function titleFromFile(name: string, fallback = "Transkript") {
   const base = name
     .replace(/\.[^.]+$/, "")
     .replace(/[_]+/g, " ")
     .trim();
-  return base || "Transkript";
+  return base || fallback;
 }
 
 const cueTime =
