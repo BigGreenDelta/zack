@@ -3,7 +3,8 @@ import type { OpInput } from "@zack/core";
 import { isBurstCard } from "@zack/core/inbox-cards";
 import { useState } from "react";
 import { ideaId } from "../../ideas/model";
-import { useActors } from "../../shell/data";
+import { inputLimit } from "../../lib/limits";
+import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
 import { daysLeft, dueLabel, taskId, timeAgo } from "../../tasks/model";
@@ -231,6 +232,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const actors = useActors();
+  const me = useMe();
 
   const selection = useSelection();
   const [returning, setReturning] = useState<string | null>(null);
@@ -411,7 +413,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           {
             label: "Zurückgeben",
             placeholder: "Grund (freiwillig)",
-            maxLength: 1500,
+            maxLength: inputLimit("declineReason", me.kind),
             optional: true,
             run: async (reason) => {
               await actions.run({

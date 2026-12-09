@@ -17,6 +17,7 @@ import { z } from "zod";
 import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
   assignmentScope,
@@ -1023,7 +1024,7 @@ const resume = defineOp({
     "Queue an answer for the waiting harness session. Use plain text without credentials.",
   kind: "write",
   positional: ["id", "answer"],
-  input: byRun.extend({ answer: shortLine(500) }),
+  input: byRun.extend({ answer: shortLine(fieldLimits.runAnswer) }),
   async handler(ctx, { id, answer }) {
     human(ctx);
     const run = await getRun(ctx, id);

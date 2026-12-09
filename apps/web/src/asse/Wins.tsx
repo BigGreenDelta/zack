@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useEffect, useRef, useState } from "react";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
@@ -144,7 +145,7 @@ function WinForm({
           ref={sentenceInput}
           name="sentence"
           required
-          maxLength={400}
+          maxLength={fieldLimits.winSentence}
           placeholder="Ein Satz, der bleibt"
           defaultValue={win?.sentence}
         />

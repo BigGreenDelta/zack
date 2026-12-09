@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { errorText, opQuery } from "../lib/api";
+import { fitTo } from "../lib/limits";
 import type { TaskDetail } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/Toast";
@@ -28,7 +30,10 @@ export function PinTaskButton({ task }: { task: TaskDetail }) {
         } else {
           void write(
             "time.favourite_save",
-            { task: task.num, label: task.title.slice(0, 60) },
+            {
+              task: task.num,
+              label: fitTo(task.title, fieldLimits.favouriteLabel),
+            },
             "Aufgabe als Timer-Favorit angeheftet",
           ).catch((err) => toast.error(errorText(err)));
         }

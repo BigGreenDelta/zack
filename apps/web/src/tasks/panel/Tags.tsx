@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type KeyboardEvent, useState } from "react";
 import { IconClose, IconPlus } from "../../ui/icons";
 import { useTaskActions } from "../actions";
@@ -80,7 +81,7 @@ export function TaskTags({
             autoFocus
             aria-label="Neuer Tag"
             value={draft}
-            maxLength={60}
+            maxLength={fieldLimits.taskTag}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
             onBlur={() => {

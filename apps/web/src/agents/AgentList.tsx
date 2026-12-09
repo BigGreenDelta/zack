@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -249,7 +250,7 @@ function NewAgent({ onDone }: { onDone: () => void }) {
             id={nameId}
             autoFocus
             value={name}
-            maxLength={120}
+            maxLength={fieldLimits.displayName}
             placeholder="Claude Code auf dem Laptop"
             onChange={(event) => {
               setName(event.target.value);

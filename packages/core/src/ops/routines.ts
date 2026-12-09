@@ -16,13 +16,14 @@ import {
   recordId,
   slug,
   stamp,
+  body as taskBody,
+  title as taskTitle,
 } from "./fields.ts";
 import {
   agentWritten,
   authorship,
   changedText,
   getAsset,
-  line,
   portfolioChangePreview,
   proposePortfolio,
   requireProtectedRemoval,
@@ -31,8 +32,9 @@ import { berlinDay, latestSlot } from "./routine-schedule.ts";
 import { createTask } from "./tasks.ts";
 
 const fields = z.strictObject({
-  title: line(120, "Task title template."),
-  body: z.string().max(800).optional().describe("Task body template."),
+  // A routine writes tasks, so its text follows the task's rule (checkText).
+  title: taskTitle.regex(/^[^\r\n]+$/).describe("Task title template."),
+  body: taskBody.optional().describe("Task body template."),
   project: projectRef,
   assignee: actorRef,
   weight: z

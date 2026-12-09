@@ -48,6 +48,7 @@ import { publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
 import { renderManual } from "../manual.ts";
 import { writingRules } from "../rules.ts";
+import { fieldLimits } from "../text-limits.ts";
 import {
   checkTimeChange,
   isTimeOwner,
@@ -828,7 +829,7 @@ const historyList = defineOp({
   summary: "Read the audit trail.",
   kind: "read",
   input: z.strictObject({
-    query: z.string().trim().max(160).optional(),
+    query: z.string().trim().max(fieldLimits.historyQuery).optional(),
     lastWeek: z
       .boolean()
       .optional()
