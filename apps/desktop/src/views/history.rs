@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::pages::{page, scroller};
 use super::*;
 use crate::{
@@ -75,9 +76,9 @@ fn describe(
     let own_num = row.get("num").and_then(Value::as_u64).map(|n| n as u32);
     let reference = own_num
         .map(|n| format!("Z-{n}"))
-        .unwrap_or_else(|| "eine Aufgabe".into());
+        .unwrap_or_else(|| messages::desktop_history_a_task().into());
     let title = get("title");
-    let quoted = format!("„{}“", title.clone().unwrap_or_default());
+    let quoted = messages::desktop_history_quote(title.as_deref().unwrap_or_default());
     let task = |text: String| Described {
         text,
         detail: title.clone(),
@@ -92,7 +93,7 @@ fn describe(
                 &linked
                     .as_ref()
                     .map(|(n, _)| format!("Z-{n}"))
-                    .unwrap_or_else(|| "einer Aufgabe".into()),
+                    .unwrap_or_else(|| messages::desktop_history_a_task_indirect().into()),
             ),
             detail: detail.or_else(|| linked.as_ref().map(|(_, t)| t.clone())),
             num: linked.map(|(n, _)| n),
@@ -104,110 +105,101 @@ fn describe(
         num: None,
     };
     if event.entity == "workspace_settings" {
-        return plain("hat die Sprache des Workspaces geändert".into());
+        return plain(messages::desktop_history_workspace_language_changed().into());
     }
     if event.entity == "workspace_area" {
         let area = get("area").and_then(|id| {
             data?.areas.iter().find(|area| area.id == id)
         });
-        let name = area.map_or("einen Bereich", |area| area.name.as_str());
+        let name = area.map_or(messages::desktop_history_an_area(), |area| super::areas::area_copy(area).0);
         let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or_default();
-        let change = if enabled { "eingeschaltet" } else { "ausgeschaltet" };
-        return plain(format!("hat {name} {change}"));
+        return plain(if enabled {
+            messages::desktop_history_enabled_area(name)
+        } else {
+            messages::desktop_history_disabled_area(name)
+        });
     }
     let r = &reference;
     match event.op.as_str() {
         "task.create" if get("status").as_deref() == Some("draft") => {
-            task(format!("hat {r} als Entwurf vorgeschlagen"))
+            task(messages::desktop_history_proposed_draft(r))
         }
-        "task.create" => task(format!("hat {r} angelegt")),
+        "task.create" => task(messages::desktop_history_created_task(r)),
         "task.status" => {
-            let verb = match after("status").as_deref() {
-                Some("done") => "erledigt",
-                Some("doing") => "gestartet",
-                Some("todo") => "auf Offen gesetzt",
-                Some("backlog") => "in den Backlog gelegt",
-                Some("review") => "zur Freigabe geschickt",
-                Some("trash") => "in den Papierkorb gelegt",
-                Some("draft") => "zum Entwurf gemacht",
-                _ => "geändert",
-            };
-            task(format!("hat {r} {verb}"))
+            let state = after("status");
+            task(messages::desktop_history_task_status(state.as_deref().unwrap_or_default(), r))
         }
-        "task.claim" => task(format!("hat {r} übernommen")),
+        "task.claim" => task(messages::desktop_history_claimed_task(r)),
         "sweep" => task(match after("status").as_deref() {
-            Some("backlog") => format!("{r} ist von selbst in den Backlog gerutscht"),
-            Some("todo") => format!("{r} ist wieder fällig und zurück in Heute"),
-            Some("trash") => format!("{r} ist von selbst im Papierkorb gelandet"),
-            _ => format!("{r} wurde aufgeräumt"),
+            Some("backlog") => messages::desktop_history_swept_to_backlog(r),
+            Some("todo") => messages::desktop_history_swept_to_today(r),
+            Some("trash") => messages::desktop_history_swept_to_trash(r),
+            _ => messages::desktop_history_swept_task(r),
         }),
         "task.update" if event.entity == "comment" => {
-            via_task(&|t| format!("hat eine Änderung an {t} vorgeschlagen"), None)
+            via_task(&|t| messages::desktop_history_suggested_task_change(t), None)
         }
         "task.update" => task(if changed("priority") {
             let label = match after("priority").as_deref() {
-                Some("high") => "Hoch",
-                Some("mid") => "Mittel",
-                Some("low") => "Niedrig",
+                Some("high") => messages::labels_priority_high(),
+                Some("mid") => messages::labels_priority_mid(),
+                Some("low") => messages::labels_priority_low(),
                 _ => "–",
             };
-            format!("hat die Priorität von {r} auf {label} gesetzt")
+            messages::desktop_history_changed_priority(label, r)
         } else if changed("weight") {
-            format!(
-                "hat das Gewicht von {r} auf {} gesetzt",
-                crate::api::weight_label(after("weight").as_deref())
-            )
+            messages::desktop_history_changed_weight(r, crate::api::weight_label(after("weight").as_deref()))
         } else if changed("title") {
-            format!("hat {r} umbenannt")
+            messages::desktop_history_renamed_task(r)
         } else if changed("body") {
-            format!("hat die Beschreibung von {r} geändert")
+            messages::desktop_history_changed_description(r)
         } else if changed("projectId") {
-            format!("hat {r} in ein anderes Projekt verschoben")
+            messages::desktop_history_moved_task(r)
         } else if changed("dueOn") {
-            format!("hat die Fälligkeit von {r} geändert")
+            messages::desktop_history_changed_due(r)
         } else if changed("options") {
-            format!("hat die Antwortoptionen von {r} geändert")
+            messages::desktop_history_changed_options(r)
         } else {
-            format!("hat {r} bearbeitet")
+            messages::desktop_history_edited_task(r)
         }),
         "task.assign" => task(match actor_name(after("assigneeId")) {
-            Some(who) => format!("hat {r} an {who} gegeben"),
-            None => format!("hat die Zuweisung von {r} entfernt"),
+            Some(who) => messages::desktop_history_assigned_task(who, r),
+            None => messages::desktop_history_unassigned_task(r),
         }),
-        "task.release" => task(format!("hat {r} abgegeben")),
+        "task.release" => task(messages::desktop_history_released_task(r)),
         "task.block" => Described {
             detail: after("blocker").or(title.clone()),
-            ..task(format!("hat {r} blockiert"))
+            ..task(messages::desktop_history_blocked_task(r))
         },
-        "task.unblock" => task(format!("hat den Blocker von {r} aufgehoben")),
+        "task.unblock" => task(messages::desktop_history_cleared_blocker(r)),
         "task.answer" => Described {
             detail: after("answer").or(title.clone()),
-            ..task(format!("hat {r} beantwortet"))
+            ..task(messages::desktop_history_answered_task(r))
         },
-        "task.approve" => task(format!("hat {r} freigegeben")),
+        "task.approve" => task(messages::desktop_history_approved_task(r)),
         "task.reject" if event.before.get("status").and_then(Value::as_str) == Some("draft") => {
-            task(format!("hat den Entwurf {r} verworfen"))
+            task(messages::desktop_history_discarded_draft(r))
         }
-        "task.reject" | "task.decline" => task(format!("hat {r} zurückgegeben")),
-        "task.extend" => task(format!("hat {r} um 7 Tage verlängert")),
-        "task.restore" => task(format!("hat {r} aus dem Papierkorb geholt")),
+        "task.reject" | "task.decline" => task(messages::desktop_history_handed_back_task(r)),
+        "task.extend" => task(messages::desktop_history_extended_task(r)),
+        "task.restore" => task(messages::desktop_history_restored_task(r)),
         "task.link" | "task.unlink" => {
             let from = task_by_id(get("fromId"));
             let to = task_by_id(get("toId"));
             let a = from
                 .as_ref()
                 .map(|(n, _)| format!("Z-{n}"))
-                .unwrap_or_else(|| "eine Aufgabe".into());
+                .unwrap_or_else(|| messages::desktop_history_a_task().into());
             let b = to
                 .as_ref()
                 .map(|(n, _)| format!("Z-{n}"))
-                .unwrap_or_else(|| "eine andere".into());
+                .unwrap_or_else(|| messages::desktop_history_another_task().into());
             let removed = event.op == "task.unlink";
             let text = match (get("kind").as_deref() == Some("blocks"), removed) {
-                (true, true) => format!("hat aufgehoben, dass {a} {b} blockiert"),
-                (true, false) => format!("hat festgehalten, dass {a} {b} blockiert"),
-                (false, true) => format!("hat die Verknüpfung von {a} und {b} entfernt"),
-                (false, false) => format!("hat {a} mit {b} verknüpft"),
+                (true, true) => messages::desktop_history_removed_dependency(a, b),
+                (true, false) => messages::desktop_history_added_dependency(a, b),
+                (false, true) => messages::desktop_history_unlinked_tasks(a, b),
+                (false, false) => messages::desktop_history_linked_tasks(a, b),
             };
             let detail = match (&from, &to) {
                 (Some((_, x)), Some((_, y))) => Some(format!("{x} · {y}")),
@@ -219,102 +211,88 @@ fn describe(
                 num: from.map(|(n, _)| n),
             }
         }
-        "comment.add" => via_task(&|t| format!("hat {t} kommentiert"), get("body")),
-        "suggestion.apply" => via_task(&|t| format!("hat einen Vorschlag zu {t} übernommen"), None),
+        "comment.add" => via_task(&|t| messages::desktop_history_commented(t), get("body")),
+        "suggestion.apply" => via_task(&|t| messages::desktop_history_applied_suggestion(t), None),
         "suggestion.dismiss" => {
-            via_task(&|t| format!("hat einen Vorschlag zu {t} verworfen"), None)
+            via_task(&|t| messages::desktop_history_dismissed_suggestion(t), None)
         }
-        "inbox.clear" => via_task(&|t| format!("hat {t} in der Inbox erledigt"), None),
+        "inbox.clear" => via_task(&|t| messages::desktop_history_inbox_cleared(t), None),
         "run.start" | "run.heartbeat" | "run.finish" | "run.cancel" => via_task(
             &|reference| match event.op.as_str() {
-                "run.start" => format!("hat die Arbeit an {reference} begonnen"),
-                "run.heartbeat" => format!("arbeitet weiter an {reference}"),
-                "run.finish" => format!("hat die Arbeit an {reference} beendet"),
-                _ => format!("hat den Abbruch der Arbeit an {reference} angefordert"),
+                "run.start" => messages::desktop_history_run_started(reference),
+                "run.heartbeat" => messages::desktop_history_run_continued(reference),
+                "run.finish" => messages::desktop_history_run_finished(reference),
+                _ => messages::desktop_history_run_cancelled(reference),
             },
             None,
         ),
-        "push.subscribe" => plain("hat Benachrichtigungen für ein Gerät aktiviert".into()),
-        "push.unsubscribe" => plain("hat Benachrichtigungen für ein Gerät ausgeschaltet".into()),
+        "push.subscribe" => plain(messages::desktop_history_notifications_enabled().into()),
+        "push.unsubscribe" => plain(messages::desktop_history_notifications_disabled().into()),
         "project.create" | "project.update" | "project.status" | "project.archive" => {
-            let name = get("name").unwrap_or_else(|| "ein Projekt".into());
+            let name = get("name").unwrap_or_else(|| messages::desktop_history_a_project().into());
             match event.op.as_str() {
-                "project.create" => plain(format!("hat das Projekt {name} angelegt")),
-                "project.archive" => plain(format!("hat das Projekt {name} archiviert")),
+                "project.create" => plain(messages::desktop_history_created_project(name)),
+                "project.archive" => plain(messages::desktop_history_archived_project(name)),
                 "project.update" if changed("focus") => plain(match after("focus").as_deref() {
-                    Some("sales") => format!("hat den Fokus von {name} auf Sales gesetzt"),
-                    Some("produkt") => format!("hat den Fokus von {name} auf Produkt gesetzt"),
-                    _ => format!("hat den Fokus von {name} aufgehoben"),
+                    Some("sales") => messages::desktop_history_focus_sales(name),
+                    Some("produkt") => messages::desktop_history_focus_product(name),
+                    _ => messages::desktop_history_focus_cleared(name),
                 }),
                 "project.status" => Described {
                     detail: after("statusText").filter(|s| !s.is_empty()),
-                    ..plain(format!("hat den Stand von {name} aktualisiert"))
+                    ..plain(messages::desktop_history_project_status_changed(name))
                 },
-                _ if changed("name") => plain(format!(
-                    "hat {} in {name} umbenannt",
-                    event
+                _ if changed("name") => plain(messages::desktop_history_renamed_project(name, event
                         .before
                         .get("name")
                         .and_then(Value::as_str)
-                        .unwrap_or("ein Projekt")
-                )),
-                _ => plain(format!("hat das Projekt {name} geändert")),
+                        .unwrap_or(messages::desktop_history_a_project()))),
+                _ => plain(messages::desktop_history_updated_project(name)),
             }
         }
         "timeline.add" | "timeline.remove" => {
             let of = project_name(get("projectId"))
-                .map(|n| format!(" von {n}"))
+                .map(|n| messages::desktop_history_timeline_scope(n))
                 .unwrap_or_default();
             plain(if event.op == "timeline.add" {
-                format!("hat {quoted} in die Timeline{of} eingetragen")
+                messages::desktop_history_added_timeline_entry(of, quoted)
             } else {
-                format!("hat {quoted} aus der Timeline{of} entfernt")
+                messages::desktop_history_removed_timeline_entry(of, quoted)
             })
         }
-        "doc.create" => plain(format!("hat das Dokument {quoted} angelegt")),
-        "doc.update" | "doc.edit" => plain(format!("hat {quoted} bearbeitet")),
-        "doc.move" => plain(format!("hat {quoted} verschoben")),
-        "doc.archive" => plain(format!("hat {quoted} archiviert")),
-        "doc.restore" => plain(format!(
-            "hat eine frühere Fassung von {quoted} wiederhergestellt"
-        )),
-        "source.ingest" => plain(format!("hat {quoted} als Quelle erfasst")),
-        "source.retry" => plain(format!("hat {quoted} noch einmal auswerten lassen")),
-        "actor.provision" => plain("ist dazugekommen".into()),
-        "actor.update" => plain(format!(
-            "hat das Profil von {} geändert",
-            get("name").or_else(|| get("handle")).unwrap_or_default()
-        )),
-        "agent.create" => plain(format!(
-            "hat den Agent {} angelegt",
-            get("handle").unwrap_or_default()
-        )),
+        "doc.create" => plain(messages::desktop_history_created_doc(quoted)),
+        "doc.update" | "doc.edit" => plain(messages::desktop_history_edited_doc(quoted)),
+        "doc.move" => plain(messages::desktop_history_moved_doc(quoted)),
+        "doc.archive" => plain(messages::desktop_history_archived_doc(quoted)),
+        "doc.restore" => plain(messages::desktop_history_restored_doc_version(quoted)),
+        "source.ingest" => plain(messages::desktop_history_filed_source(quoted)),
+        "source.retry" => plain(messages::desktop_history_retried_source(quoted)),
+        "actor.provision" => plain(messages::desktop_history_joined().into()),
+        "actor.update" => plain(messages::desktop_history_updated_profile(get("name").or_else(|| get("handle")).unwrap_or_default())),
+        "agent.create" => plain(messages::desktop_history_created_agent(get("handle").unwrap_or_default())),
         "token.create" => plain(match actor_name(get("actorId")) {
-            Some(owner) => format!("hat einen Token für {owner} erstellt"),
-            None => "hat einen Token erstellt".into(),
+            Some(owner) => messages::desktop_history_created_token_for(owner),
+            None => messages::desktop_history_created_token().into(),
         }),
-        "token.revoke" => plain(format!(
-            "hat den Token „{}“ widerrufen",
-            get("name").unwrap_or_default()
-        )),
-        "history.revert" => plain("hat eine Änderung rückgängig gemacht".into()),
+        "token.revoke" => plain(messages::desktop_history_revoked_token(get("name").unwrap_or_default())),
+        "history.revert" => plain(messages::desktop_history_undid_change().into()),
         _ => {
             let what = match event.entity.as_str() {
-                "task" => "eine Aufgabe",
-                "comment" => "einen Kommentar",
-                "project" => "ein Projekt",
-                "doc" => "ein Dokument",
-                "timeline" => "einen Timeline-Eintrag",
-                "actor" => "ein Profil",
-                "source" => "eine Quelle",
-                "task_link" => "eine Verknüpfung",
-                "inbox_item" => "einen Inbox-Eintrag",
-                "api_token" => "einen Token",
-                "file" => "eine Datei",
-                _ => "etwas",
+                "task" => messages::desktop_history_a_task(),
+                "comment" => messages::desktop_history_a_comment(),
+                "project" => messages::desktop_history_a_project(),
+                "doc" => messages::desktop_history_a_document(),
+                "timeline" => messages::desktop_history_a_timeline_entry(),
+                "actor" => messages::desktop_history_a_profile(),
+                "source" => messages::desktop_history_a_source(),
+                "task_link" => messages::desktop_history_a_link(),
+                "inbox_item" => messages::desktop_history_an_inbox_item(),
+                "api_token" => messages::desktop_history_a_token(),
+                "file" => messages::desktop_history_a_file(),
+                _ => messages::desktop_history_something(),
             };
             Described {
-                text: format!("hat {what} geändert"),
+                text: messages::desktop_history_changed(what),
                 detail: None,
                 num: own_num,
             }
@@ -454,10 +432,10 @@ impl State {
 
 fn via(value: Option<&str>) -> Option<&'static str> {
     match value {
-        Some("cli") => Some("über die CLI"),
-        Some("mcp") => Some("über MCP"),
-        Some("api") => Some("über die API"),
-        Some("slack") => Some("über Slack"),
+        Some("cli") => Some(messages::desktop_history_via_cli()),
+        Some("mcp") => Some(messages::desktop_history_via_mcp()),
+        Some("api") => Some(messages::desktop_history_via_api()),
+        Some("slack") => Some(messages::desktop_history_via_slack()),
         Some("system") => Some("automatisch"),
         _ => None,
     }
@@ -502,21 +480,21 @@ fn change(event: &HistoryEvent, data: &Snapshot) -> Option<(String, String, bool
             "assigneeId" => data
                 .actor(text, None)
                 .map(|a| a.display())
-                .unwrap_or("Niemand")
+                .unwrap_or(messages::desktop_history_nobody())
                 .into(),
             "projectId" => data
                 .projects
                 .iter()
                 .find(|project| Some(project.id.as_str()) == text)
                 .map(|project| project.name.as_str())
-                .unwrap_or("Kein Projekt")
+                .unwrap_or(messages::desktop_history_no_project())
                 .into(),
             "dueOn" => text
                 .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
                 .map(long_date)
-                .unwrap_or_else(|| "Kein Datum".into()),
-            "body" => text.map(str::trim).unwrap_or("Keine Beschreibung").into(),
-            "blocker" => text.unwrap_or("Kein Blocker").into(),
+                .unwrap_or_else(|| messages::desktop_history_no_date().into()),
+            "body" => text.map(str::trim).unwrap_or(messages::desktop_history_no_description()).into(),
+            "blocker" => text.unwrap_or(messages::desktop_history_no_blocker()).into(),
             _ => text.unwrap_or("–").into(),
         }
     };
@@ -584,7 +562,7 @@ fn filters(state: &State, data: &Snapshot) -> El {
         .and_then(|slug| data.projects.iter().find(|p| &p.slug == slug));
     let name = project
         .map(|project| project.name.as_str())
-        .unwrap_or("Alle Projekte");
+        .unwrap_or(messages::desktop_history_all_projects());
     let mut bar = col()
         .w_full()
         .gap(8.0)
@@ -610,7 +588,7 @@ fn filters(state: &State, data: &Snapshot) -> El {
         )
         .child(row().child(ghost(
             "history-project-all",
-            "Alle Projekte",
+            messages::desktop_history_all_projects(),
             None,
             |s, tx| {
                 s.history.filter.project = None;
@@ -647,7 +625,7 @@ fn filters(state: &State, data: &Snapshot) -> El {
         }))
         .child(history_chip(
             "history-all",
-            "Alle",
+            messages::nav_all(),
             history.filter.actor.is_none() && !history.filter.agents_only,
             |s, _| {
                 s.history.filter.actor = None;
@@ -657,7 +635,7 @@ fn filters(state: &State, data: &Snapshot) -> El {
         ))
         .child(history_chip(
             "history-agents",
-            "Nur Agents",
+            messages::desktop_history_agents_only(),
             history.filter.agents_only,
             |s, _| {
                 let next = !s.history.filter.agents_only;
@@ -712,9 +690,9 @@ pub fn verlauf(state: &State, _look: Look) -> El {
     if history.events.is_empty() && history.query.is_none() && history.error.is_none() {
         list = list.child(empty(
             if history.filter.agents_only {
-                "Keine Änderungen von Agents."
+                messages::desktop_history_agents_empty()
             } else {
-                "Noch nichts passiert."
+                messages::desktop_history_nothing_yet()
             },
             "history-empty",
         ));
@@ -727,9 +705,9 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         if let Some(date) = date.filter(|date| Some(*date) != day) {
             day = Some(date);
             let heading = if date == today {
-                "Heute".into()
+                messages::nav_today().into()
             } else if (today - date).num_days() == 1 {
-                "Gestern".into()
+                messages::dates_yesterday().into()
             } else {
                 long_date(date)
             };
@@ -752,7 +730,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             description.detail = Some(
                 previous
                     .text
-                    .strip_prefix("hat ")
+                    .strip_prefix("hat ") // i18n-ignore: German auxiliary removed when showing an undone event
                     .unwrap_or(&previous.text)
                     .to_owned(),
             );
@@ -761,7 +739,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         let name = actor
             .map(|a| a.display())
             .or(event.actor.as_deref())
-            .unwrap_or("Jemand");
+            .unwrap_or(messages::desktop_history_somebody());
         let text = if event.op == "sweep" {
             description.text.clone()
         } else {
@@ -770,7 +748,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         let undone = reverted.contains(event.id.as_str());
         let mut details = vec![];
         if undone {
-            details.push("rückgängig gemacht");
+            details.push(messages::desktop_history_undone());
         }
         if let Some(detail) = &description.detail {
             details.push(detail);
@@ -829,9 +807,9 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             controls = controls.child(round(
                 &format!("history-diff-{id}"),
                 if expanded {
-                    "Änderung ausblenden"
+                    messages::desktop_history_hide_change()
                 } else {
-                    "Änderung zeigen"
+                    messages::desktop_history_show_change()
                 },
                 &icons::CHEVRON,
                 move |s, _| {
@@ -847,7 +825,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             let id = event.id.clone();
             controls = controls.child(round(
                 &format!("history-revert-{id}"),
-                "Rückgängig machen",
+                messages::desktop_history_undo(),
                 &icons::HISTORY,
                 move |s, tx| {
                     s.history.revert = Some((id.clone(), text.clone(), crate::DraftId::default()));
@@ -877,12 +855,12 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             entry = entry.child(
                 tile(col().w_full().padding(10.0).ml(38.0).gap(4.0).radius(12.0))
                     .child(
-                        label(format!("Vorher · {before}"), META, text_2())
+                        label(messages::desktop_history_before(before), META, text_2())
                             .wrap()
                             .max_lines(if long { 4 } else { 6 }),
                     )
                     .child(
-                        label(format!("Nachher · {after}"), META, text_1())
+                        label(messages::desktop_history_after(after), META, text_1())
                             .wrap()
                             .max_lines(if long { 4 } else { 6 }),
                     ),
@@ -901,7 +879,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                 use super::context::{Item, references};
                 let mut items = Vec::new();
                 if let Some(target) = menu_target.clone() {
-                    items.push(Item::new("Öffnen", move |s, tx| {
+                    items.push(Item::new(messages::desktop_history_open(), move |s, tx| {
                         s.go_to(target.clone(), tx);
                         if timeline {
                             s.show_project_tab(super::projects::Tab::Timeline, tx);
@@ -912,9 +890,9 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                     let id = id.clone();
                     items.push(Item::new(
                         if expanded {
-                            "Änderung ausblenden"
+                            messages::desktop_history_hide_change()
                         } else {
-                            "Änderung zeigen"
+                            messages::desktop_history_show_change()
                         },
                         move |s, _| {
                             if !s.history.expanded.remove(&id) {
@@ -928,7 +906,7 @@ pub fn verlauf(state: &State, _look: Look) -> El {
                     let id = id.clone();
                     let text = event_text.clone();
                     items.push(
-                        Item::new("Rückgängig machen …", move |s, tx| {
+                        Item::new(messages::desktop_history_undo_action(), move |s, tx| {
                             if s.history
                                 .events
                                 .iter()
@@ -952,12 +930,12 @@ pub fn verlauf(state: &State, _look: Look) -> El {
         list = list.child(label(error, META, glut()).wrap().role("status"));
     }
     if history.query.is_some() {
-        list = list.child(label("Lädt …", META, text_2()).padding(14.0));
+        list = list.child(label(messages::desktop_history_loading(), META, text_2()).padding(14.0));
     } else if let Some(cursor) = &history.next {
         let cursor = cursor.clone();
         list = list.child(row().w_full().justify_center().child(ghost(
             "history-older",
-            "Ältere laden",
+            messages::desktop_history_load_older(),
             None,
             move |s, _| s.history_query(Some(cursor.clone()), None),
         )));
@@ -970,8 +948,8 @@ pub fn verlauf(state: &State, _look: Look) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(header(
-                "Verlauf",
-                Some("Wer hat was geändert. Jede Änderung lässt sich rückgängig machen.".into()),
+                messages::nav_history(),
+                Some(messages::desktop_history_history_intro().into()),
                 Some(browser_button()),
             ))
             .child(filters(state, data))
@@ -990,16 +968,16 @@ pub fn revert_dialog(state: &State, look: Look) -> Option<El> {
             .gap(12.0)
             .radius(22.0)
             .role("dialog")
-            .label("Rückgängig machen?")
+            .label(messages::desktop_history_undo_confirmation())
             .modal_tx(true, |s: &mut State, tx| {
                 s.close_history_revert(tx);
             }),
     )
-    .child(label("Rückgängig machen?", PANEL, text_1()))
+    .child(label(messages::desktop_history_undo_confirmation(), PANEL, text_1()))
     .child(label(summary, META_STRONG, text_1()).wrap())
     .child(
         label(
-            "Der vorherige Zustand wird wiederhergestellt. Das steht danach selbst im Verlauf.",
+            messages::desktop_history_undo_help(),
             META,
             text_2(),
         )
@@ -1019,7 +997,7 @@ pub fn revert_dialog(state: &State, look: Look) -> Option<El> {
             .justify_end()
             .child(ghost(
                 "history-revert-cancel",
-                "Abbrechen",
+                messages::desktop_history_cancel(),
                 None,
                 |s, tx| {
                     s.close_history_revert(tx);
@@ -1029,7 +1007,7 @@ pub fn revert_dialog(state: &State, look: Look) -> Option<El> {
                 primary(
                     state,
                     "history-revert-confirm",
-                    "Rückgängig machen",
+                    messages::desktop_history_undo(),
                     176.0,
                     State::history_revert,
                 )
