@@ -19,6 +19,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
+import { textLimits } from "../text-limits.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -408,7 +409,12 @@ async function resolveHumanRecipient(
   return fallback?.id ?? null;
 }
 
-const shortText = z.string().trim().max(600).nullable().optional();
+const shortText = z
+  .string()
+  .trim()
+  .max(textLimits.ideaShort[0])
+  .nullable()
+  .optional();
 const tagsSchema = oneOrMany(z.string().trim().min(1).max(60), 20)
   .optional()
   .describe("Tag or tags.");
@@ -420,7 +426,12 @@ const ideaCreate = defineOp({
   positional: ["title"],
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
-    title: z.string().trim().min(1).max(140).describe("Short idea title."),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(textLimits.ideaTitle[0])
+      .describe("Short idea title."),
     summary: shortText.describe("Optional 1–2 sentence problem pitch."),
     briefForWhom: shortText.describe("Für wen?"),
     briefProblem: shortText.describe("Welches Problem?"),
@@ -511,7 +522,13 @@ const ideaUpdate = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: ideaRef,
-    title: z.string().trim().min(1).max(140).optional().describe("Idea title."),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(textLimits.ideaTitle[0])
+      .optional()
+      .describe("Idea title."),
     summary: shortText.describe("1–2 sentence summary."),
     briefForWhom: shortText.describe("Für wen?"),
     briefProblem: shortText.describe("Welches Problem?"),
@@ -2338,8 +2355,9 @@ async function activateExperiment(
         .toISOString()
         .slice(0, 10);
       const task = await createTask(ctx, {
-        title: step.title.slice(0, 100),
+        title: step.title,
         body: step.body ?? null,
+        fromPlaybook: true,
         weight: step.weight,
         assignee,
         project: linkedProject,
@@ -3088,13 +3106,24 @@ const evidenceList = defineOp({
 
 // ---- Playbooks (Vorlagen) ----
 
+// A step becomes a task, so its text follows the task's rule (checkSteps).
 const playbookStepSchema = z.strictObject({
-  title: z.string().trim().min(1).max(100),
-  body: z.string().trim().max(400).nullable().optional(),
+  title: z.string().trim().min(1),
+  body: z.string().trim().nullable().optional(),
   weight: z.enum(s.weight.enumValues),
   defaultAssignee: z.enum(["owner", "agent", "nobody"]),
   dayOffset: z.number().int().min(0).max(90),
 });
+
+function checkSteps(
+  ctx: OpContext,
+  steps: readonly { title: string; body?: string | null }[] = [],
+) {
+  for (const step of steps) {
+    checkText(ctx, "title", step.title);
+    checkText(ctx, "body", step.body);
+  }
+}
 
 const playbookList = defineOp({
   name: "playbook.list",
@@ -3202,6 +3231,7 @@ const playbookCreate = defineOp({
   }),
   async handler(ctx, input) {
     human(ctx);
+    checkSteps(ctx, input.steps);
     const row = await ctx.audit.insert("playbook", {
       slug: input.slug,
       name: input.name,
@@ -3241,6 +3271,7 @@ const playbookUpdate = defineOp({
   }),
   async handler(ctx, { slug: targetSlug, ...fields }) {
     human(ctx);
+    checkSteps(ctx, fields.steps);
     const existing = await getPlaybook(ctx, targetSlug);
     return ctx.audit.update("playbook", existing, {
       ...fields,

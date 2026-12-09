@@ -112,7 +112,20 @@ type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
 const revertibleFields = {
   task: new Set(["title", "body", "priority", "tags"]),
-  doc: new Set(["title", "standMd", "agentNotes", "bodyMd"]),
+  // A Stand or agent note goes back with who wrote it, when and from what.
+  doc: new Set([
+    "title",
+    "standMd",
+    "standSources",
+    "standUpdatedAt",
+    "standUpdatedBy",
+    "agentNotes",
+    "agentNotesUpdatedAt",
+    "agentNotesUpdatedBy",
+    "bodyMd",
+    "kind",
+    "playbook",
+  ]),
   idea: new Set([
     "title",
     "summary",

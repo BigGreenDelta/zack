@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type CSSProperties, useRef, useState } from "react";
 import { errorText } from "../lib/api";
 import { useFocusBack, useInlineDraft } from "../lib/draft";
+import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
@@ -24,8 +25,6 @@ import { ProjectTimeDialog } from "./ProjectGlance";
 import { ProjectSettings } from "./ProjectSettings";
 import { fade } from "./Stand";
 import { ago, freshness } from "./time";
-
-const STATUS_MAX = 600;
 
 /**
  * "Stand": the short, current state every agent reads before working, as one
@@ -70,7 +69,7 @@ export function StandCard({
           <Textarea
             autoFocus
             value={stand.draft ?? ""}
-            maxLength={STATUS_MAX}
+            maxLength={inputLimit("status", me.kind)}
             aria-label="Stand des Projekts"
             aria-invalid={stand.error ? true : undefined}
             aria-busy={stand.saving || undefined}

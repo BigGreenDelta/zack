@@ -303,7 +303,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
     };
     let id = item.id.clone();
     let mut input = input(value, field.key(), field.caption(), field.hint())
-        .max_len(if field == Field::Credential { 8192 } else { 240 })
+        .max_len(if field == Field::Credential { crate::text_limits::CREDENTIAL } else { crate::text_limits::REQUEST_REPLY })
         .on_submit(move |state: &mut State, tx| {
             if state.on_card(&id) {
                 state.request_send(field, tx);
@@ -316,7 +316,11 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Decline => input.on_edit(|state: &mut State| &mut state.inbox_ui.decline),
         Field::Return => input.on_edit(|state: &mut State| &mut state.inbox_ui.give_back),
     };
-    let mut column = col().w_full().gap(6.0).child(input);
+    let mut column = col().w_full().gap(6.0).child(
+        row().w_full().gap(6.0).center_y()
+            .child(input.grow(1.0).min_w(0.0))
+            .children(mic(state, crate::dictate::Spot::Card(field))),
+    );
     let slot = item.request.as_ref().and_then(|r| r.credential_delivery()).flatten();
     let note = match (field, slot) {
         (Field::Credential, Some(slot)) => format!("Geht nur an „{slot}“, Zack behält nichts davon. Enter sendet · Esc verwirft."),

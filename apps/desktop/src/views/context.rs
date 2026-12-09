@@ -333,6 +333,15 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                     items.push(status("Starten", task, Status::Doing));
                     items.push(status("In den Backlog", task, Status::Backlog));
                 }
+                if crate::plan::plannable(task) {
+                    let (caption, day) = crate::plan::quick(super::today_date());
+                    if task.planned_on.as_deref() != Some(day.as_str()) {
+                        let planned = task.clone();
+                        items.push(Item::new(caption, move |s, tx| s.plan_task(planned.clone(), Some(day.clone()), tx)));
+                    }
+                    let picked = task.clone();
+                    items.push(Item::new("Tag planen …", move |s, _| s.open_plan_picker(picked.clone())));
+                }
                 if task.assignee.is_none() && task.assignee_id.is_none() {
                     let task = task.clone();
                     items.push(Item::new("Nehme ich", move |s, tx| {

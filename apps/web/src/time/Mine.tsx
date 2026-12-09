@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -1374,7 +1375,7 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
         autoFocus
         value={description}
         placeholder={entry.task?.title ?? "Was hast du gemacht?"}
-        maxLength={600}
+        maxLength={fieldLimits.timeDescription}
         onChange={(event) => setDescription(event.target.value)}
       />
       <TaskChoice

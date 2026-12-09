@@ -162,7 +162,8 @@ it("shows one number for the pile everywhere", async () => {
     })
     .returning();
   // 9. The daily wiki digest: one with a suggestion still to settle waits,
-  // yesterday's with every line settled is a record.
+  // yesterday's with every line settled is a record, and one with only a
+  // hint (tasks that look alike) asks nothing, so it is a record too.
   const digestLine = (resolved: boolean) => ({
     id: crypto.randomUUID(),
     kind: "doc_suggestion" as const,
@@ -171,7 +172,7 @@ it("shows one number for the pile everywhere", async () => {
     actionId: crypto.randomUUID(),
     ...(resolved ? { resolved: true, resolution: "applied" } : {}),
   });
-  const [openDigest, settledDigest] = await db
+  const [openDigest, settledDigest, hintDigest] = await db
     .insert(schema.memoryDigest)
     .values([
       {
@@ -185,6 +186,20 @@ it("shows one number for the pile everywhere", async () => {
         dayBerlin: "2026-06-01",
         lines: [digestLine(true)],
         summaryText: "• Vorschlag zu Export-Handbuch",
+      },
+      {
+        actorId: owner.id,
+        dayBerlin: "2026-05-31",
+        lines: [
+          {
+            id: "task_duplicates:1-2",
+            kind: "task_duplicates" as const,
+            label: "Sehen gleich aus: Z-1 und Z-2.",
+            ref: "Z-1",
+            actionId: "tasks:1-2",
+          },
+        ],
+        summaryText: "• Sehen gleich aus",
       },
     ])
     .returning();
@@ -218,6 +233,12 @@ it("shows one number for the pile everywhere", async () => {
       kind: "memory_digest",
       memoryDigestId: settledDigest.id,
       title: "Gedächtnis: erledigt",
+    },
+    {
+      actorId: owner.id,
+      kind: "memory_digest",
+      memoryDigestId: hintDigest.id,
+      title: "Gedächtnis: 1 Hinweis",
     },
     { actorId: owner.id, kind: "request", requestId: prompt.id },
     { actorId: owner.id, kind: "request", requestId: returned.id },
@@ -263,6 +284,7 @@ it("shows one number for the pile everywhere", async () => {
   expect(role((row) => row.kind === "time_budget")).toBe("record");
   expect(role((row) => row.memoryDigestId === openDigest.id)).toBe("blocker");
   expect(role((row) => row.memoryDigestId === settledDigest.id)).toBe("record");
+  expect(role((row) => row.memoryDigestId === hintDigest.id)).toBe("record");
   expect(role((row) => row.kind === "agent_connected")).toBe("record");
   const answer = rows.filter((row) => row.title === "Pick the export format");
   expect(answer.map((row) => row.kind).sort()).toEqual(["answer", "assigned"]);

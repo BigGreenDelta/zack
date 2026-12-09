@@ -5,7 +5,7 @@ use crate::{
     task_detail::{Run, TextField, Write},
 };
 
-pub fn editor(panel: &Panel, field: TextField) -> El {
+pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
     let (caption, value, style) = match field {
         TextField::Title => ("Titel", panel.task.title.as_str(), PANEL),
         TextField::Body => (
@@ -30,11 +30,7 @@ pub fn editor(panel: &Panel, field: TextField) -> El {
                 120.0,
             )
         };
-        return col()
-            .w_full()
-            .gap(4.0)
-            .child(
-                field_view
+        let field_view = field_view
                     .on_edit(|state: &mut State| {
                         &mut state
                             .panel
@@ -48,10 +44,18 @@ pub fn editor(panel: &Panel, field: TextField) -> El {
                     })
                     .on_submit(State::save_inline)
                     .on_focus_change(|state: &mut State, focused, tx| {
-                        if !focused {
+                        // Pressing the microphone moves focus to it; the dictation saves later.
+                        if !focused && state.dictate.active.is_none() {
                             state.save_inline(tx);
                         }
-                    }),
+                    });
+        return col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                row().w_full().gap(6.0).items_start()
+                    .child(field_view.grow(1.0).min_w(0.0))
+                    .children(mic(state, crate::dictate::Spot::Inline(field))),
             )
             .children(
                 editor
@@ -133,6 +137,15 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
     }
     if !matches!(task.status, Status::Draft | Status::Backlog | Status::Trash) {
         menu = menu.child(entry("task-backlog", "In den Backlog", Status::Backlog));
+    }
+    if crate::plan::plannable(task) {
+        let task = task.clone();
+        menu = menu.child(ghost("task-plan", "Für Tag einplanen …", Some(&icons::CALENDAR), move |state, _| {
+            if let Some(panel) = &mut state.panel {
+                panel.extra.menu = false;
+            }
+            state.open_plan_picker(task.clone());
+        }));
     }
     if matches!(task.status, Status::Todo | Status::Backlog | Status::Doing)
         && state
@@ -219,10 +232,10 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 .gap(6.0)
                 .center_y()
                 .child(
-                    input(&date.value, "panel-due-input", "Fällig am", "JJJJ-MM-TT")
+                    input(&date.value, "panel-due-input", if panel.extra.due_plan { "Einplanen für" } else { "Fällig am" }, crate::plan::DATE_HINT)
                         .grow(1.0)
                         .min_w(0.0)
-                        .max_len(10)
+                        .max_len(crate::plan::DATE_WORDS)
                         .on_edit(|state: &mut State| {
                             &mut state
                                 .panel
@@ -254,7 +267,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
         let caption = format!("Option {}", index + 1);
         form = form.child(
             input(field, &format!("panel-option-{index}"), &caption, &caption)
-                .max_len(120)
+                .max_len(crate::text_limits::ANSWER_OPTION)
                 .on_edit(move |state: &mut State| {
                     &mut state
                         .panel

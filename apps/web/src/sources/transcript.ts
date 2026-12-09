@@ -9,15 +9,16 @@ export function isTranscriptFile(name: string) {
   return transcriptExtensions.some((ext) => lower.endsWith(ext));
 }
 
-/** `Weekly 2026-12-07.vtt` → `Weekly 2026-12-07`. */
+/**
+ * `Weekly 2026-12-07.vtt` → `Weekly 2026-12-07`, whole: `source.ingest`
+ * takes a title of any length.
+ */
 export function titleFromFile(name: string) {
   const base = name
     .replace(/\.[^.]+$/, "")
     .replace(/[_]+/g, " ")
     .trim();
-  return Array.from(base || "Transkript")
-    .slice(0, 120)
-    .join("");
+  return base || "Transkript";
 }
 
 const cueTime =

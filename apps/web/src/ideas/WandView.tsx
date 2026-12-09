@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
+import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -103,7 +104,7 @@ export function WandView({
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <Input
             ref={inputRef}
-            maxLength={140}
+            maxLength={inputLimit("ideaTitle", me.kind)}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Neue Idee festhalten …"
@@ -132,7 +133,7 @@ export function WandView({
 
         {showSummary && (
           <Input
-            maxLength={600}
+            maxLength={inputLimit("ideaShort", me.kind)}
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
             placeholder="Wer hat welches Problem? (1–2 Sätze, optional)"

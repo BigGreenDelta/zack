@@ -17,7 +17,7 @@ const groups = {
   comment: "Comments and suggestions",
   inbox: "Inbox cards",
   project: "Projects and focus",
-  doc: "Wiki documents",
+  doc: "Wiki pages",
   timeline: "Project timeline",
   source: "Source material",
   file: "Uploaded attachments",

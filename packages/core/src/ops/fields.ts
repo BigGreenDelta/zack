@@ -4,7 +4,7 @@ import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
-import { type TextField, textLimit } from "../text-limits.ts";
+import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
@@ -23,7 +23,7 @@ export const ideaRef = z
   .describe("Idea number, e.g. I-12.");
 export const slug = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9-]{0,79}$/)
+  .regex(new RegExp(`^[a-z0-9][a-z0-9-]{0,${fieldLimits.slug - 1}}$`))
   .describe("Lowercase slug with hyphens.");
 export const projectRef = slug.describe("Project slug.");
 export const actorRef = slug.describe("Actor handle.");
@@ -55,7 +55,7 @@ export const offset = z
   .optional()
   .describe("Skip this many matching records when paging (default 0).");
 export const selectionList = z
-  .array(z.string().trim().min(1).max(120))
+  .array(z.string().trim().min(1).max(fieldLimits.answerOption))
   .min(1)
   .max(4);
 export function selectedOptions(
@@ -72,7 +72,7 @@ export function selectedOptions(
   return options.filter((choice) => selections.includes(choice));
 }
 export const options = z
-  .array(z.string().trim().min(1).max(120))
+  .array(z.string().trim().min(1).max(fieldLimits.answerOption))
   .min(2)
   .max(4)
   .refine(
@@ -94,6 +94,7 @@ const textLimitLabels: Record<TextField, string> = {
   ideaShort: "Idea summary",
   ideaNotes: "Idea notes",
   declineReason: "Reason",
+  fact: "Fact",
 };
 export function checkText(
   ctx: OpContext,
@@ -154,6 +155,14 @@ export function today(ctx: OpContext, previous = false) {
 
 export const taskNo = (id: string | number) =>
   Number(String(id).replace(/^Z-/i, ""));
+/**
+ * Task numbers named in text (`Z-12`, `z-12`, up to a task number's ten
+ * digits): the one reading of task references in prose.
+ */
+export const taskNumsIn = (text: string) =>
+  [...text.matchAll(/(?<![\p{L}\p{N}_-])z-(\d{1,10})(?!\d)/giu)]
+    .map((match) => Number(match[1]))
+    .filter((num) => num <= 2147483647);
 export const ideaNo = (id: string | number) =>
   Number(String(id).replace(/^I-/i, ""));
 export async function getTask(ctx: OpContext, id: string | number) {
@@ -238,6 +247,7 @@ export async function notify(
         | "notice"
         | "agent_connected"
         | "key_ended"
+        | "doc_change"
         | "request"
       >
     | "declined"
