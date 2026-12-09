@@ -567,7 +567,7 @@ fn playbook_card(state: &State, playbook: &memory::Playbook) -> El {
         out = out.child(options);
     }
     if !playbook.requires.is_empty() {
-        let mut needs = row().w_full().gap(6.0).center_y().flex_wrap().child(label("Voraussetzungen:", META, text_3()));
+        let mut needs = row().w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_wiki_memory_requirements(), META, text_3()));
         for need in &playbook.requires {
             needs = needs.child(pill(need, Tone::Plain));
         }

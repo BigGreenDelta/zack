@@ -963,10 +963,10 @@ impl State {
         tx: &mut Tx,
     ) {
         let caption = match &action {
-            Action::AssetCreated { kind, .. } => Some(format!("{} angelegt.", category_label(kind))),
+            Action::AssetCreated { kind, .. } => Some(messages::desktop_asse_asset_created(category_label(kind))),
             Action::AssetUpdated(_) => Some(messages::desktop_asse_changes_saved().into()),
             Action::AssetRated => Some(messages::desktop_asse_rating_saved().into()),
-            Action::AssetArchived { kind, .. } => Some(format!("{} archiviert.", category_label(kind))),
+            Action::AssetArchived { kind, .. } => Some(messages::desktop_asse_asset_archived(category_label(kind))),
             Action::MetricAdded(_) => Some(messages::desktop_asse_metric_recorded().into()),
             Action::LinkAdded(_) => Some(messages::desktop_asse_connection_created().into()),
             Action::LinkRemoved => Some(messages::desktop_asse_connection_removed().into()),
@@ -1914,7 +1914,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 input(
                     &state.asse.search,
                     "asse-search",
-                    &format!("{title} durchsuchen"),
+                    &messages::desktop_asse_search_area(title),
                     messages::desktop_asse_search(),
                 )
                 .max_len(crate::text_limits::ASSET_QUERY)

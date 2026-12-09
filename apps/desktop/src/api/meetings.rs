@@ -447,7 +447,7 @@ impl MeetingEdit {
             Self::Disconnect { provider } if provider == "google" => messages::desktop_meetings_google_disconnected().into(),
             Self::Disconnect { .. } => messages::desktop_meetings_slack_disabled().into(),
             Self::Sync => messages::desktop_meetings_syncing().into(),
-            Self::Settings { .. } => "Gespeichert.".into(),
+            Self::Settings { .. } => messages::settings_saved().into(),
         }
     }
 }

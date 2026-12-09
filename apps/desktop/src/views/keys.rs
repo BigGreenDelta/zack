@@ -1220,7 +1220,7 @@ fn add_form(state: &State, form: &AddForm) -> El {
                         }
                     }))
                 } else {
-                    line.child(label("neu", META, minze()))
+                    line.child(label(messages::desktop_keys_new_entry(), META, minze()))
                 };
                 list = list.child(line);
             }

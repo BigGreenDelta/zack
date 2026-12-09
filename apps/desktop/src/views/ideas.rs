@@ -667,7 +667,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
     }
     if item.running_experiments > 0 {
         foot = foot.child(label(
-            format!("{} Exp.", item.running_experiments),
+            messages::desktop_ideas_experiment_count_short(item.running_experiments),
             META,
             if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() },
         ));
@@ -1401,7 +1401,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                     })),
             );
             if let Some(res) = &exp.result {
-                card = card.child(label(format!("Ergebnis: {res}"), STRONG, text_1()).wrap());
+                card = card.child(label(messages::desktop_ideas_result_value(res), STRONG, text_1()).wrap());
             }
             if let Some(learn) = &exp.learning {
                 card = card.child(label(learn, META, text_2()).wrap());
@@ -1451,7 +1451,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
     let mut threshold_line = row()
         .gap(6.0)
         .flex_wrap()
-        .child(label("Schwelle:", META, text_3()))
+        .child(label(messages::desktop_ideas_threshold_label(), META, text_3()))
         .child(label(clean_math(&exp.threshold), META, text_1()));
     if let Some(init) = exp.initial_threshold.as_deref().filter(|i| *i != exp.threshold) {
         threshold_line = threshold_line.child(label(messages::desktop_ideas_threshold_changed(clean_math(init)), META, bernstein()));
@@ -1899,7 +1899,6 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
                 .child(label(notice, META, text_2()).wrap()),
         );
     }
-    let word = if pb.steps.len() == 1 { messages::desktop_ideas_one_step() } else { messages::desktop_ideas_steps() };
 
     tile(
         col()
@@ -1931,7 +1930,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
     .child(fold(
         state,
         &format!("pb-steps-{}", pb.slug),
-        label(format!("{} {word}", pb.steps.len()), META_STRONG, text_2()),
+        label(messages::desktop_ideas_playbook_card_steps(pb.steps.len() as i64), META_STRONG, text_2()),
         steps,
     ))
 }

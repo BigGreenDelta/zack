@@ -871,7 +871,7 @@ fn conclude_experiment_dialog(
 ) -> El {
     let mut summary_card = tile(col().w_full().padding(12.0).gap(6.0).radius(14.0))
         .child(label(&draft.hypothesis, META, text_2()).wrap())
-        .child(label(format!("Schwelle: {}", draft.threshold), META_STRONG, text_1()).wrap());
+        .child(label(messages::desktop_idea_dialogs_threshold_value(&draft.threshold), META_STRONG, text_1()).wrap());
     if let Some(init) = &draft.initial_threshold {
         if init != &draft.threshold {
             summary_card = summary_card.child(
@@ -990,11 +990,21 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .gap(8.0)
                         .center_y()
                         .child(
-                            input(&step.title, &format!("pb-step-title-{idx}"), messages::desktop_idea_dialogs_task_title(), messages::desktop_idea_dialogs_task_title())
+                            input(
+                                &step.title,
+                                &format!("pb-step-title-{idx}"),
+                                messages::desktop_idea_dialogs_task_title(),
+                                if step.preset_title { messages::desktop_ideas_first_step() } else { messages::desktop_idea_dialogs_task_title() },
+                            )
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .on_edit(move |s: &mut State| {
                                     &mut s.ideas.playbook_dialog.as_mut().unwrap().steps[idx].title
+                                })
+                                .on_input_change(move |s: &mut State, _| {
+                                    if let Some(draft) = &mut s.ideas.playbook_dialog {
+                                        draft.steps[idx].preset_title = false;
+                                    }
                                 }),
                         )
                         .child(round(
@@ -1065,7 +1075,12 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
             .child(label(messages::desktop_idea_dialogs_duration_display(), EYEBROW, text_3()))
             .child(
                 input(&draft.duration_label, "pb-duration-label", messages::desktop_idea_dialogs_duration(), messages::desktop_idea_dialogs_seven_days())
-                    .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().duration_label),
+                    .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().duration_label)
+                    .on_input_change(|s: &mut State, _| {
+                        if let Some(draft) = &mut s.ideas.playbook_dialog {
+                            draft.preset_duration = false;
+                        }
+                    }),
             )
     };
 
@@ -1103,7 +1118,12 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                 messages::desktop_idea_dialogs_hypothesis_example_sentence(),
                 56.0,
             )
-            .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().hypothesis_template),
+            .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().hypothesis_template)
+            .on_input_change(|s: &mut State, _| {
+                if let Some(draft) = &mut s.ideas.playbook_dialog {
+                    draft.preset_hypothesis = false;
+                }
+            }),
         )
         .child(
             row()
@@ -1127,7 +1147,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .gap(6.0)
                         .child(label(messages::desktop_idea_dialogs_default_threshold(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.default_threshold, "pb-threshold", messages::desktop_idea_dialogs_default_threshold(), "z. B. >= 5 %")
+                            input(&draft.default_threshold, "pb-threshold", messages::desktop_idea_dialogs_default_threshold(), messages::desktop_idea_dialogs_threshold_example())
                                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().default_threshold),
                         ),
                 )
@@ -1158,6 +1178,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         let mut day_offset = TextEdit::default();
                         day_offset.text = day;
                         pb.steps.push(PlaybookStepDraft {
+                            preset_title: false,
                             title: TextEdit::default(),
                             weight: "easy",
                             default_assignee: "agent",

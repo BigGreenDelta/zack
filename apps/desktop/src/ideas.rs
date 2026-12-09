@@ -313,6 +313,7 @@ pub struct ConcludeExpDraft {
 #[derive(Clone, Debug)]
 pub struct PlaybookStepDraft {
     pub title: TextEdit,
+    pub preset_title: bool,
     pub weight: &'static str,
     pub default_assignee: &'static str,
     pub day_offset: TextEdit,
@@ -321,6 +322,8 @@ pub struct PlaybookStepDraft {
 #[derive(Clone, Debug)]
 pub struct PlaybookDraft {
     pub id: DraftId,
+    pub preset_hypothesis: bool,
+    pub preset_duration: bool,
     pub editing_slug: Option<String>,
     pub built_in: bool,
     pub name: TextEdit,
@@ -349,6 +352,7 @@ impl PlaybookDraft {
                 .iter()
                 .map(|s| PlaybookStepDraft {
                     title: edit_of(&s.title),
+                    preset_title: false,
                     weight: match s.weight.as_str() {
                         "hard" => "hard",
                         "big" => "big",
@@ -363,7 +367,8 @@ impl PlaybookDraft {
                 })
                 .collect(),
             None => vec![PlaybookStepDraft {
-                title: edit_of(messages::desktop_ideas_first_step()),
+                title: edit_of(""),
+                preset_title: true,
                 weight: "easy",
                 default_assignee: "agent",
                 day_offset: edit_of("0"),
@@ -372,15 +377,17 @@ impl PlaybookDraft {
         Self {
             id: DraftId::default(),
             editing_slug: item.map(|p| p.slug.clone()),
+            preset_hypothesis: item.is_none(),
+            preset_duration: item.is_none(),
             built_in: item.is_some_and(|p| p.built_in),
             name: edit_of(item.map_or("", |p| p.name.as_str())),
             slug: edit_of(item.map_or("", |p| p.slug.as_str())),
             when_to_use: edit_of(item.map_or("", |p| p.when_to_use.as_str())),
-            hypothesis_template: edit_of(item.map_or(messages::desktop_ideas_hypothesis_example_sentence(), |p| p.hypothesis_template.as_str())),
+            hypothesis_template: edit_of(item.map_or("", |p| p.hypothesis_template.as_str())),
             metric: edit_of(item.map_or("", |p| p.metric.as_str())),
             default_threshold: edit_of(item.map_or("", |p| p.default_threshold.as_str())),
             typical_duration_days: edit_of(&item.map_or(7, |p| p.typical_duration_days).to_string()),
-            duration_label: edit_of(item.map_or(messages::desktop_ideas_seven_days(), |p| p.duration_label.as_str())),
+            duration_label: edit_of(item.map_or("", |p| p.duration_label.as_str())),
             notice: edit_of(item.and_then(|p| p.notice.as_deref()).unwrap_or("")),
             steps,
             error: None,
@@ -1702,7 +1709,11 @@ impl State {
         };
         let name = draft.name.text.trim().to_string();
         let when_to_use = draft.when_to_use.text.trim().to_string();
-        let hyp = draft.hypothesis_template.text.trim().to_string();
+        let hyp = if draft.preset_hypothesis {
+            messages::desktop_ideas_hypothesis_example_sentence_in(crate::i18n::Lang::De)
+        } else {
+            draft.hypothesis_template.text.trim()
+        }.to_string();
         let metric = draft.metric.text.trim().to_string();
         let threshold = draft.default_threshold.text.trim().to_string();
         if name.is_empty() || when_to_use.is_empty() || hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
@@ -1712,7 +1723,13 @@ impl State {
         let days = draft.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180);
         let duration_label = {
             let s = draft.duration_label.text.trim();
-            if s.is_empty() { messages::desktop_ideas_days_duration_in(crate::i18n::Lang::De, days as i64) } else { s.to_owned() }
+            if draft.preset_duration {
+                messages::desktop_ideas_seven_days_in(crate::i18n::Lang::De).to_string()
+            } else if s.is_empty() {
+                messages::desktop_ideas_days_duration_in(crate::i18n::Lang::De, days as i64)
+            } else {
+                s.to_owned()
+            }
         };
         let notice = {
             let s = draft.notice.text.trim();
@@ -1721,13 +1738,22 @@ impl State {
         let steps: Vec<PlaybookStep> = draft
             .steps
             .iter()
-            .filter(|s| !s.title.text.trim().is_empty())
-            .map(|s| PlaybookStep {
-                title: s.title.text.trim().chars().take(100).collect(),
-                body: None,
-                weight: s.weight.into(),
-                default_assignee: s.default_assignee.into(),
-                day_offset: s.day_offset.text.trim().parse::<u32>().unwrap_or(0).min(90),
+            .filter_map(|s| {
+                let title = if s.preset_title {
+                    messages::desktop_ideas_first_step_in(crate::i18n::Lang::De)
+                } else {
+                    s.title.text.trim()
+                };
+                if title.is_empty() {
+                    return None;
+                }
+                Some(PlaybookStep {
+                    title: title.chars().take(100).collect(),
+                    body: None,
+                    weight: s.weight.into(),
+                    default_assignee: s.default_assignee.into(),
+                    day_offset: s.day_offset.text.trim().parse::<u32>().unwrap_or(0).min(90),
+                })
             })
             .collect();
         if steps.is_empty() {

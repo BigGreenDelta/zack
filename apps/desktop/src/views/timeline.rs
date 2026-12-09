@@ -509,7 +509,7 @@ fn gap(newer: DateTime<Utc>, older: DateTime<Utc>, zoom: u8, hidden: usize) -> O
         text.push(messages::desktop_timeline_days_without_entries(days.round() as i64));
     }
     if hidden > 0 {
-        text.push(format!("{hidden} ausgeblendet"));
+        text.push(messages::desktop_timeline_hidden_entries(hidden));
     }
     Some(
         row()

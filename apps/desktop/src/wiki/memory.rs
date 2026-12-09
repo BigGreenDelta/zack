@@ -771,7 +771,7 @@ impl State {
             "accept_all" => messages::desktop_wiki_core_all_applied(title),
             "reject_all" => messages::desktop_wiki_core_all_discarded(title),
             "accept" => messages::desktop_wiki_core_applied().into(),
-            "reject" => "Verworfen.".into(),
+            "reject" => messages::desktop_wiki_core_discarded().into(),
             _ => messages::desktop_wiki_core_edited_and_applied().into(),
         };
         if let Some(entry) = entry {

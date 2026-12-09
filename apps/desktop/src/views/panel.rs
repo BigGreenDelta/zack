@@ -579,7 +579,7 @@ fn answers(state: &State, task: &Task) -> Option<El> {
                 .gap(8.0)
                 .center_y()
                 .child(icon(&icons::CHECK, 14.0, minze()))
-                .child(label("Antwort:", META, text_2()))
+                .child(label(messages::desktop_task_detail_answer_label(), META, text_2()))
                 .child(label(answer, STRONG, minze())),
         );
     }
