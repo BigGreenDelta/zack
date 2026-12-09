@@ -21,7 +21,7 @@ it("serves agents text by default and browsers the app", async () => {
     expect(response.headers.get("content-type")).toContain("text/plain");
     const text = await response.text();
     expect(text).toContain("zack connect --url https://zack.example.test");
-    expect(text).toContain("connect --resume");
+    expect(text).toContain("Run the printed continuation");
     expect(text).not.toMatch(/zk_|Bearer [A-Za-z0-9]/);
   }
 });
@@ -38,7 +38,7 @@ it("gives a browser, signed in or not, the same instructions and a way into the 
   expect(browser.headers.get("vary")).toContain("sec-fetch-mode");
   const page = await browser.text();
   expect(page).toContain(
-    "zack connect --url https://zack.example.test --open --wait 0 --start Z-12",
+    "zack connect --url https://zack.example.test --begin --wait 0 --start Z-12",
   );
   expect(page).toContain('href="https://zack.example.test/agents"');
   expect(page).not.toMatch(/<script/i);

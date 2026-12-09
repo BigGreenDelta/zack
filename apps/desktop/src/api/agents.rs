@@ -355,7 +355,7 @@ pub struct Invitations {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentsPage {
-    Prompt,
+    Prompt(crate::i18n::Lang),
     Setup,
     Recent,
     Tokens(Option<String>),
@@ -412,7 +412,6 @@ pub enum AgentsEdit {
     Invite { email: String, name: Option<String>, language: String },
     InviteResend(String),
     InviteWithdraw(String),
-    /// `connection.pair`: a fresh single-use connect prompt.
     /// `connection.decide` for a code an agent showed.
     Decide {
         code: String,
@@ -441,14 +440,18 @@ impl Http {
         let public = |path| {
             self.client
                 .get(format!("{}{path}", self.config.url))
-                .header(reqwest::header::ACCEPT_LANGUAGE, crate::i18n::lang().code())
                 .send()
                 .and_then(reqwest::blocking::Response::error_for_status)
                 .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))
         };
         Ok(match page {
-            AgentsPage::Prompt => {
-                let body: Value = public("/api/v1/onboarding.prompt")?
+            AgentsPage::Prompt(language) => {
+                let body: Value = self.client
+                    .get(format!("{}/api/v1/onboarding.prompt", self.config.url))
+                    .header(reqwest::header::ACCEPT_LANGUAGE, language.code())
+                    .send()
+                    .and_then(reqwest::blocking::Response::error_for_status)
+                    .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))?
                     .json()
                     .map_err(|_| ApiError::local("Der Prompt konnte nicht geladen werden."))?;
                 let prompt = body

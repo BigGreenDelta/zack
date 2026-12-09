@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -14,10 +15,12 @@ import {
   normalizeUrl,
   type OAuthTokens,
   type Pending,
+  ProfileBusy,
   profile,
   RemoteError,
   readProfile,
   storeTokens,
+  withProfileLock,
   writeProfile,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
@@ -155,9 +158,13 @@ const form = (values: Record<string, string>) => ({
 });
 
 /** One OAuth client per installation; reused for reconnects to the same host. */
-async function clientFor(url: string, name: string) {
+async function clientFor(url: string, name: string, reuse: boolean) {
   const saved = await readProfile();
-  if (saved.url === url && (saved.oauth?.clientId || saved.pending?.clientId))
+  if (
+    reuse &&
+    saved.url === url &&
+    (saved.oauth?.clientId || saved.pending?.clientId)
+  )
     return (saved.oauth?.clientId ?? saved.pending?.clientId) as string;
   const response = await fetchApi(url, "/api/auth/oauth2/register", {
     method: "POST",
@@ -181,8 +188,23 @@ async function clientFor(url: string, name: string) {
   return body.client_id as string;
 }
 
-async function startDevice(url: string, name: string, level: Level) {
-  const clientId = await clientFor(url, name);
+async function startDevice(
+  url: string,
+  name: string,
+  level: Level,
+  profileData: Awaited<ReturnType<typeof readProfile>>,
+  bound: boolean,
+) {
+  // A late approval can still reach the server until it expires. A new
+  // client and display name keep it from replacing this request's grant.
+  const replacesLiveRequest =
+    profileData.url === url &&
+    !!profileData.pending &&
+    profileData.pending.expiresAt > Date.now();
+  const clientName = replacesLiveRequest
+    ? `${name.slice(0, 68)} · ${randomBytes(3).toString("hex")}`
+    : name;
+  const clientId = await clientFor(url, clientName, !replacesLiveRequest);
   const response = await fetchApi(
     url,
     "/api/auth/device/code",
@@ -206,10 +228,10 @@ async function startDevice(url: string, name: string, level: Level) {
     verificationUri: body.verification_uri_complete ?? body.verification_uri,
     expiresAt: Date.now() + Number(body.expires_in ?? 600) * 1000,
     interval: Number(body.interval ?? 5),
+    bound,
   };
-  const saved = await readProfile();
   await writeProfile({
-    ...(saved.url === url ? saved : {}),
+    ...(profileData.url === url ? profileData : {}),
     url,
     name,
     pending,
@@ -220,17 +242,20 @@ async function startDevice(url: string, name: string, level: Level) {
 type Poll =
   | { state: "approved"; tokens: OAuthTokens }
   | { state: "pending" | "denied" | "expired" };
-async function poll(url: string, pending: Pending): Promise<Poll> {
-  const response = await fetchApi(
-    url,
-    "/api/auth/oauth2/token",
-    form({
+async function poll(
+  url: string,
+  pending: Pending,
+  signal: AbortSignal,
+): Promise<Poll> {
+  const response = await fetchApi(url, "/api/auth/oauth2/token", {
+    ...form({
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: pending.deviceCode,
       client_id: pending.clientId,
       resource: `${url}/mcp`,
     }),
-  );
+    signal,
+  });
   if (response.ok) {
     const body = await response.json();
     return {
@@ -264,10 +289,11 @@ export type LoginResult =
       link: string;
       code: string;
       expiresAt: string;
-      fresh: boolean;
+      origin: string;
     }
   | { state: "expired" }
-  | { state: "declined" };
+  | { state: "declined" }
+  | { state: "superseded" };
 type Actor = {
   handle: string;
   name?: string;
@@ -284,8 +310,12 @@ export class PairingRefused extends Error {}
  * installation's connection: one request, no browser, nothing to type.
  * Never retried: a second use of a code ends the first connection.
  */
-async function pairWithCode(url: string, code: string, name: string) {
-  const saved = await readProfile();
+async function pairWithCode(
+  url: string,
+  code: string,
+  name: string,
+  saved: Awaited<ReturnType<typeof readProfile>>,
+) {
   const same = saved.url === url;
   const response = await fetchApi(url, "/api/v1/pair", {
     method: "POST",
@@ -331,7 +361,8 @@ export async function login(options: {
   printFirst?: boolean;
   restart?: boolean;
   /** Only redeem the saved request. Never create a replacement. */
-  resume?: boolean;
+  resume?: string;
+  begin?: boolean;
   onPending?: (pending: Pending, fresh: boolean) => Promise<void>;
   /** Remembered until the approval: where to start, what it can do. */
   start?: string;
@@ -339,6 +370,20 @@ export async function login(options: {
   /** A pairing code from a copied prompt: connect without any approval step. */
   code?: string;
 }): Promise<LoginResult> {
+  // Explicit CLI options also apply to credential checks and the MCP self-check.
+  if (options.url) process.env.ZACK_URL = options.url;
+  if (options.resume) {
+    // The printed continuation always names its profile and origin. An
+    // environment variable cannot substitute a different installation.
+    if (!options.url) throw new Usage("--resume also needs the printed --url.");
+    const saved = await readProfile();
+    if (!saved.pending) return { state: "expired" };
+    if (saved.url !== options.url || saved.pending.userCode !== options.resume)
+      return { state: "superseded" };
+    delete process.env.ZACK_TOKEN;
+    delete process.env.ZACK_TOKEN_FILE;
+    return waitForApproval(options.url, saved.pending, options.wait);
+  }
   let saved = await readProfile();
   const url = normalizeUrl(
     options.url ?? process.env.ZACK_URL ?? saved.url ?? "",
@@ -363,86 +408,156 @@ export async function login(options: {
     existing = await currentConnection(url);
     if (!existing?.actor.connection?.id) existing = null;
   }
-  if (options.start || options.can?.length) {
-    const same = saved.url === url;
-    saved = {
-      ...(same ? saved : {}),
-      url,
-      start: options.start ?? (same ? saved.start : undefined),
-      can: [
-        ...new Set([...((same && saved.can) || []), ...(options.can ?? [])]),
-      ],
-    };
-    await writeProfile(saved);
-  }
-  let pending = saved.url === url ? saved.pending : undefined;
-  if (existing && !options.restart && !(options.resume && pending))
+  if (existing && !options.restart) {
+    if (options.start || options.can?.length)
+      await withProfileLock(async () => {
+        await writeConnectOptions(await readProfile(), url, options);
+      });
     return { ...existing, already: true };
-  let fresh = false;
-  if (!options.resume && pending && pending.expiresAt <= Date.now())
-    pending = undefined;
-  if (options.code || (!pending && !options.resume)) {
+  }
+
+  const pendingRequest = await withProfileLock(async () => {
+    saved = await readProfile();
+    saved = await writeConnectOptions(saved, url, options);
+    const pending = saved.url === url ? saved.pending : undefined;
+    if (
+      !options.code &&
+      !options.restart &&
+      !options.begin &&
+      pending &&
+      pending.expiresAt > Date.now()
+    ) {
+      // Preserve the two-call sequence for older prompts using bare connect.
+      // A request started with --begin or --new must be named explicitly.
+      return { pending, fresh: false, pendingOnly: pending.bound === true };
+    }
+
     const installed = runningHarness()
       ? []
       : await detectHarnesses().catch(() => []);
     const harness =
       runningHarness() ?? (installed.length === 1 ? installed[0] : null);
+    const profileName = profile();
     const name =
       options.name ??
-      `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}`;
-    if (options.code) return pairWithCode(url, options.code, name);
-    pending = await startDevice(url, name, options.level ?? "work");
-    fresh = true;
-  }
-  if (!pending) return { state: "expired" };
-  const deviceCode = pending.deviceCode;
-  const clearPending = async () => {
-    const latest = await readProfile();
-    if (latest.pending?.deviceCode === deviceCode)
-      await writeProfile({ ...latest, pending: undefined });
+      `${harness ? harnessNames[harness] : "Zack CLI"} auf ${hostname().split(".")[0]}${profileName === "default" ? "" : ` · ${profileName}`}`.slice(
+        0,
+        80,
+      );
+    if (options.code) return pairWithCode(url, options.code, name, saved);
+    return {
+      pending: await startDevice(
+        url,
+        name,
+        options.level ?? "work",
+        saved,
+        !!(options.begin || options.restart),
+      ),
+      fresh: true,
+      pendingOnly: !!options.printFirst || options.wait === 0,
+    };
+  });
+
+  if ("state" in pendingRequest) return pendingRequest;
+  const { pending, fresh, pendingOnly } = pendingRequest;
+  await options.onPending?.(pending, fresh);
+  return pendingOnly
+    ? waitingFor(url, pending)
+    : waitForApproval(url, pending, options.wait, fresh);
+}
+
+async function writeConnectOptions(
+  saved: Awaited<ReturnType<typeof readProfile>>,
+  url: string,
+  options: { start?: string; can?: string[] },
+) {
+  if (!options.start && !options.can?.length) return saved;
+  const same = saved.url === url;
+  // Switching origins is committed when the new device request is saved.
+  const next = {
+    ...(same ? saved : {}),
+    url,
+    start: options.start ?? (same ? saved.start : undefined),
+    can: [...new Set([...((same && saved.can) || []), ...(options.can ?? [])])],
   };
-  if (Date.now() < pending.expiresAt) await options.onPending?.(pending, fresh);
-  const deadline = Math.min(
-    Date.now() + options.wait * 1000,
-    pending.expiresAt,
-  );
-  const interval = pending.interval * 1000;
-  for (;;) {
-    if (Date.now() >= pending.expiresAt) {
-      await clearPending();
-      return { state: "expired" };
-    }
-    if (!fresh) {
-      const result = await poll(url, pending);
-      if (result.state === "approved") {
-        await storeTokens(await readProfile(), pending.clientId, result.tokens);
-        const connected = await currentConnection(url);
-        if (!connected)
-          throw new Error(
-            "Zack approved the connection but rejected its token.",
-          );
-        return connected;
-      }
-      if (result.state !== "pending") {
-        await clearPending();
-        return { state: result.state === "denied" ? "declined" : "expired" };
-      }
-    }
-    if (fresh && options.printFirst) break;
-    const now = Date.now();
-    const nextPoll = Math.min(now + interval, pending.expiresAt);
-    if (nextPoll > deadline) break;
-    const delay = Math.max(0, nextPoll - now);
-    fresh = false;
-    await new Promise((resolve) => setTimeout(resolve, delay));
-  }
+  if (same) await writeProfile(next);
+  return next;
+}
+
+function waitingFor(origin: string, pending: Pending): LoginResult {
   return {
     state: "pending",
     link: pending.verificationUri,
-    code: `${pending.userCode.slice(0, 4)}-${pending.userCode.slice(4)}`,
+    code: pending.userCode,
     expiresAt: new Date(pending.expiresAt).toISOString(),
-    fresh,
+    origin,
   };
+}
+
+async function waitForApproval(
+  url: string,
+  pending: Pending,
+  wait: number,
+  fresh = false,
+): Promise<LoginResult> {
+  const deadline = Math.min(
+    Date.now() + (wait === 0 ? 5_000 : wait * 1_000),
+    pending.expiresAt,
+  );
+  for (;;) {
+    const now = Date.now();
+    const nextPoll = Math.min(
+      now + pending.interval * 1_000,
+      pending.expiresAt,
+    );
+    if (fresh && nextPoll > deadline) return waitingFor(url, pending);
+    if (fresh) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.max(0, nextPoll - now)),
+      );
+    }
+    const result = await withProfileLock(async () => {
+      const current = await readProfile();
+      if (!current.pending) return { state: "expired" } as const;
+      if (
+        current.url !== url ||
+        current.pending.deviceCode !== pending.deviceCode
+      )
+        return { state: "superseded" } as const;
+      if (Date.now() >= pending.expiresAt) {
+        await writeProfile({ ...current, pending: undefined });
+        return { state: "expired" } as const;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { state: "pending" } as const;
+      const signal = AbortSignal.timeout(Math.min(remaining, 15_000));
+      const polled = await poll(url, pending, signal).catch(
+        (error: unknown) => {
+          if (signal.aborted) return { state: "pending" } as const;
+          throw error;
+        },
+      );
+      if (polled.state === "approved")
+        await storeTokens(current, pending.clientId, polled.tokens);
+      else if (polled.state !== "pending")
+        await writeProfile({ ...current, pending: undefined });
+      return polled;
+    }, deadline).catch((error: unknown) => {
+      if (error instanceof ProfileBusy) return { state: "pending" } as const;
+      throw error;
+    });
+    if (result.state === "approved") {
+      const connected = await currentConnection(url);
+      if (!connected)
+        throw new Error("Zack approved the connection but rejected its token.");
+      return connected;
+    }
+    if (result.state === "superseded") return { state: "superseded" };
+    if (result.state !== "pending")
+      return { state: result.state === "denied" ? "declined" : "expired" };
+    if (wait === 0) return waitingFor(url, pending);
+    fresh = true;
+  }
 }
 
 async function currentConnection(
@@ -789,8 +904,8 @@ export const connectFlags = (args: string[]) => {
     level?: Level;
     wait?: number;
     restart: boolean;
-    resume?: boolean;
-    open?: boolean;
+    resume?: string;
+    begin?: boolean;
     start?: string;
     can: string[];
     code?: string;
@@ -830,8 +945,12 @@ export const connectFlags = (args: string[]) => {
         "Pass the code as ZACK_PAIRING_CODE=zp_… before the command, so it stays out of process arguments.",
       );
     else if (flag === "--new") options.restart = true;
-    else if (flag === "--resume") options.resume = true;
-    else if (flag === "--open") options.open = true;
+    else if (flag === "--resume") {
+      const code = value().replaceAll("-", "").toUpperCase();
+      if (!/^[A-Z0-9]{8}$/.test(code))
+        throw new Usage("--resume needs the approval code printed by Zack.");
+      options.resume = code;
+    } else if (flag === "--begin") options.begin = true;
     else if (flag === "--no-runner") options.runner = false;
     else throw new Usage(`Unknown option ${flag}.`);
   }
@@ -848,7 +967,12 @@ export const connectFlags = (args: string[]) => {
       );
     options.code = found;
   }
-  if (options.resume && (options.restart || options.code))
-    throw new Usage("--resume only continues an existing browser approval.");
+  if (
+    options.resume &&
+    (options.restart || options.begin || options.code || !options.url)
+  )
+    throw new Usage(
+      "--resume needs the printed --url and cannot start a new approval.",
+    );
   return options;
 };

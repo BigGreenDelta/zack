@@ -142,8 +142,8 @@ impl State {
     }
 
     pub fn copy_connect_prompt(&mut self, tx: &mut Tx) {
-        let Some(Ok(prompt)) = &self.agents.prompt else { return };
-        tx.copy_then(prompt.clone(), |s: &mut State, result, tx| {
+        let Some(prompt) = self.connect_prompt() else { return };
+        tx.copy_then(prompt.to_owned(), |s: &mut State, result, tx| {
             if result.is_ok() {
                 let clock = tx.clock();
                 let at = clock + 1.6;
@@ -418,7 +418,7 @@ pub fn hero(state: &State) -> El {
         .press_on_return()
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
         .press_scale(0.965)
-        .disabled(!matches!(&state.agents.prompt, Some(Ok(_))))
+        .disabled(state.connect_prompt().is_none())
         .on_press_tx(State::copy_connect_prompt)
         .child(label(caption, STRONG, on_chrome()));
     let reauth = connect.reauth.map(|sentence| {

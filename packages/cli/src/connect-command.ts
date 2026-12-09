@@ -7,7 +7,6 @@ import {
   login,
   PairingRefused,
 } from "./connect.ts";
-import { openBrowser } from "./local.ts";
 import { manualText } from "./standing-block.ts";
 
 const accessText: Record<string, string> = {
@@ -20,6 +19,7 @@ const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString("de-DE", {
     hour: "2-digit",
     minute: "2-digit",
+    timeZoneName: "short",
   });
 
 /**
@@ -34,9 +34,7 @@ export async function connectCommand(
   json: boolean,
 ) {
   const tty = !!process.stdout.isTTY && !!process.stdin.isTTY;
-  const followup = `zack ${command} --resume${flags.runner ? "" : " --no-runner"}`;
   let result: Awaited<ReturnType<typeof login>>;
-  let browserOpened = false;
   try {
     result = await login({
       ...flags,
@@ -44,25 +42,7 @@ export async function connectCommand(
       // A buffered shell must exit before its caller can show the link.
       printFirst: !tty && flags.wait === undefined,
       async onPending(pending, fresh) {
-        if (
-          !flags.resume &&
-          flags.open &&
-          !json &&
-          !process.env.SSH_CONNECTION &&
-          (process.platform !== "linux" ||
-            process.env.DISPLAY ||
-            process.env.WAYLAND_DISPLAY)
-        ) {
-          // Only hand an HTTP(S) URL to the operating system.
-          const link = URL.parse(pending.verificationUri);
-          if (link && ["http:", "https:"].includes(link.protocol)) {
-            browserOpened = await openBrowser(link.href, 2_000).then(
-              () => true,
-              () => false,
-            );
-          }
-        }
-        if (tty && !json && (fresh || !flags.resume))
+        if (tty && !json && fresh)
           process.stderr.write(
             `Open this link to approve the connection:\n  ${pending.verificationUri}\n`,
           );
@@ -89,11 +69,17 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
     process.exitCode = 2;
     return;
   }
-  if (result.state === "expired" || result.state === "declined") {
+  if (
+    result.state === "expired" ||
+    result.state === "declined" ||
+    result.state === "superseded"
+  ) {
     const message =
       result.state === "expired"
         ? "The Zack approval link expired or is no longer available. Paste the setup prompt again for a new link."
-        : "The Zack connection was declined.";
+        : result.state === "superseded"
+          ? "This Zack approval does not match the request saved in this profile. Use the link from a fresh setup, or choose another profile for a parallel connection."
+          : "The Zack connection was declined.";
     console.log(
       json
         ? JSON.stringify({
@@ -108,6 +94,7 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
     return;
   }
   if (result.state === "pending") {
+    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${flags.runner ? "" : " --no-runner"}`;
     const message = flags.resume
       ? "Still waiting for Zack approval."
       : `Approve the connection in Zack: ${result.link}`;
@@ -126,7 +113,7 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
       );
     else
       console.log(`${message}
-${browserOpened ? "Opened the approval page in a browser. " : ""}Valid until ${clock(result.expiresAt)}.
+Valid until ${clock(result.expiresAt)}.
 Show the link in a progress message now, then run \`${followup}\` immediately. Continue in the same turn; browser approval is the only action your human needs to take.`);
     process.exitCode = 10;
     return;
