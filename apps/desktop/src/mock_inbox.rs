@@ -332,7 +332,7 @@ pub fn stapel(mock: &mut Mock) {
         "approval": { "review": {
             "batch": "kb-1",
             "stage": "person",
-            "keys": ["LANTERN_TEST_TOKEN", "LANTERN_WEBHOOK_SECRET"],
+            "keys": ["lantern-test/LANTERN_TEST_TOKEN", "lantern-webhooks/LANTERN_WEBHOOK_SECRET"],
             "card": {
                 "agent": { "id": "scout-robin", "handle": "scout-robin", "name": "scout-robin", "kind": "agent" },
                 "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" },
@@ -387,7 +387,7 @@ pub fn stapel(mock: &mut Mock) {
     mock.data.inbox.push(row("in-380".into(), InboxKind::Assigned, Some(assigned), "claude-robin", ago(50)));
     let mut ended = row("in-e1".into(), InboxKind::KeyEnded, None, "scout-robin", ago(100));
     ended.kind_name = "key_ended".into();
-    ended.title = Some("Zugriff von @scout-robin auf LANTERN_TEST_TOKEN beendet".into());
+    ended.title = Some("Zugriff von @scout-robin auf LANTERN_TEST_TOKEN aus „lantern-test“ beendet".into());
     ended.comment = Some("Abgerufen: LANTERN_TEST_TOKEN".into());
     mock.data.inbox.push(ended);
     let mut withdrawn = row("in-w1".into(), InboxKind::Request, None, "scout-robin", ago(80));

@@ -532,7 +532,8 @@ impl State {
 
     /// O: the task behind the top card in the detail panel.
     pub fn open_card_task(&mut self, tx: &mut Tx) -> bool {
-        let Some(item) = self.card().cloned() else { return false };
+        // A burst stands for many tasks: each opens from its row in the opened card.
+        let Some(item) = self.card().cloned().filter(|item| !item.is_burst()) else { return false };
         let num = item.task.as_ref().map(|t| t.num).or_else(|| item.request.as_ref()?.task);
         match num {
             Some(num) => {

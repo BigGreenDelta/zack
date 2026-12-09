@@ -448,10 +448,11 @@ mod tests {
         assert_eq!(parts, [("lantern-test", None), ("lantern-webhooks", Some("jonas"))]);
         let labels = |state: &State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
         assert_eq!(labels(&state), ["Alle freigeben", "Ablehnen"]);
-        state.tick_key("k1", "LANTERN_WEBHOOK_SECRET");
+        // The boxes carry what the server offered (collection/NAME) and go back as they came.
+        state.tick_key("k1", "lantern-webhooks/LANTERN_WEBHOOK_SECRET");
         assert_eq!(labels(&state), ["1 von 2 freigeben", "Ablehnen"]);
         let (choices, fields) = state.request_choices(&card);
-        assert!(matches!(&choices[0].reply, requests::Reply::Keys(keys) if keys == &["LANTERN_TEST_TOKEN".to_string()]));
+        assert!(matches!(&choices[0].reply, requests::Reply::Keys(keys) if keys == &["lantern-test/LANTERN_TEST_TOKEN".to_string()]));
         assert_eq!(fields, [Field::Decline]);
         // Declined with a message instead: the note goes with it.
         assert!(state.request_field(Some(Field::Decline), &mut tx));

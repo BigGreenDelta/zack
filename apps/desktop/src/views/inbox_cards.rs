@@ -568,47 +568,52 @@ fn burst_body(state: &State, item: &InboxItem, interactive: bool, open: bool) ->
     body
 }
 
-/// A key request: every key with its collection, ticked to approve, and when it applies.
+/// A key request: the keys grouped by collection, each group with when it starts to apply,
+/// ticked to approve (the web's `keyGroups`); then what else was decided (another person's
+/// consent, the computer, the task). A box's value is what the server offered: `collection/NAME`,
+/// or a bare name on cards from before collections.
 pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El> {
     let (review, card) = crate::card::key_card(item)?;
     let request = item.request.as_ref()?.id.clone();
     let off = state.inbox_ui.unticked.get(&request).map_or(&[][..], Vec::as_slice);
-    let mut body = col().key("key-review").w_full().gap(8.0);
+    let mut list = col().key("key-review").w_full().gap(2.0).px(8.0).py(6.0).radius(12.0).fill(shade(0.2)).border(1.0, line());
+    for group in requests::key_groups(card, &review.keys) {
+        let when = group.part.map(|part| match &part.next {
+            None => ("gilt sofort".to_string(), strom()),
+            Some(next) => (format!("gilt, wenn auch {} zustimmt", next.name), text_2()),
+        });
+        let mut heading = row().key(format!("key-group-{}", group.heading)).w_full().gap(8.0).pt(4.0).center_y()
+            .child(label(&group.heading, META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate());
+        if let Some((when, tone)) = when {
+            heading = heading.child(label(when, META, tone));
+        }
+        list = list.child(heading);
+        for (value, name) in group.choices {
+            let checked = !off.contains(&value);
+            let line = row().key(format!("key-row-{value}")).w_full().gap(8.0).center_y();
+            list = list.child(if interactive {
+                let request = request.clone();
+                let tick = value.clone();
+                line.child(super::time::checkbox(&format!("key-tick-{value}"), &name, checked, move |s, _| {
+                    s.tick_key(&request, &tick)
+                }))
+            } else {
+                line.child(label(format!("{} {name}", if checked { "☑" } else { "☐" }), BODY, text_1()).px(6.0).h(32.0).center_y())
+            });
+        }
+    }
+    let mut body = col().w_full().gap(8.0).child(list);
+    let collections: Vec<String> = card.items.iter().map(requests::collection_heading).collect();
     for (name, value) in requests::key_facts(card) {
+        // The collections are the groups above.
+        if collections.contains(&name) {
+            continue;
+        }
         body = body.child(
             row().w_full().gap(8.0)
-                .child(label(name, META_STRONG, text_2()).w(96.0))
+                .child(label(name, META_STRONG, text_2()).w(120.0))
                 .child(label(value, BODY, text_1()).grow(1.0).min_w(0.0).wrap()),
         );
-    }
-    for part in &card.items {
-        let when = match &part.next {
-            None => "gilt sofort nach deiner Freigabe".to_string(),
-            Some(next) => format!("gilt, wenn auch @{} freigibt", next.handle),
-        };
-        let collection = if part.personal { "Deine eigenen Schlüssel".to_string() } else { part.bundle.clone() };
-        let mut group = col().key(format!("key-part-{}", part.bundle)).w_full().gap(2.0).px(12.0).py(8.0).radius(12.0)
-            .fill(shade(0.2)).border(1.0, line())
-            .child(
-                row().w_full().gap(8.0).center_y()
-                    .child(label(collection, STRONG, text_1()).grow(1.0).min_w(0.0).truncate())
-                    .child(label(when, META, text_2())),
-            );
-        if !part.purpose.trim().is_empty() {
-            group = group.child(label(&part.purpose, META, text_2()).w_full().wrap());
-        }
-        for key in part.keys.iter().filter(|k| review.keys.contains(k)) {
-            let checked = !off.contains(key);
-            if interactive {
-                let (request, key_name) = (request.clone(), key.clone());
-                group = group.child(super::time::checkbox(&format!("key-tick-{key}"), key, checked, move |s, _| {
-                    s.tick_key(&request, &key_name)
-                }));
-            } else {
-                group = group.child(label(format!("{} {key}", if checked { "☑" } else { "☐" }), BODY, text_1()));
-            }
-        }
-        body = body.child(group);
     }
     Some(body)
 }
@@ -990,10 +995,11 @@ pub mod scenes {
         state.model.show(Screen::Inbox);
     }
 
-    /// The agent's question on top: Mara's card, a person's, comes first and is put back.
+    /// The agent's question on top: the people's cards (Mara's, Jonas's) come first and are
+    /// put back.
     pub fn question(state: &mut State) {
         team(state);
-        if let Some(id) = state.card().filter(|c| c.from.as_deref() == Some("mara")).map(|c| c.id.clone()) {
+        while let Some(id) = state.card().filter(|c| c.id != "in-r1").map(|c| c.id.clone()) {
             state.model.skip(&id);
         }
     }

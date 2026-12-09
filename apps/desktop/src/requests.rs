@@ -548,11 +548,78 @@ fn key_agent(item: &InboxItem) -> String {
     }
 }
 
+/// Where a key lives, in words: „praxis“, or someone's own keys.
+fn collection_words(part: &KeyPart) -> String {
+    if part.personal { format!("den eigenen von {}", part.owner.name) } else { format!("„{}“", part.bundle) }
+}
+
+/// A collection's heading on the card: "Sammlung praxis", or "Robins eigene Schlüssel".
+pub fn collection_heading(part: &KeyPart) -> String {
+    if part.personal { format!("{}s eigene Schlüssel", part.owner.name) } else { format!("Sammlung {}", part.bundle) }
+}
+
+/// Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“ und SPEECH_KEY aus …".
+fn from_collections(parts: &[(&KeyPart, Vec<String>)]) -> String {
+    parts
+        .iter()
+        .filter(|(_, keys)| !keys.is_empty())
+        .map(|(part, keys)| format!("{} aus {}", list_names(keys), collection_words(part)))
+        .collect::<Vec<_>>()
+        .join(" und ")
+}
+
+/// The value the server offered for a key of a collection: `collection/NAME` since keys are
+/// named per collection, a bare name on cards from before. `None` when it offered neither.
+pub fn offered(part: &KeyPart, key: &str, offered: &[String]) -> Option<String> {
+    [format!("{}/{key}", part.bundle), key.to_string()].into_iter().find(|value| offered.contains(value))
+}
+
+/// The checkboxes of a key request, one group per collection (the web's `keyGroups`). Each
+/// box is `(value, label)`: the value goes back to the server as it came, the label is the
+/// name. Anything offered that the card does not explain stays visible under "Weitere".
+pub struct KeyGroup<'a> {
+    pub heading: String,
+    /// The collection, or `None` for the "Weitere" group.
+    pub part: Option<&'a KeyPart>,
+    pub choices: Vec<(String, String)>,
+}
+
+pub fn key_groups<'a>(card: &'a KeyCard, offered_values: &[String]) -> Vec<KeyGroup<'a>> {
+    let mut groups: Vec<KeyGroup> = card
+        .items
+        .iter()
+        .map(|part| KeyGroup {
+            heading: collection_heading(part),
+            part: Some(part),
+            choices: part
+                .keys
+                .iter()
+                .filter_map(|key| offered(part, key, offered_values).map(|value| (value, key.clone())))
+                .collect(),
+        })
+        .collect();
+    let placed: Vec<&String> = groups.iter().flat_map(|g| g.choices.iter().map(|(value, _)| value)).collect();
+    let rest: Vec<(String, String)> =
+        offered_values.iter().filter(|v| !placed.contains(v)).map(|v| (v.clone(), v.clone())).collect();
+    if !rest.is_empty() {
+        groups.push(KeyGroup { heading: "Weitere".into(), part: None, choices: rest });
+    }
+    groups.retain(|g| !g.choices.is_empty());
+    groups
+}
+
 /// The key request's sentence, short for the card title (the web's `keySentence`, short):
-/// "@funke möchte SPEECH_KEY und SEARCH_KEY nutzen."
+/// "@funke möchte SPEECH_KEY aus „praxis“ nutzen.", "@funke möchte 3 Schlüssel aus „praxis“ nutzen."
 pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     let all: Vec<String> = card.items.iter().flat_map(|part| part.keys.clone()).collect();
-    let keys = if all.len() > 2 { format!("{} Schlüssel", all.len()) } else { list_names(&all) };
+    let keys = if all.len() > 2 {
+        match card.items.as_slice() {
+            [only] => format!("{} Schlüssel aus {}", all.len(), collection_words(only)),
+            _ => format!("{} Schlüssel", all.len()),
+        }
+    } else {
+        from_collections(&card.items.iter().map(|part| (part, part.keys.clone())).collect::<Vec<_>>())
+    };
     if card.agent.kind != "agent" {
         return if card.person.id == me {
             format!("Du möchtest {keys} nutzen.")
@@ -564,21 +631,35 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
 }
 
 /// When each ticked key starts to apply (the web's `keyTiming`): at this approval for keys
-/// this person decides alone, after the collection owner's for the others.
+/// this person decides alone, after the collection owner's for the others. `ticked` holds the
+/// values as offered (`collection/NAME`, or bare names on cards from before collections).
 pub fn key_timing(card: &KeyCard, ticked: &[String]) -> String {
     let time = minutes_text(card.minutes);
-    let chosen = |keys: &[String]| keys.iter().filter(|k| ticked.contains(k)).cloned().collect::<Vec<_>>();
-    let now: Vec<String> = card.items.iter().filter(|part| part.next.is_none()).flat_map(|part| chosen(&part.keys)).collect();
-    let mut later: Vec<(String, Vec<String>)> = Vec::new();
+    let chosen = |part: &KeyPart| -> Vec<String> {
+        part.keys
+            .iter()
+            .filter(|k| ticked.contains(&format!("{}/{k}", part.bundle)) || ticked.contains(k))
+            .cloned()
+            .collect()
+    };
+    // Several collections on one card: say which key comes from where.
+    let named = |parts: &[&KeyPart]| {
+        if card.items.len() > 1 {
+            from_collections(&parts.iter().map(|part| (*part, chosen(part))).collect::<Vec<_>>())
+        } else {
+            list_names(&parts.iter().flat_map(|part| chosen(part)).collect::<Vec<_>>())
+        }
+    };
+    let now: Vec<&KeyPart> = card.items.iter().filter(|part| part.next.is_none() && !chosen(part).is_empty()).collect();
+    let mut later: Vec<(String, Vec<&KeyPart>)> = Vec::new();
     for part in &card.items {
         let Some(next) = &part.next else { continue };
-        let keys = chosen(&part.keys);
-        if keys.is_empty() {
+        if chosen(part).is_empty() {
             continue;
         }
         match later.iter_mut().find(|(name, _)| *name == next.name) {
-            Some((_, list)) => list.extend(keys),
-            None => later.push((next.name.clone(), keys)),
+            Some((_, list)) => list.push(part),
+            None => later.push((next.name.clone(), vec![part])),
         }
     }
     if later.is_empty() {
@@ -590,10 +671,11 @@ pub fn key_timing(card: &KeyCard, ticked: &[String]) -> String {
     }
     let mut parts = Vec::new();
     if !now.is_empty() {
-        parts.push(format!("{} {} ab deiner Freigabe", list_names(&now), if now.len() > 1 { "gelten" } else { "gilt" }));
+        let count: usize = now.iter().map(|part| chosen(part).len()).sum();
+        parts.push(format!("{} {} ab deiner Freigabe", named(&now), if count > 1 { "gelten" } else { "gilt" }));
     }
-    for (name, keys) in &later {
-        parts.push(format!("{} erst, wenn auch {name} freigibt", list_names(keys)));
+    for (name, items) in &later {
+        parts.push(format!("{} erst, wenn auch {name} freigibt", named(items)));
     }
     format!("Je {time}: {}.", parts.join(", "))
 }
@@ -610,7 +692,7 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         facts.push(("Schon entschieden".to_string(), format!("{} hat zugestimmt{removed}.", card.person.name)));
     }
     for part in &card.items {
-        let name = if part.personal { format!("{}s eigene Schlüssel", part.owner.name) } else { part.bundle.clone() };
+        let name = collection_heading(part);
         let purpose = if !part.purpose.is_empty() && !part.personal { format!(" · {}", part.purpose) } else { String::new() };
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
@@ -1203,6 +1285,71 @@ mod tests {
             "prompt": {"harness": "codex", "machine": "m", "cwd": "/", "session": "s", "interactive": false}
         }));
         assert_eq!(prompt.state, RequestState::Unknown);
+    }
+
+    /// A key request as the server sends it, with the review's offered values: bare names from
+    /// before keys were named per collection, `collection/NAME` after.
+    fn key_request(keys: &[&str], removed: &[&str]) -> Request {
+        let who = |id: &str, name: &str, kind: &str| json!({ "id": id, "handle": id, "name": name, "kind": kind });
+        serde_json::from_value(json!({
+            "id": "k9", "state": "pending", "ownerId": "me", "deadline": "2999-01-01T00:00:00Z",
+            "question": { "question": "Schlüssel", "options": [] },
+            "approval": { "review": { "batch": "kb-9", "stage": "owner", "keys": keys, "card": {
+                "agent": who("funke", "funke", "agent"), "person": who("mara", "Mara", "human"),
+                "reason": "Rechnungen prüfen", "minutes": 60, "machine": null, "task": null,
+                "vouched": { "removed": removed },
+                "items": [
+                    { "bundle": "praxis", "purpose": "Praxis-Server", "personal": false,
+                      "keys": ["DATABASE_URL", "STRIPE_KEY"], "owner": who("me", "Robin", "human") },
+                    { "bundle": "personal", "purpose": "", "personal": true,
+                      "keys": ["SPEECH_KEY"], "owner": who("jonas", "Jonas", "human"), "next": who("jonas", "Jonas", "human") }
+                ]
+            } } }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_key_card_reads_bare_names_and_collection_names_alike() {
+        let old = key_request(&["DATABASE_URL", "STRIPE_KEY", "SPEECH_KEY"], &["EXPORT_KEY"]);
+        let new = key_request(&["praxis/DATABASE_URL", "praxis/STRIPE_KEY", "personal/SPEECH_KEY"], &["praxis/EXPORT_KEY"]);
+        for (request, offered) in [(&old, ["DATABASE_URL", "STRIPE_KEY", "SPEECH_KEY"]), (&new, ["praxis/DATABASE_URL", "praxis/STRIPE_KEY", "personal/SPEECH_KEY"])] {
+            let (review, card) = request.key_review().unwrap();
+            // One group per collection; each box goes back as the server offered it.
+            let groups: Vec<(String, Vec<(String, String)>)> =
+                key_groups(card, &review.keys).into_iter().map(|g| (g.heading, g.choices)).collect();
+            let pair = |value: &str, name: &str| (value.to_string(), name.to_string());
+            assert_eq!(groups, [
+                ("Sammlung praxis".to_string(), vec![pair(offered[0], "DATABASE_URL"), pair(offered[1], "STRIPE_KEY")]),
+                ("Jonass eigene Schlüssel".to_string(), vec![pair(offered[2], "SPEECH_KEY")]),
+            ]);
+            assert_eq!(key_sentence(card, "me"), "@funke möchte 3 Schlüssel nutzen.");
+            // When each starts to apply, per collection.
+            assert_eq!(
+                key_timing(card, &review.keys),
+                "Je 1 Stunde: DATABASE_URL und STRIPE_KEY aus „praxis“ gelten ab deiner Freigabe, SPEECH_KEY aus den eigenen von Jonas erst, wenn auch Jonas freigibt."
+            );
+            assert_eq!(key_timing(card, &[offered[0].to_string()]), "Gilt 1 Stunde ab deiner Freigabe.");
+            // Approving some sends the ticked values back unchanged.
+            let (choices, fields) = choices(request, "me", &[], &[offered[1].to_string()]);
+            assert_eq!(choices[0].label, "2 von 3 freigeben");
+            assert!(matches!(&choices[0].reply, Reply::Keys(keys) if keys == &[offered[0].to_string(), offered[2].to_string()]));
+            assert_eq!(fields, [Field::Decline]);
+            let facts = key_facts(card);
+            assert_eq!(facts[1].0, "Sammlung praxis");
+            assert!(facts[0].1.contains("EXPORT_KEY"));
+        }
+        // A value the card does not explain stays visible under its full name.
+        let mut odd = key_request(&["praxis/DATABASE_URL", "other/TOKEN"], &[]);
+        let review = odd.approval.as_mut().unwrap().review.as_mut().unwrap();
+        let card = review.card.as_ref().unwrap();
+        let groups = key_groups(card, &review.keys);
+        assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some(("Weitere", vec![("other/TOKEN".into(), "other/TOKEN".into())])));
+        // One collection, two keys: the title names where they come from.
+        let one = key_request(&["praxis/DATABASE_URL"], &[]);
+        let mut card = one.key_review().unwrap().1.clone();
+        card.items.truncate(1);
+        assert_eq!(key_sentence(&card, "me"), "@funke möchte DATABASE_URL und STRIPE_KEY aus „praxis“ nutzen.");
     }
 
     #[test]

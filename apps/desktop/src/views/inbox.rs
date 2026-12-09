@@ -221,7 +221,7 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
 
 /// The keys of the pile, as the web lists them under its card.
 fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize) -> El {
-    let mut hints = row().w_full().pt(18.0).gap(18.0).justify_center().flex_wrap();
+    let mut hints = row().w_full().pt(16.0).gap(14.0).justify_center().flex_wrap();
     if options.len() > 1 {
         hints = hints.child(shortcut(&format!("1 – {}", options.len()), "Option"));
     }
@@ -242,10 +242,10 @@ fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize) 
     if recommended {
         hints = hints.child(shortcut("D", if open { "Schließen" } else { "Details" }));
     }
-    if item.kind == InboxKind::Request && !state.request_choices(item).1.is_empty() {
-        hints = hints.child(shortcut("R", "Antworten"));
+    if let Some(field) = state.request_choices(item).1.first().filter(|_| item.kind == InboxKind::Request) {
+        hints = hints.child(shortcut("R", if *field == requests::Field::Reply { "Antworten" } else { field.caption() }));
     }
-    if item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some() {
+    if !item.is_burst() && (item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some()) {
         hints = hints.child(shortcut("O", "Öffnen"));
     }
     if state.undo.is_some() {
@@ -375,7 +375,7 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
 fn footer(state: &State, item: &InboxItem) -> El {
     let mut footer = row().w_full().gap(8.0).center_y();
     if let Some(ask) = cards::ask_line(state, item) {
-        footer = footer.child(label(ask, META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate());
+        footer = footer.child(label(ask, META_STRONG, text_2()).grow(1.0).min_w(0.0).wrap());
     } else {
         footer = footer.child(el().grow(1.0));
     }
