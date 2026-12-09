@@ -1124,6 +1124,19 @@ pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, S
 #[cfg(test)]
 mod tests {
     #[test]
+    fn notification_uses_the_recipient_language_and_preserves_the_question() {
+        use crate::i18n::Lang;
+        let item = InboxItem {
+            request: Some(Box::new(serde_json::from_value(serde_json::json!({
+                "question": { "question": "Welche Option?" }
+            })).unwrap())),
+            ..Default::default()
+        };
+        assert_eq!(notification(&item, Lang::En), ("Question for you · An agent".into(), "Welche Option?".into()));
+        assert_eq!(notification(&item, Lang::De), ("Frage an dich · Ein Agent".into(), "Welche Option?".into()));
+    }
+
+    #[test]
     fn a_partial_approval_payload_offers_no_yes() {
         let request: Request = serde_json::from_value(serde_json::json!({
             "approval": { "payload": { "kind": "send-external", "target": "", "values": [] } }
