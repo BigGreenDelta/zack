@@ -78,10 +78,15 @@ export type TaskPatch = Partial<
   selections?: string[] | null;
 };
 
+/** The latest optimistic patch of each task: only it may be rolled back. */
+const patches = new Map<number, number>();
+
 /**
  * Applies a patch to every cached copy of a task: lists drop it when it no
  * longer matches their filter, detail queries are updated in place.
- * Returns a function that restores the previous cache.
+ * Returns a function that takes back this patch while it is the task's
+ * latest: its fields, and the rows it removed. After a later patch of the
+ * same task it changes nothing and refetches the lists instead.
  */
 export function patchTaskCache(
   client: QueryClient,
@@ -89,6 +94,8 @@ export function patchTaskCache(
   patch: TaskPatch,
   me: string,
 ) {
+  const mine = (patches.get(num) ?? 0) + 1;
+  patches.set(num, mine);
   const trashedAt = patch.status === "trash" ? new Date().toISOString() : null;
   const projects =
     client.getQueryData<Project[]>(opKey("project.list", {})) ?? [];
@@ -119,8 +126,40 @@ export function patchTaskCache(
       ...patch,
       trashedAt: patch.status ? trashedAt : detail.trashedAt,
     });
+  // Only the fields this patch changed are taken back: a row or detail that
+  // still exists keeps whatever else changed since (a new title).
+  const fields = [...Object.keys(patch), "trashedAt"];
+  const undo = <T extends object>(now: T, was: T) => ({
+    ...now,
+    ...Object.fromEntries(
+      fields.map((field) => [field, was[field as keyof T]]),
+    ),
+  });
   return () => {
-    for (const [key, rows] of lists) client.setQueryData(key, rows);
-    if (detail) client.setQueryData(detailKey, detail);
+    if (patches.get(num) !== mine)
+      return void client.invalidateQueries({ queryKey: opKey("task.list") });
+    for (const [key, rows] of lists) {
+      const index = rows?.findIndex((row) => row.num === num) ?? -1;
+      const row = rows?.[index];
+      if (!rows || !row) continue;
+      client.setQueryData<TaskCard[]>(key, (now) => {
+        if (!now) return now;
+        if (now.some((other) => other.num === num))
+          return now.map((other) =>
+            other.num === num ? undo(other, row) : other,
+          );
+        // The patch took it out of this list: back after the row that
+        // preceded it, or at its old index.
+        const previous = rows[index - 1]?.num;
+        const after = now.findIndex((other) => other.num === previous);
+        const at = index === 0 ? 0 : after >= 0 ? after + 1 : index;
+        return now.toSpliced(Math.min(at, now.length), 0, row);
+      });
+    }
+    if (detail)
+      client.setQueryData<TaskDetail>(
+        detailKey,
+        (now) => now && undo(now, detail),
+      );
   };
 }
