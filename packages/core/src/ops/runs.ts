@@ -912,7 +912,7 @@ const finish = defineOp({
         });
         task = await taskForRun(ctx, run);
       }
-      requireStand(ctx, task, run.id);
+      requireStand(ctx, task, { runId: run.id });
     }
     const state = cancelled
       ? "cancelled"
