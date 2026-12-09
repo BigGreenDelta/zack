@@ -262,7 +262,15 @@ export async function createTask(
   const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on.
-  if (arrives === "blocker") await draftCeiling(ctx, assignee);
+  if (arrives === "blocker")
+    await draftCeiling(
+      ctx,
+      await draftWaitsFor(
+        ctx,
+        { assigneeId: assignee?.id ?? null, creatorId: ctx.actor.id },
+        source,
+      ),
+    );
   const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
@@ -298,17 +306,29 @@ export async function createTask(
         : null,
   });
   if (initial === "draft") {
-    const recipient = source?.draft
-      ? // An agent's extraction is reviewed by the person it works for.
-        ctx.actor.kind === "agent" && ctx.actor.ownerId
-        ? ctx.actor.ownerId
-        : ctx.actor.id
-      : await draftRecipient(ctx, task);
+    const recipient = await draftWaitsFor(ctx, task, source);
     await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);
   } else {
     await notifyAssignment(ctx, task);
   }
   return task;
+}
+
+/**
+ * Whose pile a new draft lands on; the ceiling counts that same pile. An
+ * agent's extraction is reviewed by the person it works for, whoever the
+ * draft is assigned to; any other draft goes to draftRecipient.
+ */
+async function draftWaitsFor(
+  ctx: RunContext,
+  task: Pick<Task, "assigneeId" | "creatorId">,
+  source?: { draft: boolean },
+) {
+  if (source?.draft)
+    return ctx.actor.kind === "agent" && ctx.actor.ownerId
+      ? ctx.actor.ownerId
+      : ctx.actor.id;
+  return draftRecipient(ctx, task as Task);
 }
 
 /** How many drafts one agent may leave waiting for one person. */
@@ -321,12 +341,8 @@ export const draftLimit = 10;
  * not fill it. People are never limited, and records and open work are not
  * drafts that wait.
  */
-async function draftCeiling(ctx: RunContext, assignee: Who | null) {
+async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   if (ctx.actor.kind !== "agent") return;
-  const recipientId = await draftRecipient(ctx, {
-    assigneeId: assignee?.id ?? null,
-    creatorId: ctx.actor.id,
-  } as Task);
   if (!recipientId) return;
   const taskCreator = alias(s.actor, "draft_creator");
   const taskAssignee = alias(s.actor, "draft_assignee");
