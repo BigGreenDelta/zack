@@ -45,6 +45,18 @@ pub enum Run {
     Drafts(bool, Vec<String>),
     /// A step inside a burst card: untick every draft.
     Untick,
+    /// A meeting card's answer (`meeting.*`).
+    Meeting(MeetingRun),
+}
+
+/// What a meeting card can do without its details: answer whether Zack may read the meeting,
+/// or discard every open proposal (which publishes nothing). Accepting happens only in the
+/// details, next to the full, editable list (`views::meetings::review`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeetingRun {
+    Read,
+    Skip,
+    DiscardAll,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +103,32 @@ impl CardOption {
     }
 }
 
+/// A meeting card (`meeting.card.tsx`): whether to read it at all, or "Alle verwerfen" beside
+/// the details where accepting is. A settled meeting is only taken note of.
+fn meeting_options(item: &InboxItem) -> Vec<CardOption> {
+    let seen = || vec![CardOption::new("Gesehen", Run::Clear("seen")).right()];
+    let Some(card) = item.meeting.as_deref() else { return seen() };
+    if card.asking() {
+        return vec![
+            CardOption::new("Auswerten", Run::Meeting(MeetingRun::Read)).primary().right(),
+            CardOption::new("Verwerfen", Run::Meeting(MeetingRun::Skip)).hint("Text wird gelöscht").danger().left().armed(),
+        ];
+    }
+    let open = card.open();
+    if open == 0 {
+        return seen();
+    }
+    // Discarding needs the proposals' ids, which come with the meeting.
+    if card.data.is_none() {
+        return Vec::new();
+    }
+    vec![CardOption::new("Alle verwerfen", Run::Meeting(MeetingRun::DiscardAll))
+        .hint(if open == 1 { "1 Vorschlag".to_string() } else { format!("{open} Vorschläge") })
+        .danger()
+        .left()
+        .armed()]
+}
+
 /// How many drafts a burst card shows before "… und k weitere".
 pub const PREVIEW: usize = 3;
 
@@ -106,6 +144,7 @@ impl State {
             InboxKind::MemoryDigest => {
                 return vec![CardOption::new("Erledigt", Run::Clear("done")).right()];
             }
+            InboxKind::Meeting => return meeting_options(item),
             InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
                 return vec![CardOption::new("Gelesen", Run::Clear("read")).right()];
             }

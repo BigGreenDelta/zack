@@ -13,14 +13,17 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
+import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import {
+  bodySample,
   differentLabels,
   nearDuplicateSql,
   trigramFloor,
+  withoutSharedSource,
   workThresholds,
 } from "../similar.ts";
 import { fieldLimits } from "../text-limits.ts";
@@ -1041,6 +1044,8 @@ async function similarOpenTasks(
       assignee: assignee.handle,
       project: s.project.slug,
       score: sql<number>`round((${near.score})::numeric, 2)::float8`,
+      titleScore: near.titleScore,
+      body: s.task.body,
     })
     .from(s.task)
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -1057,11 +1062,48 @@ async function similarOpenTasks(
         near.match,
       ),
     )
-    .orderBy(desc(near.score), desc(s.task.num))
+    .orderBy(
+      desc(sql`${near.titleScore} >= ${workThresholds.title}`),
+      desc(near.score),
+      desc(s.task.num),
+    )
     .limit(20);
-  return rows
-    .filter((row) => !differentLabels(input.title, row.title))
-    .slice(0, 3);
+  const alike: SimilarRow[] = [];
+  for (const { titleScore, body, ...row } of rows) {
+    if (differentLabels(input.title, row.title)) continue;
+    if (
+      titleScore >= workThresholds.title ||
+      (await sameBody(ctx, input.body ?? "", body ?? ""))
+    )
+      alike.push(row);
+    if (alike.length === 3) break;
+  }
+  return alike;
+}
+type SimilarRow = {
+  num: number;
+  title: string;
+  status: Task["status"];
+  assignee: string | null;
+  project: string | null;
+  score: number;
+};
+
+/**
+ * A body that matched says the same once the source both tasks cite is left
+ * out (withoutSharedSource): different work from one meeting is not a twin.
+ */
+async function sameBody(ctx: RunContext, mine: string, theirs: string) {
+  const stripped = withoutSharedSource(mine, theirs);
+  if (!stripped) return true; // The indexed body score already matched.
+  const [left, right] = stripped;
+  if (left.length < workThresholds.minBody) return false;
+  const [row] = resultRows<{ score: number }>(
+    await ctx.db.execute(
+      sql`select similarity(lower(${right}), lower(${left.slice(0, bodySample)})) as score`,
+    ),
+  );
+  return Number(row?.score ?? 0) >= workThresholds.body;
 }
 
 /** Case, accents' composition, punctuation and spacing do not make a new title. */
@@ -1411,12 +1453,14 @@ const setStatus = defineOp({
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
-    // A record has no hand-over; its proof line is enough.
+    // Big work goes to review even when the agent asks to mark it done.
+    const reviewing =
+      task.status !== "review" &&
+      (status === "review" || (closing && task.weight === "big"));
     if (
       task.status !== "draft" &&
-      (closing ||
-        (status === "review" && task.status !== "review") ||
-        (task.status === "doing" && status !== "doing"))
+      (reviewing ||
+        (task.status === "doing" && ["todo", "backlog"].includes(status)))
     )
       requireStand(ctx, task);
     const result = await transition(ctx, task, status);
@@ -1607,6 +1651,8 @@ const block = defineOp({
   async handler(ctx, { id, text }) {
     const task = await getTask(ctx, id);
     checkText(ctx, "comment", text);
+    // Your own task waits while blocked: the next one starts from its Stand.
+    if (task.assigneeId === ctx.actor.id) requireStand(ctx, task);
     const changed = await ctx.audit.update("task", task, {
       blocker: text,
       updatedAt: stamp(ctx),

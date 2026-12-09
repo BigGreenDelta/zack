@@ -205,6 +205,15 @@ pub struct Request {
     pub target_id: Option<String>,
     /// The lost run a recovery question is about.
     pub recovery_run_id: Option<String>,
+    /// Where a hand-over stands, in the words of the A2A task states (`submitted`, `working`,
+    /// `input_required`, `completed`, `rejected`, `canceled`, `failed`).
+    pub status: Option<String>,
+    /// Whether a credential was delivered; the reference itself is not kept.
+    pub secret_ref: Option<serde::de::IgnoredAny>,
+    /// The autonomy preset an automatic hand-over ran under.
+    pub autonomy: Option<String>,
+    /// What the agent that did a hand-over showed for it.
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
