@@ -357,10 +357,9 @@ pub struct History {
 
 impl State {
     /// The palette's "Verlauf: …" entry: the Verlauf for a range of days.
-    pub fn show_history_range(&mut self, from: String, to: String, label: String, tx: &mut Tx) {
+    pub fn show_history_range(&mut self, from: String, to: String, tx: &mut Tx) {
         self.history.filter.from = Some(from);
         self.history.filter.to = Some(to);
-        self.history.filter.range_label = Some(label);
         if self.model.screen == Screen::Verlauf {
             self.load_history();
         } else {
@@ -647,11 +646,17 @@ fn filters(state: &State, data: &Snapshot) -> El {
         .w_full()
         .flex_wrap()
         .gap(6.0)
-        .children(history.filter.range_label.clone().map(|range| {
+        .children(history.filter.from.as_deref().zip(history.filter.to.as_deref()).map(|(from, to)| {
+            let from_label = crate::api::ideas::format_short_date(from);
+            let range = if from == to {
+                from_label
+            } else {
+                let to_label = crate::api::ideas::format_short_date(to);
+                format!("{from_label} – {to_label}")
+            };
             history_chip("history-range", &format!("{range} ✕"), true, |s, _| {
                 s.history.filter.from = None;
                 s.history.filter.to = None;
-                s.history.filter.range_label = None;
                 s.load_history();
             })
         }))

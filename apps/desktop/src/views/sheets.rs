@@ -526,7 +526,7 @@ pub fn run_palette(state: &mut State, index: usize, tx: &mut Tx) {
         }
         Entry::Due(num, date, _) => state.run_task_command(num, crate::shell::TaskCommand::DueOn(date), tx),
         Entry::AssignTo(num, handle, _) => state.run_task_command(num, crate::shell::TaskCommand::AssignTo(handle), tx),
-        Entry::History(from, to, label) => state.show_history_range(from, to, label, tx),
+        Entry::History(from, to, _) => state.show_history_range(from, to, tx),
         Entry::Task(num, ..) => state.open_task(num, tx),
         Entry::Project(slug, _) => state.show_project(&slug, tx),
         Entry::Doc(slug, _) => {

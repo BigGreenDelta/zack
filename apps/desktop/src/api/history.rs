@@ -16,9 +16,6 @@ pub struct HistoryFilter {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
-    /// How the range was named ("Letzte Woche"), for its chip.
-    #[serde(skip)]
-    pub range_label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

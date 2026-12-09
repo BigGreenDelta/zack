@@ -172,6 +172,12 @@ impl State {
         self.activity.notice_until = None;
     }
 
+    pub fn clear_activity_notice(&mut self) {
+        self.activity.notice = None;
+        self.activity.notice_receipt = None;
+        self.activity.notice_until = None;
+    }
+
     pub fn record_undo(&mut self, undo: Undo, caption: Option<String>) {
         self.activity.next += 1;
         let id = self.activity.next;
@@ -181,9 +187,7 @@ impl State {
             self.notice(caption, true);
             self.activity.notice_receipt = Some(id);
         } else if self.activity.notice.as_ref().is_some_and(|(_, can_undo)| *can_undo) {
-            self.activity.notice = None;
-            self.activity.notice_receipt = None;
-            self.activity.notice_until = None;
+            self.clear_activity_notice();
         }
     }
 
@@ -366,4 +370,16 @@ fn captionless_undo_dismisses_stale_undo_toast() {
         state.undo.as_ref(),
         Some(Undo::Remote { events, .. }) if events == &["evt-routine"]
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn clearing_the_activity_notice_keeps_undo_available() {
+    let mut state = State::new();
+    state.record_undo(Undo::events(vec!["evt-task".into()]).unwrap(), Some("Erledigt".into()));
+    let receipt = state.last_undo();
+    state.clear_activity_notice();
+    assert_eq!(state.activity.notice, None);
+    assert_eq!(state.last_undo(), receipt);
+    assert!(matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["evt-task"]));
 }
