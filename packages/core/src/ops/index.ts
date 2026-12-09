@@ -57,6 +57,7 @@ import { getSecret, revokeSecret } from "./request-secrets.ts";
 import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
+import { sessionOps } from "./sessions.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
@@ -77,6 +78,7 @@ export const operations = [
   ...deleteIdeaOps,
   ...deletePortfolioOps,
   ...connectionOps,
+  ...sessionOps,
   ...pushOps,
   ...languageOps,
   ...systemOps((): ManifestEntry[] => manifest),

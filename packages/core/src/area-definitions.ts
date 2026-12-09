@@ -91,6 +91,7 @@ export const operationNamespaces = {
     "area",
     "comment",
     "connection",
+    "session",
     "docs",
     "file",
     "history",
