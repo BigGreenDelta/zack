@@ -251,6 +251,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
                 s.submit_quick_idea(false, tx);
             }))
             .child(primary(state, "quick-idea-submit", "Festhalten", 122.0, |s, tx| {
+                s.play_user_sound(crate::preferences::Sound::Press);
                 s.submit_quick_idea(true, tx);
             })),
     );

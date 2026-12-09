@@ -355,7 +355,7 @@ export function DocTree({
                 ? { kind: "inside", parent: node }
                 : { kind: drop.zone, sibling: node };
             if (target.kind === "inside") toggle(node, true);
-            void actions.move(dragging, target);
+            void actions.move(dragging, target, true);
           }
           endDrag();
         }}
@@ -472,11 +472,13 @@ export function DocTree({
           onDragLeave={() => setSectionDrop(undefined)}
           onDrop={(event) => {
             event.preventDefault();
-            if (dragging)
-              void actions.move(dragging, {
-                kind: "section",
-                project: section.project,
-              });
+            if (dragging) {
+              void actions.move(
+                dragging,
+                { kind: "section", project: section.project },
+                true,
+              );
+            }
             endDrag();
           }}
         >

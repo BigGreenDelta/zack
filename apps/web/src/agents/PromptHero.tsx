@@ -4,7 +4,7 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import { useEffect, useRef, useState } from "react";
 import { type Language, useLanguage, useT } from "../i18n";
 import { onboardingPrompt } from "../server/http.server";
-import { copyTick } from "../settings/sound";
+import { copyTick, playSound } from "../settings/sound";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
 import { toast } from "../ui/Toast";
@@ -53,6 +53,7 @@ export function PromptHero() {
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), 1600);
     } catch {
+      playSound("error");
       toast.error(t("agentsConnect.copyError"));
     }
   };

@@ -272,7 +272,13 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
   >();
   if (!answered.length) return origins;
   const events = await ctx.db
-    .select({ via: event.via, changes: event.changes, by: actor.handle })
+    .select({
+      at: event.at,
+      actorId: event.actorId,
+      via: event.via,
+      changes: event.changes,
+      by: actor.handle,
+    })
     .from(event)
     .leftJoin(actor, eq(actor.id, event.actorId))
     .where(
@@ -295,9 +301,20 @@ async function answerOrigins(ctx: OpContext, rows: Request[]) {
         origins.set(row.id, {
           by: entry.by,
           via: change.app ? "desktop" : entry.via,
-          // A key card's outcome is what the answer did to its leases.
+          // A key card's outcome is what the answer did to its leases. An
+          // extension over several collections flushes each earlier lease as
+          // its own event of the same answer: same moment, same actor.
           keys: row.approval?.review
-            ? await keyReviewOutcome(ctx.db, entry.changes, row.id)
+            ? await keyReviewOutcome(
+                ctx.db,
+                events
+                  .filter(
+                    (other) =>
+                      other.at === entry.at && other.actorId === entry.actorId,
+                  )
+                  .flatMap((other) => other.changes),
+                row.id,
+              )
             : null,
         });
     }

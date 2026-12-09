@@ -311,6 +311,7 @@ export function CommentComposer({
           <Orb
             type="submit"
             size="sm"
+            data-sound="press"
             aria-label={t("webTasks.send")}
             title={t("webTasks.sendHint")}
             className="max-sm:size-11 pointer-coarse:size-11"
