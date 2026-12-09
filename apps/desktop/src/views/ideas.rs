@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     api::ideas::{
@@ -10,6 +11,10 @@ use crate::{
     },
 };
 use rune::{Drag, Phase, ScrollSpec};
+
+fn score(value: f32) -> String {
+    format!("{value:.1}")
+}
 
 pub(super) fn clean_math(text: &str) -> String {
     text.replace('≥', ">=").replace('≤', "<=")
@@ -31,14 +36,14 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
                 col()
                     .w_full()
                     .gap(16.0)
-                    .child(header("Ideen", None, None))
+                    .child(header(messages::nav_ideas(), None, None))
                     .child(
                         tile(col().key("ideas-error").w_full().padding(20.0).gap(12.0).radius(18.0))
-                            .child(label("Ideen konnten nicht geladen werden.", TITLE, text_1()))
+                            .child(label(messages::desktop_ideas_load_failed(), TITLE, text_1()))
                             .child(label(err.one_line(), BODY, hex("#ffb59e")).wrap())
                             .child(row().child(ghost(
                                 "ideas-retry",
-                                "Erneut versuchen",
+                                messages::desktop_ideas_retry(),
                                 None,
                                 |s, _| s.load_ideas_overview(),
                             ))),
@@ -51,7 +56,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
                 col()
                     .w_full()
                     .gap(16.0)
-                    .child(header("Ideen", Some("Lade Ideen …".into()), None)),
+                    .child(header(messages::nav_ideas(), Some(messages::desktop_ideas_loading().into()), None)),
             );
         }
     };
@@ -66,14 +71,10 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
         .iter()
         .filter(|e| e.state == "laeuft")
         .count();
-    let exp_word = if running_exp_count == 1 {
-        "laufendes Experiment"
-    } else {
-        "laufende Experimente"
-    };
-    let lede = format!(
-        "{active_count} aktiv · {running_exp_count} {exp_word} · {} gesamt",
-        overview.active.len()
+    let lede = messages::desktop_ideas_overview_count(
+        active_count,
+        running_exp_count as i64,
+        overview.active.len(),
     );
 
     let head = col()
@@ -84,7 +85,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Ideen", PAGE, text_1()))
+                .child(label(messages::nav_ideas(), PAGE, text_1()))
                 .child(label(lede, META, text_2())),
         )
         .child(view_switch(state));
@@ -101,7 +102,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
     wrap_page(content_w, col().key("ideas-page").w_full().child(head).child(content))
 }
 
-/// Wand and Archiv as tabs, the other views behind "Mehr Ansichten" (lit with the open one's
+/// Wand and Archiv as tabs, the other views behind messages::desktop_ideas_more_views() (lit with the open one's
 /// name); the web shows them in a menu, the desktop unfolds them in place.
 fn view_switch(state: &State) -> El {
     let segment = |tab: IdeaTab, active: bool| {
@@ -119,10 +120,10 @@ fn view_switch(state: &State) -> El {
     let toggle = |s: &mut State, _: &mut Tx| s.ideas.more_open = !s.ideas.more_open;
     let more = match IdeaTab::MORE.into_iter().find(|tab| *tab == state.ideas.tab) {
         Some(open) => super::projects::selected_button(
-            ghost("idea-tab-more", open.label(), Some(&icons::MORE), toggle).help("Mehr Ansichten"),
+            ghost("idea-tab-more", open.label(), Some(&icons::MORE), toggle).help(messages::desktop_ideas_more_views()),
             true,
         ),
-        None => round("idea-tab-more", "Mehr Ansichten", &icons::MORE, toggle),
+        None => round("idea-tab-more", messages::desktop_ideas_more_views(), &icons::MORE, toggle),
     };
     tabs = tabs.child(more);
     if state.ideas.more_open {
@@ -227,8 +228,8 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                     input(
                         &state.ideas.wand_title,
                         "wand-capture-title",
-                        "Neue Idee festhalten",
-                        "Neue Idee festhalten …",
+                        messages::desktop_ideas_capture(),
+                        messages::desktop_ideas_capture_placeholder(),
                     )
                     .max_len(crate::text_limits::IDEA_TITLE)
                     .grow(1.0)
@@ -238,11 +239,11 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                 )
                 .child(ghost(
                     "wand-toggle-summary",
-                    if state.ideas.wand_show_summary { "Ohne Kurztext" } else { "+ Problem" },
+                    if state.ideas.wand_show_summary { messages::desktop_ideas_no_summary() } else { messages::desktop_ideas_add_problem() },
                     None,
                     |s, _| s.ideas.wand_show_summary = !s.ideas.wand_show_summary,
                 ))
-                .child(primary(state, "wand-capture-submit", "An die Wand", 126.0, |s, tx| {
+                .child(primary(state, "wand-capture-submit", messages::desktop_ideas_back_to_wall(), 126.0, |s, tx| {
                     s.submit_wand_capture(tx);
                 })),
         );
@@ -252,8 +253,8 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
             input(
                 &state.ideas.wand_summary,
                 "wand-capture-summary",
-                "Kurzbeschreibung",
-                "Wer hat welches Problem? (1–2 Sätze, optional)",
+                messages::errors_field_idea_summary(),
+                messages::desktop_ideas_problem_placeholder(),
             )
             .max_len(crate::text_limits::IDEA_SHORT)
             .on_edit(|s: &mut State| &mut s.ideas.wand_summary)
@@ -295,7 +296,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                 .border(1.0, line())
                 .child(
                     label(
-                        "Ähnliche Ideen bereits vorhanden – vielleicht ergänzen statt doppeln:",
+                        messages::desktop_ideas_similar_hint(),
                         EYEBROW,
                         text_3(),
                     )
@@ -307,7 +308,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
 
     let mut page = col().key("wand-view").w_full().gap(16.0).child(capture);
 
-    // Filter and sort, folded as on the web ("Filtern und sortieren").
+    // Filter and sort, folded as on the web (messages::desktop_ideas_filter_sort()).
     let mut filters = row().gap(6.0).flex_wrap();
     for f in WandFilter::ALL {
         filters = filters.child(chip_btn(
@@ -329,7 +330,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     page = page.child(fold(
         state,
         "wand-filters",
-        label("Filtern und sortieren", META_STRONG, text_2()),
+        label(messages::desktop_ideas_filter_sort(), META_STRONG, text_2()),
         row().w_full().gap(10.0).center_y().flex_wrap().child(filters).child(el().grow(1.0)).child(sort_bar),
     ));
 
@@ -352,9 +353,9 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
 
     if visible.is_empty() {
         let msg = if bundle.active.is_empty() {
-            "Hier landen eure Produktideen. Tippe oben einfach einen Titel ein und drücke Enter."
+            messages::desktop_ideas_wall_empty_hint()
         } else {
-            "Keine Ideen in dieser Phase."
+            messages::desktop_ideas_empty_stage()
         };
         return page.child(empty(msg, "wand-empty"));
     }
@@ -394,7 +395,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
     let vote_btn = row()
         .key(format!("wand-vote-{num}"))
         .role("button")
-        .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
+        .label(if is_voted { messages::desktop_ideas_withdraw_vote() } else { messages::desktop_ideas_vote() })
         .focusable(true)
         .press_on_return()
         .h(28.0)
@@ -445,13 +446,13 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
 
     let mut stats = row().w(0.0).grow(1.0).min_w(0.0).gap(6.0).flex_wrap().center_y();
     if item.evidence.einsatz > 0 {
-        stats = stats.child(label(format!("{} Einsatz", item.evidence.einsatz), META_STRONG, minze()));
+        stats = stats.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz), META_STRONG, minze()));
     } else if item.evidence.meinung > 0 {
-        stats = stats.child(label(format!("{} Meinung", item.evidence.meinung), META, text_3()));
+        stats = stats.child(label(messages::desktop_ideas_opinion_count(item.evidence.meinung), META, text_3()));
     }
     if item.running_experiments > 0 {
         let col_c = if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() };
-        let word = if item.running_experiments == 1 { "Experiment" } else { "Experimente" };
+        let word = if item.running_experiments == 1 { messages::desktop_ideas_experiment() } else { messages::desktop_ideas_experiments() };
         stats = stats.child(label(format!("{} {word}", item.running_experiments), META, col_c));
     }
     let mut footer = row().w_full().gap(8.0).center_y().pt(4.0).child(stats);
@@ -504,10 +505,10 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
             .gap(12.0)
             .items_center()
             .child(empty(
-                "Hier wandern Ideen von Funke über Auswahl und Validierung bis zur Entscheidung.",
+                messages::desktop_ideas_pipeline_empty_hint(),
                 "pipeline-empty",
             ))
-            .child(primary(state, "pipeline-first", "Erste Idee festhalten", 184.0, |s, tx| {
+            .child(primary(state, "pipeline-first", messages::desktop_ideas_first_idea(), 184.0, |s, tx| {
                 s.open_quick_idea(tx);
             }));
     }
@@ -530,9 +531,7 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
                 .child(el().w(3.0).h(26.0).radius(2.0).fill(bernstein()))
                 .child(
                     label(
-                        format!(
-                            "Gerade {validating_count} Ideen gleichzeitig in Validierung – drei zur selben Zeit reichen, damit Experimente sauber ausgewertet werden."
-                        ),
+                        messages::desktop_ideas_too_many_validating(validating_count),
                         META,
                         text_1(),
                     )
@@ -633,9 +632,9 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
             .w_full()
             .gap(16.0)
             .flex_wrap()
-            .child(shortcut("↑ ↓ ← →", "Auswählen"))
-            .child(shortcut("Umschalt ← →", "Verschieben"))
-            .child(shortcut("↵", "Öffnen")),
+            .child(shortcut("↑ ↓ ← →", messages::desktop_ideas_select()))
+            .child(shortcut(messages::desktop_ideas_shift_arrows(), messages::desktop_ideas_move()))
+            .child(shortcut("↵", messages::desktop_ideas_open_item())),
     );
     page
 }
@@ -665,7 +664,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
 
     let mut foot = row().w_full().gap(6.0).center_y();
     if item.evidence.einsatz > 0 {
-        foot = foot.child(label(format!("{} Einsatz", item.evidence.einsatz), META_STRONG, minze()));
+        foot = foot.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz), META_STRONG, minze()));
     }
     if item.running_experiments > 0 {
         foot = foot.child(label(
@@ -679,8 +678,8 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
         foot = foot.child(
             el().key(format!("pipe-prev-{num}"))
                 .role("button")
-                .label(format!("Nach {}", p.label()))
-                .help(format!("Nach {}", p.label()))
+                .label(messages::desktop_ideas_move_idea_to(p.label()))
+                .help(messages::desktop_ideas_move_idea_to(p.label()))
                 .focusable(true)
                 .press_on_return()
                 .px(6.0)
@@ -696,8 +695,8 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
         foot = foot.child(
             el().key(format!("pipe-next-{num}"))
                 .role("button")
-                .label(format!("Nach {}", n.label()))
-                .help(format!("Nach {}", n.label()))
+                .label(messages::desktop_ideas_move_idea_to(n.label()))
+                .help(messages::desktop_ideas_move_idea_to(n.label()))
                 .focusable(true)
                 .press_on_return()
                 .px(6.0)
@@ -1008,10 +1007,10 @@ fn matrix_view(state: &State, content_w: f32) -> El {
             .gap(12.0)
             .items_center()
             .child(empty(
-                "Hier landen bewertete Ideen nach Wert, Aufwand und Sicherheit.",
+                messages::desktop_ideas_matrix_empty_hint(),
                 "matrix-empty",
             ))
-            .child(primary(state, "matrix-first", "Erste Idee festhalten", 184.0, |s, tx| {
+            .child(primary(state, "matrix-first", messages::desktop_ideas_first_idea(), 184.0, |s, tx| {
                 s.open_quick_idea(tx);
             }));
     }
@@ -1033,12 +1032,11 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                 id: item.num.to_string(),
                 badge: Some(format!("I-{}", item.num)),
                 label: item.title.clone(),
-                sublabel: format!(
-                    "Wert {:.1} · Aufwand {:.1} · Sicherheit {} · {} Einsatz-Belege",
-                    item.avg_wert.unwrap_or(0.0),
-                    item.avg_aufwand.unwrap_or(0.0),
-                    item.avg_sicherheit.map_or("–".into(), |s| format!("{s:.1}")),
+                sublabel: messages::desktop_ideas_matrix_scores(
+                    item.avg_sicherheit.map_or("–".into(), score),
                     item.evidence.einsatz,
+                    score(item.avg_aufwand.unwrap_or(0.0)),
+                    score(item.avg_wert.unwrap_or(0.0)),
                 ),
                 x: item.avg_aufwand.unwrap_or(3.0),
                 y: item.avg_wert.unwrap_or(3.0),
@@ -1059,7 +1057,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
         .flex_wrap()
         .child(
             label(
-                "Ziehe eine Idee auf das Feld (oder nutze Pfeiltasten + Umschalt), um Wert & Aufwand zu setzen. Klick oder Enter öffnet die Idee.",
+                messages::desktop_ideas_matrix_hint_controls(),
                 META,
                 text_2(),
             )
@@ -1071,7 +1069,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
             row()
                 .key("matrix-include-decided")
                 .role("button")
-                .label("Entschiedene einblenden")
+                .label(messages::desktop_ideas_include_decided())
                 .focusable(true)
                 .press_on_return()
                 .gap(8.0)
@@ -1092,7 +1090,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                         .border(1.2, if checked { strom() } else { line_strong() })
                         .children(checked.then(|| icon(&icons::CHECK, 10.0, text_1()))),
                 )
-                .child(label("Entschiedene einblenden", META, text_2())),
+                .child(label(messages::desktop_ideas_include_decided(), META, text_2())),
         );
 
     let matrix = scatter_matrix(
@@ -1103,16 +1101,16 @@ fn matrix_view(state: &State, content_w: f32) -> El {
             max_x: 5.0,
             min_y: 1.0,
             max_y: 5.0,
-            x_label: "AUFWAND",
-            x_low: "1 · Klein",
-            x_high: "5 · Groß",
-            y_label: "WERT",
+            x_label: messages::desktop_ideas_effort_axis(),
+            x_low: messages::desktop_ideas_small_score(),
+            x_high: messages::desktop_ideas_big_score(),
+            y_label: messages::desktop_ideas_value_axis(),
             y_low: "1",
             y_high: "5",
-            top_left: "Hoher Wert · geringer Aufwand",
-            top_right: "Große Wetten",
-            bottom_left: "Kleine Extras",
-            bottom_right: "Lieber lassen",
+            top_left: messages::desktop_ideas_quick_wins(),
+            top_right: messages::desktop_ideas_big_bets(),
+            bottom_left: messages::desktop_ideas_small_extras(),
+            bottom_right: messages::desktop_ideas_avoid(),
             highlight_top_right: false,
             height: 430.0,
         },
@@ -1140,7 +1138,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
             s.submit_idea(
                 "idea.rate",
                 serde_json::json!({ "id": num, "wert": wert, "aufwand": aufwand, "sicherheit": sicherheit }),
-                Some(format!("I-{num} bewertet: Wert {wert}, Aufwand {aufwand}")),
+                Some(messages::desktop_ideas_rated_idea(aufwand, num, wert)),
                 false,
                 IdeaAction::Generic,
                 tx,
@@ -1156,15 +1154,15 @@ fn matrix_view(state: &State, content_w: f32) -> El {
         .pl(38.0)
         .gap(16.0)
         .flex_wrap()
-        .child(row().gap(6.0).center_y().child(bead(minze(), 8.0)).child(label("Sicherheit hoch (4–5)", META, text_3())))
-        .child(row().gap(6.0).center_y().child(bead(strom(), 8.0)).child(label("Sicherheit mittel (3)", META, text_3())))
-        .child(row().gap(6.0).center_y().child(bead(bernstein(), 8.0)).child(label("Sicherheit niedrig (1–2)", META, text_3())))
+        .child(row().gap(6.0).center_y().child(bead(minze(), 8.0)).child(label(messages::desktop_ideas_high_confidence(), META, text_3())))
+        .child(row().gap(6.0).center_y().child(bead(strom(), 8.0)).child(label(messages::desktop_ideas_medium_confidence(), META, text_3())))
+        .child(row().gap(6.0).center_y().child(bead(bernstein(), 8.0)).child(label(messages::desktop_ideas_low_confidence(), META, text_3())))
         .child(
             row()
                 .gap(6.0)
                 .center_y()
                 .child(el().size(9.0, 9.0).radius(999.0).fill(fill_2()).border(1.5, text_1()))
-                .child(label("Mit Einsatz-Beleg", META, text_3())),
+                .child(label(messages::desktop_ideas_has_commitment(), META, text_3())),
         );
 
     let focused_num = state.ideas.matrix_hovered.or(state.ideas.matrix_selected);
@@ -1189,18 +1187,17 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                     .gap(2.0)
                     .child(label(&item.title, STRONG, text_1()).truncate())
                     .child(label(
-                        format!(
-                            "Wert {:.1} · Aufwand {:.1} · Sicherheit {} · {} Einsatz-Belege",
-                            item.avg_wert.unwrap_or(0.0),
-                            item.avg_aufwand.unwrap_or(0.0),
-                            item.avg_sicherheit.map_or("–".into(), |s| format!("{s:.1}")),
-                            item.evidence.einsatz,
-                        ),
+                        messages::desktop_ideas_matrix_scores(
+                    item.avg_sicherheit.map_or("–".into(), score),
+                    item.evidence.einsatz,
+                    score(item.avg_aufwand.unwrap_or(0.0)),
+                    score(item.avg_wert.unwrap_or(0.0)),
+                ),
                         META,
                         text_2(),
                     )),
             )
-            .child(ghost("matrix-open-selected", "Öffnen", None, move |s, tx| {
+            .child(ghost("matrix-open-selected", messages::desktop_ideas_open_item(), None, move |s, tx| {
                 s.open_idea(num, tx);
             }))
         });
@@ -1219,9 +1216,9 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                 .pl(38.0)
                 .gap(16.0)
                 .flex_wrap()
-                .child(shortcut("← → ↑ ↓", "Punkt wählen"))
-                .child(shortcut("Umschalt ← → ↑ ↓", "Aufwand / Wert ändern"))
-                .child(shortcut("↵", "Öffnen")),
+                .child(shortcut("← → ↑ ↓", messages::desktop_ideas_choose_point()))
+                .child(shortcut(messages::desktop_ideas_shift_all_arrows(), messages::desktop_ideas_adjust_scores()))
+                .child(shortcut("↵", messages::desktop_ideas_open_item())),
         );
 
     if !unrated.is_empty() {
@@ -1252,11 +1249,11 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                             .child(label(&item.title, META, text_1()).max_w(190.0).truncate()),
                     )
                     .child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage)))
-                    .child(ghost(&format!("matrix-place-{num}"), "Platzieren", None, move |s, tx| {
+                    .child(ghost(&format!("matrix-place-{num}"), messages::desktop_ideas_place(), None, move |s, tx| {
                         s.submit_idea(
                             "idea.rate",
                             serde_json::json!({ "id": num, "wert": 3, "aufwand": 3, "sicherheit": 2 }),
-                            Some(format!("I-{num} auf die Matrix gelegt")),
+                            Some(messages::desktop_ideas_idea_placed(num)),
                             false,
                             IdeaAction::Generic,
                             tx,
@@ -1266,7 +1263,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
         }
         page = page.child(
             tile(col().w_full().padding(14.0).gap(10.0).radius(18.0))
-                .child(label(format!("Noch nicht bewertet ({})", unrated.len()), META_STRONG, text_1()))
+                .child(label(messages::desktop_ideas_not_rated_count(unrated.len()), META_STRONG, text_1()))
                 .child(pills),
         );
     }
@@ -1284,10 +1281,10 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
             .gap(12.0)
             .items_center()
             .child(empty(
-                "Hier laufen alle Tests über alle Ideen hinweg. Öffne eine Idee und starte ein Experiment aus einer Vorlage.",
+                messages::desktop_ideas_experiments_empty_hint(),
                 "experiments-empty",
             ))
-            .child(primary(state, "experiments-go-wand", "Idee auswählen", 156.0, |s, tx| {
+            .child(primary(state, "experiments-go-wand", messages::desktop_ideas_choose_idea(), 156.0, |s, tx| {
                 s.set_idea_tab(IdeaTab::Wand, tx);
             }));
     }
@@ -1299,12 +1296,12 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
     let mut running_sec = col()
         .w_full()
         .gap(10.0)
-        .child(label(format!("LÄUFT GERADE ({})", running.len()), EYEBROW, text_3()));
+        .child(label(messages::desktop_ideas_running_count(running.len()), EYEBROW, text_3()));
     if running.is_empty() {
         running_sec = running_sec.child(
             tile(el().w_full().padding(16.0).radius(14.0)).child(
                 label(
-                    "Aktuell läuft kein Experiment. Öffne eine Idee in Auswahl oder Validierung, um einen Test zu starten.",
+                    messages::desktop_ideas_experiments_empty(),
                     META,
                     text_2(),
                 )
@@ -1323,7 +1320,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
         let mut draft_sec = col()
             .w_full()
             .gap(10.0)
-            .child(label(format!("ENTWÜRFE ({})", drafts.len()), EYEBROW, text_3()));
+            .child(label(messages::desktop_ideas_draft_count(drafts.len()), EYEBROW, text_3()));
         for exp in drafts {
             let exp_id = exp.id.clone();
             let exp_title = exp.title.clone();
@@ -1349,7 +1346,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                             )
                             .child(super::lists::capsule(&exp.title, text_2()))
                             .child(el().grow(1.0))
-                            .child(ghost(&format!("exp-start-draft-{exp_id}"), "Starten", None, move |s, tx| {
+                            .child(ghost(&format!("exp-start-draft-{exp_id}"), messages::desktop_ideas_start(), None, move |s, tx| {
                                 let proto_warn = s
                                     .ideas
                                     .current_detail()
@@ -1374,7 +1371,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
         let mut fin_sec = col()
             .w_full()
             .gap(10.0)
-            .child(label(format!("KÜRZLICH BEENDET ({})", finished.len()), EYEBROW, text_3()));
+            .child(label(messages::desktop_ideas_finished_recently_count(finished.len()), EYEBROW, text_3()));
         for exp in finished {
             let idea_num = exp.idea_num;
             let outcome_color = match exp.outcome.as_deref() {
@@ -1411,7 +1408,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                 card = card.child(label(learn, META, text_2()).wrap());
             }
             if let Some(at) = &exp.concluded_at {
-                card = card.child(label(format!("Beendet am {}", format_short_date(at)), META, text_3()));
+                card = card.child(label(messages::desktop_ideas_finished_on(format_short_date(at)), META, text_3()));
             }
             fin_sec = fin_sec.child(card);
         }
@@ -1437,13 +1434,11 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
     let days_chip = exp.days_left.map(|days| {
         let (caption, color) = if exp.is_overdue {
             let abs = days.abs();
-            let word = if abs == 1 { "Tag" } else { "Tage" };
-            (format!("{abs} {word} überfällig"), glut())
+            (messages::desktop_ideas_overdue_days(abs as i64), glut())
         } else if days == 0 {
-            ("Heute fällig".into(), bernstein())
+            (messages::desktop_ideas_due_today().into(), bernstein())
         } else {
-            let word = if days == 1 { "Tag" } else { "Tage" };
-            (format!("noch {days} {word}"), if days <= 2 { bernstein() } else { text_2() })
+            (messages::desktop_ideas_days_remaining(days as i64), if days <= 2 { bernstein() } else { text_2() })
         };
         super::lists::capsule(&caption, color)
     });
@@ -1460,7 +1455,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
         .child(label("Schwelle:", META, text_3()))
         .child(label(clean_math(&exp.threshold), META, text_1()));
     if let Some(init) = exp.initial_threshold.as_deref().filter(|i| *i != exp.threshold) {
-        threshold_line = threshold_line.child(label(format!("(angepasst, Start: {})", clean_math(init)), META, bernstein()));
+        threshold_line = threshold_line.child(label(messages::desktop_ideas_threshold_changed(clean_math(init)), META, bernstein()));
     }
 
     let mut card = tile(
@@ -1506,7 +1501,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                     .gap(8.0)
                     .center_y()
                     .children(days_chip)
-                    .child(ghost(&format!("exp-conclude-{}", exp.id), "Auswerten", None, move |s, tx| {
+                    .child(ghost(&format!("exp-conclude-{}", exp.id), messages::desktop_ideas_review_experiment(), None, move |s, tx| {
                         s.open_conclude_experiment(
                             exp_id.clone(),
                             exp_title.clone(),
@@ -1530,7 +1525,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                 row()
                     .gap(6.0)
                     .flex_wrap()
-                    .child(label("Messgröße:", META, text_3()))
+                    .child(label(messages::desktop_ideas_metric(), META, text_3()))
                     .child(label(&exp.metric, META, text_1())),
             )
             .child(threshold_line),
@@ -1555,7 +1550,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                             .child(el().w(pct * 220.0).h(6.0).radius(999.0).fill(strom())),
                     )
                     .child(label(
-                        format!("{}/{} Aufgaben", exp.tasks_done, exp.tasks_total),
+                        messages::desktop_ideas_task_progress(exp.tasks_done, exp.tasks_total),
                         MONO,
                         text_3(),
                     )),
@@ -1587,10 +1582,10 @@ fn archive_view(state: &State, content_w: f32) -> El {
             .gap(12.0)
             .items_center()
             .child(empty(
-                "Hier entsteht das Gedächtnis aller Ideen – inklusive Begründung, warum etwas geparkt oder verworfen wurde.",
+                messages::desktop_ideas_archive_empty_hint(),
                 "archive-empty",
             ))
-            .child(primary(state, "archive-first", "Erste Idee festhalten", 184.0, |s, tx| {
+            .child(primary(state, "archive-first", messages::desktop_ideas_first_idea(), 184.0, |s, tx| {
                 s.open_quick_idea(tx);
             }));
     }
@@ -1619,8 +1614,8 @@ fn archive_view(state: &State, content_w: f32) -> El {
             input(
                 &state.ideas.archive_query,
                 "archive-search",
-                "Suchen",
-                "Suchen (Titel, Grund, Erkenntnis) …",
+                messages::desktop_ideas_search(),
+                messages::desktop_ideas_search_archive_placeholder(),
             )
             .w(if content_w < 680.0 { 240.0 } else { 300.0 })
             .h(36.0)
@@ -1629,7 +1624,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
 
     let page = col().key("archive-view").w_full().gap(14.0).child(top);
     if rows.is_empty() {
-        return page.child(empty("Keine Ideen passen zu diesem Filter.", "archive-no-match"));
+        return page.child(empty(messages::desktop_ideas_filtered_empty(), "archive-no-match"));
     }
 
     let sort_hdr = |key: &str, caption: &str, col_sort: ArchiveSort, width: f32| {
@@ -1682,13 +1677,13 @@ fn archive_view(state: &State, content_w: f32) -> El {
             .gap(6.0)
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], line())
-            .child(sort_hdr("arch-sort-num", "ID", ArchiveSort::Num, 46.0))
-            .child(el().w(0.0).grow(1.0).min_w(140.0).px(6.0).child(label("Idee & Entscheidungsnotiz", EYEBROW, text_3())))
-            .child(sort_hdr("arch-sort-stage", "Phase", ArchiveSort::Stage, 96.0))
-            .child(el().w(86.0).px(4.0).child(label("Belege", EYEBROW, text_3())))
+            .child(sort_hdr("arch-sort-num", messages::desktop_ideas_id(), ArchiveSort::Num, 46.0))
+            .child(el().w(0.0).grow(1.0).min_w(140.0).px(6.0).child(label(messages::desktop_ideas_idea_and_decision(), EYEBROW, text_3())))
+            .child(sort_hdr("arch-sort-stage", messages::desktop_ideas_stage(), ArchiveSort::Stage, 96.0))
+            .child(el().w(86.0).px(4.0).child(label(messages::desktop_ideas_evidence(), EYEBROW, text_3())))
             .child(sort_hdr("arch-sort-wert", "W / A / S", ArchiveSort::Wert, 94.0))
-            .child(sort_hdr("arch-sort-votes", "Stimmen", ArchiveSort::Votes, 66.0))
-            .child(sort_hdr("arch-sort-upd", "Stand", ArchiveSort::UpdatedAt, 94.0)),
+            .child(sort_hdr("arch-sort-votes", messages::desktop_ideas_votes(), ArchiveSort::Votes, 66.0))
+            .child(sort_hdr("arch-sort-upd", messages::desktop_ideas_status(), ArchiveSort::UpdatedAt, 94.0)),
     );
 
     let data = state.model.data.as_ref();
@@ -1719,16 +1714,16 @@ fn archive_view(state: &State, content_w: f32) -> El {
                 .map(|d| format!(" ({})", format_short_date(d)))
                 .unwrap_or_default();
             title_col = title_col.child(
-                label(format!("Wieder ansehen: {trigger}{date_suffix}"), META, bernstein()).wrap(),
+                label(messages::desktop_ideas_revisit(date_suffix, trigger), META, bernstein()).wrap(),
             );
         }
 
         let evidence_text = if item.evidence.einsatz > 0 {
-            format!("{} Einsatz", item.evidence.einsatz)
+            messages::desktop_ideas_commitment_count(item.evidence.einsatz)
         } else if item.evidence.meinung > 0 {
-            format!("{} Meinung", item.evidence.meinung)
+            messages::desktop_ideas_opinion_count(item.evidence.meinung)
         } else {
-            "0 Einsatz".into()
+            messages::desktop_ideas_no_commitments().into()
         };
         let was = match item.avg_wert {
             Some(w) => format!(
@@ -1798,7 +1793,7 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
         .flex_wrap()
         .child(
             label(
-                "Wiederverwendbare Rezepte für Validierungsexperimente. Jeder Schritt wird beim Start automatisch zu einer echten Aufgabe.",
+                messages::desktop_ideas_templates_hint_long(),
                 META,
                 text_2(),
             )
@@ -1806,7 +1801,7 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
             .grow(1.0)
             .min_w(260.0),
         )
-        .child(primary(state, "playbook-new-btn", "Neue Vorlage", 136.0, |s, tx| {
+        .child(primary(state, "playbook-new-btn", messages::desktop_ideas_new_template(), 136.0, |s, tx| {
             s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None));
             tx.focus("pb-name", true);
         }));
@@ -1814,11 +1809,11 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
     let page = col().key("playbooks-view").w_full().gap(16.0).child(top);
     if playbooks.is_empty() {
         return page
-            .child(empty("Hier liegen eure wiederverwendbaren Validierungs-Vorlagen.", "playbooks-empty"))
+            .child(empty(messages::desktop_ideas_templates_empty_hint(), "playbooks-empty"))
             .child(row().w_full().justify_center().child(primary(
                 state,
                 "playbook-first",
-                "Erste Vorlage anlegen",
+                messages::desktop_ideas_first_template(),
                 184.0,
                 |s, tx| {
                     s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None));
@@ -1851,7 +1846,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
     // "Aktionen für …" is a menu on the web; here its two entries unfold next to it.
     let mut actions = row().gap(6.0).center_y().child(round(
         &format!("pb-actions-{}", pb.slug),
-        &format!("Aktionen für {}", pb.name),
+        &messages::desktop_ideas_template_actions(&pb.name),
         &icons::MORE,
         move |s, _| {
             s.ideas.playbook_actions =
@@ -1860,17 +1855,17 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
     ));
     if actions_open {
         actions = actions
-            .child(ghost(&format!("pb-copy-{}", pb.slug), "Kopieren", Some(&icons::COPY), move |s, tx| {
+            .child(ghost(&format!("pb-copy-{}", pb.slug), messages::desktop_ideas_copy(), Some(&icons::COPY), move |s, tx| {
                 s.ideas.playbook_actions = None;
                 s.copy_playbook(&pb_copy, tx);
             }))
-            .child(ghost(&format!("pb-edit-{}", pb.slug), "Bearbeiten", None, move |s, tx| {
+            .child(ghost(&format!("pb-edit-{}", pb.slug), messages::desktop_ideas_edit(), None, move |s, tx| {
                 s.ideas.playbook_actions = None;
                 s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb_edit)));
                 tx.focus("pb-name", true);
             }));
     }
-    let meta = if pb.built_in { pb.duration_label.clone() } else { format!("{} · eigene Vorlage", pb.duration_label) };
+    let meta = if pb.built_in { pb.duration_label.clone() } else { messages::desktop_ideas_custom_template(&pb.duration_label) };
 
     let mut steps = col().w_full().gap(10.0);
     let mut list = col().w_full().gap(6.0);
@@ -1880,7 +1875,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_start()
-                .child(label(format!("+{}T", step.day_offset), MONO, text_3()))
+                .child(label(messages::desktop_ideas_day_offset_compact(step.day_offset), MONO, text_3()))
                 .child(label(&step.title, META, text_1()).grow(1.0).min_w(0.0).wrap())
                 .child(label(playbook_assignee_label(&step.default_assignee), META, text_3())),
         );
@@ -1905,7 +1900,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
                 .child(label(notice, META, text_2()).wrap()),
         );
     }
-    let word = if pb.steps.len() == 1 { "Schritt" } else { "Schritte" };
+    let word = if pb.steps.len() == 1 { messages::desktop_ideas_one_step() } else { messages::desktop_ideas_steps() };
 
     tile(
         col()
@@ -2037,7 +2032,7 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.ideas.overview = Some(Err(crate::api::ApiError::local(
-            "Verbindung zum Server unterbrochen.",
+            messages::desktop_ideas_disconnected(),
         )));
     }
 
@@ -2046,7 +2041,7 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         let mut draft = crate::ideas::QuickIdeaDraft::default();
-        draft.title.text = "Kanzlei-Mandanten-Checkliste automatisieren".into();
+        draft.title.text = messages::desktop_ideas_mock_checklist().into();
         state.ideas.quick = Some(draft);
     }
 
@@ -2057,12 +2052,12 @@ pub mod scenes {
         state.open_idea(1, &mut tx);
         state.ideas.decision = Some(DecisionDraft::new(
             1,
-            "Automatischer Praxis-Check für Bestandskunden".into(),
+            messages::desktop_ideas_mock_auto_check().into(),
             "bauen",
         ));
     }
 
-    /// A 48-hour prototype draft on an idea without demand proof, after "Starten".
+    /// A 48-hour prototype draft on an idea without demand proof, after messages::desktop_ideas_start().
     pub fn prototype_start(state: &mut State) {
         as_robin(state);
         let mut tx = Tx::default();
@@ -2100,23 +2095,23 @@ pub mod scenes {
                     task: None,
                     from: Some("zack".into()),
                     from_kind: Some("agent".into()),
-                    comment: Some("Experiment-Frist abgelaufen — auswerten".into()),
+                    comment: Some(messages::desktop_ideas_experiment_expired().into()),
                     comment_id: None,
                     patch: None,
                     created_at: Some(chrono::Utc::now().to_rfc3339()),
                     idea: Some(InboxIdea {
                         num: 1,
-                        title: "Automatischer Praxis-Check für Bestandskunden".into(),
+                        title: messages::desktop_ideas_mock_auto_check().into(),
                         body: None,
                         quote: None,
                         revisit_trigger: None,
                         revisit_on: None,
                         experiment_id: Some("exp-1".into()),
-                        experiment_title: Some("Kaltakquise: 15 Praxen anschreiben".into()),
+                        experiment_title: Some(messages::desktop_ideas_mock_cold_email().into()),
                         experiment_hypothesis: Some(
-                            "Mindestens 4 Praxen buchen einen bezahlten Vorab-Check.".into(),
+                            messages::desktop_ideas_mock_threshold().into(),
                         ),
-                        experiment_threshold: Some("4 verbindliche Termine in 14 Tagen".into()),
+                        experiment_threshold: Some(messages::desktop_ideas_mock_commitments().into()),
                         experiment_due_on: Some("2026-12-08".into()),
                         comment_id: None,
                         comment: None,

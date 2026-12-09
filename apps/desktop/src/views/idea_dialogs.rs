@@ -1,7 +1,8 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     api::ideas::{
-        DECISION_REASONS, decision_reason_label, find_similar, playbook_assignee_label,
+        decision_reasons, decision_reason_label, find_similar, playbook_assignee_label,
         stage_label,
     },
     ideas::{
@@ -95,7 +96,7 @@ pub fn dialog_shell(
             .child(head)
             .child(round(
                 &format!("{key}-close"),
-                "Schließen",
+                messages::common_close(),
                 &icons::CLOSE,
                 |s, tx| {
                     s.close_idea_dialogs(tx);
@@ -186,7 +187,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
         .w_full()
         .gap(12.0)
         .child(
-            input(&draft.title, "quick-idea-title", "Idee", "Idee in einem Satz …")
+            input(&draft.title, "quick-idea-title", messages::desktop_idea_dialogs_idea(), messages::desktop_idea_dialogs_one_sentence())
                 .max_len(crate::text_limits::IDEA_TITLE)
                 .on_edit(|s: &mut State| &mut s.ideas.quick.as_mut().unwrap().title)
                 .on_submit(|s: &mut State, tx| s.submit_quick_idea(true, tx)),
@@ -195,8 +196,8 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
             multiline_input(
                 &draft.summary,
                 "quick-idea-summary",
-                "Kurzbeschreibung",
-                "Wer hat welches Problem? (optional, 1–2 Sätze)",
+                messages::errors_field_idea_summary(),
+                messages::desktop_idea_dialogs_problem_prompt(),
                 72.0,
             )
             .max_len(crate::text_limits::IDEA_SHORT)
@@ -232,7 +233,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
         }
         body = body.child(
             tile(col().w_full().padding(12.0).gap(6.0).radius(14.0))
-                .child(label("Ähnliche Ideen bereits vorhanden", EYEBROW, text_3()))
+                .child(label(messages::desktop_idea_dialogs_similar(), EYEBROW, text_3()))
                 .child(list),
         );
     }
@@ -242,22 +243,22 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
             .pt(4.0)
             .gap(8.0)
             .center_y()
-            .child(shortcut(&format!("{} ↵", theme::mod_key()), "Nächste"))
+            .child(shortcut(&format!("{} ↵", theme::mod_key()), messages::desktop_idea_dialogs_next()))
             .child(el().grow(1.0))
-            .child(ghost("quick-idea-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("quick-idea-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                 s.close_idea_dialogs(tx);
             }))
-            .child(ghost("quick-idea-next", "Speichern & nächste", None, |s, tx| {
+            .child(ghost("quick-idea-next", messages::desktop_idea_dialogs_save_and_next(), None, |s, tx| {
                 s.submit_quick_idea(false, tx);
             }))
-            .child(primary(state, "quick-idea-submit", "Festhalten", 122.0, |s, tx| {
+            .child(primary(state, "quick-idea-submit", messages::desktop_idea_dialogs_record(), 122.0, |s, tx| {
                 s.submit_quick_idea(true, tx);
             })),
     );
     dialog_shell(
         "quick-idea-dialog",
-        "Idee festhalten",
-        Some("Titel reicht für den Anfang. Alles Weitere füllst du später aus."),
+        messages::desktop_idea_dialogs_capture_idea(),
+        Some(messages::desktop_idea_dialogs_title_hint()),
         560.0,
         size,
         look,
@@ -272,14 +273,14 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
         .radius(999.0)
         .fill(shade(0.32))
         .border(1.0, line())
-        .child(segment_btn("dec-bauen", "Bauen", draft.decision == "bauen", |s, _| {
+        .child(segment_btn("dec-bauen", messages::desktop_idea_dialogs_build(), draft.decision == "bauen", |s, _| {
             if let Some(d) = &mut s.ideas.decision {
                 d.decision = "bauen";
                 d.reason = "anderes";
                 d.error = None;
             }
         }))
-        .child(segment_btn("dec-geparkt", "Parken", draft.decision == "geparkt", |s, _| {
+        .child(segment_btn("dec-geparkt", messages::desktop_idea_dialogs_park(), draft.decision == "geparkt", |s, _| {
             if let Some(d) = &mut s.ideas.decision {
                 d.decision = "geparkt";
                 if d.reason == "anderes" {
@@ -288,7 +289,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                 d.error = None;
             }
         }))
-        .child(segment_btn("dec-verworfen", "Verwerfen", draft.decision == "verworfen", |s, _| {
+        .child(segment_btn("dec-verworfen", messages::desktop_idea_dialogs_discard(), draft.decision == "verworfen", |s, _| {
             if let Some(d) = &mut s.ideas.decision {
                 d.decision = "verworfen";
                 if d.reason == "anderes" {
@@ -302,7 +303,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
 
     // Reason chips
     let mut reasons = row().w_full().gap(6.0).flex_wrap();
-    for &(code, caption) in DECISION_REASONS {
+    for (code, caption) in decision_reasons() {
         let active = draft.reason == code;
         reasons = reasons.child(segment_btn(
             &format!("dec-reason-{code}"),
@@ -322,7 +323,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
             row()
                 .key("dec-create-project")
                 .role("button")
-                .label("Direkt ein Projekt anlegen oder verknüpfen")
+                .label(messages::desktop_idea_dialogs_create_or_link_project())
                 .focusable(true)
                 .press_on_return()
                 .w_full()
@@ -346,7 +347,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                 )
                 .child(
                     label(
-                        "Direkt ein Projekt anlegen (oder verknüpfen) und offene Aufgaben übernehmen",
+                        messages::desktop_idea_dialogs_create_or_link_and_transfer(),
                         META,
                         text_1(),
                     )
@@ -358,7 +359,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
         if checked {
             let mut proj_chips = row().w_full().gap(6.0).flex_wrap().child(segment_btn(
                 "dec-proj-new",
-                "Neues Produkt-Projekt",
+                messages::desktop_idea_dialogs_new_product_project(),
                 draft.existing_project.is_none(),
                 |s, _| {
                     if let Some(d) = &mut s.ideas.decision {
@@ -383,28 +384,28 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                 }
             }
             let mut box_el = tile(col().w_full().padding(12.0).gap(10.0).radius(14.0))
-                .child(label("Projekt zuordnen", EYEBROW, text_3()))
+                .child(label(messages::desktop_idea_dialogs_assign_project(), EYEBROW, text_3()))
                 .child(proj_chips);
             if draft.existing_project.is_none() {
                 box_el = box_el
-                    .child(label("Projektname", EYEBROW, text_3()))
+                    .child(label(messages::desktop_idea_dialogs_short_project_name(), EYEBROW, text_3()))
                     .child(
-                        input(&draft.project_name, "dec-project-name", "Projektname", "Name des Projekts")
+                        input(&draft.project_name, "dec-project-name", messages::desktop_idea_dialogs_short_project_name(), messages::desktop_idea_dialogs_project_name())
                             .on_edit(|s: &mut State| &mut s.ideas.decision.as_mut().unwrap().project_name),
                     );
             }
             body = body.child(box_el);
         }
         body = body
-            .child(label("Grund", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_reason(), EYEBROW, text_3()))
             .child(reasons)
-            .child(label("Notiz zur Entscheidung (optional)", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_optional_decision_note(), EYEBROW, text_3()))
             .child(
                 multiline_input(
                     &draft.learning,
                     "decision-learning",
-                    "Notiz zur Entscheidung",
-                    "Welche Belege haben den Ausschlag gegeben?",
+                    messages::desktop_idea_dialogs_decision_note(),
+                    messages::desktop_idea_dialogs_evidence_prompt(),
                     64.0,
                 )
                 .on_edit(|s: &mut State| &mut s.ideas.decision.as_mut().unwrap().learning),
@@ -413,32 +414,32 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
         body = body
             .child(
                 label(
-                    "Das Entscheidungsprotokoll bewahrt euer Wissen, damit tote Ideen nicht in sechs Monaten neu diskutiert werden.",
+                    messages::desktop_idea_dialogs_decision_hint(),
                     META,
                     text_2(),
                 )
                 .wrap(),
             )
-            .child(label(format!("Grund · {}", decision_reason_label(draft.reason)), EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_reason_label(decision_reason_label(draft.reason)), EYEBROW, text_3()))
             .child(reasons)
-            .child(label("Welche Annahme ist gescheitert + Zahlen (optional)", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_failed_assumption_prompt(), EYEBROW, text_3()))
             .child(
                 multiline_input(
                     &draft.failed_assumption,
                     "decision-failed",
-                    "Gescheiterte Annahme",
-                    "z. B. 0 von 12 Kanzleien wollten 200 €/Monat zahlen; CTR lag bei 0,8 %.",
+                    messages::desktop_idea_dialogs_failed_assumption(),
+                    messages::desktop_idea_dialogs_decision_example(),
                     60.0,
                 )
                 .on_edit(|s: &mut State| &mut s.ideas.decision.as_mut().unwrap().failed_assumption),
             )
-            .child(label("Was haben wir gelernt / was lässt sich wiederverwenden? *", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_lessons_prompt(), EYEBROW, text_3()))
             .child(
                 multiline_input(
                     &draft.learning,
                     "decision-learning",
-                    "Erkenntnis",
-                    "Kurz und ehrlich in 1–2 Sätzen.",
+                    messages::desktop_idea_dialogs_insight(),
+                    messages::desktop_idea_dialogs_insight_placeholder(),
                     68.0,
                 )
                 .on_edit(|s: &mut State| &mut s.ideas.decision.as_mut().unwrap().learning),
@@ -453,13 +454,13 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(6.0)
-                            .child(label("Wieder ansehen, wenn … *", EYEBROW, text_3()))
+                            .child(label(messages::desktop_idea_dialogs_revisit_trigger(), EYEBROW, text_3()))
                             .child(
                                 input(
                                     &draft.revisit_trigger,
                                     "decision-revisit-trigger",
-                                    "Auslöser",
-                                    "z. B. die Schnittstelle öffentlich ist",
+                                    messages::desktop_idea_dialogs_trigger(),
+                                    messages::desktop_idea_dialogs_trigger_example(),
                                 )
                                 .on_edit(|s: &mut State| {
                                     &mut s.ideas.decision.as_mut().unwrap().revisit_trigger
@@ -470,13 +471,13 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
                         col()
                             .w(165.0)
                             .gap(6.0)
-                            .child(label("Wiedervorlage (optional)", EYEBROW, text_3()))
+                            .child(label(messages::desktop_idea_dialogs_optional_follow_up(), EYEBROW, text_3()))
                             .child(
                                 input(
                                     &draft.revisit_on,
                                     "decision-revisit-on",
-                                    "Datum",
-                                    "JJJJ-MM-TT",
+                                    messages::desktop_idea_dialogs_date(),
+                                    messages::desktop_idea_dialogs_iso_date_placeholder(),
                                 )
                                 .on_edit(|s: &mut State| {
                                     &mut s.ideas.decision.as_mut().unwrap().revisit_on
@@ -491,12 +492,12 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
         "bauen" => primary(
             state,
             "decision-submit",
-            if draft.create_project { "Bauen & Projekt starten" } else { "Auf Bauen setzen" },
+            if draft.create_project { messages::desktop_idea_dialogs_build_and_start() } else { messages::desktop_idea_dialogs_move_to_build() },
             if draft.create_project { 210.0 } else { 156.0 },
             |s, tx| s.submit_decision(tx),
         ),
-        "verworfen" => danger_btn("decision-submit", "Idee verwerfen", |s, tx| s.submit_decision(tx)),
-        _ => primary(state, "decision-submit", "Idee parken", 128.0, |s, tx| s.submit_decision(tx)),
+        "verworfen" => danger_btn("decision-submit", messages::desktop_idea_dialogs_discard_idea(), |s, tx| s.submit_decision(tx)),
+        _ => primary(state, "decision-submit", messages::desktop_idea_dialogs_park_idea(), 128.0, |s, tx| s.submit_decision(tx)),
     };
 
     body = body.children(error_line(draft.error.as_deref())).child(
@@ -506,7 +507,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
             .gap(8.0)
             .justify_end()
             .center_y()
-            .child(ghost("decision-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("decision-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                 s.close_idea_dialogs(tx);
             }))
             .child(submit_el),
@@ -514,7 +515,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
 
     dialog_shell(
         "decision-dialog",
-        &format!("I-{} entscheiden", draft.num),
+        &messages::desktop_idea_dialogs_decide_idea(draft.num),
         Some(&draft.title),
         580.0,
         size,
@@ -525,9 +526,9 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
 
 fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, size: (f32, f32)) -> El {
     let dialog_title = match &draft.mode {
-        ExpDialogMode::EditExisting { .. } => "Experiment bearbeiten",
-        ExpDialogMode::CreateDraft => "Eigenes Experiment anlegen",
-        _ => "Experiment aus Vorlage starten",
+        ExpDialogMode::EditExisting { .. } => messages::desktop_idea_dialogs_edit_experiment(),
+        ExpDialogMode::CreateDraft => messages::desktop_idea_dialogs_custom_experiment(),
+        _ => messages::desktop_idea_dialogs_start_from_template(),
     };
     let desc = format!("I-{} · {}", draft.idea_num, draft.idea_title);
 
@@ -574,9 +575,9 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(label(format!("{} Schritte", pb.steps.len()), META, text_3()))
-                    .children(is_suggested.then(|| super::lists::capsule("Empfohlen", minze())))
-                    .children(pb.notice.as_ref().map(|_| super::lists::capsule("UWG-Hinweis", bernstein()))),
+                    .child(label(messages::desktop_idea_dialogs_step_count(pb.steps.len()), META, text_3()))
+                    .children(is_suggested.then(|| super::lists::capsule(messages::desktop_idea_dialogs_recommended(), minze())))
+                    .children(pb.notice.as_ref().map(|_| super::lists::capsule(messages::desktop_idea_dialogs_legal_notice(), bernstein()))),
             );
             if is_suggested {
                 card = card.border(1.0, strom().alpha(0.55));
@@ -588,7 +589,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
             .gap(12.0)
             .child(
                 label(
-                    "Schritt 1 von 2: Vorlage wählen. Jede Vorlage legt konkrete Aufgaben mit Fälligkeiten an.",
+                    messages::desktop_idea_dialogs_pick_template_step(),
                     META,
                     text_2(),
                 )
@@ -601,7 +602,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     .pt(6.0)
                     .gap(8.0)
                     .center_y()
-                    .child(ghost("exp-custom-draft", "Ohne Vorlage (Entwurf)", None, |s, tx| {
+                    .child(ghost("exp-custom-draft", messages::desktop_idea_dialogs_no_template(), None, |s, tx| {
                         if let Some(d) = &mut s.ideas.start_exp {
                             d.mode = ExpDialogMode::CreateDraft;
                             d.error = None;
@@ -609,7 +610,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                         tx.focus("exp-title", true);
                     }))
                     .child(el().grow(1.0))
-                    .child(ghost("exp-pick-close", "Schließen", None, |s, tx| {
+                    .child(ghost("exp-pick-close", messages::common_close(), None, |s, tx| {
                         s.close_idea_dialogs(tx);
                     })),
             );
@@ -626,7 +627,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                 .child(super::lists::capsule(&pb.name, text_1()))
                 .child(label(&pb.duration_label, MONO, text_3()))
                 .child(el().grow(1.0))
-                .child(ghost("exp-other-pb", "Andere Vorlage", None, |s, _| {
+                .child(ghost("exp-other-pb", messages::desktop_idea_dialogs_another_template(), None, |s, _| {
                     if let Some(d) = &mut s.ideas.start_exp {
                         d.mode = ExpDialogMode::PickPlaybook;
                     }
@@ -642,10 +643,10 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     .radius(14.0)
                     .fill(bernstein().alpha(0.12))
                     .border(1.0, bernstein().alpha(0.45))
-                    .child(label("Erst prüfen, ob es jemand will?", STRONG, bernstein()))
+                    .child(label(messages::desktop_idea_dialogs_validate_demand(), STRONG, bernstein()))
                     .child(
                         label(
-                            "Für diese Idee gibt es noch keinen stützenden Beleg zu einer „Wollen sie es?“-Annahme und die riskanteste Annahme ist nicht technisch. Ein 48-Stunden-Prototyp ist schnell gebaut – aber oft teurer als 5 Gespräche.",
+                            messages::desktop_idea_dialogs_prototype_risk(),
                             META,
                             text_2(),
                         )
@@ -655,7 +656,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                         row()
                             .key("exp-override-warning")
                             .role("button")
-                            .label("Verstanden, trotzdem mit dem Prototyp starten")
+                            .label(messages::desktop_idea_dialogs_acknowledge_prototype())
                             .focusable(true)
                             .press_on_return()
                             .gap(8.0)
@@ -673,7 +674,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                                     .border(1.2, bernstein())
                                     .children(checked.then(|| icon(&icons::CHECK, 12.0, text_1()))),
                             )
-                            .child(label("Verstanden, trotzdem mit dem Prototyp starten", META_STRONG, text_1())),
+                            .child(label(messages::desktop_idea_dialogs_acknowledge_prototype(), META_STRONG, text_1())),
                     ),
             );
         }
@@ -691,17 +692,17 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
 
     if matches!(draft.mode, ExpDialogMode::CreateDraft | ExpDialogMode::EditExisting { .. }) {
         body = body
-            .child(label("Titel", EYEBROW, text_3()))
+            .child(label(messages::errors_field_timeline_title(), EYEBROW, text_3()))
             .child(
-                input(&draft.title, "exp-title", "Titel", "Name des Experiments")
+                input(&draft.title, "exp-title", messages::errors_field_timeline_title(), messages::desktop_idea_dialogs_experiment_name())
                     .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().title),
             );
     }
 
     body = body
-        .child(label("Hypothese („Mindestens X % von Y tun Z“)", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_hypothesis_prompt(), EYEBROW, text_3()))
         .child(
-            multiline_input(&draft.hypothesis, "exp-hypothesis", "Hypothese", "Mindestens X % von Y tun Z", 62.0)
+            multiline_input(&draft.hypothesis, "exp-hypothesis", messages::desktop_idea_dialogs_hypothesis(), messages::desktop_idea_dialogs_hypothesis_example(), 62.0)
                 .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().hypothesis),
         )
         .child(
@@ -713,9 +714,9 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(label("Messgröße", EYEBROW, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_metric(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.metric, "exp-metric", "Messgröße", "Was wird gemessen?")
+                            input(&draft.metric, "exp-metric", messages::desktop_idea_dialogs_metric(), messages::desktop_idea_dialogs_metric_prompt())
                                 .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().metric),
                         ),
                 )
@@ -723,29 +724,29 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     col()
                         .w(165.0)
                         .gap(6.0)
-                        .child(label("Zeitbox bis", EYEBROW, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_timebox_until(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.due_on, "exp-due", "Zeitbox bis", "JJJJ-MM-TT")
+                            input(&draft.due_on, "exp-due", messages::desktop_idea_dialogs_timebox_until(), messages::desktop_idea_dialogs_iso_date_placeholder())
                                 .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().due_on),
                         ),
                 ),
         )
-        .child(label("Erfolgsschwelle (wird beim Start festgeschrieben)", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_locked_threshold(), EYEBROW, text_3()))
         .child(
-            input(&draft.threshold, "exp-threshold", "Erfolgsschwelle", "z. B. >= 5 % bei 250 Besuchern")
+            input(&draft.threshold, "exp-threshold", messages::desktop_idea_dialogs_threshold(), messages::desktop_idea_dialogs_threshold_example())
                 .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().threshold),
         );
 
     if let ExpDialogMode::EditExisting { running: true, initial_threshold, .. } = &draft.mode {
         if draft.threshold.text.trim() != initial_threshold {
             body = body
-                .child(label("Grund für Schwellenänderung (wird protokolliert)", EYEBROW, bernstein()))
+                .child(label(messages::desktop_idea_dialogs_threshold_change_reason(), EYEBROW, bernstein()))
                 .child(
                     input(
                         &draft.threshold_reason,
                         "exp-threshold-reason",
-                        "Änderungsgrund",
-                        "Warum wird die Schwelle nach Start angepasst?",
+                        messages::desktop_idea_dialogs_change_reason(),
+                        messages::desktop_idea_dialogs_threshold_change_prompt(),
                     )
                     .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().threshold_reason),
                 );
@@ -797,11 +798,11 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                             .children(checked.then(|| icon(&icons::CHECK, 12.0, text_1()))),
                     )
                     .child(label(&a.statement, META, text_1()).wrap().grow(1.0).min_w(0.0))
-                    .children(a.is_riskiest.then(|| super::lists::capsule("Riskanteste", glut()))),
+                    .children(a.is_riskiest.then(|| super::lists::capsule(messages::desktop_idea_dialogs_riskiest(), glut()))),
                 );
             }
             body = body
-                .child(label("Geprüfte Annahmen", EYEBROW, text_3()))
+                .child(label(messages::desktop_idea_dialogs_tested_assumptions(), EYEBROW, text_3()))
                 .child(list);
         }
     }
@@ -821,7 +822,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
         }
         body = body.child(
             tile(col().w_full().padding(12.0).gap(6.0).radius(14.0))
-                .child(label(format!("Aufgaben, die angelegt werden ({})", pb.steps.len()), EYEBROW, text_3()))
+                .child(label(messages::desktop_idea_dialogs_tasks_to_create(pb.steps.len()), EYEBROW, text_3()))
                 .child(steps_el),
         );
     }
@@ -835,10 +836,10 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
             .gap(8.0)
             .justify_end()
             .center_y()
-            .child(ghost("exp-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("exp-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                 s.close_idea_dialogs(tx);
             }))
-            .child(primary(state, "exp-save", "Speichern", 120.0, |s, tx| {
+            .child(primary(state, "exp-save", messages::settings_save(), 120.0, |s, tx| {
                 s.submit_experiment_dialog(false, tx);
             })),
         _ => row()
@@ -847,13 +848,13 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
             .gap(8.0)
             .justify_end()
             .center_y()
-            .child(ghost("exp-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("exp-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                 s.close_idea_dialogs(tx);
             }))
-            .child(ghost("exp-draft-save", "Als Entwurf speichern", None, |s, tx| {
+            .child(ghost("exp-draft-save", messages::desktop_idea_dialogs_save_draft(), None, |s, tx| {
                 s.submit_experiment_dialog(false, tx);
             }))
-            .child(primary(state, "exp-start-submit", "Experiment starten", 168.0, |s, tx| {
+            .child(primary(state, "exp-start-submit", messages::desktop_idea_dialogs_start_experiment(), 168.0, |s, tx| {
                 s.submit_experiment_dialog(true, tx);
             })),
     };
@@ -874,7 +875,7 @@ fn conclude_experiment_dialog(
     if let Some(init) = &draft.initial_threshold {
         if init != &draft.threshold {
             summary_card = summary_card.child(
-                label(format!("Ursprüngliche Schwelle beim Start: {init}"), META, bernstein()).wrap(),
+                label(messages::desktop_idea_dialogs_original_threshold(init), META, bernstein()).wrap(),
             );
         }
     }
@@ -884,14 +885,14 @@ fn conclude_experiment_dialog(
         .radius(999.0)
         .fill(shade(0.32))
         .border(1.0, line())
-        .child(segment_btn("out-bestanden", "Bestanden", draft.outcome == "bestanden", |s, _| {
+        .child(segment_btn("out-bestanden", messages::desktop_idea_dialogs_passed(), draft.outcome == "bestanden", |s, _| {
             if let Some(c) = &mut s.ideas.conclude_exp {
                 c.outcome = "bestanden";
             }
         }))
         .child(segment_btn(
             "out-durchgefallen",
-            "Durchgefallen",
+            messages::desktop_idea_dialogs_failed(),
             draft.outcome == "durchgefallen",
             |s, _| {
                 if let Some(c) = &mut s.ideas.conclude_exp {
@@ -899,7 +900,7 @@ fn conclude_experiment_dialog(
                 }
             },
         ))
-        .child(segment_btn("out-unklar", "Unklar", draft.outcome == "unklar", |s, _| {
+        .child(segment_btn("out-unklar", messages::desktop_idea_dialogs_unclear(), draft.outcome == "unklar", |s, _| {
             if let Some(c) = &mut s.ideas.conclude_exp {
                 c.outcome = "unklar";
             }
@@ -909,25 +910,25 @@ fn conclude_experiment_dialog(
         .w_full()
         .gap(12.0)
         .child(summary_card)
-        .child(label("Ergebnis (Zahl / Beobachtung)", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_result_input(), EYEBROW, text_3()))
         .child(
             input(
                 &draft.result,
                 "conclude-result",
-                "Ergebnis",
-                "z. B. 6,4 % (18 von 280), 5 Rückmeldungen",
+                messages::desktop_idea_dialogs_result(),
+                messages::desktop_idea_dialogs_result_example(),
             )
             .on_edit(|s: &mut State| &mut s.ideas.conclude_exp.as_mut().unwrap().result),
         )
-        .child(label("Urteil", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_verdict(), EYEBROW, text_3()))
         .child(row().child(outcomes))
-        .child(label("Ein Satz: Was haben wir gelernt?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_insight_prompt(), EYEBROW, text_3()))
         .child(
             multiline_input(
                 &draft.learning,
                 "conclude-learning",
-                "Erkenntnis",
-                "Was bedeutet das Ergebnis für den nächsten Schritt?",
+                messages::desktop_idea_dialogs_insight(),
+                messages::desktop_idea_dialogs_result_next_step_prompt(),
                 68.0,
             )
             .on_edit(|s: &mut State| &mut s.ideas.conclude_exp.as_mut().unwrap().learning),
@@ -940,17 +941,17 @@ fn conclude_experiment_dialog(
                 .gap(8.0)
                 .justify_end()
                 .center_y()
-                .child(ghost("conclude-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("conclude-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                     s.close_idea_dialogs(tx);
                 }))
-                .child(primary(state, "conclude-submit", "Auswertung speichern", 188.0, |s, tx| {
+                .child(primary(state, "conclude-submit", messages::desktop_idea_dialogs_save_review(), 188.0, |s, tx| {
                     s.submit_conclude_experiment(tx);
                 })),
         );
 
     dialog_shell(
         "conclude-exp-dialog",
-        "Experiment auswerten",
+        messages::desktop_idea_dialogs_review_experiment(),
         Some(&draft.title),
         540.0,
         size,
@@ -961,8 +962,8 @@ fn conclude_experiment_dialog(
 
 fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32, f32)) -> El {
     let title = match &draft.editing_slug {
-        Some(_) => format!("Vorlage bearbeiten: {}", draft.name.text),
-        None => "Neue Vorlage anlegen".into(),
+        Some(_) => messages::desktop_idea_dialogs_edit_template(&draft.name.text),
+        None => messages::desktop_idea_dialogs_create_template().into(),
     };
     let mut steps_col = col().w_full().gap(8.0);
     for (idx, step) in draft.steps.iter().enumerate() {
@@ -977,9 +978,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
             _ => "easy",
         };
         let weight_label = match step.weight {
-            "easy" => "Leicht",
-            "hard" => "Anspruchsvoll",
-            _ => "Groß",
+            "easy" => messages::labels_weight_easy(),
+            "hard" => messages::desktop_idea_dialogs_challenging(),
+            _ => messages::labels_weight_big(),
         };
         steps_col = steps_col.child(
             tile(col().w_full().padding(10.0).gap(8.0).radius(12.0))
@@ -989,7 +990,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .gap(8.0)
                         .center_y()
                         .child(
-                            input(&step.title, &format!("pb-step-title-{idx}"), "Aufgabentitel", "Aufgabentitel")
+                            input(&step.title, &format!("pb-step-title-{idx}"), messages::desktop_idea_dialogs_task_title(), messages::desktop_idea_dialogs_task_title())
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .on_edit(move |s: &mut State| {
@@ -998,7 +999,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         )
                         .child(round(
                             &format!("pb-step-rm-{idx}"),
-                            "Schritt entfernen",
+                            messages::desktop_idea_dialogs_remove_step(),
                             &icons::TRASH,
                             move |s, _| {
                                 if let Some(pb) = &mut s.ideas.playbook_dialog {
@@ -1034,9 +1035,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                                 }
                             },
                         ))
-                        .child(label("Tag +", META, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_day_plus(), META, text_3()))
                         .child(
-                            input(&step.day_offset, &format!("pb-step-day-{idx}"), "Tag-Offset", "0")
+                            input(&step.day_offset, &format!("pb-step-day-{idx}"), messages::desktop_idea_dialogs_day_offset(), "0")
                                 .w(64.0)
                                 .on_edit(move |s: &mut State| {
                                     &mut s.ideas.playbook_dialog.as_mut().unwrap().steps[idx].day_offset
@@ -1051,9 +1052,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
             .grow(1.0)
             .min_w(0.0)
             .gap(6.0)
-            .child(label("Slug (für CLI)", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_cli_slug(), EYEBROW, text_3()))
             .child(
-                input(&draft.slug, "pb-slug", "Slug", "z. b. partner-check")
+                input(&draft.slug, "pb-slug", messages::desktop_idea_dialogs_slug(), messages::desktop_idea_dialogs_slug_example())
                     .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().slug),
             )
     } else {
@@ -1061,9 +1062,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
             .grow(1.0)
             .min_w(0.0)
             .gap(6.0)
-            .child(label("Dauer (Anzeige)", EYEBROW, text_3()))
+            .child(label(messages::desktop_idea_dialogs_duration_display(), EYEBROW, text_3()))
             .child(
-                input(&draft.duration_label, "pb-duration-label", "Dauer", "7 Tage")
+                input(&draft.duration_label, "pb-duration-label", messages::desktop_idea_dialogs_duration(), messages::desktop_idea_dialogs_seven_days())
                     .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().duration_label),
             )
     };
@@ -1080,26 +1081,26 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(label("Name", EYEBROW, text_3()))
+                        .child(label(messages::settings_name(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.name, "pb-name", "Name", "Name der Vorlage")
+                            input(&draft.name, "pb-name", messages::settings_name(), messages::desktop_idea_dialogs_template_name())
                                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().name),
                         ),
                 )
                 .child(top_right),
         )
-        .child(label("Wann sinnvoll?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_when_useful_question(), EYEBROW, text_3()))
         .child(
-            multiline_input(&draft.when_to_use, "pb-when", "Wann sinnvoll", "Wann nutzt ihr diese Vorlage?", 56.0)
+            multiline_input(&draft.when_to_use, "pb-when", messages::desktop_idea_dialogs_when_useful(), messages::desktop_idea_dialogs_template_when_used(), 56.0)
                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().when_to_use),
         )
-        .child(label("Hypothesen-Vorlage", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_hypothesis_template(), EYEBROW, text_3()))
         .child(
             multiline_input(
                 &draft.hypothesis_template,
                 "pb-hyp",
-                "Hypothesen-Vorlage",
-                "Mindestens X % von Y tun Z.",
+                messages::desktop_idea_dialogs_hypothesis_template(),
+                messages::desktop_idea_dialogs_hypothesis_example_sentence(),
                 56.0,
             )
             .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().hypothesis_template),
@@ -1113,9 +1114,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(label("Messgröße", EYEBROW, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_metric(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.metric, "pb-metric", "Messgröße", "z. B. Rückmeldungen")
+                            input(&draft.metric, "pb-metric", messages::desktop_idea_dialogs_metric(), messages::desktop_idea_dialogs_metric_example())
                                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().metric),
                         ),
                 )
@@ -1124,9 +1125,9 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(label("Standard-Schwelle", EYEBROW, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_default_threshold(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.default_threshold, "pb-threshold", "Standard-Schwelle", "z. B. >= 5 %")
+                            input(&draft.default_threshold, "pb-threshold", messages::desktop_idea_dialogs_default_threshold(), "z. B. >= 5 %")
                                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().default_threshold),
                         ),
                 )
@@ -1134,24 +1135,24 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                     col()
                         .w(88.0)
                         .gap(6.0)
-                        .child(label("Tage", EYEBROW, text_3()))
+                        .child(label(messages::desktop_idea_dialogs_days(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.typical_duration_days, "pb-days", "Tage", "7")
+                            input(&draft.typical_duration_days, "pb-days", messages::desktop_idea_dialogs_days(), "7")
                                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().typical_duration_days),
                         ),
                 ),
         )
-        .child(label("Hinweis (optional, z. B. rechtliche Hinweise)", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_dialogs_optional_notice(), EYEBROW, text_3()))
         .child(
-            multiline_input(&draft.notice, "pb-notice", "Hinweis", "Optionaler Hinweis auf der Vorlage", 48.0)
+            multiline_input(&draft.notice, "pb-notice", messages::desktop_idea_dialogs_note(), messages::desktop_idea_dialogs_optional_template_note(), 48.0)
                 .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().notice),
         )
         .child(
             row()
                 .w_full()
                 .center_y()
-                .child(label(format!("Schritte ({})", draft.steps.len()), EYEBROW, text_3()).grow(1.0))
-                .child(ghost("pb-add-step", "Schritt hinzufügen", Some(&icons::PLUS), |s, _| {
+                .child(label(messages::desktop_idea_dialogs_steps_label(draft.steps.len()), EYEBROW, text_3()).grow(1.0))
+                .child(ghost("pb-add-step", messages::desktop_idea_dialogs_add_step(), Some(&icons::PLUS), |s, _| {
                     if let Some(pb) = &mut s.ideas.playbook_dialog {
                         let day = pb.steps.len().to_string();
                         let mut day_offset = TextEdit::default();
@@ -1174,13 +1175,13 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                 .gap(8.0)
                 .center_y()
                 .children((draft.editing_slug.is_some() && !draft.built_in).then(|| {
-                    danger_btn("pb-archive", "Archivieren", |s, tx| s.archive_playbook(tx))
+                    danger_btn("pb-archive", messages::desktop_idea_dialogs_archive(), |s, tx| s.archive_playbook(tx))
                 }))
                 .child(el().grow(1.0))
-                .child(ghost("pb-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("pb-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                     s.close_idea_dialogs(tx);
                 }))
-                .child(primary(state, "pb-save", "Speichern", 118.0, |s, tx| {
+                .child(primary(state, "pb-save", messages::settings_save(), 118.0, |s, tx| {
                     s.submit_playbook(tx);
                 })),
         );
@@ -1200,7 +1201,7 @@ fn archive_confirm_dialog(
         .gap(14.0)
         .child(
             label(
-                format!("„I-{num} · {title}“ wird archiviert und verschwindet aus Wand, Pipeline und Matrix. Im Archiv bleibt sie auffindbar."),
+                messages::desktop_idea_dialogs_archive_confirm(num, title),
                 BODY,
                 text_2(),
             )
@@ -1212,14 +1213,14 @@ fn archive_confirm_dialog(
                 .gap(8.0)
                 .justify_end()
                 .center_y()
-                .child(ghost("archive-idea-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("archive-idea-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                     s.close_idea_dialogs(tx);
                 }))
-                .child(danger_btn("archive-idea-confirm", "Archivieren", |s, tx| {
+                .child(danger_btn("archive-idea-confirm", messages::desktop_idea_dialogs_archive(), |s, tx| {
                     s.confirm_archive_idea(tx);
                 })),
         );
-    dialog_shell("archive-idea-dialog", "Idee archivieren?", None, 460.0, size, look, body)
+    dialog_shell("archive-idea-dialog", messages::desktop_idea_dialogs_archive_idea(), None, 460.0, size, look, body)
 }
 
 fn start_draft_confirm_dialog(
@@ -1233,10 +1234,7 @@ fn start_draft_confirm_dialog(
         .gap(14.0)
         .child(
             label(
-                format!(
-                    "„{}“ nutzt die Vorlage 48h-Prototyp. Erst prüfen, ob es jemand will? Wenn noch kein stützender Beleg zu „Wollen sie es?“ vorliegt, solltest du zuerst die Nachfrage prüfen — oder den Prototyp bewusst trotzdem starten.",
-                    draft.title
-                ),
+                messages::desktop_idea_dialogs_prototype_warning(&draft.title),
                 BODY,
                 text_2(),
             )
@@ -1251,16 +1249,16 @@ fn start_draft_confirm_dialog(
             .gap(8.0)
             .justify_end()
             .center_y()
-            .child(ghost("start-draft-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("start-draft-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
                 s.close_idea_dialogs(tx);
             }))
-            .child(primary(state, "start-draft-confirm", "Trotzdem starten", 160.0, |s, tx| {
+            .child(primary(state, "start-draft-confirm", messages::desktop_idea_dialogs_start_anyway(), 160.0, |s, tx| {
                 s.confirm_start_draft_experiment(tx);
             })),
     );
     dialog_shell(
         "start-draft-dialog",
-        "48h-Prototyp trotzdem starten?",
+        messages::desktop_idea_dialogs_prototype_anyway(),
         None,
         480.0,
         size,

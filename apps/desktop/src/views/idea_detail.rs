@@ -1,7 +1,8 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     api::ideas::{
-        ASSUMPTION_KINDS, ASSUMPTION_STATES, EVIDENCE_KINDS, EVIDENCE_VERDICTS, IdeaDetail,
+        IdeaDetail,
         IdeaDetailBundle, assumption_kind_label, assumption_state_label, decision_reason_label,
         evidence_kind_label, evidence_strength_label, evidence_verdict_label, format_short_date,
         outcome_label, stage_label,
@@ -52,11 +53,11 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                     .child(back_bar())
                     .child(
                         tile(col().key("idea-detail-error").w_full().padding(20.0).gap(10.0).radius(18.0))
-                            .child(label("Diese Idee konnte nicht geladen werden.", TITLE, text_1()))
+                            .child(label(messages::desktop_idea_detail_load_failed(), TITLE, text_1()))
                             .child(label(err.one_line(), BODY, hex("#ffb59e")).wrap())
                             .child(row().gap(8.0).child(ghost(
                                 "idea-detail-back",
-                                "Zurück zu Ideen",
+                                messages::desktop_idea_detail_back_to_ideas(),
                                 None,
                                 |s, tx| s.close_idea_detail(tx),
                             ))),
@@ -70,14 +71,14 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                     .w_full()
                     .gap(12.0)
                     .child(back_bar())
-                    .child(label("Lade Idee …", LEDE, text_2()).pt(16.0)),
+                    .child(label(messages::desktop_idea_detail_loading(), LEDE, text_2()).pt(16.0)),
             );
         }
     };
 
     let idea = &bundle.detail;
     let Some(draft) = state.ideas.detail_draft.as_ref().filter(|d| d.num == idea.num) else {
-        return wrap(max_w, label("Lade Idee …", LEDE, text_2()));
+        return wrap(max_w, label(messages::desktop_idea_detail_loading(), LEDE, text_2()));
     };
 
     let is_decided = matches!(idea.stage.as_str(), "bauen" | "geparkt" | "verworfen");
@@ -99,7 +100,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                 well(
                     text_input(&draft.title, PANEL)
                         .key("idea-detail-title")
-                        .label("Ideentitel")
+                        .label(messages::errors_field_idea_title())
                         .max_len(crate::text_limits::IDEA_TITLE)
                         .w_full()
                         .px(12.0)
@@ -123,7 +124,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             .min_w(0.0),
         );
     if header_dirty {
-        title_row = title_row.child(primary(state, "idea-header-save", "Speichern", 112.0, |s, tx| {
+        title_row = title_row.child(primary(state, "idea-header-save", messages::settings_save(), 112.0, |s, tx| {
             s.save_idea_header(tx);
         }));
     }
@@ -137,7 +138,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .and_then(|h| state.model.data.as_ref().and_then(|d| d.actor(None, Some(h))))
         .map(|a| a.name.clone())
         .or_else(|| idea.owner.clone())
-        .unwrap_or_else(|| "Ohne Owner".into());
+        .unwrap_or_else(|| messages::desktop_idea_detail_no_owner().into());
     let idea_num = idea.num;
     let my_vote = idea.votes.my_vote;
     let idea_title_for_arch = idea.title.clone();
@@ -153,7 +154,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .child(label(format!("I-{idea_num}"), MONO, text_2()))
         .child(super::lists::capsule(stage_label(&idea.stage), stage_tone_color(&idea.stage)));
     if idea.draft {
-        meta = meta.child(super::lists::capsule("Entwurf", bernstein()));
+        meta = meta.child(super::lists::capsule(messages::labels_status_draft(), bernstein()));
     }
     if idea.creator_kind.as_deref() == Some("agent") {
         meta = meta.child(
@@ -175,7 +176,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             row()
                 .key("idea-linked-project")
                 .role("button")
-                .label(format!("Projekt: {}", proj.name))
+                .label(messages::desktop_idea_detail_display_project(&proj.name))
                 .focusable(true)
                 .press_on_return()
                 .h(26.0)
@@ -187,7 +188,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                 .border(1.0, minze().alpha(0.35))
                 .on_press_tx(move |s: &mut State, tx| s.show_project(&slug, tx))
                 .child(icon(&icons::LINK, 12.0, minze()))
-                .child(label(format!("Projekt: {}", proj.name), META_STRONG, minze())),
+                .child(label(messages::desktop_idea_detail_display_project(&proj.name), META_STRONG, minze())),
         );
     }
 
@@ -196,7 +197,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
     let detail_vote_btn = row()
         .key("idea-detail-vote")
         .role("button")
-        .label(if is_voted { "Stimme zurücknehmen" } else { "Idee unterstützen" })
+        .label(if is_voted { messages::desktop_idea_detail_withdraw_vote() } else { messages::desktop_idea_detail_vote() })
         .focusable(true)
         .press_on_return()
         .h(32.0)
@@ -217,7 +218,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             s.submit_idea(
                 "idea.update",
                 json!({ "id": idea_num, "owner": next_owner }),
-                Some("Verantwortliche Person geändert".into()),
+                Some(messages::desktop_idea_detail_owner_changed().into()),
                 false,
                 IdeaAction::Generic,
                 tx,
@@ -226,14 +227,14 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .child(detail_vote_btn)
         .child(ghost(
             "idea-copy-link",
-            if copied { "Kopiert" } else { "Link kopieren" },
+            if copied { messages::desktop_idea_detail_copied() } else { messages::desktop_idea_detail_copy_link() },
             Some(&icons::COPY),
             move |s, tx| s.copy_idea_link(idea_num, tx),
         ));
     if idea.archived_at.is_none() {
         right_meta = right_meta.child(ghost(
             "idea-archive-btn",
-            "Archivieren",
+            messages::desktop_idea_detail_archive(),
             Some(&icons::TRASH),
             move |s, _| {
                 s.ideas.archive_confirm =
@@ -249,8 +250,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         super::idea_dialogs::multiline_input(
             &draft.summary,
             "idea-detail-summary",
-            "Kurzbeschreibung",
-            "Kurzbeschreibung: Wer hat welches Problem? (1–2 Sätze)",
+            messages::errors_field_idea_summary(),
+            messages::desktop_idea_detail_summary_placeholder(),
             54.0,
         )
         .max_len(crate::text_limits::IDEA_SHORT)
@@ -272,25 +273,25 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             .border(1.2, bernstein().alpha(0.55))
             .border_dash(4.0, 4.0)
             .child(
-                label("Ideen-Entwurf wartet auf Freigabe für die Wand.", STRONG, text_1())
+                label(messages::desktop_idea_detail_awaiting_approval(), STRONG, text_1())
                     .grow(1.0)
                     .wrap(),
             )
-            .child(ghost("idea-draft-reject", "Verwerfen", None, move |s, tx| {
+            .child(ghost("idea-draft-reject", messages::desktop_idea_detail_discard(), None, move |s, tx| {
                 s.submit_idea(
                     "idea.reject",
                     json!({ "id": idea_num }),
-                    Some("Ideen-Vorschlag verworfen".into()),
+                    Some(messages::desktop_idea_detail_idea_suggestion_rejected().into()),
                     true,
                     IdeaAction::Generic,
                     tx,
                 );
             }))
-            .child(primary_btn(state, "idea-draft-approve", "Freigeben", 118.0, move |s, tx| {
+            .child(primary_btn(state, "idea-draft-approve", messages::desktop_idea_detail_approve(), 118.0, move |s, tx| {
                 s.submit_idea(
                     "idea.approve",
                     json!({ "id": idea_num }),
-                    Some("Idee übernommen (Funke)".into()),
+                    Some(messages::desktop_idea_detail_accepted_idea().into()),
                     true,
                     IdeaAction::Generic,
                     tx,
@@ -331,12 +332,12 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .child(tasks_section(idea))
         .children(idea.source_quote.as_deref().map(|q| {
             tile(col().w_full().padding(14.0).gap(6.0).radius(18.0))
-                .child(label("AUS EINEM TRANSKRIPT", EYEBROW, text_3()))
+                .child(label(messages::desktop_idea_detail_from_transcript(), EYEBROW, text_3()))
                 .child(
                     row()
                         .gap(10.0)
                         .child(el().w(2.0).min_h(22.0).fill(line_strong()))
-                        .child(label(format!("„{q}“"), META, text_2()).wrap().grow(1.0).min_w(0.0)),
+                        .child(label(messages::desktop_history_quote(&q), META, text_2()).wrap().grow(1.0).min_w(0.0)),
                 )
         }));
 
@@ -396,7 +397,7 @@ fn back_bar() -> El {
     row()
         .key("idea-back-btn")
         .role("button")
-        .label("Zurück zu Ideen")
+        .label(messages::desktop_idea_detail_back_to_ideas())
         .focusable(true)
         .press_on_return()
         .px(8.0)
@@ -405,7 +406,7 @@ fn back_bar() -> El {
         .radius(8.0)
         .hover_fill(fill_1())
         .on_press_tx(|s: &mut State, tx| s.close_idea_detail(tx))
-        .child(label("← Ideen", META_STRONG, text_2()))
+        .child(label(messages::desktop_idea_detail_back_to_ideas_arrow(), META_STRONG, text_2()))
 }
 
 fn next_human_owner(state: &State, current: Option<&str>) -> Option<String> {
@@ -460,7 +461,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
                 s.submit_idea(
                     "idea.stage",
                     json!({ "id": num, "stage": st }),
-                    Some(format!("Phase: {}", stage_label(st))),
+                    Some(messages::desktop_idea_detail_display_stage(stage_label(st))),
                     true,
                     IdeaAction::Generic,
                     tx,
@@ -489,21 +490,21 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
     .child(stages)
     .child(el().grow(1.0))
     .child({
-        // "Anders entscheiden" is a menu on the web; here it unfolds its two choices in place.
+        // messages::desktop_idea_detail_change_decision() is a menu on the web; here it unfolds its two choices in place.
         let more_open = state.ideas.decide_more;
         let mut actions = row()
             .gap(8.0)
             .center_y()
-            .child(ghost("idea-decide-bauen", "Als Projekt starten", None, move |s, tx| {
+            .child(ghost("idea-decide-bauen", messages::desktop_idea_detail_start_as_project(), None, move |s, tx| {
                 s.ideas.decision = Some(DecisionDraft::new(num, t1.clone(), "bauen"));
                 tx.focus("decision-learning", true);
             }))
-            .child(round("idea-decide-more", "Anders entscheiden", &icons::MORE, |s, _| {
+            .child(round("idea-decide-more", messages::desktop_idea_detail_change_decision(), &icons::MORE, |s, _| {
                 s.ideas.decide_more = !s.ideas.decide_more;
             }));
         if more_open {
             actions = actions
-                .child(ghost("idea-decide-parken", "Parken …", None, move |s, tx| {
+                .child(ghost("idea-decide-parken", messages::desktop_idea_detail_park(), None, move |s, tx| {
                     s.ideas.decide_more = false;
                     s.ideas.decision = Some(DecisionDraft::new(num, t2.clone(), "geparkt"));
                     tx.focus("decision-learning", true);
@@ -512,7 +513,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
                     row()
                         .key("idea-decide-verwerfen")
                         .role("button")
-                        .label("Verwerfen …")
+                        .label(messages::desktop_idea_detail_discard_action())
                         .focusable(true)
                         .press_on_return()
                         .h(32.0)
@@ -527,7 +528,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
                             s.ideas.decision = Some(DecisionDraft::new(num, t3.clone(), "verworfen"));
                             tx.focus("decision-learning", true);
                         })
-                        .child(label("Verwerfen …", META_STRONG, hex("#ffb59e"))),
+                        .child(label(messages::desktop_idea_detail_discard_action(), META_STRONG, hex("#ffb59e"))),
                 );
         }
         actions
@@ -547,7 +548,7 @@ fn decision_record(state: &State, idea: &IdeaDetail) -> El {
             .gap(8.0)
             .center_y()
             .flex_wrap()
-            .child(label(format!("Entschieden: {}", stage_label(&idea.stage)), TITLE, text_1()))
+            .child(label(messages::desktop_idea_detail_decided_stage(stage_label(&idea.stage)), TITLE, text_1()))
             .children(idea.decision_reason.as_deref().map(|r| {
                 super::lists::capsule(decision_reason_label(r), text_2())
             }))
@@ -557,39 +558,39 @@ fn decision_record(state: &State, idea: &IdeaDetail) -> El {
                     .as_deref()
                     .map(|h| format!(" · @{h}"))
                     .unwrap_or_default();
-                label(format!("am {}{by}", format_short_date(d)), META, text_3())
+                label(messages::desktop_idea_detail_decision_date(by, format_short_date(d)), META, text_3())
             })),
     );
     if let Some(failed) = &idea.decision_failed_assumption {
         info = info.child(
-            label(format!("Gescheiterte Annahme / Zahlen: {failed}"), META, text_2()).wrap(),
+            label(messages::desktop_idea_detail_failed_assumption(failed), META, text_2()).wrap(),
         );
     }
     if let Some(learn) = &idea.decision_learning {
-        info = info.child(label(format!("Erkenntnis: {learn}"), BODY, text_1()).wrap());
+        info = info.child(label(messages::desktop_idea_detail_learned(learn), BODY, text_1()).wrap());
     }
     if let Some(trigger) = &idea.revisit_trigger {
         let on = idea
             .revisit_on
             .as_deref()
-            .map(|d| format!(" (Wiedervorlage {})", format_short_date(d)))
+            .map(|d| messages::desktop_idea_detail_revisit_date(format_short_date(d)))
             .unwrap_or_default();
-        info = info.child(label(format!("Wieder ansehen, wenn: {trigger}{on}"), META, bernstein()).wrap());
+        info = info.child(label(messages::desktop_idea_detail_revisit_trigger(on, trigger), META, bernstein()).wrap());
     }
 
     let mut actions = row().gap(8.0).center_y();
     if idea.stage == "bauen" && idea.project.is_none() {
         let t = title.clone();
-        actions = actions.child(primary_btn(state, "idea-promote-project-btn", "Projekt anlegen", 142.0, move |s, tx| {
+        actions = actions.child(primary_btn(state, "idea-promote-project-btn", messages::desktop_idea_detail_create_project(), 142.0, move |s, tx| {
             s.ideas.decision = Some(DecisionDraft::new(num, t.clone(), "bauen"));
             tx.focus("dec-project-name", true);
         }));
     }
-    actions = actions.child(ghost("idea-reopen-btn", "Wieder öffnen", None, move |s, tx| {
+    actions = actions.child(ghost("idea-reopen-btn", messages::desktop_idea_detail_reopen(), None, move |s, tx| {
         s.submit_idea(
             "idea.reopen",
             json!({ "id": num }),
-            Some(format!("I-{num} wieder geöffnet")),
+            Some(messages::desktop_idea_detail_idea_reopened_short(num)),
             true,
             IdeaAction::Generic,
             tx,
@@ -616,22 +617,19 @@ fn next_step_callout(
     riskiest: Option<&crate::api::ideas::Assumption>,
 ) -> El {
     let running_exp = idea.experiments.iter().find(|e| e.state == "laeuft").cloned();
-    let heading = if riskiest.is_some() { "RISKANTESTE ANNAHME" } else { "NÄCHSTER SCHRITT" };
+    let heading = if riskiest.is_some() { messages::desktop_idea_detail_riskiest_heading() } else { messages::desktop_idea_detail_next_step() };
     let main_line = riskiest
         .map(|a| a.statement.as_str())
         .unwrap_or(idea.suggested_next_step.label.as_str());
     let sub_line = if riskiest.is_some() {
-        format!(
-            "Empfohlener Schritt: {} — {}",
-            idea.suggested_next_step.label, idea.suggested_next_step.reason
-        )
+        messages::desktop_idea_detail_next_step_recommendation(&idea.suggested_next_step.reason, &idea.suggested_next_step.label)
     } else {
         idea.suggested_next_step.reason.clone()
     };
 
     let cta = if idea.suggested_next_step.playbook.is_none() && running_exp.is_some() {
         let exp = running_exp.unwrap();
-        primary_btn(state, "idea-cta-conclude", "Experiment auswerten", 184.0, move |s, tx| {
+        primary_btn(state, "idea-cta-conclude", messages::desktop_idea_detail_review_experiment(), 184.0, move |s, tx| {
             s.open_conclude_experiment(
                 exp.id.clone(),
                 exp.title.clone(),
@@ -645,9 +643,9 @@ fn next_step_callout(
         let pb = idea.suggested_next_step.playbook.clone();
         let caption = if pb.is_some() {
             let lbl = idea.suggested_next_step.label.trim_end_matches(" starten");
-            format!("{lbl} starten")
+            messages::desktop_idea_detail_start_label(lbl)
         } else {
-            "Experiment starten".into()
+            messages::desktop_idea_detail_start_experiment().into()
         };
         let w = (caption.chars().count() as f32 * 8.4 + 40.0).clamp(160.0, 340.0);
         primary_btn(state, "idea-cta-start", &caption, w, move |s, tx| {
@@ -690,10 +688,10 @@ fn brief_section(_idea: &IdeaDetail, draft: &DetailDraft) -> El {
             row()
                 .w_full()
                 .center_y()
-                .child(label("Steckbrief", TITLE, text_1()).grow(1.0))
+                .child(label(messages::desktop_idea_detail_brief(), TITLE, text_1()).grow(1.0))
                 .child(ghost(
                     "idea-brief-toggle",
-                    if draft.brief_open { "Einklappen" } else { "Ausfüllen" },
+                    if draft.brief_open { messages::desktop_idea_detail_collapse() } else { messages::desktop_idea_detail_fill_in() },
                     None,
                     |s, _| {
                         if let Some(d) = &mut s.ideas.detail_draft {
@@ -705,7 +703,7 @@ fn brief_section(_idea: &IdeaDetail, draft: &DetailDraft) -> El {
     if !draft.brief_open {
         return card.child(
             label(
-                "Optional: Für wen, welches Problem, heutiger Workaround, Lösung und Warum jetzt.",
+                messages::desktop_idea_detail_brief_hint(),
                 META,
                 text_3(),
             )
@@ -714,34 +712,34 @@ fn brief_section(_idea: &IdeaDetail, draft: &DetailDraft) -> El {
     }
 
     card = card
-        .child(label("Für wen?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_detail_audience(), EYEBROW, text_3()))
         .child(
-            super::idea_dialogs::multiline_input(&draft.brief_for_whom, "brief-for-whom", "Für wen?", "Konkrete Zielgruppe / Rolle", 42.0)
+            super::idea_dialogs::multiline_input(&draft.brief_for_whom, "brief-for-whom", messages::desktop_idea_detail_audience(), messages::desktop_idea_detail_audience_placeholder(), 42.0)
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().brief_for_whom),
         )
-        .child(label("Welches Problem?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_detail_problem(), EYEBROW, text_3()))
         .child(
-            super::idea_dialogs::multiline_input(&draft.brief_problem, "brief-problem", "Welches Problem?", "Wiederkehrender Schmerz im Alltag", 42.0)
+            super::idea_dialogs::multiline_input(&draft.brief_problem, "brief-problem", messages::desktop_idea_detail_problem(), messages::desktop_idea_detail_pain_point(), 42.0)
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().brief_problem),
         )
-        .child(label("Wie lösen sie es heute?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_detail_workaround(), EYEBROW, text_3()))
         .child(
-            super::idea_dialogs::multiline_input(&draft.brief_today, "brief-today", "Wie lösen sie es heute?", "Workaround, Excel, Agentur, Wettbewerber", 42.0)
+            super::idea_dialogs::multiline_input(&draft.brief_today, "brief-today", messages::desktop_idea_detail_workaround(), messages::desktop_idea_detail_workaround_placeholder(), 42.0)
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().brief_today),
         )
-        .child(label("Unsere Lösung in einem Satz", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_detail_solution_placeholder(), EYEBROW, text_3()))
         .child(
-            super::idea_dialogs::multiline_input(&draft.brief_solution, "brief-solution", "Lösung", "Was genau liefern wir?", 42.0)
+            super::idea_dialogs::multiline_input(&draft.brief_solution, "brief-solution", messages::desktop_idea_detail_solution(), messages::desktop_idea_detail_what_we_deliver(), 42.0)
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().brief_solution),
         )
-        .child(label("Warum wir, warum jetzt?", EYEBROW, text_3()))
+        .child(label(messages::desktop_idea_detail_why_us_now(), EYEBROW, text_3()))
         .child(
-            super::idea_dialogs::multiline_input(&draft.brief_why_now, "brief-why-now", "Warum jetzt", "Unser Vorteil oder aktueller Auslöser", 42.0)
+            super::idea_dialogs::multiline_input(&draft.brief_why_now, "brief-why-now", messages::desktop_idea_detail_why_now(), messages::desktop_idea_detail_why_now_placeholder(), 42.0)
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().brief_why_now),
         )
         .child(row().w_full().justify_end().child(ghost(
             "brief-save",
-            "Steckbrief speichern",
+            messages::desktop_idea_detail_save_brief(),
             None,
             |s, tx| s.save_idea_brief(tx),
         )));
@@ -749,19 +747,19 @@ fn brief_section(_idea: &IdeaDetail, draft: &DetailDraft) -> El {
 }
 
 fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, left_w: f32) -> El {
-    let (title, open) = fold_title(state, "idea-fold-assumptions", "Annahmen", Some(idea.assumptions.len()));
+    let (title, open) = fold_title(state, "idea-fold-assumptions", messages::desktop_idea_detail_assumptions(), Some(idea.assumptions.len()));
     let seg = row()
         .padding(2.0)
         .gap(2.0)
         .radius(999.0)
         .fill(shade(0.32))
         .border(1.0, line())
-        .child(mode_pill("ass-mode-list", "Liste", draft.assumption_mode == AssumptionMode::List, |s, _| {
+        .child(mode_pill("ass-mode-list", messages::desktop_idea_detail_list(), draft.assumption_mode == AssumptionMode::List, |s, _| {
             if let Some(d) = &mut s.ideas.detail_draft {
                 d.assumption_mode = AssumptionMode::List;
             }
         }))
-        .child(mode_pill("ass-mode-matrix", "Matrix", draft.assumption_mode == AssumptionMode::Matrix, |s, _| {
+        .child(mode_pill("ass-mode-matrix", messages::desktop_idea_detail_matrix(), draft.assumption_mode == AssumptionMode::Matrix, |s, _| {
             if let Some(d) = &mut s.ideas.detail_draft {
                 d.assumption_mode = AssumptionMode::Matrix;
             }
@@ -809,7 +807,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
             })
             .collect();
         if points.is_empty() {
-            card = card.child(label("Keine offenen Annahmen für die Matrix.", META, text_3()).py(12.0));
+            card = card.child(label(messages::desktop_idea_detail_empty_assumption_matrix(), META, text_3()).py(12.0));
         } else {
             let plot_w = (left_w - 76.0).clamp(360.0, 740.0);
             card = card.child(scatter_matrix(
@@ -820,16 +818,16 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                     max_x: 2.0,
                     min_y: 1.0,
                     max_y: 2.0,
-                    x_label: "UNSICHERHEIT",
-                    x_low: "Niedrig",
-                    x_high: "Hoch",
-                    y_label: "WICHTIG",
+                    x_label: messages::desktop_idea_detail_uncertainty_heading(),
+                    x_low: messages::labels_priority_low(),
+                    x_high: messages::labels_priority_high(),
+                    y_label: messages::desktop_idea_detail_important_heading(),
                     y_low: "1",
                     y_high: "2",
-                    top_left: "Wichtig · sicher",
-                    top_right: "Riskanteste · zuerst testen",
-                    bottom_left: "Später",
-                    bottom_right: "Beobachten",
+                    top_left: messages::desktop_idea_detail_important_confident(),
+                    top_right: messages::desktop_idea_detail_test_first(),
+                    bottom_left: messages::desktop_idea_detail_later(),
+                    bottom_right: messages::desktop_idea_detail_observe(),
                     highlight_top_right: true,
                     height: 270.0,
                 },
@@ -847,7 +845,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                             "uncertainty": if x >= 2 { "hoch" } else { "niedrig" },
                             "importance": if y >= 2 { "hoch" } else { "niedrig" },
                         }),
-                        Some("Annahme neu eingeordnet".into()),
+                        Some(messages::desktop_idea_detail_assumption_reranked().into()),
                         false,
                         IdeaAction::Generic,
                         tx,
@@ -859,7 +857,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
     } else if idea.assumptions.is_empty() {
         card = card.child(
             label(
-                "Noch keine Annahmen festgehalten. Was muss wahr sein, damit diese Idee funktioniert?",
+                messages::desktop_idea_detail_no_assumptions(),
                 META,
                 text_3(),
             )
@@ -888,7 +886,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                         .fill(fill_2())
                         .border(1.0, strom().alpha(0.5))
                         .child(
-                            input(&edit.statement, "ass-edit-statement", "Annahme", "Was muss wahr sein?")
+                            input(&edit.statement, "ass-edit-statement", messages::desktop_idea_detail_assumption(), messages::desktop_idea_detail_assumption_prompt())
                                 .on_edit(|s: &mut State| {
                                     &mut s.ideas.detail_draft.as_mut().unwrap().editing_assumption.as_mut().unwrap().statement
                                 })
@@ -905,12 +903,12 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                                         e.kind = next_k;
                                     }
                                 }))
-                                .child(ghost("ass-edit-imp", &format!("Wichtigkeit {}", edit.importance), None, move |s, _| {
+                                .child(ghost("ass-edit-imp", &messages::desktop_idea_detail_importance_score(edit.importance), None, move |s, _| {
                                     if let Some(e) = s.ideas.detail_draft.as_mut().and_then(|d| d.editing_assumption.as_mut()) {
                                         e.importance = next_i;
                                     }
                                 }))
-                                .child(ghost("ass-edit-unc", &format!("Unsicherheit {}", edit.uncertainty), None, move |s, _| {
+                                .child(ghost("ass-edit-unc", &messages::desktop_idea_detail_uncertainty_score(edit.uncertainty), None, move |s, _| {
                                     if let Some(e) = s.ideas.detail_draft.as_mut().and_then(|d| d.editing_assumption.as_mut()) {
                                         e.uncertainty = next_u;
                                     }
@@ -921,12 +919,12 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                                     }
                                 }))
                                 .child(el().grow(1.0))
-                                .child(ghost("ass-edit-cancel", "Abbrechen", None, |s, _| {
+                                .child(ghost("ass-edit-cancel", messages::desktop_idea_detail_cancel(), None, |s, _| {
                                     if let Some(d) = &mut s.ideas.detail_draft {
                                         d.editing_assumption = None;
                                     }
                                 }))
-                                .child(ghost("ass-edit-save", "Speichern", None, |s, tx| {
+                                .child(ghost("ass-edit-save", messages::settings_save(), None, |s, tx| {
                                     s.save_editing_assumption(tx);
                                 })),
                         ),
@@ -978,11 +976,11 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                         .center_y()
                         .flex_wrap()
                         .child(label(assumption_kind_label(&a.kind), META, text_3()))
-                        .child(label(format!("· Wichtigkeit {}", a.importance), META, text_3()))
-                        .child(label(format!("· Unsicherheit {}", a.uncertainty), META, text_3()))
-                        .children(a.is_riskiest.then(|| super::lists::capsule("Riskanteste", glut())))
+                        .child(label(messages::desktop_idea_detail_importance_suffix(&a.importance), META, text_3()))
+                        .child(label(messages::desktop_idea_detail_uncertainty_suffix(&a.uncertainty), META, text_3()))
+                        .children(a.is_riskiest.then(|| super::lists::capsule(messages::desktop_idea_detail_riskiest(), glut())))
                         .child(el().grow(1.0))
-                        .child(ghost(&format!("ass-edit-btn-{}", a.id), "Bearbeiten", None, move |s, tx| {
+                        .child(ghost(&format!("ass-edit-btn-{}", a.id), messages::desktop_idea_detail_edit(), None, move |s, tx| {
                             if let Some(d) = &mut s.ideas.detail_draft {
                                 let mut stmt = TextEdit::default();
                                 stmt.text = a_clone.statement.clone();
@@ -1006,11 +1004,11 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                             }
                             tx.focus("ass-edit-statement", true);
                         }).h(24.0).px(9.0))
-                        .child(round(&format!("ass-rm-{}", a.id), "Annahme entfernen", &icons::TRASH, move |s, tx| {
+                        .child(round(&format!("ass-rm-{}", a.id), messages::desktop_idea_detail_remove_assumption(), &icons::TRASH, move |s, tx| {
                             s.submit_idea(
                                 "assumption.remove",
                                 json!({ "id": aid_del }),
-                                Some("Annahme entfernt".into()),
+                                Some(messages::desktop_idea_detail_assumption_removed().into()),
                                 true,
                                 IdeaAction::Generic,
                                 tx,
@@ -1029,8 +1027,8 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
     let next_kind = cycle_str(draft.new_assumption_kind, &["wollen", "zahlen", "bauen"]);
     let next_imp = if draft.new_assumption_imp == "hoch" { "niedrig" } else { "hoch" };
     let next_unc = if draft.new_assumption_unc == "hoch" { "niedrig" } else { "hoch" };
-    let _ = ASSUMPTION_KINDS;
-    let _ = ASSUMPTION_STATES;
+
+
     card = card.child(
         col()
             .w_full()
@@ -1042,8 +1040,8 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                 input(
                     &draft.new_assumption,
                     "new-assumption-input",
-                    "Neue Annahme",
-                    "Neue Annahme: Was muss wahr sein?",
+                    messages::desktop_idea_detail_new_assumption(),
+                    messages::desktop_idea_detail_new_assumption_prompt(),
                 )
                 .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().new_assumption)
                 .on_submit(|s: &mut State, tx| s.add_assumption(tx)),
@@ -1059,18 +1057,18 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                             d.new_assumption_kind = next_kind;
                         }
                     }))
-                    .child(ghost("new-ass-imp", &format!("Wichtigkeit {}", draft.new_assumption_imp), None, move |s, _| {
+                    .child(ghost("new-ass-imp", &messages::desktop_idea_detail_importance_score(draft.new_assumption_imp), None, move |s, _| {
                         if let Some(d) = &mut s.ideas.detail_draft {
                             d.new_assumption_imp = next_imp;
                         }
                     }))
-                    .child(ghost("new-ass-unc", &format!("Unsicherheit {}", draft.new_assumption_unc), None, move |s, _| {
+                    .child(ghost("new-ass-unc", &messages::desktop_idea_detail_uncertainty_score(draft.new_assumption_unc), None, move |s, _| {
                         if let Some(d) = &mut s.ideas.detail_draft {
                             d.new_assumption_unc = next_unc;
                         }
                     }))
                     .child(el().grow(1.0))
-                    .child(ghost("new-ass-submit", "Hinzufügen", Some(&icons::PLUS), |s, tx| {
+                    .child(ghost("new-ass-submit", messages::desktop_idea_detail_add(), Some(&icons::PLUS), |s, tx| {
                         s.add_assumption(tx);
                     })),
             ),
@@ -1079,14 +1077,14 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
 }
 
 fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
-    let (title, open) = fold_title(state, "idea-fold-experiments", "Experimente", Some(idea.experiments.len()));
+    let (title, open) = fold_title(state, "idea-fold-experiments", messages::desktop_idea_detail_experiments(), Some(idea.experiments.len()));
     let mut card = tile(col().key("idea-experiments").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
                 .w_full()
                 .center_y()
                 .child(title)
-                .children(open.then(|| ghost("idea-exp-new", "Aus Vorlage starten", Some(&icons::PLUS), |s, tx| {
+                .children(open.then(|| ghost("idea-exp-new", messages::desktop_idea_detail_start_from_template(), Some(&icons::PLUS), |s, tx| {
                     s.open_start_experiment(None, tx);
                 }))),
         );
@@ -1097,7 +1095,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
     if idea.experiments.is_empty() {
         return card.child(
             label(
-                "Noch kein Experiment gelaufen. Starte in zwei Klicks einen Test aus einer Vorlage.",
+                messages::desktop_idea_detail_no_experiments(),
                 META,
                 text_3(),
             )
@@ -1110,7 +1108,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
         let exp_clone = exp.clone();
         let status_chip = if exp.state == "laeuft" {
             super::lists::capsule(
-                if exp.is_overdue { "Überfällig" } else { "Läuft" },
+                if exp.is_overdue { messages::desktop_idea_detail_overdue() } else { messages::desktop_idea_detail_running() },
                 if exp.is_overdue { glut() } else { strom() },
             )
         } else if let Some(out) = exp.outcome.as_deref() {
@@ -1121,7 +1119,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             };
             super::lists::capsule(outcome_label(out), c)
         } else {
-            super::lists::capsule("Entwurf", text_3())
+            super::lists::capsule(messages::labels_status_draft(), text_3())
         };
 
         let mut actions = row().gap(6.0).center_y();
@@ -1130,7 +1128,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             let title_start = exp.title.clone();
             let slug_start = exp.playbook_slug.clone();
             let proto_warn = idea.prototype_warning;
-            actions = actions.child(ghost(&format!("idea-exp-start-{exp_id}"), "Starten", None, move |s, tx| {
+            actions = actions.child(ghost(&format!("idea-exp-start-{exp_id}"), messages::desktop_idea_detail_start(), None, move |s, tx| {
                 s.start_draft_experiment(
                     id_start.clone(),
                     title_start.clone(),
@@ -1142,13 +1140,13 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
         }
         if exp.state != "beendet" {
             let e_edit = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-edit-{exp_id}"), "Bearbeiten", None, move |s, tx| {
+            actions = actions.child(ghost(&format!("idea-exp-edit-{exp_id}"), messages::desktop_idea_detail_edit(), None, move |s, tx| {
                 s.open_edit_experiment(&e_edit, tx);
             }).h(28.0));
         }
         if exp.state == "laeuft" {
             let e_conc = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-conclude-{exp_id}"), "Auswerten", None, move |s, tx| {
+            actions = actions.child(ghost(&format!("idea-exp-conclude-{exp_id}"), messages::desktop_idea_detail_review(), None, move |s, tx| {
                 s.open_conclude_experiment(
                     e_conc.id.clone(),
                     e_conc.title.clone(),
@@ -1194,16 +1192,16 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
         let mut meta_line = row()
             .gap(8.0)
             .flex_wrap()
-            .child(label(format!("Schwelle: {}", clean_math(&exp.threshold)), META, text_3()));
+            .child(label(messages::desktop_idea_detail_threshold_label(clean_math(&exp.threshold)), META, text_3()));
         if let Some(init) = exp.initial_threshold.as_deref().filter(|i| *i != exp.threshold) {
             meta_line = meta_line.child(label(
-                format!("(nach Start geändert · Start: {})", clean_math(init)),
+                messages::desktop_idea_detail_threshold_changed_detail(clean_math(init)),
                 META,
                 bernstein(),
             ));
         }
         if let Some(due) = &exp.due_on {
-            meta_line = meta_line.child(label(format!("· bis {}", format_short_date(due)), META, text_3()));
+            meta_line = meta_line.child(label(messages::desktop_idea_detail_deadline_suffix(format_short_date(due)), META, text_3()));
         }
         box_el = box_el.child(meta_line);
 
@@ -1214,7 +1212,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
                 .gap(4.0)
                 .radius(10.0)
                 .fill(fill_1())
-                .child(label(format!("Ergebnis: {res}"), META_STRONG, text_1()).wrap());
+                .child(label(messages::desktop_idea_detail_result_summary(res), META_STRONG, text_1()).wrap());
             if let Some(learn) = &exp.learning {
                 rbox = rbox.child(label(learn, META, text_2()).wrap());
             }
@@ -1227,7 +1225,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
                 .pt(8.0)
                 .gap(4.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                .child(label(format!("Aufgaben ({}/{})", exp.tasks_done, exp.tasks_total), EYEBROW, text_3()));
+                .child(label(messages::desktop_idea_detail_experiment_task_count(exp.tasks_done, exp.tasks_total), EYEBROW, text_3()));
             for t in &exp.tasks {
                 let tnum = t.num;
                 let fake_task = crate::api::Task {
@@ -1272,7 +1270,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
 }
 
 fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El {
-    let (title, open) = fold_title(state, "idea-fold-evidence", "Belege", Some(idea.evidence.len()));
+    let (title, open) = fold_title(state, "idea-fold-evidence", messages::desktop_idea_detail_evidence(), Some(idea.evidence.len()));
     let mut card = tile(col().key("idea-evidence").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
@@ -1281,7 +1279,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .center_y()
                 .flex_wrap()
                 .child(title)
-                .children(open.then(|| ghost("idea-ev-toggle", "Beleg hinzufügen", Some(&icons::PLUS), |s, tx| {
+                .children(open.then(|| ghost("idea-ev-toggle", messages::desktop_idea_detail_add_evidence(), Some(&icons::PLUS), |s, tx| {
                     if let Some(d) = &mut s.ideas.detail_draft {
                         d.evidence_open = !d.evidence_open;
                         d.editing_evidence_id = None;
@@ -1299,8 +1297,8 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
             draft.ev_kind,
             &["gespraech", "zahl", "zusage", "wettbewerber", "demo", "sonstiges"],
         );
-        let _ = EVIDENCE_VERDICTS;
-        let _ = EVIDENCE_KINDS;
+
+
 
         let strength_seg = row()
             .padding(2.0)
@@ -1308,21 +1306,21 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
             .radius(999.0)
             .fill(shade(0.32))
             .border(1.0, line())
-            .child(mode_pill("ev-str-einsatz", "Einsatz (stark)", draft.ev_strength == "einsatz", |s, _| {
+            .child(mode_pill("ev-str-einsatz", messages::desktop_idea_detail_strong_commitment(), draft.ev_strength == "einsatz", |s, _| {
                 if let Some(d) = &mut s.ideas.detail_draft {
                     d.ev_strength = "einsatz";
                 }
             }))
-            .child(mode_pill("ev-str-meinung", "Meinung (schwach)", draft.ev_strength == "meinung", |s, _| {
+            .child(mode_pill("ev-str-meinung", messages::desktop_idea_detail_weak_opinion(), draft.ev_strength == "meinung", |s, _| {
                 if let Some(d) = &mut s.ideas.detail_draft {
                     d.ev_strength = "meinung";
                 }
             }));
 
         let placeholder = if draft.ev_strength == "einsatz" {
-            "Was genau wurde eingesetzt? (Geld, Terminzeit, Intro, echte Daten)"
+            messages::desktop_idea_detail_commitment_placeholder()
         } else {
-            "Was wurde gesagt oder beobachtet?"
+            messages::desktop_idea_detail_observation_placeholder()
         };
 
         let mut form = col()
@@ -1352,7 +1350,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                     })),
             )
             .child(
-                super::idea_dialogs::multiline_input(&draft.ev_text, "evidence-text", "Beobachtung", placeholder, 60.0)
+                super::idea_dialogs::multiline_input(&draft.ev_text, "evidence-text", messages::desktop_idea_detail_observation(), placeholder, 60.0)
                     .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().ev_text),
             )
             .child(
@@ -1360,19 +1358,19 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                     .w_full()
                     .gap(8.0)
                     .child(
-                        input(&draft.ev_source, "evidence-source", "Quelle", "Von wem? (optional)")
+                        input(&draft.ev_source, "evidence-source", messages::desktop_idea_detail_source(), messages::desktop_idea_detail_optional_source())
                             .grow(1.0)
                             .min_w(0.0)
                             .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().ev_source),
                     )
                     .child(
-                        input(&draft.ev_value, "evidence-value", "Zahl", "Zahl / Betrag (optional)")
+                        input(&draft.ev_value, "evidence-value", messages::desktop_idea_detail_amount(), messages::desktop_idea_detail_optional_amount())
                             .grow(1.0)
                             .min_w(0.0)
                             .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().ev_value),
                     )
                     .child(
-                        input(&draft.ev_link, "evidence-link", "Link", "Link (optional)")
+                        input(&draft.ev_link, "evidence-link", messages::desktop_idea_detail_link(), messages::desktop_idea_detail_optional_link())
                             .grow(1.0)
                             .min_w(0.0)
                             .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().ev_link),
@@ -1386,14 +1384,14 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .ev_assumption
                 .as_deref()
                 .and_then(|id| idea.assumptions.iter().find(|a| a.id == id))
-                .map(|a| format!("Annahme: {}", a.statement.chars().take(28).collect::<String>()))
-                .unwrap_or_else(|| "Ohne Annahme".into());
+                .map(|a| messages::desktop_idea_detail_assumption_summary(a.statement.chars().take(28).collect::<String>()))
+                .unwrap_or_else(|| messages::desktop_idea_detail_no_assumption().into());
             let exp_label = draft
                 .ev_experiment
                 .as_deref()
                 .and_then(|id| idea.experiments.iter().find(|e| e.id == id))
-                .map(|e| format!("Exp.: {}", e.title))
-                .unwrap_or_else(|| "Ohne Experiment".into());
+                .map(|e| messages::desktop_idea_detail_experiment_summary(&e.title))
+                .unwrap_or_else(|| messages::desktop_idea_detail_no_experiment().into());
             form = form.child(
                 row()
                     .w_full()
@@ -1418,7 +1416,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .gap(8.0)
                 .justify_end()
                 .center_y()
-                .child(ghost("ev-cancel", "Abbrechen", None, |s, _| {
+                .child(ghost("ev-cancel", messages::desktop_idea_detail_cancel(), None, |s, _| {
                     if let Some(d) = &mut s.ideas.detail_draft {
                         d.evidence_open = false;
                         d.editing_evidence_id = None;
@@ -1427,7 +1425,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .child(primary(
                     state,
                     "ev-submit",
-                    if draft.editing_evidence_id.is_some() { "Beleg aktualisieren" } else { "Beleg speichern" },
+                    if draft.editing_evidence_id.is_some() { messages::desktop_idea_detail_update_evidence() } else { messages::desktop_idea_detail_save_evidence() },
                     164.0,
                     |s, tx| s.submit_evidence(tx),
                 )),
@@ -1438,7 +1436,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
     if idea.evidence.is_empty() {
         return card.child(
             label(
-                "Noch keine Belege. Nur echter Einsatz (Geld, Termin, Intro, Daten) zählt stark – höfliches Lob bleibt Meinung.",
+                messages::desktop_idea_detail_no_evidence(),
                 META,
                 text_3(),
             )
@@ -1492,14 +1490,14 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
             head = head.child(label(format_short_date(d), META, text_3()));
         }
         head = head
-            .child(ghost(&format!("ev-edit-{}", ev.id), "Bearbeiten", None, move |s, tx| {
+            .child(ghost(&format!("ev-edit-{}", ev.id), messages::desktop_idea_detail_edit(), None, move |s, tx| {
                 s.open_edit_evidence(&ev_clone, tx);
             }).h(24.0).px(8.0))
-            .child(round(&format!("ev-rm-{}", ev.id), "Beleg entfernen", &icons::TRASH, move |s, tx| {
+            .child(round(&format!("ev-rm-{}", ev.id), messages::desktop_idea_detail_remove_evidence(), &icons::TRASH, move |s, tx| {
                 s.submit_idea(
                     "evidence.remove",
                     json!({ "id": ev_id }),
-                    Some("Beleg entfernt".into()),
+                    Some(messages::desktop_idea_detail_evidence_removed().into()),
                     true,
                     IdeaAction::Generic,
                     tx,
@@ -1513,20 +1511,20 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
         if ev.source_label.is_some() || ev.link.is_some() || ev.assumption_statement.is_some() {
             let mut sub = row().w_full().gap(12.0).flex_wrap().center_y();
             if let Some(src) = &ev.source_label {
-                sub = sub.child(label(format!("Quelle: {src}"), META, text_3()));
+                sub = sub.child(label(messages::desktop_idea_detail_evidence_source(src), META, text_3()));
             }
             if let Some(astmt) = &ev.assumption_statement {
-                sub = sub.child(label(format!("Annahme: {astmt}"), META, text_3()).max_w(320.0).truncate());
+                sub = sub.child(label(messages::desktop_idea_detail_named_assumption_summary(astmt), META, text_3()).max_w(320.0).truncate());
             }
             if let Some(url) = ev.link.clone() {
                 sub = sub.child(
                     row()
                         .role("button")
-                        .label("Link öffnen")
+                        .label(messages::desktop_idea_detail_open_link())
                         .focusable(true)
                         .press_on_return()
                         .on_press_tx(move |s: &mut State, tx| s.open_url(&url, tx))
-                        .child(label("Link öffnen ↗", META_STRONG, strom())),
+                        .child(label(messages::desktop_idea_detail_open_link_arrow(), META_STRONG, strom())),
                 );
             }
             item = item.child(sub);
@@ -1539,7 +1537,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
 fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El {
     let data = state.model.data.as_ref();
     let notes_dirty = draft.notes.text.trim() != idea.notes_md.as_deref().unwrap_or("");
-    let (title, open) = fold_title(state, "idea-fold-notes", "Notizen & Diskussion", None);
+    let (title, open) = fold_title(state, "idea-fold-notes", messages::desktop_idea_detail_discussion(), None);
     let card = tile(col().key("idea-notes").w_full().padding(16.0).gap(12.0).radius(20.0))
         .child(
             row()
@@ -1547,7 +1545,7 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
                 .center_y()
                 .child(title)
                 .children((open && notes_dirty).then(|| {
-                    ghost("idea-notes-save", "Notizen speichern", None, |s, tx| {
+                    ghost("idea-notes-save", messages::desktop_idea_detail_save_notes(), None, |s, tx| {
                         s.save_idea_notes(tx);
                     })
                 })),
@@ -1560,8 +1558,8 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
             super::idea_dialogs::multiline_input(
                 &draft.notes,
                 "idea-notes-input",
-                "Notizen",
-                "Markdown-Notizen, Links, offene Fragen …",
+                messages::errors_field_idea_notes(),
+                messages::desktop_idea_detail_notes_placeholder(),
                 76.0,
             )
             .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().notes),
@@ -1594,11 +1592,11 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
                         .center_y()
                         .children(author.map(|a| avatar(Some(a), 20.0)))
                         .child(label(
-                            author.map(|a| a.display()).or(c.author.as_deref()).unwrap_or("Unbekannt"),
+                            author.map(|a| a.display()).or(c.author.as_deref()).unwrap_or(messages::desktop_idea_detail_unknown()),
                             if is_agent { MONO } else { META_STRONG },
                             text_1(),
                         ))
-                        .children(is_suggestion.then(|| super::lists::capsule("Vorschlag", bernstein())))
+                        .children(is_suggestion.then(|| super::lists::capsule(messages::desktop_idea_detail_suggestion(), bernstein())))
                         .child(el().grow(1.0))
                         .child(label(format_short_date(&c.created_at), META, text_3())),
                 )
@@ -1609,21 +1607,21 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
                     row()
                         .gap(8.0)
                         .pt(4.0)
-                        .child(primary_btn(state, &format!("idea-sug-apply-{}", c.id), "Übernehmen", 124.0, move |s, tx| {
+                        .child(primary_btn(state, &format!("idea-sug-apply-{}", c.id), messages::desktop_idea_detail_accept(), 124.0, move |s, tx| {
                             s.submit_idea(
                                 "idea.suggestion.apply",
                                 json!({ "id": cid }),
-                                Some("Vorschlag übernommen".into()),
+                                Some(messages::desktop_idea_detail_suggestion_accepted().into()),
                                 true,
                                 IdeaAction::Generic,
                                 tx,
                             );
                         }))
-                        .child(ghost(&format!("idea-sug-dismiss-{}", c.id), "Verwerfen", None, move |s, tx| {
+                        .child(ghost(&format!("idea-sug-dismiss-{}", c.id), messages::desktop_idea_detail_discard(), None, move |s, tx| {
                             s.submit_idea(
                                 "idea.suggestion.dismiss",
                                 json!({ "id": cid_dismiss }),
-                                Some("Vorschlag verworfen".into()),
+                                Some(messages::desktop_idea_detail_suggestion_discarded().into()),
                                 false,
                                 IdeaAction::Generic,
                                 tx,
@@ -1642,23 +1640,23 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
             .gap(8.0)
             .center_y()
             .child(
-                input(&draft.comment, "idea-comment-input", "Kommentar", "Kommentar schreiben …")
+                input(&draft.comment, "idea-comment-input", messages::errors_field_comment(), messages::desktop_idea_detail_comment_placeholder())
                     .grow(1.0)
                     .min_w(0.0)
                     .on_edit(|s: &mut State| &mut s.ideas.detail_draft.as_mut().unwrap().comment)
                     .on_submit(|s: &mut State, tx| s.submit_idea_comment(tx)),
             )
-            .child(ghost("idea-comment-send", "Senden", None, |s, tx| {
+            .child(ghost("idea-comment-send", messages::desktop_idea_detail_send(), None, |s, tx| {
                 s.submit_idea_comment(tx);
             })),
     )
 }
 
-/// The verdict in words, the scorecard folded under it (web: "Urteil", "Bewerten").
+/// The verdict in words, the scorecard folded under it (web: messages::desktop_idea_detail_verdict(), messages::desktop_idea_detail_rate()).
 fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
     let high_conf_no_proof =
         idea.ratings.averages.sicherheit.unwrap_or(0.0) >= 4.0 && idea.evidence_summary.einsatz == 0;
-    let vote_word = if idea.ratings.count == 1 { "Stimme" } else { "Stimmen" };
+    let vote_word = if idea.ratings.count == 1 { messages::desktop_idea_detail_one_vote() } else { messages::desktop_idea_detail_votes() };
     let (headline, detail) = crate::api::ideas::verdict(&idea.evidence_summary);
 
     let mut verdict_box = col()
@@ -1673,15 +1671,15 @@ fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
         .child(label(detail, META, if high_conf_no_proof { bernstein() } else { text_2() }).wrap());
     if high_conf_no_proof {
         verdict_box = verdict_box.child(
-            label("Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.", META, bernstein()).wrap(),
+            label(messages::desktop_idea_detail_unsupported_confidence(), META, bernstein()).wrap(),
         );
     }
 
     let mut scores = col().w_full().gap(14.0);
     for (field, caption, avg) in [
-        ("wert", "Wert", idea.ratings.averages.wert),
-        ("aufwand", "Aufwand", idea.ratings.averages.aufwand),
-        ("sicherheit", "Sicherheit", idea.ratings.averages.sicherheit),
+        ("wert", messages::desktop_idea_detail_value(), idea.ratings.averages.wert),
+        ("aufwand", messages::desktop_idea_detail_effort(), idea.ratings.averages.aufwand),
+        ("sicherheit", messages::desktop_idea_detail_confidence(), idea.ratings.averages.sicherheit),
     ] {
         let mine = idea.ratings.my_rating.as_ref().map(|r| match field {
             "wert" => r.wert,
@@ -1725,7 +1723,7 @@ fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
     }
 
     tile(col().key("idea-ratings").w_full().padding(16.0).gap(8.0).radius(20.0))
-        .child(label("Urteil", TITLE, text_1()))
+        .child(label(messages::desktop_idea_detail_verdict(), TITLE, text_1()))
         .child(verdict_box)
         .child(super::ideas::fold(
             state,
@@ -1733,7 +1731,7 @@ fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
             row()
                 .gap(6.0)
                 .center_y()
-                .child(label("Bewerten", META_STRONG, text_1()))
+                .child(label(messages::desktop_idea_detail_rate(), META_STRONG, text_1()))
                 .child(label(format!("{} {vote_word}", idea.ratings.count), META, text_3())),
             scores,
         ))
@@ -1747,12 +1745,12 @@ fn tasks_section(idea: &IdeaDetail) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(label(format!("Aufgaben ({})", idea.tasks.len()), TITLE, text_1()).grow(1.0))
-                .child(ghost("idea-promote-task", "Aufgabe daraus machen", None, move |s, tx| {
+                .child(label(messages::desktop_idea_detail_idea_task_count(idea.tasks.len()), TITLE, text_1()).grow(1.0))
+                .child(ghost("idea-promote-task", messages::desktop_idea_detail_create_task(), None, move |s, tx| {
                     s.submit_idea(
                         "idea.promote",
                         json!({ "id": num, "to": "task" }),
-                        Some(format!("Aufgabe aus I-{num} angelegt")),
+                        Some(messages::desktop_idea_detail_idea_task_created(num)),
                         false,
                         IdeaAction::PromoteTask,
                         tx,
@@ -1763,7 +1761,7 @@ fn tasks_section(idea: &IdeaDetail) -> El {
     if idea.tasks.is_empty() {
         return card.child(
             label(
-                "Noch keine Aufgaben verknüpft. Experimente legen ihre Schritte automatisch hier an.",
+                messages::desktop_idea_detail_no_tasks(),
                 META,
                 text_3(),
             )
