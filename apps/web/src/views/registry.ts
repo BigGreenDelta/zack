@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
+import type { PlainKey } from "../i18n";
 import type { Status, TaskFilter } from "../tasks/model";
 import { BoardView, openBoardStatuses } from "./BoardView";
 import { GraphView } from "./GraphView";
@@ -14,7 +15,7 @@ export type ViewProps = {
 
 export type ViewDef = {
   id: string;
-  label: string;
+  label: PlainKey;
   component: ComponentType<ViewProps>;
   /** The view shows statuses itself (board columns): hide the status filter. */
   ownsStatus?: boolean;
@@ -26,16 +27,21 @@ export type ViewDef = {
  * The views of /alle, in switcher order. The first is the default.
  */
 export const views = [
-  { id: "list", label: "Liste", component: ListView },
+  { id: "list", label: "webViews.viewList", component: ListView },
   {
     id: "board",
-    label: "Board",
+    label: "webViews.viewBoard",
     component: BoardView,
     ownsStatus: true,
     statuses: openBoardStatuses,
   },
-  { id: "table", label: "Tabelle", component: TableView },
-  { id: "graph", label: "Graph", component: GraphView, ownsStatus: true },
+  { id: "table", label: "webViews.viewTable", component: TableView },
+  {
+    id: "graph",
+    label: "webViews.viewGraph",
+    component: GraphView,
+    ownsStatus: true,
+  },
 ] as const satisfies readonly ViewDef[];
 
 export const viewById = (id: unknown): ViewDef =>

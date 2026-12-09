@@ -11,6 +11,7 @@ import {
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -105,6 +106,7 @@ export async function runNotify(
   let multiple: string[] | undefined;
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
+  let recoveryRunId: string | null = null;
   let requestId: string | undefined;
   let replyCard = false;
   let numberedOptions = false;
@@ -189,8 +191,9 @@ export async function runNotify(
         actorById(runtime, row.requesterId),
         actorById(runtime, row.targetId),
       ]);
-      const q = row.question;
       const language = await languageOfActor(db, recipient);
+      const q = renderRequestCopy(row, language).question;
+      recoveryRunId = row.recoveryRunId;
       const deadline = requestDeadlineFormat.format(new Date(row.deadline));
       lines = [
         `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
@@ -206,7 +209,11 @@ export async function runNotify(
           : [
               escapeSlack(
                 t(language, "slackThread.recommended", {
-                  option: q.recommended,
+                  option: requestOptionLabel(
+                    recoveryRunId,
+                    q.recommended,
+                    language,
+                  ),
                 }),
               ),
             ]),
@@ -533,8 +540,16 @@ export async function runNotify(
       .where(eq(schema.slackJob.id, job.id));
   }
   const ids = state.actions ?? [];
-  const optionLabel = (label: string, index: number) =>
-    (state?.numberedOptions ? `${index + 1}. ${label}` : label).slice(0, 75);
+  const optionLanguage = recoveryRunId
+    ? await languageOfActor(db, recipient)
+    : "en";
+  const optionLabel = (value: string, index: number) => {
+    const label = requestOptionLabel(recoveryRunId, value, optionLanguage);
+    return (state?.numberedOptions ? `${index + 1}. ${label}` : label).slice(
+      0,
+      75,
+    );
+  };
   const blocks: Block[] = [];
   if (buttons.length) {
     const button = buttons[0];

@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useAreaOn } from "../shell/areas";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -8,6 +9,7 @@ import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { TaskRunStatus } from "./AgentRuns";
+import { sideKey } from "./labels";
 import {
   type Actor,
   daysLeft,
@@ -15,7 +17,6 @@ import {
   expiryPhrase,
   isoDate,
   type Project,
-  sideLabel,
   type TaskCard,
 } from "./model";
 
@@ -101,6 +102,8 @@ export const TaskRow = memo(function TaskRow({
   onHover,
   actions,
 }: TaskRowProps) {
+  const t = useT();
+  const language = useLanguage();
   const time = useAreaOn("time");
   const draft = task.status === "draft";
   const high = task.priority === "high" && !draft;
@@ -116,17 +119,19 @@ export const TaskRow = memo(function TaskRow({
       : null;
   const overdue =
     !!task.dueOn && task.dueOn < today && !done && task.status !== "trash";
+  const dueIsToday = task.dueOn === today;
   const showDue =
     !!task.dueOn &&
     expiring === null &&
-    (overdue || task.dueOn === today || task.status === "backlog");
-  const due = showDue && task.dueOn ? dueLabel(task.dueOn) : null;
+    (overdue || dueIsToday || task.status === "backlog");
+  const due =
+    showDue && task.dueOn ? dueLabel(task.dueOn, undefined, language) : null;
   const planned =
     task.plannedOn &&
     task.plannedOn !== today &&
     task.status !== "done" &&
     task.status !== "trash"
-      ? dueLabel(task.plannedOn)
+      ? dueLabel(task.plannedOn, undefined, language)
       : null;
   const showDesktopSecond =
     showProject ||
@@ -162,7 +167,7 @@ export const TaskRow = memo(function TaskRow({
         {high && (
           <span
             role="img"
-            aria-label="Hohe Priorität"
+            aria-label={t("webViews.highPriority")}
             className="edge-glut absolute top-1/2 left-0 h-[26px] w-[3px] -translate-y-1/2 rounded-full max-sm:top-4 max-sm:h-[30px] max-sm:translate-y-0"
           />
         )}
@@ -171,7 +176,7 @@ export const TaskRow = memo(function TaskRow({
             status={task.status}
             state={ring}
             done={done}
-            label={draft ? "Entwurf öffnen" : "Als erledigt markieren"}
+            label={draft ? t("webTasks.openDraft") : t("webTasks.markDone")}
             onClick={() => (draft ? onOpen(task) : onCheck(task))}
           />
         </div>
@@ -195,10 +200,10 @@ export const TaskRow = memo(function TaskRow({
             {task.voiceFileId && (
               <span
                 className="mr-1.5 inline-flex align-[-1px] text-text-2"
-                title="Sprachnotiz"
+                title={t("webTasks.voiceMemo")}
               >
                 <IconMic size={14} />
-                <span className="sr-only">Sprachnotiz: </span>
+                <span className="sr-only">{t("webTasks.voiceMemoPrefix")}</span>
               </span>
             )}
             {task.title}
@@ -219,7 +224,7 @@ export const TaskRow = memo(function TaskRow({
               )}
               {showProject && task.side && (
                 <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
-                  {sideLabel[task.side]}
+                  {t(sideKey[task.side])}
                 </span>
               )}
               {/* Phone only: person moves under the title so the title keeps full width; a working agent is already named by its live line. */}
@@ -244,22 +249,24 @@ export const TaskRow = memo(function TaskRow({
                       </span>
                     </>
                   ) : (
-                    <span className="text-text-3">Pinnwand</span>
+                    <span className="text-text-3">{t("nav.pinboard")}</span>
                   )}
                 </span>
               )}
               {draft && (
                 <span className="hidden max-sm:inline-flex">
-                  <Chip tone="draft">Entwurf</Chip>
+                  <Chip tone="draft">{t("labels.statusDraft")}</Chip>
                 </span>
               )}
               {task.status === "review" && (
                 <span className="hidden max-sm:inline-flex">
-                  <Chip tone="gold">Freigabe</Chip>
+                  <Chip tone="gold">{t("webTasks.statusReviewShort")}</Chip>
                 </span>
               )}
               {planned && (
-                <span className="shrink-0 text-text-2">Geplant {planned}</span>
+                <span className="shrink-0 text-text-2">
+                  {t("webViews.planned", { date: planned })}
+                </span>
               )}
               {due && (
                 <span
@@ -267,19 +274,21 @@ export const TaskRow = memo(function TaskRow({
                     "tabular hidden shrink-0 whitespace-nowrap max-sm:inline",
                     overdue
                       ? "font-medium text-glut"
-                      : due === "Heute"
+                      : dueIsToday
                         ? "font-semibold text-text"
                         : "text-text-2",
                   )}
                 >
-                  {due === "Heute" ? "Fällig heute" : `Fällig ${due}`}
+                  {dueIsToday
+                    ? t("webTasks.dueToday")
+                    : t("webTasks.dueOnShort", { date: due })}
                 </span>
               )}
               {time &&
                 timingActors?.map((actor) => (
                   <span
                     key={actor.id}
-                    title={`Timer läuft · ${actor.name}`}
+                    title={t("webTasks.timerRunningBy", { name: actor.name })}
                     className="inline-flex shrink-0 items-center gap-1 text-strom"
                   >
                     <span className="size-1.5 rounded-full bg-strom" />
@@ -288,7 +297,7 @@ export const TaskRow = memo(function TaskRow({
                 ))}
               {task.blocker && (
                 <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
-                  <span className="sr-only">Blockiert: </span>
+                  <span className="sr-only">{t("webViews.blockedPrefix")}</span>
                   {task.blocker}
                 </span>
               )}
@@ -297,7 +306,7 @@ export const TaskRow = memo(function TaskRow({
                   <span className="font-mono text-[0.9em]">
                     {assignee.handle}
                   </span>
-                  arbeitet daran
+                  {t("webTasks.agentWorking")}
                   <span className="livebar" aria-hidden="true" />
                 </span>
               )}
@@ -316,7 +325,7 @@ export const TaskRow = memo(function TaskRow({
                   expiring <= 1 ? "font-medium text-glut" : "text-text-2",
                 )}
               >
-                {expiryPhrase(expiring)}
+                {expiryPhrase(expiring, language)}
               </span>
               {onExtend && (
                 <Button
@@ -328,7 +337,7 @@ export const TaskRow = memo(function TaskRow({
                     onExtend(task);
                   }}
                 >
-                  7 Tage behalten
+                  {t("webTasks.keepSevenDays")}
                 </Button>
               )}
             </div>
@@ -341,26 +350,32 @@ export const TaskRow = memo(function TaskRow({
         <div className="flex shrink-0 items-center gap-2.5 text-meta text-text-2 max-sm:-mt-1">
           {draft && (
             <Chip tone="draft" className="max-sm:hidden">
-              Entwurf
+              {t("labels.statusDraft")}
             </Chip>
           )}
           {task.status === "review" && (
             <Chip tone="gold" className="max-sm:hidden">
-              Freigabe
+              {t("webTasks.statusReviewShort")}
             </Chip>
           )}
           {due && (
             <span
-              title={task.dueOn ? `Fällig am ${task.dueOn}` : undefined}
+              title={
+                task.dueOn
+                  ? t("webTasks.dueOnDate", { date: task.dueOn })
+                  : undefined
+              }
               className={cx(
                 "tabular whitespace-nowrap max-sm:hidden",
                 overdue
                   ? "font-medium text-glut"
-                  : due === "Heute" &&
+                  : dueIsToday &&
                       "rounded-full bg-fill-3 px-[9px] py-[3px] font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.14)]",
               )}
             >
-              {planned && due !== "Heute" ? `Fällig ${due}` : due}
+              {planned && !dueIsToday
+                ? t("webTasks.dueOnShort", { date: due })
+                : due}
             </span>
           )}
           {expiring !== null && (
@@ -371,7 +386,7 @@ export const TaskRow = memo(function TaskRow({
                   expiring <= 1 ? "font-medium text-glut" : "text-text-2",
                 )}
               >
-                {expiryPhrase(expiring)}
+                {expiryPhrase(expiring, language)}
               </span>
               {onExtend && !leaving && (
                 <Button
@@ -383,7 +398,7 @@ export const TaskRow = memo(function TaskRow({
                     onExtend(task);
                   }}
                 >
-                  7 Tage behalten
+                  {t("webTasks.keepSevenDays")}
                 </Button>
               )}
             </span>
@@ -399,7 +414,7 @@ export const TaskRow = memo(function TaskRow({
               ) : (
                 <span
                   className="block size-5 rounded-full border border-dashed border-white/30"
-                  title="Niemand zugewiesen"
+                  title={t("webViews.unassigned")}
                 />
               )}
             </span>

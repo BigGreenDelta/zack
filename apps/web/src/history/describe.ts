@@ -1,14 +1,13 @@
 import type { OpOutput } from "@zack/core";
-import { areaDefinitions } from "@zack/core/area-definitions";
+import { type Area, areaDefinitions } from "@zack/core/area-definitions";
 import {
-  type Actor,
-  type Project,
-  priorityLabel,
-  sideLabel,
-  statusLabel,
-  taskId,
-  weightLabel,
-} from "../tasks/model";
+  formatDate,
+  type Language,
+  type PlainKey,
+  translator,
+} from "@zack/i18n";
+import { priorityKey, sideKey, statusKey, weightKey } from "../tasks/labels";
+import { type Actor, type Project, taskId } from "../tasks/model";
 
 export type HistoryEvent = OpOutput<"history.list">[number];
 type Snapshot = Record<string, unknown>;
@@ -21,7 +20,7 @@ export type Target =
   | { to: "idea"; num: number };
 
 export type Description = {
-  /** What happened, after the actor's name: "hat Z-12 erledigt". */
+  /** What happened, after the actor's name: "completed Z-12" / "hat Z-12 erledigt". */
   text: string;
   /** One quiet line of context, e.g. the task title. */
   detail?: string;
@@ -33,23 +32,42 @@ export type Lookup = {
   project: (id: unknown) => Project | undefined;
   actor: (id: unknown) => Actor | undefined;
   idea?: (id: unknown) => { num: number; title: string } | undefined;
-  /** An earlier event in the loaded feed, for "rückgängig gemacht". */
+  /** An earlier event in the loaded feed, for "undone" / "rückgängig gemacht". */
   event: (id: string) => HistoryEvent | undefined;
-  /** The viewer's person: only their own personal keys are "deine". */
+  /** The viewer's person: only their own personal keys are "your"/"deine". */
   me?: string;
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
-const quote = (value: unknown) => `„${str(value)}“`;
 
-const dateFormat = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
+const areaNameKey: Record<Area, PlainKey> = {
+  time: "areas.timeName",
+  ideas: "areas.ideasName",
+  asse: "areas.asseName",
+  wiki: "areas.wikiName",
+  runner: "areas.runnerName",
+  slack: "areas.slackName",
+  privat: "areas.privatName",
+  meetings: "areas.meetingsName",
+  hub: "areas.hubName",
+  keys: "areas.keysName",
+  profile: "areas.profileName",
+};
+
+function longDate(value: string, language: Language) {
+  return formatDate(language, new Date(`${value}T12:00:00`), {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
 
 /** First non-empty line of a note or observation, quoted for scannable feeds. */
-export function excerpt(value: unknown, max = 96): string | undefined {
+export function excerpt(
+  value: unknown,
+  max = 96,
+  language: Language = "de",
+): string | undefined {
   const line = str(value)
     .split(/\r?\n/)
     .map((part) => part.trim())
@@ -58,7 +76,7 @@ export function excerpt(value: unknown, max = 96): string | undefined {
   const compact = line.replace(/\s+/g, " ");
   const short =
     compact.length > max ? `${compact.slice(0, max - 1).trimEnd()}…` : compact;
-  return `„${short}“`;
+  return translator(language)("webHistory.quote", { text: short });
 }
 
 function joinDetail(...parts: Array<string | undefined | null | false>) {
@@ -66,51 +84,41 @@ function joinDetail(...parts: Array<string | undefined | null | false>) {
   return clean.length ? clean.join(" · ") : undefined;
 }
 
-const statusVerb: Record<string, string> = {
-  done: "erledigt",
-  doing: "gestartet",
-  todo: "auf Offen gesetzt",
-  backlog: "in den Backlog gelegt",
-  review: "zur Freigabe geschickt",
-  trash: "in den Papierkorb gelegt",
-  draft: "zum Entwurf gemacht",
-};
-
-const entityLabel: Record<string, string> = {
-  task: "eine Aufgabe",
-  comment: "einen Kommentar",
-  project: "ein Projekt",
-  doc: "eine Wiki-Seite",
-  timeline: "einen Timeline-Eintrag",
-  actor: "ein Profil",
-  source: "eine Quelle",
-  task_link: "eine Verknüpfung",
-  inbox_item: "einen Inbox-Eintrag",
-  api_token: "einen Token",
-  agent_run: "einen Agent-Lauf",
-  file: "eine Datei",
-  idea: "eine Idee",
-  assumption: "eine Annahme",
-  experiment: "ein Experiment",
-  evidence: "einen Beleg",
-  playbook: "eine Vorlage",
-  idea_vote: "eine Stimme",
-  idea_rating: "eine Bewertung",
-  idea_round: "eine Abstimmung",
-  idea_round_vote: "eine verdeckte Stimme",
-  idea_comment: "einen Ideen-Kommentar",
-  asset: "ein Ass",
-  asset_metric: "eine Kennzahl",
-  portfolio_link: "eine Verbindung",
-  portfolio_suggestion: "einen Asse-Vorschlag",
-  win: "einen Erfolg",
-  routine: "eine Routine",
-  routine_run: "einen Routinendurchlauf",
-  invitation: "eine Einladung",
-  meeting: "ein Meeting",
-  meeting_proposal: "einen Meeting-Vorschlag",
-  meeting_series: "eine Meeting-Reihe",
-  meeting_connection: "eine Meeting-Verbindung",
+const entityKey: Record<string, PlainKey> = {
+  task: "webHistory.entityTask",
+  comment: "webHistory.entityComment",
+  project: "webHistory.entityProject",
+  doc: "webHistory.entityDoc",
+  timeline: "webHistory.entityTimeline",
+  actor: "webHistory.entityActor",
+  source: "webHistory.entitySource",
+  task_link: "webHistory.entityTaskLink",
+  inbox_item: "webHistory.entityInboxItem",
+  api_token: "webHistory.entityApiToken",
+  agent_run: "webHistory.entityAgentRun",
+  file: "webHistory.entityFile",
+  idea: "webHistory.entityIdea",
+  assumption: "webHistory.entityAssumption",
+  experiment: "webHistory.entityExperiment",
+  evidence: "webHistory.entityEvidence",
+  playbook: "webHistory.entityPlaybook",
+  idea_vote: "webHistory.entityIdeaVote",
+  idea_rating: "webHistory.entityIdeaRating",
+  idea_round: "webHistory.entityIdeaRound",
+  idea_round_vote: "webHistory.entityIdeaRoundVote",
+  idea_comment: "webHistory.entityIdeaComment",
+  asset: "webHistory.entityAsset",
+  asset_metric: "webHistory.entityAssetMetric",
+  portfolio_link: "webHistory.entityPortfolioLink",
+  portfolio_suggestion: "webHistory.entityPortfolioSuggestion",
+  win: "webHistory.entityWin",
+  routine: "webHistory.entityRoutine",
+  routine_run: "webHistory.entityRoutineRun",
+  invitation: "webHistory.entityInvitation",
+  meeting: "webHistory.entityMeeting",
+  meeting_proposal: "webHistory.entityMeetingProposal",
+  meeting_series: "webHistory.entityMeetingSeries",
+  meeting_connection: "webHistory.entityMeetingConnection",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -123,11 +131,17 @@ function changedKeys(before: Snapshot | null, after: Snapshot | null) {
 }
 
 /**
- * A one-line German summary of an audit event. The server's summaries are
- * English and describe the operation, not the change; this reads the event
- * type and the before/after snapshots instead.
+ * A one-line summary of an audit event. The server's summaries are English
+ * and describe the operation, not the change; this reads the event type and
+ * the before/after snapshots instead.
  */
-export function describe(event: HistoryEvent, lookup: Lookup): Description {
+export function describe(
+  event: HistoryEvent,
+  lookup: Lookup,
+  language: Language = "de",
+): Description {
+  const t = translator(language);
+  const quote = (value: unknown) => t("webHistory.quote", { text: str(value) });
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
@@ -136,7 +150,8 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     const num = typeof row.num === "number" ? row.num : undefined;
     return num ? { to: "task", num } : undefined;
   };
-  const ref = typeof row.num === "number" ? taskId(row.num) : "eine Aufgabe";
+  const ref =
+    typeof row.num === "number" ? taskId(row.num) : t("webHistory.aTask");
   const task = (text: string, detail = str(row.title)): Description => ({
     text,
     detail: detail || undefined,
@@ -145,7 +160,7 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
   const viaTask = (id: unknown, text: (ref: string) => string): Description => {
     const linked = lookup.task(id);
     return {
-      text: text(linked ? taskId(linked.num) : "einer Aufgabe"),
+      text: text(linked ? taskId(linked.num) : t("webHistory.aTaskDative")),
       detail: linked?.title,
       target: linked ? { to: "task", num: linked.num } : undefined,
     };
@@ -156,17 +171,19 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
 
-  if (event.keys) return describeKey(event, event.keys, lookup);
+  if (event.keys) return describeKey(event, event.keys, lookup, language);
   if (event.entity === "workspace_settings")
-    return { text: "hat die Sprache des Workspaces geändert" };
+    return { text: t("webHistory.workspaceLanguageChanged") };
   if (
     event.entity === "workspace_area" &&
     typeof row.area === "string" &&
     Object.hasOwn(areaDefinitions, row.area)
   ) {
-    const area = areaDefinitions[row.area as keyof typeof areaDefinitions];
+    const area = t(areaNameKey[row.area as Area]);
     return {
-      text: `hat ${area.name} ${row.enabled ? "eingeschaltet" : "ausgeschaltet"}`,
+      text: row.enabled
+        ? t("webHistory.areaEnabled", { area })
+        : t("webHistory.areaDisabled", { area }),
     };
   }
 
@@ -174,131 +191,169 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "task.create":
       return task(
         str(row.status) === "draft"
-          ? `hat ${ref} als Entwurf vorgeschlagen`
-          : `hat ${ref} angelegt`,
+          ? t("webHistory.taskCreateDraft", { ref })
+          : t("webHistory.taskCreate", { ref }),
       );
-    case "task.status":
-      return task(`hat ${ref} ${statusVerb[str(after?.status)] ?? "geändert"}`);
+    case "task.status": {
+      const next = str(after?.status);
+      const statusMessages = {
+        done: "webHistory.taskStatusDone",
+        doing: "webHistory.taskStatusDoing",
+        todo: "webHistory.taskStatusTodo",
+        backlog: "webHistory.taskStatusBacklog",
+        review: "webHistory.taskStatusReview",
+        trash: "webHistory.taskStatusTrash",
+        draft: "webHistory.taskStatusDraft",
+      } as const;
+      const key =
+        next in statusMessages
+          ? statusMessages[next as keyof typeof statusMessages]
+          : "webHistory.taskStatusOther";
+      return task(t(key, { ref }));
+    }
     // What the owner accepted from a meeting: the task, note or decision,
     // never the meeting (its own records are its owner's).
     case "meeting.accept":
       if (event.entity === "task")
-        return task(`hat ${ref} aus einem Meeting angelegt`);
+        return task(t("webHistory.meetingAcceptTask", { ref }));
       if (event.entity === "meeting_proposal")
-        return { text: "hat Vorschläge aus einem Meeting angenommen" };
-      return { text: "hat etwas aus einem Meeting übernommen" };
+        return { text: t("webHistory.meetingAcceptProposal") };
+      return { text: t("webHistory.meetingAcceptOther") };
     case "meeting.file":
       return row.sharedAt
         ? {
-            text: "hat ein Meeting mit dem Team geteilt",
+            text: t("webHistory.meetingShare"),
             detail: str(row.title),
           }
         : {
-            text: "hat ein Meeting einem Projekt zugeordnet",
+            text: t("webHistory.meetingAssignProject"),
             detail: str(row.title),
           };
     case "task.claim":
-      return task(`hat ${ref} übernommen`);
+      return task(t("webHistory.taskClaim", { ref }));
     case "sweep": {
-      const moved: Record<string, string> = {
-        backlog: `${ref} ist von selbst in den Backlog gerutscht`,
-        todo: `${ref} ist wieder fällig und zurück in Heute`,
-        trash: `${ref} ist von selbst im Papierkorb gelandet`,
-      };
-      return task(moved[str(after?.status)] ?? `${ref} wurde aufgeräumt`);
+      const next = str(after?.status);
+      const sweepMessages = {
+        backlog: "webHistory.sweepBacklog",
+        todo: "webHistory.sweepTodo",
+        trash: "webHistory.sweepTrash",
+      } as const;
+      const key =
+        next in sweepMessages
+          ? sweepMessages[next as keyof typeof sweepMessages]
+          : "webHistory.sweepOther";
+      return task(t(key, { ref }));
     }
     case "task.update": {
       if (event.entity === "comment") {
-        const base = viaTask(
-          row.taskId,
-          (r) => `hat eine Änderung an ${r} vorgeschlagen`,
+        const base = viaTask(row.taskId, (r) =>
+          t("webHistory.taskSuggestChange", { ref: r }),
         );
         return {
           ...base,
-          detail: joinDetail(excerpt(row.body), base.detail),
+          detail: joinDetail(excerpt(row.body, 96, language), base.detail),
         };
       }
       const keys = changedKeys(before, after);
-      if (keys.includes("priority"))
+      if (keys.includes("priority")) {
+        const key = priorityKey[after?.priority as keyof typeof priorityKey];
         return task(
-          `hat die Priorität von ${ref} auf ${priorityLabel[after?.priority as keyof typeof priorityLabel] ?? "–"} gesetzt`,
+          t("webHistory.taskUpdatePriority", {
+            ref,
+            value: key ? t(key) : "–",
+          }),
         );
-      if (keys.includes("weight"))
+      }
+      if (keys.includes("weight")) {
+        const key = weightKey[after?.weight as keyof typeof weightKey];
         return task(
-          `hat das Gewicht von ${ref} auf ${weightLabel[after?.weight as keyof typeof weightLabel] ?? "–"} gesetzt`,
+          t("webHistory.taskUpdateWeight", {
+            ref,
+            value: key ? t(key) : "–",
+          }),
         );
-      if (keys.includes("title")) return task(`hat ${ref} umbenannt`);
+      }
+      if (keys.includes("title"))
+        return task(t("webHistory.taskUpdateTitle", { ref }));
       if (keys.includes("body"))
-        return task(`hat die Beschreibung von ${ref} geändert`);
+        return task(t("webHistory.taskUpdateBody", { ref }));
       if (keys.includes("projectId"))
-        return task(`hat ${ref} in ein anderes Projekt verschoben`);
-      if (keys.includes("side"))
+        return task(t("webHistory.taskUpdateProject", { ref }));
+      if (keys.includes("side")) {
+        const key = sideKey[after?.side as keyof typeof sideKey];
         return task(
-          `hat ${ref} zu ${sideLabel[after?.side as keyof typeof sideLabel] ?? "keiner Seite"} verschoben`,
+          t("webHistory.taskUpdateSide", {
+            ref,
+            side: key ? t(key) : t("webHistory.noSide"),
+          }),
         );
+      }
       if (keys.includes("dueOn"))
-        return task(`hat die Fälligkeit von ${ref} geändert`);
+        return task(t("webHistory.taskUpdateDue", { ref }));
       if (keys.includes("options"))
-        return task(`hat die Antwortoptionen von ${ref} geändert`);
-      return task(`hat ${ref} bearbeitet`);
+        return task(t("webHistory.taskUpdateOptions", { ref }));
+      return task(t("webHistory.taskUpdateOther", { ref }));
     }
     case "task.assign": {
       const assignee = lookup.actor(after?.assigneeId);
       return task(
         assignee
-          ? `hat ${ref} an ${assignee.kind === "agent" ? assignee.handle : assignee.name} gegeben`
-          : `hat die Zuweisung von ${ref} entfernt`,
+          ? t("webHistory.taskAssign", {
+              ref,
+              who: assignee.kind === "agent" ? assignee.handle : assignee.name,
+            })
+          : t("webHistory.taskUnassign", { ref }),
       );
     }
     case "todo.plan": {
       const on = str(after?.plannedOn);
       return task(
         on
-          ? `hat ${ref} für den ${dateFormat.format(new Date(`${on}T12:00:00`))} eingeplant`
-          : `hat ${ref} aus der Tagesplanung genommen`,
+          ? t("webHistory.todoPlan", { ref, date: longDate(on, language) })
+          : t("webHistory.todoUnplan", { ref }),
       );
     }
     case "task.block":
       return task(
-        `hat ${ref} blockiert`,
-        joinDetail(excerpt(after?.blocker), str(row.title)),
+        t("webHistory.taskBlock", { ref }),
+        joinDetail(excerpt(after?.blocker, 96, language), str(row.title)),
       );
     case "task.unblock":
-      return task(`hat den Blocker von ${ref} aufgehoben`);
+      return task(t("webHistory.taskUnblock", { ref }));
     case "task.answer":
       return task(
-        `hat ${ref} beantwortet`,
-        joinDetail(excerpt(after?.answer), str(row.title)),
+        t("webHistory.taskAnswer", { ref }),
+        joinDetail(excerpt(after?.answer, 96, language), str(row.title)),
       );
     case "task.approve":
-      return task(`hat ${ref} freigegeben`);
+      return task(t("webHistory.taskApprove", { ref }));
     case "task.reject":
       return task(
         str(before?.status) === "draft"
-          ? `hat den Entwurf ${ref} verworfen`
-          : `hat ${ref} zurückgegeben`,
+          ? t("webHistory.taskRejectDraft", { ref })
+          : t("webHistory.taskReturn", { ref }),
       );
     case "task.decline":
-      return task(`hat ${ref} zurückgegeben`);
+      return task(t("webHistory.taskReturn", { ref }));
     case "task.extend":
-      return task(`hat ${ref} um 7 Tage verlängert`);
+      return task(t("webHistory.taskExtend", { ref }));
     case "task.restore":
-      return task(`hat ${ref} aus dem Papierkorb geholt`);
+      return task(t("webHistory.taskRestore", { ref }));
     case "task.link":
     case "task.unlink": {
       const from = lookup.task(row.fromId);
       const to = lookup.task(row.toId);
-      const a = from ? taskId(from.num) : "eine Aufgabe";
-      const b = to ? taskId(to.num) : "eine andere";
+      const a = from ? taskId(from.num) : t("webHistory.aTask");
+      const b = to ? taskId(to.num) : t("webHistory.anotherTask");
       const removed = event.op === "task.unlink";
       const text =
         row.kind === "blocks"
           ? removed
-            ? `hat aufgehoben, dass ${a} ${b} blockiert`
-            : `hat festgehalten, dass ${a} ${b} blockiert`
+            ? t("webHistory.taskUnblockLink", { a, b })
+            : t("webHistory.taskBlockLink", { a, b })
           : removed
-            ? `hat die Verknüpfung von ${a} und ${b} entfernt`
-            : `hat ${a} mit ${b} verknüpft`;
+            ? t("webHistory.taskUnlink", { a, b })
+            : t("webHistory.taskLink", { a, b });
       return {
         text,
         detail: from && to ? `${from.title} · ${to.title}` : undefined,
@@ -306,10 +361,12 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       };
     }
     case "comment.add": {
-      const base = viaTask(row.taskId, (r) => `hat ${r} kommentiert`);
+      const base = viaTask(row.taskId, (r) =>
+        t("webHistory.commentAdd", { ref: r }),
+      );
       return {
         ...base,
-        detail: joinDetail(excerpt(row.body), base.detail),
+        detail: joinDetail(excerpt(row.body, 96, language), base.detail),
       };
     }
     case "suggestion.apply":
@@ -321,91 +378,88 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
         return {
           text:
             event.entity === "win" && !before
-              ? "hat einen vorgeschlagenen Erfolg übernommen"
-              : "hat einen Asse-Vorschlag übernommen",
+              ? t("webHistory.suggestionApplyWin")
+              : t("webHistory.suggestionApplyPortfolio"),
           detail: str(row.title ?? row.sentence),
         };
-      return viaTask(
-        row.taskId,
-        (r) => `hat einen Vorschlag zu ${r} übernommen`,
+      return viaTask(row.taskId, (r) =>
+        t("webHistory.suggestionApplyTask", { ref: r }),
       );
     case "suggestion.dismiss":
       if (event.entity === "portfolio_suggestion")
         return {
-          text: "hat einen Asse-Vorschlag verworfen",
+          text: t("webHistory.suggestionDismissPortfolio"),
           detail: str(row.title),
         };
-      return viaTask(
-        row.taskId,
-        (r) => `hat einen Vorschlag zu ${r} verworfen`,
+      return viaTask(row.taskId, (r) =>
+        t("webHistory.suggestionDismissTask", { ref: r }),
       );
     case "asset.create":
-      return { text: "hat ein Ass angelegt", detail: str(row.title) };
+      return { text: t("webHistory.assetCreate"), detail: str(row.title) };
     case "asset.archive":
-      return { text: "hat ein Ass archiviert", detail: str(row.title) };
+      return { text: t("webHistory.assetArchive"), detail: str(row.title) };
     case "asset.rate":
-      return { text: "hat ein Ass bewertet", detail: str(row.title) };
+      return { text: t("webHistory.assetRate"), detail: str(row.title) };
     case "asset.metric":
       return {
-        text: "hat eine Kennzahl eingetragen",
+        text: t("webHistory.assetMetric"),
         detail: `${str(row.label)} · ${row.value}`,
       };
     case "asset.update":
     case "win.update":
-    case "routine.update":
+    case "routine.update": {
+      const entity = entityKey[event.entity]
+        ? t(entityKey[event.entity])
+        : t("webHistory.something");
       return {
         text:
           event.entity === "portfolio_suggestion"
-            ? "hat eine Änderung vorgeschlagen"
-            : `hat ${entityLabel[event.entity]} bearbeitet`,
+            ? t("webHistory.portfolioSuggestChange")
+            : t("webHistory.entityEdited", { entity }),
         detail: str(row.title ?? row.sentence),
       };
+    }
     case "link.add":
-      return { text: "hat eine Verbindung angelegt", detail: str(row.label) };
+      return { text: t("webHistory.linkAdd"), detail: str(row.label) };
     case "link.remove":
-      return { text: "hat eine Verbindung entfernt", detail: str(row.label) };
+      return { text: t("webHistory.linkRemove"), detail: str(row.label) };
     case "win.add":
       return {
-        text: "hat einen Erfolg festgehalten",
+        text: t("webHistory.winAdd"),
         detail: str(row.sentence),
       };
     case "win.remove":
-      return { text: "hat einen Erfolg entfernt", detail: str(row.sentence) };
+      return { text: t("webHistory.winRemove"), detail: str(row.sentence) };
     case "routine.create":
-      return { text: "hat eine Routine angelegt", detail: str(row.title) };
+      return { text: t("webHistory.routineCreate"), detail: str(row.title) };
     case "routine.pause":
-      return { text: "hat eine Routine pausiert", detail: str(row.title) };
+      return { text: t("webHistory.routinePause"), detail: str(row.title) };
     case "routine.resume":
-      return { text: "hat eine Routine fortgesetzt", detail: str(row.title) };
+      return { text: t("webHistory.routineResume"), detail: str(row.title) };
     case "routine.remove":
-      return { text: "hat eine Routine entfernt", detail: str(row.title) };
+      return { text: t("webHistory.routineRemove"), detail: str(row.title) };
     case "routine.run":
       return event.entity === "task"
-        ? task(`hat ${ref} aus einer Routine erstellt`)
-        : { text: "hat einen Routinenlauf übersprungen" };
+        ? task(t("webHistory.routineRunTask", { ref }))
+        : { text: t("webHistory.routineRunSkip") };
     case "run.start":
     case "run.heartbeat":
     case "run.finish":
     case "run.cancel": {
       const id = event.entity === "task" ? row.id : row.taskId;
-      const text: Record<string, string> = {
-        "run.start": "hat die Arbeit an",
-        "run.heartbeat": "arbeitet weiter an",
-        "run.finish": "hat die Arbeit an",
-        "run.cancel": "hat den Abbruch der Arbeit an",
-      };
-      const end: Record<string, string> = {
-        "run.start": " begonnen",
-        "run.heartbeat": "",
-        "run.finish": " beendet",
-        "run.cancel": " angefordert",
-      };
-      const base = viaTask(id, (r) => `${text[event.op]} ${r}${end[event.op]}`);
+      const op = event.op;
+      const runKey = {
+        "run.start": "webHistory.runStart",
+        "run.heartbeat": "webHistory.runHeartbeat",
+        "run.finish": "webHistory.runFinish",
+        "run.cancel": "webHistory.runCancel",
+      } as const;
+      const base = viaTask(id, (r) => t(runKey[op], { ref: r }));
       const runNote =
         event.op === "run.finish"
-          ? (excerpt(after?.evidence) ??
+          ? (excerpt(after?.evidence, 96, language) ??
             (Array.isArray(after?.bullets)
-              ? excerpt(after.bullets[0])
+              ? excerpt(after.bullets[0], 96, language)
               : undefined))
           : undefined;
       return {
@@ -414,59 +468,77 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       };
     }
     case "push.subscribe":
-      return { text: "hat Benachrichtigungen für ein Gerät aktiviert" };
+      return { text: t("webHistory.pushSubscribe") };
     case "push.unsubscribe":
-      return { text: "hat Benachrichtigungen für ein Gerät ausgeschaltet" };
+      return { text: t("webHistory.pushUnsubscribe") };
     case "inbox.clear":
-      return viaTask(row.taskId, (r) => `hat ${r} in der Inbox erledigt`);
+      return viaTask(row.taskId, (r) => t("webHistory.inboxClear", { ref: r }));
     case "project.create":
     case "project.update":
     case "project.status":
     case "project.archive": {
       const project = projectRow();
-      const name = str(row.name) || project?.name || "ein Projekt";
+      const name = str(row.name) || project?.name || t("webHistory.aProject");
       const target: Target | undefined = project
         ? { to: "project", slug: project.slug }
         : undefined;
       if (event.op === "project.create")
-        return { text: `hat das Projekt ${name} angelegt`, target };
+        return { text: t("webHistory.projectCreate", { name }), target };
       if (event.op === "project.archive")
-        return { text: `hat das Projekt ${name} archiviert`, target };
+        return { text: t("webHistory.projectArchive", { name }), target };
       if (event.op === "project.status")
         return {
-          text: `hat den Stand von ${name} aktualisiert`,
+          text: t("webHistory.projectStatus", { name }),
           detail: str(after?.statusText) || undefined,
           target,
         };
       const keys = changedKeys(before, after);
-      if (keys.includes("focus"))
+      if (keys.includes("focus")) {
+        const focus = after?.focus as keyof typeof sideKey | undefined;
         return {
-          text: after?.focus
-            ? `hat den Fokus von ${name} auf ${sideLabel[after.focus as keyof typeof sideLabel]} gesetzt`
-            : `hat den Fokus von ${name} aufgehoben`,
+          text:
+            focus && sideKey[focus]
+              ? t("webHistory.projectFocusSet", {
+                  name,
+                  side: t(sideKey[focus]),
+                })
+              : t("webHistory.projectFocusClear", { name }),
           target,
         };
+      }
       if (keys.includes("name"))
         return {
-          text: `hat ${str(before?.name)} in ${name} umbenannt`,
+          text: t("webHistory.projectRename", {
+            from: str(before?.name),
+            to: name,
+          }),
           target,
         };
-      return { text: `hat das Projekt ${name} geändert`, target };
+      return { text: t("webHistory.projectUpdate", { name }), target };
     }
     case "doc.pin":
       return {
-        text: after
-          ? "hat eine Wiki-Seite angeheftet"
-          : "hat eine Wiki-Seite vom Anheften gelöst",
+        text: after ? t("webHistory.docPin") : t("webHistory.docUnpin"),
       };
     case "timeline.add":
     case "timeline.remove": {
       const project = lookup.project(row.projectId);
+      const title = quote(row.title);
       return {
         text:
           event.op === "timeline.add"
-            ? `hat ${quote(row.title)} in die Timeline${project ? ` von ${project.name}` : ""} eingetragen`
-            : `hat ${quote(row.title)} aus der Timeline${project ? ` von ${project.name}` : ""} entfernt`,
+            ? project
+              ? t("webHistory.timelineAddProject", {
+                  title,
+                  project: project.name,
+                })
+              : t("webHistory.timelineAdd", { title })
+            : project
+              ? t("webHistory.timelineRemoveProject", {
+                  title,
+                  project: project.name,
+                })
+              : t("webHistory.timelineRemove", { title }),
         target: project
           ? { to: "project", slug: project.slug, timeline: true }
           : undefined,
@@ -479,16 +551,16 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "doc.archive":
     case "doc.restore": {
       const title = quote(row.title);
-      const verbs: Record<string, string> = {
-        "doc.create": `hat die Seite ${title} angelegt`,
-        "doc.update": `hat ${title} bearbeitet`,
-        "doc.edit": `hat ${title} bearbeitet`,
-        "doc.move": `hat ${title} verschoben`,
-        "doc.archive": `hat ${title} archiviert`,
-        "doc.restore": `hat eine frühere Fassung von ${title} wiederhergestellt`,
-      };
+      const docKey = {
+        "doc.create": "webHistory.docCreate",
+        "doc.update": "webHistory.docEdit",
+        "doc.edit": "webHistory.docEdit",
+        "doc.move": "webHistory.docMove",
+        "doc.archive": "webHistory.docArchive",
+        "doc.restore": "webHistory.docRestore",
+      } as const;
       return {
-        text: verbs[event.op] ?? `hat ${title} geändert`,
+        text: t(docKey[event.op], { title }),
         target:
           typeof row.slug === "string" && event.op !== "doc.archive"
             ? { to: "doc", slug: row.slug }
@@ -496,9 +568,13 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       };
     }
     case "source.ingest":
-      return { text: `hat ${quote(row.title)} als Quelle erfasst` };
+      return {
+        text: t("webHistory.sourceIngest", { title: quote(row.title) }),
+      };
     case "source.retry":
-      return { text: `hat ${quote(row.title)} noch einmal auswerten lassen` };
+      return {
+        text: t("webHistory.sourceRetry", { title: quote(row.title) }),
+      };
     case "idea.create":
     case "idea.update":
     case "idea.stage":
@@ -509,21 +585,21 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "idea.reject":
     case "idea.promote": {
       const num = typeof row.num === "number" ? row.num : undefined;
-      const iRef = num ? `I-${num}` : "eine Idee";
+      const iRef = num ? `I-${num}` : t("webHistory.anIdea");
       const target: Target | undefined = num ? { to: "idea", num } : undefined;
-      const verbs: Record<string, string> = {
-        "idea.create": `hat Idee ${iRef} festgehalten`,
-        "idea.update": `hat Idee ${iRef} bearbeitet`,
-        "idea.stage": `hat Idee ${iRef} verschoben`,
-        "idea.decide": `hat Idee ${iRef} entschieden`,
-        "idea.reopen": `hat Idee ${iRef} wieder geöffnet`,
-        "idea.archive": `hat Idee ${iRef} archiviert`,
-        "idea.approve": `hat Idee ${iRef} freigegeben`,
-        "idea.reject": `hat Ideen-Vorschlag ${iRef} verworfen`,
-        "idea.promote": `hat Idee ${iRef} übernommen`,
-      };
+      const ideaKey = {
+        "idea.create": "webHistory.ideaCreate",
+        "idea.update": "webHistory.ideaUpdate",
+        "idea.stage": "webHistory.ideaStage",
+        "idea.decide": "webHistory.ideaDecide",
+        "idea.reopen": "webHistory.ideaReopen",
+        "idea.archive": "webHistory.ideaArchive",
+        "idea.approve": "webHistory.ideaApprove",
+        "idea.reject": "webHistory.ideaReject",
+        "idea.promote": "webHistory.ideaPromote",
+      } as const;
       return {
-        text: verbs[event.op] ?? `hat ${iRef} geändert`,
+        text: t(ideaKey[event.op], { ref: iRef }),
         detail: str(row.title) || undefined,
         target,
       };
@@ -531,39 +607,47 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
     case "experiment.create":
     case "experiment.start":
     case "experiment.update":
-    case "experiment.conclude":
+    case "experiment.conclude": {
+      const title = quote(row.title);
       return {
         text:
           event.op === "experiment.start"
-            ? `hat Experiment ${quote(row.title)} gestartet`
+            ? t("webHistory.experimentStart", { title })
             : event.op === "experiment.conclude"
-              ? `hat Experiment ${quote(row.title)} ausgewertet`
-              : `hat Experiment ${quote(row.title)} bearbeitet`,
+              ? t("webHistory.experimentConclude", { title })
+              : t("webHistory.experimentEdit", { title }),
         detail: str(row.result) || str(row.hypothesis) || undefined,
       };
+    }
     case "evidence.add":
     case "evidence.update":
     case "evidence.remove": {
       const idea = lookup.idea?.(row.ideaId);
       const iRef = idea ? `I-${idea.num}` : undefined;
-      const strength = row.strength === "einsatz" ? "Einsatz" : "Meinung";
+      const strength =
+        row.strength === "einsatz"
+          ? t("webHistory.strengthCommitment")
+          : t("webHistory.strengthOpinion");
       const source = str(row.sourceLabel).trim();
       const value = str(row.value).trim();
-      const snippet = excerpt(row.text);
+      const snippet = excerpt(row.text, 96, language);
       const verb =
         event.op === "evidence.update"
           ? iRef
-            ? `hat einen Beleg zu ${iRef} aktualisiert`
-            : "hat einen Beleg aktualisiert"
+            ? t("webHistory.evidenceUpdateFor", { ref: iRef })
+            : t("webHistory.evidenceUpdate")
           : event.op === "evidence.remove"
             ? iRef
-              ? `hat einen Beleg zu ${iRef} entfernt`
-              : "hat einen Beleg entfernt"
+              ? t("webHistory.evidenceRemoveFor", { ref: iRef })
+              : t("webHistory.evidenceRemove")
             : iRef
-              ? `hat einen Beleg (${strength}) zu ${iRef} festgehalten`
+              ? t("webHistory.evidenceAddFor", { strength, ref: iRef })
               : source
-                ? `hat einen Beleg (${strength}) aus ${quote(source)} festgehalten`
-                : `hat einen Beleg (${strength}) festgehalten`;
+                ? t("webHistory.evidenceAddFrom", {
+                    strength,
+                    source: quote(source),
+                  })
+                : t("webHistory.evidenceAdd", { strength });
       return {
         text: verb,
         detail: joinDetail(
@@ -580,60 +664,76 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       const iRef = idea ? `I-${idea.num}` : undefined;
       return {
         text: iRef
-          ? `hat eine Annahme zu ${iRef} hinzugefügt`
-          : "hat eine Annahme hinzugefügt",
-        detail: joinDetail(excerpt(row.statement), idea?.title),
+          ? t("webHistory.assumptionAddFor", { ref: iRef })
+          : t("webHistory.assumptionAdd"),
+        detail: joinDetail(excerpt(row.statement, 96, language), idea?.title),
         target: idea ? { to: "idea", num: idea.num } : undefined,
       };
     }
     case "actor.provision":
-      return { text: "ist dazugekommen" };
+      return { text: t("webHistory.actorProvision") };
     case "actor.update":
       return {
-        text: `hat das Profil von ${str(row.name) || str(row.handle)} geändert`,
+        text: t("webHistory.actorUpdate", {
+          name: str(row.name) || str(row.handle),
+        }),
       };
     case "agent.create":
-      return { text: `hat den Agent ${str(row.handle)} angelegt` };
+      return { text: t("webHistory.agentCreate", { handle: str(row.handle) }) };
     case "token.create": {
       const owner = lookup.actor(row.actorId);
       return {
-        text: `hat einen Token${owner ? ` für ${owner.kind === "agent" ? owner.handle : owner.name}` : ""} erstellt`,
+        text: owner
+          ? t("webHistory.tokenCreateFor", {
+              who: owner.kind === "agent" ? owner.handle : owner.name,
+            })
+          : t("webHistory.tokenCreate"),
       };
     }
     case "token.revoke":
-      return { text: `hat den Token ${quote(row.name)} widerrufen` };
+      return { text: t("webHistory.tokenRevoke", { name: quote(row.name) }) };
     // The address never reaches the history; the invited person's name does.
     case "invite.create":
     case "invite.resend":
     case "invite.withdraw": {
       const name = lookup.actor(row.actorId)?.name;
-      const to = name ? `die Einladung an ${name}` : "eine Einladung";
       return {
         text:
           event.op === "invite.create"
-            ? `hat ${name ?? "jemanden"} eingeladen`
+            ? t("webHistory.inviteCreate", {
+                who: name ?? t("webHistory.someoneAccusative"),
+              })
             : event.op === "invite.resend"
-              ? `hat ${to} erneut gesendet`
-              : `hat ${to} zurückgezogen`,
+              ? name
+                ? t("webHistory.inviteResendTo", { name })
+                : t("webHistory.inviteResend")
+              : name
+                ? t("webHistory.inviteWithdrawTo", { name })
+                : t("webHistory.inviteWithdraw"),
       };
     }
     case "history.revert": {
       const original = event.revertsId
         ? lookup.event(event.revertsId)
         : undefined;
-      if (!original) return { text: "hat eine Änderung rückgängig gemacht" };
-      const inner = describe(original, lookup);
+      if (!original) return { text: t("webHistory.historyRevert") };
+      const inner = describe(original, lookup, language);
       return {
-        text: "hat eine Änderung rückgängig gemacht",
+        text: t("webHistory.historyRevert"),
         detail: inner.text.replace(/^hat /, ""),
         target: inner.target,
       };
     }
-    default:
+    default: {
+      const entity = entityKey[event.entity]
+        ? t(entityKey[event.entity])
+        : t("webHistory.something");
+      const status = statusKey[str(row.status) as keyof typeof statusKey];
       return {
-        text: `hat ${entityLabel[event.entity] ?? "etwas"} geändert`,
-        detail: statusLabel[str(row.status) as keyof typeof statusLabel],
+        text: t("webHistory.entityChanged", { entity }),
+        detail: status ? t(status) : undefined,
       };
+    }
   }
 }
 
@@ -663,7 +763,9 @@ const updateFields = [
 export function fieldChange(
   event: HistoryEvent,
   lookup: Pick<Lookup, "actor" | "project">,
+  language: Language = "de",
 ): FieldChange | null {
+  const t = translator(language);
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   if (event.entity !== "task" || !before || !after) return null;
@@ -688,34 +790,40 @@ export function fieldChange(
   if (!field || !keys.includes(field)) return null;
   const show = (value: unknown): string => {
     switch (field) {
-      case "status":
-        return statusLabel[str(value) as keyof typeof statusLabel] ?? "–";
-      case "priority":
-        return priorityLabel[str(value) as keyof typeof priorityLabel] ?? "–";
-      case "weight":
-        return weightLabel[str(value) as keyof typeof weightLabel] ?? "–";
+      case "status": {
+        const key = statusKey[str(value) as keyof typeof statusKey];
+        return key ? t(key) : "–";
+      }
+      case "priority": {
+        const key = priorityKey[str(value) as keyof typeof priorityKey];
+        return key ? t(key) : "–";
+      }
+      case "weight": {
+        const key = weightKey[str(value) as keyof typeof weightKey];
+        return key ? t(key) : "–";
+      }
       case "assigneeId": {
         const actor = lookup.actor(value);
         return actor
           ? actor.kind === "agent"
             ? actor.handle
             : actor.name
-          : "Niemand";
+          : t("webHistory.fieldNobody");
       }
       case "projectId":
-        return lookup.project(value)?.name ?? "Kein Projekt";
+        return lookup.project(value)?.name ?? t("webHistory.fieldNoProject");
       case "dueOn":
         return str(value)
-          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
-          : "Kein Datum";
+          ? longDate(str(value), language)
+          : t("webHistory.fieldNoDate");
       case "plannedOn":
         return str(value)
-          ? dateFormat.format(new Date(`${str(value)}T12:00:00`))
-          : "Kein Tag";
+          ? longDate(str(value), language)
+          : t("webHistory.fieldNoDay");
       case "body":
-        return str(value).trim() || "Keine Beschreibung";
+        return str(value).trim() || t("webHistory.fieldNoDescription");
       case "blocker":
-        return str(value) || "Kein Blocker";
+        return str(value) || t("webHistory.fieldNoBlocker");
       default:
         return str(value) || "–";
     }
@@ -729,28 +837,28 @@ export function fieldChange(
 
 type KeyFacts = NonNullable<HistoryEvent["keys"]>;
 
-const clock = new Intl.DateTimeFormat("de-DE", {
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "Europe/Berlin",
-});
 const pgTime = (at: string) =>
   new Date(at.replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
 
-function names(list: string[]) {
-  if (list.length < 2) return list.join("") || "einen Schlüssel";
-  return `${list.slice(0, -1).join(", ")} und ${list.at(-1)}`;
-}
-
 /**
- * Key events in words: "hat SPEECH_KEY für @funke bis 20:39 freigegeben".
+ * Key events in words: "approved SPEECH_KEY for @funke until 20:39".
  * Names come from the server's facts about the event, never values.
  */
 function describeKey(
   event: HistoryEvent,
   facts: KeyFacts,
   lookup: Lookup,
+  language: Language,
 ): Description {
+  const t = translator(language);
+  const quote = (value: string) => t("webHistory.quote", { text: value });
+  const names = (list: string[]) => {
+    if (list.length < 2) return list.join("") || t("webHistory.keyAKey");
+    return t("webHistory.listAnd", {
+      head: list.slice(0, -1).join(", "),
+      tail: list.at(-1) ?? "",
+    });
+  };
   // A person's own collection is stored as personal-<person id>; a project
   // may still be called personal-abteilung.
   const rest = facts.bundle?.startsWith("personal-")
@@ -767,10 +875,12 @@ function describeKey(
   // since two projects may each have a DATABASE_URL.
   const from = (collection: string) =>
     collection !== "personal"
-      ? `„${collection}“`
+      ? quote(collection)
       : !personal || personal === lookup.me
-        ? "deinen eigenen Schlüsseln"
-        : `den eigenen Schlüsseln von ${lookup.actor(personal)?.name ?? "jemandem"}`;
+        ? t("webHistory.keyFromOwn")
+        : t("webHistory.keyFromOtherOwn", {
+            name: lookup.actor(personal)?.name ?? t("webHistory.someoneDative"),
+          });
   const refs = (list: string[]) => {
     const groups = new Map<string, string[]>();
     for (const ref of list) {
@@ -782,86 +892,115 @@ function describeKey(
       ]);
     }
     if (!groups.size) return names([]);
-    return [...groups]
-      .map(([collection, keys]) =>
-        collection ? `${names(keys)} aus ${from(collection)}` : names(keys),
-      )
-      .join(" und ");
+    const parts = [...groups].map(([collection, keys]) =>
+      collection
+        ? t("webHistory.keyFromCollection", {
+            keys: names(keys),
+            collection: from(collection),
+          })
+        : names(keys),
+    );
+    return parts.reduce((acc, part) =>
+      t("webHistory.listAnd", { head: acc, tail: part }),
+    );
   };
   const keys = refs(facts.names);
   const bundle = personal
     ? personal === lookup.me
-      ? "deine eigenen Schlüssel"
-      : `die eigenen Schlüssel von ${lookup.actor(personal)?.name ?? "jemandem"}`
+      ? t("webHistory.keyBundleOwn")
+      : t("webHistory.keyBundleOtherOwn", {
+          name: lookup.actor(personal)?.name ?? t("webHistory.someoneDative"),
+        })
     : facts.bundle
-      ? `„${facts.bundle}“`
-      : "eine Sammlung";
+      ? quote(facts.bundle)
+      : t("webHistory.keyBundleGeneric");
   const to = facts.to ? lookup.actor(facts.to) : undefined;
   const whom = to ? (to.kind === "agent" ? `@${to.handle}` : to.name) : "";
   const subject = (entry: string) => {
-    if (entry === "role:member") return "allen Mitgliedern";
-    if (entry === "role:owner") return "der Workspace-Leitung";
-    if (entry.startsWith("group:")) return `der Gruppe ${entry.slice(6)}`;
+    if (entry === "role:member") return t("webHistory.keySubjectMembers");
+    if (entry === "role:owner") return t("webHistory.keySubjectOwners");
+    if (entry.startsWith("group:"))
+      return t("webHistory.keySubjectGroup", { name: entry.slice(6) });
     const person = lookup.actor(entry);
-    return person ? person.name : "jemandem";
+    return person ? person.name : t("webHistory.someoneDative");
   };
   const after = event.after as Snapshot | null;
-  const until = facts.until ? ` bis ${clock.format(pgTime(facts.until))}` : "";
-  if (facts.action === "attempt")
-    return { text: "hat versucht, einen Schlüssel abzurufen" };
+  const until = facts.until
+    ? t("webHistory.keyUntil", {
+        time: formatDate(language, pgTime(facts.until), {
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+          timeZone: "Europe/Berlin",
+        }),
+      })
+    : "";
+  if (facts.action === "attempt") return { text: t("webHistory.keyAttempt") };
   switch (event.op) {
     case "key.create":
-      return { text: `hat die Sammlung ${bundle} angelegt` };
+      return { text: t("webHistory.keyCreate", { bundle }) };
     case "key.update":
-      return { text: `hat die Sammlung ${bundle} geändert` };
+      return { text: t("webHistory.keyUpdate", { bundle }) };
     case "key.archive":
-      return { text: `hat die Sammlung ${bundle} archiviert` };
+      return { text: t("webHistory.keyArchive", { bundle }) };
     case "key.set":
       return {
         text:
           typeof after?.version === "number" && after.version > 1
-            ? `hat einen neuen Wert für ${keys} gespeichert`
-            : `hat ${keys} gespeichert`,
+            ? t("webHistory.keySetNew", { keys })
+            : t("webHistory.keySet", { keys }),
       };
     case "key.import":
-      return { text: `hat ${keys} gespeichert` };
+      return { text: t("webHistory.keySet", { keys }) };
     case "key.restore":
-      return { text: `hat einen früheren Wert von ${keys} zurückgeholt` };
+      return { text: t("webHistory.keyRestore", { keys }) };
     case "key.erase":
-      return { text: `hat ${keys} gelöscht` };
+      return { text: t("webHistory.keyErase", { keys }) };
     case "key.move":
-      return { text: `hat ${keys} verschoben` };
+      return { text: t("webHistory.keyMove", { keys }) };
     case "key.grant":
       return {
-        text: `hat ${facts.granted.map(subject).join(", ") || "jemandem"} Zugriff auf ${bundle} gegeben`,
+        text: t("webHistory.keyGrant", {
+          who:
+            facts.granted.map(subject).join(", ") ||
+            t("webHistory.someoneDative"),
+          bundle,
+        }),
       };
     case "key.revoke":
       return {
-        text: `hat ${facts.revoked.map(subject).join(", ") || "jemandem"} den Zugriff auf ${bundle} entzogen`,
+        text: t("webHistory.keyRevoke", {
+          who:
+            facts.revoked.map(subject).join(", ") ||
+            t("webHistory.someoneDative"),
+          bundle,
+        }),
       };
     case "key.rule":
-      return { text: `hat eine Regel für ${bundle} gesetzt` };
+      return { text: t("webHistory.keyRule", { bundle }) };
     case "key.group":
-      return { text: "hat eine Schlüssel-Gruppe geändert" };
+      return { text: t("webHistory.keyGroup") };
     case "key.request":
-      return { text: `hat ${keys} angefragt` };
+      return { text: t("webHistory.keyRequest", { keys }) };
     case "key.end":
       return {
-        text: `hat die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} beendet`,
+        text: whom
+          ? t("webHistory.keyEndFor", { keys, whom })
+          : t("webHistory.keyEnd", { keys }),
       };
     case "key.reveal":
       return {
         text:
           facts.action === "copy"
-            ? `hat ${keys} kopiert`
-            : `hat ${keys} angezeigt`,
+            ? t("webHistory.keyCopy", { keys })
+            : t("webHistory.keyReveal", { keys }),
       };
     case "key.fetch":
-      return { text: `hat ${keys} abgerufen` };
+      return { text: t("webHistory.keyFetch", { keys }) };
     case "key.rewrap":
-      return { text: "hat die Schlüssel neu verschlüsselt" };
+      return { text: t("webHistory.keyRewrap") };
     case "key.ssh-register":
-      return { text: "hat einen SSH-Schlüssel hinterlegt" };
+      return { text: t("webHistory.keySshRegister") };
     case "request.answer": {
       const answered = (event.after ?? {}) as Snapshot;
       const selections = Array.isArray(answered.selections)
@@ -869,17 +1008,24 @@ function describeKey(
         : [];
       if (answered.verdict !== "yes" || !selections.length)
         return {
-          text: `hat die Anfrage${whom ? ` von ${whom}` : ""} nach ${keys} abgelehnt`,
+          text: whom
+            ? t("webHistory.keyDeclineFrom", { whom, keys })
+            : t("webHistory.keyDecline", { keys }),
         };
+      const approved = refs(selections.map(String));
       return {
-        text: `hat ${refs(selections.map(String))}${whom ? ` für ${whom}` : ""}${until} freigegeben`,
+        text: whom
+          ? t("webHistory.keyApproveFor", { refs: approved, whom, until })
+          : t("webHistory.keyApprove", { refs: approved, until }),
       };
     }
     case "sweep":
       return {
-        text: `Die Freigabe von ${keys}${whom ? ` für ${whom}` : ""} ist abgelaufen`,
+        text: whom
+          ? t("webHistory.keyExpiredFor", { keys, whom })
+          : t("webHistory.keyExpired", { keys }),
       };
     default:
-      return { text: `hat ${keys} geändert` };
+      return { text: t("webHistory.keyOther", { keys }) };
   }
 }

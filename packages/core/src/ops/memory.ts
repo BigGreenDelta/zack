@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   count,
@@ -28,6 +29,12 @@ import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import {
+  formatDigestLineData,
+  formatDigestTitle,
+  formatNoticeEntry,
+} from "../inbox-copy.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
@@ -807,9 +814,10 @@ async function writeFactCheck(
     await checked();
     return "supported";
   }
+  const wsLanguage = await resolvedWorkspaceLanguage(run.db);
   const reason = guarded({ reason: result.reason, passage: result.passage })
     ? result.reason
-    : "Die Quellenprüfung fand eine Abweichung, die sie nicht belegen konnte. Bitte den Stand selbst prüfen.";
+    : t(wsLanguage, "serverInbox.factFlagUnverified");
   const flag = async (why = reason) => {
     await checked(clipLine(why, 300));
     await run.audit.flush(`Flagged an unchecked fact on ${doc.slug}.`);
@@ -837,9 +845,7 @@ async function writeFactCheck(
       ref: result.ref,
     })
   )
-    return flag(
-      "Die Prüfung sah eine Abweichung, konnte sie aber nicht wörtlich aus einer Quelle belegen. Bitte selbst prüfen.",
-    );
+    return flag(t(wsLanguage, "serverInbox.factFlagUnquoted"));
   const standMd =
     stand.slice(0, at) + result.replacement + stand.slice(at + passage.length);
   await createDocSuggestion(
@@ -1447,7 +1453,14 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       unchecked: factChecksUnchecked,
       withoutSources: factChecksWithoutSources,
       note: factChecksUnchecked
-        ? `${factChecksUnchecked} ${factChecksUnchecked === 1 ? "Seite wartet" : "Seiten warten"} auf die Prüfung gegen ihre Quellen: ${model || agentsConnected ? "mehr als eine Nacht schafft" : "kein Modell eingerichtet und kein Agent verbunden"}. Sie bleiben fällig.`
+        ? formatNoticeEntry(
+            {
+              kind: "fact_checks_waiting",
+              count: factChecksUnchecked,
+              hasWorker: Boolean(model || agentsConnected),
+            },
+            "en",
+          )
         : null,
       // Filled in as the queued checks finish (writeFactCheck).
       results: {
@@ -1596,79 +1609,139 @@ async function deliverDigests(
             .limit(take)
         : [],
     ]);
+    const personLanguage = await languageOfActor(ctx.db, person);
     const candidates: Omit<s.MemoryDigestLine, "id">[] = [
-      ...suggestions.map((row) => ({
-        kind: "doc_suggestion" as const,
-        label: row.correction
-          ? `„${row.title}“ laut ${row.correction.label} korrigieren?`
-          : row.merge
-            ? `„${row.title}“ mit einer Doppelseite zusammenführen? (von @${row.author})`
-            : `Neuer Stand für „${row.title}“ von @${row.author} übernehmen?`,
-        ref: row.slug,
-        actionId: row.id,
-        // The whole change, so the digest can offer it in one click.
-        ...(row.correction
+      ...suggestions.map((row) => {
+        const data: s.MemoryDigestLineData = row.correction
           ? {
-              correction: {
-                passage: row.correction.passage,
-                replacement: row.correction.replacement,
-                label: row.correction.label,
-                quote: row.correction.quote,
-              },
+              kind: "doc_correction",
+              title: row.title,
+              source: row.correction.label,
             }
-          : {}),
-      })),
-      ...drafts.map((row) => ({
-        kind: "doc_draft" as const,
-        label: `Entwurf „${row.title}“ von @${row.author} freigeben?`,
-        ref: row.slug,
-        actionId: row.slug,
-      })),
-      ...stale.map((doc) => ({
-        kind: "stale_doc" as const,
-        label: `Stimmt „${doc.title}“ noch? Zuletzt bestätigt vor ${Math.max(1, Math.floor((ctx.now.getTime() - Date.parse(docFreshnessAnchor(doc))) / 86_400_000))} Tagen.`,
-        ref: doc.slug,
-        actionId: doc.slug,
-      })),
-      ...unbacked.map((doc) => ({
-        kind: "fact_flag" as const,
-        label: `Nicht belegt in „${doc.title}“: ${doc.flag}`,
-        ref: doc.slug,
-        actionId: `fact:${doc.slug}`,
-      })),
-      ...dormant.map((project) => ({
-        kind: "dormant_project" as const,
-        label: `„${project.name}“ ruht: ${settings.projectDormantDays} Tage ohne Aktivität.`,
-        ref: project.slug,
-        actionId: project.slug,
-      })),
+          : row.merge
+            ? { kind: "doc_merge", title: row.title, author: row.author }
+            : { kind: "doc_stand", title: row.title, author: row.author };
+        return {
+          kind: "doc_suggestion" as const,
+          label: formatDigestLineData(data, personLanguage),
+          data,
+          ref: row.slug,
+          actionId: row.id,
+          // The whole change, so the digest can offer it in one click.
+          ...(row.correction
+            ? {
+                correction: {
+                  passage: row.correction.passage,
+                  replacement: row.correction.replacement,
+                  label: row.correction.label,
+                  quote: row.correction.quote,
+                },
+              }
+            : {}),
+        };
+      }),
+      ...drafts.map((row) => {
+        const data: s.MemoryDigestLineData = {
+          kind: "doc_draft",
+          title: row.title,
+          author: row.author,
+        };
+        return {
+          kind: "doc_draft" as const,
+          label: formatDigestLineData(data, personLanguage),
+          data,
+          ref: row.slug,
+          actionId: row.slug,
+        };
+      }),
+      ...stale.map((doc) => {
+        const days = Math.max(
+          1,
+          Math.floor(
+            (ctx.now.getTime() - Date.parse(docFreshnessAnchor(doc))) /
+              86_400_000,
+          ),
+        );
+        const data: s.MemoryDigestLineData = {
+          kind: "stale_doc",
+          title: doc.title,
+          days,
+        };
+        return {
+          kind: "stale_doc" as const,
+          label: formatDigestLineData(data, personLanguage),
+          data,
+          ref: doc.slug,
+          actionId: doc.slug,
+        };
+      }),
+      ...unbacked.map((doc) => {
+        const data: s.MemoryDigestLineData = {
+          kind: "fact_flag",
+          title: doc.title,
+          flag: doc.flag ?? "",
+        };
+        return {
+          kind: "fact_flag" as const,
+          label: formatDigestLineData(data, personLanguage),
+          data,
+          ref: doc.slug,
+          actionId: `fact:${doc.slug}`,
+        };
+      }),
+      ...dormant.map((project) => {
+        const data: s.MemoryDigestLineData = {
+          kind: "dormant_project",
+          name: project.name,
+          days: settings.projectDormantDays,
+        };
+        return {
+          kind: "dormant_project" as const,
+          label: formatDigestLineData(data, personLanguage),
+          data,
+          ref: project.slug,
+          actionId: project.slug,
+        };
+      }),
       ...(person.id === workspaceOwner?.id && summary?.lint.brokenLinks[0]
         ? [
-            {
-              kind: "lint" as const,
-              label: `${summary.lint.brokenLinks.length} Links zeigen ins Leere, z. B. in „${summary.lint.brokenLinks[0].doc}“.`,
-              ref: summary.lint.brokenLinks[0].doc,
-              actionId: `broken:${summary.lint.brokenLinks[0].doc}`,
-            },
+            (() => {
+              const data: s.MemoryDigestLineData = {
+                kind: "broken_links",
+                count: summary.lint.brokenLinks.length,
+                doc: summary.lint.brokenLinks[0].doc,
+              };
+              return {
+                kind: "lint" as const,
+                label: formatDigestLineData(data, personLanguage),
+                data,
+                ref: summary.lint.brokenLinks[0].doc,
+                actionId: `broken:${summary.lint.brokenLinks[0].doc}`,
+              };
+            })(),
           ]
         : []),
       // Near-duplicate open tasks: one line for the workspace owner.
       ...(person.id === workspaceOwner?.id && summary?.duplicateTasks?.[0]
         ? [
-            {
-              kind: "task_duplicates" as const,
-              label: `Sehen gleich aus: ${summary.duplicateTasks
-                .slice(0, 3)
-                .map(
-                  (pair) =>
-                    `Z-${pair.a} und Z-${pair.b} („${pair.bTitle.slice(0, 40)}“)`,
-                )
-                .join(
-                  ", ",
-                )}${summary.duplicateTasks.length > 3 ? ` und ${summary.duplicateTasks.length - 3} weitere` : ""}.`,
-              ref: `Z-${summary.duplicateTasks[0].a}`,
-              actionId: `tasks:${summary.duplicateTasks.map((pair) => `${pair.a}-${pair.b}`).join(",")}`,
-            },
+            (() => {
+              const data: s.MemoryDigestLineData = {
+                kind: "task_duplicates",
+                pairs: summary.duplicateTasks.slice(0, 3).map((pair) => ({
+                  a: pair.a,
+                  b: pair.b,
+                  title: pair.bTitle.slice(0, 40),
+                })),
+                more: Math.max(0, summary.duplicateTasks.length - 3),
+              };
+              return {
+                kind: "task_duplicates" as const,
+                label: formatDigestLineData(data, personLanguage),
+                data,
+                ref: `Z-${summary.duplicateTasks[0].a}`,
+                actionId: `tasks:${summary.duplicateTasks.map((pair) => `${pair.a}-${pair.b}`).join(",")}`,
+              };
+            })(),
           ]
         : []),
     ];
@@ -1689,10 +1762,16 @@ async function deliverDigests(
     }));
     if (hidden > 0) {
       digestOverflow += hidden;
+      const countText = `${hidden}${candidates.length > digestMaxLines + 1 ? "+" : ""}`;
+      const moreData: s.MemoryDigestLineData = {
+        kind: "more",
+        count: countText,
+      };
       lines.push({
         id: "more",
         kind: "more",
-        label: `Und ${hidden}${candidates.length > digestMaxLines + 1 ? "+" : ""} weitere Punkte – sie kommen in den nächsten Tagen.`,
+        label: formatDigestLineData(moreData, personLanguage),
+        data: moreData,
         ref: "",
         actionId: "more",
       });
@@ -1718,7 +1797,7 @@ async function deliverDigests(
       actorId: person.id,
       kind: "memory_digest",
       memoryDigestId: digest.id,
-      title: `Gedächtnis: ${shown.length} ${shown.length === 1 ? "Punkt" : "Punkte"} für dich`,
+      title: formatDigestTitle(shown.length, personLanguage),
     });
     await ctx.audit.flush(`Daily memory digest for @${person.handle}.`);
     digestsCreated++;

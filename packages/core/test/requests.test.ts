@@ -55,6 +55,7 @@ beforeAll(async () => {
     .returning();
   owner = await provisionActor(database.db, first);
   outsider = await provisionActor(database.db, second);
+  await callOp(ctx(owner), "language.set", { language: "de", workspace: true });
   await callOp(ctx(owner), "area.set", { area: "runner", enabled: true });
   await callOp(ctx(owner), "agent.create", { handle: "requester" });
   await callOp(ctx(owner), "agent.create", { handle: "receiver" });

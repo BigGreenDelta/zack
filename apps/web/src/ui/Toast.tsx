@@ -1,4 +1,5 @@
 import { useLocation } from "@tanstack/react-router";
+import { t } from "@zack/i18n";
 import {
   type CSSProperties,
   useEffect,
@@ -6,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
+import { documentLanguage } from "../i18n";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
@@ -134,6 +136,7 @@ export function Toaster() {
             "glass-float flex min-h-11 w-[min(344px,calc(100vw-32px))] items-center gap-3 rounded-[22px] bg-[rgb(24_28_48/0.86)] py-1.5 pr-1.5 pl-[18px] text-[14.5px] font-medium text-text",
           content: "min-w-0 flex-1 py-1",
           title: "font-medium",
+          // i18n-ignore: CSS class names
           description: "truncate font-normal text-text-2",
           actionButton:
             "press ml-auto inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-fill-3 px-3 text-meta font-semibold text-text shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-white/20",
@@ -170,7 +173,7 @@ export function undoToast(message: string, undo: () => void) {
       action: {
         label: (
           <>
-            Rückgängig <Kbd shortcut="undo" />
+            {t(documentLanguage(), "webUi.undo")} <Kbd shortcut="undo" />
           </>
         ),
         onClick: run,

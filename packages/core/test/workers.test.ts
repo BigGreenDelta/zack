@@ -42,6 +42,7 @@ beforeAll(async () => {
       { kind: "agent", name: "Other", handle: "other", ownerId: owner.id },
     ])
     .returning();
+  await callOp(ctx(owner), "language.set", { language: "de", workspace: true });
 }, 30_000);
 afterAll(async () => {
   await database?.close();
@@ -1249,6 +1250,33 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     await callOp(tick(owner, 46), "request.list", { task: child })
   ).requests.find((r) => r.recoveryRunId === run.id);
   if (!card) throw Error("missing recovery card");
+  // This legacy blocker could have been copied from someone’s task.
+  await database.db
+    .update(schema.request)
+    .set({
+      question: {
+        ...card.question,
+        generatedCopy: undefined,
+        blocker: "Prüfe zuerst die bisherigen Änderungen.",
+        fallback: "Die Aufgabe wartet auf deine Prüfung.",
+        recommended: "Selbst übernehmen",
+        options: card.question.options.map((option) =>
+          option.startsWith("@") ? option : "Selbst übernehmen",
+        ),
+      },
+    })
+    .where(eq(schema.request.id, card.id));
+  const recovered = await callOp(tick(owner, 46), "request.list", {
+    id: card.id,
+  });
+  expect(recovered.requests[0]?.question).toMatchObject({
+    blocker: "Prüfe zuerst die bisherigen Änderungen.",
+    fallback: "The task is waiting for your review.",
+    recommended: "Take over yourself",
+  });
+  expect(
+    recovered.requests[0]?.question.generatedCopy?.blocker,
+  ).toBeUndefined();
   await callOp(tick(owner, 46), "agent.profile", {
     agent: other.handle,
     ...profile,

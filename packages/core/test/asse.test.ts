@@ -29,6 +29,7 @@ beforeAll(async () => {
       ownerId: owner.id,
     })
     .returning();
+  await callOp(context(), "language.set", { language: "de", workspace: true });
 }, 30_000);
 afterAll(async () => {
   await database?.close();
