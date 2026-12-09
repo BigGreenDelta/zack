@@ -272,8 +272,7 @@ function land(
       // resolves void when it saved, and returns nothing when it did not start.
       const saved =
         op.op === "side" ? started !== undefined : result !== undefined;
-      const completes =
-        op.op === "complete" || (op.op === "status" && op.status === "done");
+      const completes = op.op === "complete";
       if (saved && !completes) playSound("drop");
     })
     .catch(() => undefined)
