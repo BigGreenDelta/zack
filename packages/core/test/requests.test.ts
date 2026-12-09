@@ -990,8 +990,15 @@ it("requires a one-time receiving-owner decision across owners after an offline 
   });
   expect(needs(available)).toHaveLength(1);
   expect(JSON.stringify(available)).not.toContain(filed.question.question);
-  const row = await callOp(receiverCtx, "request.claim", { id: filed.id });
-  expect(JSON.stringify(row)).not.toContain(filed.question.question);
+  const claimed = await callOp(receiverCtx, "request.claim", { id: filed.id });
+  // Until released, the claim answers with the pending payload only.
+  expect(JSON.stringify(claimed)).not.toContain(filed.question.question);
+  expect(Object.keys(claimed).sort()).toEqual(
+    ["capability", "deadline", "form", "from", "id", "need"].sort(),
+  );
+  const [row] = (
+    await callOp(ctx(outsider, hour), "request.list", { id: filed.id })
+  ).requests;
   expect(row).toMatchObject({
     targetId: foreign.id,
     decision: null,
