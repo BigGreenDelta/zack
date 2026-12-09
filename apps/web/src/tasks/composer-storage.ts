@@ -1,9 +1,37 @@
+import { textLimit } from "@zack/core/text-limits";
 import type { Priority, Side, Weight } from "./model";
 
-export const TITLE_LIMIT = 120;
-export const BODY_LIMIT = 800;
-export const TITLE_WARN_AT = 90;
-export const BODY_WARN_AT = 650;
+/**
+ * Past this length a pasted paragraph is split after its first sentence and
+ * the composer offers to move the rest of a title into the details. A hint
+ * for lists, not a limit: what the server takes is in `textLimit`.
+ */
+export const LONG_TITLE = 120;
+
+/**
+ * The composer refuses only what the server would refuse from this actor, so
+ * a person's text is never too long.
+ */
+export function lengthProblem(
+  title: string,
+  body: string,
+  kind: "human" | "agent",
+): { field: "title" | "body"; message: string } | null {
+  const fields = [
+    ["title", title, "Titel"],
+    ["body", body, "Details"],
+  ] as const;
+  for (const [field, text, name] of fields) {
+    const count = charCount(text);
+    const limit = textLimit(field, kind);
+    if (count > limit)
+      return {
+        field,
+        message: `${name} zu lang: ${count}/${limit} Zeichen. Kürze um ${count - limit} Zeichen.`,
+      };
+  }
+  return null;
+}
 
 export type ComposerRecurrence = {
   weekdays: number[];
@@ -260,14 +288,14 @@ export function splitPastedText(
   const trimmed = normalized.trim();
   if (
     (currentTitle.trim() === "" || replacingAll) &&
-    charCount(trimmed) > TITLE_LIMIT
+    charCount(trimmed) > LONG_TITLE
   ) {
     const sentenceEnd = /[.!?](?:\s+|$)/.exec(trimmed);
     if (sentenceEnd && sentenceEnd.index >= 12) {
       const cut = sentenceEnd.index + 1;
       const head = trimmed.slice(0, cut).trim();
       const rest = trimmed.slice(cut).trim();
-      if (head && rest && charCount(head) <= TITLE_LIMIT) {
+      if (head && rest && charCount(head) <= LONG_TITLE) {
         const body = currentBody.trim()
           ? `${currentBody.trimEnd()}\n\n${rest}`
           : rest;

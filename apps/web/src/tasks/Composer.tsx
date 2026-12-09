@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { textLimit } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
@@ -38,21 +39,19 @@ import { usePhone } from "../ui/media";
 import { takeBottom, toast } from "../ui/Toast";
 import { Tooltip } from "../ui/Tooltip";
 import {
-  BODY_LIMIT,
-  BODY_WARN_AT,
   beginSend,
   type ComposerRecurrence,
   charCount,
   clearComposerDraft,
   endSend,
+  LONG_TITLE,
+  lengthProblem,
   loadComposerDefaults,
   loadComposerDraft,
   onSent,
   saveComposerDefaults,
   saveComposerDraft,
   splitPastedText,
-  TITLE_LIMIT,
-  TITLE_WARN_AT,
 } from "./composer-storage";
 import { DictateButton } from "./Dictate";
 import {
@@ -764,10 +763,13 @@ function ComposerForm({
     },
   });
 
+  // What the server takes from me; a person has no limit.
+  const titleLimit = textLimit("title", me.kind);
+  const bodyLimit = textLimit("body", me.kind);
   const titleCount = charCount(parsed.title);
   const bodyCount = charCount(body.trim());
-  const titleTooLong = titleCount > TITLE_LIMIT;
-  const bodyTooLong = bodyCount > BODY_LIMIT;
+  const titleTooLong = titleCount > titleLimit;
+  const bodyTooLong = bodyCount > bodyLimit;
 
   const submit = async (stay: boolean) => {
     const final = effective;
@@ -778,21 +780,14 @@ function ComposerForm({
       titleRef.current?.focus();
       return;
     }
-    if (titleTooLong) {
-      setError(
-        `Titel zu lang: ${titleCount}/${TITLE_LIMIT} Zeichen. Kürze um ${titleCount - TITLE_LIMIT} Zeichen.`,
-      );
+    const tooLong = lengthProblem(parsed.title, body.trim(), me.kind);
+    if (tooLong) {
+      setError(tooLong.message);
       setCanRetry(false);
-      titleRef.current?.focus();
-      return;
-    }
-    if (bodyTooLong) {
-      setError(
-        `Details zu lang: ${bodyCount}/${BODY_LIMIT} Zeichen. Kürze um ${bodyCount - BODY_LIMIT} Zeichen.`,
-      );
-      setCanRetry(false);
-      setDetailsOpen(true);
-      bodyRef.current?.focus();
+      if (tooLong.field === "body") {
+        setDetailsOpen(true);
+        bodyRef.current?.focus();
+      } else titleRef.current?.focus();
       return;
     }
     const optionList = answers.map((a) => a.trim()).filter(Boolean);
@@ -1031,10 +1026,10 @@ function ComposerForm({
   const moveOverflowToDetails = () => {
     const raw = title.trim();
     const chars = Array.from(raw);
-    if (chars.length <= TITLE_LIMIT) return;
-    const headRaw = chars.slice(0, TITLE_LIMIT).join("");
+    if (chars.length <= LONG_TITLE) return;
+    const headRaw = chars.slice(0, LONG_TITLE).join("");
     const breakAt = headRaw.lastIndexOf(" ");
-    const cut = breakAt >= 40 ? breakAt : TITLE_LIMIT;
+    const cut = breakAt >= 40 ? breakAt : LONG_TITLE;
     const head = chars.slice(0, cut).join("").trim();
     const tail = chars.slice(cut).join("").trim();
     setTitle(head);
@@ -1344,8 +1339,8 @@ function ComposerForm({
             </div>
           )}
 
-          {/* Limit indicator shown before the limit is hit. */}
-          {titleCount >= TITLE_WARN_AT && (
+          {/* A long title is offered a move into the details; only the server's limit refuses it. */}
+          {(titleCount > LONG_TITLE || titleCount >= titleLimit - 30) && (
             <div className="mt-1.5 flex items-center justify-between gap-2 text-[12.5px]">
               <span
                 className={cx(
@@ -1353,10 +1348,11 @@ function ComposerForm({
                   titleTooLong ? "font-semibold text-glut" : "text-text-3",
                 )}
               >
-                Titel: {titleCount} / {TITLE_LIMIT} Zeichen
-                {titleTooLong && ` (${titleCount - TITLE_LIMIT} zu viel)`}
+                Titel: {titleCount}
+                {Number.isFinite(titleLimit) && ` / ${titleLimit}`} Zeichen
+                {titleTooLong && ` (${titleCount - titleLimit} zu viel)`}
               </span>
-              {titleTooLong && (
+              {titleCount > LONG_TITLE && (
                 <button
                   type="button"
                   onClick={moveOverflowToDetails}
@@ -1427,15 +1423,15 @@ function ComposerForm({
                     {pasteNotice}
                   </p>
                 )}
-                {bodyCount >= BODY_WARN_AT && (
+                {bodyCount >= bodyLimit - 150 && (
                   <p
                     className={cx(
                       "mt-1 tabular font-mono text-[12.5px]",
                       bodyTooLong ? "font-semibold text-glut" : "text-text-3",
                     )}
                   >
-                    Details: {bodyCount} / {BODY_LIMIT} Zeichen
-                    {bodyTooLong && ` (${bodyCount - BODY_LIMIT} zu viel)`}
+                    Details: {bodyCount} / {bodyLimit} Zeichen
+                    {bodyTooLong && ` (${bodyCount - bodyLimit} zu viel)`}
                   </p>
                 )}
               </div>

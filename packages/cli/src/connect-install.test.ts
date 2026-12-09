@@ -6,7 +6,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { harnesses } from "./hook-events.ts";
@@ -35,6 +35,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+// Importing the installer is slow under load. A test that times out keeps
+// running after vitest restored HOME, so give it the time instead.
+vi.setConfig({ testTimeout: 60_000 });
 let home: string;
 const identity = {
   url: "https://zack.example.test",
@@ -43,7 +46,7 @@ const identity = {
 };
 
 beforeEach(async () => {
-  home = await mkdtemp(join(process.cwd(), "node_modules/.zack-connect-test-"));
+  home = await mkdtemp(join(tmpdir(), "zack-connect-test-"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("ZACK_TEST_HOME", home);
@@ -406,11 +409,11 @@ it("finds the Codex inline MCP entry after a longer model setting moves it", asy
   );
 });
 
-it("refuses setup if the process home differs from the test home", async () => {
+it("refuses setup when its files are outside the test home", async () => {
   const { installConnection } = await import("./connect-install.ts");
   vi.stubEnv("ZACK_TEST_HOME", join(home, "different"));
   await expect(installConnection(identity, ["claude-code"])).rejects.toThrow(
-    "Zack test home differs",
+    "outside ZACK_TEST_HOME",
   );
   expect((await harnessFiles()).size).toBe(0);
 });

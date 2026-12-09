@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
+import { type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
@@ -80,24 +81,7 @@ export const options = z
   )
   .describe("Two to four distinct answer choices.");
 
-// [person, agent]. A person's text is never rejected for its length: the
-// interface may hint, the server does not refuse. An agent's cap only stops
-// dumps; what good text is lives in the writing rules prime returns.
-const textLimits = {
-  title: [Infinity, 120],
-  body: [Infinity, 800],
-  comment: [Infinity, 1500],
-  timelineTitle: [Infinity, 120],
-  timelineBody: [Infinity, 400],
-  status: [Infinity, 600],
-  doc: [Infinity, 8000],
-  docTitle: [Infinity, Infinity],
-  ideaTitle: [140, 140],
-  ideaShort: [600, 600],
-  ideaNotes: [Infinity, 8000],
-  declineReason: [Infinity, 200],
-};
-const textLimitLabels: Record<keyof typeof textLimits, string> = {
+const textLimitLabels: Record<TextField, string> = {
   title: "Title",
   body: "Body",
   comment: "Comment",
@@ -113,13 +97,13 @@ const textLimitLabels: Record<keyof typeof textLimits, string> = {
 };
 export function checkText(
   ctx: OpContext,
-  field: keyof typeof textLimits,
+  field: TextField,
   value: string | null | undefined,
   useAgentLimits = false,
 ) {
   if (value == null) return;
   const agent = useAgentLimits || ctx.actor.kind === "agent";
-  const cap = textLimits[field][agent ? 1 : 0];
+  const cap = textLimit(field, agent ? "agent" : "human");
   const length = Array.from(value).length;
   const title = field === "title" || field.endsWith("Title");
   const example = title

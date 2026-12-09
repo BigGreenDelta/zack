@@ -59,8 +59,14 @@ describe("wiki pins", () => {
     // Pinning twice keeps one pin.
     await callOp(context(owner, 3), "doc.pin", { slug: "pin-b" });
 
+    // The owner's pin on the team's page for agents (fuer-agenten) comes
+    // with the workspace and stays last.
     const pinned = await callOp(context(), "doc.list", { pinned: true });
-    expect(pinned.map((doc) => doc.slug)).toEqual(["pin-b", "pin-a"]);
+    expect(pinned.map((doc) => doc.slug)).toEqual([
+      "pin-b",
+      "pin-a",
+      "fuer-agenten",
+    ]);
     expect(pinned[0].pinnedAt).toBeTruthy();
     expect(await callOp(context(member), "doc.list", { pinned: true })).toEqual(
       [],
@@ -81,13 +87,13 @@ describe("wiki pins", () => {
       (await callOp(context(), "doc.list", { pinned: true })).map(
         (d) => d.slug,
       ),
-    ).toEqual(["pin-a"]);
+    ).toEqual(["pin-a", "fuer-agenten"]);
     await callOp(context(), "history.revert", { id: unpin.events?.[0] ?? "" });
     expect(
       (await callOp(context(), "doc.list", { pinned: true })).map(
         (d) => d.slug,
       ),
-    ).toEqual(["pin-b", "pin-a"]);
+    ).toEqual(["pin-b", "pin-a", "fuer-agenten"]);
   });
 
   it("keeps pin events to the person who pinned", async () => {
