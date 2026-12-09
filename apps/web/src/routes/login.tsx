@@ -33,6 +33,8 @@ type LoginSearch = {
 };
 
 export const Route = createFileRoute("/login")({
+  // i18n-ignore: HTTP header names
+  headers: () => ({ Vary: "Cookie, Accept-Language" }),
   validateSearch: (search: Record<string, unknown>): LoginSearch => ({
     ...(typeof search.next === "string" &&
     search.next.startsWith("/") &&

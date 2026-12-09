@@ -13,7 +13,6 @@ import {
   emitTypeScript,
   rustName,
 } from "../src/compile.ts";
-import { type Language, languages } from "../src/languages.ts";
 import { extractRust } from "./extract-rust.ts";
 import { extractWeb, type Finding } from "./extract-web.ts";
 
@@ -185,12 +184,6 @@ export function check() {
       problems.push(`Converted area "${area}" has no messages/${area}.json.`);
       continue;
     }
-    for (const [key, entry] of Object.entries(entries))
-      for (const language of languages)
-        if (!entry[language as Language])
-          problems.push(
-            `${key}: no ${language} text (area "${area}" is converted).`,
-          );
     for (const [platform, paths] of [
       ["web", where.web ?? []],
       ["desktop", where.desktop ?? []],

@@ -98,18 +98,26 @@ export function documentLanguage(): Language {
   return isLanguage(value) ? value : defaultLanguage;
 }
 
-/**
- * Remembers the language in this browser (the sign-in page has no person to
- * ask) and renders the page again in it. `forced` also overrides the person's
- * own choice, which is what screenshots and `?lang=` want.
- */
-export function rememberLanguage(language: Language, forced = false) {
-  try {
-    const attributes = "; path=/; max-age=31536000; samesite=lax";
-    // biome-ignore lint/suspicious/noDocumentCookie: a plain cookie the server reads; no Cookie Store API on Safari
-    document.cookie = `${forced ? "zack_lang_force" : "zack_lang"}=${language}${attributes}`;
-    document.documentElement.lang = language;
-  } catch {
-    // Cookies blocked: the language still changes for this visit.
+export function hasLanguageOverride() {
+  return /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.test(document.cookie);
+}
+
+/** Remove the screenshot override before applying a person's choice. */
+export function clearLanguageOverride() {
+  // biome-ignore lint/suspicious/noDocumentCookie: clear the server-readable override cookie
+  document.cookie = "zack_lang_force=; path=/; max-age=0; samesite=lax";
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("lang")) {
+    url.searchParams.delete("lang");
+    window.history.replaceState(window.history.state, "", url);
   }
+}
+
+/** Remembers the signed-out language in this browser. */
+export function rememberLanguage(language: Language) {
+  clearLanguageOverride();
+  const attributes = "; path=/; max-age=31536000; samesite=lax";
+  // biome-ignore lint/suspicious/noDocumentCookie: a cookie the server reads
+  document.cookie = `zack_lang=${language}${attributes}`;
+  document.documentElement.lang = language;
 }

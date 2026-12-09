@@ -4,6 +4,8 @@ import { createTestDb } from "../src/db/testing.ts";
 import {
   type Actor,
   callOp,
+  EventBus,
+  invokeOpWithEvents,
   languageHint,
   languageOfActor,
   languageOfEmail,
@@ -118,6 +120,63 @@ it("keeps the workspace default for the owner and auto away from people", async 
     language: "en",
     workspace: true,
   });
+});
+
+it("audits the workspace language and emits a live event that owners can undo", async () => {
+  const bus = new EventBus();
+  const received = vi.fn();
+  const stop = bus.subscribe(received);
+  try {
+    const changed = await invokeOpWithEvents(
+      { ...context(owner), bus },
+      "language.set",
+      {
+        language: "de",
+        workspace: true,
+      },
+    );
+    const id = changed.events?.[0];
+    if (!id) throw new Error("Missing workspace language history event");
+    expect(received).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entity: "workspace_settings",
+        op: "language.set",
+      }),
+    );
+    const history = await callOp(context(owner), "history.list", {
+      entity: "workspace_settings",
+    });
+    expect(history).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: id,
+          after: expect.objectContaining({ defaultLanguage: "de" }),
+        }),
+      ]),
+    );
+    await expect(
+      callOp(context(member), "history.revert", { id: id }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await callOp(context(owner), "history.revert", { id: id });
+    expect(await workspaceLanguage(database.db)).toBe("en");
+  } finally {
+    stop();
+  }
+});
+
+it("uses the owner’s language for an agent in me and prime", async () => {
+  await callOp(context(owner), "language.set", { language: "de" });
+  try {
+    expect(await callOp(context(agent), "me", {})).toMatchObject({
+      workspaceLanguage: "en",
+      recipientLanguage: "de",
+    });
+    expect(await callOp(context(agent), "prime", {})).toMatchObject({
+      recipientLanguage: "de",
+    });
+  } finally {
+    await callOp(context(owner), "language.set", { language: null });
+  }
 });
 
 it("words e-mails and push notifications in the recipient's language", async () => {

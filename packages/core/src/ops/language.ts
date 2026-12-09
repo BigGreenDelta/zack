@@ -47,13 +47,16 @@ const set = defineOp({
     if (workspace) {
       if (ctx.actor.role !== "owner")
         forbidden("Only the workspace owner can set the workspace language.");
-      await ctx.db
-        .insert(s.workspaceSettings)
-        .values({ defaultLanguage: language ?? "en" })
-        .onConflictDoUpdate({
-          target: s.workspaceSettings.id,
-          set: { defaultLanguage: language ?? "en" },
-        });
+      const defaultLanguage = language ?? "en";
+      const before = await ctx.db.query.workspaceSettings.findFirst();
+      if (before) {
+        if (before.defaultLanguage !== defaultLanguage)
+          await ctx.audit.update("workspace_settings", before, {
+            defaultLanguage,
+          });
+      } else if (defaultLanguage !== "en") {
+        await ctx.audit.insert("workspace_settings", { defaultLanguage });
+      }
     } else {
       if (language === "auto")
         forbidden("Use null to follow the workspace default.");

@@ -424,6 +424,8 @@ pub fn errors_login_codes_only_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn errors_login_codes_only() -> &'static str { errors_login_codes_only_in(lang()) }
 pub fn errors_login_not_allowed_in(l: Lang) -> &'static str { match l { Lang::En => "This email address is not allowed.", Lang::De => "Diese E-Mail-Adresse ist nicht zugelassen." } }
 pub fn errors_login_not_allowed() -> &'static str { errors_login_not_allowed_in(lang()) }
+pub fn errors_mail_not_sent_in(l: Lang) -> &'static str { match l { Lang::En => "The email could not be sent.", Lang::De => "Die E-Mail konnte nicht gesendet werden." } }
+pub fn errors_mail_not_sent() -> &'static str { errors_mail_not_sent_in(lang()) }
 pub fn errors_mail_not_set_up_in(l: Lang) -> &'static str { match l { Lang::En => "Email sending is not set up.", Lang::De => "E-Mail-Versand ist nicht eingerichtet." } }
 pub fn errors_mail_not_set_up() -> &'static str { errors_mail_not_set_up_in(lang()) }
 pub fn errors_missing_title_in(l: Lang) -> &'static str { match l { Lang::En => "Enter a title first.", Lang::De => "Gib zuerst einen Titel ein." } }

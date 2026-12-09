@@ -116,7 +116,14 @@ describe("message syntax", () => {
     expect(h.plural(-1, { one: "a", other: "b" })).toBe("a");
     expect(h.plural(2, { one: "a", other: "b" })).toBe("b");
     const rust = emitRust(
-      compile({ demo: { "demo.n": { en: "{n, plural, one {x} other {y}}" } } }),
+      compile({
+        demo: {
+          "demo.n": {
+            en: "{n, plural, one {x} other {y}}",
+            de: "{n, plural, one {x} other {y}}",
+          },
+        },
+      }),
     );
     expect(rust).toContain(".abs() == 1");
   });
@@ -127,10 +134,26 @@ describe("message syntax", () => {
     expect(h.select("yes", { yes: "y", other: "o" })).toBe("y");
   });
 
-  it("borrows the other language while a translation is missing", () => {
-    const [message] = compile({ demo: { "demo.a": { de: "Hallo" } } });
-    expect(message?.texts.en).toBe("Hallo");
-    expect(message?.missing).toEqual(["en"]);
+  it.each([
+    ["Hello {name}", "Hallo"],
+    ["Hello {name}", "Hallo {person}"],
+    [
+      "{kind, select, yes {Yes} other {No}}",
+      "{kind, select, no {Nein} other {Ja}}",
+    ],
+  ])("rejects mismatched placeholders or selectors", (en, de) => {
+    expect(() => compile({ demo: { "demo.a": { en, de } } })).toThrow(
+      /differs? between languages/,
+    );
+  });
+
+  it("requires both languages in every catalogue", () => {
+    expect(() => compile({ demo: { "demo.a": { de: "Hallo" } } })).toThrow(
+      /no text for en/,
+    );
+    expect(() =>
+      compile({ demo: { "demo.a": { en: "Hello", de: " " } } }),
+    ).toThrow(/no text for de/);
   });
 });
 
@@ -207,6 +230,13 @@ toast.error("Das ging schief.");
       "Heute",
       "Das ging schief.",
     ]);
+  });
+
+  it("finds an expression directly inside a JSX fragment", () => {
+    const source = 'export function Card() { return <>{"Hello there"}</> }';
+    expect(
+      extractWeb("demo.tsx", source).map((finding) => finding.message),
+    ).toEqual(["Hello there"]);
   });
 
   it("finds Rust strings that are words, not ids or tests", () => {

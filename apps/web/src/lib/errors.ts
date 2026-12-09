@@ -21,7 +21,27 @@ type Known = [
   ),
 ];
 
+// These messages also cover responses from older servers during an upgrade.
 const known: Known[] = [
+  [/^No connection to the server[.!]?$/, "errors.offline"],
+  [/^The server's answer could not be read[.!]?$/, "errors.unreadable"],
+  [
+    /^(This email address is not allowed|Diese E-Mail-Adresse ist nicht zugelassen)[.!]?$/,
+    "errors.loginNotAllowed",
+  ],
+  [/^Only sign-in codes are available[.!]?$/, "errors.loginCodesOnly"],
+  [
+    /^(Email sending is not set up|E-Mail-Versand ist nicht eingerichtet)[.!]?$/,
+    "errors.mailNotSetUp",
+  ],
+  [
+    /^(The sign-in code could not be sent|Anmeldecode konnte nicht gesendet werden)[.!]?$/,
+    "errors.codeNotSent",
+  ],
+  [
+    /^(The email could not be sent|Die E-Mail konnte nicht gesendet werden)[.!]?$/,
+    "errors.mailNotSent",
+  ],
   [
     /Too big: expected string to have <=(\d+) characters/,
     (m, t) => t("errors.tooLongLimit", { limit: m[1] }),
@@ -251,13 +271,22 @@ function knownError(message: string, t: ReturnType<typeof translator>) {
   }
 }
 
+const authErrorKey = new Map<string, PlainKey>([
+  ["ZACK_LOGIN_NOT_ALLOWED", "errors.loginNotAllowed"],
+  ["ZACK_LOGIN_CODES_ONLY", "errors.loginCodesOnly"],
+  ["ZACK_MAIL_NOT_CONFIGURED", "errors.mailNotSetUp"],
+  ["ZACK_MAIL_DELIVERY_FAILED", "errors.mailNotSent"],
+]);
+
 /** Text for a Better Auth failure on the login page. */
 export function loginErrorText(
-  error: { status?: number; message?: string },
+  error: { status?: number; code?: string; message?: string },
   fallback: string,
   language: Language = "de",
 ) {
   const t = translator(language);
+  const key = error.code && authErrorKey.get(error.code);
+  if (key) return t(key);
   if (error.status === 429) return t("errors.tooManyAttempts");
   if (error.message) {
     const known = knownError(error.message, t);

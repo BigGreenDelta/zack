@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
-import { type PlainKey, useT } from "../i18n";
+import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { shellQueries, useMe } from "../shell/data";
@@ -261,6 +261,7 @@ function LanguageSettings() {
       // A new document: the server resolves the language from the session and
       // the browser's whole preference list, the same way it does for every
       // other page, and the whole app is worded again.
+      clearLanguageOverride();
       window.location.reload();
     } catch (failure) {
       setError(errorText(failure));

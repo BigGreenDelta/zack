@@ -62,7 +62,7 @@ self.addEventListener("push", (event) => {
         body: notification?.body,
         tag: notification?.tag,
         icon: "/icons/icon-192.png",
-        lang: "de",
+        lang: notification?.lang ?? "de",
         data: { url: zackUrl(notification?.navigate) },
       }),
       Number.isSafeInteger(unread) && unread >= 0

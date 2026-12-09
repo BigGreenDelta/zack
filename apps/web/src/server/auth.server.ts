@@ -74,6 +74,7 @@ function requestIp(headers: Headers | undefined) {
 
 const refused = () =>
   new APIError("FORBIDDEN", {
+    code: "ZACK_LOGIN_NOT_ALLOWED",
     message: "Diese E-Mail-Adresse ist nicht zugelassen.",
   });
 /** provisionActor's refusal, as Better Auth reports it. */
@@ -378,6 +379,7 @@ function createAuth(
           ctx.body?.type !== "sign-in"
         ) {
           throw new APIError("FORBIDDEN", {
+            code: "ZACK_LOGIN_CODES_ONLY",
             message: "Only sign-in codes are available.",
           });
         }
@@ -583,6 +585,7 @@ function createAuth(
 }
 function mailFailure(error: unknown): never {
   throw new APIError("INTERNAL_SERVER_ERROR", {
+    code: error instanceof MailError ? error.code : "ZACK_MAIL_DELIVERY_FAILED",
     message:
       error instanceof MailError
         ? error.message

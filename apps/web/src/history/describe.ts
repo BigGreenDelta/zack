@@ -157,6 +157,8 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       : undefined);
 
   if (event.keys) return describeKey(event, event.keys, lookup);
+  if (event.entity === "workspace_settings")
+    return { text: "hat die Sprache des Workspaces geändert" };
   if (
     event.entity === "workspace_area" &&
     typeof row.area === "string" &&

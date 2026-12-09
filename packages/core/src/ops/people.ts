@@ -315,9 +315,19 @@ const me = defineOp({
   input: z.strictObject({}),
   async handler(ctx) {
     const workspace = await workspaceLanguage(ctx.db);
+    const recipient =
+      ctx.actor.kind === "agent" && ctx.actor.ownerId
+        ? await ctx.db.query.actor.findFirst({
+            columns: { language: true },
+            where: eq(s.actor.id, ctx.actor.ownerId),
+          })
+        : ctx.actor;
     return {
       workspaceLanguage: workspace,
-      recipientLanguage: resolvedActorLanguage(ctx.actor.language, workspace),
+      recipientLanguage: resolvedActorLanguage(
+        recipient?.language ?? null,
+        workspace,
+      ),
       ...publicActor(
         ctx.actor,
         (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),

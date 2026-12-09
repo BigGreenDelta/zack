@@ -97,7 +97,11 @@ const Entry = memo(function Entry({
   const canRevert =
     !reverted &&
     event.undoable !== false &&
-    (event.entity !== "workspace_area" || me.role === "owner") &&
+    (!["workspace_area", "workspace_settings"].includes(event.entity) ||
+      me.role === "owner") &&
+    (event.op !== "language.set" ||
+      event.entity !== "actor" ||
+      event.entityId === me.id) &&
     event.op !== "actor.provision" &&
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&

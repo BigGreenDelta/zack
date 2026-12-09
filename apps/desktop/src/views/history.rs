@@ -103,6 +103,9 @@ fn describe(
         detail: None,
         num: None,
     };
+    if event.entity == "workspace_settings" {
+        return plain("hat die Sprache des Workspaces geändert".into());
+    }
     if event.entity == "workspace_area" {
         let area = get("area").and_then(|id| {
             data?.areas.iter().find(|area| area.id == id)

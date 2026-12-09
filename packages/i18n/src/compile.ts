@@ -19,8 +19,6 @@ export type Compiled = {
   texts: Record<Language, string>;
   nodes: Record<Language, Node[]>;
   params: Map<string, ParamKind>;
-  /** Languages that have no text of their own (they borrow another's). */
-  missing: Language[];
 };
 
 export function rustName(key: string) {
@@ -28,6 +26,26 @@ export function rustName(key: string) {
     .replace(/\./g, "_")
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase();
+}
+
+/** The distinct selector sets used by each select argument, including nested selects. */
+function selectBranches(nodes: Node[]) {
+  const signatures = new Set<string>();
+  function visit(parts: Node[]) {
+    for (const node of parts) {
+      if (node.type !== "plural" && node.type !== "select") continue;
+      if (node.type === "select")
+        signatures.add(
+          JSON.stringify([
+            node.name,
+            node.branches.map(({ selector }) => selector).sort(),
+          ]),
+        );
+      for (const branch of node.branches) visit(branch.body);
+    }
+  }
+  visit(nodes);
+  return [...signatures].sort();
 }
 
 /** Parse and check every message; throws one error naming every problem. */
@@ -56,36 +74,42 @@ export function compile(areas: Record<string, Record<string, Entry>>) {
         continue;
       }
       rust.set(rustName(key), key);
-      const present = languages.filter(
-        (l) => typeof entry[l] === "string" && entry[l] !== "",
+      const missing = languages.filter(
+        (language) =>
+          typeof entry[language] !== "string" || !entry[language]?.trim(),
       );
-      const missing = languages.filter((l) => !present.includes(l));
-      if (!present.length) {
-        problems.push(`${where}: no text in any language`);
-        continue;
-      }
+      for (const language of missing)
+        problems.push(`${where}: no text for ${language}`);
       for (const extra of Object.keys(entry))
         if (!(languages as readonly string[]).includes(extra))
           problems.push(`${where}: unknown language "${extra}"`);
-      const borrowed = present[0] as Language;
-      const texts = {} as Record<Language, string>;
+      if (missing.length) continue;
+      const texts = entry as Record<Language, string>;
       const nodes = {} as Record<Language, Node[]>;
-      const merged = new Map<string, ParamKind>();
+      let baseline: Map<string, ParamKind> | undefined;
+      let baselineBranches: string[] | undefined;
       let ok = true;
       for (const language of languages) {
-        texts[language] = entry[language] || (entry[borrowed] as string);
         try {
           nodes[language] = parse(texts[language]);
-          for (const [name, kind] of params(nodes[language])) {
-            const before = merged.get(name);
-            if (
-              before &&
-              before !== "plain" &&
-              kind !== "plain" &&
-              before !== kind
-            )
-              throw new MessageError(`"${name}" differs between languages`);
-            if (!before || before === "plain") merged.set(name, kind);
+          const signature = params(nodes[language]);
+          const branches = selectBranches(nodes[language]);
+          if (baseline) {
+            for (const name of new Set([
+              ...baseline.keys(),
+              ...signature.keys(),
+            ]))
+              if (baseline.get(name) !== signature.get(name))
+                throw new MessageError(
+                  `placeholder "${name}" differs between languages`,
+                );
+            if (JSON.stringify(baselineBranches) !== JSON.stringify(branches))
+              throw new MessageError(
+                "select branches differ between languages",
+              );
+          } else {
+            baseline = signature;
+            baselineBranches = branches;
           }
         } catch (error) {
           ok = false;
@@ -94,8 +118,8 @@ export function compile(areas: Record<string, Record<string, Entry>>) {
           );
         }
       }
-      if (ok)
-        out.set(key, { key, area, texts, nodes, params: merged, missing });
+      if (ok && baseline)
+        out.set(key, { key, area, texts, nodes, params: baseline });
     }
   }
   if (problems.length) throw new MessageError(problems.join("\n"));

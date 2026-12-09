@@ -310,7 +310,7 @@ export function extractWeb(file: string, text: string): Finding[] {
     if (
       ts.isJsxExpression(node) &&
       node.expression &&
-      ts.isJsxElement(node.parent)
+      (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))
     ) {
       for (const lit of shown(node.expression)) {
         if (ts.isJsxElement(lit) || ts.isJsxSelfClosingElement(lit)) continue;

@@ -1065,6 +1065,12 @@ const historyList = defineOp({
       ...row,
       // Key events name what happened; none of them can be undone here.
       ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+      ...((row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
+      (row.entity === "actor" &&
+        row.op === "language.set" &&
+        row.entityId !== ctx.actor.id)
+        ? { undoable: false }
+        : {}),
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
@@ -1265,6 +1271,15 @@ const revert = defineOp({
     const originArea = namespaceArea(event.op);
     if (originArea && originArea !== "core") requireEnabled(areas, originArea);
     for (const change of event.changes) {
+      if (change.entity === "workspace_settings") owner(ctx);
+      if (
+        change.entity === "actor" &&
+        change.before &&
+        change.after &&
+        change.before.language !== change.after.language &&
+        change.id !== ctx.actor.id
+      )
+        forbidden("Only that person can reverse their language choice.");
       if (change.entity === "workspace_area") {
         owner(ctx);
         await assertAreaCanChange(
