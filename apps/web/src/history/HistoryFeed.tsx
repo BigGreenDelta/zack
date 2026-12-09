@@ -5,8 +5,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { memo, useMemo, useState } from "react";
-import { useLanguage, useT } from "../i18n";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
@@ -33,34 +34,27 @@ import {
 
 import { type HistoryFilters, historyQuery } from "./queries";
 
-const viaLabel: Record<string, string> = {
-  cli: "über die CLI",
-  mcp: "über MCP",
-  api: "über die API",
-  slack: "über Slack",
-  system: "automatisch",
+const viaKey: Record<string, PlainKey> = {
+  cli: "webHistory.viaCli",
+  mcp: "webHistory.viaMcp",
+  api: "webHistory.viaApi",
+  slack: "webHistory.viaSlack",
+  system: "webHistory.viaSystem",
 };
 
-const dayFormat = new Intl.DateTimeFormat("de-DE", {
-  weekday: "long",
-  day: "numeric",
-  month: "long",
-});
-const dayFormatYear = new Intl.DateTimeFormat("de-DE", {
-  weekday: "long",
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
-function dayLabel(day: string, now: Date) {
-  if (day === isoDate(now)) return "Heute";
+function dayLabel(day: string, now: Date, language: Language) {
+  if (day === isoDate(now)) return translate(language, "dates.today");
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (day === isoDate(yesterday)) return "Gestern";
+  if (day === isoDate(yesterday)) return translate(language, "dates.yesterday");
   const date = new Date(`${day}T12:00:00`);
-  return (
-    date.getFullYear() === now.getFullYear() ? dayFormat : dayFormatYear
-  ).format(date);
+  return formatDate(
+    language,
+    date,
+    date.getFullYear() === now.getFullYear()
+      ? { weekday: "long", day: "numeric", month: "long" }
+      : { weekday: "long", day: "numeric", month: "long", year: "numeric" },
+  );
 }
 
 type EntryProps = {
@@ -79,16 +73,21 @@ const Entry = memo(function Entry({
   onRevert,
 }: EntryProps) {
   const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   const me = useMe();
   const projects = useProjects();
   const [open, setOpen] = useState(false);
   const actor = event.actorId ? actors.byId.get(event.actorId) : undefined;
-  const change = fieldChange(event, {
-    actor: (id) => (typeof id === "string" ? actors.byId.get(id) : undefined),
-    project: (id) =>
-      typeof id === "string" ? projects.byId.get(id) : undefined,
-  });
+  const change = fieldChange(
+    event,
+    {
+      actor: (id) => (typeof id === "string" ? actors.byId.get(id) : undefined),
+      project: (id) =>
+        typeof id === "string" ? projects.byId.get(id) : undefined,
+    },
+    language,
+  );
   const agent = event.actorKind === "agent";
   const automatic = event.op === "sweep";
   const { target } = description;
@@ -107,7 +106,7 @@ const Entry = memo(function Entry({
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&
     event.entity !== "source";
-  const via = viaLabel[event.via];
+  const via = viaKey[event.via] ? t(viaKey[event.via]) : undefined;
   const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
   const delegation =
     event.forOwnerId &&
@@ -124,7 +123,9 @@ const Entry = memo(function Entry({
           />
         )}
         {!automatic && !actor && (
-          <span className="mr-1 font-medium">{event.actor ?? "Jemand"}</span>
+          <span className="mr-1 font-medium">
+            {event.actor ?? t("webHistory.someone")}
+          </span>
         )}
         {event.forOwnerId && event.op === "task.stand"
           ? t("taskHandover.updatedStand")
@@ -134,7 +135,9 @@ const Entry = memo(function Entry({
       {(description.detail || via || reverted) && (
         <span className="mt-0.5 block line-clamp-2 text-meta text-text-3">
           {reverted && (
-            <span className="text-text-2">rückgängig gemacht · </span>
+            <span className="text-text-2">
+              {t("webHistory.revertedBadge")} ·{" "}
+            </span>
           )}
           {description.detail}
           {description.detail && via && " · "}
@@ -179,8 +182,10 @@ const Entry = memo(function Entry({
         <button
           type="button"
           aria-expanded={open}
-          aria-label={open ? "Änderung ausblenden" : "Änderung zeigen"}
-          title={open ? "Änderung ausblenden" : "Änderung zeigen"}
+          aria-label={
+            open ? t("webHistory.hideChange") : t("webHistory.showChange")
+          }
+          title={open ? t("webHistory.hideChange") : t("webHistory.showChange")}
           onClick={() => setOpen(!open)}
           className="press relative z-10 -my-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid max-sm:size-11 pointer-coarse:size-11"
         >
@@ -198,7 +203,7 @@ const Entry = memo(function Entry({
         suppressHydrationWarning
         className="mt-0.5 shrink-0 text-meta tabular text-text-3"
       >
-        {clockTime(event.at)}
+        {clockTime(event.at, language)}
       </time>
       <span className="flex w-7 shrink-0 justify-center max-sm:w-11 pointer-coarse:w-11">
         {canRevert && (
@@ -206,8 +211,8 @@ const Entry = memo(function Entry({
             variant="ghost"
             size="sm"
             square
-            aria-label="Rückgängig machen"
-            title="Rückgängig machen"
+            aria-label={t("webHistory.undoAction")}
+            title={t("webHistory.undoAction")}
             icon={<IconUndo size={14} />}
             onClick={() => onRevert(event)}
             className="relative z-10 -my-0.5 max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -227,11 +232,13 @@ function RevertDialog({
   sentence: string;
   onClose: () => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const revert = useMutation({
     mutationFn: (id: string) => op("history.revert", { id }),
     onSuccess: () => {
-      toast("Rückgängig gemacht.");
+      toast(t("webHistory.revertedToast"));
       onClose();
     },
     onSettled: () => client.invalidateQueries({ queryKey: ["op"] }),
@@ -245,19 +252,18 @@ function RevertDialog({
           onClose();
         }
       }}
-      title="Rückgängig machen?"
+      title={t("webHistory.undoDialogTitle")}
       description={sentence}
       className="w-[min(440px,calc(100vw-32px))]"
     >
       <div className="px-5 pt-3 pb-5">
         {revert.error && (
           <div className="mb-3">
-            <FieldMessage>{errorText(revert.error)}</FieldMessage>
+            <FieldMessage>{errorText(revert.error, language)}</FieldMessage>
           </div>
         )}
         <p className="text-meta text-text-2">
-          Der vorherige Zustand wird wiederhergestellt. Das steht danach selbst
-          im Verlauf.
+          {t("webHistory.undoDialogBody")}
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <Button
@@ -267,14 +273,14 @@ function RevertDialog({
               onClose();
             }}
           >
-            Abbrechen
+            {t("webUi.cancel")}
           </Button>
           <Button
             variant="primary"
             disabled={revert.isPending}
             onClick={() => event && revert.mutate(event.id)}
           >
-            Rückgängig machen
+            {t("webHistory.undoAction")}
           </Button>
         </div>
       </div>
@@ -320,6 +326,7 @@ export function HistoryFeed(filters: HistoryFilters) {
   );
   const openTask = useOpenTask();
   const navigate = useNavigate();
+  const t = useT();
   const language = useLanguage();
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
   const [now] = useState(() => new Date());
@@ -379,12 +386,12 @@ export function HistoryFeed(filters: HistoryFilters) {
     return <EmptyState>{errorText(error, language)}</EmptyState>;
   if (!days.length)
     return (
-      <EmptyState hint="Jede Änderung, auch von Agents, landet hier. Fast alles lässt sich zurücknehmen.">
+      <EmptyState hint={t("webHistory.emptyHint")}>
         {filters.query || filters.lastWeek
-          ? "Keine passenden Änderungen. Ändere die Suche oder den Zeitraum."
+          ? t("webHistory.emptyFiltered")
           : filters.agentsOnly
-            ? "Keine Änderungen von Agents."
-            : "Noch nichts passiert."}
+            ? t("webHistory.emptyAgents")
+            : t("webHistory.emptyAll")}
       </EmptyState>
     );
 
@@ -394,8 +401,8 @@ export function HistoryFeed(filters: HistoryFilters) {
       ? who.kind === "agent"
         ? who.handle
         : who.name
-      : (event.actor ?? "Jemand");
-    const text = describe(event, lookup).text;
+      : (event.actor ?? t("webHistory.someone"));
+    const text = describe(event, lookup, language).text;
     return event.op === "sweep" ? text : `${name} ${text}`;
   };
 
@@ -405,18 +412,18 @@ export function HistoryFeed(filters: HistoryFilters) {
         {days.map(([day, list]) => (
           <section
             key={day}
-            aria-label={dayLabel(day, now)}
+            aria-label={dayLabel(day, now, language)}
             className="[content-visibility:auto] [contain-intrinsic-size:auto_400px]"
           >
             <h2 className="px-3.5 pb-1.5 text-eyebrow font-semibold text-text-2">
-              {dayLabel(day, now)}
+              {dayLabel(day, now, language)}
             </h2>
             <ul className="flex flex-col gap-0.5">
               {list.map((event) => (
                 <Entry
                   key={event.id}
                   event={event}
-                  description={describe(event, lookup)}
+                  description={describe(event, lookup, language)}
                   reverted={event.reverted}
                   onOpen={onOpen}
                   onRevert={setReverting}
@@ -433,7 +440,9 @@ export function HistoryFeed(filters: HistoryFilters) {
             disabled={isFetchingNextPage}
             onClick={() => void fetchNextPage()}
           >
-            {isFetchingNextPage ? "Lädt …" : "Ältere laden"}
+            {isFetchingNextPage
+              ? t("webTasks.loading")
+              : t("webHistory.loadOlder")}
           </Button>
         )}
       </div>
@@ -461,11 +470,12 @@ export function HistoryFilter({
   agentsOnly: boolean;
   onChange: (next: { actor?: string; agentsOnly: boolean }) => void;
 }) {
+  const t = useT();
   const actors = useActors();
   const value = actor ?? (agentsOnly ? agentsValue : "");
   return (
     <select
-      aria-label="Nach Person filtern"
+      aria-label={t("webHistory.filterByPerson")}
       value={value}
       className="select-capsule max-w-full"
       onChange={(event) => {
@@ -474,9 +484,9 @@ export function HistoryFilter({
         else onChange({ actor: next || undefined, agentsOnly: false });
       }}
     >
-      <option value="">Alle Personen</option>
-      <option value={agentsValue}>Nur Agents</option>
-      <optgroup label="Menschen">
+      <option value="">{t("webHistory.allPeople")}</option>
+      <option value={agentsValue}>{t("webHistory.agentsOnly")}</option>
+      <optgroup label={t("labels.people")}>
         {actors.humans.map((person) => (
           <option key={person.id} value={person.handle}>
             {person.name}
@@ -484,7 +494,7 @@ export function HistoryFilter({
         ))}
       </optgroup>
       {actors.agents.length > 0 && (
-        <optgroup label="Agents">
+        <optgroup label={t("labels.agents")}>
           {actors.agents.map((agent) => (
             <option key={agent.id} value={agent.handle}>
               {agent.handle}

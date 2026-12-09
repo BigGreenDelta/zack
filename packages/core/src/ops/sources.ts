@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { formatDate, t } from "@zack/i18n";
 import {
   and,
   count,
@@ -28,11 +29,12 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { languageOfActor } from "../language.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import { fieldLimits } from "../text-limits.ts";
+import { voiceFailureFor, voiceFailureText } from "../voice-failure.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
   defineOp,
@@ -326,7 +328,10 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             ctx.actor.ownerId ?? ctx.actor.id,
             aiActor?.id,
           );
-          await audit.flush("Erfolg aus Transkript vorgeschlagen.");
+          const wsLanguage = await resolvedWorkspaceLanguage(db);
+          await audit.flush(
+            t(wsLanguage, "serverErrors.auditSourceWinSuggested"),
+          );
         }
         const notFiled: { title: string; for: string }[] = [];
         const alreadyThere: string[] = [];
@@ -379,7 +384,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             draft.duplicateOf == null ? null : taskNo(draft.duplicateOf);
           if (duplicate !== null && openNumbers.has(duplicate))
             duplicates[task.num] = duplicate;
-          await audit.flush(`Entwurf Z-${task.num} erstellt.`);
+          const wsLanguage = await resolvedWorkspaceLanguage(db);
+          await audit.flush(
+            t(wsLanguage, "serverErrors.auditSourceDraftCreated", {
+              num: task.num,
+            }),
+          );
         }
         if (ideaDrafts.length) {
           const existingIdeas = await db
@@ -427,11 +437,20 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         if (Object.keys(duplicates).length) meta.duplicates = duplicates;
         if (notFiled.length) meta.heldBack = notFiledNote(notFiled);
         if (alreadyThere.length) meta.alreadyThere = alreadyThere;
-        if (drafts.length > 7)
-          meta.furtherMentions = `${drafts.length - 7} weitere mögliche Aufgaben: ${drafts
-            .slice(7, 12)
-            .map((draft) => draft.title.replace(/\s+/gu, " "))
-            .join(", ")}`;
+        if (drafts.length > 7) {
+          const sourceLanguage = await resolvedWorkspaceLanguage(db);
+          meta.furtherMentions = t(
+            sourceLanguage,
+            "serverErrors.sourceFurtherMentions",
+            {
+              count: drafts.length - 7,
+              titles: drafts
+                .slice(7, 12)
+                .map((draft) => draft.title.replace(/\s+/gu, " "))
+                .join(", "),
+            },
+          );
+        }
 
         const kind =
           source.kind === "transcript"
@@ -490,7 +509,10 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           });
           recorded = true;
           if (project) recordedProjects.add(project.slug);
-          await audit.flush("Timeline-Eintrag erstellt.");
+          const wsLanguage = await resolvedWorkspaceLanguage(db);
+          await audit.flush(
+            t(wsLanguage, "serverErrors.auditSourceTimelineCreated"),
+          );
         }
         const suggestions = new Map<
           string,
@@ -554,7 +576,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             ...timelineBase,
             title: fallbackTitle,
           });
-        await audit.flush("Quelle in der Timeline erfasst.");
+        await audit.flush(
+          t(
+            await resolvedWorkspaceLanguage(db),
+            "serverErrors.auditSourceInTimeline",
+          ),
+        );
       }
       if (!result && handoff) await handToAgent(run, current, error ?? "");
       await audit.update("source", current, {
@@ -563,7 +590,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         meta,
       });
       await audit.flush(
-        result ? "Quelle ausgewertet." : "Auswertung fehlgeschlagen.",
+        t(
+          await resolvedWorkspaceLanguage(db),
+          result
+            ? "serverErrors.auditSourceProcessed"
+            : "serverErrors.auditSourceFailed",
+        ),
       );
       return audit.events;
     });
@@ -581,10 +613,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
       project: projects.find((project) => project.id === source.projectId)
         ?.slug,
       uploader: ctx.actor.handle,
-      recipientLanguage: await languageOfActor(
-        ctx.db,
-        ctx.actor.ownerId ?? ctx.actor,
-      ),
+      recipientLanguage: await resolvedWorkspaceLanguage(ctx.db),
       meetingDate: metaString(source, "meetingDate"),
       instruction: metaString(source, "instruction"),
     });
@@ -595,7 +624,10 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     else
       await finish(
         undefined,
-        "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+        t(
+          await resolvedWorkspaceLanguage(ctx.db),
+          "serverErrors.sourceAiFailed",
+        ),
       );
   }
 }
@@ -736,9 +768,12 @@ const ingest = defineOp({
           ),
         )
         .limit(1);
+      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
       const task = await createTask(ctx, {
-        title: `Quelle einpflegen: ${input.title}`.slice(0, 100),
-        body: `- Quelle \`${source.id}\` mit \`source.get ${source.id} --text true\` lesen.\n- Verlauf-Einträge, Stand-Vorschläge und Aufgaben-Entwürfe gebündelt über \`doc.import --source-id ${source.id}\` einreichen.`,
+        title: t(wsLanguage, "serverErrors.sourceIntakeTitle", {
+          title: input.title,
+        }).slice(0, 100),
+        body: t(wsLanguage, "serverErrors.sourceIntakeBody", { id: source.id }),
         project,
         assignee: connectedAgent?.handle ?? null,
         weight: "easy",
@@ -794,11 +829,14 @@ const voice = defineOp({
       .where(eq(s.source.voiceFileId, fileId));
     if (existing) return existing.task;
     const project = input.project ? await getProject(ctx, input.project) : null;
-    const date = new Intl.DateTimeFormat("de-DE", {
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+    const date = formatDate(wsLanguage, ctx.now, {
       dateStyle: "medium",
       timeZone: ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin",
-    }).format(ctx.now);
-    const memoTitle = `Sprachnotiz vom ${date}`;
+    });
+    const memoTitle = t(wsLanguage, "serverErrors.voiceMemoTitle", {
+      date,
+    });
     const configured = !!transcriberFor(ctx);
     const source = await ctx.audit.insert("source", {
       kind: "voice",
@@ -894,11 +932,12 @@ const retry = defineOp({
       .select()
       .from(s.actor)
       .where(eq(s.actor.id, previous.createdBy));
+    const { voiceFailure: _voiceFailure, ...meta } = previous.meta ?? {};
     const source = await ctx.audit.update("source", previous, {
       status: "processing",
       error: null,
       meta: {
-        ...previous.meta,
+        ...meta,
         ...processingMeta(ctx),
       },
     });
@@ -942,6 +981,17 @@ const listedStatuses = s.sourceStatus.enumValues.filter(
 ) as [Status, ...Status[]];
 type Status = (typeof s.sourceStatus.enumValues)[number];
 
+function withVoiceDiagnostic<T extends Parameters<typeof voiceFailureFor>[0]>(
+  row: T,
+) {
+  const voiceFailure = voiceFailureFor(row);
+  return {
+    ...row,
+    voiceFailure,
+    error: voiceFailure ? voiceFailureText(voiceFailure, "en") : row.error,
+  };
+}
+
 const list = defineOp({
   name: "source.list",
   summary: "List previously ingested sources.",
@@ -954,7 +1004,7 @@ const list = defineOp({
   }),
   async handler(ctx, { project, status, limit }) {
     const parent = project ? await getProject(ctx, project) : undefined;
-    return ctx.db
+    const rows = await ctx.db
       .select({
         id: s.source.id,
         kind: s.source.kind,
@@ -963,6 +1013,7 @@ const list = defineOp({
         occurredAt: s.source.occurredAt,
         status: s.source.status,
         error: s.source.error,
+        meta: s.source.meta,
         drafts: draftCounts,
       })
       .from(s.source)
@@ -982,6 +1033,10 @@ const list = defineOp({
       .groupBy(s.source.id, s.project.slug)
       .orderBy(desc(s.source.occurredAt))
       .limit(limit ?? 100);
+    return rows.map((row) => {
+      const { meta: _meta, ...item } = withVoiceDiagnostic(row);
+      return item;
+    });
   },
 });
 const get = defineOp({
@@ -1010,7 +1065,7 @@ const get = defineOp({
         ),
       )
       .groupBy(s.source.id);
-    return found(row, "Source");
+    return withVoiceDiagnostic(found(row, "Source"));
   },
 });
 /**

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@zack/i18n";
 import { and, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import {
   worker,
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { languageOfActor } from "../language.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
@@ -149,38 +151,58 @@ async function card(
             .map((k) => keyRef(bundle, k)),
         )
       : [];
+  const language = await languageOfActor(ctx.db, human);
   // One key by its reference, or how many from which collection.
   const what =
     keys.length === 1
       ? keys[0]
       : items.length === 1
-        ? `${keys.length} Schlüssel aus ${collectionOf(items[0].bundle)}`
-        : `${keys.length} Schlüssel`;
+        ? t(language, "serverInbox.keyReviewManyFromBundle", {
+            count: keys.length,
+            bundle: collectionOf(items[0].bundle),
+          })
+        : t(language, "serverInbox.keyReviewMany", { count: keys.length });
   const target =
     stage === "person"
-      ? `Dein Agent @${recipient.handle} möchte ${what}`
-      : `@${recipient.handle} (Agent von ${person.name}) möchte ${what}`;
+      ? t(language, "serverInbox.keyReviewTargetOwn", {
+          handle: recipient.handle,
+          what,
+        })
+      : t(language, "serverInbox.keyReviewTargetOther", {
+          handle: recipient.handle,
+          person: person.name,
+          what,
+        });
   // The exact parameters this card binds, readable in every client.
   const values: Record<string, string | number> = {
     agent: `@${recipient.handle}`,
     person: `@${person.handle}`,
     grund: first.context.reason,
     minuten: first.minutes,
-    beginn: "ab der letzten Zustimmung",
+    beginn: t(language, "serverInbox.keyReviewStartsAfterApproval"),
   };
-  values.maschine = first.connectionId
-    ? `${first.machine} · Verbindung ${first.connectionId}`
-    : first.machine
-      ? `${first.machine} (vom Agenten angegeben, ungeprüft)`
-      : "jeder Rechner dieses Agenten";
+  values.maschine = first.machine
+    ? first.connectionId
+      ? `${t(language, "keyExtensions.verifiedInstallation", { machine: first.machine })} · ${first.connectionId}`
+      : t(language, "keyExtensions.reportedMachine", { machine: first.machine })
+    : t(language, "keyExtensions.anyMachine");
   if (task) values.aufgabe = `Z-${task.num}`;
   if (first.context.runId) values.lauf = first.context.runId;
   for (const [i, part] of parts.entries()) {
     values[`schluessel-${i + 1}`] =
-      `${part.bundle}: ${part.keys.join(", ")}${part.next ? `. Geht danach an @${part.next.handle}` : ""}`;
+      `${part.bundle}: ${part.keys.join(", ")}${part.next ? t(language, "serverInbox.keyReviewThenTo", { handle: part.next.handle }) : ""}`;
     if (part.prior)
-      values[`schluessel-${i + 1}`] +=
-        `; schon freigegeben für @${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · Freigabe ${part.prior.id} · ${part.prior.until}`;
+      values[`schluessel-${i + 1}`] += ` · ${t(
+        language,
+        "keyExtensions.prior",
+        {
+          agent: part.prior.handle,
+          collection: part.bundle,
+          machine:
+            part.prior.machine ?? t(language, "keyExtensions.anyMachine"),
+          until: part.prior.until,
+        },
+      )} · ${part.prior.id}`;
   }
   if (removed.length) values.entfernt = removed.join(", ");
   const approval = freezeApproval({
@@ -218,7 +240,7 @@ async function card(
       question: target,
       activity: first.context.reason,
       blocker: "",
-      fallback: "Keine Freigabe.",
+      fallback: t(language, "serverInbox.keyReviewNoApproval"),
       options: [],
       recommended: "",
       reason: "",

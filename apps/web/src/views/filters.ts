@@ -1,3 +1,4 @@
+import type { PlainKey } from "../i18n";
 import {
   openStatuses,
   type Priority,
@@ -32,14 +33,14 @@ export type Origin = "mensch" | "agent";
 export type Sort = "prio" | "faellig" | "geaendert";
 export const origins: Origin[] = ["mensch", "agent"];
 export const sorts: Sort[] = ["prio", "faellig", "geaendert"];
-export const sortLabel: Record<Sort, string> = {
-  prio: "Wichtigkeit",
-  faellig: "Fälligkeit",
-  geaendert: "Zuletzt geändert",
+export const sortKey: Record<Sort, PlainKey> = {
+  prio: "webViews.sortPriority",
+  faellig: "webViews.sortDue",
+  geaendert: "webViews.sortChanged",
 };
-export const originLabel: Record<Origin, string> = {
-  mensch: "Von Menschen",
-  agent: "Von Agents notiert",
+export const originKey: Record<Origin, PlainKey> = {
+  mensch: "webViews.originHuman",
+  agent: "webViews.originAgent",
 };
 
 /** Person filter value for "nobody assigned". */

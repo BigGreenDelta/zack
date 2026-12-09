@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatAgentConnected,
+  formatKeyEnded,
+  formatTimeBudget,
+  formatTimeRunaway,
+  localizeInboxRow,
+} from "./inbox-copy.ts";
+import { portfolioChangePreview } from "./ops/portfolio-fields.ts";
+
+const base = {
+  title: null as string | null,
+  meta: null as Record<string, unknown> | null,
+  digestLines: null,
+  digestSummary: null as string | null,
+};
+
+describe("server inbox copy", () => {
+  it("sets meetingLate from meta.late or legacy Nachtrag prefix and localizes title", () => {
+    const structured = {
+      ...base,
+      kind: "meeting",
+      title: "Addendum: Weekly sync",
+      meta: { late: true, meetingTitle: "Weekly sync" },
+    };
+    expect(localizeInboxRow(structured, "en")).toMatchObject({
+      meetingLate: true,
+      title: "Addendum: Weekly sync",
+    });
+    expect(localizeInboxRow(structured, "de")).toMatchObject({
+      meetingLate: true,
+      title: "Nachtrag: Weekly sync",
+    });
+
+    const legacy = {
+      ...base,
+      kind: "meeting",
+      title: "Nachtrag: Weekly sync",
+      meta: null,
+    };
+    expect(localizeInboxRow(legacy, "en")).toMatchObject({
+      meetingLate: true,
+      title: "Addendum: Weekly sync",
+    });
+
+    const normal = {
+      ...base,
+      kind: "meeting",
+      title: "Weekly sync",
+      meta: { meetingTitle: "Weekly sync" },
+    };
+    expect(localizeInboxRow(normal, "en")).toMatchObject({
+      meetingLate: false,
+      title: "Weekly sync",
+    });
+  });
+
+  it("renders key rotation reminders in both languages", () => {
+    const data = {
+      bundle: "prod",
+      personal: false,
+      fetched: ["API_KEY"],
+      forOwner: true,
+      requesterKind: "agent" as const,
+      requesterHandle: "coder",
+      requesterName: "Coder",
+      personName: "Robin Albrecht",
+      ownerName: "Robin Albrecht",
+    };
+    expect(formatKeyEnded(data, "en")).toEqual({
+      title:
+        "@coder (Robin Albrecht’s agent) access to API_KEY from “prod” ended",
+      detail:
+        "Rotate at the provider: API_KEY from “prod”. Fetched values keep working until you change them there.",
+    });
+    expect(formatKeyEnded(data, "de")).toEqual({
+      title:
+        "Zugriff von @coder (Agent von Robin Albrecht) auf API_KEY aus „prod“ beendet",
+      detail:
+        "Beim Anbieter wechseln: API_KEY aus „prod“. Abgerufene Werte funktionieren weiter, bis du sie dort änderst.",
+    });
+  });
+
+  it("renders agent connection and reused pairing notices in both languages", () => {
+    const connected = {
+      kind: "connected" as const,
+      actorName: "Robin Albrecht",
+      harness: "Claude Code",
+      agentHandle: "robin-agent",
+      level: "work" as const,
+    };
+    expect(formatAgentConnected(connected, "en")).toBe(
+      "Robin Albrecht connected Claude Code as @robin-agent · Collaborate",
+    );
+    expect(formatAgentConnected(connected, "de")).toBe(
+      "Robin Albrecht hat Claude Code als @robin-agent verbunden · Mitarbeiten",
+    );
+    expect(
+      formatAgentConnected(
+        { kind: "reused_pairing", agentHandle: "robin-agent" },
+        "en",
+      ),
+    ).toContain("@robin-agent has been disconnected");
+  });
+
+  it("renders time budgets and runaway timers in both languages", () => {
+    const budget = {
+      projectName: "Atlas",
+      unit: "hours" as const,
+      period: "2026-12",
+      threshold: 90,
+      usedValue: 9 * 3600,
+      limitValue: 10 * 3600,
+      percent: 90,
+      currency: "EUR",
+    };
+    expect(formatTimeBudget(budget, "en")).toEqual({
+      title: "Atlas: 90% of monthly budget 2026-12 reached",
+      body: "9.0 h of 10.0 h (monthly budget 2026-12)",
+    });
+    expect(formatTimeBudget(budget, "de")).toEqual({
+      title: "Atlas: 90 % vom Monatsbudget 2026-12 erreicht",
+      body: "9,0 Std. von 10,0 Std. (Monatsbudget 2026-12)",
+    });
+
+    const runaway = {
+      reason: "cutoff" as const,
+      cutoffTime: "19:00",
+      elapsedMinutes: 180,
+      label: "Atlas",
+      since: "16:00",
+    };
+    expect(formatTimeRunaway(runaway, "en")).toEqual({
+      title: "Timer running past 19:00",
+      body: "Atlas has been running since 16:00. Keep, trim or discard?",
+    });
+    expect(formatTimeRunaway(runaway, "de")).toEqual({
+      title: "Timer läuft über 19:00 Uhr",
+      body: "Atlas läuft seit 16:00 Uhr. Behalten, abschneiden oder verwerfen?",
+    });
+  });
+
+  it("renders memory digests, AI notices, doc edits and portfolio previews in viewer language", () => {
+    const digest = localizeInboxRow(
+      {
+        ...base,
+        kind: "memory_digest",
+        title: "Gedächtnis: 1 Punkt für dich",
+        digestLines: [
+          {
+            id: "stale_doc:guide",
+            kind: "stale_doc",
+            label: "Stimmt „Guide“ noch? Zuletzt bestätigt vor 12 Tagen.",
+            data: { kind: "stale_doc", title: "Guide", days: 12 },
+            ref: "guide",
+            actionId: "guide",
+          },
+        ],
+        digestSummary: "• Stimmt „Guide“ noch?",
+      },
+      "en",
+    );
+    expect(digest.title).toBe("Memory: 1 item for you");
+    expect(digest.digestLines?.[0]?.label).toBe(
+      "Is “Guide” still accurate? Last confirmed 12 days ago.",
+    );
+
+    const notice = localizeInboxRow(
+      {
+        ...base,
+        kind: "notice",
+        title: "old",
+        meta: {
+          notices: [
+            {
+              kind: "ai_budget_soft",
+              spentMicros: 8_500_000,
+              budgetCents: 1000,
+            },
+          ],
+        },
+      },
+      "en",
+    );
+    expect(notice.title).toContain("$8.50 of $10.00");
+
+    expect(
+      portfolioChangePreview({ title: "New", pinned: true, notes: "" }, "en"),
+    ).toBe("Title: New\n\nPinned: Yes\n\nNotes: Clear");
+    expect(
+      portfolioChangePreview({ title: "New", pinned: true, notes: "" }, "de"),
+    ).toBe("Titel: New\n\nAngeheftet: Ja\n\nNotizen: Leeren");
+  });
+});

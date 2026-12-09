@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { type Translate, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
+import { useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
@@ -25,25 +27,32 @@ export const Route = createFileRoute("/_app/backlog")({
       queryClient.query(opQuery("task.list", backlog)),
       queryClient.query(opQuery("task.list", trashFilter)).catch(() => null),
     ]),
-  head: () => ({ meta: [{ title: "Backlog · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webRoutes.backlogPageTitle"),
+      },
+    ],
+  }),
   component: Backlog,
 });
 
 /** Soonest to expire first; tasks with a deadline after them, by date. */
-function backlogSections(tasks: TaskCard[]): TaskSection[] {
+function backlogSections(tasks: TaskCard[], t: Translate): TaskSection[] {
   const dated = tasks
-    .filter((t) => t.dueOn)
+    .filter((item) => item.dueOn)
     .sort((a, b) => (a.dueOn ?? "").localeCompare(b.dueOn ?? ""));
   const expiring = tasks
-    .filter((t) => !t.dueOn)
+    .filter((item) => !item.dueOn)
     .sort((a, b) => (a.expiresAt ?? "").localeCompare(b.expiresAt ?? ""));
   return [
     { id: "expiring", tasks: expiring },
-    { id: "dated", label: "Mit Termin", tasks: dated },
+    { id: "dated", label: t("webRoutes.backlogDated"), tasks: dated },
   ];
 }
 
 function Backlog() {
+  const t = useT();
   const { tab: requested } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
@@ -52,18 +61,18 @@ function Backlog() {
   const tab: BacklogTab = requested ?? "meine";
 
   const mine = useMemo(
-    () => tasks.filter((t) => t.assignee === me.handle),
+    () => tasks.filter((item) => item.assignee === me.handle),
     [tasks, me.handle],
   );
   const shown = tab === "alle" ? tasks : mine;
-  const sections = useMemo(() => backlogSections(shown), [shown]);
+  const sections = useMemo(() => backlogSections(shown, t), [shown, t]);
   const shell = useShell();
   const actions = useTaskActions();
 
   const today = (task: TaskCard) =>
-    actions.setStatus(task, "todo", "In Heute geholt");
+    actions.setStatus(task, "todo", t("webTasks.movedToToday"));
   const drop = (task: TaskCard) =>
-    actions.setStatus(task, "trash", "Weg damit");
+    actions.setStatus(task, "trash", t("webTasks.dropTask"));
 
   const selected = () =>
     shell.selected?.status === "backlog" ? shell.selected : null;
@@ -80,10 +89,10 @@ function Backlog() {
   useShortcut("task.drop", on(drop), { enabled: tab !== "papierkorb" });
 
   const expiringSoon = shown.filter(
-    (t) =>
-      !t.dueOn &&
-      t.expiresAt &&
-      Date.parse(t.expiresAt) - Date.now() <= 86_400_000,
+    (item) =>
+      !item.dueOn &&
+      item.expiresAt &&
+      Date.parse(item.expiresAt) - Date.now() <= 86_400_000,
   ).length;
 
   const chooseTab = (next: BacklogTab) =>
@@ -96,54 +105,62 @@ function Backlog() {
       resetScroll: false,
     });
 
-  const trashCount =
-    trashed.length >= (trashFilter.limit ?? 0)
-      ? `${trashed.length}+`
-      : trashed.length;
+  const trashAtLimit = trashed.length >= (trashFilter.limit ?? 0);
 
   return (
     <PageColumn>
       <PageHeader
-        title={tab === "papierkorb" ? "Papierkorb" : "Backlog"}
+        title={
+          tab === "papierkorb" ? t("labels.statusTrash") : t("nav.backlog")
+        }
         meta={
           tab === "papierkorb" ? (
             trashed.length > 0 ? (
-              <>
-                <span className="tabular">{trashCount}</span>{" "}
-                {trashed.length === 1 ? "Aufgabe" : "Aufgaben"} im Papierkorb
-              </>
+              <span className="tabular">
+                {trashAtLimit
+                  ? t("webRoutes.backlogTrashMany", {
+                      count: `${trashed.length}+`,
+                    })
+                  : t("webRoutes.backlogTrashCount", { count: trashed.length })}
+              </span>
             ) : (
-              "Der Papierkorb ist leer."
+              t("webRoutes.backlogTrashEmpty")
             )
           ) : shown.length > 0 ? (
             <>
-              <span className="tabular">{shown.length}</span>{" "}
-              {shown.length === 1 ? "Aufgabe" : "Aufgaben"}
+              <span className="tabular">
+                {t("webRoutes.taskCount", { count: shown.length })}
+              </span>
               {expiringSoon > 0 && (
                 <>
                   <span className="px-1.5 text-text-3">·</span>
                   <span className="tabular text-danger">
-                    {expiringSoon} {expiringSoon === 1 ? "läuft" : "laufen"}{" "}
-                    bald ab
+                    {t("webRoutes.backlogExpiringSoon", {
+                      count: expiringSoon,
+                    })}
                   </span>
                 </>
               )}
             </>
           ) : tab === "meine" ? (
-            "Deine Aufgaben für später"
+            t("webRoutes.backlogMineMeta")
           ) : (
-            "Keine Aufgaben im Backlog"
+            t("webRoutes.backlogAllMeta")
           )
         }
         tabs={
           <PageTabs
-            label="Ansicht"
+            label={t("webUi.view")}
             tabs={[
-              { id: "meine", label: "Meine", count: mine.length },
-              { id: "alle", label: "Alle", count: tasks.length },
+              {
+                id: "meine",
+                label: t("webRoutes.backlogTabMine"),
+                count: mine.length,
+              },
+              { id: "alle", label: t("nav.all"), count: tasks.length },
               {
                 id: "papierkorb",
-                label: "Papierkorb",
+                label: t("labels.statusTrash"),
                 count: trashed.length,
               },
             ]}
@@ -159,12 +176,14 @@ function Backlog() {
           sections={sections}
           hideAssignee={tab === "meine"}
           empty={
-            tab === "meine" ? "Dein Backlog ist leer." : "Der Backlog ist leer."
+            tab === "meine"
+              ? t("webRoutes.backlogEmptyMine")
+              : t("webRoutes.backlogEmptyAll")
           }
           emptyHint={
             tab === "meine" && tasks.length > 0
-              ? `Im Team-Backlog warten noch ${tasks.length} Aufgaben unter „Alle“.`
-              : "Was für später aufgehoben wird, wartet hier 7 Tage. Mit Termin bleibt es, bis er näher rückt."
+              ? t("webRoutes.backlogEmptyMineTeamHint", { count: tasks.length })
+              : t("webRoutes.backlogEmptyHint")
           }
         />
       )}

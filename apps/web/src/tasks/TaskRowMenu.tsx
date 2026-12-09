@@ -1,3 +1,4 @@
+import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useShell } from "../shell/shell-state";
 import { useTimer } from "../time/Timer";
@@ -35,6 +36,8 @@ export function TaskRowMenu({
   onOpen: (task: TaskCard) => void;
   extra?: MenuEntry;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useTaskActions();
   const shell = useShell();
   const timer = useTimer();
@@ -43,18 +46,18 @@ export function TaskRowMenu({
   const backlog = task.status === "backlog";
   const myTimer = timer?.entry?.task?.num === task.num;
   const canTime = !!timer && (myTimer || (!!task.project && !draft && !closed));
-  const quickPlan = nextPlanDay();
+  const quickPlan = nextPlanDay(undefined, language);
 
   const items: MenuEntry[] = draft
     ? [
         {
-          label: "Freigeben",
+          label: t("webTasks.approve"),
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
           onSelect: () => actions.approve(task),
         },
         {
-          label: "Verwerfen",
+          label: t("webTasks.discard"),
           icon: <IconTrash size={14} />,
           shortcut: "task.done",
           tone: "danger",
@@ -64,7 +67,7 @@ export function TaskRowMenu({
     : task.status === "trash"
       ? [
           {
-            label: "Öffnen & zurückholen",
+            label: t("webTasks.openAndRestore"),
             icon: <IconMore size={14} />,
             onSelect: () => onOpen(task),
           },
@@ -73,18 +76,21 @@ export function TaskRowMenu({
           ...(backlog
             ? [
                 {
-                  label: "In Heute holen",
+                  label: t("webTasks.moveToToday"),
                   icon: <IconToday size={14} />,
                   shortcut: "task.today" as const,
                   onSelect: () =>
-                    actions.setStatus(task, "todo", "In Heute geholt"),
+                    actions.setStatus(task, "todo", t("webTasks.movedToToday")),
                 },
               ]
             : []),
           ...(!closed
             ? [
                 {
-                  label: task.status === "doing" ? "Pausieren" : "Starten",
+                  label:
+                    task.status === "doing"
+                      ? t("webTasks.pause")
+                      : t("webTasks.start"),
                   icon:
                     task.status === "doing" ? (
                       <IconPause size={14} />
@@ -101,29 +107,29 @@ export function TaskRowMenu({
                   onSelect: () => actions.plan(task, quickPlan.date),
                 },
                 {
-                  label: "Tag planen …",
+                  label: t("webTasks.planDay"),
                   icon: <IconToday size={14} />,
                   shortcut: "task.plan" as const,
                   onSelect: () => shell.openPicker("plan", task),
                 },
                 {
-                  label: "Fällig …",
+                  label: t("webTasks.dueEllipsis"),
                   icon: <IconCalendar size={14} />,
                   onSelect: () => shell.openPicker("due", task),
                 },
               ]
             : [
                 {
-                  label: "Wieder öffnen",
+                  label: t("webTasks.reopen"),
                   icon: <IconPlay size={14} />,
                   onSelect: () =>
-                    actions.setStatus(task, "todo", "Wieder geöffnet"),
+                    actions.setStatus(task, "todo", t("webTasks.reopened")),
                 },
               ]),
           ...(backlog && !task.dueOn
             ? [
                 {
-                  label: "7 Tage behalten",
+                  label: t("webTasks.keepSevenDays"),
                   icon: <IconCalendar size={14} />,
                   shortcut: "task.extend" as const,
                   onSelect: () => void actions.extend(task),
@@ -133,7 +139,7 @@ export function TaskRowMenu({
           ...(!backlog && !closed
             ? [
                 {
-                  label: "In den Backlog",
+                  label: t("webTasks.toBacklog"),
                   icon: <IconBacklog size={14} />,
                   shortcut: "task.backlog" as const,
                   onSelect: () => actions.toBacklog(task),
@@ -142,7 +148,7 @@ export function TaskRowMenu({
             : []),
           "separator",
           {
-            label: "Zuweisen …",
+            label: t("webTasks.assignEllipsis"),
             icon: <IconUser size={14} />,
             shortcut: "task.assign",
             onSelect: () => shell.openPicker("assignee", task),
@@ -150,7 +156,9 @@ export function TaskRowMenu({
           ...(canTime
             ? [
                 {
-                  label: myTimer ? "Timer stoppen" : "Timer starten",
+                  label: myTimer
+                    ? t("webTasks.timerStop")
+                    : t("webTasks.timerStart"),
                   icon: myTimer ? (
                     <IconPause size={14} />
                   ) : (
@@ -161,7 +169,9 @@ export function TaskRowMenu({
                     else
                       void timer
                         ?.start({ task: task.num, label: task.title })
-                        .catch((error) => toast.error(errorText(error)));
+                        .catch((error) =>
+                          toast.error(errorText(error, language)),
+                        );
                   },
                 },
               ]
@@ -170,12 +180,12 @@ export function TaskRowMenu({
             ? [
                 task.blocker
                   ? {
-                      label: "Blocker aufheben",
+                      label: t("webTasks.removeBlocker"),
                       icon: <IconCheck size={14} />,
                       onSelect: () => actions.unblock(task),
                     }
                   : {
-                      label: "Blocker setzen …",
+                      label: t("webTasks.setBlockerEllipsis"),
                       icon: <IconBlock size={14} />,
                       onSelect: () => {
                         onOpen(task);
@@ -186,7 +196,7 @@ export function TaskRowMenu({
             : []),
           "separator",
           {
-            label: backlog ? "Weg damit" : "In den Papierkorb",
+            label: backlog ? t("webTasks.dropTask") : t("webTasks.toTrash"),
             icon: <IconTrash size={14} />,
             shortcut: backlog ? "task.drop" : undefined,
             tone: "danger",
@@ -194,20 +204,20 @@ export function TaskRowMenu({
               actions.setStatus(
                 task,
                 "trash",
-                backlog ? "Weg damit" : "In den Papierkorb",
+                backlog ? t("webTasks.dropTask") : t("webTasks.toTrash"),
               ),
           },
         ];
 
   return (
     <Menu
-      label="Aktionen"
+      label={t("webTasks.actions")}
       trigger={
         <Button
           variant="ghost"
           size="sm"
           square
-          aria-label={`Aktionen für ${task.title}`}
+          aria-label={t("webTasks.actionsFor", { title: task.title })}
           className="max-sm:size-11 pointer-coarse:size-11"
           icon={<IconMore size={16} />}
         />

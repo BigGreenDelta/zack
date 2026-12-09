@@ -1,4 +1,5 @@
 import { createSign } from "node:crypto";
+import { type Language, t } from "@zack/i18n";
 import { z } from "zod";
 
 /**
@@ -95,23 +96,52 @@ export class GoogleError extends Error {
   }
 }
 
-/** One German sentence for the Meetings page, with the step that fixes it. */
-export function googleProblem(error: unknown) {
+/** One sentence for the Meetings page, with the step that fixes it. */
+export function googleProblem(error: unknown, language: Language = "de") {
   if (error instanceof GoogleError) {
     if (
       error.reason === "unauthorized_client" ||
       error.reason === "access_denied"
     )
-      return "Google lehnt die Delegation ab: Client-ID und alle fünf Bereiche in der Admin-Konsole freigeben (Schritt 4).";
+      return t(language, "serverErrors.googleDelegation");
     if (error.reason === "invalid_grant")
-      return "Google kennt den Admin oder den Schlüssel nicht: Admin-E-Mail und Schlüsseldatei prüfen (Schritt 3 und 6).";
+      return t(language, "serverErrors.googleInvalidGrant");
     if (error.status === 403)
-      return "Google verweigert den Zugriff: Ist die Meet-, Drive-, Kalender- und Admin-SDK-API im Projekt aktiviert (Schritt 2)?";
+      return t(language, "serverErrors.googleForbidden");
     if (error.status === 429)
-      return "Google drosselt die Abfragen gerade. Zack versucht es gleich wieder.";
-    return `Google antwortet mit Fehler ${error.status}. Zack versucht es weiter.`;
+      return t(language, "serverErrors.googleRateLimited");
+    return t(language, "serverErrors.googleStatus", { status: error.status });
   }
-  return "Google ist gerade nicht erreichbar. Zack versucht es weiter.";
+  return t(language, "serverErrors.googleUnreachable");
+}
+
+const googleProblemKeys = [
+  "serverErrors.googleDelegation",
+  "serverErrors.googleInvalidGrant",
+  "serverErrors.googleForbidden",
+  "serverErrors.googleRateLimited",
+  "serverErrors.googleUnreachable",
+] as const;
+
+/** Localizes a persisted Google Meet problem string into the reader's language. */
+export function translateGoogleProblem(
+  message: string | null | undefined,
+  language: Language,
+): string | null {
+  if (!message) return null;
+  for (const key of googleProblemKeys) {
+    if (message === t("de", key) || message === t("en", key))
+      return t(language, key);
+  }
+  const statusMatch =
+    /^(?:Google antwortet mit Fehler|Google responded with error) (\d+)\./.exec(
+      message,
+    );
+  if (statusMatch)
+    return t(language, "serverErrors.googleStatus", {
+      status: Number(statusMatch[1]),
+    });
+  return message;
 }
 
 const hosts = {

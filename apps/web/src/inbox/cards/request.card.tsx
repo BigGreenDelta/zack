@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
+import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { useLanguage, useT } from "../../i18n";
@@ -259,7 +260,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     [
       ...(open.data?.requests ?? []),
       ...singles.flatMap((query) => query.data?.requests ?? []),
-    ].map((row) => [row.id, row]),
+    ].map((row) => [row.id, renderRequestCopy(row, language)]),
   );
   /** Still on its way, as opposed to confirmed missing or failed. */
   const lookup = (id: string) => singles[missing.indexOf(id)];
@@ -678,7 +679,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                   Number(b === q.recommended) - Number(a === q.recommended),
               )
               .map((option) => ({
-                label: option,
+                label: requestOptionLabel(row.recoveryRunId, option, language),
                 hint: option === q.recommended ? text.recommended : undefined,
                 tone: option === q.recommended ? "primary" : undefined,
                 swipe: option === q.recommended ? "right" : undefined,
