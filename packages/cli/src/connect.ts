@@ -202,7 +202,7 @@ async function startDevice(
     !!profileData.pending &&
     profileData.pending.expiresAt > Date.now();
   const clientName = replacesLiveRequest
-    ? `${name.slice(0, 68)} · ${randomBytes(3).toString("hex")}`
+    ? `${name.slice(0, 68)} @ ${randomBytes(3).toString("hex")}`
     : name;
   const clientId = await clientFor(url, clientName, !replacesLiveRequest);
   const response = await fetchApi(
