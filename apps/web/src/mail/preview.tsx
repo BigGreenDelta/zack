@@ -23,7 +23,7 @@ for (const lang of languages) {
     invitation: await invitationMail({
       lang,
       origin,
-      inviter: "Robin Muster",
+      inviter: "Robin Albrecht",
       url: `${origin}/willkommen?token=preview`,
     }),
   };
