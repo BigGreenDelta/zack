@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
+import { t as translate, translator } from "@zack/i18n";
 import { AccessPage } from "../access/AccessPage";
-import { access } from "../access/copy";
+import { useLanguage } from "../i18n";
 import {
   invitationSignIn,
   privatePage,
@@ -32,48 +33,63 @@ export const Route = createFileRoute("/willkommen")({
       POST: ({ request }) => invitationSignIn(request),
     },
   },
-  head: ({ loaderData }) => ({
-    meta: [
-      {
-        title: `${access.welcome[loaderData?.language ?? "de"].title} · Zack`,
-      },
-      // As the response header (tokenReferrer in auth.server): the browser
-      // must still name this origin on the button's POST.
-      { name: "referrer", content: "same-origin" },
-      { name: "robots", content: "noindex" },
-    ],
-  }),
+  head: ({ loaderData, match }) => {
+    const lang = loaderData?.language ?? match.context.language;
+    return {
+      meta: [
+        {
+          title: translate(lang, "webAccess.pageTitle", {
+            title: translate(lang, "webAccess.welcomeTitle"),
+          }),
+        },
+        // As the response header (tokenReferrer in auth.server): the browser
+        // must still name this origin on the button's POST.
+        { name: "referrer", content: "same-origin" },
+        { name: "robots", content: "noindex" },
+      ],
+    };
+  },
   component: Welcome,
 });
 
 function Welcome() {
   const invitation = Route.useLoaderData();
   const { token } = Route.useSearch();
-  const text = access.welcome[invitation?.language ?? "de"];
+  const fallback = useLanguage();
+  // Speaks the invitation's language so the mail and first page agree.
+  const t = translator(invitation?.language ?? fallback);
   if (!invitation || invitation.expired) {
     const login = invitation
       ? `/login?email=${encodeURIComponent(invitation.email)}`
       : "/login";
     return (
-      <AccessPage title={invitation ? text.expiredTitle : text.usedTitle}>
+      <AccessPage
+        title={
+          invitation
+            ? t("webAccess.welcomeExpiredTitle")
+            : t("webAccess.welcomeUsedTitle")
+        }
+      >
         <p className="mt-1.5 mb-6 text-body text-text-2">
-          {invitation ? text.expiredBody : text.usedBody}
+          {invitation
+            ? t("webAccess.welcomeExpiredBody")
+            : t("webAccess.welcomeUsedBody")}
         </p>
         <ButtonLink href={login} variant="primary" size="lg" className="w-full">
-          {text.signIn}
+          {t("webAccess.welcomeSignIn")}
         </ButtonLink>
       </AccessPage>
     );
   }
   return (
-    <AccessPage title={text.title}>
+    <AccessPage title={t("webAccess.welcomeTitle")}>
       <p className="mt-1.5 mb-6 text-body text-text-2">
-        {text.body(invitation.inviter)}
+        {t("webAccess.welcomeBody", { inviter: invitation.inviter })}
       </p>
       <form method="post" action="/willkommen">
         <input type="hidden" name="token" value={token} />
         <Button type="submit" variant="primary" size="lg" wide>
-          {text.action}
+          {t("webAccess.welcomeAction")}
         </Button>
       </form>
     </AccessPage>

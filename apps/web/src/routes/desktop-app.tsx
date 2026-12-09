@@ -1,30 +1,41 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { formatDate, t as translate } from "@zack/i18n";
 import { type ReactNode, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
 import { Button, ButtonLink } from "../ui/Button";
 import { IconCheck, IconCopy, IconDownload } from "../ui/icons";
 
 export const Route = createFileRoute("/desktop-app")({
   loader: () => getDesktopRelease(),
-  head: () => ({ meta: [{ title: "Desktop-App · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webAccess.desktopPageTitle"),
+      },
+    ],
+  }),
   component: Downloads,
 });
 
 const platforms = {
   "macos-universal": {
     name: "macOS",
-    detail: "Apple-Chip und Intel",
+    detail: "webAccess.desktopMacDetail" as PlainKey,
     archive: "ZIP",
   },
-  "windows-x64": { name: "Windows", detail: "64 Bit", archive: "ZIP" },
-  "linux-x64": { name: "Linux", detail: "64 Bit", archive: "tar.gz" },
+  "windows-x64": {
+    name: "Windows",
+    detail: "webAccess.desktop64Bit" as PlainKey,
+    archive: "ZIP",
+  },
+  "linux-x64": {
+    name: "Linux",
+    detail: "webAccess.desktop64Bit" as PlainKey,
+    archive: "tar.gz",
+  },
 };
 type Platform = keyof typeof platforms;
-
-const releaseDate = new Intl.DateTimeFormat("de-DE", {
-  dateStyle: "long",
-  timeZone: "UTC",
-});
 
 const megabytes = (bytes: number) =>
   `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
@@ -32,16 +43,24 @@ const megabytes = (bytes: number) =>
 const macCommand = (origin: string) =>
   `curl -fsSL ${origin}/install-app.sh | sh`;
 
-const installers = {
+const installers: Record<
+  Platform,
+  {
+    title: PlainKey;
+    shell: PlainKey;
+    prompt: string;
+    command: (origin: string) => string;
+  } | null
+> = {
   "macos-universal": {
-    title: "Auf dem Mac installieren",
-    shell: "im Terminal",
+    title: "webAccess.desktopInstallMacTitle",
+    shell: "webAccess.desktopInstallMacShell",
     prompt: "$",
     command: macCommand,
   },
   "windows-x64": {
-    title: "Unter Windows installieren",
-    shell: "in PowerShell",
+    title: "webAccess.desktopInstallWinTitle",
+    shell: "webAccess.desktopInstallWinShell",
     prompt: ">",
     command: (origin: string) => `irm '${origin}/install-app.ps1' | iex`,
   },
@@ -70,12 +89,12 @@ function InstallerCommand({
   prompt: string;
   command: string;
 }) {
+  const t = useT();
   const [copied, setCopied] = useState<boolean | null>(null);
   return (
     <>
       <p className="mt-1.5 text-body text-text-2">
-        Kopiere den Befehl, füge ihn {shell} ein und drücke die Eingabetaste.
-        Zack wird geprüft, installiert und geöffnet.
+        {t("webAccess.desktopInstallSteps", { shell })}
       </p>
       <div className="mt-5">
         <Command prompt={prompt}>{command}</Command>
@@ -95,15 +114,15 @@ function InstallerCommand({
           }
         }}
       >
-        {copied ? "Befehl kopiert" : "Befehl kopieren"}
+        {copied ? t("webAccess.desktopCopied") : t("webAccess.desktopCopy")}
       </Button>
       <p
         role="status"
         className={copied === false ? "mt-2 text-meta text-text-2" : "sr-only"}
       >
         {copied === false
-          ? "Markiere den Befehl und kopiere ihn."
-          : copied && "Befehl kopiert."}
+          ? t("webAccess.desktopCopyFallback")
+          : copied && t("webAccess.desktopCopiedStatus")}
       </p>
     </>
   );
@@ -116,6 +135,7 @@ function MacDownloadHelp({
   preferred: boolean;
   command?: string;
 }) {
+  const t = useT();
   return (
     <details className="group text-meta text-text-2">
       <summary className="-mx-2 flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-full px-2 py-1 outline-none hover-fine:text-text focus-visible:outline-solid [&::-webkit-details-marker]:hidden">
@@ -126,14 +146,9 @@ function MacDownloadHelp({
         >
           <path d="m6 4 4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        Mac-Download einmalig freigeben
+        {t("webAccess.desktopMacHelpSummary")}
       </summary>
-      <p className="mt-1.5 pl-[18px]">
-        Entpacke die ZIP-Datei, ziehe Zack in „Programme“ und versuche, die App
-        zu öffnen. Gehe zu „Systemeinstellungen“ → „Datenschutz und Sicherheit“,
-        scrolle nach unten und klicke auf „Dennoch öffnen“ („Open Anyway“).
-        Bestätige im Dialog mit „Öffnen“.
-      </p>
+      <p className="mt-1.5 pl-[18px]">{t("webAccess.desktopMacHelpBody")}</p>
       {!preferred && command && (
         <div className="mt-3 pl-[18px]">
           <Command prompt="$">{command}</Command>
@@ -144,11 +159,12 @@ function MacDownloadHelp({
 }
 
 function ArchiveHelp({ platform }: { platform: Platform }) {
+  const t = useT();
   if (platform === "macos-universal") return null;
   const executable = platform === "windows-x64" ? "Zack.exe" : "zack-desktop";
   return (
     <p className="text-meta text-text-2">
-      Entpacke das Archiv und starte{" "}
+      {t("webAccess.desktopArchiveHelpPrefix")}{" "}
       <code className="font-mono text-text">{executable}</code>.
     </p>
   );
@@ -165,7 +181,14 @@ function Divider({ children }: { children: ReactNode }) {
 }
 
 function Downloads() {
+  const t = useT();
+  const language = useLanguage();
   const release = Route.useLoaderData();
+  const formatReleaseDate = (iso: string) =>
+    formatDate(language, new Date(iso), {
+      dateStyle: "long",
+      timeZone: "UTC",
+    });
   const detected = useDesktopPlatform();
   const preferred = detected ?? "macos-universal";
   const primary = release?.platforms[preferred];
@@ -197,7 +220,7 @@ function Downloads() {
         to="/"
         className="press relative -ml-1 flex h-9 items-center self-start rounded-full px-3.5 text-meta font-medium text-text-2 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid sm:ml-2"
       >
-        ← Zurück zu Zack
+        {t("webAccess.desktopBackToZack")}
       </Link>
 
       <div className="relative my-auto flex w-full max-w-[560px] flex-col pt-7 pb-4">
@@ -227,18 +250,17 @@ function Downloads() {
               className="h-[60px] w-auto max-sm:h-[46px]"
             />
             <h1 className="mt-3.5 text-[26px] leading-[30px] font-semibold tracking-[-0.025em] max-sm:mt-2.5 max-sm:text-[22px] max-sm:leading-[26px]">
-              Desktop-App
+              {t("shell.desktopApp")}
             </h1>
           </div>
         </header>
         {/* Phones cannot be told apart from an unknown computer; say it once. */}
         <p className="mt-5 text-center text-meta text-text-2 sm:hidden">
-          Für Mac, Windows und Linux. Öffne diese Seite an deinem Rechner.
+          {t("webAccess.desktopMobileHint")}
         </p>
 
         <p className="mt-5 text-center text-meta text-text-2">
-          Wenn du Zack 0.1.0 nutzt, lade die Desktop-App einmal neu herunter,
-          danach aktualisiert sie sich selbst.
+          {t("webAccess.desktopUpgradeNote")}
         </p>
 
         {release && (primary || otherBuilds.length) ? (
@@ -252,30 +274,34 @@ function Downloads() {
                   {detected && (
                     <span className="size-2 rounded-full bg-strom shadow-[0_0_10px_var(--color-strom)]" />
                   )}
-                  {detected && "Dein System · "}
-                  {name}, {detail}
+                  {detected && t("webAccess.desktopYourSystem")}
+                  {name}, {t(detail)}
                 </p>
                 <h2
                   id="download-primary"
                   className="text-panel font-semibold tracking-[-0.02em]"
                 >
-                  {installer ? installer.title : `Zack für ${name}`}
+                  {installer
+                    ? t(installer.title)
+                    : t("webAccess.desktopForPlatform", { name })}
                 </h2>
                 <p className="tabular mt-1 text-meta text-text-2">
-                  Version {primary.version} ·{" "}
-                  {releaseDate.format(new Date(primary.date))}
+                  {t("webAccess.desktopVersionDate", {
+                    version: primary.version,
+                    date: formatReleaseDate(primary.date),
+                  })}
                 </p>
                 {installer && origin ? (
                   <>
                     <InstallerCommand
-                      shell={installer.shell}
+                      shell={t(installer.shell)}
                       prompt={installer.prompt}
                       command={installer.command(origin)}
                     />
-                    <Divider>oder als Archiv</Divider>
+                    <Divider>{t("webAccess.desktopOrArchive")}</Divider>
                     <ButtonLink href={primary.url} size="lg">
                       <IconDownload size={18} />
-                      {archive} herunterladen
+                      {t("webAccess.desktopDownloadArchive", { archive })}
                       <span className="tabular font-medium text-text-2">
                         {megabytes(primary.size)}
                       </span>
@@ -289,7 +315,7 @@ function Downloads() {
                     className="mt-5"
                   >
                     <IconDownload size={18} />
-                    Für {name} herunterladen
+                    {t("webAccess.desktopDownloadFor", { name })}
                     <span className="tabular font-medium opacity-70">
                       {megabytes(primary.size)}
                     </span>
@@ -314,7 +340,9 @@ function Downloads() {
                   id="download-others"
                   className="px-1 pb-2.5 text-eyebrow font-semibold text-text-2"
                 >
-                  {primary ? "Andere Systeme" : "Downloads"}
+                  {primary
+                    ? t("webAccess.desktopOtherSystems")
+                    : t("webAccess.desktopDownloads")}
                 </h2>
                 <ul className="grid gap-2.5 sm:grid-cols-2">
                   {otherBuilds.map(({ platform, url, size, version, date }) => (
@@ -328,11 +356,13 @@ function Downloads() {
                             {platforms[platform].name}
                           </span>
                           <span className="tabular block text-meta text-text-2">
-                            Version {version} ·{" "}
-                            {releaseDate.format(new Date(date))}
+                            {t("webAccess.desktopVersionDate", {
+                              version,
+                              date: formatReleaseDate(date),
+                            })}
                           </span>
                           <span className="tabular block text-meta text-text-2">
-                            {platforms[platform].detail} · {megabytes(size)}
+                            {t(platforms[platform].detail)} · {megabytes(size)}
                           </span>
                         </span>
                         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-fill-2 text-text">
@@ -352,7 +382,7 @@ function Downloads() {
           </>
         ) : (
           <p className="glass-tile mt-8 w-full rounded-[18px] px-5 py-4 text-center text-body text-text-2">
-            Es wurde noch keine Desktop-Version veröffentlicht.
+            {t("webAccess.desktopNoRelease")}
           </p>
         )}
       </div>

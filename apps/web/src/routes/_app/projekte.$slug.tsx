@@ -1,7 +1,9 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useMemo } from "react";
 import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
+import { type PlainKey, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
 import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
@@ -15,10 +17,10 @@ import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 import { docsQuery } from "../../wiki/actions";
 
-const viewLabel: Record<ProjectView, string> = {
-  aufgaben: "Aufgaben",
-  timeline: "Timeline",
-  graph: "Graph",
+const viewKey: Record<ProjectView, PlainKey> = {
+  aufgaben: "webRoutes.projectViewTasks",
+  timeline: "webRoutes.projectViewTimeline",
+  graph: "webRoutes.projectViewGraph",
 };
 /** Keys 1, 2, 3 follow the tabs, then the menu's views. */
 const viewOrder = [...areaViews.projekt.tabs, ...areaViews.projekt.more];
@@ -47,13 +49,22 @@ export const Route = createFileRoute("/_app/projekte/$slug")({
     const project = projects.find((p) => p.slug === params.slug);
     return { name: project?.name };
   },
-  head: ({ loaderData }) => ({
-    meta: [{ title: `${loaderData?.name ?? "Projekt"} · Zack` }],
+  head: ({ loaderData, match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webRoutes.projectPageTitle", {
+          name:
+            loaderData?.name ??
+            translate(match.context.language, "labels.fieldProject"),
+        }),
+      },
+    ],
   }),
   component: ProjectPage,
 });
 
 function ProjectPage() {
+  const t = useT();
   const { slug } = Route.useParams();
   const { tab = "aufgaben" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
@@ -97,11 +108,11 @@ function ProjectPage() {
               to="/projekte"
               className="text-meta text-text-2 underline-offset-4 hover-fine:underline"
             >
-              Alle Projekte
+              {t("webRoutes.allProjects")}
             </Link>
           }
         >
-          Dieses Projekt gibt es nicht oder es ist archiviert.
+          {t("webRoutes.projectMissing")}
         </EmptyState>
       </PageColumn>
     );
@@ -117,7 +128,7 @@ function ProjectPage() {
         }
         hue={hue(project.slug)}
         views={{
-          describe: (view) => ({ label: viewLabel[view] }),
+          describe: (view) => ({ label: t(viewKey[view]) }),
           value: tab,
           onChange: show,
         }}
@@ -129,7 +140,7 @@ function ProjectPage() {
           {ideas && <ProjectOrigin slug={slug} />}
         </div>
       )}
-      <div role="tabpanel" aria-label={viewLabel[tab]}>
+      <div role="tabpanel" aria-label={t(viewKey[tab])}>
         {tab === "aufgaben" && (
           <>
             <ProjectTasks project={project} subprojects={children} />

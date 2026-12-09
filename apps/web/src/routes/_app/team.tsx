@@ -1,6 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { compareText, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
 import { Invitations } from "../../access/Invitations";
+import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useAreaOn } from "../../shell/areas";
 import { useActors, useMe, useProjects } from "../../shell/data";
@@ -25,7 +27,11 @@ const NEXT = 3;
 export const Route = createFileRoute("/_app/team")({
   loader: ({ context: { queryClient } }) =>
     queryClient.query(opQuery("task.list", open)),
-  head: () => ({ meta: [{ title: "Team · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webRoutes.teamPageTitle") },
+    ],
+  }),
   component: Team,
 });
 
@@ -52,6 +58,8 @@ function workOf(tasks: TaskCard[]): Work {
 
 /** Who is doing what right now: one block per person, their agents inside. */
 function Team() {
+  const t = useT();
+  const language = useLanguage();
   const { tasks } = useTasks(open);
   const actors = useActors();
   const me = useMe();
@@ -65,33 +73,36 @@ function Team() {
   const people = [...actors.humans].sort(
     (a, b) =>
       Number(b.role === "owner") - Number(a.role === "owner") ||
-      a.name.localeCompare(b.name, "de"),
+      compareText(language, a.name, b.name),
   );
   const ownerless = actors.agents.filter(
     (agent) => !people.some((person) => person.id === agent.ownerId),
   );
-  const unassigned = tasks.filter((t) => !t.assignee && t.status !== "backlog");
-  const doingCount = tasks.filter((t) => t.status === "doing").length;
-  const reviewCount = tasks.filter((t) => t.status === "review").length;
+  const unassigned = tasks.filter(
+    (item) => !item.assignee && item.status !== "backlog",
+  );
+  const doingCount = tasks.filter((item) => item.status === "doing").length;
+  const reviewCount = tasks.filter((item) => item.status === "review").length;
 
   return (
     <PageColumn wide>
       <PageHeader
-        title="Team"
+        title={t("nav.team")}
         meta={
           <span className="tabular">
-            {doingCount} in Arbeit
+            {t("webRoutes.teamDoingCount", { count: doingCount })}
             {reviewCount > 0 && (
               <>
                 <span className="px-1.5 text-text-3">·</span>
-                {reviewCount} {reviewCount === 1 ? "wartet" : "warten"} auf
-                Freigabe
+                {t("webRoutes.teamReviewCount", { count: reviewCount })}
               </>
             )}
             {unassigned.length > 0 && (
               <>
                 <span className="px-1.5 text-text-3">·</span>
-                {unassigned.length} ohne Zuständige
+                {t("webRoutes.teamUnassignedCount", {
+                  count: unassigned.length,
+                })}
               </>
             )}
           </span>
@@ -129,17 +140,18 @@ function Team() {
 }
 
 function Counts({ work, handle }: { work: Work; handle: string }) {
+  const t = useT();
   return (
     <Link
       to="/alle"
       search={{ wer: handle }}
       className="tabular shrink-0 rounded-full bg-fill-1 px-3 py-1 text-meta font-medium text-text outline-none transition-colors duration-150 hover-fine:bg-fill-3 focus-visible:outline-solid"
     >
-      {work.open} offen
+      {t("webProjects.openCount", { count: work.open })}
       {work.backlog > 0 && (
         <span className="font-normal text-text-2 max-sm:hidden">
-          {" "}
-          · {work.backlog} im Backlog
+          {" · "}
+          {t("webRoutes.teamBacklogCount", { count: work.backlog })}
         </span>
       )}
     </Link>
@@ -157,6 +169,7 @@ function PersonBlock({
   work: Work;
   agents: { agent: Actor; work: Work }[];
 }) {
+  const t = useT();
   const agent = person.kind === "agent";
   const lead =
     work.doing.length + work.blocked.length === 0
@@ -181,14 +194,14 @@ function PersonBlock({
           </h2>
           <p className="truncate text-meta text-text-2">
             {!agent && !person.signedIn
-              ? "Noch nicht angemeldet"
+              ? t("webRoutes.teamNotSignedIn")
               : work.doing.length
                 ? agent
-                  ? "Agent"
+                  ? t("webRoutes.teamAgent")
                   : `@${person.handle}`
                 : work.open
-                  ? "Gerade nichts in Arbeit"
-                  : "Nichts offen"}
+                  ? t("webRoutes.teamNothingInProgress")
+                  : t("webProjects.noneOpen")}
           </p>
         </div>
         <Counts work={work} handle={person.handle} />
@@ -196,20 +209,24 @@ function PersonBlock({
 
       <div className="flex flex-col gap-4">
         <EnabledPersonTimer handle={person.handle} />
-        <Group label="Jetzt" tasks={work.doing} />
-        <Group label="Blockiert" tasks={work.blocked} tone="warn" />
+        <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
+        <Group label={t("webTasks.blocked")} tasks={work.blocked} tone="warn" />
         {/* Nothing running and nothing stuck: what comes next is the answer. */}
-        <Group label="Als Nächstes" tasks={lead} />
+        <Group label={t("webRoutes.teamNext")} tasks={lead} />
         {rest.length + work.review.length > 0 && (
-          <Fold summary={`${rest.length + work.review.length} weitere offen`}>
+          <Fold
+            summary={t("webRoutes.teamMoreOpen", {
+              count: rest.length + work.review.length,
+            })}
+          >
             <div className="flex flex-col gap-4 pt-2">
               <Group
-                label="Wartet auf Freigabe"
+                label={t("labels.statusReview")}
                 tasks={work.review}
                 tone="gold"
               />
               <Group
-                label="Als Nächstes"
+                label={t("webRoutes.teamNext")}
                 tasks={rest.slice(0, NEXT)}
                 more={
                   rest.length > NEXT
@@ -235,6 +252,7 @@ function PersonBlock({
 
 /** An agent under its owner: what it works on now, or what comes next. */
 function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
+  const t = useT();
   const now = work.doing[0] ?? work.blocked[0] ?? work.next[0];
   return (
     <div className="flex flex-col gap-1.5">
@@ -251,16 +269,18 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
             task={now}
             prefix={
               work.doing[0] === now
-                ? "Jetzt"
+                ? t("webRoutes.teamNow")
                 : work.blocked[0] === now
-                  ? "Blockiert"
-                  : "Als Nächstes"
+                  ? t("webTasks.blocked")
+                  : t("webRoutes.teamNext")
             }
             tone={now.blocker ? "warn" : undefined}
           />
         </div>
       ) : (
-        <p className="pl-[36px] text-meta text-text-2">Wartet auf Arbeit.</p>
+        <p className="pl-[36px] text-meta text-text-2">
+          {t("webRoutes.teamWaitingForWork")}
+        </p>
       )}
     </div>
   );
@@ -277,6 +297,7 @@ function Group({
   tone?: "warn" | "gold";
   more?: { count: number; handle: string };
 }) {
+  const t = useT();
   if (!tasks.length) return null;
   return (
     <div>
@@ -305,7 +326,7 @@ function Group({
           search={{ wer: more.handle, status: "todo" }}
           className="mt-0.5 -ml-2 inline-block rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid"
         >
-          {more.count} weitere
+          {t("webRoutes.teamMore", { count: more.count })}
         </Link>
       )}
     </div>
@@ -321,6 +342,7 @@ function TaskLine({
   tone?: "warn" | "gold";
   prefix?: string;
 }) {
+  const t = useT();
   const openTask = useOpenTask();
   const projects = useProjects();
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
@@ -334,7 +356,7 @@ function TaskLine({
         {task.priority === "high" && !task.blocker && (
           <span
             role="img"
-            aria-label="Hohe Priorität"
+            aria-label={t("webTasks.highPriority")}
             className="edge-glut h-3.5 w-[3px] shrink-0 rounded-full"
           />
         )}

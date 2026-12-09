@@ -1,16 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
+import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
 import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import {
-  dueLabel,
-  type TaskFilter,
-  taskId,
-  weightLabel,
-} from "../../tasks/model";
+import { weightKey } from "../../tasks/labels";
+import { dueLabel, type TaskFilter, taskId } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { AudioPlayer } from "../../tasks/VoiceMemo";
 import { Avatar } from "../../ui/Avatar";
@@ -27,11 +25,19 @@ const filter: TaskFilter = {
 export const Route = createFileRoute("/_app/pinnwand")({
   loader: ({ context }) =>
     context.queryClient.query(opQuery("task.list", filter)),
-  head: () => ({ meta: [{ title: "Pinnwand · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webRoutes.pinboardPageTitle"),
+      },
+    ],
+  }),
   component: Pinnwand,
 });
 
 function Pinnwand() {
+  const t = useT();
+  const language = useLanguage();
   const { tasks } = useTasks(filter);
   const projects = useProjects();
   const actors = useActors();
@@ -40,19 +46,19 @@ function Pinnwand() {
   return (
     <PageColumn>
       <PageHeader
-        title="Pinnwand"
+        title={t("nav.pinboard")}
         meta={
           tasks.length === 0
-            ? "Aufgaben, die noch niemandem gehören"
-            : `${tasks.length} ${tasks.length === 1 ? "Aufgabe sucht" : "Aufgaben suchen"} jemanden`
+            ? t("webRoutes.pinboardEmptyMeta")
+            : t("webRoutes.pinboardCountMeta", { count: tasks.length })
         }
       />
       {tasks.length === 0 && (
         <EmptyState
-          hint="Was du hier anlegst, kann sich jede und jeder nehmen. Agents nehmen nur leichte Aufgaben."
-          action={<NewTaskButton label="Aufgabe an die Pinnwand" />}
+          hint={t("webRoutes.pinboardEmptyHint")}
+          action={<NewTaskButton label={t("webRoutes.pinboardAddAction")} />}
         >
-          Die Pinnwand ist leer.
+          {t("webRoutes.pinboardEmpty")}
         </EmptyState>
       )}
       <ul className="grid gap-3 sm:grid-cols-2">
@@ -69,7 +75,7 @@ function Pinnwand() {
               {task.priority === "high" && (
                 <span
                   role="img"
-                  aria-label="Hohe Priorität"
+                  aria-label={t("webTasks.highPriority")}
                   className="edge-glut absolute top-5 bottom-5 left-0 w-[3px] rounded-full"
                 />
               )}
@@ -93,7 +99,7 @@ function Pinnwand() {
               </button>
               {task.blocker && (
                 <p className="line-clamp-2 text-meta text-bernstein">
-                  Blockiert: {task.blocker}
+                  {t("webRoutes.pinboardBlocked", { blocker: task.blocker })}
                 </p>
               )}
               {task.preview && (
@@ -106,9 +112,17 @@ function Pinnwand() {
                 {creator && <Avatar actor={creator} size="sm" />}
                 <span className="min-w-0 flex-1 truncate text-meta text-text-2">
                   {creator &&
-                    `von ${creator.kind === "agent" ? creator.handle : creator.name.split(" ")[0]} · `}
-                  {weightLabel[task.weight]}
-                  {task.dueOn && ` · Fällig ${dueLabel(task.dueOn)}`}
+                    t("webRoutes.pinboardBy", {
+                      name:
+                        creator.kind === "agent"
+                          ? creator.handle
+                          : creator.name.split(" ")[0],
+                    })}
+                  {t(weightKey[task.weight])}
+                  {task.dueOn &&
+                    t("webRoutes.pinboardDue", {
+                      date: dueLabel(task.dueOn, undefined, language),
+                    })}
                 </span>
                 <Button
                   variant="secondary"
@@ -116,7 +130,7 @@ function Pinnwand() {
                   className="max-sm:h-11 max-sm:px-5 pointer-coarse:h-11 pointer-coarse:px-5"
                   onClick={() => void actions.claim(task)}
                 >
-                  Nehme ich
+                  {t("webRoutes.pinboardClaim")}
                 </Button>
               </div>
             </li>

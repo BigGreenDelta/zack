@@ -1,4 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useEffect, useState } from "react";
 import { useGraphSize } from "../../graph/TaskGraph";
 import { useT } from "../../i18n";
@@ -28,7 +29,11 @@ export const Route = createFileRoute("/_app/alle")({
   loaderDeps: ({ search }) => parseAlleSearch(search),
   loader: ({ context: { queryClient }, deps }) =>
     queryClient.query(opQuery("task.list", toTaskFilter(deps))),
-  head: () => ({ meta: [{ title: "Alle · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webRoutes.allPageTitle") },
+    ],
+  }),
   component: Alle,
 });
 
@@ -127,13 +132,13 @@ function Alle() {
   const content = (
     <>
       <PageHeader
-        title="Alle"
+        title={t("nav.all")}
         meta={
           <>
             <span className="tabular">
-              {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
-              {view.id === "board" && " offen"}
-              {view.id === "graph" && " im Graph"}
+              {t("webRoutes.taskCount", { count })}
+              {view.id === "board" && t("webRoutes.allOpenSuffix")}
+              {view.id === "graph" && t("webRoutes.allGraphSuffix")}
             </span>
             <span className="px-1.5 text-text-3">·</span>
             {/* Recurring tasks live under Asse; the way there starts here. */}
@@ -142,14 +147,14 @@ function Alle() {
               search={{ tab: "routinen" }}
               className="rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid pointer-coarse:py-3"
             >
-              Routinen
+              {t("webRoutes.todayRoutines")}
             </Link>
           </>
         }
         tabs={
           <ViewSwitcher
             views={areaViews.alle}
-            label="Ansicht"
+            label={t("webUi.view")}
             describe={(id) => {
               const found = views.find((v) => v.id === id);
               return { label: found ? t(found.label) : id };
@@ -170,13 +175,9 @@ function Alle() {
       <View
         filter={filter}
         empty={
-          filtered
-            ? "Nichts passt zu diesen Filtern."
-            : "Keine offenen Aufgaben."
+          filtered ? t("webRoutes.allEmptyFiltered") : t("webRoutes.allEmpty")
         }
-        emptyHint={
-          filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
-        }
+        emptyHint={filtered ? undefined : t("webRoutes.allEmptyHint")}
       />
     </>
   );
