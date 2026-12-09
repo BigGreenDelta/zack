@@ -1680,7 +1680,7 @@ fn archive_view(state: &State, content_w: f32) -> El {
             .child(el().w(0.0).grow(1.0).min_w(140.0).px(6.0).child(label(messages::desktop_ideas_idea_and_decision(), EYEBROW, text_3())))
             .child(sort_hdr("arch-sort-stage", messages::desktop_ideas_stage(), ArchiveSort::Stage, 96.0))
             .child(el().w(86.0).px(4.0).child(label(messages::desktop_ideas_evidence(), EYEBROW, text_3())))
-            .child(sort_hdr("arch-sort-wert", "W / A / S", ArchiveSort::Wert, 94.0))
+            .child(sort_hdr("arch-sort-wert", messages::web_ideas_rating_initials(), ArchiveSort::Wert, 94.0))
             .child(sort_hdr("arch-sort-votes", messages::desktop_ideas_votes(), ArchiveSort::Votes, 66.0))
             .child(sort_hdr("arch-sort-upd", messages::desktop_ideas_status(), ArchiveSort::UpdatedAt, 94.0)),
     );
