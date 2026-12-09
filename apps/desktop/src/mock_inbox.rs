@@ -93,8 +93,8 @@ pub fn fragen(mock: &mut Mock) {
         task(79, "Notizen aus dem Hafenblick-Gespräch ordnen", "Für das Angebot: was zugesagt wurde.", Status::Draft, "claude-robin", Some("claude-robin"), "hafenblick"),
         task(80, "Testkonto für Lantern Chat anlegen", "Für den Abgleich der Nachrichten.", Status::Draft, "scout-robin", Some("claude-robin"), "werkstatt"),
     ];
-    // A harvest: two drafts claude-robin pulled from a workshop transcript. Taken from a source,
-    // they wait for the person, as one card (a burst of that source).
+    // A harvest: two drafts claude-robin pulled from a workshop transcript. Robin's own agent
+    // proposes them, so they wait for nobody: one line under Notiert (`ownAgentDraft`).
     for (num, title) in [(81, "Raumplan für den Workshop festlegen"), (82, "Teilnehmerliste an Hafenblick schicken")] {
         let mut draft = task(num, title, "Aus dem Gespräch vom Montag.", Status::Draft, "claude-robin", None, "hafenblick");
         draft.source_id = Some("transkript-workshop".into());
@@ -288,20 +288,21 @@ pub fn stapel(mock: &mut Mock) {
         mock.data.tasks.push(task.clone());
         mock.data.inbox.push(row(format!("in-{num}"), InboxKind::Draft, Some(task), creator, ago(minutes)));
     };
-    // First go: 25 drafts within half an hour, three hours ago.
+    // Colleagues' agents propose to Robin, so their drafts wait (a draft of Robin's own agent
+    // would be one line under Notiert). First go: 25 drafts within half an hour, three hours ago.
     for n in 0..25u32 {
-        push(mock, 300 + n, format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1), "claude-robin", 210 - i64::from(n));
+        push(mock, 300 + n, format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1), "codex-mara", 210 - i64::from(n));
     }
     // Second go, after a long pause: 20 more.
     for n in 0..20u32 {
-        push(mock, 330 + n, format!("Angebotsdetail {} prüfen", n + 1), "claude-robin", 60 - i64::from(n));
+        push(mock, 330 + n, format!("Angebotsdetail {} prüfen", n + 1), "codex-mara", 60 - i64::from(n));
     }
     // A second agent: three drafts.
     for (n, title) in ["Messplan für den Pilot", "Sensoren bestellen", "Termin mit der Werkstatt"].into_iter().enumerate() {
-        push(mock, 360 + n as u32, title.into(), "codex-mara", 45 - n as i64);
+        push(mock, 360 + n as u32, title.into(), "lotse-jonas", 45 - n as i64);
     }
-    // A third agent: one draft, an ordinary card.
-    push(mock, 370, "Fotos vom Workshop sortieren".into(), "lotse-jonas", 30);
+    // The same agent much later: one draft, an ordinary card.
+    push(mock, 370, "Fotos vom Workshop sortieren".into(), "lotse-jonas", 5);
     // The second question.
     let mut second = row("in-r6".into(), InboxKind::Request, None, "scout-robin", ago(18));
     let mut request: Request = serde_json::from_value(json!({
@@ -607,5 +608,173 @@ pub fn morgen(mock: &mut Mock) {
             "after": after,
         }));
         mock.data.inbox.push(change);
+    }
+}
+
+/// The acceptance case of PR #113, as a person's Inbox had it (all invented, Robin Albrecht
+/// @robin), the same seed as `apps/web/src/server/inbox-acceptance.test.ts`: a task Mara gave,
+/// a takeover linked to the agent's task, two key requests from @cursor-robin on another
+/// machine, two approvals already answered (only behind their links), thirty drafts
+/// @notes-robin made from meeting notes, eleven withdrawn questions and four "connected"
+/// notes. Four cards wait; the drafts are one line under Notiert.
+pub fn annahme(mock: &mut Mock) {
+    fragen(mock);
+    let me_id = mock.data.me.id.clone();
+    for handle in ["cursor-robin", "notes-robin"] {
+        mock.data.actors.push(Actor {
+            id: handle.into(),
+            handle: handle.into(),
+            name: handle.into(),
+            kind: "agent".into(),
+            owner_id: Some(me_id.clone()),
+            role: "member".into(),
+            ..Actor::default()
+        });
+    }
+    let actors = mock.data.actors.clone();
+    let kind_of = |id: &str| actors.iter().find(|a| a.id == id).map(|a| a.kind.clone());
+    let task = |num: u32, title: &str, status: Status, creator: &str, assignee: &str| Task {
+        id: format!("a{num}"),
+        num,
+        title: title.into(),
+        status,
+        creator_id: Some(creator.into()),
+        creator: Some(creator.into()),
+        creator_kind: kind_of(creator),
+        assignee_id: Some(assignee.into()),
+        assignee: Some(if assignee == me_id { "robin".into() } else { assignee.into() }),
+        assignee_kind: kind_of(assignee),
+        project_id: Some("hafenblick".into()),
+        project: Some("hafenblick".into()),
+        ..Task::default()
+    };
+    let row = |id: String, kind: InboxKind, task: Option<Task>, from: &str, created: String| InboxItem {
+        id,
+        kind,
+        task,
+        from: Some(from.into()),
+        from_kind: kind_of(from),
+        created_at: Some(created),
+        ..Default::default()
+    };
+    let request = |id: &str, from: &str, created: String, value: serde_json::Value| {
+        let mut request: Request = serde_json::from_value(value).unwrap_or_default();
+        request.id = id.into();
+        request.from = Some(from.into());
+        request.owner_id = me_id.clone();
+        request.created_at = created;
+        if request.deadline.is_empty() {
+            request.deadline = hence(48);
+        }
+        request
+    };
+    mock.data.tasks.clear();
+    mock.data.done.clear();
+    mock.data.inbox.clear();
+    mock.comments.clear();
+
+    // 1. A task a person gave Robin.
+    let given = task(501, "Angebot für den Hafenblick-Workshop gegenlesen", Status::Todo, "mara", &me_id);
+    mock.data.tasks.push(given.clone());
+    mock.data.inbox.push(row("a-assigned".into(), InboxKind::Assigned, Some(given), "mara", ago(95)));
+
+    // 2. The takeover, linked to the agent's own task.
+    let linked = task(502, "Live-Schlüssel beim Zahlungsanbieter anlegen und eintragen", Status::Doing, "claude-robin", "claude-robin");
+    mock.data.tasks.push(linked.clone());
+    let mut takeover = row("a-takeover".into(), InboxKind::Request, None, "claude-robin", ago(40));
+    let mut asked = request("6b0c8f8e-3f2a-4a8e-9a39-2f3c1f0b7d21", "claude-robin", ago(40), json!({
+        "state": "pending",
+        "question": {
+            "question": "Bestätigungslink in der Mail des Zahlungsanbieters öffnen, dann im Dashboard bestätigen",
+            "activity": "Bitte übernimm kurz.",
+            "blocker": "Postfach robin@example.test, Mail „Bestätige dein Konto“",
+            "fallback": "Ich warte mit diesem Schritt."
+        },
+        "action": { "where": "Postfach robin@example.test, Mail „Bestätige dein Konto“" }
+    }));
+    asked.task = Some(502);
+    asked.task_title = Some(linked.title.clone());
+    takeover.request = Some(Box::new(asked));
+    mock.data.inbox.push(takeover);
+
+    // 3. Two key requests from another of Robin's agents on another machine.
+    for (n, (key, reason, minutes)) in [
+        ("LIVE_KEY", "Live-Zahlungen im Shop einrichten", 30),
+        ("WEBHOOK_SECRET", "Webhook der Zahlungen prüfen", 15),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut card = row(format!("a-key-{n}"), InboxKind::Request, None, "cursor-robin", ago(20 - n as i64));
+        card.request = Some(Box::new(request(&format!("a-k{n}"), "cursor-robin", ago(20 - n as i64), json!({
+            "state": "pending",
+            "deadline": hence(2),
+            "question": { "question": format!("Schlüssel zahlung/{key} für @cursor-robin"), "options": [] },
+            "approval": { "review": {
+                "batch": format!("akb-{n}"),
+                "stage": "person",
+                "keys": [format!("zahlung/{key}")],
+                "card": {
+                    "agent": { "id": "cursor-robin", "handle": "cursor-robin", "name": "cursor-robin", "kind": "agent" },
+                    "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" },
+                    "reason": reason,
+                    "minutes": minutes,
+                    "machine": "werkstatt-mac",
+                    "items": [{ "bundle": "zahlung", "purpose": "Zahlungsanbieter", "personal": false,
+                        "keys": [key], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } }]
+                }
+            } }
+        }))));
+        mock.data.inbox.push(card);
+    }
+
+    // 4. Two approvals Robin already answered: gone from the Inbox, reachable by their link.
+    for (n, (verdict, list)) in [("yes", "A"), ("no", "B")].into_iter().enumerate() {
+        mock.handoffs.settled.push(json!({
+            "id": format!("5d1e2f30-7a4b-4c5d-8e6f-00000000000{n}"),
+            "createdAt": ago(300),
+            "deadline": hence(24),
+            "ownerId": me_id,
+            "requesterId": "claude-robin",
+            "from": "claude-robin",
+            "state": "answered",
+            "verdict": verdict,
+            "answer": verdict,
+            "answeredAt": ago(240 - n as i64 * 10),
+            "question": { "question": format!("Newsletter an die Liste {list} senden"), "options": [] },
+            "approval": { "fingerprint": format!("newsletter-{list}"), "payload": {
+                "kind": "send-external",
+                "target": format!("Newsletter an die Liste {list} senden"),
+                "values": [{ "name": "liste", "value": list }]
+            } }
+        }));
+    }
+
+    // 5. Thirty drafts @notes-robin made from meeting notes: Robin's own agent, so Notiert.
+    for n in 1..=30u32 {
+        let draft = task(600 + n, &format!("Aus den Meeting-Notizen {n}"), Status::Draft, "notes-robin", &me_id);
+        mock.data.tasks.push(draft.clone());
+        mock.data.inbox.push(row(format!("a-d-{n}"), InboxKind::Draft, Some(draft), "notes-robin", ago(70 - i64::from(n))));
+    }
+
+    // 6. Eleven withdrawn questions and four "connected" notes.
+    for n in 1..=11i64 {
+        let mut withdrawn = row(format!("a-w-{n}"), InboxKind::Request, None, "claude-robin", ago(60 * 24 * (n + 1)));
+        withdrawn.action = Some("withdrawn".into());
+        withdrawn.request = Some(Box::new(request(&format!("a-w{n}"), "claude-robin", ago(60 * 24 * (n + 1)), json!({
+            "state": "withdrawn",
+            "question": {
+                "question": format!("Alte Frage {n}"),
+                "options": ["Ja", "Nein"],
+                "withdrawal": { "by": "claude-robin", "reason": "Nicht mehr nötig" }
+            }
+        }))));
+        mock.data.inbox.push(withdrawn);
+    }
+    for n in 1..=4i64 {
+        let mut connected = row(format!("a-c-{n}"), InboxKind::AgentConnected, None, "claude-robin", ago(30 * n));
+        connected.kind_name = "agent_connected".into();
+        connected.title = Some(format!("@agent-{n} ist verbunden"));
+        mock.data.inbox.push(connected);
     }
 }

@@ -439,9 +439,9 @@ mod tests {
         assert_eq!(pile.len(), 8, "{:?}", pile.iter().map(|c| &c.card).collect::<Vec<_>>());
         assert_eq!(state.model.waiting(), 8);
         let first = burst(&state, 25);
-        assert_eq!(burst_title(&first), "25 Entwürfe von @claude-robin");
+        assert_eq!(burst_title(&first), "25 Entwürfe von @codex-mara");
         assert_eq!(first.id, first.card);
-        assert!(first.card.starts_with("burst:claude-robin:"));
+        assert!(first.card.starts_with("burst:codex-mara:"));
     }
 
     #[test]
@@ -612,23 +612,21 @@ mod tests {
     }
 
     #[test]
-    fn morning_mix_folds_to_four_cards_and_keeps_areas_and_clean_merges_in_notiert() {
+    fn morning_mix_is_two_cards_with_own_agent_drafts_and_clean_merges_in_notiert() {
         let mut state = State::new();
         let mut mock = Mock::new();
         crate::mock::inbox::morgen(&mut mock);
         state.model.replace(mock.snapshot().unwrap());
         state.mock = Some(mock);
         state.model.show(Screen::Inbox);
-        assert_eq!(state.model.waiting(), 4);
-        assert_eq!(state.model.inbox().len(), 4);
-        let bursts: Vec<usize> = state
-            .model
-            .inbox()
-            .iter()
-            .filter(|c| c.is_burst())
-            .map(|c| c.rows.len())
-            .collect();
-        assert_eq!(bursts, vec![57, 3]);
+        // Mara's task and Jonas's mention wait; the 57 + 3 drafts of Robin's own agent are
+        // one line each under Notiert (`ownAgentDraft`).
+        assert_eq!(state.model.waiting(), 2);
+        assert_eq!(state.model.inbox().len(), 2);
+        assert!(state.model.inbox().iter().all(|c| !c.is_burst()));
+        let harvests: Vec<(String, usize)> =
+            state.model.harvests().into_iter().map(|(source, rows)| (source, rows.len())).collect();
+        assert_eq!(harvests, vec![("harvest-notizen".to_string(), 57), ("meeting-import".to_string(), 3)]);
         assert_eq!(
             state.model.data.as_ref().and_then(|d| d.area_review.as_deref()),
             Some("m-areas")

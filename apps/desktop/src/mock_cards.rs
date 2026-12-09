@@ -68,7 +68,7 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
             record(fields.is_empty() && options.len() == 1 && options[0].label == "Gesehen")
         }
         _ if row.task.is_none() => Role::Record,
-        Draft => record(own_note(row, data)),
+        Draft => record(own_note(row, data) || own_agent_draft(row, data)),
         Assigned => record(own_agent_assignment(row, data)),
         _ => Role::Blocker,
     }
@@ -89,6 +89,16 @@ fn own_note(row: &InboxItem, data: &Snapshot) -> bool {
         }
         _ => false,
     }
+}
+
+/// A draft one of the person's own active agents proposes waits for nobody, unless the
+/// person approves every task first (`ownAgentDraft` in `inbox-cards.ts`).
+fn own_agent_draft(row: &InboxItem, data: &Snapshot) -> bool {
+    let Some(task) = &row.task else { return false };
+    data.me.autonomy_preset.as_deref() != Some("approval")
+        && data
+            .actor(task.creator_id.as_deref(), task.creator.as_deref())
+            .is_some_and(|c| c.agent() && c.disabled_at.is_none() && c.owner_id.as_deref() == Some(data.me.id.as_str()))
 }
 
 /// A task the person's own agent made and put on their list (`ownAgentAssignment`).

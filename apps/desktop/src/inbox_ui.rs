@@ -845,15 +845,16 @@ mod tests {
     }
 
     #[test]
-    fn drafts_taken_from_one_source_are_one_card_in_the_pile_counted_once() {
-        // From a source, drafts wait for the person (`isRecord`): one burst card, not a
-        // Notiert row and not two cards.
+    fn drafts_the_own_agent_took_from_one_source_are_one_line_under_notiert() {
+        // Robin's own agent proposes them, so they wait for nobody (`ownAgentDraft`): one
+        // harvest line under Notiert, no card and no count.
         let (state, _) = state();
-        let card = state.model.inbox().into_iter().find(|c| c.is_burst()).cloned().unwrap();
-        assert_eq!(card.card, "burst:claude-robin:source:transkript-workshop");
-        assert_eq!(card.row_ids(), ["in-81", "in-82"]);
-        assert!(state.model.harvests().is_empty());
-        assert_eq!(state.model.inbox().iter().filter(|c| c.row_ids().iter().any(|id| id == "in-81")).count(), 1);
+        assert!(state.model.inbox().iter().all(|c| !c.row_ids().iter().any(|id| id == "in-81" || id == "in-82")));
+        let harvests = state.model.harvests();
+        let (_, rows) = harvests.iter().find(|(source, _)| source == "transkript-workshop").unwrap();
+        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["in-81", "in-82"]);
+        // Its single draft for Robin without a source is a line of its own (`drafts:<agent>`).
+        assert!(harvests.iter().any(|(source, rows)| source == "drafts:claude-robin" && rows.len() == 1));
     }
 
     /// A two-step clarification on top of the pile, as `request.clarify` makes it.

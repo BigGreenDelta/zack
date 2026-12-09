@@ -420,6 +420,14 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
     if let Some(keys) = key_body(state, item, interactive) {
         content = content.child(keys);
     } else if let Some(request) = &item.request {
+        // The task the request is about, under what is asked: "Zu Z-502 · <title>".
+        if let (Some(num), Some(title)) = (request.task, request.task_title.as_deref()) {
+            content = content.child(
+                label(crate::i18n::messages::inbox_linked_task(&format!("Z-{num}"), title), META, text_2())
+                    .key("request-task")
+                    .truncate(),
+            );
+        }
         match request.form() {
             Form::Approval => {
                 let facts = requests::facts(request);
@@ -1512,5 +1520,40 @@ pub mod scenes {
     pub fn senders(state: &mut State) {
         team(state);
         state.inbox_ui.gallery = true;
+    }
+
+    /// PR #113's case (`mock::inbox::annahme`): four cards wait, the drafts are one line
+    /// under Notiert, nothing else counts.
+    pub fn annahme(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::annahme(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    pub fn annahme_notiert(state: &mut State) {
+        annahme(state);
+        state.inbox_ui.notiert = true;
+    }
+
+    fn follow(state: &mut State, link: &str) {
+        if let Some(target) = crate::desktop::parse_link(link) {
+            state.go_to(target, &mut Tx::default());
+        }
+    }
+
+    /// The takeover's link, as `request.takeover` returns it: its card on top, opened.
+    pub fn annahme_link(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/6b0c8f8e-3f2a-4a8e-9a39-2f3c1f0b7d21");
+    }
+
+    /// The link of an approval Robin already declined: read by its id, it says what happened.
+    pub fn annahme_settled(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000001");
     }
 }
