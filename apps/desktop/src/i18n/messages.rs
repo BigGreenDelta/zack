@@ -1030,3 +1030,34 @@ pub fn shell_sign_out_locally_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn shell_sign_out_locally() -> &'static str { shell_sign_out_locally_in(lang()) }
 pub fn shell_unread_in(l: Lang) -> &'static str { match l { Lang::En => "unread", Lang::De => "ungelesen" } }
 pub fn shell_unread() -> &'static str { shell_unread_in(lang()) }
+pub fn slack_thread_answered_in(l: Lang) -> &'static str { match l { Lang::En => "This request has been answered.", Lang::De => "Diese Anfrage ist beantwortet." } }
+pub fn slack_thread_answered() -> &'static str { slack_thread_answered_in(lang()) }
+pub fn slack_thread_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Open the card in Zack and use its approval buttons to make an explicit decision.", Lang::De => "Öffne die Karte in Zack und entscheide ausdrücklich über die Freigabe mit den Schaltflächen." } }
+pub fn slack_thread_approval() -> &'static str { slack_thread_approval_in(lang()) }
+pub fn slack_thread_buttons_in(l: Lang) -> &'static str { match l { Lang::En => "Use the buttons on the original message to make your choice.", Lang::De => "Nutze die Schaltflächen in der ursprünglichen Nachricht, um deine Auswahl zu treffen." } }
+pub fn slack_thread_buttons() -> &'static str { slack_thread_buttons_in(lang()) }
+pub fn slack_thread_chat_refusal_in(l: Lang) -> &'static str { match l { Lang::En => "Tell me what you want to do in Zack and include the task or wiki page if you have it.", Lang::De => "Sag mir, was du in Zack tun möchtest, und nenne die Aufgabe oder Wiki-Seite, falls du sie kennst." } }
+pub fn slack_thread_chat_refusal() -> &'static str { slack_thread_chat_refusal_in(lang()) }
+pub fn slack_thread_clarify_in(l: Lang) -> &'static str { match l { Lang::En => "Reply with one exact option per question, one per line, or choose in your Zack Inbox.", Lang::De => "Antworte mit genau einer Option pro Frage und Zeile oder wähle im Zack-Eingang." } }
+pub fn slack_thread_clarify() -> &'static str { slack_thread_clarify_in(lang()) }
+pub fn slack_thread_closed_in(l: Lang) -> &'static str { match l { Lang::En => "This request is closed. Check your Zack Inbox for the current card.", Lang::De => "Diese Anfrage ist geschlossen. Die aktuelle Karte findest du im Zack-Eingang." } }
+pub fn slack_thread_closed() -> &'static str { slack_thread_closed_in(lang()) }
+pub fn slack_thread_expired_in(l: Lang) -> &'static str { match l { Lang::En => "The deadline has passed. Check your Zack Inbox for the current card.", Lang::De => "Die Frist ist abgelaufen. Die aktuelle Karte findest du im Zack-Eingang." } }
+pub fn slack_thread_expired() -> &'static str { slack_thread_expired_in(lang()) }
+pub fn slack_thread_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Your question reached the agent. The request is still open.", Lang::De => "Deine Rückfrage ist beim Agenten angekommen. Die Anfrage bleibt offen." } }
+pub fn slack_thread_follow_up() -> &'static str { slack_thread_follow_up_in(lang()) }
+pub fn slack_thread_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Pick an option or reply in this thread. You can also ask the agent a question here.", Lang::De => "Wähle eine Option oder antworte im Thread. Hier kannst du auch beim Agenten nachfragen." } }
+pub fn slack_thread_hint() -> &'static str { slack_thread_hint_in(lang()) }
+pub fn slack_thread_inbox_in(l: Lang) -> &'static str { match l { Lang::En => "Open the card in your Zack Inbox and use its buttons or private delivery field.", Lang::De => "Öffne die Karte im Zack-Eingang und nutze dort die Schaltflächen oder das private Übergabefeld." } }
+pub fn slack_thread_inbox() -> &'static str { slack_thread_inbox_in(lang()) }
+pub fn slack_thread_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "Send a short answer on one line. Use your Zack Inbox for private delivery.", Lang::De => "Sende eine kurze Antwort in einer Zeile. Nutze den Zack-Eingang für eine private Übergabe." } }
+pub fn slack_thread_invalid() -> &'static str { slack_thread_invalid_in(lang()) }
+pub fn slack_thread_recipient_in(l: Lang) -> &'static str { match l { Lang::En => "Only the person this card is addressed to can answer it.", Lang::De => "Nur die Person, an die diese Karte gerichtet ist, kann darauf antworten." } }
+pub fn slack_thread_recipient() -> &'static str { slack_thread_recipient_in(lang()) }
+#[allow(unused_variables)]
+pub fn slack_thread_recommended_in<T0: std::fmt::Display>(l: Lang, v_option: T0) -> String { match l { Lang::En => ["Recommended: ".to_string(), v_option.to_string()].concat(), Lang::De => ["Empfohlen: ".to_string(), v_option.to_string()].concat() } }
+pub fn slack_thread_recommended<T0: std::fmt::Display>(v_option: T0) -> String { slack_thread_recommended_in(lang(), v_option) }
+pub fn slack_thread_sent_in(l: Lang) -> &'static str { match l { Lang::En => "Your answer reached the agent.", Lang::De => "Deine Antwort ist beim Agenten angekommen." } }
+pub fn slack_thread_sent() -> &'static str { slack_thread_sent_in(lang()) }
+pub fn slack_thread_terminal_in(l: Lang) -> &'static str { match l { Lang::En => "Use the button to acknowledge the alert. Answer the prompt in the original terminal.", Lang::De => "Bestätige den Hinweis mit der Schaltfläche. Antworte auf die Frage im ursprünglichen Terminal." } }
+pub fn slack_thread_terminal() -> &'static str { slack_thread_terminal_in(lang()) }

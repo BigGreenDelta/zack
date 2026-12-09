@@ -699,11 +699,27 @@ async function readThread(client: SlackClient, payload: TurnPayload) {
   } catch (error) {
     if (
       error instanceof SlackApiError &&
-      ["not_in_channel", "missing_scope", "thread_not_found"].includes(
-        error.code,
-      )
-    )
-      return [];
+      [
+        "not_in_channel",
+        "missing_scope",
+        "not_allowed_token_type",
+        "thread_not_found",
+      ].includes(error.code)
+    ) {
+      const root = await client
+        .rootMessage(payload.channel, payload.root)
+        .catch((failure: unknown) => {
+          if (
+            failure instanceof SlackApiError &&
+            ["not_in_channel", "missing_scope", "channel_not_found"].includes(
+              failure.code,
+            )
+          )
+            return undefined;
+          throw failure;
+        });
+      return root ? [root] : [];
+    }
     throw error;
   }
 }
@@ -772,7 +788,15 @@ async function buildMessage(
   requester: Actor,
   meta: Record<string, unknown> | null,
 ) {
-  const thread = (await readThread(client, payload)).filter(
+  const messages = await readThread(client, payload);
+  const ownPosts = messages.filter(
+    (message) =>
+      payload.botUser &&
+      message.user === payload.botUser &&
+      Number(message.ts) < Number(payload.ts),
+  );
+  const ownRoot = ownPosts.find((message) => message.ts === payload.root);
+  const thread = messages.filter(
     (message) => human(message, payload.botUser) && message.ts !== payload.ts,
   );
   const lastTs = typeof meta?.lastTs === "string" ? meta.lastTs : "0";
@@ -784,6 +808,23 @@ async function buildMessage(
   const labels = await labelsFor(lookup, fresh);
   let text = format(fresh, labels, payload.botUser);
   if (text.length > 12_000) text = `…\n${text.slice(-12_000)}`;
+  const recentBot = ownPosts
+    .filter(
+      (message) => message !== ownRoot && Number(message.ts) > Number(lastTs),
+    )
+    .slice(-2);
+  const botContext = [...(ownRoot ? [ownRoot] : []), ...recentBot].map(
+    (message) => {
+      const sections =
+        message.blocks?.flatMap((block) => {
+          const value = block.text as { text?: unknown } | undefined;
+          return typeof value?.text === "string" ? [value.text] : [];
+        }) ?? [];
+      const post = sections.join("\n") || message.text || "";
+      return post ? `Zack: ${post.slice(0, 4_000)}` : "";
+    },
+  );
+  text = [...botContext, text].filter(Boolean).join("\n");
   const attachments = await collectAttachments(client, lookup, payload);
   return composeUserMessage({
     requester,

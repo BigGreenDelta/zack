@@ -29,6 +29,7 @@ export function focusedWaitCommand(
 ): {
   family: "request" | "task";
   id: string;
+  since?: number;
   resume: ReturnType<typeof sessionResume>;
 } | null {
   if (
@@ -38,6 +39,18 @@ export function focusedWaitCommand(
     return null;
   const localArgs = args.filter((arg) => arg !== "--json");
   const resume = sessionResume(localArgs);
+  const cursorFlag = localArgs.indexOf("--since");
+  let since: number | undefined;
+  if (cursorFlag >= 0) {
+    const [, cursor] = localArgs.splice(cursorFlag, 2);
+    since = Number(cursor);
+    if (
+      family !== "request" ||
+      !/^\d+$/.test(cursor ?? "") ||
+      !Number.isSafeInteger(since)
+    )
+      throw new Usage("Use --since with a request follow-up cursor.");
+  }
   const [action, id, flag] = localArgs;
   if (
     localArgs.length !== 3 ||
@@ -48,7 +61,7 @@ export function focusedWaitCommand(
     throw new Usage(
       "Use zack request wait <id> --until-answered or zack task wait <number> --until-answered.",
     );
-  return { family, id, resume };
+  return { family, id, since, resume };
 }
 
 export function sessionResume(args: string[]) {
@@ -199,6 +212,7 @@ export async function waitForAnswer(
   kind: "task" | "request",
   id: string,
   signal: AbortSignal,
+  since?: number,
 ) {
   while (!signal.aborted) {
     const controller = new AbortController();
@@ -241,6 +255,7 @@ export async function waitForAnswer(
           const row = (await invoke(credentials, "request.wait", {
             id,
             seconds: 0,
+            since,
           })) as Extract<OpOutput<"request.wait">, { id: string }>;
           if ("pending" in row) {
             if (!row.pending.length) return row;
@@ -250,6 +265,8 @@ export async function waitForAnswer(
               ),
             );
             remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+          } else if (row.followUp) {
+            return { id, status: row.status, followUp: row.followUp };
           } else if (
             row.state !== "pending" ||
             row.status === "rejected" ||

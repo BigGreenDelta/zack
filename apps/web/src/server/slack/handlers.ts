@@ -19,6 +19,7 @@ import {
 } from "./health";
 import { createUserLookup, unmappedHint } from "./identity";
 import { slackBodyVerifier } from "./signature";
+import { notificationThread } from "./thread-replies";
 import { runSlackJobs } from "./worker";
 
 const ack = () => new Response(null, { status: 200 });
@@ -343,6 +344,11 @@ function eventPlan(
   const addressedElsewhere = /^\s*<@([A-Z0-9]+)>/.exec(text);
   return async () => {
     const { db } = await getRuntime();
+    if (
+      root !== event.ts &&
+      (await notificationThread(db, channel, String(root)))?.decision
+    )
+      return turn;
     const known = await hasSession(db, key);
     if (stopWords.test(text.replace(/<@[A-Z0-9]+>/g, "")) && known) {
       const actor = await identify(config, team, String(event.user));

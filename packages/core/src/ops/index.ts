@@ -187,7 +187,7 @@ type WaitResult = OpOutput<"request.wait">;
 export function callOp(
   ctx: OpContext,
   name: "request.wait",
-  input: { id: string; seconds?: number },
+  input: { id: string; since?: number; seconds?: number },
 ): Promise<Extract<WaitResult, { id: string }>>;
 export function callOp(
   ctx: OpContext,

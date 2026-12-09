@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { outcomeData } from "../agent-signals.ts";
+import { outcomeData, wakeTaskSession } from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -27,6 +27,7 @@ import {
 import {
   actor,
   agentRun,
+  agentSignal,
   apiToken,
   inboxItem,
   request,
@@ -1121,6 +1122,47 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
   return result;
 }
 
+/** Records a question back from the addressed person inside the delivery transaction. */
+export async function recordRequestFollowUp(
+  ctx: OpContext,
+  id: string,
+  question: string,
+) {
+  const row = await requestById(ctx, id, true);
+  if (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id)
+    forbidden("Only the addressed person can follow up on this request.");
+  if (state(row, ctx.now) !== "pending")
+    conflict("This request is no longer waiting.");
+  const text = requestText(line(fieldLimits.requestReply).parse(question));
+  await ctx.db.insert(agentSignal).values({
+    agentId: row.requesterId,
+    taskId: row.taskId,
+    requestId: row.id,
+    kind: "request_follow_up",
+    message: text,
+  });
+  const run =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: and(
+        eq(agentRun.id, row.runId),
+        eq(agentRun.waitingRequestId, row.id),
+      ),
+    }));
+  if (run) await wakeTaskSession(ctx.db, run, ctx.now);
+  ctx.deferred?.push(() =>
+    ctx.bus?.publish([
+      {
+        entity: "request",
+        id: row.id,
+        op: "request.follow_up",
+        actorId: ctx.actor.id,
+        audience: [ctx.actor.id, row.requesterId],
+      },
+    ]),
+  );
+}
+
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
@@ -1133,13 +1175,13 @@ const wait = defineOp({
   }),
   async handler(ctx, { id, since, seconds = 12 }) {
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
-    if (since !== undefined)
-      validation("Choose a request id or an event cursor.");
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
       keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
     const keys = await readKeyRequest();
     if (keys) {
+      if (since !== undefined)
+        validation("A key batch does not take a follow-up cursor.");
       if (!(await isAreaOn(ctx.db, "keys"))) throw areaDisabled("keys");
       const related = new Set<string>();
       return waitForUpdate(
@@ -1166,10 +1208,32 @@ const wait = defineOp({
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        return presentation(row, ctx.clock?.() ?? ctx.now);
+        const current: ReturnType<typeof presentation> & {
+          followUp?: { cursor: number; question: string };
+        } = presentation(row, now());
+        if (current.state !== "pending" || current.status === "canceled")
+          return current;
+        const [followUp] = await ctx.db
+          .select({ cursor: agentSignal.cursor, question: agentSignal.message })
+          .from(agentSignal)
+          .where(
+            and(
+              eq(agentSignal.agentId, ctx.actor.id),
+              eq(agentSignal.requestId, id),
+              eq(agentSignal.kind, "request_follow_up"),
+              gt(agentSignal.cursor, since ?? 0),
+            ),
+          )
+          .orderBy(asc(agentSignal.cursor))
+          .limit(1);
+        if (followUp) current.followUp = followUp;
+        return current;
       },
       (row) =>
-        row.state === "pending" && row.status !== "rejected"
+        row.state === "pending" &&
+        row.status !== "rejected" &&
+        row.status !== "canceled" &&
+        !row.followUp
           ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
           : 0,
     );

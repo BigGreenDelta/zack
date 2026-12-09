@@ -136,6 +136,7 @@ export { registerRequestSlot } from "./ops/request-slots.ts";
 export {
   authorizeActionDispatch,
   consumeRequestApproval,
+  recordRequestFollowUp,
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { resumeSources } from "./ops/sources.ts";

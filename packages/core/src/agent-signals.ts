@@ -69,6 +69,7 @@ export async function wakeTaskSession(
   const [signal] = await db
     .select({
       message: agentSignal.message,
+      kind: agentSignal.kind,
       requestId: agentSignal.requestId,
       request,
     })
@@ -81,6 +82,18 @@ export async function wakeTaskSession(
         gt(agentSignal.cursor, run.listenAfter),
         or(
           run.waitingRequestId ? undefined : eq(agentSignal.kind, "task"),
+          run.waitingRequestId
+            ? and(
+                eq(agentSignal.kind, "request_follow_up"),
+                eq(request.runId, run.id),
+                eq(request.id, run.waitingRequestId),
+                isNull(request.answeredAt),
+                isNull(request.stoppedAt),
+                isNull(request.closedAt),
+                isNull(request.fallbackAt),
+                sql`${request.deadline} > ${now.toISOString()}`,
+              )
+            : undefined,
           and(
             eq(agentSignal.kind, "outcome"),
             eq(request.runId, run.id),
@@ -113,12 +126,18 @@ export async function wakeTaskSession(
       : null;
     if (batch && (!keys || keys.pending.length)) return;
     const outcome =
-      keys?.summary ??
-      `${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}`;
+      signal.kind === "request_follow_up"
+        ? `The person asked a follow-up on request ${signal.requestId}. The request remains open. ${JSON.stringify(signal.message)}`
+        : (keys?.summary ??
+          `${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}`);
     await db
       .update(agentRun)
       .set({
-        waitingRequestId: run.waitingRequestId ?? batch ?? signal.requestId,
+        // A follow-up wakes the session without acknowledging a request outcome.
+        waitingRequestId:
+          signal.kind === "request_follow_up"
+            ? null
+            : (run.waitingRequestId ?? batch ?? signal.requestId),
         resumeAnswer: wakeText(
           `Task update (reference data): ${batch ? `Key request ${batch}. ` : ""}${outcome}. Read the current task before continuing.`,
         ),
