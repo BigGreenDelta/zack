@@ -22,6 +22,7 @@ import {
   type BundledSkillSet,
   changeSkillSet,
   inspectSkillSet,
+  installConnectSkill,
   listSkillSet,
   type SkillSetClient,
   skillSetClients,
@@ -256,6 +257,44 @@ describe("skill-set ledger installer", () => {
       prompts: promptEntries,
     };
   }
+
+  it.each([false, true])(
+    "updates a managed bundle and repairs a missing file (%s)",
+    async (missing) => {
+      const home = await withTempHome();
+      const root = join(home, "skills");
+      const skill = join(root, "zack");
+      const reference = join(skill, "references", "connect.md");
+      const bundle = makeBundle("0.1.0", {
+        zack: { "SKILL.md": "# Old", "references/connect.md": "Old reference" },
+      });
+      const [installed] = await changeSkillSet(
+        "install",
+        undefined,
+        ["cursor"],
+        {
+          root,
+          only: ["zack"],
+          checkServer: false,
+          bundle,
+        },
+      );
+      expect(installed.state).toBe("installed");
+      if (missing) await rm(reference);
+      await writeFile(join(skill, "SKILL.md"), "# My edits");
+      await writeFile(join(skill, "notes.txt"), "Keep this too");
+
+      const result = await installConnectSkill("cursor", root, true);
+      expect(await readFile(reference, "utf8")).toContain("--finish");
+      expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(
+        "# My edits",
+      );
+      expect(await readFile(join(skill, "notes.txt"), "utf8")).toBe(
+        "Keep this too",
+      );
+      expect(result.state).toBe("modified");
+    },
+  );
 
   afterEach(async () => {
     vi.unstubAllGlobals();

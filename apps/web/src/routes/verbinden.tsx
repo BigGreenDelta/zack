@@ -136,6 +136,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
   const t = useT();
   const language = useLanguage();
   const signOut = useSignOut();
+  const [wrongAccount, setWrongAccount] = useState(false);
   const info = useQuery({
     ...opQuery("connection.request", request),
     retry: false,
@@ -264,6 +265,11 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         </span>{" "}
         {t("webAccess.connectWantsAccess")}
       </p>
+      {data.replacementAgent && agent === data.replacementAgent && (
+        <p className="mt-2 text-meta text-text-2">
+          {t("agentsConnect.replacesConnection")}
+        </p>
+      )}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta text-text-2">
         <dt>{t("webAccess.connectSender")}</dt>
         <dd className="min-w-0 break-words">{claimed}</dd>
@@ -289,13 +295,20 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           {name}{" "}
           <button
             type="button"
-            onClick={() => void signOut()}
+            onClick={() =>
+              code ? setWrongAccount(!wrongAccount) : void signOut()
+            }
             className="text-text-2 underline decoration-white/30 underline-offset-2"
           >
-            {t("webAccess.connectNotYou")}
+            {t("agentsConnect.wrongAccount")}
           </button>
         </dd>
       </dl>
+      {wrongAccount && (
+        <p role="status" className="mt-3 text-meta text-text-2">
+          {t("agentsConnect.restartWrongAccount")}
+        </p>
+      )}
       <p className="relative mt-4 overflow-hidden rounded-card bg-fill-1 py-2.5 pr-3 pl-4 text-meta text-text shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
         <span
           aria-hidden

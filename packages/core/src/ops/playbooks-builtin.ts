@@ -516,8 +516,8 @@ export function resolvePlaybookForLanguage<
   if (!pb.builtIn) return pb;
   const de = builtInPlaybookIn(pb.slug, "de");
   const en = builtInPlaybookIn(pb.slug, "en");
-  const target = builtInPlaybookIn(pb.slug, language);
-  if (!de || !en || !target) return pb;
+  if (!de || !en) return pb;
+  const target = language === "de" ? de : en;
 
   const pick = <V extends string | null | undefined>(
     current: V,
