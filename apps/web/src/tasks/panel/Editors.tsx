@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { useLanguage } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { cx } from "../../ui/cx";
 import { FieldMessage, Textarea } from "../../ui/Input";
@@ -23,6 +24,7 @@ export function InlineText({
   label: string;
   className?: string;
 }) {
+  const language = useLanguage();
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -58,7 +60,7 @@ export function InlineText({
       setError(null);
     } catch (failure) {
       setEditing(true);
-      setError(errorText(failure));
+      setError(errorText(failure, language));
     }
   };
 

@@ -1,3 +1,14 @@
+import type { PlainKey } from "@zack/i18n";
+
+export type ShortcutGroup =
+  | "general"
+  | "navigation"
+  | "list"
+  | "task"
+  | "inbox"
+  | "wiki"
+  | "projectsAgents";
+
 /**
  * The one list of keyboard shortcuts. Handlers, the `?` overlay, the command
  * palette and menu hints all read from here, so a key is defined once.
@@ -7,15 +18,8 @@
  */
 export type ShortcutDef = {
   keys: readonly string[];
-  label: string;
-  group:
-    | "Allgemein"
-    | "Navigation"
-    | "Liste"
-    | "Aufgabe"
-    | "Inbox"
-    | "Wiki"
-    | "Projekte und Agents";
+  label: PlainKey;
+  group: ShortcutGroup;
   /** Also fires while typing in an input. */
   inInputs?: boolean;
   /** Fires repeatedly while the key is held. */
@@ -25,150 +29,186 @@ export type ShortcutDef = {
 export const shortcuts = {
   palette: {
     keys: ["$mod+k"],
-    label: "Befehle und Suche",
-    group: "Allgemein",
+    label: "webKeyboard.commandsAndSearch",
+    group: "general",
     inInputs: true,
   },
-  newTask: { keys: ["c"], label: "Neue Aufgabe", group: "Allgemein" },
-  "idea.new": { keys: ["i"], label: "Idee festhalten", group: "Allgemein" },
-  search: { keys: ["[Shift]+/"], label: "Suchen", group: "Allgemein" },
-  help: { keys: ["[Shift]+?"], label: "Tastenkürzel", group: "Allgemein" },
-  undo: { keys: ["z"], label: "Rückgängig", group: "Allgemein" },
-  rail: { keys: ["["], label: "Seitenleiste ein/aus", group: "Allgemein" },
+  newTask: { keys: ["c"], label: "shell.newTask", group: "general" },
+  "idea.new": {
+    keys: ["i"],
+    label: "webKeyboard.captureIdea",
+    group: "general",
+  },
+  search: { keys: ["[Shift]+/"], label: "shell.search", group: "general" },
+  help: { keys: ["[Shift]+?"], label: "shell.shortcuts", group: "general" },
+  undo: { keys: ["$mod+z", "z"], label: "webUi.undo", group: "general" },
+  rail: { keys: ["["], label: "webKeyboard.railShort", group: "general" },
   close: {
     keys: ["Escape"],
-    label: "Schließen",
-    group: "Allgemein",
+    label: "common.close",
+    group: "general",
     inInputs: true,
   },
 
   "time.toggle": {
     keys: ["Shift+T"],
-    label: "Timer starten oder stoppen",
-    group: "Allgemein",
+    label: "webKeyboard.timerToggle",
+    group: "general",
   },
-  "nav.zeit": { keys: ["g z"], label: "Zeit", group: "Navigation" },
-  "nav.heute": { keys: ["g h"], label: "Heute", group: "Navigation" },
-  "nav.inbox": { keys: ["g i"], label: "Inbox", group: "Navigation" },
-  "nav.pinnwand": { keys: ["g n"], label: "Pinnwand", group: "Navigation" },
-  "nav.backlog": { keys: ["g b"], label: "Backlog", group: "Navigation" },
-  "nav.projekte": { keys: ["g p"], label: "Projekte", group: "Navigation" },
-  "nav.asse": { keys: ["g s"], label: "Asse", group: "Navigation" },
-  "nav.alle": { keys: ["g a"], label: "Alle", group: "Navigation" },
-  "nav.ideen": { keys: ["g d"], label: "Ideen", group: "Navigation" },
-  "nav.team": { keys: ["g t"], label: "Team", group: "Navigation" },
-  "nav.wiki": { keys: ["g w"], label: "Wiki", group: "Navigation" },
-  "nav.verlauf": { keys: ["g v"], label: "Verlauf", group: "Navigation" },
-  "nav.agents": { keys: ["g k"], label: "Agents", group: "Navigation" },
+  "nav.zeit": { keys: ["g z"], label: "nav.time", group: "navigation" },
+  "nav.heute": { keys: ["g h"], label: "nav.today", group: "navigation" },
+  "nav.inbox": { keys: ["g i"], label: "nav.inbox", group: "navigation" },
+  "nav.pinnwand": { keys: ["g n"], label: "nav.pinboard", group: "navigation" },
+  "nav.backlog": { keys: ["g b"], label: "nav.backlog", group: "navigation" },
+  "nav.projekte": { keys: ["g p"], label: "nav.projects", group: "navigation" },
+  "nav.asse": { keys: ["g s"], label: "nav.aces", group: "navigation" },
+  "nav.alle": { keys: ["g a"], label: "nav.all", group: "navigation" },
+  "nav.ideen": { keys: ["g d"], label: "nav.ideas", group: "navigation" },
+  "nav.team": { keys: ["g t"], label: "nav.team", group: "navigation" },
+  "nav.wiki": { keys: ["g w"], label: "nav.wiki", group: "navigation" },
+  "nav.verlauf": { keys: ["g v"], label: "nav.history", group: "navigation" },
+  "nav.agents": { keys: ["g k"], label: "nav.agents", group: "navigation" },
 
   "list.down": {
     keys: ["j", "ArrowDown"],
-    label: "Nächste Aufgabe",
-    group: "Liste",
+    label: "webKeyboard.nextTask",
+    group: "list",
     repeat: true,
   },
   "list.up": {
     keys: ["k", "ArrowUp"],
-    label: "Vorige Aufgabe",
-    group: "Liste",
+    label: "webKeyboard.prevTask",
+    group: "list",
     repeat: true,
   },
-  "list.open": { keys: ["Enter"], label: "Öffnen", group: "Liste" },
-  "list.left": { keys: ["ArrowLeft"], label: "Vorige Spalte", group: "Liste" },
+  "list.open": { keys: ["Enter"], label: "webKeyboard.open", group: "list" },
+  "list.left": {
+    keys: ["ArrowLeft"],
+    label: "webKeyboard.prevColumn",
+    group: "list",
+  },
   "list.right": {
     keys: ["ArrowRight"],
-    label: "Nächste Spalte",
-    group: "Liste",
+    label: "webKeyboard.nextColumn",
+    group: "list",
   },
 
-  "task.done": { keys: ["x"], label: "Erledigt", group: "Aufgabe" },
-  "task.start": { keys: ["s"], label: "Starten", group: "Aufgabe" },
-  "task.backlog": { keys: ["b"], label: "In den Backlog", group: "Aufgabe" },
-  "task.assign": { keys: ["a"], label: "Zuweisen", group: "Aufgabe" },
-  "task.priority": { keys: ["p"], label: "Priorität", group: "Aufgabe" },
-  "task.project": { keys: ["[Shift]+#"], label: "Projekt", group: "Aufgabe" },
-  "task.plan": { keys: ["d"], label: "Für Tag einplanen", group: "Aufgabe" },
-  "task.today": { keys: ["h"], label: "In Heute holen", group: "Aufgabe" },
-  "task.extend": { keys: ["v"], label: "Verlängern", group: "Aufgabe" },
-  "task.drop": { keys: ["w"], label: "Weg damit", group: "Aufgabe" },
+  "task.done": { keys: ["x"], label: "labels.statusDone", group: "task" },
+  "task.start": { keys: ["s"], label: "webTasks.start", group: "task" },
+  "task.backlog": { keys: ["b"], label: "webTasks.toBacklog", group: "task" },
+  "task.assign": { keys: ["a"], label: "webKeyboard.assign", group: "task" },
+  "task.priority": { keys: ["p"], label: "webViews.priority", group: "task" },
+  "task.project": {
+    keys: ["[Shift]+#"],
+    label: "labels.fieldProject",
+    group: "task",
+  },
+  "task.plan": {
+    keys: ["d"],
+    label: "webKeyboard.scheduleForDay",
+    group: "task",
+  },
+  "task.today": { keys: ["h"], label: "webTasks.moveToToday", group: "task" },
+  "task.extend": { keys: ["v"], label: "webKeyboard.extend", group: "task" },
+  "task.drop": { keys: ["w"], label: "webTasks.dropTask", group: "task" },
   "task.moveLeft": {
     keys: ["Shift+ArrowLeft"],
-    label: "In vorige Spalte",
-    group: "Aufgabe",
+    label: "webKeyboard.movePrevColumn",
+    group: "task",
   },
   "task.moveRight": {
     keys: ["Shift+ArrowRight"],
-    label: "In nächste Spalte",
-    group: "Aufgabe",
+    label: "webKeyboard.moveNextColumn",
+    group: "task",
   },
   "task.answer": {
     keys: ["1", "2", "3", "4"],
-    label: "Antwortoption wählen",
-    group: "Aufgabe",
+    label: "webKeyboard.pickAnswerOption",
+    group: "task",
   },
 
   "inbox.option": {
     keys: ["1", "2", "3", "4"],
-    label: "Option der Karte wählen",
-    group: "Inbox",
+    label: "webKeyboard.pickCardOption",
+    group: "inbox",
   },
   "inbox.decide": {
     keys: ["ArrowRight", "ArrowLeft"],
-    label: "Ja (→) oder Nein / nicht jetzt (←)",
-    group: "Inbox",
+    label: "webKeyboard.inboxDecide",
+    group: "inbox",
   },
   "inbox.move": {
     keys: ["ArrowDown", "j", "ArrowUp", "k"],
-    label: "Nächste / vorige Karte",
-    group: "Inbox",
+    label: "webKeyboard.inboxMove",
+    group: "inbox",
   },
   "inbox.card": {
     keys: ["Enter", "d", "r", "o"],
-    label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
-    group: "Inbox",
+    label: "webKeyboard.inboxCard",
+    group: "inbox",
   },
 
-  "alle.list": { keys: ["g l"], label: "Alle: Liste", group: "Navigation" },
-  "alle.board": { keys: ["g o"], label: "Alle: Board", group: "Navigation" },
-  "alle.table": { keys: ["g e"], label: "Alle: Tabelle", group: "Navigation" },
-  "alle.graph": { keys: ["g r"], label: "Alle: Graph", group: "Navigation" },
+  "alle.list": {
+    keys: ["g l"],
+    label: "webKeyboard.alleList",
+    group: "navigation",
+  },
+  "alle.board": {
+    keys: ["g o"],
+    label: "webKeyboard.alleBoard",
+    group: "navigation",
+  },
+  "alle.table": {
+    keys: ["g e"],
+    label: "webKeyboard.alleTable",
+    group: "navigation",
+  },
+  "alle.graph": {
+    keys: ["g r"],
+    label: "webKeyboard.alleGraph",
+    group: "navigation",
+  },
   "agent.new": {
     keys: ["n"],
-    label: "Neuer Agent (auf Agents)",
-    group: "Projekte und Agents",
+    label: "webKeyboard.newAgentHint",
+    group: "projectsAgents",
   },
 
   "project.new": {
     keys: ["Shift+N"],
-    label: "Neues Projekt (auf Projekte)",
-    group: "Projekte und Agents",
+    label: "webKeyboard.newProjectHint",
+    group: "projectsAgents",
   },
   "project.tab": {
     keys: ["1", "2", "3"],
-    label: "Aufgaben, Timeline, Graph",
-    group: "Liste",
+    label: "webKeyboard.projectTabs",
+    group: "list",
   },
   "timeline.zoomIn": {
     keys: ["[Shift]++", "="],
-    label: "Timeline genauer",
-    group: "Liste",
+    label: "webKeyboard.timelineZoomIn",
+    group: "list",
   },
-  "timeline.zoomOut": { keys: ["-"], label: "Timeline gröber", group: "Liste" },
+  "timeline.zoomOut": {
+    keys: ["-"],
+    label: "webKeyboard.timelineZoomOut",
+    group: "list",
+  },
 
   transcript: {
     keys: ["t"],
-    label: "Transkript ablegen",
-    group: "Allgemein",
+    label: "webKeyboard.dropTranscript",
+    group: "general",
   },
   "wiki.new": {
     keys: ["n"],
-    label: "Neue Seite (im Wiki)",
-    group: "Wiki",
+    label: "webKeyboard.newWikiPage",
+    group: "wiki",
   },
   "wiki.save": {
     keys: ["$mod+s"],
-    label: "Jetzt speichern",
-    group: "Wiki",
+    label: "webKeyboard.saveNow",
+    group: "wiki",
     inInputs: true,
   },
   "wiki.move": {
@@ -178,8 +218,8 @@ export const shortcuts = {
       "$mod+Shift+ArrowRight",
       "$mod+Shift+ArrowLeft",
     ],
-    label: "Seite im Baum verschieben, ein- oder ausrücken",
-    group: "Wiki",
+    label: "webKeyboard.wikiMove",
+    group: "wiki",
   },
 } as const satisfies Record<string, ShortcutDef>;
 
@@ -205,9 +245,52 @@ export function keyCaps(id: ShortcutId, mac: boolean): string[][] {
       const key = parts.pop() ?? "";
       const mods = parts
         .filter((part) => !part.startsWith("["))
+        // i18n-ignore: keycap label
         .map((part) => (part === "$mod" ? (mac ? "⌘" : "Ctrl") : part));
       const cap = names[key] ?? (key.length === 1 ? key.toUpperCase() : key);
       return [...mods, cap].join(mac ? "" : "+");
     }),
   );
+}
+
+/** Handle the platform Copy command for a selected task. Native copy events
+ * supply the writable clipboard for keyboard and browser-menu activation. */
+export function bindTaskCopy(
+  task: { num: number; title: string },
+  copied: () => void,
+) {
+  function copy(event: ClipboardEvent) {
+    if (
+      !event.clipboardData ||
+      event.defaultPrevented ||
+      window.getSelection()?.toString()
+    )
+      return;
+    if (
+      event.target instanceof HTMLElement &&
+      (event.target.isContentEditable ||
+        event.target.closest(
+          "input,textarea,select,[role=combobox],[role=menu]",
+        ))
+    )
+      return;
+    const url = new URL(location.href);
+    url.searchParams.set("t", String(task.num));
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.textContent = taskReference(task);
+    event.clipboardData.setData(
+      "text/plain",
+      `${link.textContent} ${link.href}`,
+    );
+    event.clipboardData.setData("text/html", link.outerHTML);
+    event.preventDefault();
+    copied();
+  }
+  document.addEventListener("copy", copy);
+  return () => document.removeEventListener("copy", copy);
+}
+
+export function taskReference(task: { num: number; title: string }) {
+  return `Z-${task.num} ${task.title}`;
 }

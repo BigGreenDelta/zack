@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { eq } from "drizzle-orm";
 import {
   extractBatches,
@@ -12,6 +13,8 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
+import { type VoiceFailure, voiceFailureText } from "../voice-failure.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
 
@@ -21,11 +24,10 @@ export const transcriberFor = (ctx: OpContext) =>
     ? createTranscriber(process.env)
     : ctx.transcriber;
 
-export const transcriptionUnavailable = "Transkription nicht eingerichtet.";
-const transcriptionFailed =
-  "Transkription fehlgeschlagen. Bitte erneut versuchen.";
-const summaryFailed =
-  "Aufgabentext konnte nicht erstellt werden. Bitte erneut versuchen.";
+export const transcriptionUnavailable = t(
+  "de",
+  "serverErrors.voiceUnavailable",
+);
 
 export async function processVoice(ctx: OpContext, source: Source) {
   async function save(
@@ -72,7 +74,12 @@ export async function processVoice(ctx: OpContext, source: Source) {
               body,
               updatedAt: now.toISOString(),
             });
-            await audit.flush("Aufgabentext aus Sprachnotiz erstellt.");
+            await audit.flush(
+              t(
+                await resolvedWorkspaceLanguage(db),
+                "serverErrors.auditVoiceTaskCreated",
+              ),
+            );
           }
         }
       }
@@ -88,7 +95,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
           task,
         );
       }
-      const meta = { ...current.meta };
+      const meta = { ...current.meta, ...patch.meta };
       if (patch.status && patch.status !== "processing")
         delete meta.processingStartedAt;
       await audit.update("source", current, { ...patch, meta });
@@ -103,13 +110,14 @@ export async function processVoice(ctx: OpContext, source: Source) {
     return events !== null;
   }
 
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   let { text } = source;
   if (!text) {
     const provider = transcriberFor(ctx);
     if (!provider) {
       await save(
         { status: "untranscribed", error: null },
-        transcriptionUnavailable,
+        t(wsLanguage, "serverErrors.voiceUnavailable"),
       );
       return;
     }
@@ -118,20 +126,35 @@ export async function processVoice(ctx: OpContext, source: Source) {
       text = (await provider.transcribe(file)).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
+      const reason = "transcription_failed";
+      const message = voiceFailureText(reason, wsLanguage);
       await save(
-        { status: "failed", error: transcriptionFailed },
-        transcriptionFailed,
+        {
+          status: "failed",
+          error: message,
+          meta: { voiceFailure: reason },
+        },
+        message,
       );
       return;
     }
-    if (!(await save({ text }, "Sprachnotiz transkribiert."))) return;
+    if (
+      !(await save(
+        { text },
+        t(wsLanguage, "serverErrors.auditVoiceTranscribed"),
+      ))
+    )
+      return;
   }
 
   if (
     source.meta?.generateTitle === false &&
     source.meta?.generateBody === false
   ) {
-    await save({ status: "ready", error: null }, "Sprachnotiz ausgewertet.");
+    await save(
+      { status: "ready", error: null },
+      t(wsLanguage, "serverErrors.auditVoiceProcessed"),
+    );
     return;
   }
 
@@ -142,6 +165,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
       {
         source: { ...source, text },
         uploader: ctx.actor.handle,
+        recipientLanguage: wsLanguage,
         projects: [],
         actors: [],
         openTasks: [],
@@ -167,10 +191,15 @@ export async function processVoice(ctx: OpContext, source: Source) {
     checkText(ctx, "body", body, true);
     generated = { title: first.title, body };
   } catch (error) {
-    const message =
-      error instanceof AiUnavailable ? error.message : summaryFailed;
+    const reason: VoiceFailure =
+      error instanceof AiUnavailable ? error.problem : "summary_failed";
+    const message = voiceFailureText(reason, wsLanguage);
     await save(
-      { status: "failed", error: message },
+      {
+        status: "failed",
+        error: message,
+        meta: { voiceFailure: reason },
+      },
       message,
       undefined,
       error instanceof AiUnavailable && error.persistent ? message : undefined,
@@ -179,7 +208,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
   }
   await save(
     { status: "ready", error: null },
-    "Sprachnotiz ausgewertet.",
+    t(wsLanguage, "serverErrors.auditVoiceProcessed"),
     generated,
   );
 }

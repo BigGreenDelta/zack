@@ -1,6 +1,12 @@
+import type { Language } from "@zack/i18n";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import {
+  formatAiDollars,
+  formatNoticeEntry,
+  type NoticeEntry,
+} from "../inbox-copy.ts";
 import type { AiJob, AiTier } from "./jobs.ts";
 import { workspaceSettings } from "./models.ts";
 import { noticeOwners } from "./notice.ts";
@@ -22,8 +28,8 @@ export function monthKey(now: Date) {
   }).format(now);
 }
 
-export function dollars(micros: number) {
-  return `${(micros / 1_000_000).toFixed(2).replace(".", ",")} $`;
+export function dollars(micros: number, language: Language = "de") {
+  return formatAiDollars(micros, language);
 }
 
 /** Spent in the month of `now` in micro-dollars, running calls at their upper bound. */
@@ -45,8 +51,15 @@ export async function spentThisMonth(db: Db, now: Date) {
 }
 
 /** For the owners' notice only; shared surfaces get a sentence without amounts. */
-export function budgetExhausted(spent: number, budgetCents: number) {
-  return `Das KI-Budget für diesen Monat ist aufgebraucht (${dollars(spent)} von ${dollars(budgetCents * 10_000)}). Der Inhaber kann es auf der Agents-Seite erhöhen.`;
+export function budgetExhausted(
+  spent: number,
+  budgetCents: number,
+  language: Language = "de",
+) {
+  return formatNoticeEntry(
+    { kind: "ai_budget_hard", spentMicros: spent, budgetCents },
+    language,
+  );
 }
 
 /** A reserved call. `at` fixes its month for settlement and notices. */
@@ -78,13 +91,23 @@ export async function reserve(
   },
 ): Promise<Reservation | { refused: string; at: Date }> {
   const outcome = await db.transaction(
-    async (tx): Promise<Reservation | { refused: string; at: Date }> => {
+    async (
+      tx,
+    ): Promise<
+      | Reservation
+      | { refused: string; at: Date; spent: number; budgetCents: number }
+    > => {
       await tx.execute(sql`select pg_advisory_xact_lock(60217010)`);
       const { aiBudgetCents } = await workspaceSettings(tx);
       const at = now ?? (await databaseNow(tx));
       const spent = await spentThisMonth(tx, at);
       if (spent + micros > aiBudgetCents * 10_000)
-        return { refused: budgetExhausted(spent, aiBudgetCents), at };
+        return {
+          refused: budgetExhausted(spent, aiBudgetCents),
+          at,
+          spent,
+          budgetCents: aiBudgetCents,
+        };
       const [row] = await tx
         .insert(s.aiUsage)
         .values({
@@ -100,7 +123,11 @@ export async function reserve(
     },
   );
   if ("refused" in outcome)
-    await tellOnce(db, outcome.at, "hard", outcome.refused);
+    await tellOnce(db, outcome.at, "hard", {
+      kind: "ai_budget_hard",
+      spentMicros: outcome.spent,
+      budgetCents: outcome.budgetCents,
+    });
   return outcome;
 }
 
@@ -154,12 +181,11 @@ export async function settle(
   const { aiBudgetCents } = await workspaceSettings(db);
   const spent = await spentThisMonth(db, reservation.at);
   if (aiBudgetCents > 0 && spent >= aiBudgetCents * 10_000 * softShare)
-    await tellOnce(
-      db,
-      reservation.at,
-      "soft",
-      `Zack hat diesen Monat ${dollars(spent)} von ${dollars(aiBudgetCents * 10_000)} KI-Budget verbraucht. Danach laufen Auswertungen ohne KI weiter.`,
-    );
+    await tellOnce(db, reservation.at, "soft", {
+      kind: "ai_budget_soft",
+      spentMicros: spent,
+      budgetCents: aiBudgetCents,
+    });
   return cost;
 }
 
@@ -200,7 +226,7 @@ async function tellOnce(
   db: Db,
   now: Date,
   kind: "soft" | "hard",
-  text: string,
+  notice: NoticeEntry,
 ) {
   const month = monthKey(now);
   const claimed = await db
@@ -215,7 +241,7 @@ async function tellOnce(
       ),
     )
     .returning({ id: s.workspaceSetting.id });
-  if (claimed.length) await noticeOwners(db, text, now);
+  if (claimed.length) await noticeOwners(db, notice, now);
 }
 
 /** This month's spend per job, most expensive first. */

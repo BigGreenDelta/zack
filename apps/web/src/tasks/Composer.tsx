@@ -819,14 +819,18 @@ function ComposerForm({
       ? projects.bySlug.get(final.project)?.tier
       : undefined;
     const trimmedBody = body.trim();
+    const dueTimeLabel = dueTime
+      ? t("webTasks.composerDueTime", { time: dueTime })
+      : null;
     const withTimeBody =
       dueTime &&
+      dueTimeLabel &&
       !canCreateRoutine &&
       !parsed.title.includes(dueTime) &&
       !trimmedBody.includes(dueTime)
         ? trimmedBody
-          ? `${dueTime} Uhr\n\n${trimmedBody}`
-          : `${dueTime} Uhr`
+          ? `${dueTimeLabel}\n\n${trimmedBody}`
+          : dueTimeLabel
         : trimmedBody || undefined;
 
     const sent = { title, body };
@@ -945,7 +949,12 @@ function ComposerForm({
       } else {
         // Newer text is in the fields: keep it, and keep the failed one to resend.
         setUnsent({ args, sent });
-        setError(`„${args.input.title}“ ist nicht gespeichert: ${reason}`);
+        setError(
+          t("webTasks.composerNotSaved", {
+            title: args.input.title,
+            reason,
+          }),
+        );
       }
       setCanRetry(true);
     }

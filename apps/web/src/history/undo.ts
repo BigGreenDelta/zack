@@ -1,4 +1,6 @@
 import type { OpInput } from "@zack/core";
+import { t } from "@zack/i18n";
+import { documentLanguage } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { toast, undoToast } from "../ui/Toast";
 
@@ -13,7 +15,8 @@ export async function revertLatest(
 ) {
   const events = await op("history.list", { ...filter, limit: 20 });
   const event = events.find((e) => e.op === opName);
-  if (!event) throw new Error("Nichts mehr rückgängig zu machen.");
+  // i18n-ignore: mapped through lib/errors.ts
+  if (!event) throw new Error("Nothing left to undo.");
   return op("history.revert", { id: event.id });
 }
 
@@ -30,9 +33,10 @@ export async function revertEvents(ids: string[]) {
  */
 export function offerUndo(message: string, undo: () => Promise<unknown>) {
   undoToast(message, () => {
+    const language = documentLanguage();
     undo().then(
-      () => toast("Rückgängig gemacht."),
-      (error) => toast.error(errorText(error)),
+      () => toast(t(language, "webHistory.revertedToast")),
+      (error) => toast.error(errorText(error, language)),
     );
   });
 }

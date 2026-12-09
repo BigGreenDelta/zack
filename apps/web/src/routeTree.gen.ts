@@ -18,6 +18,7 @@ import { Route as InstallDotps1RouteImport } from './routes/install[.]ps1'
 import { Route as InstallDotshRouteImport } from './routes/install[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ManifestDotwebmanifestRouteImport } from './routes/manifest[.]webmanifest'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as MeetingsSetupDotmdRouteImport } from './routes/meetings-setup[.]md'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
@@ -115,6 +116,11 @@ const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ManifestDotwebmanifestRoute = ManifestDotwebmanifestRouteImport.update({
+  id: '/manifest.webmanifest',
+  path: '/manifest.webmanifest',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpRoute = McpRouteImport.update({
@@ -403,6 +409,7 @@ export interface FileRoutesByFullPath {
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
+  '/manifest.webmanifest': typeof ManifestDotwebmanifestRoute
   '/mcp': typeof McpRouteWithChildren
   '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
@@ -466,6 +473,7 @@ export interface FileRoutesByTo {
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
+  '/manifest.webmanifest': typeof ManifestDotwebmanifestRoute
   '/mcp': typeof McpRouteWithChildren
   '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
@@ -532,6 +540,7 @@ export interface FileRoutesById {
   '/install.sh': typeof InstallDotshRoute
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
+  '/manifest.webmanifest': typeof ManifestDotwebmanifestRoute
   '/mcp': typeof McpRouteWithChildren
   '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
@@ -599,6 +608,7 @@ export interface FileRouteTypes {
     | '/install.sh'
     | '/llms.txt'
     | '/login'
+    | '/manifest.webmanifest'
     | '/mcp'
     | '/meetings-setup.md'
     | '/setup.md'
@@ -662,6 +672,7 @@ export interface FileRouteTypes {
     | '/install.sh'
     | '/llms.txt'
     | '/login'
+    | '/manifest.webmanifest'
     | '/mcp'
     | '/meetings-setup.md'
     | '/setup.md'
@@ -727,6 +738,7 @@ export interface FileRouteTypes {
     | '/install.sh'
     | '/llms.txt'
     | '/login'
+    | '/manifest.webmanifest'
     | '/mcp'
     | '/meetings-setup.md'
     | '/setup.md'
@@ -793,6 +805,7 @@ export interface RootRouteChildren {
   InstallDotshRoute: typeof InstallDotshRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
+  ManifestDotwebmanifestRoute: typeof ManifestDotwebmanifestRoute
   McpRoute: typeof McpRouteWithChildren
   MeetingsSetupDotmdRoute: typeof MeetingsSetupDotmdRoute
   SetupDotmdRoute: typeof SetupDotmdRoute
@@ -885,6 +898,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/manifest.webmanifest': {
+      id: '/manifest.webmanifest'
+      path: '/manifest.webmanifest'
+      fullPath: '/manifest.webmanifest'
+      preLoaderRoute: typeof ManifestDotwebmanifestRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp': {
@@ -1392,6 +1412,7 @@ const rootRouteChildren: RootRouteChildren = {
   InstallDotshRoute: InstallDotshRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
+  ManifestDotwebmanifestRoute: ManifestDotwebmanifestRoute,
   McpRoute: McpRouteWithChildren,
   MeetingsSetupDotmdRoute: MeetingsSetupDotmdRoute,
   SetupDotmdRoute: SetupDotmdRoute,

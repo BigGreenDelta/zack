@@ -16,6 +16,10 @@ export const statusKey: Record<Status, PlainKey> = {
   done: "labels.statusDone",
   trash: "labels.statusTrash",
 };
+export const statusShortKey: Record<Status, PlainKey> = {
+  ...statusKey,
+  review: "webTasks.statusReviewShort",
+};
 export const weightKey: Record<Weight, PlainKey> = {
   big: "labels.weightBig",
   hard: "labels.weightHard",
@@ -23,6 +27,11 @@ export const weightKey: Record<Weight, PlainKey> = {
 };
 export const weightHintKey: Record<Weight, PlainKey> = {
   big: "labels.weightBigHint",
+  hard: "labels.weightHardHint",
+  easy: "labels.weightEasyHint",
+};
+export const weightFilterHintKey: Record<Weight, PlainKey> = {
+  big: "webTasks.weightBigHintLegacy",
   hard: "labels.weightHardHint",
   easy: "labels.weightEasyHint",
 };

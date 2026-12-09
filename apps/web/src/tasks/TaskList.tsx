@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
@@ -74,7 +75,7 @@ type Ghost = { task: TaskCard; section: string; index: number };
  */
 export function TaskList({
   sections,
-  empty = "Nichts offen.",
+  empty,
   emptyHint,
   hideAssignee = false,
   hideProject = false,
@@ -111,6 +112,7 @@ export function TaskList({
   onSelectionFocused?: (num?: number) => void;
   onMoveSide?: (task: TaskCard, side: Side) => void;
 }) {
+  const t = useT();
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
@@ -250,11 +252,10 @@ export function TaskList({
       taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
     if (next?.type !== "task") return;
     setSelectedNum(next.task.num);
-    if (onMoveSide)
-      navigationFocus.current = focusRow(next.task.num)
-        ? undefined
-        : next.task.num;
-    else reveal(next.task.num);
+    navigationFocus.current = focusRow(next.task.num)
+      ? undefined
+      : next.task.num;
+    if (navigationFocus.current !== undefined) reveal(next.task.num);
   };
 
   const onOpen = useCallback(
@@ -348,7 +349,9 @@ export function TaskList({
   if (!items.length)
     return (
       <>
-        <EmptyState hint={emptyHint}>{empty}</EmptyState>
+        <EmptyState hint={emptyHint}>
+          {empty ?? t("webTasks.nothingOpen")}
+        </EmptyState>
         {footer}
       </>
     );
@@ -397,6 +400,7 @@ export function TaskList({
         )}
         onOpen={onOpen}
         onCheck={onCheck}
+        onBacklog={actions.toBacklog}
         onExtend={
           item.task.status === "backlog" && !item.task.dueOn
             ? (task) => void actions.extend(task)

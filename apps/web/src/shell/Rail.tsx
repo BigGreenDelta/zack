@@ -11,7 +11,8 @@ import {
 } from "../lib/desktop-release";
 import { openSettings } from "../settings/Settings";
 import { copyVersion } from "../settings/VersionLine";
-import { type Project, tierLabel, tiers } from "../tasks/model";
+import { tierKey } from "../tasks/labels";
+import { type Project, tiers } from "../tasks/model";
 import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -160,6 +161,7 @@ function useKnownProjects() {
  * each area folds (remembered per person, see `rail-tiers`).
  */
 function ProjectTree() {
+  const t = useT();
   const { tree } = useProjects();
   const me = useMe();
   const arrived = useKnownProjects();
@@ -178,7 +180,7 @@ function ProjectTree() {
         if (!roots.length) return null;
         const open = !closed.includes(tier);
         return (
-          <section key={tier} aria-label={tierLabel[tier]}>
+          <section key={tier} aria-label={t(tierKey[tier])}>
             <h3 className="mt-1.5">
               <button
                 type="button"
@@ -191,7 +193,7 @@ function ProjectTree() {
                   size={11}
                   className="-ml-1 shrink-0 rotate-90 transition-[rotate] duration-150"
                 />
-                {tierLabel[tier]}
+                {t(tierKey[tier])}
               </button>
             </h3>
             <ul data-tier-list={tier} className="flex flex-col">

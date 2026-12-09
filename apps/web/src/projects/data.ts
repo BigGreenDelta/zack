@@ -6,6 +6,7 @@ import {
 } from "@zack/core/project-identity";
 import { useMemo } from "react";
 import { revertEvents, useUndo } from "../history/undo";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { shellQueries } from "../shell/data";
 import type { Project, Side, Status, TaskCard, Tier } from "../tasks/model";
@@ -75,6 +76,8 @@ const projectsKey = shellQueries.projects.queryKey;
 
 /** Project writes with optimistic cache updates, rollback and undo. */
 export function useProjectActions() {
+  const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const offerUndo = useUndo();
 
@@ -176,7 +179,7 @@ export function useProjectActions() {
       setFocus: (project: Project, focus: Side | null) =>
         optimistic(patch(project.slug, { focus }), () =>
           op("project.update", { slug: project.slug, focus }),
-        ).catch((error) => toast.error(errorText(error))),
+        ).catch((error) => toast.error(errorText(error, language))),
       /** Rejects with the server error so the editor can show it inline. */
       setStatus: (project: Project, text: string, actorId: string) =>
         optimistic(
@@ -203,13 +206,16 @@ export function useProjectActions() {
         ).then(
           ({ events }) => {
             if (events.length)
-              offerUndo(`${project.name} wiederhergestellt`, async () => {
-                await revertEvents(events);
-                settle(true);
-              });
+              offerUndo(
+                t("webProjects.restored", { name: project.name }),
+                async () => {
+                  await revertEvents(events);
+                  settle(true);
+                },
+              );
           },
           (error) => {
-            toast.error(errorText(error));
+            toast.error(errorText(error, language));
             throw error;
           },
         ),
@@ -221,13 +227,16 @@ export function useProjectActions() {
         ).then(
           ({ events }) => {
             if (events.length)
-              offerUndo(`${project.name} liegt jetzt im Archiv`, async () => {
-                await revertEvents(events);
-                settle(true);
-              });
+              offerUndo(
+                t("webProjects.archivedToast", { name: project.name }),
+                async () => {
+                  await revertEvents(events);
+                  settle(true);
+                },
+              );
           },
-          (error) => toast.error(errorText(error)),
+          (error) => toast.error(errorText(error, language)),
         ),
     };
-  }, [client, offerUndo]);
+  }, [client, language, offerUndo, t]);
 }

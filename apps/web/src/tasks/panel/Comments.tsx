@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { useRef, useState } from "react";
-import { useT } from "../../i18n";
+import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors } from "../../shell/data";
 import { ActorName, Avatar } from "../../ui/Avatar";
@@ -17,22 +17,28 @@ export const commentsQuery = (num: number) =>
   opQuery("comment.list", { id: num });
 type Comment = OpOutput<"comment.list">[number];
 
-const kindText: Partial<Record<Comment["kind"], string>> = {
-  blocker: "Blocker",
-  answer: "Antwort",
+const kindKey: Partial<Record<Comment["kind"], PlainKey>> = {
+  blocker: "webTasks.commentBlocker",
+  answer: "webTasks.commentAnswer",
 };
 
 /** Pending agent edits on a task, applied or dismissed by a human. */
 export function Suggestions({ task }: { task: TaskDetail }) {
   const t = useT();
+  const language = useLanguage();
   const { data } = useQuery(commentsQuery(task.num));
   const actors = useActors();
   const client = useQueryClient();
   const resolve = useMutation({
     mutationFn: ({ id, apply }: { id: string; apply: boolean }) =>
       op(apply ? "suggestion.apply" : "suggestion.dismiss", { id }),
-    onSuccess: (_, { apply }) => toast(apply ? "Übernommen." : "Verworfen."),
-    onError: (error) => toast.error(errorText(error)),
+    onSuccess: (_, { apply }) =>
+      toast(
+        apply
+          ? t("webTasks.suggestionApplied")
+          : t("webTasks.suggestionDismissed"),
+      ),
+    onError: (error) => toast.error(errorText(error, language)),
     onSettled: () => {
       void client.invalidateQueries({ queryKey: opKey("comment.list") });
       void client.invalidateQueries({
@@ -46,7 +52,10 @@ export function Suggestions({ task }: { task: TaskDetail }) {
   );
   if (!open.length) return null;
   return (
-    <section aria-label="Vorschläge" className="flex flex-col gap-2">
+    <section
+      aria-label={t("webTasks.suggestionsAria")}
+      className="flex flex-col gap-2"
+    >
       {open.map((suggestion) => {
         const author = actors.byHandle.get(suggestion.author);
         return (
@@ -60,7 +69,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
               ) : (
                 suggestion.author
               )}
-              <span>schlägt eine Änderung vor</span>
+              <span>{t("webTasks.suggestsChange")}</span>
             </p>
             {suggestion.patch?.title !== undefined && (
               <div className="mt-2 space-y-0.5">
@@ -77,7 +86,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
             )}
             {suggestion.patch?.body !== undefined && (
               <p className="mt-1.5 text-meta whitespace-pre-wrap text-text-2">
-                {suggestion.patch.body || "Beschreibung leeren"}
+                {suggestion.patch.body || t("webTasks.clearDescription")}
               </p>
             )}
             {suggestion.patch?.side && (
@@ -99,7 +108,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
                   resolve.mutate({ id: suggestion.id, apply: true })
                 }
               >
-                Übernehmen
+                {t("webTasks.apply")}
               </Button>
               <Button
                 size="sm"
@@ -110,7 +119,7 @@ export function Suggestions({ task }: { task: TaskDetail }) {
                   resolve.mutate({ id: suggestion.id, apply: false })
                 }
               >
-                Verwerfen
+                {t("webTasks.discard")}
               </Button>
             </div>
           </div>
@@ -122,6 +131,8 @@ export function Suggestions({ task }: { task: TaskDetail }) {
 
 /** Comments, oldest first, filterable by author (avatar toggles). */
 export function Comments({ task }: { task: TaskDetail }) {
+  const t = useT();
+  const language = useLanguage();
   const { data } = useQuery(commentsQuery(task.num));
   const actors = useActors();
   const [only, setOnly] = useState<string | null>(null);
@@ -139,14 +150,14 @@ export function Comments({ task }: { task: TaskDetail }) {
           id="comments-heading"
           className="text-meta font-semibold text-text-2"
         >
-          Kommentare{" "}
+          {t("webTasks.commentsHeading")}{" "}
           <span className="tabular font-normal text-text-3">
             {comments.length}
           </span>
         </h3>
         {authors.length > 1 && (
           <fieldset className="ml-auto flex items-center gap-1">
-            <legend className="sr-only">Nach Person filtern</legend>
+            <legend className="sr-only">{t("webTasks.filterByPerson")}</legend>
             {authors.map((handle) => {
               const actor = actors.byHandle.get(handle);
               const active = only === handle;
@@ -155,7 +166,9 @@ export function Comments({ task }: { task: TaskDetail }) {
                   key={handle}
                   type="button"
                   aria-pressed={active}
-                  title={`Nur ${actor.kind === "agent" ? actor.handle : actor.name}`}
+                  title={t("webTasks.onlyPerson", {
+                    name: actor.kind === "agent" ? actor.handle : actor.name,
+                  })}
                   onClick={() => setOnly(active ? null : handle)}
                   className={cx(
                     "press rounded-full p-0.5 outline-none transition-opacity duration-150 focus-visible:outline-solid",
@@ -174,6 +187,7 @@ export function Comments({ task }: { task: TaskDetail }) {
         {shown.map((comment) => {
           const author = actors.byHandle.get(comment.author);
           const agent = comment.actorKind === "agent";
+          const kindLabelKey = kindKey[comment.kind];
           return (
             <li key={comment.id} className="flex gap-3">
               {author && <Avatar actor={author} size="md" className="mt-0.5" />}
@@ -187,20 +201,20 @@ export function Comments({ task }: { task: TaskDetail }) {
                   ) : (
                     <span>{comment.author}</span>
                   )}
-                  {kindText[comment.kind] && (
+                  {kindLabelKey && (
                     <span
                       className={
                         comment.kind === "blocker" ? "text-warn" : "text-text-2"
                       }
                     >
-                      {kindText[comment.kind]}
+                      {t(kindLabelKey)}
                     </span>
                   )}
                   <time
                     dateTime={comment.createdAt}
                     className="text-[12px] text-text-3"
                   >
-                    {timeAgo(comment.createdAt)}
+                    {timeAgo(comment.createdAt, undefined, language)}
                   </time>
                 </p>
                 <p
@@ -232,11 +246,13 @@ export const composerId = "task-composer";
  */
 export function CommentComposer({
   num,
-  placeholder = "Kommentar schreiben",
+  placeholder,
 }: {
   num: number;
   placeholder?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -245,7 +261,7 @@ export function CommentComposer({
     mutationFn: (body: string) => op("comment.add", { id: num, text: body }),
     onError: (failure, body) => {
       setText((current) => (current.trim() ? `${body}\n${current}` : body));
-      setError(errorText(failure));
+      setError(errorText(failure, language));
     },
     onSettled: () =>
       client.invalidateQueries({ queryKey: opKey("comment.list") }),
@@ -270,9 +286,9 @@ export function CommentComposer({
           bare
           ref={field}
           id={composerId}
-          aria-label="Kommentar"
+          aria-label={t("webTasks.commentLabel")}
           aria-invalid={!!error}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t("webTasks.writeComment")}
           value={text}
           onChange={(event) => {
             setText(event.target.value);
@@ -296,8 +312,8 @@ export function CommentComposer({
             type="submit"
             size="sm"
             data-sound="press"
-            aria-label="Senden"
-            title="Senden (Enter) · neue Zeile mit Shift+Enter"
+            aria-label={t("webTasks.send")}
+            title={t("webTasks.sendHint")}
             className="max-sm:size-11 pointer-coarse:size-11"
           >
             <IconArrowUp size={16} />

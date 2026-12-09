@@ -1,6 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { formatDate, type Translate, t as translate } from "@zack/i18n";
 import { useMemo } from "react";
 import { RoutinesPage } from "../../asse/Routines";
+import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
@@ -28,7 +30,11 @@ export const Route = createFileRoute("/_app/")({
     search.routinen === true ? { routinen: true } : {},
   loader: ({ context }) =>
     context.queryClient.query(opQuery("task.list", heute)),
-  head: () => ({ meta: [{ title: "Heute · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webRoutes.todayPageTitle") },
+    ],
+  }),
   component: Heute,
 });
 
@@ -39,28 +45,32 @@ const started = (a: TaskCard, b: TaskCard) =>
  * My list: high priority on top, then today, then yesterday's carry-over,
  * then drafts waiting for me (dashed).
  */
-function heuteSections(tasks: TaskCard[], today: string): TaskSection[] {
-  const drafts = tasks.filter((t) => t.status === "draft");
-  const real = tasks.filter((t) => t.status !== "draft");
-  const high = real.filter((t) => t.priority === "high");
-  const rest = real.filter((t) => t.priority !== "high");
-  const carry = rest.filter((t) => t.plannedOn && t.plannedOn < today);
-  const now = rest.filter((t) => !carry.includes(t));
+function heuteSections(
+  tasks: TaskCard[],
+  today: string,
+  t: Translate,
+): TaskSection[] {
+  const drafts = tasks.filter((item) => item.status === "draft");
+  const real = tasks.filter((item) => item.status !== "draft");
+  const high = real.filter((item) => item.priority === "high");
+  const rest = real.filter((item) => item.priority !== "high");
+  const carry = rest.filter((item) => item.plannedOn && item.plannedOn < today);
+  const now = rest.filter((item) => !carry.includes(item));
   return [
     { id: "high", tasks: [...high].sort(started) },
     { id: "today", tasks: [...now].sort(started) },
-    { id: "carry", label: "Von gestern", tasks: [...carry].sort(started) },
-    { id: "drafts", label: "Entwürfe, warten auf dich", tasks: drafts },
+    {
+      id: "carry",
+      label: t("webRoutes.todayCarryOver"),
+      tasks: [...carry].sort(started),
+    },
+    { id: "drafts", label: t("webRoutes.todayDrafts"), tasks: drafts },
   ];
 }
 
-const longDate = new Intl.DateTimeFormat("de-DE", {
-  weekday: "long",
-  day: "numeric",
-  month: "long",
-});
-
 function Heute() {
+  const t = useT();
+  const language = useLanguage();
   const { routinen } = Route.useSearch();
   const openTask = useOpenTask();
   const today = isoDate(new Date());
@@ -70,15 +80,18 @@ function Heute() {
     () => all.filter((task) => !plannedLater(task, today)),
     [all, today],
   );
-  const sections = useMemo(() => heuteSections(tasks, today), [tasks, today]);
+  const sections = useMemo(
+    () => heuteSections(tasks, today, t),
+    [tasks, today, t],
+  );
   const open = useMemo(
-    () => tasks.filter((t) => t.status !== "draft"),
+    () => tasks.filter((task) => task.status !== "draft"),
     [tasks],
   );
   return (
     <PageColumn>
       <PageHeader
-        title="Heute"
+        title={t("nav.today")}
         actions={
           <Link
             to="/"
@@ -88,12 +101,18 @@ function Heute() {
             })}
             className="text-meta text-text-2"
           >
-            {routinen ? "Zu Heute" : "Routinen"}
+            {routinen ? t("shell.goToday") : t("webRoutes.todayRoutines")}
           </Link>
         }
         meta={
           // Server and browser may sit in different time zones around midnight.
-          <time suppressHydrationWarning>{longDate.format(new Date())}</time>
+          <time suppressHydrationWarning>
+            {formatDate(language, new Date(), {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+            })}
+          </time>
         }
         aside={
           <div className="flex flex-wrap items-center gap-3">
@@ -112,8 +131,8 @@ function Heute() {
           <TaskList
             sections={sections}
             hideAssignee
-            empty="Nichts offen für heute."
-            emptyHint="Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
+            empty={t("webRoutes.todayEmpty")}
+            emptyHint={t("webRoutes.todayEmptyHint")}
           />
         </>
       )}

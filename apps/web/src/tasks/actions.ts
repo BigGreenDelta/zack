@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useMemo } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opKey, opWithEvents } from "../lib/api";
 import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
@@ -46,6 +47,8 @@ type Run = <N extends OpName>(args: {
  * an undo toast and `undo()` (also bound to `Z`) through `history.revert`.
  */
 export function useTaskActions() {
+  const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const me = useMe();
   const mutation = useMutation({
@@ -82,11 +85,11 @@ export function useTaskActions() {
       try {
         for (const id of [...entry.events].reverse())
           await mutateAsync({ name: "history.revert", input: { id } });
-        toast("Rückgängig gemacht.");
+        toast(t("webTasks.undone"));
         return true;
       } catch (error) {
         playSound("error");
-        toast.error(errorText(error));
+        toast.error(errorText(error, language));
         return false;
       } finally {
         refresh(entry.num);
@@ -124,7 +127,7 @@ export function useTaskActions() {
         restore();
         if (!inline) {
           playSound("error");
-          toast.error(errorText(error));
+          toast.error(errorText(error, language));
         }
         throw error;
       } finally {
@@ -132,8 +135,11 @@ export function useTaskActions() {
           const entry: UndoEntry = { num: task?.num, events, tag };
           undoStack.push(entry);
           // A later step failed: the earlier writes stand and can be undone.
+          const baseLabel = failed
+            ? t("webTasks.partialUndo", { label: undoLabel })
+            : undoLabel;
           entry.toastId = undoToast(
-            `${failed ? "Nur teilweise · " : ""}${undoLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
+            `${baseLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
             () => void undoEntry(entry),
           );
         }
@@ -155,7 +161,7 @@ export function useTaskActions() {
           patch: { status },
           undoLabel:
             status === "done" && timer?.task?.num === task.num
-              ? `${label} · Timer gestoppt`
+              ? t("webTasks.timerStopped", { label })
               : label,
         }).then((data) => {
           if (status === "done" && task.status !== "done") completeTick();
@@ -196,15 +202,15 @@ export function useTaskActions() {
                 client.getQueryData<
                   import("@zack/core").OpOutput<"time.status">
                 >(opKey("time.status", {}))?.entry?.task?.num === task.num
-                  ? "Freigegeben · Timer gestoppt"
-                  : "Freigegeben",
+                  ? t("webTasks.approvedTimerStopped")
+                  : t("webTasks.approved"),
             }).then((data) => {
               completeTick();
               return data;
             }),
           );
         }
-        return setStatus(task, "done", "Erledigt");
+        return setStatus(task, "done", t("labels.statusDone"));
       },
       plan: (task: TaskRef, on: string | null) =>
         quiet(
@@ -222,8 +228,10 @@ export function useTaskActions() {
               ...(on ? { expiresAt: null } : {}),
             },
             undoLabel: on
-              ? `Eingeplant für ${dueLabel(on)}`
-              : "Tagesplanung entfernt",
+              ? t("webTasks.plannedFor", {
+                  date: dueLabel(on, undefined, language),
+                })
+              : t("webTasks.planCleared"),
           }),
         ),
       extend: (
@@ -240,7 +248,7 @@ export function useTaskActions() {
             name: "task.extend",
             input: { id: task.num },
             patch: { expiresAt: nextExpiry },
-            undoLabel: "7 Tage behalten",
+            undoLabel: t("webTasks.keepSevenDays"),
           }),
         );
       },
@@ -255,7 +263,7 @@ export function useTaskActions() {
           name: "task.restore",
           input: { id: task.num, ...(reason ? { reason } : {}), status },
           patch: { status },
-          undoLabel: "Zurückgeholt",
+          undoLabel: t("webTasks.restored"),
         }),
       claim: (task: TaskRef) =>
         quiet(
@@ -264,7 +272,7 @@ export function useTaskActions() {
             name: "task.claim",
             input: { id: task.num },
             patch: { assignee: me.handle, status: "doing" },
-            undoLabel: "Aufgabe genommen",
+            undoLabel: t("webTasks.claimed"),
           }),
         ),
       release: (task: TaskRef) =>
@@ -274,17 +282,18 @@ export function useTaskActions() {
             name: "task.release",
             input: { id: task.num },
             patch: { assignee: null, status: "todo" },
-            undoLabel: "Zurück an die Pinnwand",
+            undoLabel: t("webTasks.backToPinboard"),
           }),
         ),
       /** Starts a task, or puts a started one back to open. */
       toggleStart: (task: TaskRef) =>
         task.status === "doing"
-          ? setStatus(task, "todo", "Pausiert")
-          : setStatus(task, "doing", "Gestartet"),
+          ? setStatus(task, "todo", t("webTasks.paused"))
+          : setStatus(task, "doing", t("webTasks.started")),
       toBacklog: (task: TaskRef) =>
-        setStatus(task, "backlog", "In den Backlog"),
-      toTrash: (task: TaskRef) => setStatus(task, "trash", "In den Papierkorb"),
+        setStatus(task, "backlog", t("webTasks.toBacklog")),
+      toTrash: (task: TaskRef) =>
+        setStatus(task, "trash", t("webTasks.toTrash")),
       approve: (task: TaskRef) =>
         quiet(
           run({
@@ -297,8 +306,8 @@ export function useTaskActions() {
               client.getQueryData<import("@zack/core").OpOutput<"time.status">>(
                 opKey("time.status", {}),
               )?.entry?.task?.num === task.num
-                ? "Freigegeben · Timer gestoppt"
-                : "Freigegeben",
+                ? t("webTasks.approvedTimerStopped")
+                : t("webTasks.approved"),
           }).then((data) => {
             if (task.status === "review") completeTick();
             return data;
@@ -311,7 +320,10 @@ export function useTaskActions() {
             name: "task.reject",
             input: { id: task.num, reason },
             patch: { status: task.status === "draft" ? "trash" : "todo" },
-            undoLabel: task.status === "draft" ? "Verworfen" : "Zurückgegeben",
+            undoLabel:
+              task.status === "draft"
+                ? t("webTasks.discarded")
+                : t("webTasks.handedBack"),
           }),
         ),
       assign: (task: TaskRef, assignee: string | null) =>
@@ -322,8 +334,8 @@ export function useTaskActions() {
             input: { id: task.num, assignee },
             patch: { assignee },
             undoLabel: assignee
-              ? `Zugewiesen an @${assignee}`
-              : "Zuweisung entfernt",
+              ? t("webTasks.assignedTo", { handle: assignee })
+              : t("webTasks.unassignedToast"),
           }),
         ),
       /** Edits fields. Rejects with the server error so editors can show it inline. */
@@ -349,7 +361,7 @@ export function useTaskActions() {
           name: "task.block",
           input: { id: task.num, text },
           patch: { blocker: text },
-          undoLabel: "Blocker gesetzt",
+          undoLabel: t("webTasks.blockerSet"),
           inline: true,
         }),
       unblock: (task: TaskRef) =>
@@ -359,7 +371,7 @@ export function useTaskActions() {
             name: "task.unblock",
             input: { id: task.num },
             patch: { blocker: null },
-            undoLabel: "Blocker aufgehoben",
+            undoLabel: t("webTasks.blockerCleared"),
           }),
         ),
       answer: (task: TaskRef, answer: string | string[]) =>
@@ -373,17 +385,17 @@ export function useTaskActions() {
             patch: {
               answer: Array.isArray(answer) ? answer.join(" · ") : answer,
             },
-            undoLabel: "Beantwortet",
+            undoLabel: t("webTasks.answered"),
           }),
         ),
       /** Reverts the most recent undoable action. */
       undo: () => {
         const entry = undoStack.at(-1);
         if (entry) void undoEntry(entry);
-        else toast("Nichts zum Rückgängigmachen.");
+        else toast(t("webTasks.nothingToUndo"));
       },
     };
-  }, [client, me.handle, mutateAsync]);
+  }, [client, language, me.handle, mutateAsync, t]);
 }
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
