@@ -44,6 +44,7 @@ import {
   localDate,
   monday,
   plusDays,
+  rangePrefill,
   type Timesheet,
   weekdayLabel,
   weekLabels,
@@ -564,7 +565,7 @@ function HandIn({
     (date, i) =>
       sheet.capacitySeconds[i] > 0 && !sheet.dayTotals[i] && date < today,
   );
-  const label = `KW ${weekNumber(candidate)}`;
+  const label = t("webTime.calendarWeek", { week: weekNumber(candidate) });
   return (
     <section
       aria-label={t("webTime.wocheEinreichen")}
@@ -900,8 +901,12 @@ function DayList({
             </Button>
           )}
           <span className="font-mono text-meta tabular-nums text-text-2">
-            {duration(total)}
-            {target > 0 && ` von ${duration(target)}`}
+            {target > 0
+              ? t("webTime.timeOfTarget", {
+                  total: duration(total),
+                  target: duration(target),
+                })
+              : duration(total)}
           </span>
         </div>
       </div>
@@ -925,7 +930,9 @@ function DayList({
               }),
             )
           }
-          fill={() => fill(day === today ? "" : "9 bis 17 ")}
+          fill={() =>
+            fill(day === today ? "" : rangePrefill("9", "17", language))
+          }
           busy={busy}
         />
       ) : (
@@ -993,7 +1000,7 @@ function DayList({
                       size="sm"
                       variant="ghost"
                       onClick={() =>
-                        fill(`${at(row.start)} bis ${at(row.end)} `)
+                        fill(rangePrefill(at(row.start), at(row.end), language))
                       }
                     >
                       {t("webTime.fuellen")}
@@ -1021,7 +1028,7 @@ function DayList({
               <EntryRow
                 key={entry.id}
                 entry={entry}
-                time={`${at(row.start)}–${running && row.end === now ? "jetzt" : at(row.end)}`}
+                time={`${at(row.start)}–${running && row.end === now ? t("webTime.now") : at(row.end)}`}
                 seconds={(row.end - row.start) / 1000}
                 since={
                   Date.parse(entry.startedAt) < dayStart
@@ -1327,7 +1334,9 @@ function SuggestionRow({
             hue={item.project ? projects.hue(item.project.slug) : undefined}
           />
           <span className="truncate text-body text-text-2">
-            {item.description}
+            {item.sourceKind === "agent_run" && item.task
+              ? t("webTime.signalAgentDescription", { title: item.task.title })
+              : item.description}
           </span>
         </span>
         <span className="mt-0.5 block truncate pl-[18px] text-meta text-text-3">

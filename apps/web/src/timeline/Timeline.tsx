@@ -585,13 +585,16 @@ export function Timeline({
       };
       try {
         await op("timeline.remove", { id: entry.id });
-        offerUndo(`„${entry.title}“ entfernt`, async () => {
-          await revertLatest(
-            { entity: "timeline", entityId: entry.id },
-            "timeline.remove",
-          );
-          refresh();
-        });
+        offerUndo(
+          t("webTimeline.entryRemoved", { title: entry.title }),
+          async () => {
+            await revertLatest(
+              { entity: "timeline", entityId: entry.id },
+              "timeline.remove",
+            );
+            refresh();
+          },
+        );
       } catch (error) {
         client.setQueryData(entryKey, before);
         toast.error(errorText(error));
@@ -599,7 +602,7 @@ export function Timeline({
         refresh();
       }
     },
-    [client, offerUndo, project.slug],
+    [client, offerUndo, project.slug, t],
   );
 
   useShortcut("close", () => setExpanded(null), { enabled: expanded !== null });

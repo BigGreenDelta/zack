@@ -10,6 +10,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { Textarea } from "../ui/Input";
 import { IconCheck } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { displayDocTitle } from "./model";
 
 export function ImportReview() {
   const language = useLanguage();
@@ -152,7 +153,7 @@ export function ImportReview() {
                     params={{ slug: page.slug }}
                     className="truncate text-title font-semibold text-text hover-fine:underline"
                   >
-                    {page.title}
+                    {displayDocTitle(page, t)}
                   </Link>
                   {page.draft && (
                     <Chip tone="draft">{t("webWiki.neuerEntwurf")}</Chip>
@@ -181,7 +182,7 @@ export function ImportReview() {
                               decision: "accept_all",
                             }),
                           t("webWiki.pageImportAccepted", {
-                            title: page.title,
+                            title: displayDocTitle(page, t),
                           }),
                         )
                       }
@@ -201,7 +202,9 @@ export function ImportReview() {
                               doc: page.slug,
                               decision: "reject_all",
                             }),
-                          `Alle Einträge für „${page.title}“ verworfen.`,
+                          t("webWiki.allImportsRejected", {
+                            title: displayDocTitle(page, t),
+                          }),
                         )
                       }
                     >
@@ -333,7 +336,7 @@ export function ImportReview() {
 
                           {entry.quote && (
                             <blockquote className="mt-1 border-l-2 border-line-strong pl-2.5 text-meta italic text-text-2">
-                              „{entry.quote}“
+                              {t("webWiki.sourceQuote", { quote: entry.quote })}
                             </blockquote>
                           )}
                         </div>

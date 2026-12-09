@@ -132,15 +132,24 @@ export function KeySheet({
               {entry.version > 0 && entry.changedAt && (
                 <span suppressHydrationWarning>
                   {" "}
-                  {t("webKeys.wert2")}{" "}
-                  {entry.version > 1 ? t("webKeys.geaendert") : "gespeichert"}{" "}
-                  {ago(entry.changedAt, language)}
+                  {t(
+                    entry.version > 1
+                      ? "webKeys.valueChanged"
+                      : "webKeys.valueSaved",
+                    {
+                      when: ago(entry.changedAt, language),
+                    },
+                  )}
                 </span>
               )}
               {entry.services.length > 0 && (
                 <span>
                   {" "}
-                  {t("webKeys.auch", { join: entry.services.join("“, „") })}
+                  {t("webKeys.auch", {
+                    join: entry.services
+                      .map((service) => t("webKeys.quotedAlias", { service }))
+                      .join(", "),
+                  })}
                 </span>
               )}
             </p>
@@ -231,7 +240,7 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
       toast(
         "version" in saved
           ? t("webKeys.neuerWertFuerGespeichert", { name })
-          : `${name} gespeichert.`,
+          : t("webKeys.keySaved", { name }),
       );
       void refresh();
     } catch (failure) {
@@ -412,7 +421,7 @@ function Access({
     {
       key: "owner",
       label: personName(bundle.owner, me, language),
-      note: "verantwortlich",
+      note: t("webKeys.responsible"),
     },
     ...bundle.access.people
       .filter((p) => p.id !== bundle.owner.id)

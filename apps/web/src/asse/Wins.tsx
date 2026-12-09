@@ -51,7 +51,9 @@ export function WinCard({
       {quote ? (
         <>
           <blockquote className={expanded ? undefined : "max-sm:line-clamp-3"}>
-            „{win.sentence.replace(/^[„“"»]|[“”"«]$/g, "")}“
+            {t("webAsse.winQuote", {
+              quote: win.sentence.replace(/^[„“"»]|[“”"«]$/g, ""),
+            })}
           </blockquote>
           <button
             className="press min-h-11 text-meta sm:hidden"

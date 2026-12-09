@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { durationSeconds } from "@zack/core/duration";
+import { phraseWords } from "@zack/core/phrase";
 import {
   formatDate,
   formatMoney,
@@ -14,6 +15,11 @@ export type Timesheet = OpOutput<"time.week">;
 export type TimeSettings = OpOutput<"time.settings">;
 export type Finding = OpOutput<"time.audit">["findings"][number];
 export type Range = { from: string; to: string };
+
+/** A range the localized quick-entry input can parse back. */
+export function rangePrefill(start: string, end: string, language: Language) {
+  return `${start} ${phraseWords[language].to[0]} ${end} `;
+}
 
 export const defaultZone = "Europe/Berlin";
 const dateFormatter = new Map<string, Intl.DateTimeFormat>();
@@ -233,7 +239,10 @@ export function findingText(
       return t("webTime.derTimerLaeuftSeit", { time });
     case "missing_day":
       return t("webTime.keineZeitErfasstAm", {
-        value: date ? dayLabel(date, false, language) : t("webTime.workday"),
+        value:
+          date && language === "en"
+            ? dayLabel(date, false, language)
+            : (date ?? t("webTime.workday")),
       });
     case "long_day":
       return t("webTime.auditLongDay", { time });
@@ -259,7 +268,9 @@ export function findingText(
         invoiceRef: numbers.invoiceRef,
       });
     case "duplicate":
-      return t("webTime.auditIdenticalEntries", { count: numbers.count });
+      return t("webTime.auditIdenticalEntries", {
+        count: Number(numbers.count),
+      });
     case "weekend":
       return t("webTime.auditWeekend", { time });
     case "task_over_weight":

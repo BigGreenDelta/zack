@@ -1,3 +1,4 @@
+import { t as message } from "@zack/i18n";
 import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
@@ -36,9 +37,11 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
       {
         slug: pb.slug,
         newSlug,
-        name: t("webIdeas.templateCopyName", { name: pb.name }),
+        name: message("de", "webIdeas.templateCopyName", { name: pb.name }),
       },
-      t("webIdeas.vorlageKopiert", { name: pb.name }),
+      t("webIdeas.vorlageKopiert", {
+        name: localizePlaybook(pb, language).name,
+      }),
     );
     if (created) setEditing(created);
   }
@@ -71,9 +74,9 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
         </EmptyState>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {playbooks
-            .map((playbook) => localizePlaybook(playbook, language))
-            .map((pb) => (
+          {playbooks.map((original) => {
+            const pb = localizePlaybook(original, language);
+            return (
               <article
                 key={pb.id}
                 id={`playbook-${pb.slug}`}
@@ -107,12 +110,12 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
                       {
                         label: t("webIdeas.kopieren"),
                         icon: <IconCopy size={14} />,
-                        onSelect: () => void copyPlaybook(pb),
+                        onSelect: () => void copyPlaybook(original),
                       },
                       {
                         label: t("webIdeas.bearbeiten"),
                         icon: <IconPencil size={14} />,
-                        onSelect: () => setEditing(pb),
+                        onSelect: () => setEditing(original),
                       },
                     ]}
                   />
@@ -165,7 +168,8 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
                   </div>
                 </Fold>
               </article>
-            ))}
+            );
+          })}
         </div>
       )}
 
@@ -177,7 +181,9 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
         title={
           editing === "new"
             ? t("webIdeas.neueVorlageAnlegen")
-            : t("webIdeas.vorlageBearbeiten", { value: editing?.name ?? "" })
+            : t("webIdeas.vorlageBearbeiten", {
+                value: editing ? localizePlaybook(editing, language).name : "",
+              })
         }
         className="sm:w-[min(680px,calc(100vw-32px))]"
       >
@@ -205,7 +211,7 @@ function PlaybookEditor({
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [whenToUse, setWhenToUse] = useState(initial?.whenToUse ?? "");
   const [hypothesisTemplate, setHypothesisTemplate] = useState(
-    initial?.hypothesisTemplate ?? t("webIdeas.mindestensXVonY"),
+    initial?.hypothesisTemplate ?? message("de", "webIdeas.mindestensXVonY"),
   );
   const [metric, setMetric] = useState(initial?.metric ?? "");
   const [defaultThreshold, setDefaultThreshold] = useState(
@@ -215,14 +221,14 @@ function PlaybookEditor({
     initial?.typicalDurationDays ?? 7,
   );
   const [durationLabel, setDurationLabel] = useState(
-    initial?.durationLabel ?? t("webIdeas.defaultTemplateDuration"),
+    initial?.durationLabel ?? message("de", "webIdeas.defaultTemplateDuration"),
   );
   const [notice, setNotice] = useState(initial?.notice ?? "");
   const [steps, setSteps] = useState<(StepDraft & { _id: string })[]>(() =>
     (
       initial?.steps ?? [
         {
-          title: t("webIdeas.ersterSchritt"),
+          title: message("de", "webIdeas.ersterSchritt"),
           body: "",
           weight: "easy" as const,
           defaultAssignee: "agent" as const,
@@ -267,7 +273,9 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              t("webIdeas.templateDuration", { days: typicalDurationDays }),
+              message("de", "webIdeas.templateDuration", {
+                days: typicalDurationDays,
+              }),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },
@@ -297,7 +305,9 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              t("webIdeas.templateDuration", { days: typicalDurationDays }),
+              message("de", "webIdeas.templateDuration", {
+                days: typicalDurationDays,
+              }),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },

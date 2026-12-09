@@ -2,11 +2,12 @@ import type { OpOutput } from "@zack/core";
 import {
   formatClock,
   formatDayMonth,
+  formatDayMonthYear,
   formatWeekday,
   type Language,
 } from "@zack/i18n";
 import type { ReactNode } from "react";
-import { type PlainKey, useFormat, useT } from "../i18n";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { toDate } from "../projects/time";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -23,10 +24,22 @@ export const providerName = {
   slack: "webMeetings.slackHuddle",
 } as const;
 
+function shortMeetingDate(value: string | Date, language: Language) {
+  const date =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? new Date(`${value}T00:00:00`)
+      : toDate(value);
+  const format =
+    date.getFullYear() === new Date().getFullYear()
+      ? formatDayMonth
+      : formatDayMonthYear;
+  return format(language, date);
+}
+
 /** "Di., 8. Dez., 10:00" */
 export function when(at: string, language: Language) {
   const date = toDate(at);
-  return `${formatWeekday(language, date)}, ${formatDayMonth(language, date)}, ${formatClock(language, date)}`;
+  return `${formatWeekday(language, date)}, ${shortMeetingDate(date, language)}, ${formatClock(language, date)}`;
 }
 
 export function Section({
@@ -112,7 +125,7 @@ export function TaskRow({
   };
 }) {
   const t = useT();
-  const { dayMonth } = useFormat();
+  const language = useLanguage();
   const openTask = useOpenTask();
   const { hue } = useProjects();
   const status = task.status ?? (task.done ? "done" : "todo");
@@ -154,7 +167,9 @@ export function TaskRow({
                   ? `@${task.assignee}`
                   : t("webMeetings.unassigned"),
                 task.dueOn
-                  ? t("webMeetings.dueBy", { date: dayMonth(task.dueOn) })
+                  ? t("webMeetings.dueBy", {
+                      date: shortMeetingDate(task.dueOn, language),
+                    })
                   : null,
                 `Z-${task.num}`,
               ]

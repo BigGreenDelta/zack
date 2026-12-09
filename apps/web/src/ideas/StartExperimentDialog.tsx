@@ -76,18 +76,14 @@ function StartExperimentBody({
   const [busy, setBusy] = useState(false);
   const { run } = useIdeaMutations();
 
-  const pick = useCallback(
-    (item: PlaybookItem) => {
-      const pb = localizePlaybook(item, language);
-      setSelected(pb);
-      setHypothesis(pb.hypothesisTemplate);
-      setMetric(pb.metric);
-      setThreshold(pb.defaultThreshold);
-      setDueOn(addDaysIso(pb.typicalDurationDays));
-      setOverrideWarning(false);
-    },
-    [language],
-  );
+  const pick = useCallback((item: PlaybookItem) => {
+    setSelected(item);
+    setHypothesis(item.hypothesisTemplate);
+    setMetric(item.metric);
+    setThreshold(item.defaultThreshold);
+    setDueOn(addDaysIso(item.typicalDurationDays));
+    setOverrideWarning(false);
+  }, []);
 
   // Preselect suggested playbook if passed
   useEffect(() => {
@@ -119,7 +115,7 @@ function StartExperimentBody({
           overrideWarning: showProtoWarning ? overrideWarning : undefined,
         },
         t("webIdeas.experimentGestartetAufgabenAngelegt", {
-          name: selected.name,
+          name: localizePlaybook(selected, language).name,
           length: selected.steps.length,
         }),
       );
@@ -186,6 +182,7 @@ function StartExperimentBody({
     );
   }
 
+  const display = localizePlaybook(selected, language);
   return (
     <form
       onSubmit={submit}
@@ -193,9 +190,9 @@ function StartExperimentBody({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Chip>{selected.name}</Chip>
+          <Chip>{display.name}</Chip>
           <span className="font-mono text-[12px] text-text-3">
-            {selected.durationLabel}
+            {display.durationLabel}
           </span>
         </div>
         <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
@@ -225,7 +222,7 @@ function StartExperimentBody({
 
       {selected.notice && (
         <div className="rounded-card bg-fill-1 p-3 text-meta text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
-          {selected.notice}
+          {display.notice}
         </div>
       )}
 
@@ -238,7 +235,11 @@ function StartExperimentBody({
         </label>
         <Textarea
           id="exp-hypothesis"
-          value={hypothesis}
+          value={
+            hypothesis === selected.hypothesisTemplate
+              ? display.hypothesisTemplate
+              : hypothesis
+          }
           onChange={(e) => setHypothesis(e.target.value)}
           required
           className="min-h-[60px]"
@@ -255,7 +256,7 @@ function StartExperimentBody({
           </label>
           <Input
             id="exp-metric"
-            value={metric}
+            value={metric === selected.metric ? display.metric : metric}
             onChange={(e) => setMetric(e.target.value)}
             required
           />
@@ -285,7 +286,11 @@ function StartExperimentBody({
         </label>
         <Input
           id="exp-threshold"
-          value={threshold}
+          value={
+            threshold === selected.defaultThreshold
+              ? display.defaultThreshold
+              : threshold
+          }
           onChange={(e) => setThreshold(e.target.value)}
           required
         />
@@ -338,7 +343,7 @@ function StartExperimentBody({
           })}
         </p>
         <ul className="flex flex-col gap-1.5 text-meta">
-          {selected.steps.map((step) => (
+          {display.steps.map((step) => (
             <li
               key={`${step.dayOffset}-${step.title}`}
               className="flex items-baseline gap-2 text-text-2"

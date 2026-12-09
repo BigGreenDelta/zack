@@ -801,7 +801,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                 <p className="mt-1 leading-relaxed text-text">{entry.text}</p>
                 {entry.quote && (
                   <blockquote className="mt-1 border-l-2 border-line-strong pl-2.5 text-meta italic text-text-2">
-                    „{entry.quote}“
+                    {t("webWiki.sourceQuote", { quote: entry.quote })}
                   </blockquote>
                 )}
               </li>

@@ -92,13 +92,13 @@ export function MatrixView({
         points={points}
         xAxis={{
           label: t("webIdeas.aufwand"),
-          low: "1 · Klein",
+          low: t("webIdeas.matrixLow"),
           high: t("webIdeas.bigSize"),
         }}
         yAxis={{
           label: t("webIdeas.wert"),
-          low: "1 · Klein",
-          high: "5 · Hoch",
+          low: t("webIdeas.matrixLow"),
+          high: t("webIdeas.matrixHighValue"),
         }}
         quadrants={{
           topLeft: t("webIdeas.quickWins"),
@@ -115,7 +115,11 @@ export function MatrixView({
           void run(
             "idea.rate",
             { id: item.num, wert, aufwand, sicherheit },
-            `${ideaId(item.num)} bewertet: Wert ${wert}, Aufwand ${aufwand}`,
+            t("webIdeas.matrixRated", {
+              idea: ideaId(item.num),
+              value: wert,
+              effort: aufwand,
+            }),
           );
         }}
         onSelect={(id) => {

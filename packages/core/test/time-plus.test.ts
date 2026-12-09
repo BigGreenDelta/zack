@@ -1019,6 +1019,19 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
   expect(kinds.has("meeting")).toBe(true);
   expect(kinds.has("calendar")).toBe(true);
 
+  const at = ctx(member, `${day}T18:00:00+02:00`);
+  const english = await callOp(at, "time.suggest_day", {
+    date: day,
+    language: "en",
+  });
+  const englishRun = english.suggestions.find(
+    (s) => s.sourceKind === "agent_run",
+  );
+  const germanRun = res.suggestions.find((s) => s.sourceKind === "agent_run");
+  expect(englishRun?.evidence).not.toBe(germanRun?.evidence);
+  expect(englishRun?.description).toBe(
+    "Review/Steuerung: Kleine Doku-Korrektur",
+  );
   const meeting = res.suggestions.find((s) => s.sourceKind === "meeting");
   expect(meeting).toBeDefined();
   if (!meeting) return;
@@ -1070,6 +1083,15 @@ it("proposes day entries from tasks, comments, supervised agent runs, meetings a
   expect(
     afterAccept.suggestions.some((s) => s.fingerprint === meeting.fingerprint),
   ).toBe(false);
+  if (!englishRun) throw new Error("Missing agent run suggestion");
+  const acceptedRun = await callOp(at, "time.add", {
+    task: englishRun.task?.num,
+    start: englishRun.startedAt,
+    end: englishRun.endedAt,
+    description: englishRun.description,
+    suggestion: englishRun.fingerprint,
+  });
+  expect(acceptedRun.description).toBe(germanRun?.description);
 });
 
 it("books a suggestion accepted twice once and skips one that tracked time now covers", async () => {

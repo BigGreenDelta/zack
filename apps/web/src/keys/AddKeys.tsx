@@ -469,11 +469,11 @@ function Form({
       <div className="flex justify-end">
         <Button type="submit" variant="primary" disabled={!ready || busy}>
           {block
-            ? `${
-                block.entries.filter(
+            ? t("webKeys.saveCount", {
+                count: block.entries.filter(
                   (e) => !holder(e.name) || replace.includes(e.name),
-                ).length
-              } speichern`
+                ).length,
+              })
             : t("settings.save")}
         </Button>
       </div>

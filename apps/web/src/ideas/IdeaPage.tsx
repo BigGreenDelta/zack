@@ -78,7 +78,10 @@ const briefFields = [
   },
 ] as const;
 
-import { localizeIdeaRecommendation } from "./built-in-copy";
+import {
+  experimentDisplayText,
+  localizeIdeaRecommendation,
+} from "./built-in-copy";
 
 export function IdeaPage({ idea }: { idea: IdeaDetail }) {
   const language = useLanguage();
@@ -971,7 +974,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-body font-semibold text-text">
-                              {exp.title}
+                              {experimentDisplayText(
+                                exp.title,
+                                exp.playbookSlug,
+                                language,
+                              )}
                             </span>
                             {exp.state === "laeuft" ? (
                               <Chip
@@ -1005,7 +1012,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                             )}
                           </div>
                           <p className="mt-1 text-meta text-text-2">
-                            {exp.hypothesis}
+                            {experimentDisplayText(
+                              exp.hypothesis,
+                              exp.playbookSlug,
+                              language,
+                            )}
                           </p>
                         </div>
                         {exp.state === "laeuft" && (
@@ -1021,12 +1032,21 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
                       <div className="pl-1 text-[12.5px] text-text-3">
                         <span>
-                          {t("webIdeas.schwelle")} {exp.threshold}
+                          {t("webIdeas.schwelle")}{" "}
+                          {experimentDisplayText(
+                            exp.threshold,
+                            exp.playbookSlug,
+                            language,
+                          )}
                         </span>
                         {thresholdChanged && (
                           <span className="ml-2 text-bernstein">
                             {t("webIdeas.nachStartGeaendertStart", {
-                              initialThreshold: exp.initialThreshold ?? "",
+                              initialThreshold: experimentDisplayText(
+                                exp.initialThreshold ?? "",
+                                exp.playbookSlug,
+                                language,
+                              ),
                             })}
                           </span>
                         )}
@@ -1213,7 +1233,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       <option value="">{t("webIdeas.ohneExperiment")}</option>
                       {idea.experiments.map((exp) => (
                         <option key={exp.id} value={exp.id}>
-                          {exp.title}
+                          {experimentDisplayText(
+                            exp.title,
+                            exp.playbookSlug,
+                            language,
+                          )}
                         </option>
                       ))}
                     </select>
@@ -1615,7 +1639,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               {t("webIdeas.ausEinemTranskript")}
             </p>
             <blockquote className="border-l-2 border-line-strong pl-3 italic text-text-2">
-              „{idea.sourceQuote}“
+              {t("webIdeas.sourceQuote", { quote: idea.sourceQuote })}
             </blockquote>
           </section>
         )}

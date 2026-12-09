@@ -6,7 +6,7 @@ import { Dialog } from "../ui/Dialog";
 import { IconFolder, IconWiki } from "../ui/icons";
 import type { Target } from "./actions";
 import { useSections } from "./DocTree";
-import { matchesTitle, subtree, type TreeNode } from "./model";
+import { displayDocTitle, matchesTitle, subtree, type TreeNode } from "./model";
 
 type Choice = {
   key: string;
@@ -62,7 +62,7 @@ export function MovePicker({
           if (blocked.has(page.id)) continue;
           list.push({
             key: page.id,
-            label: page.title,
+            label: displayDocTitle(page, t),
             depth,
             kind: "page",
             target: { kind: "inside", parent: page },
@@ -96,7 +96,7 @@ export function MovePicker({
       }}
       title={
         node
-          ? t("webWiki.verschieben2", { title: node.title })
+          ? t("webWiki.verschieben2", { title: displayDocTitle(node, t) })
           : t("webWiki.verschieben3")
       }
       description={t("webWiki.waehleEinProjektOder")}

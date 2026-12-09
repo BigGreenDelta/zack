@@ -5,6 +5,7 @@ import Suggestion, {
   type SuggestionKeyDownProps,
   type SuggestionProps,
 } from "@tiptap/suggestion";
+import { t as message } from "@zack/i18n";
 import {
   forwardRef,
   useEffect,
@@ -173,7 +174,9 @@ export function slashItems(actions: SlashActions, t: Translate): PickItem[] {
           .insertContent({
             type: "codeBlock",
             attrs: { language: MERMAID },
-            content: [{ type: "text", text: t("webWiki.diagramTemplate") }],
+            content: [
+              { type: "text", text: message("de", "webWiki.diagramTemplate") },
+            ],
           })
           .run(),
     },
@@ -191,7 +194,7 @@ export function slashItems(actions: SlashActions, t: Translate): PickItem[] {
             content: [
               {
                 type: "text", // i18n-ignore: HTML syntax for the editable example
-                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${t("webWiki.artifactExampleText")}\n</div>`,
+                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message("de", "webWiki.artifactExampleText")}\n</div>`,
               },
             ],
           })

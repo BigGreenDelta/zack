@@ -13,7 +13,14 @@ import {
   opWithEvents,
 } from "../lib/api";
 import { toast } from "../ui/Toast";
-import { type DocItem, freeSlug, subtree, type TreeNode } from "./model";
+import {
+  type DocItem,
+  displayDocTitle,
+  freeSlug,
+  newDocTitle,
+  subtree,
+  type TreeNode,
+} from "./model";
 
 export const docsQuery = opQuery("doc.list", { limit: 500 });
 export const docQuery = (slug: string) => opQuery("doc.get", { slug });
@@ -21,9 +28,6 @@ export const historyQuery = (slug: string) =>
   opQuery("doc.history", { slug, limit: 50 });
 export const backlinksQuery = (slug: string) =>
   opQuery("doc.backlinks", { slug });
-
-/** The title a new page starts with; typing replaces it. */
-export const newTitleKey = "webWiki.neueSeite";
 
 /** Where a dragged or keyboard-moved page should land. */
 export type Target =
@@ -101,7 +105,6 @@ export function downloadMarkdown(
 /** Every write on the wiki tree, with optimistic list updates and undo. */
 export function useWikiActions() {
   const t = useT();
-  const newTitle = t(newTitleKey);
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMemo(() => {
@@ -118,7 +121,7 @@ export function useWikiActions() {
      * `open: false` it only creates it (a link to it is written first).
      */
     const create = async ({
-      title = newTitle,
+      title = newDocTitle,
       parent,
       project,
       open = true,
@@ -164,10 +167,10 @@ export function useWikiActions() {
           });
           await refresh();
           if (!open) return doc;
-          if (title === newTitle) fresh.add(doc.slug);
+          if (title === newDocTitle) fresh.add(doc.slug);
           pendingFocus = {
             slug: doc.slug,
-            target: title === newTitle ? "title" : "body",
+            target: title === newDocTitle ? "title" : "body",
           };
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
@@ -243,10 +246,13 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
-        offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
-          await revertEvents(events);
-          await refresh();
-        });
+        offerUndo(
+          t("webWiki.pageMoved", { title: displayDocTitle(node, t) }),
+          async () => {
+            await revertEvents(events);
+            await refresh();
+          },
+        );
       } catch (error) {
         restore();
         toast.error(errorText(error));
@@ -274,10 +280,10 @@ export function useWikiActions() {
         offerUndo(
           docs.length > 1
             ? t("webWiki.treeArchived", {
-                title: node.title,
+                title: displayDocTitle(node, t),
                 count: docs.length - 1,
               })
-            : t("webWiki.pageArchived", { title: node.title }),
+            : t("webWiki.pageArchived", { title: displayDocTitle(node, t) }),
           async () => {
             await op("doc.restore", { slug: node.slug });
             await refresh();
@@ -324,8 +330,8 @@ export function useWikiActions() {
         await op("doc.pin", { slug: doc.slug, pinned });
         toast(
           pinned
-            ? t("webWiki.pagePinned", { title: doc.title })
-            : t("webWiki.pageUnpinned", { title: doc.title }),
+            ? t("webWiki.pagePinned", { title: displayDocTitle(doc, t) })
+            : t("webWiki.pageUnpinned", { title: displayDocTitle(doc, t) }),
         );
       } catch (error) {
         restore();
@@ -339,5 +345,5 @@ export function useWikiActions() {
     };
 
     return { create, move, archive, restorePage, setPinned, refresh };
-  }, [client, navigate, newTitle, t]);
+  }, [client, navigate, t]);
 }

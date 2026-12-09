@@ -7,6 +7,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
+import { experimentDisplayText } from "./built-in-copy";
 import { ConcludeExperimentDialog } from "./ConcludeExperimentDialog";
 import {
   type ExperimentItem,
@@ -96,12 +97,20 @@ export function ExperimentsView({
                         </Link>
                         {exp.playbookSlug && (
                           <Chip className="h-5 px-2 text-[11px]">
-                            {exp.title}
+                            {experimentDisplayText(
+                              exp.title,
+                              exp.playbookSlug,
+                              language,
+                            )}
                           </Chip>
                         )}
                       </div>
                       <p className="text-title font-semibold break-words text-text">
-                        {exp.hypothesis}
+                        {experimentDisplayText(
+                          exp.hypothesis,
+                          exp.playbookSlug,
+                          language,
+                        )}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -139,17 +148,33 @@ export function ExperimentsView({
                       <span className="text-text-3">
                         {t("webIdeas.messgroesse")}{" "}
                       </span>
-                      <span className="text-text">{exp.metric}</span>
+                      <span className="text-text">
+                        {experimentDisplayText(
+                          exp.metric,
+                          exp.playbookSlug,
+                          language,
+                        )}
+                      </span>
                     </div>
                     <div>
                       <span className="text-text-3">
                         {t("webIdeas.schwelle")}{" "}
                       </span>
-                      <span className="text-text">{exp.threshold}</span>
+                      <span className="text-text">
+                        {experimentDisplayText(
+                          exp.threshold,
+                          exp.playbookSlug,
+                          language,
+                        )}
+                      </span>
                       {thresholdChanged && (
                         <span className="ml-1.5 text-[12px] text-bernstein">
                           {t("webIdeas.angepasstStart", {
-                            initialThreshold: exp.initialThreshold ?? "",
+                            initialThreshold: experimentDisplayText(
+                              exp.initialThreshold ?? "",
+                              exp.playbookSlug,
+                              language,
+                            ),
                           })}
                         </span>
                       )}
@@ -219,7 +244,14 @@ export function ExperimentsView({
                     </span>
                     <span>{exp.ideaTitle}</span>
                   </Link>
-                  <span className="text-meta text-text-3">· {exp.title}</span>
+                  <span className="text-meta text-text-3">
+                    ·{" "}
+                    {experimentDisplayText(
+                      exp.title,
+                      exp.playbookSlug,
+                      language,
+                    )}
+                  </span>
                   {exp.outcome && (
                     <Chip
                       tone={

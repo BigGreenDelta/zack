@@ -44,6 +44,7 @@ import { MovePicker } from "./MovePicker";
 import {
   ancestors,
   buildSections,
+  displayDocTitle,
   matchesTitle,
   type Section,
   type TreeNode,
@@ -272,7 +273,7 @@ export function DocTree({
 
   const rowMenu = (node: TreeNode) => (
     <Menu
-      label={t("webWiki.aktionenFuer", { title: node.title })}
+      label={t("webWiki.aktionenFuer", { title: displayDocTitle(node, t) })}
       open={menuFor === node.id}
       onOpenChange={(open) => setMenuFor(open ? node.id : null)}
       trigger={
@@ -407,7 +408,11 @@ export function DocTree({
             onNavigate?.();
           }}
           draggable={false}
-          title={node.title.length > 28 ? node.title : undefined}
+          title={
+            displayDocTitle(node, t).length > 28
+              ? displayDocTitle(node, t)
+              : undefined
+          }
           className={cx(
             "flex h-full min-w-0 flex-1 items-center rounded-control pr-2 outline-none group-hover/row:pr-14 group-focus-within/row:pr-14 focus-visible:outline-solid",
             active && "pointer-coarse:pr-20",
@@ -415,7 +420,7 @@ export function DocTree({
           style={{ paddingLeft: 26 + depth * 14 }}
         >
           <span className={cx("truncate", active && "font-semibold")}>
-            {node.title}
+            {displayDocTitle(node, t)}
           </span>
         </Link>
         <div
@@ -429,7 +434,9 @@ export function DocTree({
             <button
               type="button"
               tabIndex={-1}
-              aria-label={t("webWiki.neueUnterseiteIn", { title: node.title })}
+              aria-label={t("webWiki.neueUnterseiteIn", {
+                title: displayDocTitle(node, t),
+              })}
               onClick={() => newPage(node)}
               className={rowAction}
             >
@@ -598,7 +605,7 @@ export function DocTree({
                         : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
                     )}
                   >
-                    <span className="truncate">{doc.title}</span>
+                    <span className="truncate">{displayDocTitle(doc, t)}</span>
                   </Link>
                 ))}
               </section>
@@ -656,8 +663,11 @@ export function SearchResults({
   const { docs } = useSections();
   const deferred = useDeferredValue(query);
   const titles = useMemo(
-    () => docs.filter((doc) => matchesTitle(doc.title, query)).slice(0, 12),
-    [docs, query],
+    () =>
+      docs
+        .filter((doc) => matchesTitle(displayDocTitle(doc, t), query))
+        .slice(0, 12),
+    [docs, query, t],
   );
   const { data } = useQuery({
     ...opQuery("search", { query: deferred, limit: 20 }),
@@ -725,13 +735,15 @@ export function SearchResults({
           {t("errors.fieldTitle")}
         </p>
       )}
-      {titles.map((doc) => result(doc.slug, doc.title))}
+      {titles.map((doc) => result(doc.slug, displayDocTitle(doc, t)))}
       {inText.length > 0 && (
         <p className="px-2.5 pt-3 pb-1 text-eyebrow font-semibold text-text-3">
           {t("webWiki.imText")}
         </p>
       )}
-      {inText.map((hit) => result(hit.slug, hit.title, hit.snippet))}
+      {inText.map((hit) =>
+        result(hit.slug, displayDocTitle(hit, t), hit.snippet),
+      )}
       {titles.length === 0 && inText.length === 0 && data && (
         <p className="px-2.5 pt-1 text-meta text-text-3">
           {t("webWiki.nichtsGefundenFuerVersuch", { query })}

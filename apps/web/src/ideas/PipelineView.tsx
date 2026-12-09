@@ -84,7 +84,10 @@ export function PipelineView({
     void run(
       "idea.stage",
       { id: item.num, stage: target },
-      `${ideaId(item.num)} nach „${t(columnLabel[target])}“ verschoben`,
+      t("webIdeas.stageMoved", {
+        idea: ideaId(item.num),
+        stage: t(columnLabel[target]),
+      }),
       true,
     );
   };

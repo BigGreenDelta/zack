@@ -239,6 +239,18 @@ toast.error("Das ging schief.");
     ).toEqual(["Hello there"]);
   });
 
+  it("finds fragments composed in toast and undo messages", () => {
+    const source = [
+      `toast(ok ? t("saved") : \`\${name} gespeichert.\`);`,
+      'offerUndo(t("item") + " entfernt", undo);',
+      `toast(\`\${name} · \${day}\`);`,
+      'save("asset-" + id);',
+    ].join("\n");
+    expect(
+      extractWeb("demo.tsx", source).map((finding) => finding.message),
+    ).toEqual(["{name} gespeichert.", "{t} entfernt"]);
+  });
+
   it("finds Rust strings that are words, not ids or tests", () => {
     const rust = `
 const LABEL: &str = "Heute";

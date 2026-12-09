@@ -59,7 +59,7 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      toast(`${name} kopiert.`);
+      toast(t("webKeys.keyCopied", { name }));
     } catch {
       toast.error(t("webKeys.kopierenGingNichtZeig"));
     }

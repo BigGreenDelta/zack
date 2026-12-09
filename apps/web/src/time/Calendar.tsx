@@ -28,6 +28,7 @@ import {
   freezeReason,
   monday,
   plusDays,
+  rangePrefill,
   weekNumber,
 } from "./model";
 import { useTimer } from "./Timer";
@@ -121,7 +122,7 @@ export function CalendarView({
   // A drawn block becomes words in the line: say what it was, press Enter.
   function seed(day: CalendarDay, start: number, end: number) {
     const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
-    timer?.openLine(`${at(start)} bis ${at(end)} `, day.date);
+    timer?.openLine(rangePrefill(at(start), at(end), language), day.date);
   }
   function blankClick(date: CalendarDay) {
     const start = Date.parse(

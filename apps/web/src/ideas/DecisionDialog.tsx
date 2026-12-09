@@ -138,9 +138,12 @@ function DecisionForm({
           revisitOn:
             decision === "geparkt" && revisitOn ? revisitOn : undefined,
         },
-        decision === "geparkt"
-          ? `${ideaId(idea.num)} geparkt`
-          : `${ideaId(idea.num)} verworfen`,
+        t(
+          decision === "geparkt"
+            ? "webIdeas.ideaParked"
+            : "webIdeas.ideaDiscarded",
+          { idea: ideaId(idea.num) },
+        ),
         true,
       );
       close();

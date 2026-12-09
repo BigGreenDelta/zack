@@ -500,7 +500,7 @@ const agentRunsProvider: DaySignalProvider = {
         endedAt: iso(interval[1]),
         projectId: task.projectId,
         taskId: task.id,
-        description: translator(language)("webTime.signalAgentDescription", {
+        description: translator("de")("webTime.signalAgentDescription", {
           title: task.title,
         }),
       });

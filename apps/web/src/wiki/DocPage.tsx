@@ -34,7 +34,6 @@ import {
   docsQuery,
   downloadMarkdown,
   isFresh,
-  newTitleKey,
   pageUrl,
   registerOpenPage,
   settleFresh,
@@ -60,11 +59,13 @@ import { MovePicker } from "./MovePicker";
 import {
   ancestors,
   type DocDetail,
+  displayDocTitle,
   editedAt,
   findNode,
   freeSlug,
   type Heading,
   matchesTitle,
+  newDocTitle,
   outline,
   parseTime,
   type TreeNode,
@@ -268,7 +269,7 @@ function DocView({
     if (!isFresh(current) || document.activeElement === titleRef.current)
       return undefined;
     const name = latestTitle.current.trim() || savedTitle.current;
-    if (name === t(newTitleKey)) return undefined;
+    if (name === newDocTitle) return undefined;
     const taken = new Set(
       (client.getQueryData(docsQuery.queryKey) ?? []).map((d) => d.slug),
     );
@@ -277,7 +278,7 @@ function DocView({
     const next = freeSlug(name, taken);
     if (next === current) settleFresh(current);
     return next === current ? undefined : next;
-  }, [client, t]);
+  }, [client]);
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
@@ -421,14 +422,16 @@ function DocView({
       const q = query.trim();
       const pages = docs
         .filter(
-          (d) => d.slug !== slugRef.current && (!q || matchesTitle(d.title, q)),
+          (d) =>
+            d.slug !== slugRef.current &&
+            (!q || matchesTitle(displayDocTitle(d, t), q)),
         )
         .slice(0, 6)
         .map(
           (d): PickItem => ({
             id: `page-${d.id}`,
             group: t("webWiki.pageGroup"),
-            title: d.title,
+            title: displayDocTitle(d, t),
             glyph: "▤",
             hint: d.project
               ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
@@ -799,7 +802,7 @@ function DocView({
                   params={{ slug: parent.slug }}
                   className="truncate rounded-[6px] px-1 outline-none hover-fine:text-text focus-visible:outline-solid"
                 >
-                  {parent.title}
+                  {displayDocTitle(parent, t)}
                 </Link>
               </span>
             ))}
@@ -934,14 +937,15 @@ function DocView({
         <header className="pt-6 pb-4 max-md:pt-3">
           {preview ? (
             <h1 className="text-page font-semibold break-words text-text max-md:text-[34px] max-md:leading-[40px]">
-              {preview.title || t("webWiki.ohneTitel")}
+              {displayDocTitle({ slug, title: preview.title }, t) ||
+                t("webWiki.ohneTitel")}
             </h1>
           ) : (
             <Textarea
               ref={titleRef}
               bare
               rows={1}
-              value={title}
+              value={displayDocTitle({ slug, title }, t)}
               aria-label={t("errors.fieldTitle")}
               placeholder={t("webWiki.ohneTitel")}
               onChange={(event) => {
@@ -1138,7 +1142,7 @@ function DocView({
                     <PageRow
                       key={child.id}
                       slug={child.slug}
-                      title={child.title}
+                      title={displayDocTitle(child, t)}
                     />
                   ))}
                 </ul>
@@ -1157,7 +1161,7 @@ function DocView({
                     <PageRow
                       key={link.slug}
                       slug={link.slug}
-                      title={link.title}
+                      title={displayDocTitle(link, t)}
                       detail={
                         link.project
                           ? (projects.find((p) => p.slug === link.project)

@@ -124,6 +124,14 @@ export function builtInIdeaText(value: string, language: Language) {
   return key ? t(language, key) : value;
 }
 
+export function experimentDisplayText(
+  value: string,
+  playbookSlug: string | null | undefined,
+  language: Language,
+) {
+  return playbookSlug ? builtInIdeaText(value, language) : value;
+}
+
 export function localizePlaybook(
   playbook: PlaybookItem,
   language: Language,

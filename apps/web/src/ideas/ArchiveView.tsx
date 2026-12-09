@@ -189,7 +189,8 @@ export function ArchiveView({
                       onClick={() => toggleSort("wert")}
                       className="hover-fine:text-text"
                     >
-                      W / A / S{sortArrow("wert")}
+                      {t("webIdeas.ratingInitials")}
+                      {sortArrow("wert")}
                     </button>
                   </th>
                   <th className="px-3 py-3 text-right">
@@ -360,7 +361,9 @@ export function ArchiveView({
                     }
                   >
                     {t("webIdeas.einsatz2", { einsatz: item.evidence.einsatz })}{" "}
-                    {item.evidence.meinung} {t("webIdeas.meinung2")}
+                    {t("webIdeas.opinionCount", {
+                      count: item.evidence.meinung,
+                    })}
                   </span>
                   {item.avgWert !== null && (
                     <span className="ml-auto tabular">
