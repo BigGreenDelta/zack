@@ -879,7 +879,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
     parts
 }
 
-/// messages::desktop_task_detail_should_agent_do_this() and where it stands, as the web's task dispatch.
+/// "Soll es ein Agent lösen?" and where it stands, as the web's task dispatch.
 pub fn dispatch(state: &State, task: &Task) -> Option<El> {
     if !state.area_on("runner") {
         return None;

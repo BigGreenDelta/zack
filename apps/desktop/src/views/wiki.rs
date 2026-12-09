@@ -377,7 +377,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
             row()
                 .key(format!("wiki-home-p-{}", node.doc.slug))
                 .role("link")
-                .label(&node.doc.title)
+                .label(node.doc.display_title())
                 .focusable(true)
                 .press_on_return()
                 .w_full()
@@ -389,7 +389,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx))
                 .child(icon(&icons::WIKI, 12.0, text_3()))
-                .child(label(&node.doc.title, META, text_2()).truncate().grow(1.0).min_w(0.0))
+                .child(label(node.doc.display_title(), META, text_2()).truncate().grow(1.0).min_w(0.0))
                 .children((sub_count > 0).then(|| label(format!("+{sub_count}"), KEY, text_3()))),
         );
     }
@@ -415,7 +415,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
         col()
             .key(format!("wiki-recent-{}", doc.slug))
             .role("link")
-            .label(&doc.title)
+            .label(doc.display_title())
             .focusable(true)
             .press_on_return()
             .grow(1.0)
@@ -433,7 +433,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
             .focus_ring(2.0, 2.0, strom().alpha(0.7))
             .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
     )
-    .child(label(&doc.title, TITLE, text_1()).w_full().wrap().max_lines(2))
+    .child(label(doc.display_title(), TITLE, text_1()).w_full().wrap().max_lines(2))
     .children((doc.kind.as_deref() == Some("playbook") || doc.stale).then(|| {
         // The web's chips beside a recent page: a playbook, and one past its review period.
         row()
@@ -643,7 +643,7 @@ fn rows(state: &State) -> El {
             let mut r = row()
                 .key(format!("doc-pin-{}", doc.slug))
                 .role("link")
-                .label(&doc.title)
+                .label(doc.display_title())
                 .w_full()
                 .h(ROW)
                 .px(10.0)
@@ -653,7 +653,7 @@ fn rows(state: &State) -> El {
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&open, tx))
                 .child(icon(&icons::PIN, 12.0, strom()))
-                .child(label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() }).truncate().grow(1.0).min_w(0.0));
+                .child(label(doc.display_title(), if active { META_STRONG } else { META }, if active { text_1() } else { text_2() }).truncate().grow(1.0).min_w(0.0));
             if active {
                 r = lit(r);
             }
@@ -761,7 +761,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     let mut item = row()
         .key(format!("doc-{slug}"))
         .role("treeitem")
-        .label(&doc.title)
+        .label(doc.display_title())
         .a11y_selected(active)
         .focusable(focused == Some(doc.slug.as_str()))
         .press_on_return()
@@ -833,7 +833,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-add-{slug}"))
                 .role("button")
-                .label(messages::desktop_wiki_add_subpage_for(&doc.title))
+                .label(messages::desktop_wiki_add_subpage_for(doc.display_title()))
                 .help(messages::desktop_wiki_new_subpage())
                 .size(24.0, 24.0)
                 .center()
@@ -845,7 +845,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-menu-{slug}"))
                 .role("button")
-                .label(messages::desktop_wiki_page_actions(&doc.title))
+                .label(messages::desktop_wiki_page_actions(doc.display_title()))
                 .help(messages::desktop_wiki_more())
                 .size(24.0, 24.0)
                 .center()
@@ -860,7 +860,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     item = item
         .child(chevron)
         .child(
-            label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
+            label(doc.display_title(), if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
                 .truncate()
                 .grow(1.0)
                 .shrink()
@@ -1376,6 +1376,8 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         meta.push_str(&format!(" · {rel}"));
     }
 
+    let default_title = page.doc.default_title();
+    let placeholder = default_title.unwrap_or_else(messages::desktop_wiki_untitled);
     content = content.child(
         col()
             .w_full()
@@ -1383,14 +1385,14 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .pb(18.0)
             .gap(8.0)
             .child(if state.wiki.locked {
-                label(page.title.text.clone(), PAGE, text_1()).key("wiki-title").wrap().w_full()
+                label(if page.title.text.is_empty() { placeholder } else { &page.title.text }, PAGE, text_1()).key("wiki-title").wrap().w_full()
             } else {
                 text_input(&page.title, PAGE)
                     .key("wiki-title")
                     .label(messages::errors_field_timeline_title())
                     .w_full()
                     .color(text_1())
-                    .placeholder(messages::desktop_wiki_untitled(), text_3())
+                    .placeholder(placeholder, if default_title.is_some() { text_1() } else { text_3() })
                     .on_edit(title_edit)
                     .on_input_change(|s: &mut State, tx: &mut Tx| s.wiki_title_changed(tx))
                     .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {

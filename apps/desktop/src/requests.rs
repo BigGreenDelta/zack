@@ -506,11 +506,11 @@ impl RequestEdit {
         let what = match &self.reply {
             Reply::Text(text) if text == ACK_DONE => messages::labels_status_done().to_string(),
             Reply::Text(text) if text == ACK_SEEN => messages::desktop_requests_seen().to_string(),
-            Reply::Text(text) => format!("„{text}“"),
+            Reply::Text(text) => messages::common_quoted(text),
             Reply::Verdict("yes", _) => messages::desktop_requests_approved().into(),
             Reply::Verdict("no", _) => messages::desktop_requests_declined().into(),
             Reply::Verdict(..) => messages::desktop_requests_change_requested().into(),
-            Reply::Selections(picked) => picked.iter().map(|p| format!("„{p}“")).collect::<Vec<_>>().join(", "),
+            Reply::Selections(picked) => picked.iter().map(|p| messages::common_quoted(p)).collect::<Vec<_>>().join(", "),
             Reply::Credential(_) => match self.item.request.as_ref().and_then(|r| r.credential_delivery()) {
                 Some(Some(slot)) => messages::desktop_requests_credentials_to_slot(slot),
                 _ => messages::desktop_requests_credential_delivered_status().into(),
@@ -554,7 +554,7 @@ fn key_agent(item: &InboxItem) -> String {
 
 /// Where a key lives, in words: „praxis“, or someone's own keys.
 fn collection_words(part: &KeyPart) -> String {
-    if part.personal { messages::desktop_requests_personal_collection(&part.owner.name) } else { format!("„{}“", part.bundle) }
+    if part.personal { messages::desktop_requests_personal_collection(&part.owner.name) } else { messages::common_quoted(&part.bundle) }
 }
 
 /// A collection's heading on the card: "Sammlung praxis", or "Robins eigene Schlüssel".
@@ -580,10 +580,10 @@ pub fn offered(part: &KeyPart, key: &str, offered: &[String]) -> Option<String> 
 
 /// The checkboxes of a key request, one group per collection (the web's `keyGroups`). Each
 /// box is `(value, label)`: the value goes back to the server as it came, the label is the
-/// name. Anything offered that the card does not explain stays visible under messages::desktop_requests_other().
+/// name. Anything offered that the card does not explain stays visible under "Weitere".
 pub struct KeyGroup<'a> {
     pub heading: String,
-    /// The collection, or `None` for the messages::desktop_requests_other() group.
+    /// The collection, or `None` for the "Weitere" group.
     pub part: Option<&'a KeyPart>,
     pub choices: Vec<(String, String)>,
 }
@@ -764,15 +764,15 @@ impl Choice {
 /// A free-text answer on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
-    /// messages::desktop_requests_own_reply() (key R).
+    /// "Eigene Antwort" (key R).
     Reply,
-    /// messages::desktop_requests_what_to_change() on a Freigabe.
+    /// "Was soll sich ändern?" on a Freigabe.
     Change,
-    /// messages::desktop_requests_credentials_delivered(): a private, masked field.
+    /// "Zugangsdaten übergeben": a private, masked field.
     Credential,
-    /// messages::desktop_requests_decline_with_message() on a key request: the note the agent reads with the refusal.
+    /// "Mit Nachricht ablehnen" on a key request: the note the agent reads with the refusal.
     Decline,
-    /// messages::desktop_requests_send_back() on a hand-over the person took over: the reason it goes back with.
+    /// "Zurückgeben" on a hand-over the person took over: the reason it goes back with.
     Return,
 }
 
@@ -1077,7 +1077,7 @@ impl Sender {
     pub fn agent(&self) -> bool {
         matches!(self, Sender::MyAgent(_) | Sender::TheirAgent(..))
     }
-    /// messages::desktop_requests_your_agent(), "Agent von Mara Feld", "" for people.
+    /// "Dein Agent", "Agent von Mara Feld", "" for people.
     pub fn relation(&self) -> Option<String> {
         match self {
             Sender::MyAgent(_) => Some(messages::desktop_requests_your_agent().into()),
@@ -1124,7 +1124,7 @@ mod tests {
         }))
         .unwrap();
         let (choices, fields) = choices(&request, "me", &[], &[], true);
-        assert!(choices.iter().all(|c| c.label != messages::desktop_requests_approve()));
+        assert!(choices.iter().all(|c| c.label != "Freigeben"));
         assert!(fields.is_empty());
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
             "question": { "question": "Welche Variante?", "options": ["A", "B"], "recommended": "A" }
         })).unwrap()));
         let (options, fields) = item_choices(&item, "me", &[], &[], true);
-        assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), [messages::desktop_requests_seen()]);
+        assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Gesehen"]);
         assert!(fields.is_empty());
     }
 
@@ -1268,7 +1268,7 @@ mod tests {
         let (options, fields) = choices(&asked, "me", &[], &[], true);
         assert_eq!(options.len(), 3);
         assert_eq!(options.iter().filter(|o| o.side == Some(Side::Right)).count(), 1);
-        assert_eq!(options[1].hint, Some(messages::desktop_requests_recommended()));
+        assert_eq!(options[1].hint, Some("Empfohlen"));
         assert_eq!(fields, [Field::Reply, Field::Credential]);
         assert!(until(&asked).unwrap().ends_with("Ich nehme Breit."));
     }
@@ -1286,7 +1286,7 @@ mod tests {
         }));
         assert_eq!(approval.form(), Form::Approval);
         let facts = facts(&approval);
-        assert_eq!(facts[0], (messages::desktop_requests_action_type().into(), messages::desktop_requests_send_external().into()));
+        assert_eq!(facts[0], ("Art der Aktion".into(), "Extern senden".into()));
         assert_eq!(facts[2].1, "129900");
         let (options, fields) = choices(&approval, "me", &[], &[], true);
         assert!(options[0].arm && options[0].side == Some(Side::Right));
@@ -1360,7 +1360,7 @@ mod tests {
         let review = odd.approval.as_mut().unwrap().review.as_mut().unwrap();
         let card = review.card.as_ref().unwrap();
         let groups = key_groups(card, &review.keys);
-        assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some((messages::desktop_requests_other(), vec![("other/TOKEN".into(), "other/TOKEN".into())])));
+        assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some(("Weitere", vec![("other/TOKEN".into(), "other/TOKEN".into())])));
         // One collection, two keys: the title names where they come from.
         let one = key_request(&["praxis/DATABASE_URL"], &[]);
         let mut card = one.key_review().unwrap().1.clone();

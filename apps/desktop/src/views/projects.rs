@@ -926,7 +926,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
             meta.push(date);
         }
         if let Some(days) = age_days(project).filter(|days| *days >= 30) {
-            meta.push(messages::desktop_projects_stale_status(days));
+            meta.push(messages::desktop_projects_stale_status(days as i64));
         }
         card = card
             .child(
@@ -1311,7 +1311,7 @@ pub(super) fn editor(state: &State, look: Look) -> Option<El> {
         let Confirm::Archive { name, .. } = confirm;
         let caption = messages::desktop_projects_archive_project();
         let content = col().w_full().gap(14.0)
-            .child(label(format!("„{name}“"), BODY, text_2()).wrap())
+            .child(label(messages::common_quoted(name), BODY, text_2()).wrap())
             .children(state.projects.error.as_ref().map(|error| label(error, META, glut()).wrap().role("status")))
             .child(row().w_full().justify_end().gap(6.0)
                 .child(ghost("project-confirm-cancel", messages::desktop_projects_cancel(), None, |s, tx| { s.close_project_form(tx); }))

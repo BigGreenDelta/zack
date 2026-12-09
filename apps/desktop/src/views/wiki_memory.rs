@@ -120,7 +120,7 @@ fn quote(text: &str) -> El {
         .w_full()
         .pl(10.0)
         .border_sides([0.0, 0.0, 0.0, 2.0], line_strong())
-        .child(label(format!("„{text}“"), META, text_2()).wrap())
+        .child(label(messages::common_quoted(text), META, text_2()).wrap())
 }
 
 fn boxed(caption: &str, body: El) -> El {
@@ -182,7 +182,7 @@ fn area(value: &TextEdit, key: &str, caption: &str, hint: &str, mono: bool) -> r
 }
 
 fn counter(text: &str) -> El {
-    label(messages::desktop_wiki_memory_characters(chars(text)), META, text_3())
+    label(messages::desktop_wiki_memory_characters(chars(text) as i64), META, text_3())
 }
 
 // ── Above the body ───────────────────────────────────────────────────────────────────────────
@@ -399,7 +399,7 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
                 .padding(10.0)
                 .radius(10.0)
                 .fill(ink().alpha(0.18))
-                .child(label(messages::desktop_wiki_memory_playbook_proposed(&playbook.purpose, playbook.steps.len()), META, text_2()).wrap()),
+                .child(label(messages::desktop_wiki_memory_playbook_proposed(&playbook.purpose, playbook.steps.len() as i64), META, text_2()).wrap()),
         );
     }
     card
@@ -460,7 +460,7 @@ fn stand(page: &Page) -> El {
 
 fn notes(page: &Page) -> El {
     let m = &page.mem.data;
-    let size = m.agent_notes.as_deref().filter(|n| !n.is_empty()).map_or(messages::desktop_wiki_memory_empty().to_string(), |n| messages::desktop_wiki_memory_characters(chars(n)));
+    let size = m.agent_notes.as_deref().filter(|n| !n.is_empty()).map_or(messages::desktop_wiki_memory_empty().to_string(), |n| messages::desktop_wiki_memory_characters(chars(n) as i64));
     let open = page.mem.notes_open;
     let head = row()
         .key("wiki-notes-toggle")

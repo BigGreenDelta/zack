@@ -2130,7 +2130,7 @@ fn hand_in_tile(state: &State) -> Option<El> {
         let caption = if empty.len() == 1 {
             messages::desktop_time_weekday_empty(weekday_name_accusative(&first))
         } else {
-            messages::desktop_time_empty_days(empty.len())
+            messages::desktop_time_empty_days(empty.len() as i64)
         };
         let show_week = week.clone();
         text_row = text_row.child(

@@ -11,7 +11,7 @@
 //!
 //! [`review`] is the one place proposals are reviewed, on the Inbox card and on the meeting
 //! page alike: the wording the team will read, editable, the quote it rests on underneath, and
-//! messages::desktop_meetings_accept() / messages::desktop_meetings_accept_all() sending exactly the proposals shown with the wording as shown.
+//! "Annehmen" / "Alle annehmen" sending exactly the proposals shown with the wording as shown.
 use crate::i18n::messages;
 use super::*;
 use crate::{
@@ -54,9 +54,9 @@ pub struct Meetings {
     pub one: Option<Result<Meeting>>,
     /// Typed wording by proposal id, for the page and the opened Inbox card.
     pub drafts: HashMap<String, Draft>,
-    /// messages::desktop_meetings_share() asked; the next press shares for good.
+    /// "Mit dem Team teilen" asked; the next press shares for good.
     pub sharing: bool,
-    /// A list row whose messages::desktop_meetings_delete() was pressed once.
+    /// A list row whose "Löschen" was pressed once.
     pub deleting: Option<String>,
     pub connect: Option<Connect>,
     pub filing: bool,
@@ -304,7 +304,7 @@ impl State {
         self.submit(Edit::Meetings(edit), Submitted::Meetings(action), tx);
     }
 
-    /// messages::desktop_meetings_accept() or messages::desktop_meetings_discard() for exactly the proposals shown (`ids`), with the wording as
+    /// "Annehmen" or "Verwerfen" for exactly the proposals shown (`ids`), with the wording as
     /// shown. From a card the write is `Card`, so the Inbox redraws from the refresh.
     pub fn decide_meeting(&mut self, id: &str, accept: bool, ids: &[String], tx: &mut Tx) {
         let Some(meeting) = self.meeting_shown(id) else { return };
@@ -450,7 +450,7 @@ fn proposal_height(proposal: &Proposal, width: f32, decides: bool) -> f32 {
             height += 8.0 + lines(body, width) * 20.0;
         }
     }
-    height + 8.0 + lines(&format!("„{}“", proposal.evidence.quote), width) * 20.0 + 1.0
+    height + 8.0 + lines(&messages::common_quoted(&proposal.evidence.quote), width) * 20.0 + 1.0
 }
 
 /// Whether the whole list, with the row of buttons under it, fits in what `seen` shows at once.
@@ -459,9 +459,9 @@ fn seen_whole(proposals: &[&Proposal], seen: Seen) -> bool {
 }
 
 /// The proposals of meeting `id`, each with the wording the team will read (editable when the
-/// person decides them), the quote it rests on and its own messages::desktop_meetings_discard() / messages::desktop_meetings_accept() under it;
-/// under a list of several, messages::desktop_meetings_discard_all() and, only where the whole list is seen at once
-/// (`seen`, from its first word to its last without scrolling), messages::desktop_meetings_accept_all() for exactly the
+/// person decides them), the quote it rests on and its own "Verwerfen" / "Annehmen" under it;
+/// under a list of several, "Alle verwerfen" and, only where the whole list is seen at once
+/// (`seen`, from its first word to its last without scrolling), "Alle annehmen" for exactly the
 /// ones listed. An accept never sits where the text it accepts is not all in view.
 pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, seen: Option<Seen>) -> El {
     let busy = state.pending.is_some();
@@ -515,7 +515,7 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
                 }
             }
         }
-        entry = entry.child(label(format!("„{}“", proposal.evidence.quote), META, text_2()).wrap());
+        entry = entry.child(label(messages::common_quoted(&proposal.evidence.quote), META, text_2()).wrap());
         if decides {
             let (mid, pid) = (id.to_string(), proposal.id.clone());
             let (mid2, pid2) = (mid.clone(), pid.clone());
@@ -672,7 +672,7 @@ fn sentence(platform: &Platform) -> String {
     }
     match &platform.last_meeting_at {
         None => messages::desktop_meetings_connected_no_meetings().into(),
-        Some(at) => messages::desktop_meetings_connected_last_meeting(platform.meetings, when(at)),
+        Some(at) => messages::desktop_meetings_connected_last_meeting(i64::from(platform.meetings), when(at)),
     }
 }
 
@@ -790,7 +790,7 @@ fn rules(state: &State, status: &Status, owner: bool) -> El {
             |rule| MeetingEdit::Settings { external_rule: None, private_rule: Some(rule), transcript_days: None }))
         .child(choice_row("meetings-retention", messages::desktop_meetings_retention(), messages::desktop_meetings_retention_hint(),
             &settings.transcript_days.to_string(),
-            meetings::RETENTION.iter().map(|d| (d.to_string(), messages::desktop_meetings_retention_days(d))).collect(),
+            meetings::RETENTION.iter().map(|d| (d.to_string(), messages::desktop_meetings_retention_days(i64::from(*d)))).collect(),
             |days| MeetingEdit::Settings { external_rule: None, private_rule: None, transcript_days: days.parse().ok() }));
     section(
         "meetings-rules",

@@ -131,7 +131,7 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             .child(chip(
                 row()
                     .gap(4.0)
-                    .child(label(format!("{open} offen"), META_STRONG, text_1()))
+                    .child(label(messages::desktop_lists_open_count(open), META_STRONG, text_1()))
                     .child(label(messages::desktop_lists_team_backlog(backlog), META, text_2())),
             )),
     )
@@ -146,7 +146,7 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             card = card.child(task_line(state, task, note));
         }
         if list.len() > limit {
-            card = card.child(label(format!("{} weitere", list.len() - limit), META, text_3()).pl(8.0));
+            card = card.child(label(messages::desktop_lists_more_people_tasks(list.len() - limit), META, text_3()).pl(8.0));
         }
         card
     };
@@ -179,7 +179,7 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
                     .center_y()
                     .child(avatar(Some(agent), 24.0))
                     .child(label(&agent.handle, MONO.lh(18.0), text_1()).grow(1.0))
-                    .child(chip(label(format!("{} offen", work.len()), META_STRONG, text_1()))),
+                    .child(chip(label(messages::desktop_lists_open_count(work.len()), META_STRONG, text_1()))),
             );
         nested = match current {
             Some(task) => nested.child(task_line(state, task, None)),

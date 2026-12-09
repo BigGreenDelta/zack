@@ -341,7 +341,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
             let caption = match days {
                 0 => messages::desktop_lists_expired().to_string(),
                 1 => messages::desktop_lists_expires_today().into(),
-                n => messages::desktop_lists_days_left(n),
+                n => messages::desktop_lists_days_left(n as i64),
             };
             right = right.child(label(caption, META, if days <= 1 { glut() } else { text_3() }));
         }

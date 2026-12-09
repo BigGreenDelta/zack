@@ -149,10 +149,10 @@ pub fn doc_kind_label(kind: &str) -> &str {
 /// `08.12.2026` in local time, as the web's `shortDate`; the value itself when it is no date.
 pub fn short_date(value: &str) -> String {
     if let Some(at) = super::model::parse_time(value) {
-        return at.with_timezone(&chrono::Local).format("%d.%m.%Y").to_string();
+        return at.with_timezone(&chrono::Local).format(messages::desktop_dates_numeric_date()).to_string();
     }
     match chrono::NaiveDate::parse_from_str(value.get(..10).unwrap_or(value), "%Y-%m-%d") {
-        Ok(day) => day.format("%d.%m.%Y").to_string(),
+        Ok(day) => day.format(messages::desktop_dates_numeric_date()).to_string(),
         Err(_) => value.to_string(),
     }
 }
@@ -861,12 +861,12 @@ mod tests {
         type_into(state.wiki.page.as_mut().unwrap().mem.stand.as_mut(), "  Läuft. Zertifikat ist erneuert.  ");
         state.memory_save_stand(&mut tx());
         settle(&mut state);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_status_saved()));
+        assert_eq!(notice(&state).as_deref(), Some("Stand gespeichert."));
         state.memory_edit_notes();
         type_into(state.wiki.page.as_mut().unwrap().mem.notes.as_mut(), "Gateway: svc/gateway");
         state.memory_save_notes(&mut tx());
         settle(&mut state);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_agent_notes_saved()));
+        assert_eq!(notice(&state).as_deref(), Some("Agenten-Notizen gespeichert."));
         assert_eq!(
             calls(&mut state, "doc.update"),
             vec![
@@ -933,12 +933,12 @@ mod tests {
         assert!(mem(&state).suggestions().iter().any(|s| s.id == take));
         state.memory_resolve(&take, true, &mut tx());
         settle(&mut state);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_proposal_applied()));
+        assert_eq!(notice(&state).as_deref(), Some("Vorschlag übernommen."));
         assert_eq!(mock(&mut state).stand_of(slug).as_deref(), Some("Zugänge kommen per Ticket."));
         assert_eq!(mem(&state).stand_md.as_deref(), Some("Zugänge kommen per Ticket."));
         state.memory_resolve(&drop, false, &mut tx());
         settle(&mut state);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_proposal_discarded()));
+        assert_eq!(notice(&state).as_deref(), Some("Vorschlag verworfen."));
         assert!(!mem(&state).suggestions().iter().any(|s| s.id == take || s.id == drop));
         assert_eq!(mock(&mut state).stand_of(slug).as_deref(), Some("Zugänge kommen per Ticket."));
         assert_eq!(server(&mut state, slug).body_md, body);
@@ -974,20 +974,20 @@ mod tests {
         state.memory_verify("verify", &mut tx());
         settle(&mut state);
         assert!(!mem(&state).stale && mem(&state).verified_at.is_some());
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_status_confirmed()));
+        assert_eq!(notice(&state).as_deref(), Some("Stand bestätigt."));
         open(&mut state, "bereitschaft");
         assert!(mem(&state).draft);
         state.memory_verify("approve", &mut tx());
         settle(&mut state);
         assert!(!mem(&state).draft);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_page_approved()));
+        assert_eq!(notice(&state).as_deref(), Some("Seite freigegeben."));
         mock(&mut state).agent_imports("Call 09.12.", &[], Some(("wartung", "Wartung")));
         open(&mut state, "wartung");
         assert!(mem(&state).draft);
         state.memory_reject_draft(&mut tx());
         settle(&mut state);
         assert!(state.wiki.page.is_none());
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_draft_discarded()));
+        assert_eq!(notice(&state).as_deref(), Some("Entwurf verworfen."));
         assert_eq!(calls(&mut state, "doc.archive"), vec![json!({ "slug": "wartung" })]);
         assert!(state.wiki.archived.iter().any(|d| d.slug == "wartung"));
     }
@@ -1011,7 +1011,7 @@ mod tests {
             calls(&mut state, "doc.remember"),
             vec![json!({ "doc": "onboarding", "kind": "decision", "text": "Neue Leute starten montags.", "source": "Teamrunde 09.12." })]
         );
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_recorded()));
+        assert_eq!(notice(&state).as_deref(), Some("Im Verlauf festgehalten."));
         assert!(state.wiki.page.as_ref().unwrap().mem.entry.is_none());
         let first = &mem(&state).verlauf()[0];
         assert_eq!((first.kind.as_str(), first.text.as_str(), first.actor.as_deref()), ("decision", "Neue Leute starten montags.", Some("robin")));
@@ -1067,7 +1067,7 @@ mod tests {
         state.memory_review("onboarding", "edit", Some(&c), &mut tx());
         settle(&mut state);
         assert!(state.wiki.views.editing.is_none());
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_edited_and_applied()));
+        assert_eq!(notice(&state).as_deref(), Some("Bearbeitet und übernommen."));
         let verlauf = mock(&mut state).verlauf_of("onboarding");
         assert!(verlauf.contains(&"Fakt A".to_string()) && verlauf.contains(&"Fakt C, genauer".to_string()));
         assert!(!verlauf.contains(&"Fakt B".to_string()));
@@ -1075,7 +1075,7 @@ mod tests {
         assert_eq!(reviews[2]["text"], json!("Fakt C, genauer"));
         state.memory_revert_batch(&mut tx());
         settle(&mut state);
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_import_reverted()));
+        assert_eq!(notice(&state).as_deref(), Some("Ganzen Import rückgängig gemacht."));
         assert_eq!(calls(&mut state, "history.revert"), vec![json!({ "id": batch.event_id.clone().unwrap() })]);
         assert!(mock(&mut state).import_reverted());
         let verlauf = mock(&mut state).verlauf_of("onboarding");
@@ -1109,7 +1109,7 @@ mod tests {
             calls(&mut state, "doc.settings").into_iter().find(|b| b != &json!({})).as_ref(),
             Some(&json!({ "projectDormantDays": 21, "pageVerifyDays": 180, "playbookVerifyDays": 7 }))
         );
-        assert_eq!(notice(&state).as_deref(), Some(messages::desktop_wiki_core_memory_settings_saved()));
+        assert_eq!(notice(&state).as_deref(), Some("Gedächtnis-Einstellungen gespeichert."));
 
         let mut member = held();
         member.model.data.as_mut().unwrap().me.role = "member".into();

@@ -1523,7 +1523,7 @@ impl State {
                     body["idea"] = json!(draft.idea_num);
                 }
                 let caption = if start_now {
-                    messages::desktop_ideas_experiment_named_started(pb.steps.len(), pb.name)
+                    messages::desktop_ideas_experiment_named_started(pb.steps.len() as i64, pb.name)
                 } else {
                     messages::desktop_ideas_experiment_named_draft(pb.name)
                 };
@@ -1712,7 +1712,7 @@ impl State {
         let days = draft.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180);
         let duration_label = {
             let s = draft.duration_label.text.trim();
-            if s.is_empty() { messages::desktop_ideas_days_duration(days) } else { s.to_owned() }
+            if s.is_empty() { messages::desktop_ideas_days_duration_in(crate::i18n::Lang::De, days as i64) } else { s.to_owned() }
         };
         let notice = {
             let s = draft.notice.text.trim();
@@ -1795,7 +1795,7 @@ impl State {
             json!({
                 "slug": pb.slug,
                 "newSlug": new_slug,
-                "name": messages::desktop_ideas_copied_name(&pb.name),
+                "name": messages::desktop_ideas_copied_name_in(crate::i18n::Lang::De, &pb.name),
             }),
             Some(messages::desktop_ideas_playbook_copied(&pb.name)),
             false,

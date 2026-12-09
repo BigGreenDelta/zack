@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::api::{InboxAction, InboxItem, InboxKind, Priority, Project, Snapshot, Status, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,9 +212,9 @@ impl Model {
     /// The heading above a group of [`Self::group`].
     pub fn group_title(&self, group: u8) -> &'static str {
         match (self.screen, group) {
-            (Screen::Backlog, _) => "Mit Termin",
-            (_, 1) => "Wartet auf Freigabe",
-            _ => "Entwürfe, warten auf dich",
+            (Screen::Backlog, _) => messages::desktop_app_due_group(),
+            (_, 1) => messages::labels_status_review(),
+            _ => messages::desktop_app_draft_group(),
         }
     }
 

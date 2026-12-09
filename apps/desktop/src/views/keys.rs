@@ -89,13 +89,13 @@ pub struct Keys {
     pub search_closed: HashSet<String>,
     pub versions: HashMap<(String, String), Result<Vec<Version>>>,
     pub add: Option<AddForm>,
-    /// messages::desktop_keys_new_value() on a key's sheet.
+    /// "Neuer Wert" on a key's sheet.
     pub new_value: TextEdit,
     pub purpose: TextEdit,
     pub shown: Option<Shown>,
     /// The delete confirmation on a key's sheet.
     pub erase: bool,
-    /// The messages::desktop_keys_give_access() choices are open.
+    /// The "Zugriff geben" choices are open.
     pub giving: bool,
     pub error: Option<String>,
     copy: Option<(rune::SecretCopy, f64)>,
@@ -131,7 +131,7 @@ fn secure() -> TextEdit {
     TextEdit::default().secure()
 }
 
-/// messages::desktop_keys_you() for me, otherwise the name.
+/// "du" for me, otherwise the name.
 fn person_name(who: &Who, me: &str) -> String {
     if who.id == me {
         messages::desktop_keys_you().into()
@@ -479,7 +479,7 @@ impl State {
         changed
     }
 
-    /// messages::settings_save() under messages::desktop_keys_new_value(): the value moves out of the field into the write.
+    /// "Speichern" under "Neuer Wert": the value moves out of the field into the write.
     fn save_new_value(&mut self, tx: &mut Tx) {
         let Some(Open::Key { bundle, name }) = self.keys.open.clone() else { return };
         if self.keys.new_value.text.is_empty() {
@@ -754,7 +754,7 @@ pub fn view(state: &State, _look: Look) -> El {
     }
     col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
         .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
-            .child(header(messages::desktop_keys_key(), Some(lede), Some(right.child(browser_button()))))
+            .child(header(messages::nav_keys(), Some(lede), Some(right.child(browser_button()))))
             .children(search_section)
             .child(body))
 }
@@ -1406,7 +1406,7 @@ mod tests {
         assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
         // Personal matches both "personal" and German label
         assert!(match_bundle(&personal, "personal").is_some());
-        assert!(match_bundle(&personal, messages::desktop_keys_private()).is_some());
+        assert!(match_bundle(&personal, "Nur für dich").is_some());
         // Alias on personal
         let (keys, header) = match_bundle(&personal, "karten").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "KARTEN_API_KEY");

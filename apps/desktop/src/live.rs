@@ -221,7 +221,7 @@ fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut
     while active.load(Ordering::Relaxed) {
         let response = client
             .get(format!("{}/api/v1/stream", config.url))
-            .header("Accept", "text/event-stream")
+            .header("Accept", "text/event-stream") // i18n-ignore: HTTP header
             .bearer_auth(&config.token)
             .send();
         if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {

@@ -700,7 +700,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     capture::window_drop(state, root, look).children(context::view(state, cx.window_size()))
 }
 
-/// The floating messages::desktop_app_new_task() pill at the bottom of the work surface.
+/// The floating "Neue Aufgabe" pill at the bottom of the work surface.
 fn pill(state: &State, look: Look) -> El {
     let mut pill = float(
         row()
@@ -860,7 +860,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .child(shortcut_keys());
     let data = state.model.data.as_ref();
     let screen = state.model.screen;
-    // messages::desktop_app_new_task() lives in the rail on every screen, as on the web; list screens add the
+    // "Neue Aufgabe" lives in the rail on every screen, as on the web; list screens add the
     // floating pill over their rows.
     let new_task = row()
         .key("rail-new-task")

@@ -14,7 +14,7 @@ pub struct DocItem {
     pub title: String,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// The project's slug, `None` for messages::desktop_wiki_core_general().
+    /// The project's slug, `None` for "Allgemein".
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -71,6 +71,10 @@ pub fn archived_tops(docs: &[DocItem]) -> Vec<(DocItem, usize)> {
 }
 
 impl DocItem {
+    pub fn display_title(&self) -> &str {
+        display_title(&self.title, &self.slug)
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pinned_at.is_some()
     }
@@ -105,9 +109,37 @@ pub struct DocDetail {
 }
 
 impl DocDetail {
+    pub fn default_title(&self) -> Option<&'static str> {
+        placeholder_caption(&self.title, &self.slug)
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pinned_at.is_some()
     }
+}
+
+/// Default titles from earlier clients keep their stored title and slug.
+fn placeholder_caption(title: &str, slug: &str) -> Option<&'static str> {
+    use crate::i18n::Lang;
+
+    let old_title = messages::desktop_wiki_core_untitled_in(Lang::De);
+    let older_title = messages::desktop_wiki_core_legacy_untitled_in(Lang::De);
+    let matches_slug = |base: &str| slug == base || slug.strip_prefix(base).is_some_and(|tail| tail.starts_with('-'));
+    if title == old_title && matches_slug("neue-seite") {
+        Some(messages::desktop_wiki_core_untitled())
+    } else if title == older_title && matches_slug("neues-dokument") {
+        Some(messages::desktop_wiki_core_legacy_untitled())
+    } else {
+        None
+    }
+}
+
+fn display_title<'a>(title: &'a str, slug: &str) -> &'a str {
+    placeholder_caption(title, slug).unwrap_or(title)
+}
+
+pub(super) fn title_for_edit<'a>(title: &'a str, slug: &str) -> &'a str {
+    if placeholder_caption(title, slug).is_some() { "" } else { title }
 }
 
 /// One page linking to the open page (`doc.backlinks`).
@@ -151,13 +183,13 @@ pub struct Node {
 
 #[derive(Clone, Debug)]
 pub struct Section {
-    /// The project's slug, `None` for messages::desktop_wiki_core_general().
+    /// The project's slug, `None` for "Allgemein".
     pub project: Option<String>,
     pub label: String,
     pub nodes: Vec<Node>,
 }
 
-/// Documents grouped by project (messages::desktop_wiki_core_general() first, then the projects in their order), each a
+/// Documents grouped by project ("Allgemein" first, then the projects in their order), each a
 /// tree in server order. Children of archived or missing parents sit at the top of their group.
 pub fn sections(docs: &[DocItem], projects: &[(String, String)]) -> Vec<Section> {
     fn build(id: &str, docs: &[DocItem], seen: &mut HashSet<String>) -> Vec<Node> {
@@ -536,7 +568,7 @@ mod tests {
     fn groups_by_project_and_nests_children_orphans_on_top() {
         let docs = [doc("a", None, None, 0), doc("b", Some("a"), None, 0), doc("c", Some("gone"), None, 0), doc("d", None, Some("moorfalter"), 0)];
         let sections = sections(&docs, &[("moorfalter".into(), "Moorfalter".into())]);
-        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), [messages::desktop_wiki_core_general(), "Moorfalter"]);
+        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Allgemein", "Moorfalter"]);
         assert_eq!(sections[0].nodes.iter().map(|n| n.doc.slug.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         let collapsed: HashSet<String> = ["a".to_string()].into();
         let rows = visible_rows(&sections, &collapsed);

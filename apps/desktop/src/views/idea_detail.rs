@@ -490,7 +490,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
     .child(stages)
     .child(el().grow(1.0))
     .child({
-        // messages::desktop_idea_detail_change_decision() is a menu on the web; here it unfolds its two choices in place.
+        // "Anders entscheiden" is a menu on the web; here it unfolds its two choices in place.
         let more_open = state.ideas.decide_more;
         let mut actions = row()
             .gap(8.0)
@@ -1652,7 +1652,7 @@ fn notes_and_comments_section(state: &State, idea: &IdeaDetail, draft: &DetailDr
     )
 }
 
-/// The verdict in words, the scorecard folded under it (web: messages::desktop_idea_detail_verdict(), messages::desktop_idea_detail_rate()).
+/// The verdict in words, the scorecard folded under it (web: "Urteil", "Bewerten").
 fn verdict_section(state: &State, idea: &IdeaDetail) -> El {
     let high_conf_no_proof =
         idea.ratings.averages.sicherheit.unwrap_or(0.0) >= 4.0 && idea.evidence_summary.einsatz == 0;

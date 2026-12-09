@@ -569,7 +569,7 @@ pub fn patch_view(patch: Option<&Value>, task: &Task) -> El {
 }
 
 /// The question on a task, first in the sheet: one click answers it, closes the sheet and says
-/// where the answer went. messages::desktop_task_detail_different_answer() puts the caret in the comment field, which sends on
+/// where the answer went. "Etwas anderes" puts the caret in the comment field, which sends on
 /// Enter. The server takes one option per task (`task.answer`), so there is no multiple choice.
 fn answers(state: &State, task: &Task) -> Option<El> {
     if let Some(answer) = &task.answer {

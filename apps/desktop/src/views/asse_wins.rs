@@ -54,7 +54,7 @@ pub fn win_card(
             .trim()
             .trim_start_matches(['„', '“', '"', '»'])
             .trim_end_matches(['“', '”', '"', '«']);
-        format!("„{trimmed}“")
+        messages::common_quoted(trimmed)
     } else {
         win.sentence.clone()
     };

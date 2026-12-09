@@ -575,7 +575,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(label(messages::desktop_idea_dialogs_step_count(pb.steps.len()), META, text_3()))
+                    .child(label(messages::desktop_idea_dialogs_step_count(pb.steps.len() as i64), META, text_3()))
                     .children(is_suggested.then(|| super::lists::capsule(messages::desktop_idea_dialogs_recommended(), minze())))
                     .children(pb.notice.as_ref().map(|_| super::lists::capsule(messages::desktop_idea_dialogs_legal_notice(), bernstein()))),
             );

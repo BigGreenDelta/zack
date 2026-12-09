@@ -70,7 +70,7 @@ impl State {
         }
     }
 
-    /// messages::desktop_capture_enter_date() in the plan picker: the panel's date field, for the planned day.
+    /// "Datum eingeben …" in the plan picker: the panel's date field, for the planned day.
     pub fn plan_custom(&mut self, task: Task, tx: &mut Tx) {
         if self.panel.as_ref().is_none_or(|panel| panel.task.num != task.num) {
             self.open_task(task.num, tx);
@@ -155,8 +155,8 @@ mod tests {
         let mut unique = days.clone();
         unique.dedup();
         assert_eq!(days, unique);
-        assert_eq!(list[0].0, messages::nav_today());
-        assert_eq!(list[list.len() - 2], (messages::desktop_capture_unplan().to_string(), None));
+        assert_eq!(list[0].0, "Heute");
+        assert_eq!(list[list.len() - 2], ("Kein Tag (Backlog)".to_string(), None));
         assert_eq!(list.last().unwrap().1.as_deref(), Some("__custom"));
     }
 
@@ -175,11 +175,11 @@ mod tests {
     #[test]
     fn the_quick_entry_plans_friday_in_the_week_and_monday_from_friday_on() {
         let thursday = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
-        assert_eq!(quick(thursday), (messages::desktop_capture_plan_friday(), "2026-12-11".into()));
+        assert_eq!(quick(thursday), ("Für Freitag einplanen", "2026-12-11".into()));
         let friday = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
-        assert_eq!(quick(friday), (messages::desktop_capture_plan_monday(), "2026-12-14".into()));
+        assert_eq!(quick(friday), ("Für Montag einplanen", "2026-12-14".into()));
         let sunday = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
-        assert_eq!(quick(sunday), (messages::desktop_capture_plan_monday(), "2026-12-14".into()));
+        assert_eq!(quick(sunday), ("Für Montag einplanen", "2026-12-14".into()));
     }
 
     #[test]

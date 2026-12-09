@@ -92,7 +92,7 @@ impl Tab {
 
     /// The views a person uses every day, as `asseTabs` in apps/web/src/shell/views.ts.
     pub const TABS: [Tab; 3] = [Tab::Overview, Tab::Kontakte, Tab::Erfolge];
-    /// The views behind messages::desktop_asse_more_views(), as `asseMoreViews`.
+    /// The views behind "Mehr Ansichten", as `asseMoreViews`.
     pub const MORE: [Tab; 2] = [Tab::Produkte, Tab::Hebel];
 }
 
@@ -368,7 +368,7 @@ pub struct Asse {
     pub(super) metric_form: Option<MetricForm>,
     pub(super) expanded_metrics: BTreeSet<String>,
 
-    /// The messages::desktop_asse_more_views() menu under the view switch is open.
+    /// The "Mehr Ansichten" menu under the view switch is open.
     pub(super) more_open: bool,
     /// Heute shows the routines instead of the day's tasks (the web's `/?routinen=true`).
     pub heute_routines: bool,
@@ -1438,7 +1438,7 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
 }
 
 /// The web's `ViewSwitcher`: the everyday views as segments, the rare ones (Produkte, Hebel)
-/// behind one messages::desktop_asse_more_views() segment at the end. When one of those is open, that segment
+/// behind one "Mehr Ansichten" segment at the end. When one of those is open, that segment
 /// shows its name and is lit, so the person always knows where they are.
 fn view_switch(state: &State) -> El {
     let segment = |tab: Tab, active: bool| {
@@ -2291,7 +2291,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                 let mut btn = row()
                     .key(format!("asse-matrix-cell-{value}-{effort}"))
                     .role("button")
-                    .label(messages::desktop_asse_show_levers(entries.len()))
+                    .label(messages::desktop_asse_show_levers(entries.len() as i64))
                     .a11y_selected(selected)
                     .focusable(true)
                     .press_on_return()
@@ -2313,7 +2313,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         s.asse.matrix_cell = if selected { None } else { Some((value, effort)) };
                     })
                     .children(any_auto.then(|| bead(strom(), 7.0)))
-                    .child(label(messages::desktop_asse_lever_count(entries.len()), META_STRONG, text_1()));
+                    .child(label(messages::desktop_asse_lever_count(entries.len() as i64), META_STRONG, text_1()));
                 if selected {
                     btn = lit(btn);
                 }

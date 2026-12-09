@@ -363,7 +363,7 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
     let id = entry.id.clone();
     let source = entry.source_id.clone();
     let date = date
-        .map(|d| d.format("%d.%m.%Y").to_string())
+        .map(|d| d.format(messages::desktop_dates_numeric_date()).to_string())
         .unwrap_or_default();
     let milestone = entry.level == 1;
     let project = entry
@@ -506,7 +506,7 @@ fn gap(newer: DateTime<Utc>, older: DateTime<Utc>, zoom: u8, hidden: usize) -> O
     }
     let mut text = Vec::new();
     if silence {
-        text.push(messages::desktop_timeline_days_without_entries(days.round() as usize));
+        text.push(messages::desktop_timeline_days_without_entries(days.round() as i64));
     }
     if hidden > 0 {
         text.push(format!("{hidden} ausgeblendet"));

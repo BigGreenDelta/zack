@@ -3,7 +3,7 @@ use crate::{
     State, Submitted,
     api::{self, Edit, Loaded, NewTask, Page},
     config::Config,
-    memo_audio::{Player, Prepared, UNPLAYABLE},
+    memo_audio::{Player, Prepared},
     transcripts::Source,
 };
 use reqwest::blocking::{Client, multipart};
@@ -239,7 +239,7 @@ impl State {
         {
             self.voice.preview = Some(receiver);
         } else {
-            self.voice.error = Some(UNPLAYABLE.into());
+            self.voice.error = Some(messages::desktop_voice_unplayable().into());
         }
     }
 
@@ -387,7 +387,7 @@ impl State {
             .voice
             .preview
             .as_ref()
-            .and_then(|rx| receive(rx, UNPLAYABLE).map(Result::flatten));
+            .and_then(|rx| receive(rx, messages::desktop_voice_unplayable()).map(Result::flatten));
         if let Some(result) = preview {
             self.voice.preview = None;
             if let Some(attachment) = &mut self.voice.attachment {
@@ -402,7 +402,7 @@ impl State {
             changed = true;
         }
         if let Some(Playback::Loading(id, rx)) = &self.voice.playback {
-            if let Some(result) = receive(rx, UNPLAYABLE).map(Result::flatten) {
+            if let Some(result) = receive(rx, messages::desktop_voice_unplayable()).map(Result::flatten) {
                 let ready = result.and_then(|(prepared, file)| {
                     let player = prepared.player(self.waker.as_ref())?;
                     player.play();
@@ -496,7 +496,7 @@ pub(crate) fn dictate(
     let recording = record(stop, demo, meter)?;
     recorded();
     if demo {
-        return Ok(crate::dictate::DEMO_TEXT.into());
+        return Ok(messages::desktop_voice_mock_dictation().into());
     }
     let config = config.ok_or(messages::desktop_api_unreachable())?;
     let file = upload(config, &recording.path, "Diktat.wav".into(), recording.mime)?;

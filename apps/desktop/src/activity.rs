@@ -148,16 +148,16 @@ impl Edit {
                 let count = rows.len();
                 return Some(match (approve, count) {
                     (true, 1) => messages::desktop_activity_draft_accepted().into(),
-                    (true, n) => messages::desktop_activity_drafts_accepted(n),
+                    (true, n) => messages::desktop_activity_drafts_accepted(n as i64),
                     (false, 1) => messages::desktop_activity_draft_discarded().into(),
-                    (false, n) => messages::desktop_activity_drafts_discarded(n),
+                    (false, n) => messages::desktop_activity_drafts_discarded(n as i64),
                 });
             }
             Self::Records(items) => {
                 return Some(if items.len() == 1 {
                     messages::desktop_activity_record_kept().into()
                 } else {
-                    messages::desktop_activity_records_kept(items.len())
+                    messages::desktop_activity_records_kept(items.len() as i64)
                 });
             }
             _ => return None,

@@ -102,7 +102,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
     wrap_page(content_w, col().key("ideas-page").w_full().child(head).child(content))
 }
 
-/// Wand and Archiv as tabs, the other views behind messages::desktop_ideas_more_views() (lit with the open one's
+/// Wand and Archiv as tabs, the other views behind "Mehr Ansichten" (lit with the open one's
 /// name); the web shows them in a menu, the desktop unfolds them in place.
 fn view_switch(state: &State) -> El {
     let segment = |tab: IdeaTab, active: bool| {
@@ -308,7 +308,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
 
     let mut page = col().key("wand-view").w_full().gap(16.0).child(capture);
 
-    // Filter and sort, folded as on the web (messages::desktop_ideas_filter_sort()).
+    // Filter and sort, folded as on the web ("Filtern und sortieren").
     let mut filters = row().gap(6.0).flex_wrap();
     for f in WandFilter::ALL {
         filters = filters.child(chip_btn(
@@ -446,14 +446,13 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
 
     let mut stats = row().w(0.0).grow(1.0).min_w(0.0).gap(6.0).flex_wrap().center_y();
     if item.evidence.einsatz > 0 {
-        stats = stats.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz), META_STRONG, minze()));
+        stats = stats.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META_STRONG, minze()));
     } else if item.evidence.meinung > 0 {
-        stats = stats.child(label(messages::desktop_ideas_opinion_count(item.evidence.meinung), META, text_3()));
+        stats = stats.child(label(messages::desktop_ideas_opinion_count(item.evidence.meinung as i64), META, text_3()));
     }
     if item.running_experiments > 0 {
         let col_c = if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() };
-        let word = if item.running_experiments == 1 { messages::desktop_ideas_experiment() } else { messages::desktop_ideas_experiments() };
-        stats = stats.child(label(format!("{} {word}", item.running_experiments), META, col_c));
+        stats = stats.child(label(messages::desktop_ideas_running_experiment_count(item.running_experiments as i64), META, col_c));
     }
     let mut footer = row().w_full().gap(8.0).center_y().pt(4.0).child(stats);
     if owner.is_some() {
@@ -481,7 +480,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
                 .py(7.0)
                 .radius(10.0)
                 .fill(fill_1())
-                .child(label(format!("Riskant: {}", risk.statement), META, text_2()).truncate()),
+                .child(label(messages::desktop_ideas_risky_assumption(&risk.statement), META, text_2()).truncate()),
         );
     }
 
@@ -531,7 +530,7 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
                 .child(el().w(3.0).h(26.0).radius(2.0).fill(bernstein()))
                 .child(
                     label(
-                        messages::desktop_ideas_too_many_validating(validating_count),
+                        messages::desktop_ideas_too_many_validating(validating_count as i64),
                         META,
                         text_1(),
                     )
@@ -664,7 +663,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
 
     let mut foot = row().w_full().gap(6.0).center_y();
     if item.evidence.einsatz > 0 {
-        foot = foot.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz), META_STRONG, minze()));
+        foot = foot.child(label(messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64), META_STRONG, minze()));
     }
     if item.running_experiments > 0 {
         foot = foot.child(label(
@@ -1034,7 +1033,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                 label: item.title.clone(),
                 sublabel: messages::desktop_ideas_matrix_scores(
                     item.avg_sicherheit.map_or("–".into(), score),
-                    item.evidence.einsatz,
+                    item.evidence.einsatz as i64,
                     score(item.avg_aufwand.unwrap_or(0.0)),
                     score(item.avg_wert.unwrap_or(0.0)),
                 ),
@@ -1189,7 +1188,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                     .child(label(
                         messages::desktop_ideas_matrix_scores(
                     item.avg_sicherheit.map_or("–".into(), score),
-                    item.evidence.einsatz,
+                    item.evidence.einsatz as i64,
                     score(item.avg_aufwand.unwrap_or(0.0)),
                     score(item.avg_wert.unwrap_or(0.0)),
                 ),
@@ -1555,7 +1554,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                         text_3(),
                     )),
             )
-            .children(exp.due_on.as_deref().map(|d| label(format!("bis {}", format_short_date(d)), META, text_3())))
+            .children(exp.due_on.as_deref().map(|d| label(messages::desktop_ideas_due_by(format_short_date(d)), META, text_3())))
             .children(owner.map(|a| {
                 row()
                     .gap(6.0)
@@ -1719,9 +1718,9 @@ fn archive_view(state: &State, content_w: f32) -> El {
         }
 
         let evidence_text = if item.evidence.einsatz > 0 {
-            messages::desktop_ideas_commitment_count(item.evidence.einsatz)
+            messages::desktop_ideas_commitment_count(item.evidence.einsatz as i64)
         } else if item.evidence.meinung > 0 {
-            messages::desktop_ideas_opinion_count(item.evidence.meinung)
+            messages::desktop_ideas_opinion_count(item.evidence.meinung as i64)
         } else {
             messages::desktop_ideas_no_commitments().into()
         };
@@ -1887,8 +1886,8 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
             .gap(4.0)
             .radius(12.0)
             .fill(fill_1())
-            .child(label(format!("Hypothese: {}", clean_math(&pb.hypothesis_template)), META, text_1()).wrap())
-            .child(label(format!("Schwelle: {}", clean_math(&pb.default_threshold)), META, text_2()).wrap()),
+            .child(label(messages::desktop_ideas_playbook_hypothesis(clean_math(&pb.hypothesis_template)), META, text_1()).wrap())
+            .child(label(messages::desktop_ideas_playbook_threshold(clean_math(&pb.default_threshold)), META, text_2()).wrap()),
     );
     if let Some(notice) = &pb.notice {
         steps = steps.child(
@@ -2057,7 +2056,7 @@ pub mod scenes {
         ));
     }
 
-    /// A 48-hour prototype draft on an idea without demand proof, after messages::desktop_ideas_start().
+    /// A 48-hour prototype draft on an idea without demand proof, after "Starten".
     pub fn prototype_start(state: &mut State) {
         as_robin(state);
         let mut tx = Tx::default();

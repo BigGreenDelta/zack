@@ -354,7 +354,7 @@ impl Form {
         let fallback = self
             .file
             .as_deref()
-            .map_or_else(|| messages::desktop_capture_transcript().into(), title_from_file);
+            .map_or_else(|| messages::desktop_capture_transcript_in(crate::i18n::Lang::De).into(), title_from_file);
         let mut payload = json!({
             "kind": "transcript",
             "title": if title.is_empty() { &fallback } else { title },
