@@ -13,7 +13,6 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { isAreaOn } from "./areas.ts";
 import type { Db } from "./db/index.ts";
 import {
   actor,
@@ -29,9 +28,16 @@ import {
   taskLink,
 } from "./db/schema.ts";
 import { renderRequestCopy } from "./inbox-copy.ts";
+import type { OpContext } from "./ops/define.ts";
 import { isPersonal, keyRef, personOf } from "./ops/key-bundles.ts";
 import { keyRequesterStatus } from "./ops/key-reviews.ts";
-import { activeRecipient, mayLearn, storedKeyRef } from "./ops/recipients.ts";
+import {
+  activeRecipient,
+  mayLearn,
+  readableSignals,
+  storedKey,
+  storedKeyRef,
+} from "./ops/recipients.ts";
 import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
 
@@ -62,30 +68,34 @@ export async function latestSignal(db: Db, agentId: string) {
   return last?.cursor ?? 0;
 }
 
-export function unreadRequestFollowUps(
-  db: Db,
-  agentId: string,
+export async function unreadRequestFollowUps(
+  ctx: OpContext,
   requestId: string,
   since: number,
-  connectionId?: string,
 ) {
-  return db
+  const rows = await ctx.db
     .select({
       cursor: agentSignal.cursor,
       actorId: agentSignal.actorId,
       question: agentSignal.message,
+      requestId: agentSignal.requestId,
+      taskId: agentSignal.taskId,
+      key: agentSignal.key,
+      connectionId: agentSignal.connectionId,
     })
     .from(agentSignal)
     .where(
       and(
-        eq(agentSignal.agentId, agentId),
+        eq(agentSignal.agentId, ctx.actor.id),
         eq(agentSignal.requestId, requestId),
         eq(agentSignal.kind, "request_follow_up"),
         gt(agentSignal.cursor, since),
-        sql`(${agentSignal.connectionId} is null or ${agentSignal.connectionId} = ${connectionId ?? null})`,
       ),
     )
     .orderBy(asc(agentSignal.cursor));
+  return (await readableSignals(ctx, rows)).map(
+    ({ cursor, actorId, question }) => ({ cursor, actorId, question }),
+  );
 }
 
 export async function wakeTaskSession(
@@ -120,7 +130,7 @@ export async function wakeTaskSession(
         eq(runSignalReceipt.cursor, agentSignal.cursor),
       ),
     );
-  const [signal] = await db
+  const candidates = await db
     .select({
       message: agentSignal.message,
       outcomeText: agentSignal.outcomeText,
@@ -128,6 +138,9 @@ export async function wakeTaskSession(
       cursor: agentSignal.cursor,
       kind: agentSignal.kind,
       requestId: agentSignal.requestId,
+      taskId: agentSignal.taskId,
+      key: agentSignal.key,
+      connectionId: agentSignal.connectionId,
       request,
     })
     .from(agentSignal)
@@ -138,7 +151,6 @@ export async function wakeTaskSession(
         eq(agentSignal.taskId, run.taskId),
         gt(agentSignal.cursor, run.listenAfter),
         notExists(receipts),
-        (await isAreaOn(db, "keys")) ? undefined : isNull(keyBatchRef),
         focused
           ? or(
               eq(agentSignal.requestId, focused),
@@ -161,7 +173,14 @@ export async function wakeTaskSession(
       ),
     )
     .orderBy(asc(agentSignal.cursor))
-    .limit(1);
+    .limit(20);
+  // The run's session reads signals like any other (rule E).
+  const agent = await db.query.actor.findFirst({
+    where: eq(actor.id, run.agentId),
+  });
+  const [signal] = agent
+    ? await readableSignals({ db, now, actor: agent } as OpContext, candidates)
+    : [];
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
     const checksBatch = batch && signal.kind === "outcome";
@@ -308,10 +327,7 @@ export async function addressAgentChanges(
     : undefined;
   const by = sender ? `@${sender.handle}` : "Zack";
   const agentSender = sender && sender.kind === "agent";
-  type Signal = typeof agentSignal.$inferInsert & {
-    chain?: string;
-    key?: { collection: string | null; writer: string | null };
-  };
+  type Signal = typeof agentSignal.$inferInsert & { chain?: string };
   const signals = new Map<string, Signal>();
   /**
    * One signal per receiver per cause: the first fact recorded for a cause
@@ -331,8 +347,8 @@ export async function addressAgentChanges(
       machine?: string | null;
       connectionId?: string | null;
       chain?: string;
-      /** The key this signal names, for the recipient check. */
-      key?: { collection: string | null; writer: string | null };
+      /** The stored key this signal names (`collection/NAME`). */
+      key?: string;
     } = {},
   ) {
     if (
@@ -414,11 +430,12 @@ export async function addressAgentChanges(
       // its released receiver hears it is settled.
       if (
         (withdrawn || (question && expired)) &&
-        before?.targetId &&
-        ["once", "standing", "preset"].includes(String(before.decision))
+        row.targetId &&
+        // The decision as the request ended (releaseAtEnd), not as queued.
+        ["once", "standing", "preset"].includes(String(row.decision))
       )
         add(
-          before.targetId,
+          row.targetId,
           question ? row.taskId : null,
           change.id,
           question ? "settled" : "withdrawn",
@@ -589,7 +606,7 @@ export async function addressAgentChanges(
       const cause = `key:${waiters.ref}`;
       const message = `${waiters.ref} stored (version ${row.version}) by ${by}`;
       // Each recipient passes the key check (mayLearn) before it hears.
-      const key = { collection: waiters.collection, writer: null };
+      const key = `${waiters.collection}/${row.name}`;
       for (const { lease, assignee } of waiters.leases) {
         const text = `${message} · read key.status ${lease.batchId}`;
         add(lease.requesterId, lease.context.taskId, null, "key", text, {
@@ -660,40 +677,16 @@ export async function addressAgentChanges(
     }
   }
   const capped: Signal[] = [];
-  for (const { chain, key, ...signal } of signals.values()) {
-    // Only an active agent that may learn what the signal names hears it.
-    const agent = await activeRecipient(
-      { db, now: new Date(entry.at) },
-      signal.agentId,
-    );
-    if (
-      agent?.kind !== "agent" ||
-      !(await mayLearn(db, agent, { key, taskId: signal.taskId }))
-    )
+  for (const { chain, ...signal } of signals.values()) {
+    const queued = await queueSignal(db, signal, {
+      chain: chain && agentSender ? { taskId: chain } : undefined,
+    });
+    if (typeof queued === "object") {
+      capped.push({ ...signal, chain, ownerId: queued.capped } as Signal);
       continue;
-    if (chain && agentSender && entry.actorId) {
-      // The hop travels with the cause: one more than the highest hop that
-      // reached the acting agent on this chain since a person last acted.
-      const since = await lastPersonAct(db, chain);
-      const [last] = await db
-        .select({ hop: sql<number | null>`max(${agentSignal.hop})` })
-        .from(agentSignal)
-        .where(
-          and(
-            eq(agentSignal.agentId, entry.actorId),
-            eq(agentSignal.taskId, chain),
-            gt(agentSignal.hop, 0),
-            since ? gte(agentSignal.at, since) : undefined,
-          ),
-        );
-      signal.hop = (last?.hop ?? 0) + 1;
-      if (signal.hop > signalHopCap || (await chainStopped(db, chain))) {
-        capped.push({ ...signal, chain, ownerId: agent.ownerId } as Signal);
-        continue;
-      }
     }
-    await db.insert(agentSignal).values(signal);
     if (
+      queued === "queued" &&
       (signal.kind === "task" || signal.kind === "outcome") &&
       signal.taskId
     ) {
@@ -709,6 +702,60 @@ export async function addressAgentChanges(
     }
   }
   if (capped.length) await recordCappedChain(db, entry, capped, sender);
+}
+
+type Chain = { taskId: string } | { requestId: string };
+const chainId = (chain: Chain) =>
+  "taskId" in chain ? chain.taskId : chain.requestId;
+
+/**
+ * The one way a signal is written (rules C and D, and the hop rule): only
+ * to an active agent that may learn what it names. An agent-caused signal
+ * on a chain (a task, or a request's thread) gets hop = 1 + the highest hop
+ * that reached the acting agent on that chain since a person last acted
+ * there; a task chain stops at the cap (a thread at threadTurnCap, where
+ * the reply itself is refused).
+ */
+export async function queueSignal(
+  db: Db,
+  signal: typeof agentSignal.$inferInsert,
+  { chain }: { chain?: Chain } = {},
+): Promise<"queued" | "dropped" | { capped: string | null }> {
+  const agent = await activeRecipient(db, signal.agentId);
+  if (
+    agent?.kind !== "agent" ||
+    !(await mayLearn(db, agent, {
+      key: storedKey(signal.key),
+      taskId: signal.taskId,
+    }))
+  )
+    return "dropped";
+  const at = signal.at ?? new Date().toISOString();
+  if (chain && signal.actorId) {
+    const id = chainId(chain);
+    const since = await lastPersonAct(db, id);
+    const [last] = await db
+      .select({ hop: sql<number | null>`max(${agentSignal.hop})` })
+      .from(agentSignal)
+      .where(
+        and(
+          eq(agentSignal.agentId, signal.actorId),
+          "taskId" in chain
+            ? and(eq(agentSignal.taskId, id), isNull(agentSignal.requestId))
+            : eq(agentSignal.requestId, id),
+          gt(agentSignal.hop, 0),
+          since ? gte(agentSignal.at, since) : undefined,
+        ),
+      );
+    signal.hop = (last?.hop ?? 0) + 1;
+    if (
+      "taskId" in chain &&
+      (signal.hop > signalHopCap || (await chainStopped(db, id)))
+    )
+      return { capped: agent.ownerId };
+  }
+  await db.insert(agentSignal).values({ ...signal, at });
+  return "queued";
 }
 
 /**

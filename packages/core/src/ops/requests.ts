@@ -11,13 +11,18 @@ import {
   isNull,
   lte,
   ne,
+  notExists,
   or,
   type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { unreadRequestFollowUps, wakeTaskSession } from "../agent-signals.ts";
+import {
+  queueSignal,
+  unreadRequestFollowUps,
+  wakeTaskSession,
+} from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -28,7 +33,6 @@ import {
 import {
   actor,
   agentRun,
-  agentSignal,
   type HandoffTurn,
   inboxItem,
   keyBundle,
@@ -85,8 +89,9 @@ import {
   withdrawKeyBatch,
 } from "./key-reviews.ts";
 import {
-  activeRecipient,
+  activeActor,
   recentlyConnected,
+  routable,
   storedKeyRef,
 } from "./recipients.ts";
 import { samePerson } from "./records.ts";
@@ -98,6 +103,7 @@ import {
   isRequestReceiver,
   keyBatchRef,
   keyReviewBatch,
+  publicHandoff,
   releasedRequestDecisions,
   requestParticipant,
   requestTaskAvailable,
@@ -209,6 +215,7 @@ const presentation = (row: Request, now: Date, viewer?: string) => {
   }
   return {
     ...rendered,
+    handoff: publicHandoff(rendered.handoff),
     approval:
       row.ownerId === viewer ? row.approval : redactKeyReview(row.approval),
     credentialRef:
@@ -390,8 +397,7 @@ export async function offerRecovery(
         original?.handoff?.capability
           ? sql`${actor.capabilityProfile}->'tags' ? ${original.handoff.capability}`
           : undefined,
-        isNull(actor.disabledAt),
-        recentlyConnected(ctx, actor.id),
+        routable(ctx),
       ),
     )
     .orderBy(actor.handle)
@@ -459,8 +465,7 @@ async function applyRecovery(
               and(
                 eq(actor.handle, assignee),
                 eq(actor.ownerId, ctx.actor.id),
-                isNull(actor.disabledAt),
-                recentlyConnected(ctx, actor.id),
+                routable(ctx),
               ),
             )
             .limit(1)
@@ -685,62 +690,55 @@ function claimableNeeds(ctx: OpContext) {
 
 const pendingCrossOwnerTitle = t("en", "serverInbox.crossOwnerWaiting");
 
+/** The need as handoffRoute weighs it. */
+const needOf = (row: Request) => ({
+  tag: row.handoff?.capability ?? null,
+  sharedText: !!row.handoff?.shared && row.handoff.form === "text",
+  question: row.handoff?.form === "question",
+});
+
 /**
- * Whom this agent takes questions from without its owner's release each
- * time: the agent's profile rule, held by the owner's "everything with
- * approval" preset.
+ * Rule G: would this agent get the need without its owner's release? The
+ * same handoffRoute that routes it decides; list, prime and claim ask here.
  */
-async function questionRule(ctx: OpContext) {
-  if (ctx.actor.kind !== "agent" || !ctx.actor.ownerId) return "approval";
-  const [owner] = await ctx.db
-    .select({ autonomyPreset: actor.autonomyPreset })
+async function releasedToMe(ctx: RunContext, row: Request) {
+  if (ctx.actor.kind !== "agent" || !row.handoff) return false;
+  // Both as stored now, as routing reads them: a profile may have changed.
+  const people = await ctx.db
+    .select()
     .from(actor)
-    .where(eq(actor.id, ctx.actor.ownerId));
-  if (!owner || ownerPreset(owner) === "approval") return "approval";
-  return ctx.actor.capabilityProfile?.questions ?? "workspace";
-}
-
-/** The agent may answer this need without a release: it sees its text. */
-function readableNeed(
-  row: Request,
-  ctx: OpContext,
-  rule: Awaited<ReturnType<typeof questionRule>>,
-) {
-  return (
-    row.ownerId === ctx.actor.ownerId ||
-    (row.handoff?.form === "question" && rule === "workspace")
+    .where(and(inArray(actor.id, [row.ownerId, ctx.actor.id]), activeActor()));
+  const owner = people.find((item) => item.id === row.ownerId);
+  const self = people.find((item) => item.id === ctx.actor.id);
+  if (!owner || !self) return false;
+  const { tag, sharedText, question } = needOf(row);
+  return handoffRoute(ctx, owner, self, tag, sharedText, question).then(
+    (route) => !!route.decision,
+    () => false,
   );
 }
 
-function availablePresentation(
+/**
+ * Rule G: all that someone not yet a participant sees of a pending need,
+ * built here only. Its text only when the need would reach this agent
+ * without a release; never its thread, task or run.
+ */
+function pendingNeed(
   row: Request,
-  ctx: OpContext,
-  rule: Awaited<ReturnType<typeof questionRule>>,
+  from: string | undefined,
+  readable: boolean,
 ) {
-  if (readableNeed(row, ctx, rule)) return presentation(row, ctx.now);
-  return presentation(
-    {
-      ...row,
-      taskId: null,
-      runId: null,
-      recoveryRunId: null,
-      handoff: row.handoff && {
-        ...row.handoff,
-        evidenceNeeded: "",
-        slot: undefined,
-      },
-      question: {
-        question: pendingCrossOwnerTitle,
-        activity: "",
-        blocker: "",
-        options: [],
-        recommended: "",
-        reason: "",
-        fallback: "",
-      },
-    },
-    ctx.now,
-  );
+  return {
+    id: row.id,
+    from,
+    form: row.handoff?.form,
+    capability: row.handoff?.capability ?? null,
+    deadline: row.deadline,
+    need: readable ? row.question.question : pendingCrossOwnerTitle,
+    ...(readable
+      ? { why: row.question.activity, done: row.handoff?.evidenceNeeded }
+      : {}),
+  };
 }
 
 const list = defineOp({
@@ -769,7 +767,6 @@ const list = defineOp({
         ? undefined
         : (await getTask(ctx, input.task)).id;
     const limit = input.limit ?? 25;
-    const rule = input.available ? await questionRule(ctx) : "approval";
     const target = ctx.db
       .$with("request_target")
       .as(ctx.db.select({ id: actor.id, handle: actor.handle }).from(actor));
@@ -838,18 +835,29 @@ const list = defineOp({
       )
       .orderBy(desc(request.createdAt), desc(request.id))
       .limit(limit + 1);
+    const page = rows.slice(0, limit);
+    // Rule G: a need you may claim is not yet yours to read in full. It
+    // comes back as the one allow-listed payload, under its own key.
+    if (input.available)
+      return {
+        requests: [],
+        available: await Promise.all(
+          page.map(async ({ row, from }) =>
+            pendingNeed(row, from, await releasedToMe(ctx, row)),
+          ),
+        ),
+        before: rows.length > limit ? rows[limit - 1].row.id : null,
+      };
     return {
-      requests: rows.slice(0, limit).map(({ row, from, to, task }) => ({
-        ...(input.available
-          ? availablePresentation(row, ctx, rule)
-          : presentation(
-              row,
-              ctx.now,
-              ctx.actor.kind === "human" ? ctx.actor.id : undefined,
-            )),
+      requests: page.map(({ row, from, to, task }) => ({
+        ...presentation(
+          row,
+          ctx.now,
+          ctx.actor.kind === "human" ? ctx.actor.id : undefined,
+        ),
         from,
         to,
-        task: input.available && !readableNeed(row, ctx, rule) ? null : task,
+        task,
       })),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
@@ -1037,7 +1045,6 @@ async function replyInThread(
   const released = releasedRequestDecisions.some(
     (value) => value === row.decision,
   );
-  const lastPerson = thread.findLastIndex((item) => item.person);
   const recipients = [
     ...(asker || person
       ? [
@@ -1058,21 +1065,23 @@ async function replyInThread(
         ]
       : []),
   ];
-  for (const recipient of recipients) {
-    if (!recipient.id || !(await activeRecipient(ctx, recipient.id))) continue;
-    await ctx.db.insert(agentSignal).values({
-      agentId: recipient.id,
-      taskId: row.taskId,
-      requestId: row.id,
-      actorId: ctx.actor.id,
-      kind: "request_follow_up",
-      message: `@${ctx.actor.handle} replied on request ${row.id}: ${text}`,
-      machine: recipient.machine ?? null,
-      connectionId: recipient.connectionId ?? null,
-      hop: person ? 0 : thread.length - lastPerson - 1,
-      at: ctx.now.toISOString(),
-    });
-  }
+  for (const recipient of recipients)
+    if (recipient.id)
+      await queueSignal(
+        ctx.db,
+        {
+          agentId: recipient.id,
+          taskId: row.taskId,
+          requestId: row.id,
+          actorId: ctx.actor.id,
+          kind: "request_follow_up",
+          message: `@${ctx.actor.handle} replied on request ${row.id}: ${text}`,
+          machine: recipient.machine ?? null,
+          connectionId: recipient.connectionId ?? null,
+          at: ctx.now.toISOString(),
+        },
+        { chain: person ? undefined : { requestId: row.id } },
+      );
   const run =
     row.runId &&
     (await ctx.db.query.agentRun.findFirst({
@@ -1432,13 +1441,14 @@ export async function recordRequestFollowUp(
       .refine((value) => !!value.trim())
       .parse(question),
   );
-  await ctx.db.insert(agentSignal).values({
+  await queueSignal(ctx.db, {
     agentId: row.requesterId,
     taskId: row.taskId,
     requestId: row.id,
     kind: "request_follow_up",
     actorId: ctx.actor.id,
     message: text,
+    at: ctx.now.toISOString(),
   });
   const run =
     row.runId &&
@@ -1507,13 +1517,7 @@ const wait = defineOp({
         if (role !== "asker" && role !== "receiver")
           forbidden("Only the requester can wait for this answer.");
         const current: RequestWaitRow = presentation(row, now());
-        const followUps = await unreadRequestFollowUps(
-          ctx.db,
-          ctx.actor.id,
-          id,
-          since ?? 0,
-          ctx.connectionId,
-        );
+        const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
         if (followUps.length) {
           current.followUp = followUps[0];
           current.followUps = followUps;
@@ -1774,6 +1778,8 @@ export async function sweepRequests(ctx: RunContext) {
   for (const row of due) await persistFallback(ctx, row);
 }
 
+const routedTarget = alias(actor, "routed_target");
+
 export async function rerouteUnavailableHandoffs(
   ctx: RunContext,
   targetId?: string,
@@ -1805,10 +1811,17 @@ export async function rerouteUnavailableHandoffs(
                 and active.ended_at is null and active.state in ('running','needs_input')
             ))
         )`,
-        sql`not exists (
-        select 1 from ${actor} target where target.id = ${request.targetId} and target.disabled_at is null
-          and ${recentlyConnected(ctx, sql`target.id`)}
-      )`,
+        notExists(
+          ctx.db
+            .select({ id: routedTarget.id })
+            .from(routedTarget)
+            .where(
+              and(
+                eq(routedTarget.id, request.targetId),
+                routable(ctx, routedTarget),
+              ),
+            ),
+        ),
       ),
     )
     .limit(100);
@@ -1838,8 +1851,15 @@ export async function rerouteUnavailableHandoffs(
   }
 }
 
+/**
+ * Whether an owner may approve this need for good (a standing decision):
+ * work within one person, or shared text across owners; never a question.
+ */
+const mayStand = (need: ReturnType<typeof needOf>, cross: boolean) =>
+  !need.question && (!cross || need.sharedText);
+
 async function handoffRoute(
-  ctx: RunContext,
+  ctx: OpContext,
   owner: OpContext["actor"],
   target: OpContext["actor"],
   tag: string | null,
@@ -1884,7 +1904,7 @@ async function handoffRoute(
   // A question rides on the owner's question rule (a preset), never on a
   // standing grant for its tag: that grant covers work.
   const decision: Request["decision"] = automatic
-    ? !question &&
+    ? mayStand({ tag, sharedText, question }, cross) &&
       (grant ||
         (tag &&
           target.capabilityProfile?.allowed.includes(tag) &&
@@ -2017,9 +2037,8 @@ const handoff = defineOp({
           eq(actor.kind, "agent"),
           isNotNull(actor.ownerId),
           self ? undefined : ne(actor.id, ctx.actor.id),
-          isNull(actor.disabledAt),
           tag ? sql`${actor.capabilityProfile}->'tags' ? ${tag}` : undefined,
-          recentlyConnected(ctx, actor.id),
+          routable(ctx),
         ),
       )
       .orderBy(
@@ -2061,7 +2080,8 @@ const handoff = defineOp({
         machine: installation?.machine,
         connectionId: installation?.connectionId,
         fromMachine: here ?? undefined,
-        fromConnectionId: self ? ctx.connectionId : undefined,
+        // Replies and the outcome go back to the session that asked.
+        fromConnectionId: ctx.connectionId,
       },
       question: {
         activity: input.why,
@@ -2175,12 +2195,9 @@ const claim = defineOp({
       .select({ handle: actor.handle })
       .from(actor)
       .where(eq(actor.id, row.requesterId));
-    return {
-      ...(route.decision
-        ? presentation(claimed, ctx.now)
-        : availablePresentation(claimed, ctx, await questionRule(ctx))),
-      from: requester?.handle,
-    };
+    return route.decision
+      ? { ...presentation(claimed, ctx.now), from: requester?.handle }
+      : pendingNeed(claimed, requester?.handle, false);
   },
 });
 
@@ -2216,15 +2233,13 @@ const decide = defineOp({
           and(
             eq(actor.id, row.targetId),
             eq(actor.ownerId, ctx.actor.id),
-            isNull(actor.disabledAt),
-            recentlyConnected(ctx, actor.id),
+            routable(ctx),
           ),
         );
       if (!target) conflict("The selected agent is unavailable.");
       if (decision === "always") {
         if (
-          (row.ownerId !== ctx.actor.id &&
-            (!row.handoff.shared || row.handoff.form !== "text")) ||
+          !mayStand(needOf(row), row.ownerId !== ctx.actor.id) ||
           ownerPreset(ctx.actor) === "approval"
         )
           validation("This handoff takes a one-time decision.");
@@ -2385,7 +2400,11 @@ const returnHandoff = defineOp({
     id: recordId,
     reason: line(fieldLimits.requestReturnReason, "Why you return it."),
   }),
-  handler: (ctx, { id, reason }) => returnHandoffWithReason(ctx, id, reason),
+  async handler(ctx, { id, reason }) {
+    const row = await requestById(ctx, id, true);
+    if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
+    return returnHandoffWithReason(ctx, id, reason);
+  },
 });
 
 const deliver = defineOp({
@@ -2925,8 +2944,7 @@ export async function assignedHandoffs(ctx: OpContext) {
   return rows.map(({ row, from }) => ({ ...presentation(row, ctx.now), from }));
 }
 
-export async function availableHandoffs(ctx: OpContext) {
-  const rule = await questionRule(ctx);
+export async function availableHandoffs(ctx: RunContext) {
   const rows = await ctx.db
     .select({ row: request, from: actor.handle })
     .from(request)
@@ -2934,15 +2952,11 @@ export async function availableHandoffs(ctx: OpContext) {
     .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
     .orderBy(asc(request.deadline), asc(request.createdAt), asc(request.id))
     .limit(11);
-  return rows.map(({ row, from }) => ({
-    id: row.id,
-    from,
-    need: readableNeed(row, ctx, rule)
-      ? row.question.question
-      : pendingCrossOwnerTitle,
-    capability: row.handoff?.capability,
-    deadline: row.deadline,
-  }));
+  return Promise.all(
+    rows.map(async ({ row, from }) =>
+      pendingNeed(row, from, await releasedToMe(ctx, row)),
+    ),
+  );
 }
 
 function deadlineFor(ctx: OpContext, deadline: string) {

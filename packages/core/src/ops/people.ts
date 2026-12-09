@@ -512,9 +512,17 @@ const agent = defineOp({
   },
 });
 
+/** token.list's audience: a person's own and their agents' tokens; the workspace owner all. */
+export const mayListTokens = (ctx: Pick<OpContext, "actor">, actor: Actor) =>
+  ctx.actor.kind === "human" &&
+  (actor.id === ctx.actor.id ||
+    actor.ownerId === ctx.actor.id ||
+    ctx.actor.role === "owner");
+
 function tokenAccess(ctx: RunContext, actor: Actor) {
+  if (mayListTokens(ctx, actor)) return;
   human(ctx);
-  if (actor.id !== ctx.actor.id && actor.ownerId !== ctx.actor.id) owner(ctx);
+  owner(ctx);
 }
 const tokenFields = {
   id: s.apiToken.id,

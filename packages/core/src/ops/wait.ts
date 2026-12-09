@@ -1,17 +1,12 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { readAreas } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
-import { visibleRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
-import {
-  keyBatchRef,
-  requestParticipant,
-  requestTaskVisibility,
-} from "./request-access.ts";
+import { readableSignals } from "./recipients.ts";
+import { keyBatchRef } from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(
@@ -63,17 +58,18 @@ export async function waitForAgentEvents(
   seconds: number,
 ) {
   if (ctx.actor.kind !== "agent") forbidden("Sign in as the waiting agent.");
-  const events = await waitForUpdate(
+  const rows = await waitForUpdate(
     ctx,
     seconds,
     () => true,
-    async () => {
-      // Run approvals and key reviews stay hidden while their area is off.
-      const hidden = visibleRequest(await readAreas(ctx.db));
-      return ctx.db
+    async () =>
+      ctx.db
         .select({
           cursor: agentSignal.cursor,
           kind: agentSignal.kind,
+          taskId: agentSignal.taskId,
+          key: agentSignal.key,
+          connectionId: agentSignal.connectionId,
           actorId: agentSignal.actorId,
           message: agentSignal.message,
           task: task.num,
@@ -113,22 +109,18 @@ export async function waitForAgentEvents(
           and(
             eq(agentSignal.agentId, ctx.actor.id),
             gt(agentSignal.cursor, since),
-            requestTaskVisibility(ctx, agentSignal.taskId),
-            // A signal for one installation reaches only its session.
-            sql`(${agentSignal.connectionId} is null or ${agentSignal.connectionId} = ${ctx.connectionId ?? null})`,
-            // A hand-over and its replies reach only who may read it now.
-            sql`(${agentSignal.kind} not in ('handoff', 'request_follow_up') or exists (
-              select 1 from ${request} where ${request.id} = ${agentSignal.requestId}
-                and ${requestParticipant({ ...ctx, now: ctx.clock?.() ?? ctx.now })}
-            ))`,
-            hidden && sql`(${request.id} is null or ${hidden})`,
           ),
         )
         .orderBy(asc(agentSignal.cursor))
-        .limit(50);
-    },
+        .limit(50),
     (rows) => (rows.length ? 0 : Infinity),
   );
+  const last = rows.at(-1)?.cursor ?? since;
+  // Each signal passes its subject's check now (rule E); the cursor still
+  // moves past what was dropped.
+  const events = (
+    await readableSignals({ ...ctx, now: ctx.clock?.() ?? ctx.now }, rows)
+  ).map(({ taskId: _t, key: _k, connectionId: _c, ...event }) => event);
   const batchId = events.length
     ? createHash("sha256")
         .update(
@@ -148,5 +140,5 @@ export async function waitForAgentEvents(
       return { ...event, requestId: keyBatch, outcome: keys };
     }),
   );
-  return { cursor: events.at(-1)?.cursor ?? since, batchId, events: outcomes };
+  return { cursor: last, batchId, events: outcomes };
 }

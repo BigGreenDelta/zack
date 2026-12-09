@@ -743,7 +743,6 @@ export const ask = defineOp({
       [...selected].flatMap(([bundle, keys]) =>
         [...keys].map((name) => ({ bundleId: bundle.id, name })),
       ),
-      { exceptBatch: batchId },
     );
     return related
       ? {

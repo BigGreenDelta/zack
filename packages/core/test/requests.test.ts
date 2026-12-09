@@ -15,6 +15,9 @@ import {
 } from "../src/index.ts";
 import { groupedTools } from "../src/tools.ts";
 
+/** request.list with available true answers with the pending payload. */
+const needs = (page: { available?: { id: string }[] }) => page.available ?? [];
+
 const start = new Date("2026-12-08T10:00:00Z");
 const at = (hours: number) => new Date(+start + hours * 3_600_000);
 const bus = new EventBus();
@@ -864,13 +867,14 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     expect.objectContaining({ id: row.id, from: requester.handle }),
   ]);
   expect(
-    (await callOp(receiving, "request.list", { available: true })).requests.map(
+    needs(await callOp(receiving, "request.list", { available: true })).map(
       ({ id }) => id,
     ),
   ).toEqual([row.id]);
   expect(
-    (await callOp(ctx(outsider, hour), "request.list", { available: true }))
-      .requests,
+    needs(
+      await callOp(ctx(outsider, hour), "request.list", { available: true }),
+    ),
   ).toEqual([]);
   const claimed = await callOp(receiving, "request.claim", { id: row.id });
   expect(claimed).toMatchObject({
@@ -973,18 +977,18 @@ it("requires a one-time receiving-owner decision across owners after an offline 
     expect.objectContaining({ id: filed.id, capability: "browser" }),
   );
   expect(
-    (
+    needs(
       await callOp(ctx(receiver, hour), "request.list", {
         available: true,
         id: filed.id,
-      })
-    ).requests,
+      }),
+    ),
   ).toEqual([]);
   const available = await callOp(receiverCtx, "request.list", {
     available: true,
     id: filed.id,
   });
-  expect(available.requests).toHaveLength(1);
+  expect(needs(available)).toHaveLength(1);
   expect(JSON.stringify(available)).not.toContain(filed.question.question);
   const row = await callOp(receiverCtx, "request.claim", { id: filed.id });
   expect(JSON.stringify(row)).not.toContain(filed.question.question);

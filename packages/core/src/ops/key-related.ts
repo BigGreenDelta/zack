@@ -1,16 +1,10 @@
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
-import {
-  actor,
-  event,
-  keyBundle,
-  keyLease,
-  keyVersion,
-  request,
-} from "../db/schema.ts";
+import { actor, event, keyBundle, keyVersion, request } from "../db/schema.ts";
 import type { RunContext } from "./define.ts";
 import { keyRef, personOf, visibleBundle } from "./key-bundles.ts";
 import { keyRefFor, mayLearn, storedKeyRef } from "./recipients.ts";
+import { requestParticipant, requestTaskVisibility } from "./request-access.ts";
 
 const iso = (value: string) => new Date(value).toISOString();
 type Wanted = { bundleId?: string; name: string };
@@ -18,17 +12,14 @@ type Wanted = { bundleId?: string; name: string };
 /**
  * What else is known about the keys an agent is about to ask a person for:
  * where a key of the same name is stored that the asker could request
- * instead (collection, when, by whom), and which other agents already wait
- * on the same key. Names and times only, never a value. Two agents should
+ * instead (collection, when, by whom), and which hand-overs it can read
+ * already wait on the same key. Names and times only, never a value. Two agents should
  * not ask the same person twice.
  */
 export async function relatedKeyActivity(
   ctx: RunContext,
   wanted: Wanted[],
-  {
-    exceptBatch,
-    exceptRequest,
-  }: { exceptBatch?: string; exceptRequest?: string } = {},
+  { exceptRequest }: { exceptRequest?: string } = {},
 ) {
   const names = [...new Set(wanted.map((item) => item.name))];
   if (!names.length || !(await isAreaOn(ctx.db, "keys"))) return null;
@@ -67,30 +58,6 @@ export async function relatedKeyActivity(
       storedAt: iso(row.storedAt),
       storedBy: row.storedBy,
     }));
-  const leases = await ctx.db
-    .select({
-      lease: keyLease,
-      bundle: keyBundle,
-      agent: actor.handle,
-    })
-    .from(keyLease)
-    .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
-    .innerJoin(actor, eq(actor.id, keyLease.requesterId))
-    .where(
-      and(
-        ne(keyLease.requesterId, ctx.actor.id),
-        exceptBatch ? ne(keyLease.batchId, exceptBatch) : undefined,
-        isNull(keyLease.revokedAt),
-        ne(keyLease.stage, "refused"),
-        sql`not (${keyLease.context} ? 'withdrawn')`,
-        sql`coalesce(${keyLease.expiresAt}, (${keyLease.context}->>'deadline')::timestamptz) > ${ctx.now.toISOString()}::timestamptz`,
-        sql`${keyLease.requested} && ${sql`array[${sql.join(
-          names.map((name) => sql`${name}`),
-          sql`, `,
-        )}]::text[]`}`,
-      ),
-    )
-    .orderBy(desc(keyLease.createdAt));
   const handoffs = await ctx.db
     .select({ row: request, asker: actor })
     .from(request)
@@ -99,6 +66,10 @@ export async function relatedKeyActivity(
       and(
         ne(request.requesterId, ctx.actor.id),
         exceptRequest ? ne(request.id, exceptRequest) : undefined,
+        // Only requests this asker may read (rule A); another agent's key
+        // batch is its own and never listed here.
+        requestParticipant(ctx),
+        requestTaskVisibility(ctx, request.taskId),
         isNull(request.answeredAt),
         isNull(request.stoppedAt),
         isNull(request.fallbackAt),
@@ -112,22 +83,8 @@ export async function relatedKeyActivity(
       ),
     )
     .orderBy(desc(request.createdAt));
-  // Each entry passes the one check of what this asker may learn: its
-  // collection (personal relative to who wrote it) and its task.
+  // Each entry also passes what this asker may learn of its key (rule C).
   const others = [];
-  for (const { lease, bundle, agent } of leases)
-    if (
-      visibleBundle(ctx, bundle) &&
-      (await mayLearn(ctx.db, ctx.actor, { taskId: lease.context.taskId }))
-    )
-      for (const name of lease.requested.filter((n) => names.includes(n)))
-        others.push({
-          agent,
-          key: keyRef(bundle, name),
-          request: lease.batchId,
-          at: iso(lease.createdAt),
-          state: lease.stage === "ready" ? "approved" : "pending",
-        });
   for (const { row, asker } of handoffs) {
     const ref = storedKeyRef(row.handoff?.key ?? "", personOf(asker));
     if (

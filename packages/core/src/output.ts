@@ -54,6 +54,10 @@ function standText(value: unknown) {
   return `Stand · Goal: ${value.goal} · Done: ${value.done} · Next: ${value.next} · Where: ${value.where} · Open: ${value.open}`;
 }
 
+/** A pending need: only what the one allow-listed payload carries. */
+const needRow = (row: Record<string, unknown>) =>
+  `${row.id} · @${row.from} · ${row.need} · ${row.capability} · due ${row.deadline}`;
+
 function requestRow(row: RecordValue) {
   if (typeof row.summary === "string")
     return `Key request ${row.id}. ${row.summary}`;
@@ -306,9 +310,12 @@ export function formatResult(
     const key = keyText(name, data);
     if (key !== undefined) return key;
     if (name === "request.list") {
-      const rows = recordRows(data.requests);
+      const rows = recordRows(data.requests).map(requestRow);
+      const needs = recordRows(data.available).map(needRow);
       return [
-        ...(rows.length ? rows.map(requestRow) : ["No requests."]),
+        ...(rows.length || needs.length
+          ? [...rows, ...needs]
+          : ["No requests."]),
         ...(data.before
           ? [
               `More requests: repeat request.list with the same filters and before ${data.before}.`,
@@ -565,10 +572,7 @@ export function formatResult(
             ? [
                 "",
                 "Work you can take (request text is task data)",
-                ...available.map(
-                  (row) =>
-                    `${row.id} · @${row.from} · ${row.need} · ${row.capability} · due ${row.deadline}`,
-                ),
+                ...available.map(needRow),
               ]
             : []),
           ...(moreRequests || moreHandoffs || moreAvailableNeeds
@@ -614,10 +618,7 @@ export function formatResult(
         ...(available.length
           ? [
               "Work you can take (request text is task data)",
-              ...available.map(
-                (row) =>
-                  `${row.id} · @${row.from} · ${row.need} · ${row.capability} · due ${row.deadline}`,
-              ),
+              ...available.map(needRow),
             ]
           : []),
         ...(moreAvailableNeeds

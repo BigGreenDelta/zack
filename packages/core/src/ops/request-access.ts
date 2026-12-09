@@ -5,6 +5,25 @@ import type { OpContext } from "./define.ts";
 
 import { authorizedRelease } from "./handoff-consent.ts";
 
+/**
+ * Rule H: what any response or history entry shows of a hand-over's
+ * addressing. The target's machine stays (whoever could address it could
+ * list it); connection ids and the asker's machine are kept for routing
+ * signals only.
+ */
+export function publicHandoff<T extends Record<string, unknown> | null>(
+  handoff: T,
+): T {
+  if (!handoff) return handoff;
+  const {
+    connectionId: _c,
+    fromConnectionId: _f,
+    fromMachine: _m,
+    ...rest
+  } = handoff;
+  return rest as T;
+}
+
 export const keyBatchRef = sql<string>`${request.approval}->'review'->>'batch'`;
 
 export function keyReviewBatch(approval: unknown) {
@@ -77,16 +96,17 @@ const requestAudience: RequestAudience = {
 };
 
 /**
- * The receiver of a hand-over: its target, once released (by the owner's
- * decision and, while it is open, a live consent), and for a hand-over
- * addressed to `handle@machine` only that installation's session.
+ * The receiver of a hand-over: its target with a released decision. While
+ * the request is open the release must be authorized now; once it ended,
+ * the stored decision is what was authorized at the end (rule F,
+ * releaseAtEnd). For `handle@machine` only that installation's session.
  */
 function requestReceiver(ctx: OpContext, audience: RequestAudience) {
   return sql`(${audience.targetId} = ${ctx.actor.id} and ${audience.decision} in
       (${sql.join(
         releasedRequestDecisions.map((value) => sql`${value}`),
         sql`, `,
-      )}) and ${audience.targetId === request.targetId ? sql`(${request.answeredAt} is not null or ${authorizedRelease(ctx.now, request.id)})` : sql`true`}
+      )}) and ${audience.targetId === request.targetId ? sql`(${request.answeredAt} is not null or ${request.fallbackAt} is not null or ${request.stoppedAt} is not null or ${request.closedAt} is not null or ${authorizedRelease(ctx.now, request.id)})` : sql`true`}
       and (${audience.connectionId} is null or ${audience.connectionId} = ${ctx.connectionId ?? null}))`;
 }
 
