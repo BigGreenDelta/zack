@@ -394,6 +394,8 @@ impl State {
             if let Some(panel) = &mut self.panel {
                 let mut field = TextEdit::default();
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
+                // Selected, so typed words replace the day instead of trailing it.
+                field.set_selection(0, field.text.len());
                 panel.extra.due = Some(Editor::new(field));
                 panel.extra.due_plan = false;
                 tx.focus("panel-due-input", true);

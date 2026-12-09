@@ -165,9 +165,10 @@ fn bundle_label(bundle: &Bundle) -> String {
     if bundle.personal { "Nur für dich".into() } else { bundle.name.clone() }
 }
 
-/// "20:39" today, otherwise "10.12., 20:39", in local time.
+/// "20:39" today, otherwise "10.12., 20:39", in local time. The server writes
+/// `2026-12-09 05:17:55.765+00` as well as RFC 3339.
 fn until(at: &str) -> String {
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(at).or_else(|_| chrono::DateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S%#z")) else {
+    let Some(at) = crate::api::parse_time(at) else {
         return at.to_string();
     };
     let local = at.with_timezone(&chrono::Local);
@@ -180,8 +181,7 @@ fn until(at: &str) -> String {
 
 /// Whether a grant's end has passed: it no longer runs, even before the server's sweep.
 fn live(grant: &Grant) -> bool {
-    grant.until.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .is_none_or(|at| at > chrono::Utc::now())
+    grant.until.as_deref().and_then(crate::api::parse_time).is_none_or(|at| at > chrono::Utc::now())
 }
 
 impl State {
@@ -549,9 +549,9 @@ pub fn view(state: &State, _look: Look) -> El {
     let mut lede = "API-Schlüssel und Tokens des Teams, verschlüsselt".to_string();
     let mut right = row().gap(8.0).center_y();
     match &state.keys.overview {
-        None => body = body.child(label("Schlüssel werden geladen …", META, text_2()).px(16.0)),
+        None => body = body.child(label("Schlüssel werden geladen …", META, text_2()).key("keys-loading").px(16.0)),
         Some(Err(_)) => {
-            body = body.child(label("Die Schlüssel konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).role("alert").px(16.0).wrap());
+            body = body.child(label("Die Schlüssel konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
         }
         Some(Ok(overview)) => {
             let mut bundles: Vec<Bundle> = overview.bundles.iter()
@@ -634,7 +634,7 @@ fn group(bundle: &Bundle, me: &str) -> El {
                 .child(label(note, META, if grants.is_empty() { text_3() } else { text_2() })),
         );
     }
-    col().w_full().gap(4.0).child(head).child(list)
+    col().key(format!("key-group-{}", bundle.name)).w_full().gap(4.0).child(head).child(list)
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,5 +1081,21 @@ pub mod scenes {
             form.target = Target::Bundle("lantern-test".into());
         }
         state.paste_into_add("# Testumgebung\nLANTERN_TEST_TOKEN=demo-eins\nLANTERN_ARCHIVE_KEY=demo-zwei\nlantern_lower=demo-drei\n", true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grant_ends_at_the_servers_time_in_either_format() {
+        let ended = Grant { until: Some("2020-01-01 05:17:55.765+00".into()), ..Grant::default() };
+        let running = Grant { until: Some((chrono::Utc::now() + chrono::TimeDelta::minutes(30)).format("%Y-%m-%d %H:%M:%S%.3f+00").to_string()), ..Grant::default() };
+        let rfc = Grant { until: Some((chrono::Utc::now() + chrono::TimeDelta::minutes(30)).to_rfc3339()), ..Grant::default() };
+        assert!(!live(&ended));
+        assert!(live(&running) && live(&rfc));
+        assert_eq!(until("2020-01-01 05:17:55.765+00"), chrono::DateTime::parse_from_rfc3339("2020-01-01T05:17:55+00:00").unwrap()
+            .with_timezone(&chrono::Local).format("%-d.%-m., %H:%M").to_string());
     }
 }
