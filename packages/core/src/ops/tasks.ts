@@ -19,6 +19,7 @@ import { agentCommentRule } from "../rules.ts";
 import {
   differentLabels,
   nearDuplicateSql,
+  trigramFloor,
   workThresholds,
 } from "../similar.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
@@ -937,9 +938,6 @@ export function onlyAChoice(title: string, body?: string | null) {
   return rest <= 1;
 }
 
-/** How many of the newest open tasks a body is compared with, without a project. */
-export const bodyCandidates = 500;
-
 /**
  * Open work (a draft, backlog, todo, doing or review task) that reads like
  * the new task: in its project, or in every project when none is given.
@@ -965,30 +963,18 @@ async function similarOpenTasks(
       : input.assignee === null
         ? null
         : await getActor(ctx, input.assignee);
-  // An agent's own record never stands in for open work or a draft for a
-  // person, as for exact twins (openTwin): it matches only another record.
+  // As for exact twins (openTwin): an agent's own record matches only
+  // another record, and open work or a draft for a person only its kind.
   const record =
     arrival(ctx, undefined, input.confirmed, who, input.status) === "record";
   const creator = alias(s.actor, "similar_creator");
   const open = ["draft", "backlog", "todo", "doing", "review"] as const;
-  // Without a project, bodies are compared only with the newest open tasks,
-  // so the check stays bounded however many tasks a workspace keeps.
-  const recent = alias(s.task, "recent_task");
+  // Title and body are both trigram-indexed, workspace-wide (0025).
+  await trigramFloor(ctx.db, workThresholds);
   const near = nearDuplicateSql(
     { title: s.task.title, body: s.task.body },
     input,
     workThresholds,
-    project
-      ? undefined
-      : inArray(
-          s.task.id,
-          ctx.db
-            .select({ id: recent.id })
-            .from(recent)
-            .where(inArray(recent.status, [...open]))
-            .orderBy(desc(recent.num))
-            .limit(bodyCandidates),
-        ),
   );
   const rows = await ctx.db
     .select({
@@ -1008,7 +994,9 @@ async function similarOpenTasks(
         inArray(s.task.status, [...open]),
         project ? eq(s.task.projectId, project.id) : undefined,
         checked.size ? notInArray(s.task.num, [...checked]) : undefined,
-        record ? undefined : sql`not ${recordSql(s.task, creator, assignee)}`,
+        record
+          ? recordSql(s.task, creator, assignee)
+          : sql`not ${recordSql(s.task, creator, assignee)}`,
         near.match,
       ),
     )

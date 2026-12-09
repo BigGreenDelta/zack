@@ -1,4 +1,5 @@
 import { and, type Column, or, type SQL, sql } from "drizzle-orm";
+import type { Db } from "./db/index.ts";
 
 /**
  * Near-duplicate text, measured by Postgres' pg_trgm: lower-cased words cut
@@ -43,8 +44,6 @@ export function nearDuplicateSql(
   columns: { title: Column | SQL; body?: Column | SQL },
   input: { title: string; body?: string | null },
   limits: Thresholds,
-  /** Rows whose body is compared at all (bodies are not indexed). */
-  bodyRows?: SQL,
 ) {
   const name = input.title.trim().toLowerCase();
   const sample = (input.body ?? "").trim().toLowerCase().slice(0, bodySample);
@@ -59,15 +58,22 @@ export function nearDuplicateSql(
     match: or(
       and(sql`${title} % ${name}`, sql`${titleScore} >= ${limits.title}`),
       compareBody
-        ? and(
-            bodyRows,
-            sql`${body} % ${sample}`,
-            sql`${bodyScore} >= ${limits.body}`,
-          )
+        ? and(sql`${body} % ${sample}`, sql`${bodyScore} >= ${limits.body}`)
         : undefined,
     ) as SQL,
     score: sql<number>`greatest(${titleScore}, ${bodyScore})`,
   };
+}
+
+/**
+ * Raises pg_trgm's `%` cut-off for the rest of this transaction to the lower
+ * of `limits`, so the trigram indexes (task_title_trgm, task_body_trgm) hand
+ * back only rows that can pass; every caller's thresholds are at least 0.5.
+ */
+export async function trigramFloor(db: Db, limits: Thresholds) {
+  await db.execute(
+    sql`select set_config('pg_trgm.similarity_threshold', ${String(Math.min(limits.title, limits.body))}, true)`,
+  );
 }
 
 /**

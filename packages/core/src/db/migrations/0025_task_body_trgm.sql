@@ -1,0 +1,1 @@
+CREATE INDEX "task_body_trgm" ON "task" USING gin (lower(coalesce("body", '')) gin_trgm_ops);

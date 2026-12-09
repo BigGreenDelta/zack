@@ -8,7 +8,7 @@ import {
   provisionActor,
   schema,
 } from "../src/index.ts";
-import { bodyCandidates, draftLimit } from "../src/ops/tasks.ts";
+import { draftLimit } from "../src/ops/tasks.ts";
 import { differentLabels, workThresholds } from "../src/similar.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
@@ -115,6 +115,8 @@ describe("an agent looks before it creates a task", () => {
       as(takt)("task.create", {
         title: "Abnahmeprotokoll für Termin am 9.12.2026",
         project: "papierstern",
+        assignee: "nela",
+        confirmed: true,
       }),
     ).rejects.toMatchObject({
       code: "conflict",
@@ -138,6 +140,24 @@ describe("an agent looks before it creates a task", () => {
     });
     expect(asked).toMatchObject({ status: "todo" });
     expect(asked.num).not.toBe(note.num);
+    // Nor is its own record refused by a person's open task.
+    const work = await as(nela)("task.create", {
+      title: "Farbproben für Papierstern bestellen",
+      project: "papierstern",
+    });
+    const own = await as(takt)("task.create", {
+      title: "Farbproben für den Papierstern bestellen",
+      project: "papierstern",
+    });
+    expect(own).toMatchObject({ status: "draft" });
+    expect(own.num).not.toBe(work.num);
+    // A second record that reads like the first is still refused.
+    await expect(
+      as(takt)("task.create", {
+        title: "Farbproben fürs Papierstern bestellen",
+        project: "papierstern",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
   it("is refused a reworded twin, with the existing task, its status and owner named", async () => {
@@ -161,6 +181,8 @@ describe("an agent looks before it creates a task", () => {
     await expect(
       as(takt)("task.create", {
         title: "Fotos der Musterkarten im Papierstern ablegen",
+        assignee: "nela",
+        confirmed: true,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     // Named as checked, it goes through.
@@ -183,6 +205,8 @@ describe("an agent looks before it creates a task", () => {
         title: "Umstellung auf PDF",
         body: "Warum: Ab Januar will Flockenwinkel die Musterkarten nur als PDF.\nWas fehlt: PDF-Export der Karten.\nNächster Schritt: Vorlage für PDF bauen.",
         project: "flockenwinkel",
+        assignee: "nela",
+        confirmed: true,
       }),
     ).rejects.toMatchObject({
       code: "conflict",
@@ -510,7 +534,7 @@ describe("what one agent may leave waiting for one person", () => {
 });
 
 describe("a workspace with many open tasks", () => {
-  it("compares a body with the newest open tasks only when no project is named", async () => {
+  it("still compares a body with every open task when no project is named", async () => {
     const body =
       "Für die Hausmesse brauchen wir zwei Stehtische, eine Kabeltrommel und Namensschilder für alle Gäste.";
     const old = await as(nela)("task.create", {
@@ -520,7 +544,7 @@ describe("a workspace with many open tasks", () => {
     const filler = await database.db
       .insert(schema.task)
       .values(
-        Array.from({ length: bodyCandidates }, (_, i) => ({
+        Array.from({ length: 600 }, (_, i) => ({
           title: `Füllaufgabe ${i}`,
           status: "todo" as const,
           creatorId: nela.id,
@@ -528,16 +552,18 @@ describe("a workspace with many open tasks", () => {
       )
       .returning({ id: schema.task.id });
     try {
-      // The old task's body is past the newest open tasks: not compared.
-      const created = await as(takt)("task.create", {
-        title: "Ausstattung für die Gäste besorgen",
-        body,
-      });
-      expect(created.num).not.toBe(old.num);
-      // Its title is still found, however old.
+      // An identical body under a reworded title is the same work.
       await expect(
-        as(takt)("task.create", { title: "Hausmesse ausstatten!" }),
-      ).rejects.toMatchObject({ code: "conflict" });
+        as(takt)("task.create", {
+          title: "Ausstattung für die Gäste besorgen",
+          body,
+          assignee: "nela",
+          confirmed: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        message: expect.stringContaining(`Z-${old.num} `),
+      });
     } finally {
       await database.db.delete(schema.task).where(
         inArray(
