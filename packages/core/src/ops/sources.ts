@@ -683,6 +683,15 @@ const ingest = defineOp({
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    // An agent that stores notes itself files them now; a task to do so would
+    // only be claimed and closed again (Codex, S13).
+    if (agentMode && ctx.actor.kind === "agent")
+      return {
+        id: source.id,
+        title: source.title,
+        status: source.status,
+        next: `File what it says now, citing source ${source.id}: doc.import with sourceId, or doc.remember. No task for this.`,
+      };
     if (agentMode) {
       // Queue a small task for a connected agent to distill this meeting through doc.import.
       const ownerId =
