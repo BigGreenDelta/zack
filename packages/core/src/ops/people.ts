@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
@@ -8,7 +8,7 @@ import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
-import type { EventBus } from "../events.ts";
+import { Audit, type EventBus } from "../events.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
@@ -235,7 +235,29 @@ export async function authenticateToken(
   token: string,
   now: Date | null = new Date(),
 ) {
+  return (await authenticateTokenRecord(db, token, now))?.actor ?? null;
+}
+/**
+ * An app session ends after this many days without use. Each authenticated
+ * request extends it; a dry run (`now` null) does not count as use.
+ */
+export const appSessionDays = 30;
+
+/**
+ * The actor behind a `zk_` token and whether the token is the desktop app's
+ * own sign-in (see mintAppSession). An app session unused for
+ * appSessionDays is no longer accepted.
+ */
+export async function authenticateTokenRecord(
+  db: Db,
+  token: string,
+  now: Date | null = new Date(),
+) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const cutoff = new Date(
+    (now ?? new Date()).getTime() - appSessionDays * 86_400_000,
+  ).toISOString();
+  const live = sql`(not ${s.apiToken.appSession} or coalesce(${s.apiToken.lastUsedAt}, ${s.apiToken.createdAt}) > ${cutoff})`;
   const [record] = await db
     .select({ token: s.apiToken, actor: s.actor })
     .from(s.apiToken)
@@ -245,18 +267,32 @@ export async function authenticateToken(
         eq(s.apiToken.prefix, token.slice(0, 15)),
         isNull(s.apiToken.revokedAt),
         isNull(s.actor.disabledAt),
+        live,
       ),
     );
   const hash = record
     ? Buffer.from(record.token.tokenHash, "hex")
     : Buffer.alloc(32);
   if (!timingSafeEqual(sha256(token), hash) || !record) return null;
+  // One statement, forward only, and only while the token is still live: a
+  // slower request never moves the last use back, and a revoked or ended
+  // session is never touched.
   if (now)
     await db
       .update(s.apiToken)
       .set({ lastUsedAt: now.toISOString() })
-      .where(eq(s.apiToken.id, record.token.id));
-  return record.actor;
+      .where(
+        and(
+          eq(s.apiToken.id, record.token.id),
+          isNull(s.apiToken.revokedAt),
+          live,
+          or(
+            isNull(s.apiToken.lastUsedAt),
+            lt(s.apiToken.lastUsedAt, now.toISOString()),
+          ),
+        ),
+      );
+  return { actor: record.actor, appSession: record.token.appSession };
 }
 
 const name = z
@@ -288,14 +324,17 @@ const me = defineOp({
               id: ctx.connectionId ?? null,
               access: levelOf(ctx.scopes),
               scopes: ctx.scopes,
-              capabilities: ctx.connectionId
-                ? ((
+              ...((ctx.connectionId
+                ? (
                     await ctx.db
-                      .select({ capabilities: s.agentConnection.capabilities })
+                      .select({
+                        capabilities: s.agentConnection.capabilities,
+                        hooks: s.agentConnection.hooks,
+                      })
                       .from(s.agentConnection)
                       .where(eq(s.agentConnection.id, ctx.connectionId))
-                  )[0]?.capabilities ?? [])
-                : [],
+                  )[0]
+                : undefined) ?? { capabilities: [], hooks: {} }),
             },
           }
         : {}),
@@ -458,6 +497,7 @@ const tokenFields = {
   createdAt: s.apiToken.createdAt,
   lastUsedAt: s.apiToken.lastUsedAt,
   revokedAt: s.apiToken.revokedAt,
+  appSession: s.apiToken.appSession,
 };
 const tokenCreate = defineOp({
   name: "token.create",
@@ -484,6 +524,44 @@ const tokenCreate = defineOp({
     return { ...info, token };
   },
 });
+/**
+ * The desktop app's sign-in: a token with a personal token's rights plus
+ * connection.pair, connection.request and connection.decide (never on the
+ * MCP endpoints). Only the desktop's own email-code verification mints one
+ * (the web server calls this as that sign-in succeeds); no session or token
+ * of any kind can, and token.create never sets the mark. It is listed and
+ * revoked like any token.
+ */
+export async function mintAppSession(
+  db: Db,
+  userId: string,
+  device: string,
+  now = new Date(),
+) {
+  const place = device.trim().slice(0, 80) || "Desktop";
+  return writeTransaction(db, async (tx) => {
+    const actor = await actorForUser(tx, userId);
+    if (actor?.kind !== "human" || actor.disabledAt || actor.removedAt)
+      forbidden("This person may not sign in to the workspace.");
+    const audit = new Audit(tx, {
+      actorId: actor.id,
+      via: "ui",
+      at: now.toISOString(),
+      op: "token.app-session",
+      proposed: false,
+    });
+    const token = `zk_${randomBytes(32).toString("base64url")}`;
+    const row = await audit.insert("api_token", {
+      actorId: actor.id,
+      name: `Desktop-App · ${place}`,
+      prefix: token.slice(0, 15),
+      tokenHash: sha256(token).toString("hex"),
+      appSession: true,
+    });
+    await audit.flush(`Signed in the desktop app on ${place}.`);
+    return { id: row.id, name: row.name, token };
+  });
+}
 const tokenList = defineOp({
   name: "token.list",
   mcp: "code-only",
