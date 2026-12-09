@@ -134,6 +134,7 @@ const guideAreas: Record<string, Area> = {
   "skill/runner": "runner",
   keys: "keys",
   "skill/keys": "keys",
+  "skill/meetings": "meetings",
   "skills/zack-idea": "ideas",
 };
 

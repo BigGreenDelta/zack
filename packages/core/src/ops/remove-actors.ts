@@ -455,6 +455,26 @@ export async function actorHistory(
         eq(s.portfolioSuggestion.resolvedBy, id),
       ),
     }),
+    ctx.db.query.meetingConnection.findMany({
+      columns: { id: true },
+      where: eq(s.meetingConnection.createdBy, id),
+    }),
+    ctx.db.query.meetingSeries.findMany({
+      columns: { id: true },
+      where: or(
+        eq(s.meetingSeries.filedBy, id),
+        eq(s.meetingSeries.ownerId, id),
+      ),
+    }),
+    ctx.db.query.meetingProposal.findMany({
+      columns: { id: true },
+      where: eq(s.meetingProposal.decidedBy, id),
+    }),
+    // Their meetings stay theirs (private) until deleted.
+    ctx.db.query.meeting.findMany({
+      columns: { id: true },
+      where: eq(s.meeting.ownerId, id),
+    }),
     // Ended connections stay as the record of who approved which agent.
     ctx.db.query.agentConnection.findMany({
       columns: { id: true },
@@ -497,6 +517,10 @@ export async function actorHistory(
     "portfolio_link",
     "request",
     "portfolio_suggestion",
+    "meeting_connection",
+    "meeting_series",
+    "meeting_proposal",
+    "meeting",
     "agent_connection",
   ];
   return [

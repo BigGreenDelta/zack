@@ -15,6 +15,7 @@ import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import {
   differentLabels,
@@ -1201,9 +1202,13 @@ const get = defineOp({
       .where(eq(s.comment.taskId, task.id))
       .orderBy(desc(s.comment.createdAt), desc(s.comment.id))
       .limit(5);
+    const reference = (await fromMeeting(ctx.db, task.id))
+      ? meetingReference
+      : undefined;
     return {
       ...task,
       ...card,
+      ...(reference ? { reference } : {}),
       ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
       ...(!areas.runner
         ? { runPreference: null, uncertainRunId: null, agentDelivery: null }

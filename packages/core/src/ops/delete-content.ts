@@ -4,8 +4,9 @@ import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
-import { forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
+import { sourceVisible } from "../meetings/visibility.ts";
 import { protectTime } from "../time/deletion.ts";
 import { clientRef, getClient } from "../time/master.ts";
 import { defineOp, type RunContext } from "./define.ts";
@@ -350,8 +351,13 @@ const projectDelete = defineOp({
       ctx.db.query.doc.findMany({
         where: inArray(s.doc.projectId, projectIds),
       }),
+      // A meeting's source goes only with the meeting (meeting.delete); a
+      // project move or delete re-files it with its meeting.
       ctx.db.query.source.findMany({
-        where: inArray(s.source.projectId, projectIds),
+        where: and(
+          inArray(s.source.projectId, projectIds),
+          sql`${s.source.meta}->>'meetingId' is null`,
+        ),
       }),
       ctx.db.query.timelineEntry.findMany({
         where: inArray(s.timelineEntry.projectId, projectIds),
@@ -844,9 +850,19 @@ const sourceDelete = defineOp({
   async handler(ctx, input) {
     human(ctx);
     const source = found(
-      await ctx.db.query.source.findFirst({ where: eq(s.source.id, input.id) }),
+      await ctx.db.query.source.findFirst({
+        where: and(
+          eq(s.source.id, input.id),
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
+      }),
       "Source",
     );
+    if (typeof source.meta?.meetingId === "string")
+      conflict(
+        "Diese Quelle gehört zu einem Meeting: lösche das Meeting.",
+        "Use meeting.delete.",
+      );
     checkSources([source]);
     const tasks = await ctx.db.query.task.findMany({
       where: eq(s.task.sourceId, source.id),

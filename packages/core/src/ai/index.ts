@@ -65,6 +65,12 @@ export const extractionResultSchema = z.strictObject({
         .nullable()
         .optional()
         .describe("Existing task covering this work."),
+      dueOn: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/u)
+        .nullable()
+        .optional()
+        .describe("Due date that was said, as YYYY-MM-DD."),
     }),
   ),
   timeline: z.array(
@@ -137,6 +143,38 @@ export const extractionResultSchema = z.strictObject({
       }),
     )
     .optional(),
+  meeting: z
+    .strictObject({
+      project: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Catalog slug of the project the meeting is mainly about."),
+      decisions: z
+        .array(
+          z.strictObject({
+            text: z
+              .string()
+              .trim()
+              .min(1)
+              .max(160)
+              .describe("The decision, one German line."),
+            evidence: z
+              .string()
+              .trim()
+              .min(1)
+              .max(500)
+              .describe("A verbatim quote from the meeting that takes it."),
+          }),
+        )
+        .max(3)
+        .describe("Decisions taken, each with its quote."),
+      open: z
+        .array(z.string().trim().min(1).max(160))
+        .max(2)
+        .describe("Questions left open, German, one line each."),
+    })
+    .optional(),
 });
 export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {
@@ -159,13 +197,20 @@ export type ExtractionInput = {
     name: string;
     kind: (typeof s.actorKind.enumValues)[number];
   }[];
+  /** Set for a meeting: who took part, and what the last meeting of the series left open. */
+  meeting?: {
+    participants: { name: string; handle?: string; external?: boolean }[];
+    previousOpen: { num: number; title: string; assignee: string | null }[];
+  };
 };
 export interface Extractor {
   extract(input: ExtractionInput): Promise<ExtractionResult>;
 }
 export class FakeExtractor implements Extractor {
+  readonly inputs: ExtractionInput[] = [];
   constructor(private result: ExtractionResult) {}
-  async extract(_input: ExtractionInput) {
+  async extract(input: ExtractionInput) {
+    this.inputs.push(input);
     return structuredClone(this.result);
   }
 }

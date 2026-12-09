@@ -6,6 +6,7 @@ import {
   createDb,
   EventBus,
   ensureAgentPage,
+  meetingTick,
   registerMailer,
   resumeSources,
   schema,
@@ -115,6 +116,9 @@ function createRuntime() {
     };
     const tick = () => {
       void sweep().catch(() => console.error("Zack sweep failed."));
+      void meetingTick({ db, bus, now: new Date() }).catch(() =>
+        console.error("Zack meeting sync failed."),
+      );
     };
     tick();
     timer = setInterval(tick, 60_000);
