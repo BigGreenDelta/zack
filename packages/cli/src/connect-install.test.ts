@@ -342,6 +342,43 @@ it("never trusts Codex hooks itself and says they wait for the person", async ()
   expect((await harnessFiles()).get(".codex/config.toml")).toBe(config);
 });
 
+it("drops trust entries an earlier Zack wrote when connect runs again, and nothing else", async () => {
+  await fakeCodex("untrusted");
+  const { installConnection } = await import("./connect-install.ts");
+  await installConnection(identity, ["codex"]);
+  const path = join(home, ".codex/config.toml");
+  const mine = '# Personal config\nmodel = "local"\n';
+  await writeFile(path, mine);
+  // What the old installer appended, through the same ledger.
+  const { ConnectFiles, readConnectLedger, saveConnectLedger } = await import(
+    "./connect-ledger.ts"
+  );
+  const ledger = await readConnectLedger();
+  if (!ledger) throw new Error("No ledger");
+  await new ConnectFiles(ledger).insertText(
+    "hook codex trust session-start",
+    path,
+    `\n\n# zack connect: trust\n[hooks.state."${home}/.codex/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:${"1".repeat(64)}"\n`,
+    false,
+    true,
+  );
+  await saveConnectLedger(ledger);
+  // The person adds their own line after it.
+  await writeFile(
+    path,
+    `${await readFile(path, "utf8")}approval_policy = "never"\n`,
+  );
+  await installConnection(identity, ["codex"]);
+  expect(await readFile(path, "utf8")).toBe(
+    `${mine}approval_policy = "never"\n`,
+  );
+  expect(
+    (await readConnectLedger())?.entries.some(({ id }) =>
+      id.startsWith("hook codex trust "),
+    ),
+  ).toBe(false);
+});
+
 it("reports Codex hooks as ready once the person trusted them, and unknown without Codex", async () => {
   await fakeCodex("trusted");
   const { installConnection, inspectConnection } = await import(
