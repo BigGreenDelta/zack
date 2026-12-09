@@ -3,6 +3,7 @@ import { isAreaOn } from "../areas.ts";
 import { actor, type keyBundle, type keyLease } from "../db/schema.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import type { RunContext } from "./define.ts";
+import { collectionOf, isPersonal } from "./key-bundles.ts";
 
 /**
  * A grant whose values were fetched has ended (it expired, was ended, its
@@ -33,7 +34,8 @@ export async function rotationReminder(
   const requester = by(lease.requesterId);
   const person = by(lease.personId);
   const owner = by(bundle.ownerId);
-  const list = names.join(", ");
+  // With its collection, so two projects' DATABASE_URL never read the same.
+  const list = `${names.join(", ")} aus ${isPersonal(bundle) ? "deinen eigenen Schlüsseln" : `„${bundle.name}“`}`;
   const recipients = [bundle.ownerId, lease.personId].filter(
     (id, i, all) =>
       all.indexOf(id) === i &&
@@ -57,6 +59,7 @@ export async function rotationReminder(
       title,
       meta: {
         bundle: bundle.name,
+        collection: collectionOf(bundle),
         where: bundle.rotationUrl ?? null,
         fetched: names,
         detail: forOwner
