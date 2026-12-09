@@ -338,7 +338,7 @@ const handoff = defineOp({
       title: invoiceTitle(client.name, range(set.from, set.to)),
       body: [
         `Rechnung für ${client.name} schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} ${ids.length === 1 ? "Eintrag" : "Einträge"}. Sie sind für diese Aufgabe reserviert.`,
-        `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` "${client.id}", den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
+        `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` ${JSON.stringify(client.name)}, den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
         "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt, mit seiner `revision`. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
       ].join("\n\n"),
       assignee: agent.handle,
