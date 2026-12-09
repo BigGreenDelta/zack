@@ -76,10 +76,10 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
     (
         "Inbox",
         &[
-            ("→", "Annehmen"),
-            ("←", "Später"),
-            ("↑", "Weitergeben"),
-            ("↓", "Zurückgeben oder verwerfen"),
+            ("1–4", "Option der Karte wählen"),
+            ("→ / ←", "Ja (→) oder Nein / nicht jetzt (←)"),
+            ("↓ / J / ↑ / K", "Nächste / vorige Karte"),
+            ("Enter / D / R / O", "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)"),
         ],
     ),
     (

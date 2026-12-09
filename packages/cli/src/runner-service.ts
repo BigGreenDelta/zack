@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { invoke, profile, readJson, saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
+import { mkdir, rm, writeFile } from "./home-fs.ts";
 import { type RunnerStatus, workerCredentials } from "./managed-runner.ts";
 import { runnerConfig, serviceStatePath, workerHome } from "./worker-config.ts";
 

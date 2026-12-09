@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { open, rm } from "node:fs/promises";
 import type { OpOutput } from "@zack/core";
 import { type Credentials, invoke } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { open, rm } from "./home-fs.ts";
 
 export async function getCredential(credentials: Credentials, args: string[]) {
   const [ref, option, target, separator, ...command] = args;

@@ -16,6 +16,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
+import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
@@ -826,12 +827,11 @@ export async function findDuplicateDoc(
 ) {
   const vis = memoryVisibility(ctx.actor);
   const name = input.title.trim().toLowerCase();
-  const sample = (input.standMd ?? "").trim().toLowerCase().slice(0, 1200);
-  const titleScore = sql<number>`similarity(lower(${s.doc.title}), ${name})`;
-  const standScore =
-    sample.length >= 40
-      ? sql<number>`similarity(lower(coalesce(${s.doc.standMd}, '')), ${sample})`
-      : sql<number>`0`;
+  const near = nearDuplicateSql(
+    { title: s.doc.title, body: s.doc.standMd },
+    { title: input.title, body: input.standMd },
+    pageThresholds,
+  );
   const [row] = await ctx.db
     .select({ id: s.doc.id, slug: s.doc.slug, title: s.doc.title })
     .from(s.doc)
@@ -843,17 +843,11 @@ export async function findDuplicateDoc(
         or(
           eq(s.doc.slug, slugifyTitle(name)),
           sql`${s.doc.aliases} @> array[${name}]::text[]`,
-          and(sql`lower(${s.doc.title}) % ${name}`, sql`${titleScore} >= 0.55`),
-          sample.length >= 40
-            ? and(
-                sql`lower(coalesce(${s.doc.standMd}, '')) % ${sample}`,
-                sql`${standScore} >= 0.5`,
-              )
-            : undefined,
+          near.match,
         ),
       ),
     )
-    .orderBy(desc(sql`greatest(${titleScore}, ${standScore})`))
+    .orderBy(desc(near.score))
     .limit(1);
   return row ?? null;
 }

@@ -5,6 +5,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -13,8 +14,14 @@ import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
+import {
+  differentLabels,
+  nearDuplicateSql,
+  trigramFloor,
+  workThresholds,
+} from "../similar.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
@@ -51,6 +58,7 @@ import {
   selectionList,
   stamp,
   type Task,
+  taskNo,
   taskRef,
   title,
   today,
@@ -235,9 +243,22 @@ export async function createTask(
       playbookDocId?: string | null;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
+  look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
 ) {
   checkText(ctx, "title", input.title, !!source?.draft);
   checkText(ctx, "body", input.body, !!source?.draft);
+  // Look before creating, for task.create and always for a draft from a
+  // source (extraction, import): an agent's or a source's near-duplicate is
+  // refused with the task it repeats; a person sees what looks similar.
+  if (look || source?.draft) {
+    const checked = look?.checked ?? new Set<number>();
+    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
+    const twin = refuse ? await openTwin(ctx, input, source) : undefined;
+    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
+    const similar = await similarOpenTasks(ctx, input, checked, source);
+    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
+    if (look) look.similar = similar;
+  }
   const project = input.project ? await getProject(ctx, input.project) : null;
   const { ideaId, experimentId } = await resolveTaskIdeaLinks(
     ctx,
@@ -253,6 +274,17 @@ export async function createTask(
   const weight = input.weight ?? "easy";
   checkAssignee(weight, assignee);
   const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
+  // Before anything is written, so a caller that catches DraftCeiling can
+  // keep the item elsewhere and go on.
+  if (arrives === "blocker")
+    await draftCeiling(
+      ctx,
+      await draftWaitsFor(
+        ctx,
+        { assigneeId: assignee?.id ?? null, creatorId: ctx.actor.id },
+        source,
+      ),
+    );
   const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
@@ -288,17 +320,135 @@ export async function createTask(
         : null,
   });
   if (initial === "draft") {
-    const recipient = source?.draft
-      ? // An agent's extraction is reviewed by the person it works for.
-        ctx.actor.kind === "agent" && ctx.actor.ownerId
-        ? ctx.actor.ownerId
-        : ctx.actor.id
-      : await draftRecipient(ctx, task);
+    const recipient = await draftWaitsFor(ctx, task, source);
     await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);
   } else {
     await notifyAssignment(ctx, task);
   }
   return task;
+}
+
+/**
+ * Whose pile a new draft lands on; the ceiling counts that same pile. An
+ * agent's extraction is reviewed by the person it works for, whoever the
+ * draft is assigned to; any other draft goes to draftRecipient.
+ */
+async function draftWaitsFor(
+  ctx: RunContext,
+  task: Pick<Task, "assigneeId" | "creatorId">,
+  source?: { draft: boolean },
+) {
+  if (source?.draft)
+    return ctx.actor.kind === "agent" && ctx.actor.ownerId
+      ? ctx.actor.ownerId
+      : ctx.actor.id;
+  return draftRecipient(ctx, task as Task);
+}
+
+/** How many drafts one agent may leave waiting for one person. */
+export const draftLimit = 10;
+
+/** How many titles a note about unfiled items names before "and N more". */
+const namedTitles = 20;
+
+/**
+ * The line an import or extraction returns, and its source keeps, for what it
+ * did not file because a pile reached draftLimit: how many, whose pile and
+ * which. Nothing else keeps them; the source text is the record.
+ */
+export function notFiledNote(items: readonly { title: string; for: string }[]) {
+  const people = [...new Set(items.map((item) => item.for))].join(", ");
+  const named = items
+    .slice(0, namedTitles)
+    .map((item) => item.title.replace(/\s+/gu, " "))
+    .join("; ");
+  const more =
+    items.length > namedTitles ? ` and ${items.length - namedTitles} more` : "";
+  return `${items.length} not filed as drafts: ${people} already has ${draftLimit} open drafts from this agent. Not filed: ${named}${more}.`;
+}
+
+/** What an import or extraction says for an item whose work is already open. */
+export const alreadyThereNote = (title: string, error: AlreadyThere) =>
+  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.match.num}`;
+
+/**
+ * One agent may keep at most `draftLimit` drafts waiting in one person's
+ * pile. The next one is refused, whatever the agent was told: a person's
+ * pile is their time, and a loop or an over-eager reading of a meeting must
+ * not fill it. People are never limited, and records and open work are not
+ * drafts that wait.
+ */
+async function draftCeiling(ctx: RunContext, recipientId: string | null) {
+  if (ctx.actor.kind !== "agent") return;
+  if (!recipientId) return;
+  const taskCreator = alias(s.actor, "draft_creator");
+  const taskAssignee = alias(s.actor, "draft_assignee");
+  const [{ waiting }] = await ctx.db
+    .select({ waiting: sql<number>`count(*)::int` })
+    .from(s.inboxItem)
+    .innerJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
+    .innerJoin(taskCreator, eq(taskCreator.id, s.task.creatorId))
+    .leftJoin(taskAssignee, eq(taskAssignee.id, s.task.assigneeId))
+    .where(
+      and(
+        eq(s.inboxItem.kind, "draft"),
+        eq(s.inboxItem.actorId, recipientId),
+        isNull(s.inboxItem.clearedAt),
+        eq(s.task.status, "draft"),
+        eq(s.task.creatorId, ctx.actor.id),
+        sql`not ${recordSql(s.task, taskCreator, taskAssignee)}`,
+      ),
+    );
+  if (waiting < draftLimit) return;
+  const [person] = await ctx.db
+    .select({ handle: s.actor.handle })
+    .from(s.actor)
+    .where(eq(s.actor.id, recipientId));
+  const who = person ? `@${person.handle}` : "This person";
+  throw new DraftCeiling(
+    who,
+    waiting,
+    `${who} already has ${waiting} open drafts from you. Nothing created.`,
+    `Put further items where they belong instead: what was decided into the meeting entry on the project timeline, facts into the page they concern, your own work into your own task. Or wait until ${who} has looked at the drafts.`,
+  );
+}
+
+/**
+ * The refusal when an agent's drafts for one person reach draftLimit. Bulk
+ * paths (extraction, import, a run's follow-ups) catch it and keep the
+ * remaining items where they came from instead of failing half-way.
+ */
+export type SimilarTask = Awaited<ReturnType<typeof similarOpenTasks>>[number];
+
+/**
+ * What createTask throws when the work is already there: an exact twin
+ * (task.create answers with it) or a near-duplicate (refused, named).
+ */
+export class AlreadyThere extends OpError {
+  constructor(
+    public match: Pick<SimilarTask, "num" | "title"> &
+      Partial<Pick<SimilarTask, "status" | "assignee">>,
+    public twin?: Task,
+  ) {
+    super(
+      "conflict",
+      twin
+        ? `Nothing created: Z-${match.num} is open with the same title. Work on it, or pass notDuplicateOf: [${match.num}] to create another.`
+        : `Z-${match.num} "${match.title}" (${match.status}${match.assignee ? `, @${match.assignee}` : ""}) looks like the same work. Nothing created.`,
+      `Comment on Z-${match.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${match.num}].`,
+    );
+  }
+}
+
+export class DraftCeiling extends OpError {
+  constructor(
+    public who: string,
+    public waiting: number,
+    message: string,
+    hint: string,
+  ) {
+    super("conflict", message, hint);
+  }
 }
 
 /**
@@ -756,16 +906,20 @@ const create = defineOp({
       .boolean()
       .optional()
       .describe(
-        "Your person asked for exactly this task. Counts for you, your person and their agents; anyone else gets a draft.",
+        "Your person made this commitment or asked for this work; it then waits for nobody. Counts for you, your person and their agents; anyone else gets a draft.",
       ),
     status: z
       .enum(["draft", "todo", "backlog"])
       .optional()
       .describe("Initial status (default todo)."),
-    // Named in the duplicate notice; no description keeps discovery small.
-    allowDuplicate: z.boolean().optional(),
+    notDuplicateOf: z
+      .array(taskRef)
+      .max(20)
+      .optional()
+      .describe("Similar open tasks you checked that are different work."),
   }),
-  async handler(ctx, { allowDuplicate, ...input }) {
+  async handler(ctx, { notDuplicateOf, ...input }) {
+    const checked = new Set((notDuplicateOf ?? []).map(taskNo));
     const agent = ctx.actor.kind === "agent";
     const hints = (task: Task) =>
       agent
@@ -782,21 +936,27 @@ const create = defineOp({
       const notes = hints(task);
       return notes.length ? { hint: notes.join(" ") } : {};
     };
-    // Agents retry; people are never stopped by this.
-    const twin =
-      agent && !allowDuplicate ? await openTwin(ctx, input) : undefined;
-    if (twin)
+    // createTask looks first: an agent's exact twin comes back as it is,
+    // its near-duplicate is refused; a person sees what looks similar.
+    const look: { checked: Set<number>; similar?: SimilarTask[] } = { checked };
+    let task: Task;
+    try {
+      task = await createTask(ctx, input, undefined, look);
+    } catch (error) {
+      if (!(error instanceof AlreadyThere) || !error.twin) throw error;
+      const twin = error.twin;
       return {
         ...twin,
         url: workspaceUrl(ctx, `/?t=${twin.num}`),
         duplicate: true as const,
-        notice: `Nothing created: Z-${twin.num} is open with the same title. Work on it, or pass allowDuplicate: true to create another.`,
+        notice: error.message,
         ...hint(twin),
       };
-    const task = await createTask(ctx, input);
+    }
     return {
       ...task,
       url: workspaceUrl(ctx, `/?t=${task.num}`),
+      ...(look.similar?.length ? { similar: look.similar } : {}),
       ...hint(task),
     };
   },
@@ -829,6 +989,76 @@ export function onlyAChoice(title: string, body?: string | null) {
   return rest <= 1;
 }
 
+/**
+ * Open work (a draft, backlog, todo, doing or review task) that reads like
+ * the new task: in its project, or in every project when none is given.
+ * The closest first, at most three; tasks the caller named as checked are
+ * left out. Trigram similarity on title and body (similar.ts).
+ */
+async function similarOpenTasks(
+  ctx: RunContext,
+  input: {
+    title: string;
+    body?: string | null;
+    project?: string | null;
+    assignee?: string | null;
+    confirmed?: boolean;
+    status?: string;
+  },
+  checked: ReadonlySet<number>,
+  source?: { id?: string; draft: boolean },
+) {
+  const project = input.project ? await getProject(ctx, input.project) : null;
+  const who =
+    input.assignee === undefined
+      ? ctx.actor
+      : input.assignee === null
+        ? null
+        : await getActor(ctx, input.assignee);
+  // As for exact twins (openTwin): an agent's own record matches only
+  // another record, and open work or a draft for a person only its kind.
+  const record =
+    arrival(ctx, source, input.confirmed, who, input.status) === "record";
+  const creator = alias(s.actor, "similar_creator");
+  const open = ["draft", "backlog", "todo", "doing", "review"] as const;
+  // Title and body are both trigram-indexed, workspace-wide (0025).
+  await trigramFloor(ctx.db, workThresholds);
+  const near = nearDuplicateSql(
+    { title: s.task.title, body: s.task.body },
+    input,
+    workThresholds,
+  );
+  const rows = await ctx.db
+    .select({
+      num: s.task.num,
+      title: s.task.title,
+      status: s.task.status,
+      assignee: assignee.handle,
+      project: s.project.slug,
+      score: sql<number>`round((${near.score})::numeric, 2)::float8`,
+    })
+    .from(s.task)
+    .innerJoin(creator, eq(creator.id, s.task.creatorId))
+    .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
+    .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+    .where(
+      and(
+        inArray(s.task.status, [...open]),
+        project ? eq(s.task.projectId, project.id) : undefined,
+        checked.size ? notInArray(s.task.num, [...checked]) : undefined,
+        record
+          ? recordSql(s.task, creator, assignee)
+          : sql`not ${recordSql(s.task, creator, assignee)}`,
+        near.match,
+      ),
+    )
+    .orderBy(desc(near.score), desc(s.task.num))
+    .limit(20);
+  return rows
+    .filter((row) => !differentLabels(input.title, row.title))
+    .slice(0, 3);
+}
+
 /** Case, accents' composition, punctuation and spacing do not make a new title. */
 export function sameTitle(title: string) {
   return title
@@ -853,6 +1083,7 @@ async function openTwin(
     confirmed?: boolean;
     status?: string;
   },
+  source?: { id?: string; draft: boolean },
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
   const assignee =
@@ -861,13 +1092,7 @@ async function openTwin(
       : input.assignee === null
         ? null
         : await getActor(ctx, input.assignee);
-  const arrives = arrival(
-    ctx,
-    undefined,
-    input.confirmed,
-    assignee,
-    input.status,
-  );
+  const arrives = arrival(ctx, source, input.confirmed, assignee, input.status);
   const draft = arrives !== "open";
   const candidates = await ctx.db
     .select()
