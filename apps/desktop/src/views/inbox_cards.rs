@@ -220,7 +220,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
     };
     let id = item.id.clone();
     let mut input = input(value, field.key(), field.caption(), field.hint())
-        .max_len(if field == Field::Credential { 8192 } else { 240 })
+        .max_len(if field == Field::Credential { crate::text_limits::CREDENTIAL } else { crate::text_limits::REQUEST_REPLY })
         .on_submit(move |state: &mut State, tx| {
             if state.on_card(&id) {
                 state.request_send(field, tx);
