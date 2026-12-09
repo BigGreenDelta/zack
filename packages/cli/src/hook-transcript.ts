@@ -45,31 +45,65 @@ const delegates = new Set([
 function edit(row: Row) {
   if (!row.name) return false;
   if (edits.has(row.name) || delegates.has(row.name)) return true;
-  if (!["exec_command", "shell_command"].includes(row.name) || !row.arguments)
-    return false;
-  const { cmd } = JSON.parse(row.arguments) as { cmd?: string };
+  const command = shellCommand(row);
   return /(?:\bapply_patch\b|\bsed\s+-i\b|(?:^|\n|;)\s*(?:cat|printf|echo)\b[^\n]*\s>>?\s*[^&\s])/.test(
-    cmd ?? "",
+    command ?? "",
   );
 }
 
-function usedZack(row: Row) {
-  if (/^mcp__zack__/.test(row.name ?? "")) return true;
-  if (
-    !["Bash", "exec_command", "shell_command", "run_shell_command"].includes(
-      row.name ?? "",
-    )
-  )
-    return false;
-  const args = row.arguments
-    ? (JSON.parse(row.arguments) as { cmd?: string; command?: string })
+const shellTools = new Set([
+  "Bash",
+  "exec_command",
+  "shell_command",
+  "run_shell_command",
+]);
+function shellCommand(row: Row) {
+  if (!row.name || !shellTools.has(row.name)) return;
+  const args: { cmd?: string; command?: string } | undefined = row.arguments
+    ? JSON.parse(row.arguments)
     : row.input;
-  const command =
-    args && ("cmd" in args ? (args.cmd ?? args.command) : args.command);
-  return (
-    typeof command === "string" &&
-    /(?:^|[;&|\n])\s*(?:[^\s;&|]*\/)?zack(?:\s|$)/u.test(command)
+  const command = args?.cmd ?? args?.command;
+  return typeof command === "string" ? command : undefined;
+}
+
+const setupCommands = new Set([
+  "auth",
+  "commands",
+  "completions",
+  "connect",
+  "doctor",
+  "help",
+  "hook",
+  "login",
+  "logout",
+  "mcp",
+  "open",
+  "skills",
+  "types",
+  "update",
+]);
+function usedZack(row: Row) {
+  if (row.name?.startsWith("mcp__zack__")) return true;
+  const command = shellCommand(row);
+  if (!command) return false;
+  // Look at command segments, keeping quoted text together so an argument
+  // containing Zack instructions does not count as an invocation.
+  const segments = command.matchAll(
+    /(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|\n'"\\])+/gu,
   );
+  for (const [segment] of segments) {
+    const invocation =
+      /^\s*(?:env\s+)?(?:\w+=\S+\s+)*(?:[^\s]*\/)?zack\s+(?:(?:--(?:profile|select)(?:=\S+|\s+\S+)|--json|--quiet)\s+)*([a-z][\w-]*)(?=\s|$)/u.exec(
+        segment,
+      );
+    if (
+      invocation &&
+      !setupCommands.has(invocation[1]) &&
+      !/(?:^|\s)(?:--help|-h)(?=\s|$)/u.test(segment)
+    )
+      return true;
+  }
+  return false;
 }
 
 function content(row: Row) {
@@ -96,9 +130,12 @@ function classify(row: Row, harness: Harness): TranscriptEvent {
     return { edit: edit(message), usedZack: usedZack(message) };
   const status = message.role ?? row.type;
   if (status === "assistant" || status === "gemini") {
-    const tools = Array.isArray(message.content)
-      ? message.content.filter((part) => part.type === "tool_use")
-      : (message.toolCalls ?? []);
+    const tools = [
+      ...(message.toolCalls ?? []),
+      ...(Array.isArray(message.content)
+        ? message.content.filter((part) => part.type === "tool_use")
+        : []),
+    ];
     return {
       answer: content(message),
       edit: tools.some(edit),
