@@ -2,7 +2,7 @@ use crate::{
     State, Submitted,
     api::{self, Edit, Page, Snapshot, Status, Task},
 };
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{KeyEvent, TextEdit, Tx};
 use std::cmp::Ordering;
 
 pub const BOARD: [Status; 4] = [Status::Backlog, Status::Todo, Status::Doing, Status::Review];
@@ -174,14 +174,25 @@ impl State {
         }
     }
 
+    /// The web's "Papierkorb": the Backlog with its trash open.
+    pub fn show_trash(&mut self, tx: &mut Tx) {
+        self.show(crate::Screen::Backlog, tx);
+        if !self.lists.trash_open {
+            self.toggle_trash(tx);
+        }
+        tx.scroll_into_view("trash-section");
+    }
+
     pub fn board_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let key = &event.key;
-        let delta = match key {
-            Key::Left | Key::Up => -1,
-            Key::Right | Key::Down => 1,
-            Key::Text(letter) if letter.eq_ignore_ascii_case("j") => 1,
-            Key::Text(letter) if letter.eq_ignore_ascii_case("k") => -1,
-            _ => 0,
+        use crate::keys::hit;
+        let left = hit(self, event, tx, "list.left") || hit(self, event, tx, "task.moveLeft");
+        let right = hit(self, event, tx, "list.right") || hit(self, event, tx, "task.moveRight");
+        let delta = if left || hit(self, event, tx, "list.up") {
+            -1
+        } else if right || hit(self, event, tx, "list.down") {
+            1
+        } else {
+            0
         };
         let tasks = self.model.tasks();
         let columns = BOARD.map(|status| {
@@ -200,10 +211,11 @@ impl State {
             })
         });
         if delta != 0 {
-            let horizontal = matches!(key, Key::Left | Key::Right);
+            let horizontal = left || right;
+            let moving = hit(self, event, tx, "task.moveLeft") || hit(self, event, tx, "task.moveRight");
             if let Some((column, row)) = current {
                 if horizontal {
-                    if event.mods.shift {
+                    if moving {
                         if let Some(next) = column
                             .checked_add_signed(delta)
                             .and_then(|next| BOARD.get(next))
@@ -228,7 +240,7 @@ impl State {
                             }
                         }
                     }
-                } else if !event.mods.shift {
+                } else {
                     Self::select_board(
                         &mut self.lists,
                         columns[column][row
@@ -246,15 +258,15 @@ impl State {
             return false;
         };
         let task = columns[column][row].clone();
-        if matches!(key, Key::Enter) && tx.focused().is_none_or(|key| key == "zack") {
+        if hit(self, event, tx, "list.open") && tx.focused().is_none_or(|key| key == "zack") {
             self.open_panel(task, tx);
             return true;
         }
-        if matches!(key, Key::Text(s) if s.eq_ignore_ascii_case("x")) {
+        if hit(self, event, tx, "task.done") {
             self.task_status(task, Status::Done, tx);
             return true;
         }
-        self.task_picker_key(event, &task)
+        self.task_picker_key(event, &task, tx)
     }
 
     fn select_board(lists: &mut Lists, task: &Task, tx: &mut Tx) {
@@ -264,19 +276,16 @@ impl State {
         tx.focus_when_shown(key, true);
     }
 
-    pub fn task_picker_key(&mut self, event: &KeyEvent, task: &Task) -> bool {
-        use crate::{Pick, Picker};
-        let key = match &event.key {
-            Key::Text(key) => key.to_lowercase(),
-            _ => return false,
-        };
-        let pick = match key.as_str() {
-            "a" if !matches!(task.status, Status::Draft | Status::Review) => {
-                Pick::Assign(task.clone())
-            }
-            "p" => Pick::Priority(task.clone()),
-            "#" => Pick::Project(task.clone()),
-            _ => return false,
+    pub fn task_picker_key(&mut self, event: &KeyEvent, task: &Task, tx: &Tx) -> bool {
+        use crate::{Pick, Picker, keys::hit};
+        let pick = if hit(self, event, tx, "task.assign") && !matches!(task.status, Status::Draft | Status::Review) {
+            Pick::Assign(task.clone())
+        } else if hit(self, event, tx, "task.priority") {
+            Pick::Priority(task.clone())
+        } else if hit(self, event, tx, "task.project") {
+            Pick::Project(task.clone())
+        } else {
+            return false;
         };
         self.picker = Some(Picker { pick, selected: 0 });
         true

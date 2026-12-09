@@ -4,93 +4,6 @@ use crate::{
 };
 use rune::{TextEdit, Tx};
 
-pub const NAVIGATION: &[(char, Screen)] = &[
-    ('h', Screen::Today),
-    ('n', Screen::Pinnwand),
-    ('i', Screen::Inbox),
-    ('b', Screen::Backlog),
-    ('p', Screen::Projects),
-    ('u', Screen::Project),
-    ('m', Screen::Agents),
-    ('a', Screen::Alle),
-    ('t', Screen::Team),
-    ('w', Screen::Wiki),
-    ('v', Screen::Verlauf),
-    ('z', Screen::Zeit),
-];
-
-pub type Shortcut = (&'static str, &'static str);
-pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
-    (
-        "Allgemein",
-        &[
-            ("Mod+K oder /", "Befehle und Suche"),
-            ("C oder Mod+N / Mod+T", "Neue Aufgabe"),
-            ("T", "Transkript ablegen"),
-            ("Z", "Rückgängig"),
-            ("[", "Seitenleiste ein/aus"),
-            ("?", "Tastenkürzel"),
-            ("Esc", "Schließen"),
-            ("Mod+Umschalt+O", "Im Browser öffnen"),
-        ],
-    ),
-    (
-        "Navigation",
-        &[
-            ("G H · G N · G I · G B", "Heute, Pinnwand, Inbox, Backlog"),
-            ("G P · G U · G A · G T", "Projekte, aktuelles Projekt, Alle, Team"),
-            ("G V · G W · G M", "Verlauf, Wiki, Agents"),
-            ("G L · G O · G E · G R", "Liste, Board, Tabelle, Graph"),
-            ("Mod+1–9", "Über die Seitenleiste springen"),
-        ],
-    ),
-    (
-        "Administration",
-        &[
-            ("G S", "Einstellungen öffnen"),
-            ("N", "Neuer Agent unter Agents"),
-            ("Umschalt+N", "Neues Projekt unter Projekte"),
-            ("1–3", "Projektaufgaben, Timeline und Graph"),
-            ("+ / −", "Timeline-Zeitraum ändern"),
-        ],
-    ),
-    (
-        "Liste und Aufgabe",
-        &[
-            ("J/K oder ↑/↓", "Nächste / vorige Aufgabe"),
-            ("←/→", "Vorige / nächste Spalte"),
-            ("Umschalt+←/→", "Aufgabe im Board verschieben"),
-            ("Enter", "Details öffnen"),
-            ("X", "Erledigt / Entwurf verwerfen"),
-            ("S", "Starten / pausieren"),
-            ("B", "In den Backlog"),
-            ("A", "Zuweisen / freigeben"),
-            ("P / #", "Priorität / Projekt"),
-            ("N", "Aufgabe von der Pinnwand nehmen"),
-            ("H / V / W", "In Heute holen / verlängern / weg damit"),
-            ("1–4", "Antwortoption wählen"),
-            ("Mod+Enter", "Weitere Aufgabe / Kommentar senden"),
-        ],
-    ),
-    ("Wiki", crate::wiki::SHORTCUTS),
-    (
-        "Inbox",
-        &[
-            ("1–4", "Option der Karte wählen"),
-            ("→ / ←", "Ja (→) oder Nein / nicht jetzt (←)"),
-            ("↓ / J / ↑ / K", "Nächste / vorige Karte"),
-            ("Enter / D / R / O", "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)"),
-        ],
-    ),
-    (
-        "Zeit",
-        &[
-            ("Umschalt+T", "Timer starten oder stoppen"),
-            ("G Z", "Zeit"),
-        ],
-    ),
-];
-
 #[derive(Default)]
 pub struct Shell {
     pub help: bool,
@@ -110,7 +23,7 @@ impl Shell {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum TaskCommand {
     Status(Status),
     Assign,
@@ -118,6 +31,19 @@ pub enum TaskCommand {
     Project,
     Block,
     Open,
+    /// Due tomorrow (the web's "Auf morgen setzen").
+    Tomorrow,
+    /// The due-date picker.
+    Due,
+    /// Due on a day the palette's query named.
+    DueOn(String),
+    /// To a person the palette's query named.
+    AssignTo(String),
+}
+
+/// Tomorrow as `YYYY-MM-DD` in local time.
+pub fn tomorrow() -> String {
+    (chrono::Local::now().date_naive() + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
 }
 
 pub fn context_task(state: &State) -> Option<Task> {
@@ -139,44 +65,37 @@ pub fn context_task(state: &State) -> Option<Task> {
         })
 }
 
+/// The palette's verbs for a task, as the web's (`CommandPalette.tsx`, "task-context"): a draft
+/// is approved or rejected; every other task gets the same list whatever its status.
 pub fn task_commands(task: &Task, panel_open: bool) -> Vec<(&'static str, TaskCommand)> {
     use TaskCommand as Command;
     let mut list = Vec::new();
     if task.status == Status::Draft {
         list.push(("Entwurf freigeben", Command::Status(Status::Todo)));
         list.push(("Entwurf verwerfen", Command::Status(Status::Done)));
-    } else if task.status == Status::Done {
-        list.push(("Wieder öffnen", Command::Status(Status::Todo)));
-    } else if task.status != Status::Trash {
-        list.push(("Als erledigt markieren", Command::Status(Status::Done)));
+    } else {
         list.push(if task.status == Status::Doing {
             ("Pausieren", Command::Status(Status::Todo))
         } else {
             ("Starten", Command::Status(Status::Doing))
         });
-        if task.status != Status::Backlog {
-            list.push(("In den Backlog", Command::Status(Status::Backlog)));
-        }
+        list.push(("Als erledigt markieren", Command::Status(Status::Done)));
+        list.push(("Auf morgen setzen", Command::Tomorrow));
+        list.push(("Fällig setzen …", Command::Due));
+        list.push(("Zuweisen …", Command::Assign));
+        list.push(if task.blocker.is_some() {
+            ("Blocker aufheben", Command::Block)
+        } else {
+            ("Blocker setzen …", Command::Block)
+        });
+        list.push(("In den Backlog", Command::Status(Status::Backlog)));
+        list.push(("In anderes Projekt …", Command::Project));
+        list.push(("Priorität ändern …", Command::Priority));
     }
-    list.extend([
-        ("Zuweisen …", Command::Assign),
-        ("Priorität ändern …", Command::Priority),
-        ("In anderes Projekt …", Command::Project),
-        (
-            if task.blocker.is_some() {
-                "Blocker aufheben"
-            } else {
-                "Blocker setzen …"
-            },
-            Command::Block,
-        ),
-    ]);
     if !panel_open {
         list.push(("Details öffnen", Command::Open));
     }
-    if !matches!(task.status, Status::Trash | Status::Draft) {
-        list.push(("In den Papierkorb", Command::Status(Status::Trash)));
-    }
+    list.push(("In den Papierkorb", Command::Status(Status::Trash)));
     list
 }
 
@@ -198,37 +117,22 @@ impl State {
         self.show(Screen::Alle, tx);
     }
 
+    /// A G sequence: `g` starts it, the second key names a `nav.*` or `alle.*` row of the table.
     pub fn sequence_key(&mut self, key: char, tx: &mut Tx) -> bool {
         if self
             .shell
             .navigate_until
             .take()
             .is_some_and(|until| self.shell.clock <= until)
+            && let Some(id) = crate::keys::sequence(self, tx, key)
         {
-            if let Some((_, screen)) = NAVIGATION.iter().find(|(letter, screen)| *letter == key && self.screen_visible(*screen)) {
-                if *screen == Screen::Project {
-                    let slug = self.model.project.clone().or_else(|| {
-                        self.model
-                            .data
-                            .as_ref()?
-                            .projects
-                            .first()
-                            .map(|project| project.slug.clone())
-                    });
-                    if let Some(slug) = slug {
-                        self.show_project(&slug, tx);
-                    }
-                } else {
-                    self.show(*screen, tx);
+            if let Some(screen) = crate::keys::nav_screen(id) {
+                if self.screen_visible(screen) {
+                    self.show(screen, tx);
+                    return true;
                 }
-                return true;
-            }
-            if matches!(key, 'l' | 'o' | 'e' | 'r') {
-                self.alle_view(key, tx);
-                return true;
-            }
-            if key == 's' {
-                self.open_settings(tx);
+            } else if let Some(view) = crate::keys::alle_view(id) {
+                self.alle_view(view, tx);
                 return true;
             }
         }
@@ -257,6 +161,14 @@ impl State {
                 tx.focus("block-text", true);
                 return;
             }
+            TaskCommand::Tomorrow => {
+                return self.submit(Edit::Update(task, crate::api::Field::Due(Some(tomorrow()))), Submitted::None, tx);
+            }
+            TaskCommand::DueOn(day) => {
+                return self.submit(Edit::Update(task, crate::api::Field::Due(Some(day))), Submitted::None, tx);
+            }
+            TaskCommand::AssignTo(handle) => return self.submit(Edit::Assign(task, Some(handle)), Submitted::None, tx),
+            TaskCommand::Due => Pick::Due(task),
             TaskCommand::Assign => Pick::Assign(task),
             TaskCommand::Priority => Pick::Priority(task),
             TaskCommand::Project => Pick::Project(task),

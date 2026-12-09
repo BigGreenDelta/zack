@@ -5,7 +5,6 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub const SHORTCUTS: &[(&str, &str)] = &[("G R", "Alle: Graph")];
 const NODE_W: f32 = 182.0;
 const NODE_H: f32 = 86.0;
 const X_STEP: f32 = NODE_W + 62.0;
