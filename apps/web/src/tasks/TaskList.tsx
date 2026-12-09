@@ -1,4 +1,4 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   type ReactNode,
   useCallback,
@@ -12,6 +12,7 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { EmptyState } from "../ui/EmptyState";
+import type { MenuEntry } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import type { TaskCard } from "./model";
 import { TaskRow } from "./TaskRow";
@@ -80,6 +81,11 @@ export function TaskList({
   keyboard = true,
   footer,
   rowActions,
+  rowMenuItem,
+  rowRef,
+  placeholder,
+  dragNum,
+  selectNum,
 }: {
   sections: TaskSection[];
   empty?: ReactNode;
@@ -91,6 +97,14 @@ export function TaskList({
   footer?: ReactNode;
   /** Extra controls per row (see `TaskRow` `actions`). */
   rowActions?: (task: TaskCard) => ReactNode;
+  rowMenuItem?: (task: TaskCard) => MenuEntry | undefined;
+  rowRef?: (
+    task: TaskCard,
+    element: HTMLDivElement,
+  ) => (() => void) | undefined;
+  placeholder?: { num: number; height: number };
+  dragNum?: number;
+  selectNum?: number;
 }) {
   const me = useMe();
   const actors = useActors();
@@ -104,8 +118,14 @@ export function TaskList({
 
   const items = useMemo(() => flatten(sections, ghosts), [sections, ghosts]);
   const taskItems = useMemo(
-    () => items.filter((item) => item.type === "task" && !item.leaving),
-    [items],
+    () =>
+      items.filter(
+        (item) =>
+          item.type === "task" &&
+          !item.leaving &&
+          item.task.num !== placeholder?.num,
+      ),
+    [items, placeholder?.num],
   );
 
   // Keep a valid selection when rows disappear (done, moved, filtered).
@@ -136,12 +156,25 @@ export function TaskList({
     setScrollMargin(listRef.current?.offsetTop ?? 0);
   }, []);
   const virtual = items.length > VIRTUAL_FROM;
+  const dragIndex =
+    dragNum === undefined
+      ? -1
+      : items.findIndex(
+          (item) => item.type === "task" && item.task.num === dragNum,
+        );
   const virtualizer = useVirtualizer({
     count: virtual ? items.length : 0,
     getScrollElement: () => document.getElementById("main"),
     estimateSize: (index) => (items[index]?.type === "header" ? 40 : 56),
     getItemKey: (index) => items[index]?.key ?? index,
     overscan: 12,
+    rangeExtractor: (range) => {
+      const indices = defaultRangeExtractor(range);
+      // A native drag ends if the browser loses its source element.
+      if (dragIndex >= 0 && !indices.includes(dragIndex))
+        return [...indices, dragIndex].sort((a, b) => a - b);
+      return indices;
+    },
     scrollMargin,
   });
 
@@ -160,6 +193,22 @@ export function TaskList({
     },
     [items, virtual, virtualizer],
   );
+
+  const focusedNum = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (selectNum === undefined) {
+      focusedNum.current = undefined;
+      return;
+    }
+    if (focusedNum.current === selectNum) return;
+    focusedNum.current = selectNum;
+    setSelectedNum(selectNum);
+    const button = listRef.current?.querySelector<HTMLButtonElement>(
+      `[data-task="${selectNum}"] [data-row-open]`,
+    );
+    button?.focus({ preventScroll: true });
+    if (button) reveal(selectNum);
+  }, [selectNum, reveal]);
 
   const move = (delta: number) => {
     if (!taskItems.length) return;
@@ -259,12 +308,27 @@ export function TaskList({
       </>
     );
 
+  const dragRef = (item: Item) =>
+    rowRef &&
+    item.type === "task" &&
+    !item.leaving &&
+    item.task.num !== placeholder?.num
+      ? (element: HTMLDivElement | null) =>
+          element ? rowRef(item.task, element) : undefined
+      : undefined;
+
   const render = (item: Item) =>
     item.type === "header" ? (
       <h2 className="flex items-center gap-2 px-4 pt-5 pb-1.5 text-meta font-medium text-text-2 max-sm:px-3.5">
         {item.label}
         <span className="tabular font-normal text-text-3">{item.count}</span>
       </h2>
+    ) : item.task.num === placeholder?.num ? (
+      <div
+        aria-hidden="true"
+        className="rounded-card bg-strom/10 ring-1 ring-inset ring-strom/35"
+        style={{ height: placeholder.height }}
+      />
     ) : (
       <TaskRow
         task={item.task}
@@ -297,7 +361,11 @@ export function TaskList({
           item.leaving ? undefined : rowActions ? (
             rowActions(item.task)
           ) : (
-            <TaskRowMenu task={item.task} onOpen={onOpen} />
+            <TaskRowMenu
+              task={item.task}
+              onOpen={onOpen}
+              extra={rowMenuItem?.(item.task)}
+            />
           )
         }
       />
@@ -317,7 +385,10 @@ export function TaskList({
               <div
                 key={row.key}
                 data-index={row.index}
-                ref={virtualizer.measureElement}
+                ref={(element) => {
+                  virtualizer.measureElement(element);
+                  return dragRef(item)?.(element);
+                }}
                 className="absolute top-0 left-0 w-full pb-0.5"
                 style={{
                   transform: `translateY(${row.start - scrollMargin}px)`,
@@ -329,7 +400,11 @@ export function TaskList({
           })}
         </div>
       ) : (
-        items.map((item) => <div key={item.key}>{render(item)}</div>)
+        items.map((item) => (
+          <div key={item.key} ref={dragRef(item)}>
+            {render(item)}
+          </div>
+        ))
       )}
       {footer}
     </div>

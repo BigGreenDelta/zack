@@ -802,6 +802,22 @@ pub fn nav_wiki_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki", Lang
 pub fn nav_wiki() -> &'static str { nav_wiki_in(lang()) }
 pub fn nav_wiki_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team's knowledge, for people and agents.", Lang::De => "Wissen des Teams, für Menschen und Agents." } }
 pub fn nav_wiki_hint() -> &'static str { nav_wiki_hint_in(lang()) }
+pub fn project_task_side_move_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not move the task.", Lang::De => "Die Aufgabe konnte nicht verschoben werden." } }
+pub fn project_task_side_move_failed() -> &'static str { project_task_side_move_failed_in(lang()) }
+pub fn project_task_side_move_product_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Product", Lang::De => "Nach Produkt verschieben" } }
+pub fn project_task_side_move_product() -> &'static str { project_task_side_move_product_in(lang()) }
+pub fn project_task_side_move_sales_in(l: Lang) -> &'static str { match l { Lang::En => "Move to Sales", Lang::De => "Nach Sales verschieben" } }
+pub fn project_task_side_move_sales() -> &'static str { project_task_side_move_sales_in(lang()) }
+pub fn project_task_side_moved_product_in(l: Lang) -> &'static str { match l { Lang::En => "Moved to Product", Lang::De => "Nach Produkt verschoben" } }
+pub fn project_task_side_moved_product() -> &'static str { project_task_side_moved_product_in(lang()) }
+pub fn project_task_side_moved_sales_in(l: Lang) -> &'static str { match l { Lang::En => "Moved to Sales", Lang::De => "Nach Sales verschoben" } }
+pub fn project_task_side_moved_sales() -> &'static str { project_task_side_moved_sales_in(lang()) }
+pub fn project_task_side_product_in(l: Lang) -> &'static str { match l { Lang::En => "Product", Lang::De => "Produkt" } }
+pub fn project_task_side_product() -> &'static str { project_task_side_product_in(lang()) }
+pub fn project_task_side_sales_in(l: Lang) -> &'static str { match l { Lang::En => "Sales", Lang::De => "Sales" } }
+pub fn project_task_side_sales() -> &'static str { project_task_side_sales_in(lang()) }
+pub fn project_task_side_sides_in(l: Lang) -> &'static str { match l { Lang::En => "Project sides", Lang::De => "Projektseiten" } }
+pub fn project_task_side_sides() -> &'static str { project_task_side_sides_in(lang()) }
 pub fn push_answered_in(l: Lang) -> &'static str { match l { Lang::En => "Your question was answered", Lang::De => "Deine Frage wurde beantwortet" } }
 pub fn push_answered() -> &'static str { push_answered_in(lang()) }
 pub fn push_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Task awaiting approval", Lang::De => "Aufgabe zur Freigabe" } }
