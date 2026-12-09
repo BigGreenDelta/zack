@@ -137,8 +137,16 @@ async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
 export async function installConnection(
   identity: StandingIdentity,
   harnesses: Harness[],
+  options: {
+    beforeWrite?: () => Promise<void>;
+    signal?: AbortSignal;
+    deadline?: number;
+  } = {},
 ) {
+  const { signal } = options;
   return withConnectLock(async () => {
+    await options.beforeWrite?.();
+    signal?.throwIfAborted();
     const ledger = (await readConnectLedger()) ?? newLedger(identity);
     const previousProfile = ledger.profile;
     const changedIdentity =
@@ -173,7 +181,9 @@ export async function installConnection(
         handle: identity.handle,
       });
     for (const harness of harnesses) {
-      mcp.push(await installMcp(files, harness));
+      signal?.throwIfAborted();
+      mcp.push(await installMcp(files, harness, signal));
+      signal?.throwIfAborted();
       try {
         changes.push(`${harness} · ${await applyBlock(files, harness)}`);
       } catch {
@@ -182,7 +192,7 @@ export async function installConnection(
         );
       }
       try {
-        const status = await installHooks(files, harness);
+        const status = await installHooks(files, harness, signal);
         hooks[harness] = status;
         changes.push(`${harness} hooks · ${status.text}`);
       } catch {
@@ -191,8 +201,9 @@ export async function installConnection(
         );
       }
     }
+    signal?.throwIfAborted();
     return { skills, mcp, changes, hooks };
-  });
+  }, options.deadline);
 }
 
 export async function updateStandingBlocks() {

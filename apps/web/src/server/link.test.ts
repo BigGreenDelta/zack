@@ -22,6 +22,7 @@ it("serves agents text by default and browsers the app", async () => {
     const text = await response.text();
     expect(text).toContain("zack connect --url https://zack.example.test");
     expect(text).toContain("Run the printed continuation");
+    expect(text).toContain("run the printed `--finish` command");
     expect(text).not.toMatch(/zk_|Bearer [A-Za-z0-9]/);
   }
 });
