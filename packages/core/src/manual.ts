@@ -1,4 +1,5 @@
 import type { AgentPage } from "./agent-page.ts";
+import { recordRule, taskRule } from "./rules.ts";
 
 /**
  * The manual: the one document every agent gets at the start of a session
@@ -153,15 +154,13 @@ function builtIn(input: ManualInput) {
   const page = wiki ? "its page" : "its task or timeline";
   const judge: string[] = [
     "- Look first, before answering about the team's customers, projects or past decisions and before creating: Zack refuses an agent's near-duplicate and names it; if yours differs, repeat with `notDuplicateOf`.",
-    "- Work of more than a few minutes (code, documents, anything promised) has a task: find it or file your own before you start. A one-reply question or putting things into Zack needs none.",
-    "- When your work changes what a task says (you fix its bug, finish or obsolete it), update that task now: Stand, comment, or done with proof.",
-    `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} before you move on.`,
+    `- ${taskRule} Find it or file your own before you start; a task your work fixes, finishes or obsoletes you update now. A one-reply question or putting things into Zack needs none.`,
+    `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} before you move on. ${recordRule}`,
     "- Where what you have goes:",
     wiki
       ? "  - a fact or someone's decision → its page: your person's you change; others', fixed ones, playbooks and fuer-agenten you propose."
       : `  - a fact or someone's decision → ${page}, naming who said it.`,
-    "  - your person's commitment or request → a task with `--confirmed` (for them, you or their agents); nobody has to accept it.",
-    "  - your own work → your own task, closed with proof.",
+    `  - your person's commitment → \`--confirmed --assignee ${input.person?.handle ?? "<person>"}\`; work they gave you → \`--confirmed --assignee ${input.handle}\`; nobody has to accept it.`,
     `  - your own proposal → the meeting entry${wiki ? " or the page" : ""}; a draft only when ready to start and wanted.`,
     `  - work that commits someone else → a draft for them${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
     ...(has("request.ask")
@@ -186,7 +185,7 @@ function builtIn(input: ManualInput) {
   return [
     `# Zack manual: you are ${self}${person} · ${stamp(input.now, input.tz)}`,
     "",
-    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there and leave it more complete.",
+    "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over.",
     "",
     "## What Zack holds",
     ...holds,
