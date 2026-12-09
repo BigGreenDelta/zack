@@ -1056,3 +1056,44 @@ pub mod scenes {
         state.show(Screen::Agents, &mut Tx::default());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proposal(id: &str, kind: &str, title: &str, body: Option<&str>, note: Option<&str>) -> Proposal {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": kind, "state": "open", "yours": true,
+            "proposed": { "title": title, "body": body, "note": note },
+        }))
+        .expect("proposal")
+    }
+
+    fn draft(title: &str, body: &str) -> Draft {
+        Draft { title: TextEdit::new(title), body: TextEdit::new(body) }
+    }
+
+    #[test]
+    fn only_changed_wording_is_sent_and_a_cleared_text_is_sent_cleared() {
+        let task = proposal("p1", "task", "Messplan schreiben", Some("Eine Seite."), None);
+        let note = proposal("p2", "update", "Raster", None, Some("Zwölf Spalten."));
+        let decision = proposal("p3", "decision", "Start am 18. Januar", None, None);
+        let untouched = proposal("p4", "task", "Inventur", Some("Alles zählen."), None);
+        let drafts = HashMap::from([
+            ("p1".to_string(), draft("Messplan für den Pilot schreiben ", "")),
+            ("p2".to_string(), draft("", "")),
+            ("p3".to_string(), draft("Start am 18. Januar", "")),
+            ("p4".to_string(), draft("Inventur", "Alles zählen.")),
+        ]);
+        let sent = wording(&[&task, &note, &decision, &untouched], &drafts);
+        assert_eq!(
+            sent,
+            vec![
+                Wording { id: "p1".into(), title: Some("Messplan für den Pilot schreiben".into()), body: Some(None) },
+                Wording { id: "p2".into(), title: None, body: Some(Some(String::new())) },
+            ]
+        );
+        // Nothing typed at all: Zack's wording, as shown.
+        assert!(wording(&[&task], &HashMap::new()).is_empty());
+    }
+}

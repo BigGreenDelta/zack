@@ -219,6 +219,7 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
         if log.editing.as_deref() == Some(request.id.as_str()) {
             let ready = !log.reason.text.trim().is_empty();
             tile_body = tile_body
+                .child(label("Grund für den Rückzug", META, text_2()))
                 .child(input(&log.reason, "handoff-reason", "Grund für den Rückzug", "Grund für den Rückzug")
                     .max_len(crate::text_limits::REQUEST_STOP_REASON)
                     .on_edit(|s: &mut State| &mut s.handoffs.reason)
@@ -244,4 +245,38 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
         tile_body = tile_body.child(label(message, META, glut()).role("alert").wrap());
     }
     tile(tile_body.padding(12.0).radius(14.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(value: serde_json::Value) -> Request {
+        serde_json::from_value(value).expect("request")
+    }
+
+    #[test]
+    fn only_an_involved_owner_stops_and_only_while_there_is_something_to_stop() {
+        let waiting = request(serde_json::json!({ "id": "a", "ownerId": "me", "state": "pending", "handoff": { "form": "task" } }));
+        assert!(can_stop(&waiting, "me"));
+        assert!(!can_stop(&waiting, "someone"));
+        let delivered = request(serde_json::json!({
+            "id": "b", "ownerId": "x", "reviewerId": "me", "state": "answered", "secretRef": "ref",
+            "handoff": { "form": "credential" },
+        }));
+        assert!(can_stop(&delivered, "me"));
+        let denied = request(serde_json::json!({ "id": "c", "ownerId": "me", "state": "answered", "secretRef": "ref", "decision": "denied" }));
+        assert!(!can_stop(&denied, "me"));
+        let answered = request(serde_json::json!({ "id": "d", "ownerId": "me", "state": "answered" }));
+        assert!(!can_stop(&answered, "me"));
+        let stopped = request(serde_json::json!({ "id": "e", "ownerId": "me", "state": "pending", "stoppedAt": "2026-12-01T10:00:00Z" }));
+        assert!(!can_stop(&stopped, "me"));
+    }
+
+    #[test]
+    fn a_delivered_credential_is_known_by_its_presence_only() {
+        let delivered = request(serde_json::json!({ "id": "b", "secretRef": "kept-nowhere", "state": "answered" }));
+        assert!(delivered.secret_ref.is_some());
+        assert!(!format!("{delivered:?}").contains("kept-nowhere"));
+    }
 }

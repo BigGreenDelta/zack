@@ -371,22 +371,22 @@ impl fmt::Debug for MeetingEdit {
 }
 
 impl MeetingEdit {
-    /// The operation and its input. Kept apart from sending so tests see the exact body.
-    pub fn body(&self) -> (&'static str, Value) {
+    /// The operation's input. Kept apart from sending so tests see the exact body.
+    pub fn input(&self) -> Value {
         match self {
             Self::Accept { id, proposals, wording } => {
                 let mut input = json!({ "id": id, "proposals": proposals });
                 if !wording.is_empty() {
                     input["wording"] = Value::Array(wording.iter().map(Wording::json).collect());
                 }
-                ("meeting.accept", input)
+                input
             }
-            Self::Discard { id, proposals } => ("meeting.discard", json!({ "id": id, "proposals": proposals })),
-            Self::Read { id } => ("meeting.accept", json!({ "id": id, "read": true })),
-            Self::Skip { id } => ("meeting.discard", json!({ "id": id, "skip": true })),
-            Self::Share { id } => ("meeting.file", json!({ "id": id, "team": true })),
-            Self::File { id, project } => ("meeting.file", json!({ "id": id, "project": project })),
-            Self::Delete { id } => ("meeting.delete", json!({ "id": id })),
+            Self::Discard { id, proposals } => json!({ "id": id, "proposals": proposals }),
+            Self::Read { id } => json!({ "id": id, "read": true }),
+            Self::Skip { id } => json!({ "id": id, "skip": true }),
+            Self::Share { id } => json!({ "id": id, "team": true }),
+            Self::File { id, project } => json!({ "id": id, "project": project }),
+            Self::Delete { id } => json!({ "id": id }),
             Self::Add { title, text, started_at, project } => {
                 let mut input = json!({ "title": title, "text": text });
                 if let Some(at) = started_at {
@@ -395,7 +395,7 @@ impl MeetingEdit {
                 if let Some(project) = project {
                     input["project"] = json!(project);
                 }
-                ("meeting.add", input)
+                input
             }
             // The key is added where it is sent, never in a body that could be kept.
             Self::Connect { provider, admin, .. } => {
@@ -403,10 +403,10 @@ impl MeetingEdit {
                 if let Some(admin) = admin {
                     input["admin"] = json!(admin);
                 }
-                ("meeting.connect", input)
+                input
             }
-            Self::Disconnect { provider } => ("meeting.disconnect", json!({ "provider": provider })),
-            Self::Sync => ("meeting.sync", json!({})),
+            Self::Disconnect { provider } => json!({ "provider": provider }),
+            Self::Sync => json!({}),
             Self::Settings { external_rule, private_rule, transcript_days } => {
                 let mut input = json!({});
                 if let Some(rule) = external_rule {
@@ -418,7 +418,7 @@ impl MeetingEdit {
                 if let Some(days) = transcript_days {
                     input["transcriptDays"] = json!(days);
                 }
-                ("meeting.settings", input)
+                input
             }
         }
     }
@@ -478,7 +478,19 @@ impl Http {
 
     pub(super) fn edit_meetings(&self, edit: MeetingEdit) -> Result<Outcome> {
         let mut outcome = Outcome { notice: Some(edit.done()), ..Outcome::default() };
-        let (op, mut input) = edit.body();
+        // The operation, written out here so the parity check can read it.
+        let op = match &edit {
+            MeetingEdit::Accept { .. } | MeetingEdit::Read { .. } => "meeting.accept",
+            MeetingEdit::Discard { .. } | MeetingEdit::Skip { .. } => "meeting.discard",
+            MeetingEdit::Share { .. } | MeetingEdit::File { .. } => "meeting.file",
+            MeetingEdit::Delete { .. } => "meeting.delete",
+            MeetingEdit::Add { .. } => "meeting.add",
+            MeetingEdit::Connect { .. } => "meeting.connect",
+            MeetingEdit::Disconnect { .. } => "meeting.disconnect",
+            MeetingEdit::Sync => "meeting.sync",
+            MeetingEdit::Settings { .. } => "meeting.settings",
+        };
+        let mut input = edit.input();
         if let MeetingEdit::Connect { key: Some(key), .. } = &edit {
             #[derive(Serialize)]
             #[serde(rename_all = "camelCase")]
@@ -518,28 +530,22 @@ mod tests {
             ],
         };
         assert_eq!(
-            edit.body(),
-            (
-                "meeting.accept",
-                json!({ "id": "m1", "proposals": ["p1", "p2"], "wording": [
-                    { "id": "p1", "title": "Angebot schicken" },
-                    { "id": "p2", "body": null },
-                ] })
-            )
+            edit.input(),
+            json!({ "id": "m1", "proposals": ["p1", "p2"], "wording": [
+                { "id": "p1", "title": "Angebot schicken" },
+                { "id": "p2", "body": null },
+            ] })
         );
         let plain = MeetingEdit::Accept { id: "m1".into(), proposals: vec!["p1".into()], wording: vec![] };
-        assert_eq!(plain.body().1, json!({ "id": "m1", "proposals": ["p1"] }));
+        assert_eq!(plain.input(), json!({ "id": "m1", "proposals": ["p1"] }));
     }
 
     #[test]
     fn an_asking_meeting_is_answered_explicitly_and_sharing_is_its_own_write() {
-        assert_eq!(MeetingEdit::Read { id: "m".into() }.body(), ("meeting.accept", json!({ "id": "m", "read": true })));
-        assert_eq!(MeetingEdit::Skip { id: "m".into() }.body(), ("meeting.discard", json!({ "id": "m", "skip": true })));
-        assert_eq!(MeetingEdit::Share { id: "m".into() }.body(), ("meeting.file", json!({ "id": "m", "team": true })));
-        assert_eq!(
-            MeetingEdit::File { id: "m".into(), project: None }.body(),
-            ("meeting.file", json!({ "id": "m", "project": null }))
-        );
+        assert_eq!(MeetingEdit::Read { id: "m".into() }.input(), json!({ "id": "m", "read": true }));
+        assert_eq!(MeetingEdit::Skip { id: "m".into() }.input(), json!({ "id": "m", "skip": true }));
+        assert_eq!(MeetingEdit::Share { id: "m".into() }.input(), json!({ "id": "m", "team": true }));
+        assert_eq!(MeetingEdit::File { id: "m".into(), project: None }.input(), json!({ "id": "m", "project": null }));
     }
 
     #[test]
@@ -549,7 +555,7 @@ mod tests {
             admin: Some("admin@example.test".into()),
             key: Some(Secret::new("{\"private_key\":\"made-up\"}".into())),
         };
-        assert!(!edit.body().1.to_string().contains("made-up"));
+        assert!(!edit.input().to_string().contains("made-up"));
         assert!(!format!("{edit:?}").contains("made-up"));
     }
 

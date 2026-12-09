@@ -21,7 +21,9 @@ pub enum Screen {
 
 impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Meetings, Screen::Projects];
+    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects];
+    // Meetings has no rail entry and no palette command, as on the web: it opens from Settings
+    // (Workspace, for owners), a meeting's Inbox card, a link and a pasted transcript.
 
     pub fn area(self) -> Option<&'static str> {
         match self {
