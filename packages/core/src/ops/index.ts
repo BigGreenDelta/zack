@@ -8,6 +8,7 @@ import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { serverKey } from "../sealed.ts";
 import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
 import { budgetOps } from "../time/budgets.ts";
@@ -40,6 +41,7 @@ import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
+import { keyOps } from "./keys.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
 import { currentWriter, peopleOps } from "./people.ts";
@@ -103,6 +105,7 @@ export const operations = [
   ...planOps,
   ...aiOps,
   ...requestOps,
+  ...keyOps,
   getSecret,
   revokeSecret,
 ] as const;
@@ -127,6 +130,23 @@ export const manifest: ManifestEntry[] = operations.map((op) => ({
 export function normalizeOpError(error: unknown, name?: string): OpError {
   if (error instanceof OpError) return error;
   if (error instanceof z.ZodError) {
+    if (
+      name &&
+      ["key.import", "key.set", "key.fetch", "key.reveal"].includes(name)
+    ) {
+      // Never echo input here: only messages about names, which are not secret.
+      const issue = error.issues.find(
+        (i) => i.path.at(-1) === "name" || i.path[0] === "names",
+      );
+      return new OpError(
+        "validation",
+        issue?.code === "custom" || issue?.code === "invalid_format"
+          ? `Key name: ${issue.message}`
+          : error.issues.some((i) => i.path.at(-1) === "credential")
+            ? "Supply a value of 1 to 8192 UTF-8 bytes."
+            : "Invalid private key input. Check field names, value size and the operation schema.",
+      );
+    }
     const issue = error.issues[0];
     return new OpError(
       "validation",
@@ -210,6 +230,7 @@ export async function invokeOpWithEvents(
       throw areaDisabled("slack");
     if (area !== "core" && !(await isAreaOn(db, area)))
       throw areaDisabled(area);
+    if (area === "keys") serverKey();
     if (ctx.readonly && operation.kind !== "read")
       throw new OpError("forbidden", "Only read operations are available.");
   };

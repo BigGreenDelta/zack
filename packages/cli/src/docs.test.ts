@@ -149,14 +149,17 @@ describe.each([...docs.values()])(
         if (parts[0] === "--help" || parts[0] === "--version") continue;
         if (
           isBuiltin(parts[0], parts[1]) &&
-          !commands.some(
-            ({ path }) =>
-              path.length > 1 && path.every((part, i) => parts[i] === part),
-          )
+          (parts[0] === "keys" ||
+            !commands.some(
+              ({ path }) =>
+                path.length > 1 && path.every((part, i) => parts[i] === part),
+            ))
         ) {
           const { usage } = builtins[parts[0]];
           const flags = new Set(usage.match(/--[a-z][a-z-]*/g));
-          for (const flag of parts.filter((part) => part.startsWith("--")))
+          for (const flag of parts
+            .slice(0, parts.includes("--") ? parts.indexOf("--") : parts.length)
+            .filter((part) => part.startsWith("--")))
             expect(
               flags.has(flag),
               `${name}: Unknown CLI flag in zack ${example}.`,

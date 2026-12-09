@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { isAreaOn } from "../areas.ts";
+import { readAreas } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
-import { coreRequest } from "../db/record-areas.ts";
+import { visibleRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
@@ -64,7 +64,8 @@ export async function waitForAgentEvents(
     seconds,
     () => true,
     async () => {
-      const runner = await isAreaOn(ctx.db, "runner");
+      // Run approvals and key reviews stay hidden while their area is off.
+      const hidden = visibleRequest(await readAreas(ctx.db));
       return ctx.db
         .select({
           cursor: agentSignal.cursor,
@@ -107,9 +108,7 @@ export async function waitForAgentEvents(
             gt(agentSignal.cursor, since),
             requestTaskVisibility(ctx, agentSignal.taskId),
             sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.clock?.() ?? ctx.now, agentSignal.requestId)})`,
-            runner
-              ? undefined
-              : sql`(${request.id} is null or ${coreRequest()})`,
+            hidden && sql`(${request.id} is null or ${hidden})`,
           ),
         )
         .orderBy(asc(agentSignal.cursor))

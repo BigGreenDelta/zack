@@ -8,6 +8,12 @@ export const builtins = {
       "Connect this agent after one browser approval, then install its standing instructions, hooks, skill and MCP.",
     example: "zack connect --url https://zack.example.com",
   },
+  keys: {
+    usage:
+      "keys set NAME [--bundle NAME] | keys import FILE [--bundle NAME] [--overwrite] | keys run <names…> -- <program> | keys run NAME --file PATH | keys reveal NAME",
+    summary: "Store a key privately or run a program with approved values.",
+    example: "zack keys set SEARCH_KEY",
+  },
   hook: {
     usage: "hook install | hook remove | hook <event> <harness>",
     summary: "Run a harness hook or manage local request notifications.",
@@ -125,6 +131,8 @@ export function isBuiltin(
 ): name is keyof typeof builtins {
   return (
     Object.hasOwn(builtins, name) &&
+    (name !== "keys" ||
+      ["set", "import", "reveal", "run"].includes(action ?? "")) &&
     (name !== "file" ||
       !action ||
       action.startsWith("-") ||

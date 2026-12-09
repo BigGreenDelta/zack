@@ -27,16 +27,16 @@ import {
 import { assertAreaCanChange, readAreas, requireEnabled } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
-  coreRequest,
   requireRecordChange,
   visibleInboxRecord,
   visibleRecordFields,
   visibleReference,
+  visibleRequest,
   visibleSuggestionRecord,
 } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
-import { conflict, forbidden, found, OpError } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
 import { agentHabits, writingRules } from "../rules.ts";
@@ -74,6 +74,8 @@ import {
   today,
 } from "./fields.ts";
 import { sweepIdeas } from "./ideas.ts";
+import { keyFacts, touchesKeys } from "./key-history.ts";
+import { expireKeyLeases } from "./keys.ts";
 import { revertImportBatch, runMemoryUpkeep } from "./memory.ts";
 import { buildPrimeBrief, searchMemory, syncDocLinks } from "./memory-core.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
@@ -121,9 +123,7 @@ function visibleAreaEvents(areas: AreaState) {
           ? sql`(${s.event.entity} <> ${entity} or ${snapshot} is null or (${predicate}))`
           : undefined;
       return and(
-        areas.runner
-          ? undefined
-          : when("request", coreRequest(sql`${snapshot}->'approval'`)),
+        when("request", visibleRequest(areas, sql`${snapshot}->'approval'`)),
         when("inbox_item", visibleInboxRecord(areas, field)),
         when(
           "portfolio_suggestion",
@@ -716,6 +716,7 @@ const historyList = defineOp({
         after: s.event.after,
         revertsId: s.event.revertsId,
         summary: s.event.summary,
+        changes: s.event.changes,
         // Whether a later event reversed this one, whatever the filters hide:
         // a change from last week that was undone today is not undoable again.
         reverted: sql<boolean>`exists (
@@ -796,8 +797,11 @@ const historyList = defineOp({
       .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
-    return rows.map(({ before, after, ...row }) => ({
+    const facts = await keyFacts(ctx.db, rows);
+    return rows.map(({ before, after, changes: _changes, ...row }, i) => ({
       ...row,
+      // Key events name what happened; none of them can be undone here.
+      ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
       before: publicSnapshot(
         visibleRecordFields(areas, row.entity, before),
         money,
@@ -905,6 +909,10 @@ const revert = defineOp({
       forbidden(
         "Agent connections cannot be changed through history.",
         "Change or disconnect the agent under Agents.",
+      );
+    if (touchesKeys(event.changes))
+      validation(
+        "Key changes cannot be undone from history. Use the key operations instead: grant, revoke, set or restore.",
       );
     if (event.op === "doc.import" && event.entity === "memory_import") {
       // A batch is undone as a whole, without deleting anything.
@@ -1497,6 +1505,7 @@ const sweep = defineOp({
     await sweepRoutines(ctx);
     await sweepRequests(ctx);
     await expireCredentials(ctx);
+    if (areas.keys) await expireKeyLeases(ctx);
     if (areas.wiki) await runMemoryUpkeep(ctx, { scheduled: true });
     if (areas.time) {
       const timeGuardrails = await sweepTimeGuardrails(ctx);

@@ -683,13 +683,30 @@ function Palette({ close }: { close: () => void }) {
               ? ["historie", "aktivität", "änderungen", "log", "history"]
               : item.to === "/backlog"
                 ? ["später", "parken"]
-                : undefined,
+                : item.to === "/schluessel"
+                  ? ["keys", "api", "token", "passwort", "env", "geheim"]
+                  : undefined,
         category: "destination",
         icon: <item.icon size={14} />,
         shortcut: item.shortcut,
         onSelect: run(() => void navigate({ to: item.to })),
       });
     }
+    // A place whose area is off is still findable: selecting it opens the
+    // area switches in Einstellungen instead of a page that is not there.
+    for (const item of allNav.filter((item) => !visible(item.to)))
+      entries.push({
+        // Same identity as the place itself: it is the place, still switched off.
+        id: `dest:${item.to}`,
+        groupId: "destinations",
+        groupLabel: "Gehe zu",
+        label: item.label,
+        keywords: ["bereich", "einschalten"],
+        category: "destination",
+        icon: <item.icon size={14} />,
+        hint: "Bereich ist aus · Einstellungen",
+        onSelect: run(openSettings),
+      });
     entries.push({
       id: "dest:papierkorb",
       groupId: "destinations",

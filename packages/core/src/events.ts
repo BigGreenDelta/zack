@@ -97,6 +97,12 @@ const tables = {
   ai_tier: s.aiTier,
   request: s.request,
   request_secret: s.requestSecret,
+  key_access: s.keyAccess,
+  key_version: s.keyVersion,
+  key_group: s.keyGroup,
+  key_bundle: s.keyBundle,
+  key_lease: s.keyLease,
+  ssh_registration: s.sshRegistration,
   invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
@@ -123,6 +129,10 @@ const bookkeepingFields = new Set(["updatedAt", "updatedBy", "lastActivityAt"]);
 
 function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (!row) return null;
+  if (entity === "ssh_registration") {
+    const { publicKey: _key, ...rest } = row;
+    return rest;
+  }
   if (entity === "api_token") {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
     return rest;
@@ -141,6 +151,10 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
       ...rest
     } = row;
     return rest;
+  }
+  if (entity === "key_version") {
+    const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;
+    return metadata;
   }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
@@ -392,6 +406,21 @@ export class Audit {
       conflict("This request was withdrawn. Create a new request if needed.");
     if (change.irreversible) return;
     await this.guard(entity, change.after, change.before);
+    if (
+      entity === "key_version" ||
+      entity === "key_access" ||
+      entity === "key_group" ||
+      entity === "key_bundle" ||
+      entity === "key_lease" ||
+      entity === "ssh_registration" ||
+      (entity === "request" &&
+        [change.before, change.after].some((row) =>
+          Boolean(
+            (row?.approval as { resource?: string } | undefined)?.resource,
+          ),
+        ))
+    )
+      conflict("Manage key access through key operations.");
     if (
       entity === "request" &&
       change.after?.consumedAt &&

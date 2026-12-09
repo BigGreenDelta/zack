@@ -22,6 +22,8 @@ export const terms = {
     "Ideen festhalten, die riskanteste Annahme mit einem Experiment prüfen, dann bauen, parken oder verwerfen.",
   asse: "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.",
   agents: "Agents verbinden: Prompt kopieren, Tokens, was sie zuletzt taten.",
+  schluessel:
+    "API-Schlüssel des Teams, verschlüsselt. Agents fragen danach, eine Person gibt frei.",
   fokus: "Woran ein Produkt gerade vor allem arbeitet: Sales oder Produkt.",
   stand:
     "Ein, zwei Sätze zum aktuellen Stand. Agents lesen ihn, bevor sie arbeiten.",

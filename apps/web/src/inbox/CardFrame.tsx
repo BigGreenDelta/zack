@@ -246,12 +246,12 @@ export function CardFrame({
         {card.selection && (
           <fieldset disabled={!active} className="grid gap-1">
             <legend className="text-meta text-text-2">
-              Mehrere Antworten möglich
+              {card.selection.legend ?? "Mehrere Antworten möglich"}
             </legend>
             {card.selection.choices.map((choice) => (
               <label
                 key={choice}
-                className="flex min-h-11 items-center gap-2 rounded-control bg-fill-1 px-3"
+                className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control bg-fill-1 px-3 py-1.5 [overflow-wrap:anywhere]"
               >
                 <input
                   type="checkbox"

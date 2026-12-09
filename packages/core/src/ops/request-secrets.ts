@@ -1,13 +1,9 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  randomUUID,
-} from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { and, eq, isNotNull, lte } from "drizzle-orm";
 import { z } from "zod";
 import { request, requestSecret } from "../db/schema.ts";
 import { conflict, forbidden, OpError, validation } from "../errors.ts";
+import { openServer, seal, serverKey } from "../sealed.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { assertRequestTaskVisible } from "./request-access.ts";
 
@@ -15,16 +11,6 @@ type Secret = typeof requestSecret.$inferSelect;
 type Scope = Pick<Secret, "id" | "requestId" | "recipientId" | "expiresAt">;
 const ttl = 60 * 60 * 1000;
 const ref = /^secret:\/\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/;
-
-function key() {
-  const configured = process.env.ZACK_REQUEST_SECRET_KEY ?? "";
-  const bytes = Buffer.from(configured, "base64");
-  if (bytes.length !== 32)
-    conflict(
-      "Credential transfer needs a 32-byte ZACK_REQUEST_SECRET_KEY on the server.",
-    );
-  return bytes;
-}
 
 function aad(scope: Scope) {
   return Buffer.from(
@@ -64,18 +50,7 @@ export async function sealCredential(
     recipientId: row.requesterId,
     expiresAt: new Date(+ctx.now + ttl).toISOString(),
   };
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key(), nonce);
-  cipher.setAAD(aad(scope));
-  const encrypted = Buffer.concat([
-    cipher.update(value, "utf8"),
-    cipher.final(),
-  ]);
-  const sealed = Buffer.concat([
-    nonce,
-    cipher.getAuthTag(),
-    encrypted,
-  ]).toString("base64");
+  const sealed = seal(serverKey(), aad(scope), Buffer.from(value));
   await ctx.audit.insert("request_secret", { ...scope, sealed });
   return scope.id;
 }
@@ -104,7 +79,10 @@ export const getSecret = defineOp({
     if (!row.sealed || Date.parse(row.expiresAt) <= +ctx.now)
       conflict("The credential has expired or was already fetched.");
     const [parent] = await ctx.db
-      .select({ secretRef: request.secretRef, taskId: request.taskId })
+      .select({
+        secretRef: request.secretRef,
+        taskId: request.taskId,
+      })
       .from(request)
       .where(eq(request.id, row.requestId));
     if (parent?.secretRef !== row.id)
@@ -118,18 +96,7 @@ export const getSecret = defineOp({
       };
     if (ctx.via !== "api" && ctx.via !== "cli")
       forbidden("Use private REST or CLI to fetch a credential.");
-    const bytes = Buffer.from(row.sealed, "base64");
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      key(),
-      bytes.subarray(0, 12),
-    );
-    decipher.setAAD(aad(row));
-    decipher.setAuthTag(bytes.subarray(12, 28));
-    const value = Buffer.concat([
-      decipher.update(bytes.subarray(28)),
-      decipher.final(),
-    ]).toString("utf8");
+    const value = openServer(aad(row), row.sealed).toString("utf8");
     await ctx.audit.update("request_secret", row, {
       sealed: null,
       fetchedAt: ctx.now.toISOString(),

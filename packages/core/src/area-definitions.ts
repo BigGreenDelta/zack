@@ -9,6 +9,7 @@ export const areaIds = [
   "meetings",
   "hub",
   "profile",
+  "keys",
 ] as const;
 export const defaultAreaIds = ["wiki", "runner"] as const;
 export const areaReviewAction = "review-areas";
@@ -64,6 +65,12 @@ export const areaDefinitions = {
     description: "Verbindet externe Dienste mit Zack.",
     hides: "Verbundene Dienste stehen in Zack nicht zur Verfügung.",
   },
+  keys: {
+    name: "Schlüssel",
+    description:
+      "Verwaltet verschlüsselte technische Schlüssel und befristete Freigaben.",
+    hides: "Schlüssel, Freigabeanfragen und Abrufe werden deaktiviert.",
+  },
   profile: {
     name: "Profil und Bibliothek",
     description: "Teilt Arbeitspräferenzen und Vorlagen mit Agents.",
@@ -72,7 +79,7 @@ export const areaDefinitions = {
 } satisfies Record<Area, { name: string; description: string; hides: string }>;
 
 export function disabledAreaMessage(area: Area) {
-  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Ein Owner kann es unter Einstellungen → Bereiche einschalten.`;
+  return `${areaDefinitions[area].name} ist in diesem Workspace ausgeschaltet. Die Workspace-Leitung kann es unter Einstellungen → Bereiche einschalten.`;
 }
 
 // The namespace is the first segment, including for single-word operations.
@@ -117,6 +124,7 @@ export const operationNamespaces = {
   meetings: ["meeting"],
   hub: ["hub"],
   profile: ["library", "profile"],
+  keys: ["key"],
 } satisfies Record<"core" | Area, string[]>;
 
 const byNamespace = new Map(
@@ -134,6 +142,7 @@ const places: Record<string, Area> = {
   "/ideen": "ideas",
   "/asse": "asse",
   "/wiki": "wiki",
+  "/schluessel": "keys",
 };
 
 export function placeArea(path: string) {
@@ -173,4 +182,12 @@ export const areaEntities = {
   meetings: [],
   hub: [],
   profile: [],
+  keys: [
+    "key_bundle",
+    "key_version",
+    "key_group",
+    "key_access",
+    "key_lease",
+    "ssh_registration",
+  ],
 } satisfies Record<Area, readonly string[]>;

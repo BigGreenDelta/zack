@@ -38,6 +38,7 @@ const groups = {
   link: "Portfolio connections",
   win: "Portfolio proof points",
   request: "Questions to people, hand-overs between agents, and their answers.",
+  key: "Request one or several keys by service or variable name, reason and minutes. Use zack keys run locally.",
   routine: "Recurring tasks and run evidence",
 };
 
@@ -117,6 +118,7 @@ export function errorText(error: unknown) {
 function properties(op: ManifestEntry) {
   const { credential: _credential, ...fields } = (op.input.properties ??
     {}) as Fields;
+  if (op.name === "key.import") delete fields.entries;
   return fields;
 }
 
