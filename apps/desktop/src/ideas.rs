@@ -2153,7 +2153,10 @@ impl State {
                 let at = tx.clock() + 1.8;
                 s.ideas.copied_until = Some(at);
                 tx.wake_at_key(COPY_LINK_WAKE, at);
+                s.play_user_sound(crate::preferences::Sound::Copy);
                 s.notice(format!("Link kopiert (zack://ideen/I-{num})"), false);
+            } else {
+                s.play_user_sound(crate::preferences::Sound::Error);
             }
         });
     }

@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n";
+import { playSound } from "../settings/sound";
 import { useMe, useProjects } from "../shell/data";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
@@ -249,7 +250,12 @@ const saving = new Set<number>();
 /** Whether a task can be picked up now, by pointer or Shift+arrow. */
 export const liftable = (num: number) => !saving.has(num);
 
-/** The one place a task drop lands. A drop sound (#111) belongs here. */
+/**
+ * The one place a task drop lands, and where its sound is made: `drop` once
+ * the write succeeded. A failure already sounds `error` where it is handled
+ * (`useTaskActions().run`, the project side move); a refused or inert drop and
+ * a drop that completes the task (`complete` sounds) stay silent here.
+ */
 function land(
   task: DragTask,
   verdict: Verdict,
@@ -258,7 +264,17 @@ function land(
   if (!verdict) return;
   if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
   saving.add(task.num);
-  void Promise.resolve(run(task, verdict.op))
+  const { op } = verdict;
+  const started = run(task, op);
+  void Promise.resolve(started)
+    .then((result) => {
+      // Quiet actions resolve undefined when the write failed; a side move
+      // resolves void when it saved, and returns nothing when it did not start.
+      const saved =
+        op.op === "side" ? started !== undefined : result !== undefined;
+      const completes = op.op === "complete";
+      if (saved && !completes) playSound("drop");
+    })
     .catch(() => undefined)
     .finally(() => saving.delete(task.num));
 }

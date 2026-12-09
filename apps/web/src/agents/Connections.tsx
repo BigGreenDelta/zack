@@ -11,6 +11,7 @@ import {
 import { useId, useState } from "react";
 import { useFormat, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
+import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
@@ -88,8 +89,12 @@ export function Connections() {
   const run = async (action: Promise<unknown>, done?: string) => {
     try {
       await action;
-      if (done) toast.success(done);
+      if (done) {
+        playSound("success");
+        toast.success(done);
+      }
     } catch (error) {
+      playSound("error");
       toast.error(errorText(error));
     } finally {
       await refresh();
