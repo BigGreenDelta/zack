@@ -514,7 +514,6 @@ export function formatResult(
                   : "Your manual: zack prime without --project, --topic or --task.",
               ]
             : [rest.manual]),
-          ...(typeof rest.map === "string" ? ["", rest.map] : []),
           ...(replies.length
             ? [
                 "",

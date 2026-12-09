@@ -117,7 +117,6 @@ import {
   settleDraft,
   transition,
 } from "./tasks.ts";
-import { wikiMap } from "./wiki-map.ts";
 
 const recordCreator = alias(s.actor, "record_creator");
 const recordAssignee = alias(s.actor, "record_assignee");
@@ -499,10 +498,6 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                   ),
                 }
               : {}),
-          // What the wiki knows, next to the manual and on its own budget.
-          ...(ctx.actor.kind === "agent" && !brief && areas.wiki
-            ? { map: await wikiMap({ ...ctx, db }) }
-            : {}),
           ...(names ? { names: await knownNames({ ...ctx, db }, areas) } : {}),
           writingRules,
           ...(areas.asse
