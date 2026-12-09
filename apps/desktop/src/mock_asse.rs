@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::api::{asse::*, ApiError, Outcome, Result, Status, Task, Undo};
 use chrono::{TimeDelta, Utc};
 use serde_json::Value;
@@ -79,8 +80,8 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000001".into(),
                 kind: "produkt".into(),
                 title: "Sprechzimmer-Brücke".into(),
-                summary: "Holt Anfragen aus dem Praxispostfach in eine gemeinsame Liste.".into(),
-                notes: "### Nächster Schritt\n\n- Warteliste in zwei weiteren Praxen öffnen.\n- Preisblatt aus dem Pilot ableiten.".into(),
+                summary: messages::desktop_mock_asse_inbox_summary().into(),
+                notes: messages::desktop_mock_asse_next_step().into(),
                 tags: vec!["pilot".into(), "praxis".into()],
                 status: Some("aktiv".into()),
                 value: 5,
@@ -98,8 +99,8 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000002".into(),
                 kind: "produkt".into(),
                 title: "Briefablage".into(),
-                summary: "Sortiert Rückläufer aus der digitalen Poststelle.".into(),
-                notes: "Läuft im Hintergrund. Die Schnittstelle lässt sich einzeln anbieten.".into(),
+                summary: messages::desktop_mock_asse_mail_summary().into(),
+                notes: messages::desktop_mock_asse_mail_notes().into(),
                 tags: vec!["baustein".into()],
                 status: Some("läuft von selbst".into()),
                 value: 4,
@@ -117,8 +118,8 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000003".into(),
                 kind: "produkt".into(),
                 title: "Terminfenster".into(),
-                summary: "Ein Buchungsbaustein für kleine Teams.".into(),
-                notes: "Die Wiedervorlage funktioniert. Offen war zuletzt nur die Anbindung an einen zweiten Kalender.".into(),
+                summary: messages::desktop_mock_asse_booking_summary().into(),
+                notes: messages::desktop_mock_asse_booking_notes().into(),
                 tags: vec![],
                 status: Some("geparkt".into()),
                 value: 3,
@@ -136,7 +137,7 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000004".into(),
                 kind: "produkt".into(),
                 title: "Listensteg".into(),
-                summary: "Der erste Importer für Listen aus alten Portalen.".into(),
+                summary: messages::desktop_mock_asse_import_summary().into(),
                 notes: String::new(),
                 tags: vec![],
                 status: Some("eingestellt".into()),
@@ -155,7 +156,7 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000005".into(),
                 kind: "kontakt".into(),
                 title: "Marla Eibensteg".into(),
-                summary: "Leitet den fiktiven Praxisverbund Feldwinde.".into(),
+                summary: messages::desktop_mock_asse_lead_summary().into(),
                 notes: String::new(),
                 tags: vec!["netzwerk".into()],
                 status: None,
@@ -163,8 +164,8 @@ impl AsseMock {
                 effort: 2,
                 confidence: 5,
                 project: None,
-                relationship: Some("Wir kennen uns aus zwei Pilot-Workshops.".into()),
-                use_for: Some("Öffnet den Zugang zu weiteren Praxisteams.".into()),
+                relationship: Some(messages::desktop_mock_asse_lead_relationship().into()),
+                use_for: Some(messages::desktop_mock_asse_lead_access().into()),
                 last_contact: Some(day(-1)),
                 expected_effect: None,
                 archived_at: None,
@@ -174,7 +175,7 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000006".into(),
                 kind: "kontakt".into(),
                 title: "Jorin Kiesbogen".into(),
-                summary: "Betreut die Rundmail eines fiktiven Kanzleinetzwerks.".into(),
+                summary: messages::desktop_mock_asse_editor_summary().into(),
                 notes: String::new(),
                 tags: vec![],
                 status: None,
@@ -182,8 +183,8 @@ impl AsseMock {
                 effort: 2,
                 confidence: 4,
                 project: None,
-                relationship: Some("Seit einem gemeinsamen Datenworkshop im Austausch.".into()),
-                use_for: Some("Kann eine Ausgabe an 500 Kanzleikontakte schicken.".into()),
+                relationship: Some(messages::desktop_mock_asse_editor_relationship().into()),
+                use_for: Some(messages::desktop_mock_asse_editor_reach().into()),
                 last_contact: Some(day(-3)),
                 expected_effect: None,
                 archived_at: None,
@@ -193,7 +194,7 @@ impl AsseMock {
                 id: "11111111-1111-4111-8111-000000000007".into(),
                 kind: "kontakt".into(),
                 title: "Nele Talriss".into(),
-                summary: "Übernimmt die Einführung in kleinen Teams.".into(),
+                summary: messages::desktop_mock_asse_onboard_summary().into(),
                 notes: String::new(),
                 tags: vec![],
                 status: None,
@@ -202,7 +203,7 @@ impl AsseMock {
                 confidence: 4,
                 project: None,
                 relationship: None,
-                use_for: Some("Hilft beim Test neuer Abläufe im Büro.".into()),
+                use_for: Some(messages::desktop_mock_asse_onboard_use().into()),
                 last_contact: Some(day(-9)),
                 expected_effect: None,
                 archived_at: None,
@@ -211,9 +212,9 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000008".into(),
                 kind: "hebel".into(),
-                title: "Praxisfundstück".into(),
-                summary: "Ein kurzer Beitrag aus einem echten Ablauf.".into(),
-                notes: "### Vorlage\n\nEin Problem, ein Kniff, ein Ergebnis. Der Entwurf läuft über Zack zur Freigabe.".into(),
+                title: messages::desktop_mock_asse_workflow_example().into(),
+                summary: messages::desktop_mock_asse_workflow_summary().into(),
+                notes: messages::desktop_mock_asse_template().into(),
                 tags: vec!["vertrieb".into()],
                 status: Some("automatisiert".into()),
                 value: 5,
@@ -223,15 +224,15 @@ impl AsseMock {
                 relationship: None,
                 use_for: None,
                 last_contact: None,
-                expected_effect: Some("Mehr passende Demos über praktische Beispiele.".into()),
+                expected_effect: Some(messages::desktop_mock_asse_workflow_effect().into()),
                 archived_at: None,
                 agent_written: false,
             },
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000009".into(),
                 kind: "hebel".into(),
-                title: "Partner-Rundmail".into(),
-                summary: "Eine kompakte Vorstellung über den Verteiler eines Partners.".into(),
+                title: messages::desktop_mock_asse_partner_email().into(),
+                summary: messages::desktop_mock_asse_partner_summary().into(),
                 notes: String::new(),
                 tags: vec!["netzwerk".into()],
                 status: Some("läuft".into()),
@@ -242,15 +243,15 @@ impl AsseMock {
                 relationship: None,
                 use_for: None,
                 last_contact: None,
-                expected_effect: Some("Zehn passende Gespräche aus der ersten Ausgabe.".into()),
+                expected_effect: Some(messages::desktop_mock_asse_partner_effect().into()),
                 archived_at: None,
                 agent_written: false,
             },
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000010".into(),
                 kind: "hebel".into(),
-                title: "Sprechstunde für Piloten".into(),
-                summary: "Ein fester Termin für Fragen aus den Pilotteams.".into(),
+                title: messages::desktop_mock_asse_pilot_office_hours().into(),
+                summary: messages::desktop_mock_asse_pilot_summary().into(),
                 notes: String::new(),
                 tags: vec![],
                 status: Some("idee".into()),
@@ -261,7 +262,7 @@ impl AsseMock {
                 relationship: None,
                 use_for: None,
                 last_contact: None,
-                expected_effect: Some("Weniger Rückfragen beim Einstieg in die Pilotphase.".into()),
+                expected_effect: Some(messages::desktop_mock_asse_pilot_effect().into()),
                 archived_at: None,
                 agent_written: false,
             },
@@ -269,9 +270,9 @@ impl AsseMock {
 
         let mut metrics = Vec::new();
         for (idx, (asset_id, label, vals)) in [
-            ("11111111-1111-4111-8111-000000000001", "Zahlende Praxen", vec![12.0, 8.0, 5.0, 3.0]),
-            ("11111111-1111-4111-8111-000000000002", "Monatsumsatz in €", vec![480.0, 360.0, 290.0, 220.0]),
-            ("11111111-1111-4111-8111-000000000003", "Testteams", vec![4.0, 2.0, 1.0]),
+            ("11111111-1111-4111-8111-000000000001", messages::desktop_mock_asse_paying_practices(), vec![12.0, 8.0, 5.0, 3.0]),
+            ("11111111-1111-4111-8111-000000000002", messages::desktop_mock_asse_monthly_revenue(), vec![480.0, 360.0, 290.0, 220.0]),
+            ("11111111-1111-4111-8111-000000000003", messages::desktop_mock_asse_testing_teams(), vec![4.0, 2.0, 1.0]),
         ]
         .into_iter()
         .enumerate()
@@ -293,15 +294,15 @@ impl AsseMock {
                 id: "l-1".into(),
                 from: "asset:11111111-1111-4111-8111-000000000005".into(),
                 to: "asset:11111111-1111-4111-8111-000000000001".into(),
-                label: "öffnet die Tür".into(),
-                note: "Vermittelt zwei weitere Gemeinschaftspraxen.".into(),
+                label: messages::desktop_mock_asse_opens_doors().into(),
+                note: messages::desktop_mock_asse_practice_introductions().into(),
                 agent_written: false,
             },
             PortfolioLink {
                 id: "l-2".into(),
                 from: "asset:11111111-1111-4111-8111-000000000005".into(),
                 to: "asset:11111111-1111-4111-8111-000000000008".into(),
-                label: "liefert Beispiele".into(),
+                label: messages::desktop_mock_asse_supplies_examples().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -309,7 +310,7 @@ impl AsseMock {
                 id: "l-3".into(),
                 from: "asset:11111111-1111-4111-8111-000000000006".into(),
                 to: "asset:11111111-1111-4111-8111-000000000009".into(),
-                label: "teilt im Netzwerk".into(),
+                label: messages::desktop_mock_asse_shares_network().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -317,7 +318,7 @@ impl AsseMock {
                 id: "l-4".into(),
                 from: "asset:11111111-1111-4111-8111-000000000009".into(),
                 to: "asset:11111111-1111-4111-8111-000000000002".into(),
-                label: "stellt vor".into(),
+                label: messages::desktop_mock_asse_introduces().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -325,7 +326,7 @@ impl AsseMock {
                 id: "l-5".into(),
                 from: "asset:11111111-1111-4111-8111-000000000008".into(),
                 to: "asset:11111111-1111-4111-8111-000000000001".into(),
-                label: "zeigt den Ablauf".into(),
+                label: messages::desktop_mock_asse_shows_workflow().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -333,7 +334,7 @@ impl AsseMock {
                 id: "l-6".into(),
                 from: "asset:11111111-1111-4111-8111-000000000007".into(),
                 to: "asset:11111111-1111-4111-8111-000000000003".into(),
-                label: "hat getestet".into(),
+                label: messages::desktop_mock_asse_tested().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -341,7 +342,7 @@ impl AsseMock {
                 id: "l-7".into(),
                 from: "asset:11111111-1111-4111-8111-000000000001".into(),
                 to: "project:farnquadrat".into(),
-                label: "gehört zu".into(),
+                label: messages::desktop_mock_asse_belongs_to().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -349,7 +350,7 @@ impl AsseMock {
                 id: "l-8".into(),
                 from: "asset:11111111-1111-4111-8111-000000000002".into(),
                 to: "idea:22222222-2222-4222-8222-000000000001".into(),
-                label: "stützt Idee".into(),
+                label: messages::desktop_mock_asse_supports_idea().into(),
                 note: String::new(),
                 agent_written: false,
             },
@@ -358,7 +359,7 @@ impl AsseMock {
         let wins = vec![
             Win {
                 id: "w-1".into(),
-                sentence: "Das ist das erste Mal, dass unsere Rezeption nach dem Wochenende kein eigenes Postfach nacharbeiten muss.".into(),
+                sentence: messages::desktop_mock_asse_practice_quote().into(),
                 kind: "lob".into(),
                 at: day(-1),
                 contact_id: Some("11111111-1111-4111-8111-000000000005".into()),
@@ -366,12 +367,12 @@ impl AsseMock {
                 of: Some("asset:11111111-1111-4111-8111-000000000001".into()),
                 pinned: true,
                 agent_written: false,
-                evidence: Some("Zitat aus dem Pilotgespräch vom Montagmorgen.".into()),
+                evidence: Some(messages::desktop_mock_asse_pilot_interview().into()),
                 source_id: None,
             },
             Win {
                 id: "w-2".into(),
-                sentence: "12 Praxen zahlen für die gemeinsame Anfragenliste.".into(),
+                sentence: messages::desktop_mock_asse_paying_win().into(),
                 kind: "zahlender-kunde".into(),
                 at: day(-2),
                 contact_id: None,
@@ -384,7 +385,7 @@ impl AsseMock {
             },
             Win {
                 id: "w-3".into(),
-                sentence: "Die erste Partner-Rundmail ist an 500 Empfänger rausgegangen.".into(),
+                sentence: messages::desktop_mock_asse_newsletter_win().into(),
                 kind: "meilenstein".into(),
                 at: day(-4),
                 contact_id: Some("11111111-1111-4111-8111-000000000006".into()),
@@ -397,7 +398,7 @@ impl AsseMock {
             },
             Win {
                 id: "w-4".into(),
-                sentence: "Briefablage hat die ersten 1.000 Rückläufer automatisch zugeordnet.".into(),
+                sentence: messages::desktop_mock_asse_mail_win().into(),
                 kind: "zahl".into(),
                 at: day(-6),
                 contact_id: None,
@@ -410,7 +411,7 @@ impl AsseMock {
             },
             Win {
                 id: "w-5".into(),
-                sentence: "Vier Teams haben Termine über das Buchungsfenster vergeben.".into(),
+                sentence: messages::desktop_mock_asse_booking_win().into(),
                 kind: "launch".into(),
                 at: day(-30),
                 contact_id: None,
@@ -423,7 +424,7 @@ impl AsseMock {
             },
             Win {
                 id: "w-6".into(),
-                sentence: "Der Praxisverbund hat den Pilotvertrag um sechs Monate verlängert.".into(),
+                sentence: messages::desktop_mock_asse_pilot_renewal().into(),
                 kind: "abschluss".into(),
                 at: day(-12),
                 contact_id: Some("11111111-1111-4111-8111-000000000005".into()),
@@ -443,7 +444,7 @@ impl AsseMock {
             skipped: None,
             task: Some(43),
             task_status: Some(Status::Done),
-            evidence: Some("Entwurf über den Posteingang in der Wiki-Notiz abgelegt.".into()),
+            evidence: Some(messages::desktop_mock_asse_note_evidence().into()),
         };
         let run2 = RoutineRun {
             id: "rr-2".into(),
@@ -461,14 +462,14 @@ impl AsseMock {
             skipped: None,
             task: Some(48),
             task_status: Some(Status::Doing),
-            evidence: Some("Drei Antworten erfasst und einen Demo-Termin vereinbart.".into()),
+            evidence: Some(messages::desktop_mock_asse_reply_evidence().into()),
         };
 
         let routines = vec![
             Routine {
                 id: "r-1".into(),
-                title: "Praxisfundstück vorbereiten".into(),
-                body: "Such einen hilfreichen Ablauf und schreib drei Stichpunkte für die nächste Ausgabe.".into(),
+                title: messages::desktop_mock_asse_prepare_example().into(),
+                body: messages::desktop_mock_asse_prepare_example_body().into(),
                 time: "09:15".into(),
                 weekdays: vec![1, 2, 3, 4, 5],
                 every_weeks: 1,
@@ -486,8 +487,8 @@ impl AsseMock {
             },
             Routine {
                 id: "r-2".into(),
-                title: "Rückmeldungen aus der Rundmail einsammeln".into(),
-                body: "Trag Antworten und passende Einführungen in die Kontaktliste ein.".into(),
+                title: messages::desktop_mock_asse_collect_replies().into(),
+                body: messages::desktop_mock_asse_collect_replies_body().into(),
                 time: "10:00".into(),
                 weekdays: vec![3],
                 every_weeks: 1,
@@ -518,7 +519,7 @@ impl AsseMock {
             ],
             ideas: vec![(
                 "idea:22222222-2222-4222-8222-000000000001".into(),
-                "Schnittstelle für Kanzleipostfächer".into(),
+                messages::desktop_mock_asse_law_office_integration().into(),
             )],
             undo: Vec::new(),
             next_id: 100,
@@ -796,7 +797,7 @@ impl AsseMock {
                     .assets
                     .iter()
                     .find(|a| a.id == *id)
-                    .ok_or_else(|| ApiError::local("Ass nicht gefunden."))?;
+                    .ok_or_else(|| ApiError::local(messages::desktop_mock_asse_no_asset()))?;
                 let own_ref = ref_for(id);
                 let links = self
                     .links
@@ -946,7 +947,7 @@ impl AsseMock {
                 let title = title.trim().to_string();
                 if title.is_empty() {
                     self.undo.pop();
-                    return Err(ApiError::local("Bitte gib einen Namen ein."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_provide_name()));
                 }
                 let id = self.next_uuid();
                 let status = states_for_kind(&kind).first().map(|s| (*s).to_string());
@@ -975,12 +976,12 @@ impl AsseMock {
                 let id = payload["id"].as_str().unwrap_or_default();
                 let Some(asset) = self.assets.iter_mut().find(|a| a.id == id) else {
                     self.undo.pop();
-                    return Err(ApiError::local("Ass nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_asset()));
                 };
                 if let Some(t) = payload.get("title").and_then(Value::as_str) {
                     if t.trim().is_empty() {
                         self.undo.pop();
-                        return Err(ApiError::local("Der Name darf nicht leer sein."));
+                        return Err(ApiError::local(messages::desktop_mock_asse_empty_name()));
                     }
                     asset.title = t.trim().into();
                 }
@@ -1028,7 +1029,7 @@ impl AsseMock {
             AsseEdit::RateAsset { id, value, effort, confidence } => {
                 let Some(asset) = self.assets.iter_mut().find(|a| a.id == id) else {
                     self.undo.pop();
-                    return Err(ApiError::local("Ass nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_asset()));
                 };
                 if let Some(v) = value {
                     asset.value = v.clamp(1, 5);
@@ -1043,14 +1044,14 @@ impl AsseMock {
             AsseEdit::ArchiveAsset(id) => {
                 let Some(asset) = self.assets.iter_mut().find(|a| a.id == id) else {
                     self.undo.pop();
-                    return Err(ApiError::local("Ass nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_asset()));
                 };
                 asset.archived_at = Some(Utc::now().to_rfc3339());
             }
             AsseEdit::AddMetric { id, label, value, at } => {
                 if !self.assets.iter().any(|a| a.id == id && a.kind == "produkt") {
                     self.undo.pop();
-                    return Err(ApiError::local("Kennzahlen gehören zu Produkten."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_metrics_need_product()));
                 }
                 let mid = self.next_uuid();
                 self.metrics.push(AssetMetric {
@@ -1065,7 +1066,7 @@ impl AsseMock {
             AsseEdit::AddLink { from, to, label, note } => {
                 if from == to || from.is_empty() || to.is_empty() || label.trim().is_empty() {
                     self.undo.pop();
-                    return Err(ApiError::local("Bitte wähle zwei verschiedene Einträge und eine Beschriftung."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_choose_link()));
                 }
                 let id = self.next_uuid();
                 self.links.insert(
@@ -1087,7 +1088,7 @@ impl AsseMock {
                 let sentence = payload["sentence"].as_str().unwrap_or("").trim().to_string();
                 if sentence.is_empty() {
                     self.undo.pop();
-                    return Err(ApiError::local("Bitte schreib einen Satz zum Erfolg."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_write_win()));
                 }
                 let contact_id = payload.get("contactId").and_then(Value::as_str).map(str::to_string);
                 let contact = contact_id.as_ref().and_then(|cid| {
@@ -1130,7 +1131,7 @@ impl AsseMock {
                     .and_then(|cid| self.assets.iter().find(|a| a.id == cid).map(|a| a.title.clone()));
                 let Some(win) = self.wins.iter_mut().find(|w| w.id == id) else {
                     self.undo.pop();
-                    return Err(ApiError::local("Erfolg nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_win()));
                 };
                 if let Some(s) = payload.get("sentence").and_then(Value::as_str) {
                     win.sentence = s.trim().into();
@@ -1160,7 +1161,7 @@ impl AsseMock {
                 let project = payload["project"].as_str().unwrap_or("").trim().to_string();
                 if title.is_empty() || project.is_empty() {
                     self.undo.pop();
-                    return Err(ApiError::local("Titel und Projekt sind erforderlich."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_routine_requires_fields()));
                 }
                 let me = actors.iter().find(|a| a.role == "owner").map(|a| a.handle.clone()).unwrap_or_default();
                 let assignee = payload["assignee"].as_str().map(str::to_string).unwrap_or(me);
@@ -1172,7 +1173,7 @@ impl AsseMock {
                 let weight = payload["weight"].as_str().unwrap_or("easy").to_string();
                 if assignee_kind == "agent" && weight != "easy" {
                     self.undo.pop();
-                    return Err(ApiError::local("Eine Agent-Routine muss einfache Aufgaben erstellen."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_agent_routine_easy()));
                 }
                 let weekdays: Vec<u8> = payload
                     .get("weekdays")
@@ -1209,7 +1210,7 @@ impl AsseMock {
                 let id = payload["id"].as_str().unwrap_or_default();
                 let Some(r) = self.routines.iter_mut().find(|r| r.id == id) else {
                     self.undo.pop();
-                    return Err(ApiError::local("Routine nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_routine()));
                 };
                 if let Some(t) = payload.get("title").and_then(Value::as_str) {
                     r.title = t.trim().into();
@@ -1233,7 +1234,7 @@ impl AsseMock {
                 }
                 if r.assignee_kind == "agent" && r.weight != "easy" {
                     self.undo.pop();
-                    return Err(ApiError::local("Eine Agent-Routine muss einfache Aufgaben erstellen."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_agent_routine_easy()));
                 }
                 if let Some(t) = payload.get("time").and_then(Value::as_str) {
                     r.time = t.into();
@@ -1261,7 +1262,7 @@ impl AsseMock {
             AsseEdit::RunRoutine(id) => {
                 let Some(routine) = self.routines.iter().find(|r| r.id == id).cloned() else {
                     self.undo.pop();
-                    return Err(ApiError::local("Routine nicht gefunden."));
+                    return Err(ApiError::local(messages::desktop_mock_asse_no_routine()));
                 };
                 let open_prev = self.runs.iter().any(|(rid, run)| {
                     rid == &id
