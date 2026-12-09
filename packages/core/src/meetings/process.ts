@@ -25,7 +25,11 @@ import { catalog, startJobs } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { meetingModel } from "./model.ts";
-import { meetingEvents } from "./visibility.ts";
+import {
+  inMeetingHistory,
+  meetingEvents,
+  meetingVisible,
+} from "./visibility.ts";
 
 type Source = typeof s.source.$inferSelect;
 type Meeting = typeof s.meeting.$inferSelect;
@@ -41,7 +45,11 @@ export const shortDate = (at: string) =>
   }).format(new Date(at));
 
 /** The open tasks the previous meeting of the same series produced. */
-export async function previousMeeting(db: Db, meeting: Meeting) {
+export async function previousMeeting(
+  db: Db,
+  meeting: Meeting,
+  viewer: string,
+) {
   if (!meeting.seriesId) return undefined;
   const [previous] = await db
     .select()
@@ -52,6 +60,7 @@ export async function previousMeeting(db: Db, meeting: Meeting) {
         ne(s.meeting.id, meeting.id),
         sql`${s.meeting.startedAt} < ${meeting.startedAt}`,
         eq(s.meeting.state, "ready"),
+        meetingVisible(viewer),
       ),
     )
     .orderBy(sql`${s.meeting.startedAt} desc`)
@@ -114,7 +123,7 @@ export async function extractMeeting(
   if (meeting && "extractor" in model) {
     try {
       const { projects, ...work } = await catalog(ctx.db, ctx.now);
-      const previous = await previousMeeting(ctx.db, meeting);
+      const previous = await previousMeeting(ctx.db, meeting, meeting.ownerId);
       const handles = new Map(
         (
           await ctx.db
@@ -228,29 +237,16 @@ export async function finishMeeting(
   return outcome !== undefined;
 }
 
+/**
+ * No model: the meeting waits on its owner's page ("wartet auf Auswertung").
+ * Nothing else is created; the owner's agent may read it and answer with
+ * meeting.submit if its person asks.
+ */
 async function handToAgent(ctx: RunContext, meeting: Meeting, reason: string) {
-  const fields: Partial<typeof s.meeting.$inferInsert> = { state: "agent" };
-  if (!meeting.meta.agentTask) {
-    // The task is on the board for everyone: it names no meeting, and only
-    // the owner's agents can read the meeting it points to.
-    const task = await createTask(
-      ctx,
-      {
-        title: "Meeting auswerten",
-        body: `Lies das Meeting mit meeting.get (text: true) und reiche das Ergebnis mit meeting.submit ein. ID: ${meeting.id}`,
-        assignee: null,
-        weight: "easy",
-        confirmed: true,
-        status: "todo",
-      },
-      // Like the AI core's hand-over (ai/handoff.ts): confirmed by the
-      // server; the work goes to meeting.submit as proposals, never as one
-      // draft per item. No link to the meeting's source: it is private.
-      { draft: false },
-    );
-    fields.meta = { ...meeting.meta, agentTask: task.num, agentReason: reason };
-  } else fields.meta = { ...meeting.meta, agentReason: reason };
-  await ctx.audit.update("meeting", meeting, fields);
+  await ctx.audit.update("meeting", meeting, {
+    state: "agent",
+    meta: { ...meeting.meta, agentReason: reason },
+  });
 }
 
 /** A real calendar day (2099-02-30 is not), or null. */
@@ -312,8 +308,16 @@ export async function applyResult(
     : series?.filedBy
       ? series.projectId
       : (series?.projectId ?? guessed?.id ?? meeting.projectId ?? null);
-  if (series && !series.projectId && !series.filedBy && projectId)
-    await ctx.audit.update("meeting_series", series, { projectId });
+  if (series && !series.projectId && !series.filedBy && projectId) {
+    const row = series;
+    // A series is a private link: its writes are its owner's history.
+    await inMeetingHistory(
+      ctx.audit,
+      [row.ownerId],
+      "Meeting-Reihe einem Projekt zugeordnet.",
+      (audit) => audit.update("meeting_series", row, { projectId }),
+    );
+  }
   const meetingProject = projects.find((project) => project.id === projectId);
 
   const known = await db

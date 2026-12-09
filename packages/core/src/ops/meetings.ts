@@ -5,8 +5,13 @@ import { normalizeEvidence } from "../ai/batches.ts";
 import { extractionResultSchema } from "../ai/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { arriveIn, saveMeeting, startMeeting } from "../meetings/arrive.ts";
-import { type Briefing, buildBriefing } from "../meetings/briefing.ts";
+import {
+  arriveIn,
+  removeSource,
+  saveMeeting,
+  scrubHistory,
+  startMeeting,
+} from "../meetings/arrive.ts";
 import { seal } from "../meetings/credentials.ts";
 import {
   googleApi,
@@ -25,9 +30,9 @@ import {
 } from "../meetings/process.ts";
 import { meetingSettings } from "../meetings/settings.ts";
 import { syncGoogle } from "../meetings/sync-google.ts";
-import { scrubHistory } from "../meetings/tick.ts";
 import {
   canSeeMeeting,
+  inMeetingHistory,
   liveMeeting,
   meetingEvents,
   meetingVisible,
@@ -170,7 +175,6 @@ const status = defineOp({
         externalRule: settings.externalRule,
         privateRule: settings.privateRule,
         transcriptDays: settings.transcriptDays,
-        briefingMinutes: settings.briefingMinutes,
       },
     };
   },
@@ -309,13 +313,6 @@ const settingsOp = defineOp({
       .max(3650)
       .optional()
       .describe("Days raw transcripts are kept."),
-    briefingMinutes: z
-      .number()
-      .int()
-      .min(0)
-      .max(120)
-      .optional()
-      .describe("Minutes before a meeting for the briefing; 0 turns it off."),
   }),
   async handler(ctx, input) {
     owner(ctx);
@@ -375,7 +372,7 @@ const list = defineOp({
       .where(
         and(
           liveMeeting,
-          or(meetingVisible(viewer(ctx)), orphaned(ctx)),
+          meetingVisible(viewer(ctx)),
           project ? eq(s.meeting.projectId, project.id) : undefined,
           person
             ? sql`${s.meeting.participants} @> ${JSON.stringify([{ actorId: person.id }])}::jsonb`
@@ -388,22 +385,44 @@ const list = defineOp({
       )
       .orderBy(desc(s.meeting.startedAt))
       .limit(input.limit ?? 30);
-    return rows.map(({ meeting, project }) => {
-      // A departed owner's meeting: listed for deletion only, unread.
-      const seen = canSeeMeeting(viewer(ctx), meeting);
-      return {
+    // A departed owner's meetings: for a workspace owner to delete, on the
+    // unfiltered list only, with nothing but their ID.
+    const unfiltered = !project && !person && !input.from && !input.to;
+    const orphans = unfiltered
+      ? await ctx.db
+          .select({ id: s.meeting.id })
+          .from(s.meeting)
+          .where(and(liveMeeting, orphaned(ctx)))
+          .orderBy(s.meeting.id)
+      : [];
+    return [
+      ...rows.map(({ meeting, project }) => ({
         id: meeting.id,
-        title: seen ? meeting.title : null,
-        provider: meeting.provider,
-        startedAt: meeting.startedAt,
-        state: meeting.state,
+        orphan: false,
+        title: meeting.title as string | null,
+        provider: meeting.provider as Meeting["provider"] | null,
+        startedAt: meeting.startedAt as string | null,
+        state: meeting.state as Meeting["state"] | null,
         yours: meeting.ownerId === viewer(ctx),
         shared: !!meeting.sharedAt,
-        project: seen ? project : null,
-        people: seen ? people(meeting).map((person) => person.name) : [],
-        decisions: seen ? (meeting.summary?.decisions ?? []) : [],
-      };
-    });
+        project,
+        people: people(meeting).map((person) => person.name),
+        decisions: meeting.summary?.decisions ?? [],
+      })),
+      ...orphans.map(({ id }) => ({
+        id,
+        orphan: true,
+        title: null,
+        provider: null,
+        startedAt: null,
+        state: null,
+        yours: false,
+        shared: false,
+        project: null,
+        people: [] as string[],
+        decisions: [] as string[],
+      })),
+    ];
   },
 });
 
@@ -429,10 +448,8 @@ const get = defineOp({
           .where(eq(s.project.id, meeting.projectId))
       : [];
     const tasks = await meetingTasks(ctx.db, meeting);
-    const before = await previousMeeting(ctx.db, meeting);
-    // The previous meeting only when this person may see it too.
-    const previous =
-      before && canSeeMeeting(viewer(ctx), before) ? before : undefined;
+    // The previous occurrence this person may see, chosen among those only.
+    const previous = await previousMeeting(ctx.db, meeting, viewer(ctx));
     const followUps = previous ? await meetingTasks(ctx.db, previous) : [];
     const proposals = await ctx.db
       .select()
@@ -504,6 +521,10 @@ const get = defineOp({
             : (row.payload.project ?? null),
           dueOn: row.payload.dueOn ?? null,
           ...(row.kind === "update" ? { note: row.payload.note ?? null } : {}),
+          // A decision is dated when it was decided: the Verlauf shows this day.
+          ...(row.kind === "decision"
+            ? { decidedOn: meeting.startedAt.slice(0, 10) }
+            : {}),
           task: row.payload.taskNum ?? null,
         },
         // The verbatim quote it rests on.
@@ -530,10 +551,7 @@ const get = defineOp({
       sourceId: meeting.sourceId,
       ...(meeting.state === "agent"
         ? {
-            agent: {
-              task: meeting.meta.agentTask ?? null,
-              reason: meeting.meta.agentReason ?? null,
-            },
+            agent: { reason: meeting.meta.agentReason ?? null },
           }
         : {}),
       ...(source
@@ -851,10 +869,16 @@ const file = defineOp({
           .from(s.meetingSeries)
           .where(eq(s.meetingSeries.id, meeting.seriesId));
         if (series)
-          await ctx.audit.update("meeting_series", series, {
-            projectId,
-            filedBy: ctx.actor.id,
-          });
+          await inMeetingHistory(
+            ctx.audit,
+            [series.ownerId],
+            "Meeting-Reihe einem Projekt zugeordnet.",
+            (audit) =>
+              audit.update("meeting_series", series, {
+                projectId,
+                filedBy: ctx.actor.id,
+              }),
+          );
       }
       if (meeting.sourceId) {
         const [source] = await ctx.db
@@ -982,47 +1006,6 @@ async function answerAsking(
 }
 
 /** Deletes a meeting's source and everything quoted from it. */
-async function removeSource(ctx: RunContext, meeting: Meeting) {
-  // Proposals quote the text: they go with it.
-  const proposals = await ctx.db
-    .select()
-    .from(s.meetingProposal)
-    .where(eq(s.meetingProposal.meetingId, meeting.id));
-  // What the owner accepted left the meeting and stays.
-  for (const proposal of proposals) {
-    await ctx.audit.remove("meeting_proposal", proposal);
-    await scrubHistory(
-      ctx.db,
-      "meeting_proposal",
-      proposal.id,
-      "payload",
-      ctx.audit,
-    );
-  }
-  if (!meeting.sourceId) return;
-  const sourceId = meeting.sourceId;
-  await ctx.db
-    .update(s.portfolioSuggestion)
-    .set({ sourceId: null })
-    .where(eq(s.portfolioSuggestion.sourceId, sourceId));
-  await ctx.db
-    .update(s.idea)
-    .set({ sourceId: null })
-    .where(eq(s.idea.sourceId, sourceId));
-  await ctx.db
-    .update(s.meeting)
-    .set({ sourceId: null })
-    .where(eq(s.meeting.id, meeting.id));
-  const [source] = await ctx.db
-    .select()
-    .from(s.source)
-    .where(eq(s.source.id, sourceId));
-  if (source) {
-    await ctx.audit.remove("source", source);
-    await scrubHistory(ctx.db, "source", sourceId, "text", ctx.audit);
-  }
-}
-
 const remove = defineOp({
   name: "meeting.delete",
   summary:
@@ -1137,18 +1120,6 @@ const submit = defineOp({
       },
     });
     await ctx.audit.update("source", source, { status: "ready", error: null });
-    if (meeting.meta.agentTask) {
-      const [task] = await ctx.db
-        .select()
-        .from(s.task)
-        .where(eq(s.task.num, Number(meeting.meta.agentTask)));
-      if (task && task.status !== "done" && task.status !== "trash")
-        await ctx.audit.update("task", task, {
-          status: "done",
-          doneAt: stamp(ctx),
-          updatedAt: stamp(ctx),
-        });
-    }
     const proposals = await ctx.db
       .select({
         id: s.meetingProposal.id,
@@ -1158,47 +1129,6 @@ const submit = defineOp({
       .from(s.meetingProposal)
       .where(eq(s.meetingProposal.meetingId, meeting.id));
     return { id: meeting.id, state: "ready", proposals };
-  },
-});
-
-const briefing = defineOp({
-  name: "meeting.briefing",
-  summary:
-    "Read your briefing for an upcoming meeting: last decisions, who owes what, open work with these people, what changed.",
-  kind: "read",
-  positional: ["id"],
-  input: z.strictObject({
-    id: recordId
-      .optional()
-      .describe(
-        "Calendar event ID from the briefing card; omit for your next meeting.",
-      ),
-  }),
-  async handler(ctx, { id }) {
-    const me = viewer(ctx);
-    const [event] = await ctx.db
-      .select()
-      .from(s.calendarEvent)
-      .where(
-        id
-          ? and(eq(s.calendarEvent.id, id), eq(s.calendarEvent.actorId, me))
-          : and(
-              eq(s.calendarEvent.actorId, me),
-              gte(s.calendarEvent.startsAt, ctx.now.toISOString()),
-            ),
-      )
-      .orderBy(s.calendarEvent.startsAt)
-      .limit(1);
-    const row = found(event, "Calendar event");
-    // Always built now, for this viewer: a meeting deleted or no longer
-    // visible since the push is not in it, and nothing is kept in between.
-    const brief: Briefing | undefined = await buildBriefing(ctx.db, row);
-    return {
-      id: row.id,
-      title: row.title,
-      startsAt: row.startsAt,
-      briefing: brief ?? null,
-    };
   },
 });
 
@@ -1217,5 +1147,4 @@ export const meetingOps = [
   add,
   remove,
   submit,
-  briefing,
 ] as const;

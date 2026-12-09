@@ -37,7 +37,7 @@ const stateLabel: Record<string, string> = {
   waiting: "wartet auf Text",
   asking: "Rückfrage",
   processing: "wird gelesen",
-  agent: "beim Agent",
+  agent: "wartet auf Auswertung",
   ready: "fertig",
   skipped: "übersprungen",
   empty: "ohne Text",
@@ -78,7 +78,7 @@ function MeetingsPage() {
     <PageColumn>
       <PageHeader
         title="Meetings"
-        meta="Google Meet und Slack-Huddles kommen von selbst an. Ein Meeting gehört einer Person, meist der, die es angesetzt hat: Nur sie sieht es, bis sie es teilt, und was sie annimmt, sieht das Team."
+        meta="Google Meet und Slack-Huddles kommen von selbst an. Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus."
       />
       <div className="flex flex-col gap-10">
         <Section id="sources" title="Verbunden">
@@ -397,21 +397,6 @@ function Rules({ status, owner }: { status: Status; owner: boolean }) {
             onChange={(value) => save({ transcriptDays: Number(value) })}
           />
         </Row>
-        <Row
-          label="Briefing vorher"
-          hint="Push vor Meetings, zu denen Zack etwas weiß."
-        >
-          <Select
-            label="Briefing vorher"
-            disabled={!owner}
-            value={String(settings.briefingMinutes)}
-            options={[0, 5, 10, 15, 30].map((minutes) => ({
-              value: String(minutes),
-              label: minutes ? `${minutes} Minuten` : "Aus",
-            }))}
-            onChange={(value) => save({ briefingMinutes: Number(value) })}
-          />
-        </Row>
       </Tile>
     </Section>
   );
@@ -437,7 +422,7 @@ function Model({ status }: { status: Status }) {
         <p className="text-meta text-text-2">
           Aufgabe: {model.jobs.map((job) => jobName[job] ?? job).join(", ")}
           {model.waitingForAgent > 0
-            ? ` · ${model.waitingForAgent} warten auf einen Agent`
+            ? ` · ${model.waitingForAgent} warten auf Auswertung`
             : ""}
         </p>
       </Tile>
@@ -450,14 +435,15 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
   const [confirm, setConfirm] = useState(false);
   // A departed person's meeting: listed for the workspace owner to delete,
   // never to read (no title, no link).
-  const orphan = meeting.title === null;
-  const meta = (
-    <span className="block truncate text-meta text-text-2">
-      {when(meeting.startedAt)} · {providerName[meeting.provider]}
-      {meeting.project ? ` · ${meeting.project}` : ""}
-      {meeting.shared && !orphan ? " · geteilt" : ""}
-    </span>
-  );
+  const orphan = meeting.orphan;
+  const meta =
+    meeting.startedAt && meeting.provider ? (
+      <span className="block truncate text-meta text-text-2">
+        {when(meeting.startedAt)} · {providerName[meeting.provider]}
+        {meeting.project ? ` · ${meeting.project}` : ""}
+        {meeting.shared ? " · geteilt" : ""}
+      </span>
+    ) : null;
   return (
     <li className="flex min-w-0 items-center gap-2 px-2 py-2">
       {orphan ? (
@@ -479,17 +465,19 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
           {meta}
         </Link>
       )}
-      <Chip
-        tone={
-          meeting.state === "ready"
-            ? "default"
-            : meeting.state === "asking"
-              ? "warn"
-              : "draft"
-        }
-      >
-        {stateLabel[meeting.state] ?? meeting.state}
-      </Chip>
+      {meeting.state && (
+        <Chip
+          tone={
+            meeting.state === "ready"
+              ? "default"
+              : meeting.state === "asking"
+                ? "warn"
+                : "draft"
+          }
+        >
+          {stateLabel[meeting.state] ?? meeting.state}
+        </Chip>
+      )}
       {(meeting.yours || orphan) && (
         <Button
           variant={confirm ? "danger" : "ghost"}

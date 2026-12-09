@@ -216,7 +216,7 @@ export function inboxRowRole(
     return row.digestOpen ? "blocker" : "record";
   if (row.requestId) return requestRole(request, viewerId, now);
   // A meeting waits while Zack asks whether to read it or while proposals
-  // are open for this person; a briefing and a settled meeting are records.
+  // are open for this person; a settled meeting is a record.
   if (row.kind === "meeting")
     return row.meetingState === "asking" || row.meetingProposals
       ? "blocker"

@@ -113,7 +113,7 @@ export function visibleInboxRecord(
     areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
     areas.meetings
       ? undefined
-      : and(isNull(field("meetingId")), isNull(field("calendarEventId"))),
+      : isNull(field("meetingId")),
     areas.runner && areas.keys
       ? undefined
       : sql`not exists (select 1 from ${s.request}

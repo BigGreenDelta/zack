@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { Audit } from "../events.ts";
@@ -58,8 +58,11 @@ export function sourceVisible(actorId: string): SQL {
 }
 
 /** History events the actor may read: those for everyone, or naming them. */
-export function eventVisible(actorId: string): SQL {
-  return sql`(${s.event.audience} is null or ${s.event.audience} @> ${JSON.stringify([actorId])}::jsonb)`;
+export function eventVisible(
+  actorId: string,
+  event: { audience: SQLWrapper } = s.event,
+): SQL {
+  return sql`(${event.audience} is null or ${event.audience} @> ${JSON.stringify([actorId])}::jsonb)`;
 }
 
 export const liveMeeting = isNull(sql`${s.meeting.meta}->>'deletedAt'`);

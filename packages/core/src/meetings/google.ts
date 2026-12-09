@@ -75,8 +75,15 @@ export interface GoogleApi {
   smartNotes(user: string, record: string): Promise<Artifact[]>;
   exportText(user: string, document: string): Promise<string>;
   events(user: string, from: string, to: string): Promise<CalendarEvent[]>;
-  /** Turns on transcript and Gemini notes for one Meet space the user owns. */
-  prepareSpace(user: string, meetingCode: string): Promise<void>;
+  /**
+   * Turns on transcript and Gemini notes for one Meet space the user owns.
+   * `live` is asked right before the change; false leaves the space as it is.
+   */
+  prepareSpace(
+    user: string,
+    meetingCode: string,
+    live: () => Promise<boolean>,
+  ): Promise<void>;
 }
 
 export class GoogleError extends Error {
@@ -300,12 +307,13 @@ export function createGoogleApi(
         "items",
         3,
       ),
-    async prepareSpace(user, meetingCode) {
+    async prepareSpace(user, meetingCode, live) {
       const space = await call<{ name: string }>(
         user,
         "meet",
         `/v2/spaces/${encodeURIComponent(meetingCode)}`,
       );
+      if (!(await live())) throw new Error("Disconnected meanwhile.");
       const mask = [
         "config.artifactConfig.transcriptionConfig.autoTranscriptionGeneration",
         "config.artifactConfig.smartNotesConfig.autoSmartNotesGeneration",

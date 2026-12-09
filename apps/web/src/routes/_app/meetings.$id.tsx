@@ -148,11 +148,10 @@ function MeetingPage() {
         {meeting.state === "agent" && (
           <Tile>
             <p className="text-body text-text-2">
+              Wartet auf Auswertung:{" "}
               {String(
                 meeting.agent?.reason ?? "Die KI ist gerade nicht verfügbar.",
-              )}{" "}
-              Ein verbundener Agent wertet das Meeting aus
-              {meeting.agent?.task ? ` (Z-${meeting.agent.task})` : ""}.
+              )}
             </p>
           </Tile>
         )}

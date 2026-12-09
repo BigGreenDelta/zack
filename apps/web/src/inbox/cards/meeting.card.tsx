@@ -15,19 +15,19 @@ import type { InboxItem } from "../model";
 /**
  * A meeting: one card for its owner however many proposals it carries. The
  * proposals live on the meeting entry (meeting.get), never as one draft task
- * each; the card accepts or discards exactly the proposals it shows, or lets
- * you word and decide each one in the details (ProposalReview, the same as
- * on the meeting page). When Zack asks first (external guests, private) the
- * card asks whether to read the meeting at all. A meeting with nothing left
- * and a briefing are records (inbox-cards.ts decides). Accepting publishes,
- * so it is never undone from here: the meeting page and the task are where
- * to change it after. All German text of this card is in this file.
+ * each. Accepting happens only next to the full, editable list: in the
+ * details (ProposalReview, the same as on the meeting page). Collapsed, the
+ * card can only discard, which publishes nothing. When Zack asks first
+ * (external guests, private) the card asks whether to read the meeting at
+ * all. A meeting with nothing left is a record (inbox-cards.ts decides).
+ * Accepting publishes, so it is never undone from here: the meeting page and
+ * the task are where to change it after. All German text of this card is in
+ * this file.
  */
 
 const text = {
   eyebrow: "Meeting",
   late: "Nachtrag",
-  briefing: "Briefing",
   title: (count: number, meeting: string) =>
     count === 1
       ? `1 Vorschlag aus „${meeting}“`
@@ -36,10 +36,9 @@ const text = {
   // The day already ends with a full stop ("Mittwoch, 9.12.").
   from: (day: string) => `Meeting vom ${day}`,
   more: (count: number) => `… und ${count} weitere`,
-  ask: "Was du annimmst, sieht das Team. Alle annehmen oder in den Details anpassen?",
+  ask: "Was du annimmst, sieht das Team. In den Details (D) durchsehen und annehmen.",
   askExternal: "Externe waren dabei. Auswerten?",
   askPrivate: "Als privat markiert. Auswerten?",
-  all: "Alle annehmen",
   discardAll: "Alle verwerfen",
   count: (count: number) =>
     count === 1 ? "1 Vorschlag" : `${count} Vorschläge`,
@@ -67,9 +66,7 @@ const day = new Intl.DateTimeFormat("de-DE", {
 const PREVIEW = 3;
 
 function groupKey(item: InboxItem) {
-  return (item.kind === "meeting" && item.meetingId) || item.kind === "briefing"
-    ? item.card
-    : null;
+  return item.kind === "meeting" && item.meetingId ? item.card : null;
 }
 
 function useCards(items: InboxItem[]): Card[] {
@@ -107,23 +104,7 @@ function useCards(items: InboxItem[]): Card[] {
           undoLabel: text.undoSeen,
         }),
     };
-    if (first.kind === "briefing" || !first.meetingId)
-      return {
-        key,
-        type: "meeting",
-        at: first.createdAt,
-        eyebrow: text.briefing,
-        title: first.title ?? text.briefing,
-        open: first.calendarEventId
-          ? () =>
-              void navigate({
-                to: "/meetings/briefing/$id",
-                params: { id: first.calendarEventId as string },
-              })
-          : undefined,
-        options: [seen],
-        items: rows,
-      };
+    if (!first.meetingId) throw new Error("A meeting card needs its meeting.");
     const id = first.meetingId;
     const data = meetings[meetingIds.indexOf(id)]?.data;
     const name = data?.title ?? first.title ?? text.eyebrow;
@@ -208,7 +189,7 @@ function useCards(items: InboxItem[]): Card[] {
       <ProposalReview
         key={key}
         proposals={mine}
-        bulk={false}
+        bulk
         onDecide={(accept, shown) => void decide(accept, shown)}
       />
     );
@@ -231,17 +212,10 @@ function useCards(items: InboxItem[]): Card[] {
       ask: text.ask,
       project: data?.project?.slug,
       open,
-      // Until the meeting is loaded there is nothing shown to decide on.
+      // Accepting only in the details, next to everything it publishes.
       options: !mine.length
         ? []
         : [
-            {
-              label: text.all,
-              hint: text.count(count),
-              tone: "primary",
-              swipe: "right",
-              run: () => decide(true, mine),
-            },
             {
               label: text.discardAll,
               hint: text.count(count),

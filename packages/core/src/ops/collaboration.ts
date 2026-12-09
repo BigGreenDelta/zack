@@ -333,7 +333,6 @@ export async function listInbox(
       meetingState: s.meeting.state,
       // The open proposals: what the owner's card decides.
       meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open')`,
-      calendarEventId: s.inboxItem.calendarEventId,
       idea: s.idea.num,
       ideaStage: s.idea.stage,
       ideaQuote: s.idea.sourceQuote,

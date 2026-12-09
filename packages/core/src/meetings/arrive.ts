@@ -3,12 +3,12 @@ import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { Audit } from "../events.ts";
+import { Audit, type Entity } from "../events.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
 import { meetingSettings } from "./settings.ts";
-import { meetingEvents } from "./visibility.ts";
+import { inMeetingHistory, meetingEvents } from "./visibility.ts";
 
 export type MeetingDocument = {
   /** The platform's name for the document, so it is read once. */
@@ -20,7 +20,8 @@ export type MeetingDocument = {
 export type MeetingArrival = {
   provider: (typeof s.meetingProvider.enumValues)[number];
   externalId: string;
-  series?: { key: string; title: string };
+  /** A private link between one owner's occurrences of the same meeting. */
+  series?: { key: string };
   title: string;
   startedAt: string;
   endedAt?: string | null;
@@ -292,6 +293,10 @@ export async function arriveIn(
       ),
     )
     .for("update");
+  // Someone else's meeting: an arrival in another person's name (a canvas
+  // they shared) does nothing and changes nothing.
+  if (existing && arrival.owner && arrival.owner !== existing.ownerId)
+    return undefined;
   // A deleted meeting stays deleted: its tombstone blocks a re-import.
   if (existing?.meta.deletedAt) return existing;
   const owner =
@@ -343,15 +348,19 @@ export async function arriveIn(
           eq(s.meetingSeries.ownerId, owner),
         ),
       );
-    seriesId = (
-      series ??
-      (await ctx.audit.insert("meeting_series", {
-        provider: arrival.provider,
-        key: arrival.series.key,
-        ownerId: owner,
-        title: arrival.series.title.slice(0, 200),
-      }))
-    ).id;
+    seriesId = series?.id ?? null;
+    if (!series) {
+      const key = arrival.series.key;
+      await inMeetingHistory(ctx.audit, [owner], "Meeting-Reihe angelegt.", async (audit) => {
+        seriesId = (
+          await audit.insert("meeting_series", {
+            provider: arrival.provider,
+            key,
+            ownerId: owner,
+          })
+        ).id;
+      });
+    }
   }
   const people = participants.length
     ? participants
@@ -399,6 +408,51 @@ export async function arriveIn(
     if (!known.hash || known.hash === hash) return [];
     return [{ ...document, hash, revised: true }];
   });
+  const rule = meeting.private
+    ? settings.privateRule
+    : meeting.external
+      ? settings.externalRule
+      : "process";
+  // A meeting not read yet follows the rules as they apply now, also when
+  // only what Google says about it changed (it turned out private).
+  const unread = meeting.state === "waiting" || meeting.state === "asking";
+  if (unread && rule === "skip") {
+    await removeSource(ctx, meeting);
+    // The question whether to read it goes too.
+    for (const item of await ctx.db
+      .select()
+      .from(s.inboxItem)
+      .where(eq(s.inboxItem.meetingId, meeting.id)))
+      await ctx.audit.remove("inbox_item", item);
+    const [current] = await ctx.db
+      .select()
+      .from(s.meeting)
+      .where(eq(s.meeting.id, meeting.id));
+    return saveMeeting(ctx, current, {
+      documents: {
+        ...meeting.documents,
+        ...Object.fromEntries(
+          fresh.map((document) => [
+            document.name,
+            { kind: document.kind, at: ctx.now.toISOString(), hash: document.hash },
+          ]),
+        ),
+      },
+      state: "skipped",
+      arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
+    });
+  }
+  if (
+    !fresh.length &&
+    meeting.state === "waiting" &&
+    meeting.sourceId &&
+    rule === "ask" &&
+    !meeting.meta.approvedBy
+  ) {
+    meeting = await saveMeeting(ctx, meeting, { state: "asking" });
+    await askFirst(ctx, meeting);
+    return meeting;
+  }
   if (!fresh.length) {
     // Ended without any transcript or notes: nothing to read, ever.
     const ended = meeting.endedAt
@@ -414,11 +468,6 @@ export async function arriveIn(
     return meeting;
   }
 
-  const rule = meeting.private
-    ? settings.privateRule
-    : meeting.external
-      ? settings.externalRule
-      : "process";
   const documents = { ...meeting.documents };
   for (const document of fresh)
     documents[document.name] = {
@@ -426,7 +475,7 @@ export async function arriveIn(
       at: ctx.now.toISOString(),
       hash: document.hash,
     };
-  if (rule === "skip" || meeting.state === "skipped") {
+  if (meeting.state === "skipped") {
     // Nothing of a skipped meeting is kept but the fact that it happened.
     return saveMeeting(ctx, meeting, {
       documents,
@@ -556,4 +605,79 @@ export async function settleMeetings(env: MeetingEnv) {
       if (meeting) await startMeeting(ctx, meeting);
     });
   return due.length;
+}
+
+/**
+ * Removes a source's text from the audit history, so retention and deletion
+ * really remove the words. Event rows stay; their summaries stay readable.
+ */
+export async function scrubHistory(
+  db: Db,
+  entity: Entity,
+  id: string,
+  field: string,
+  audit?: Audit,
+) {
+  audit?.redact(entity, id, field);
+  const strip = (column: string) =>
+    sql.raw(
+      `case when jsonb_typeof(${column}) = 'object' then ${column} - '${field}' else ${column} end`,
+    );
+  await db.execute(sql`
+    update ${s.event} set
+      before = case when ${s.event.entityId} = ${id} then ${strip("before")} else before end,
+      after = case when ${s.event.entityId} = ${id} then ${strip("after")} else after end,
+      changes = (
+        select coalesce(jsonb_agg(
+          case when c->>'entity' = ${entity} and c->>'id' = ${id}
+            then jsonb_build_object(
+              'entity', c->'entity', 'id', c->'id',
+              'before', case when jsonb_typeof(c->'before') = 'object' then (c->'before') - ${field} else c->'before' end,
+              'after', case when jsonb_typeof(c->'after') = 'object' then (c->'after') - ${field} else c->'after' end)
+            else c end), '[]'::jsonb)
+        from jsonb_array_elements(${s.event.changes}) c)
+    where ${s.event.changes} @> ${JSON.stringify([{ entity, id }])}::jsonb`);
+}
+
+/** Removes a meeting's text: its proposals and its source, also from history. */
+export async function removeSource(ctx: RunContext, meeting: Meeting) {
+  // Proposals quote the text: they go with it.
+  const proposals = await ctx.db
+    .select()
+    .from(s.meetingProposal)
+    .where(eq(s.meetingProposal.meetingId, meeting.id));
+  // What the owner accepted left the meeting and stays.
+  for (const proposal of proposals) {
+    await ctx.audit.remove("meeting_proposal", proposal);
+    await scrubHistory(
+      ctx.db,
+      "meeting_proposal",
+      proposal.id,
+      "payload",
+      ctx.audit,
+    );
+  }
+  if (!meeting.sourceId) return;
+  const sourceId = meeting.sourceId;
+  await ctx.db
+    .update(s.portfolioSuggestion)
+    .set({ sourceId: null })
+    .where(eq(s.portfolioSuggestion.sourceId, sourceId));
+  await ctx.db
+    .update(s.idea)
+    .set({ sourceId: null })
+    .where(eq(s.idea.sourceId, sourceId));
+  await ctx.db
+    .update(s.meeting)
+    .set({ sourceId: null })
+    .where(eq(s.meeting.id, meeting.id));
+  const [source] = await ctx.db
+    .select()
+    .from(s.source)
+    .where(eq(s.source.id, sourceId));
+  if (source) {
+    await ctx.audit.remove("source", source);
+    await scrubHistory(ctx.db, "source", sourceId, "text", ctx.audit);
+    await scrubHistory(ctx.db, "source", sourceId, "title", ctx.audit);
+  }
 }

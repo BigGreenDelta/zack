@@ -29,6 +29,14 @@ const text = {
   discardAll: "Alle verwerfen",
 };
 
+const dayOf = (date: string) =>
+  new Date(`${date}T12:00:00Z`).toLocaleDateString("de-DE", {
+    day: "numeric",
+    month: "numeric",
+    year: "numeric",
+    timeZone: "Europe/Berlin",
+  });
+
 /** What the person typed, kept while the card or page is open. */
 const drafts = new Map<string, { title?: string; body?: string }>();
 
@@ -140,6 +148,10 @@ export function ProposalReview({
             proposed.assignee ? `@${proposed.assignee}` : null,
             proposed.project,
             proposed.dueOn ? `bis ${proposed.dueOn}` : null,
+            // The Verlauf dates the decision to this day.
+            "decidedOn" in proposed && proposed.decidedOn
+              ? `entschieden am ${dayOf(proposed.decidedOn)}`
+              : null,
           ].filter(Boolean);
           return (
             <li key={proposal.id} className="flex flex-col gap-2 py-3">

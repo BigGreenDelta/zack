@@ -241,7 +241,6 @@ export async function notify(
         | "key_ended"
         | "request"
         | "meeting"
-        | "briefing"
       >
     | "declined"
     | "unblocked"

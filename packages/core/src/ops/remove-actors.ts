@@ -666,20 +666,6 @@ async function accessCleanup(ctx: RunContext, plan: Deletion, actor: Actor) {
   plan.remove("doc_pin", pins);
   if (devices.length)
     plan.irreversible("Push devices must be registered again.");
-  // Their calendar copies only feed their own briefings.
-  const events = await ctx.db.query.calendarEvent.findMany({
-    where: eq(s.calendarEvent.actorId, actor.id),
-  });
-  plan.remove(
-    "inbox_item",
-    await ctx.db.query.inboxItem.findMany({
-      where: inArray(
-        s.inboxItem.calendarEventId,
-        events.map(({ id }) => id),
-      ),
-    }),
-  );
-  plan.remove("calendar_event", events, ({ title }) => title);
   const slackOn = await isAreaOn(ctx.db, "slack");
   if (slack && slackOn) {
     plan.add("deleted", "Slack preferences", [actor.handle], () =>

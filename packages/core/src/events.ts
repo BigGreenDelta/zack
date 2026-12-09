@@ -100,7 +100,6 @@ const tables = {
   meeting: s.meeting,
   meeting_connection: s.meetingConnection,
   meeting_series: s.meetingSeries,
-  calendar_event: s.calendarEvent,
   meeting_setting: s.meetingSetting,
   meeting_proposal: s.meetingProposal,
   key_access: s.keyAccess,

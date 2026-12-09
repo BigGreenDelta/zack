@@ -245,14 +245,7 @@ export async function createTask(
       /** A playbook step's text, checked against its writer when the step was saved. */
       fromPlaybook?: boolean;
     },
-  source?: {
-    /** Absent for work the server confirms without a source to link (a meeting's hand-over). */
-    id?: string;
-    draft: boolean;
-    extractorId?: string;
-    /** No inbox card or push per task: a meeting card covers them all. */
-    quiet?: boolean;
-  },
+  source?: { id: string; draft: boolean; extractorId?: string },
   look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
 ) {
   if (!input.fromPlaybook) {
@@ -331,7 +324,6 @@ export async function createTask(
         ? expiry(ctx, input.dueOn)
         : null,
   });
-  if (source?.quiet) return task;
   if (initial === "draft") {
     const recipient = await draftWaitsFor(ctx, task, source);
     await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);

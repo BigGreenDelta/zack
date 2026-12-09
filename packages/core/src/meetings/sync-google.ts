@@ -95,7 +95,6 @@ export async function syncGoogle(env: MeetingEnv) {
           ),
         );
       let calendar: CalendarEvent[] | undefined;
-      let calendarFailed = false;
       for (const record of records) {
         if (!record.endTime) continue;
         const previous = known.find((row) => row.externalId === record.name);
@@ -111,12 +110,8 @@ export async function syncGoogle(env: MeetingEnv) {
           continue;
         try {
           // A failed lookup is not "not private": it is unknown.
-          let codeFailed = false;
           const [code, people, transcripts, notes] = await Promise.all([
-            api.meetingCode(user.email, record.space).catch(() => {
-              codeFailed = true;
-              return undefined;
-            }),
+            api.meetingCode(user.email, record.space).catch(() => undefined),
             api.participants(user.email, record.name),
             api.transcripts(user.email, record.name),
             api.smartNotes(user.email, record.name).catch(() => []),
@@ -129,10 +124,7 @@ export async function syncGoogle(env: MeetingEnv) {
               ).toISOString(),
               env.now.toISOString(),
             )
-            .catch(() => {
-              calendarFailed = true;
-              return [];
-            });
+            .catch(() => []);
           const event = calendar.find(
             (item) => code && item.conferenceData?.conferenceId === code,
           );
@@ -202,14 +194,7 @@ export async function syncGoogle(env: MeetingEnv) {
           const arrival: MeetingArrival = {
             provider: "google",
             externalId: record.name,
-            ...(code
-              ? {
-                  series: {
-                    key: code,
-                    title: eventTitle(event, record.startTime),
-                  },
-                }
-              : {}),
+            ...(code ? { series: { key: code } } : {}),
             title: eventTitle(event, record.startTime),
             startedAt: record.startTime,
             endedAt: record.endTime,
@@ -217,7 +202,8 @@ export async function syncGoogle(env: MeetingEnv) {
             private:
               event?.visibility === "private" ||
               event?.visibility === "confidential",
-            privacyUnknown: codeFailed || calendarFailed,
+            // No event found (a lookup failed, or none matched) is unknown.
+            privacyUnknown: !event,
             // The space's owner organised it: theirs if they use Zack.
             organizer: { email: user.email },
             documents,
@@ -269,7 +255,13 @@ async function stillConnected(
   return !!row;
 }
 
-/** Upcoming meetings of people who use Zack, for briefings and auto-notes. */
+/**
+ * Transcript and Gemini notes on by default for the spaces of tomorrow's
+ * meetings that people who use Zack organise (also for recurring meetings
+ * created before the admin setting). Each space is changed once; nothing
+ * about the meeting is stored. The connection is checked again right before
+ * Google is changed and before the space is recorded.
+ */
 async function syncCalendars(
   env: MeetingEnv,
   api: GoogleApi,
@@ -286,60 +278,40 @@ async function syncCalendars(
     .leftJoin(s.user, eq(s.user.id, s.actor.userId))
     .where(and(eq(s.actor.kind, "human"), isNull(s.actor.disabledAt)));
   const to = new Date(env.now.getTime() + 24 * 3_600_000).toISOString();
+  const live = () => stillConnected(env, connectionId, generation);
   for (const user of users) {
     const actor = actors.find((row) => row.email === user.email);
     if (!actor) continue;
     const events = await api.events(user.email, env.now.toISOString(), to);
     for (const event of events) {
-      const startsAt = event.start?.dateTime;
       const code = event.conferenceData?.conferenceId;
-      if (!startsAt || event.status === "cancelled" || !code) continue;
-      const values = {
-        title: (event.summary ?? "Meeting").slice(0, 200),
-        startsAt,
-        seriesKey: code,
-        organizer: !!event.organizer?.self,
-        attendees: (event.attendees ?? [])
-          .filter((attendee) => attendee.email && !attendee.resource)
-          .map((attendee) => ({
-            email: attendee.email?.toLowerCase() ?? "",
-            ...(attendee.displayName ? { name: attendee.displayName } : {}),
-          })),
-      };
-      // Written only while the connection this sync read with holds: a
-      // disconnect waits for the write, or the write sees it and stops.
-      const row = await writeTransaction(env.db, async (db) => {
-        const [live] = await db
+      if (!code || event.status === "cancelled" || !event.organizer?.self)
+        continue;
+      const [done] = await env.db
+        .select({ id: s.meetSpace.id })
+        .from(s.meetSpace)
+        .where(eq(s.meetSpace.code, code));
+      if (done) continue;
+      if (!(await live())) return;
+      const changed = await api
+        .prepareSpace(user.email, code, live)
+        .then(() => true)
+        .catch(() => false);
+      if (!changed) continue;
+      const recorded = await writeTransaction(env.db, async (db) => {
+        const [held] = await db
           .select({ id: s.meetingConnection.id })
           .from(s.meetingConnection)
           .where(current(connectionId, generation))
           .for("share");
-        if (!live) return undefined;
-        const [written] = await db
-          .insert(s.calendarEvent)
-          .values({ externalId: event.id, actorId: actor.id, ...values })
-          .onConflictDoUpdate({
-            target: [s.calendarEvent.externalId, s.calendarEvent.actorId],
-            set: values,
-          })
-          .returning();
-        return written;
+        if (!held) return false;
+        await db
+          .insert(s.meetSpace)
+          .values({ code, actorId: actor.id })
+          .onConflictDoNothing();
+        return true;
       });
-      // Disconnected meanwhile: nothing more is written or changed at Google.
-      if (!row) return;
-      // Transcript and Gemini notes on by default for the organizer's space,
-      // also for recurring meetings created before the admin setting.
-      if (
-        row.organizer &&
-        !row.prepared &&
-        (await stillConnected(env, connectionId, generation))
-      ) {
-        await api.prepareSpace(user.email, code).catch(() => undefined);
-        await env.db
-          .update(s.calendarEvent)
-          .set({ prepared: true })
-          .where(eq(s.calendarEvent.id, row.id));
-      }
+      if (!recorded) return;
     }
   }
 }

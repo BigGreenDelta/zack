@@ -970,6 +970,7 @@ const historyList = defineOp({
                     and(
                       eq(cursor.id, before),
                       visibleRequestEvent(ctx, cursor.changes),
+                      eventVisible(ctx.actor.ownerId ?? ctx.actor.id, cursor),
                     ),
                   )})`
             : undefined,

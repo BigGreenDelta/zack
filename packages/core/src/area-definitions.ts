@@ -185,7 +185,7 @@ export const areaEntities = {
     "meeting_series",
     "meeting_connection",
     "meeting_setting",
-    "calendar_event",
+    "meet_space",
   ],
   hub: [],
   profile: [],

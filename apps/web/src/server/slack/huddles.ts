@@ -54,8 +54,6 @@ export type HuddleSharePayload = {
 
 /** How long Zack looks for the notes canvas after a huddle ends. */
 const notesWindowSeconds = 30 * 60;
-const nudge =
-  "Zack wertet dieses Huddle aus, wenn KI-Notizen laufen: im Huddle „KI-Notizen“ starten. Für jedes Huddle hier: Kanalname → Einstellungen → „KI-Notizen für jedes Huddle automatisch starten“.";
 
 export const isCanvas = (file: { filetype?: unknown; pretty_type?: unknown }) =>
   file.filetype === "canvas" ||
@@ -177,10 +175,7 @@ export async function runHuddle(
   const room = payload.room ?? (known?.meta.room as HuddleRoom | undefined);
   if (!room) return;
   try {
-    if (!room.has_ended) {
-      await nudgeCreator(runtime, client, payload.channel, room);
-      return;
-    }
+    if (!room.has_ended) return;
     const replies = await client
       .thread(payload.channel, payload.root)
       .catch(() => []);
@@ -209,7 +204,7 @@ export async function runHuddle(
       {
         provider: "slack",
         externalId,
-        series: { key: payload.channel, title },
+        series: { key: payload.channel },
         title,
         startedAt: new Date((room.date_start ?? ended) * 1000).toISOString(),
         endedAt: new Date(ended * 1000).toISOString(),
@@ -239,40 +234,6 @@ export async function runHuddle(
     if (!problem) throw error;
     await report(runtime, problem);
   }
-}
-
-/**
- * A short hint to whoever started a huddle, only when this channel's last
- * huddle came without notes (or this is the first one Zack sees).
- */
-async function nudgeCreator(
-  runtime: Runtime,
-  client: SlackClient,
-  channel: string,
-  room: HuddleRoom,
-) {
-  if (!room.created_by) return;
-  const [series] = await runtime.db
-    .select({ id: schema.meetingSeries.id })
-    .from(schema.meetingSeries)
-    .where(
-      and(
-        eq(schema.meetingSeries.provider, "slack"),
-        eq(schema.meetingSeries.key, channel),
-      ),
-    );
-  const [last] = series
-    ? await runtime.db
-        .select({ state: schema.meeting.state })
-        .from(schema.meeting)
-        .where(eq(schema.meeting.seriesId, series.id))
-        .orderBy(desc(schema.meeting.startedAt))
-        .limit(1)
-    : [];
-  if (last && last.state !== "empty") return;
-  await client
-    .ephemeral({ channel, user: room.created_by, text: nudge })
-    .catch(() => undefined);
 }
 
 /**
@@ -341,8 +302,7 @@ export async function runHuddleShare(
         meta: { channel: payload.channel },
       },
     );
-    await reply(
-      `Danke, ich werte „${title}“ aus. Die Karte kommt gleich in deine Zack-Inbox.`,
-    );
+    // The same words for everyone, whatever became of the canvas.
+    await reply("Danke, ist angekommen.");
   }
 }
