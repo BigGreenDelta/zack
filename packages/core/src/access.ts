@@ -79,8 +79,11 @@ export function permits(
 }
 
 /**
- * Operations only a signed-in person in the browser can use (the approval
- * page). Agents' tool lists and catalogs leave them out.
+ * Operations only the signed-in app can use: the web app on a browser session,
+ * or the desktop app on its app session (`ctx.app`), never a token a person
+ * handed out or an agent. An app session carries a personal token's rights
+ * plus these three, never on the MCP endpoints. Agents' tool lists and
+ * catalogs leave them out.
  */
 export const browserOnly: ReadonlySet<string> = new Set([
   "connection.request",

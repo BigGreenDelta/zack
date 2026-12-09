@@ -42,6 +42,7 @@ import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { keyOps } from "./keys.ts";
+import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
 import { currentWriter, peopleOps } from "./people.ts";
@@ -108,6 +109,7 @@ export const operations = [
   ...keyOps,
   getSecret,
   revokeSecret,
+  ...meetingOps,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];

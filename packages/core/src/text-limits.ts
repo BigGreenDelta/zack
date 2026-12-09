@@ -62,6 +62,8 @@ export const fieldLimits = {
   requestReturnReason: 300,
   requestStopReason: 240,
   historyQuery: 160,
+  /** Words to find in meetings' transcripts, notes and summaries. */
+  meetingQuery: 200,
   sourceInstruction: 4000,
 } as const;
 

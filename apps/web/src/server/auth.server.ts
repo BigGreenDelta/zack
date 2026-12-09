@@ -18,6 +18,7 @@ import {
   grantDigest,
   invited,
   loginRemoved,
+  mintAppSession,
   OpError,
   peekInvitation,
   provisionActor,
@@ -198,6 +199,22 @@ async function rememberRequest(
   });
 }
 
+/**
+ * The header by which the desktop app marks its own email-code sign-in. The
+ * value names the device, URL-encoded.
+ */
+export const appDeviceHeader = "x-zack-app-device";
+
+function appDevice(headers: Headers | undefined) {
+  const value = headers?.get(appDeviceHeader);
+  if (value == null) return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** The address a device request waits for, if a sign-in holds it. */
 export async function deviceHolder(db: Db, userCode: string) {
   const [held] = await db
@@ -319,6 +336,27 @@ function createAuth(
     logger: { disabled: true },
     hooks: {
       after: createAuthMiddleware(async (ctx) => {
+        // The desktop app's own code sign-in ends in an app session, never
+        // a cookie: the session Better Auth just issued is gone before the
+        // response, its cookie too. No other sign-in can mint one.
+        const device =
+          ctx.path === "/sign-in/email-otp"
+            ? appDevice(ctx.request?.headers ?? ctx.headers)
+            : null;
+        const signed = ctx.context.newSession;
+        if (device !== null && signed) {
+          await ctx.context.internalAdapter.deleteSession(signed.session.token);
+          ctx.context.responseHeaders?.delete("set-cookie");
+          const app = await mintAppSession(db, signed.user.id, device).catch(
+            (error: unknown) => {
+              if (!(error instanceof OpError)) throw error;
+              throw new APIError("FORBIDDEN", {
+                message: "Diese Adresse darf sich nicht anmelden.",
+              });
+            },
+          );
+          return ctx.json({ appSession: app });
+        }
         // Remember where a device request came from, for the consent page.
         if (ctx.path !== "/device/code") return;
         const returned = ctx.context.returned as { user_code?: unknown } | null;

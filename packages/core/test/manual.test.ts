@@ -179,6 +179,14 @@ describe("the manual", () => {
       if (!on.includes("time"))
         expect(manual).not.toMatch(/zack time\b(?!line)/);
       if (!on.includes("ideas")) expect(manual).not.toContain("zack idea");
+      // Recorded meetings are the owner's to accept, never an agent's to file.
+      if (on.includes("meetings")) {
+        expect(manual).toContain("its owner accepts what comes of it");
+        expect(manual).toContain("Other notes give one timeline entry");
+      } else {
+        expect(manual).not.toContain("huddle");
+        expect(manual).toContain("A meeting gives one timeline entry");
+      }
     }
     // The core of the manual is checked, not skipped.
     for (const name of [

@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
+import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
 
@@ -120,6 +121,10 @@ export async function searchPassages(
   const terms = passageTerms(input.query);
   if (!terms.length) return [];
   const vis = memoryVisibility(ctx.actor);
+  // A meeting's content stays with its owner (and the owner's agents) until
+  // it is shared: its source, and anything that points at that source.
+  const reader = ctx.actor.ownerId ?? ctx.actor.id;
+  const meetingOpen = sql`not exists (select 1 from meeting m where m.source_id = ${s.timelineEntry.sourceId} and not (m.owner_id = ${reader} or m.shared_at is not null))`;
   const de = sql`to_tsquery('german', ${terms.join(" | ")})`;
   const simple = sql`to_tsquery('simple', ${terms.map((t) => `${t}:*`).join(" | ")})`;
   const matches = (text: unknown) =>
@@ -204,6 +209,7 @@ export async function searchPassages(
         and(
           vis.canSeeProject(),
           ne(s.timelineEntry.kind, "done"),
+          meetingOpen,
           inProject,
           liveProject,
           matches(timelineText),
@@ -226,6 +232,7 @@ export async function searchPassages(
         and(
           vis.canSeeProject(),
           ne(s.source.status, "failed"),
+          sourceVisible(reader),
           inProject,
           liveProject,
           matches(sourceText),

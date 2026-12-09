@@ -216,6 +216,72 @@ describe("passages in search", () => {
     }
   });
 
+  it("gives a private meeting's passage to its owner and their agent only", async () => {
+    const db = database.db;
+    const users = await db
+      .insert(schema.user)
+      .values([
+        { id: "map-nela", name: "Nela Test", email: "nela@map.test" },
+        { id: "map-jon", name: "Jon Test", email: "jon@map.test" },
+      ])
+      .returning();
+    const [nela, jon] = await Promise.all(
+      users.map((user) => provisionActor(db, user)),
+    );
+    await callOp(ctx(nela), "agent.create", { handle: "nela-agent" });
+    const [nelasAgent] = await db
+      .select()
+      .from(schema.actor)
+      .where(eq(schema.actor.handle, "nela-agent"));
+    const [source] = await db
+      .insert(schema.source)
+      .values({
+        kind: "transcript",
+        title: "Einzelgespräch",
+        text: "Nela: Die Zimtglanz-Glasur bekommt Moosbach erst im Herbst.",
+        occurredAt: daysAgo(1),
+        createdBy: nela.id,
+        status: "ready",
+      })
+      .returning();
+    const [meeting] = await db
+      .insert(schema.meeting)
+      .values({
+        provider: "upload",
+        externalId: "zimtglanz-1",
+        title: "Einzelgespräch",
+        startedAt: daysAgo(1),
+        ownerId: nela.id,
+        sourceId: source.id,
+      })
+      .returning();
+    // A timeline entry that points at the meeting's source stays private too.
+    await db.insert(schema.timelineEntry).values({
+      at: daysAgo(1),
+      kind: "note",
+      title: "Notiz zum Einzelgespräch",
+      body: "Zimtglanz erst im Herbst.",
+      sourceId: source.id,
+      actorId: nela.id,
+    });
+    const reaches = async (actor: Actor) =>
+      JSON.stringify(
+        (await callOp(ctx(actor), "search", { query: "Zimtglanz Herbst" }))
+          .passages,
+      ).includes("Zimtglanz");
+    expect(await reaches(nela)).toBe(true);
+    expect(await reaches(nelasAgent)).toBe(true);
+    expect(await reaches(jon)).toBe(false);
+    expect(await reaches(owner)).toBe(false); // the workspace owner
+    expect(await reaches(agent)).toBe(false); // the workspace owner's agent
+    // Shared by its owner, it is the team's.
+    await db
+      .update(schema.meeting)
+      .set({ sharedAt: daysAgo(0) })
+      .where(eq(schema.meeting.id, meeting.id));
+    expect(await reaches(jon)).toBe(true);
+  });
+
   it("answers a page's name with its first paragraph", async () => {
     const result = await callOp(ctx(agent), "search", { query: "Brennplan" });
     expect(result.passages[0]).toMatchObject({
