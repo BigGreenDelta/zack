@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::update::Status;
 
@@ -17,17 +18,17 @@ pub fn build_label() -> String {
 pub fn version_line(state: &State) -> El {
     let mut text = format!("Zack {}", build_label());
     if let Some(release) = option_env!("ZACK_DESKTOP_VERSION") {
-        text.push_str(&format!(" (Desktop {release})"));
+        text.push_str(&messages::desktop_update_desktop_version_suffix(release));
     }
     if let Some(next) = &state.update.version {
-        text.push_str(&format!(" · Update {next} wartet"));
+        text.push_str(&messages::desktop_update_update_waiting_suffix(next));
     }
     let copy = text.clone();
     row()
         .key("settings-version")
         .role("button")
         .label(&text)
-        .help("Version kopieren")
+        .help(messages::settings_version_copy())
         .focusable(true)
         .press_on_return()
         .self_center()
@@ -38,7 +39,7 @@ pub fn version_line(state: &State) -> El {
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             tx.copy(copy.clone());
-            s.notice("Version kopiert.", false);
+            s.notice(messages::settings_version_copied(), false);
         })
         .child(label(&text, META, text_3()))
 }
@@ -47,21 +48,21 @@ pub fn notice(state: &State) -> Option<El> {
     let update = &state.update;
     let mut group = overlay_sheet(col().key("desktop-update").gap(6.0).padding(10.0).radius(14.0));
     if update.version.is_some() {
-        let caption = "Update verfügbar";
+        let caption = messages::desktop_update_available();
         group = match update.status {
             Status::Ready => group.child(
                 ghost("update-restart", caption, None, State::restart_for_update)
-                    .help("Update installieren und Zack neu starten"),
+                    .help(messages::desktop_update_install_and_restart()),
             ),
             Status::Manual => group.child(
                 ghost("update-download", caption, None, State::download_page)
-                    .help("Installer öffnen"),
+                    .help(messages::desktop_update_open_installer()),
             ),
             Status::Preparing => group
                 .child(label(caption, META_STRONG, text_1()))
-                .child(label("Wird im Hintergrund geladen …", META, text_3()).role("status")),
+                .child(label(messages::desktop_update_downloading(), META, text_3()).role("status")),
             Status::Restarting => {
-                group.child(label("Zack wird aktualisiert …", META, text_1()).role("status"))
+                group.child(label(messages::desktop_update_updating(), META, text_1()).role("status"))
             }
             Status::Idle => group,
         };
@@ -71,7 +72,7 @@ pub fn notice(state: &State) -> Option<El> {
             .child(label(error, META, glut()).wrap().role("status"))
             .child(ghost(
                 "update-fallback",
-                "Download-Seite öffnen",
+                messages::desktop_update_download_page(),
                 None,
                 State::download_page,
             ));
