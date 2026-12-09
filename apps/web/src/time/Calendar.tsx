@@ -150,13 +150,6 @@ export function CalendarView({
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(0);
   const watchEscape = useDragEscape(cancel);
-  // Set after mount (and each minute) so the server render does not guess the client's clock.
-  const [now, setNow] = useState<number>();
-  useEffect(() => {
-    setNow(Date.now());
-    const tick = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(tick);
-  }, []);
   const untilNowText = t("webTime.onlyUntilNow");
   const dates = phone
     ? [day]
@@ -379,10 +372,6 @@ export function CalendarView({
     onPointerCancel: cancel,
   };
   const empty = result.data && !result.data.entries.length;
-  // The empty week's hint sits on a slot that can be logged, or not at all.
-  const hintAt = (date: CalendarDay) =>
-    Date.parse(dateTime(`${date.date}T10:00`, zone, { language }));
-  const hintLength = 90 * 60000;
   const ghostDay = dates.includes(today) ? today : dates[0];
   return (
     <div className="space-y-4">
@@ -502,20 +491,22 @@ export function CalendarView({
                       "linear-gradient(to bottom, var(--color-line) 1px, transparent 1px)",
                   }}
                 >
-                  {empty &&
-                    date.date === ghostDay &&
-                    (now === undefined || hintAt(date) + hintLength <= now) && (
-                      <div
-                        aria-hidden
-                        className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
-                        style={{
-                          top: toPixels(hintAt(date) - date.start),
-                          height: toPixels(hintLength),
-                        }}
-                      >
-                        {t("webTime.hierZiehenUmZeit")}
-                      </div>
-                    )}
+                  {empty && date.date === ghostDay && (
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
+                      style={{
+                        top: toPixels(
+                          Date.parse(
+                            dateTime(`${date.date}T10:00`, zone, { language }),
+                          ) - date.start,
+                        ),
+                        height: toPixels(90 * 60000),
+                      }}
+                    >
+                      {t("webTime.hierZiehenUmZeit")}
+                    </div>
+                  )}
                   {days.length > 1 &&
                     date.end - date.start !== 86400000 &&
                     calendarTicks(date, zone)
@@ -557,20 +548,6 @@ export function CalendarView({
                       }
                     }}
                   />
-                  {now !== undefined && now < date.end && (
-                    // After now: shaded, and a press here says why instead of drawing.
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={untilNowText}
-                      title={untilNowText}
-                      className="absolute inset-x-0 bottom-0 cursor-not-allowed border-t border-dashed border-line-strong [background-image:repeating-linear-gradient(135deg,var(--color-fill-1)_0_6px,transparent_6px_12px)]"
-                      style={{
-                        top: toPixels(Math.max(now, date.start) - date.start),
-                      }}
-                      onClick={() => toast(untilNowText)}
-                    />
-                  )}
                   {date.blocks.map((block) => {
                     const { entry } = block;
                     const prevDay = block.start > Date.parse(entry.startedAt);

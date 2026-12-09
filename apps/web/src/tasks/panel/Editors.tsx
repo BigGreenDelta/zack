@@ -22,26 +22,25 @@ export function pendingText(text: string, base: string, multiline: boolean) {
   return next;
 }
 
-/** `base`: what the server confirmed; `draft`: what is in the field;
- * `edited`: changed since `base`, the only state that is ever written. */
+/**
+ * `base`: what the server confirmed; `draft`: what is in the field. A field
+ * is clean when `draft` equals `base` and nothing is on its way; only a field
+ * that is not clean is ever written. `sent`: its own text not yet confirmed.
+ */
 type Field = {
   base: string;
   draft: string;
-  edited: boolean;
   multiline: boolean;
   error: unknown;
   save: (text: string) => Promise<unknown>;
   writing?: { text: string; done: Promise<boolean> };
   followUp?: Promise<boolean>;
+  sent?: string;
 };
 type Own = Pick<Field, "multiline" | "save">;
 /** A field with nothing of its own on the way. */
-const idle = {
-  edited: false,
-  error: null,
-  writing: undefined,
-  followUp: undefined,
-};
+const idle = { error: null, writing: undefined, followUp: undefined };
+const clean = (field: Field) => field.draft === field.base && !field.writing;
 
 /**
  * A panel's text fields and its one leave guard. One write at a time per
@@ -71,8 +70,7 @@ export function textFields(failed: (error: unknown) => void) {
     const done = field.save(text).then(
       () => {
         if (at !== generation) return false;
-        const edited = pendingText(field.draft, text, field.multiline) !== null;
-        set(field, { base: text, edited, error: null, writing: undefined });
+        set(field, { ...idle, base: text, sent: undefined });
         return true;
       },
       (error: unknown) => {
@@ -82,24 +80,28 @@ export function textFields(failed: (error: unknown) => void) {
         return false;
       },
     );
-    field.writing = { text, done };
+    Object.assign(field, { writing: { text, done }, sent: text });
     return done;
   };
   const flush = (field?: Field): Promise<boolean> => {
     if (!field) return Promise.resolve(true);
-    const text = pendingText(field.draft, field.base, field.multiline);
-    if (field.writing?.text === text) return field.writing.done;
-    if (field.writing) {
+    const pending = () => pendingText(field.draft, field.base, field.multiline);
+    const { writing } = field;
+    if (writing && writing.text === pending()) return writing.done;
+    if (writing) {
       const at = generation;
-      field.followUp ??= field.writing.done.then(() => {
+      field.followUp ??= writing.done.then((ok) => {
         field.followUp = undefined;
-        return at === generation && flush(field);
+        if (at !== generation) return false;
+        // Still the text that just got its answer: no second request for it.
+        return pending() === writing.text ? ok : flush(field);
       });
       return field.followUp;
     }
-    if (field.edited && text !== null) return write(field, text);
+    const text = pending();
+    if (text !== null) return write(field, text);
     // Nothing to write: back to what the server has (an emptied title, too).
-    if (field.edited) set(field, { ...idle, draft: field.base });
+    if (!clean(field)) set(field, { ...idle, draft: field.base });
     return Promise.resolve(true);
   };
   const ask = (reason: unknown) =>
@@ -114,7 +116,7 @@ export function textFields(failed: (error: unknown) => void) {
     changed();
   };
   const each = () => [...fields.values()];
-  const edited = () => each().some((field) => field.edited);
+  const edited = () => !each().every(clean);
   return {
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -127,14 +129,16 @@ export function textFields(failed: (error: unknown) => void) {
       fields.set(name, Object.assign(field, own));
       return fields.get(name) as Field;
     },
-    /** A value from the server: an untouched field follows it. */
+    /** A value from the server: `base` follows it; a clean draft too. */
     receive(name: string, value: string) {
       const field = fields.get(name);
-      if (field && !field.edited && field.draft !== value)
-        set(field, { base: value, draft: value });
+      // Its own write, shown before the server confirmed it, is not news.
+      if (!field || value === field.base || value === field.sent) return;
+      const draft = field.draft === field.base ? value : field.draft;
+      set(field, { base: value, draft });
     },
     type: (name: string, draft: string) =>
-      set(fields.get(name) as Field, { draft, edited: true, error: null }),
+      set(fields.get(name) as Field, { draft, error: null }),
     flush: (name: string) => flush(fields.get(name)),
     edited,
     /** True keeps the panel open. */
@@ -144,7 +148,10 @@ export function textFields(failed: (error: unknown) => void) {
       // Still waiting for the server: ask now, nobody waits behind it.
       if (waiting || asking) return ask(null);
       waiting = true;
-      const saved = (await Promise.all(each().map(flush))).every(Boolean);
+      // Decided when letting go: text typed while waiting is saved, too.
+      let saved = true;
+      while (saved && mine === attempt && edited())
+        saved = (await Promise.all(each().map(flush))).every(Boolean);
       waiting = false;
       if (mine !== attempt) return true; // a later attempt asked: its answer counts
       return saved ? false : ask(each().find((field) => field.error)?.error);
@@ -153,7 +160,8 @@ export function textFields(failed: (error: unknown) => void) {
     stay: () => answer(true),
     discard() {
       generation++;
-      for (const field of each()) set(field, { ...idle, draft: field.base });
+      for (const field of each())
+        set(field, { ...idle, draft: field.base, sent: undefined });
       answer(false);
     },
   };
@@ -253,8 +261,6 @@ export function InlineText({
   const field = fields.field(name, value, { multiline, save: onSave });
   useSyncExternalStore(fields.subscribe, fields.version, fields.version);
   useEffect(() => fields.receive(name, value), [fields, name, value]);
-  // Torn down without the guard (a route gone): what was typed is saved once.
-  useEffect(() => () => void fields.flush(name), [fields, name]);
   const input = useRef<HTMLTextAreaElement>(null);
 
   const leave = async () => {

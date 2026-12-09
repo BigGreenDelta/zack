@@ -38,9 +38,12 @@ export function watchDragEscape(
       target.releasePointerCapture(pointerId);
     onCancel();
   });
-  // A click without a pointer id (older browsers) counts as this pointer's.
-  const ours = (event: Event) =>
-    ((event as PointerEvent).pointerId ?? pointerId) === pointerId;
+  // A click without a pointer id (older browsers) counts as this pointer's,
+  // unless the keyboard made it (detail 0).
+  const ours = (event: Event) => {
+    const { pointerId: id, detail } = event as PointerEvent;
+    return id === pointerId || (id === undefined && detail !== 0);
+  };
   const release = (event: Event) => {
     if (!ours(event)) return;
     stop();

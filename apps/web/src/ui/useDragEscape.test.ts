@@ -71,6 +71,7 @@ describe("watchDragEscape", () => {
     expect(view.send("click", { pointerId: -1 }).prevented).toBeUndefined(); // keyboard
     view.send("pointerup", { pointerId: 7 });
     expect(view.send("click", { pointerId: 9 }).prevented).toBeUndefined(); // another pointer
+    expect(view.send("click", { detail: 0 }).prevented).toBeUndefined(); // Enter, no pointer id
     expect(view.send("click", { pointerId: 7 }).prevented).toBe(true);
     expect(view.send("click", { pointerId: 7 }).prevented).toBeUndefined();
     expect(view.listeners).toEqual([]);
