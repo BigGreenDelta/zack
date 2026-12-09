@@ -3,10 +3,15 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gt,
+  inArray,
   isNull,
+  ne,
   notExists,
+  notInArray,
   or,
+  type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { isAreaOn } from "./areas.ts";
@@ -15,14 +20,19 @@ import {
   actor,
   agentRun,
   agentSignal,
-  type event,
+  event,
+  type HandoffTurn,
+  keyBundle,
+  keyLease,
   request,
   runSignalReceipt,
   sessionSignal,
   task,
+  taskLink,
+  worker,
 } from "./db/schema.ts";
-
 import { renderRequestCopy } from "./inbox-copy.ts";
+import { isPersonal, keyRef } from "./ops/key-bundles.ts";
 import { keyRequesterStatus } from "./ops/key-reviews.ts";
 import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
@@ -78,6 +88,21 @@ export function unreadRequestFollowUps(
     .orderBy(asc(agentSignal.cursor));
 }
 
+/** An explicitly addressed signal may only enter a managed run on that machine. */
+export function managedSignalMachine(db: Db, workerId: string | SQLWrapper) {
+  return or(
+    isNull(agentSignal.machine),
+    exists(
+      db
+        .select({ id: worker.id })
+        .from(worker)
+        .where(
+          and(eq(worker.id, workerId), eq(worker.machine, agentSignal.machine)),
+        ),
+    ),
+  );
+}
+
 export async function wakeTaskSession(
   db: Db,
   run: typeof agentRun.$inferSelect,
@@ -121,6 +146,7 @@ export async function wakeTaskSession(
       and(
         eq(agentSignal.agentId, run.agentId),
         eq(agentSignal.taskId, run.taskId),
+        managedSignalMachine(db, run.workerId),
         gt(agentSignal.cursor, run.listenAfter),
         notExists(receipts),
         notExists(
@@ -185,7 +211,7 @@ export async function wakeTaskSession(
         : "";
     const outcome =
       signal.kind === "request_follow_up"
-        ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
+        ? `A follow-up was recorded on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
         : (keys?.summary ?? `${signal.message}${details}`);
     await db
       .update(agentRun)
@@ -200,52 +226,166 @@ export async function wakeTaskSession(
   }
 }
 
+/** Agent-caused signals in a row on one task stop here (see agentSignal.hop). */
+export const signalHopCap = 8;
+
+const shortText = (value: unknown, max = 300) => {
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+
+/**
+ * Who waits on a stored key: agents with an open key request for its
+ * collection or its name, the assignees of the tasks those requests were
+ * filed for, and agents with an open credential hand-over naming the key.
+ * Read from stored rows only, never from free text.
+ */
+async function keyWaiters(db: Db, row: Record<string, unknown>, at: string) {
+  const [bundle] = await db
+    .select()
+    .from(keyBundle)
+    .where(eq(keyBundle.id, String(row.bundleId)));
+  if (!bundle) return null;
+  const name = String(row.name);
+  const ref = keyRef(bundle, name);
+  // A personal collection's names are its person's: only their own agents hear.
+  const personal = isPersonal(bundle);
+  const leases = await db
+    .select({ lease: keyLease, assignee: task.assigneeId })
+    .from(keyLease)
+    .leftJoin(task, sql`${task.id}::text = ${keyLease.context}->>'taskId'`)
+    .where(
+      and(
+        isNull(keyLease.revokedAt),
+        ne(keyLease.stage, "refused"),
+        sql`not (${keyLease.context} ? 'withdrawn')`,
+        sql`coalesce(${keyLease.expiresAt}, (${keyLease.context}->>'deadline')::timestamptz) > ${at}::timestamptz`,
+        or(
+          eq(keyLease.bundleId, bundle.id),
+          sql`${keyLease.requested} @> array[${name}]::text[]`,
+        ),
+        personal ? eq(keyLease.personId, bundle.ownerId) : undefined,
+      ),
+    );
+  const handoffs = await db
+    .select({
+      id: request.id,
+      requesterId: request.requesterId,
+      taskId: request.taskId,
+    })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.requesterId))
+    .where(
+      and(
+        sql`${request.handoff}->>'key' in (${name}, ${ref})`,
+        isNull(request.answeredAt),
+        isNull(request.stoppedAt),
+        isNull(request.fallbackAt),
+        gt(request.deadline, at),
+        personal ? eq(actor.ownerId, bundle.ownerId) : undefined,
+      ),
+    );
+  return { ref, leases, handoffs };
+}
+
 /** Project addressed facts inside the audit transaction, while the assignee is known. */
 export async function addressAgentChanges(
   db: Db,
   entry: typeof event.$inferSelect,
 ) {
   const relevant = entry.changes.filter(
-    (c) => ["request", "task", "comment"].includes(c.entity) && c.after,
+    (c) =>
+      ["request", "task", "comment", "key_version"].includes(c.entity) &&
+      c.after,
   );
   if (!relevant.length) return;
-  const sender =
-    entry.actorId &&
-    (await db.query.actor.findFirst({
-      where: eq(actor.id, entry.actorId),
-      columns: { kind: true },
-    }));
-  const signals = new Map<string, typeof agentSignal.$inferInsert>();
+  const sender = entry.actorId
+    ? await db.query.actor.findFirst({
+        where: eq(actor.id, entry.actorId),
+        columns: { kind: true, handle: true, ownerId: true },
+      })
+    : undefined;
+  const by = sender ? `@${sender.handle}` : "Zack";
+  const agentSender = sender && sender.kind === "agent";
+  type Signal = typeof agentSignal.$inferInsert & { chain?: string };
+  const signals = new Map<string, Signal>();
+  /**
+   * One signal per receiver per cause: the first fact recorded for a cause
+   * wins. `chain` names the task an agent acted on; agent-caused signals in
+   * a row on it count hops and stop at the cap.
+   */
   function add(
     agentId: unknown,
     taskId: unknown,
     requestId: string | null,
     kind: string,
     message: string,
-    options: { batchKey?: string; outcomeText?: string } = {},
+    options: {
+      batchKey?: string;
+      cause?: string;
+      outcomeText?: string;
+      machine?: string | null;
+      chain?: string;
+    } = {},
   ) {
     if (
       typeof agentId !== "string" ||
-      (agentId === entry.actorId && kind !== "outcome")
+      // An agent hears about its own act only as an outcome, or when the
+      // act was addressed to its session on another machine.
+      (agentId === entry.actorId && kind !== "outcome" && !options.machine)
     )
       return;
-    const signal = {
+    const signal: Signal = {
       agentId,
       taskId: typeof taskId === "string" ? taskId : null,
       requestId,
-      kind,
       actorId: entry.actorId,
+      kind,
       message: wakeText(message),
       outcomeText: options.outcomeText,
+      machine: options.machine ?? null,
+      chain: options.chain,
     };
-    signals.set(options.batchKey ?? JSON.stringify(signal), signal);
+    const key = options.batchKey
+      ? `${agentId}|${options.batchKey}`
+      : options.cause
+        ? `${agentId}|${options.cause}`
+        : JSON.stringify(signal);
+    if (!signals.has(key)) signals.set(key, signal);
   }
   for (const change of relevant) {
     const row = change.after;
     if (!row) continue;
     const before = change.before;
     if (change.entity === "request") {
+      const machine = (row.handoff as { machine?: string } | null)?.machine;
+      const fromMachine = (row.handoff as { fromMachine?: string } | null)
+        ?.fromMachine;
       const withdrawn = row.stoppedAt && !before?.stoppedAt && !row.answeredAt;
+      const thread = (row.handoff as { thread?: HandoffTurn[] } | null)?.thread;
+      const settled =
+        entry.op === "request.answer" &&
+        row.answeredAt !== before?.answeredAt &&
+        thread?.at(-1)?.final
+          ? thread.at(-1)
+          : undefined;
+      // The asker or an owner settled the thread: the receiver stops.
+      if (
+        settled &&
+        settled.side !== "receiver" &&
+        row.targetId &&
+        ["once", "standing", "preset"].includes(String(row.decision))
+      )
+        add(
+          row.targetId,
+          row.taskId,
+          change.id,
+          "settled",
+          `@${settled.by} settled request ${change.id}: ${settled.text.slice(0, 300)} · no more work is needed`,
+          { machine },
+        );
       if (
         withdrawn &&
         before?.targetId &&
@@ -257,12 +397,15 @@ export async function addressAgentChanges(
           change.id,
           "withdrawn",
           "Handoff withdrawn. No work is needed.",
+          { machine },
         );
+      // The asker's own final reply needs no outcome back to itself.
       if (
-        (row.answeredAt !== before?.answeredAt && row.answeredAt) ||
-        (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
-        (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
-        entry.op === "request.return"
+        settled?.side !== "asker" &&
+        ((row.answeredAt !== before?.answeredAt && row.answeredAt) ||
+          (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
+          (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
+          entry.op === "request.return")
       ) {
         const batch = keyReviewBatch(row.approval);
         if (batch && typeof row.requesterId === "string") {
@@ -315,6 +458,7 @@ export async function addressAgentChanges(
                     ),
                   )
                 : undefined,
+              machine: fromMachine,
             },
           );
         }
@@ -330,6 +474,7 @@ export async function addressAgentChanges(
           change.id,
           "handoff",
           "Handoff released · read request.list",
+          { machine },
         );
     } else if (change.entity === "task") {
       if (row.assignmentTakenAt && !before?.assignmentTakenAt)
@@ -348,6 +493,43 @@ export async function addressAgentChanges(
           "assignment",
           "Assigned · read task.get and the Stand",
         );
+      const cause = `task:${change.id}`;
+      const closed =
+        before &&
+        before.status !== row.status &&
+        (row.status === "done" || row.status === "trash");
+      if (closed) {
+        // Everyone whose open task this one blocks hears it, once.
+        const waiting = await db
+          .select({ id: task.id, num: task.num, assigneeId: task.assigneeId })
+          .from(taskLink)
+          .innerJoin(task, eq(task.id, taskLink.toId))
+          .where(
+            and(
+              eq(taskLink.fromId, change.id),
+              eq(taskLink.kind, "blocks"),
+              notInArray(task.status, ["done", "trash"]),
+            ),
+          )
+          .orderBy(asc(task.num));
+        const byAssignee = new Map<string, typeof waiting>();
+        for (const item of waiting)
+          if (item.assigneeId)
+            byAssignee.set(item.assigneeId, [
+              ...(byAssignee.get(item.assigneeId) ?? []),
+              item,
+            ]);
+        for (const [assigneeId, items] of byAssignee)
+          add(
+            assigneeId,
+            items[0].id,
+            null,
+            "blocker",
+            `Z-${row.num} moved to ${row.status} by ${by}; it blocks your ${items.map((item) => `Z-${item.num}`).join(", ")} · read task.get Z-${items[0].num}`,
+            { cause, chain: change.id },
+          );
+      }
+      const message = `${entry.op} · ${JSON.stringify({ status: row.status, blocker: row.blocker, answer: row.selections ?? row.answer, assigneeId: row.assigneeId })} · read task.get`;
       if (
         sender &&
         sender.kind === "human" &&
@@ -358,26 +540,74 @@ export async function addressAgentChanges(
             JSON.stringify(before[field]) !== JSON.stringify(row[field]),
         )
       ) {
-        const message = `${entry.op} · ${JSON.stringify({ status: row.status, blocker: row.blocker, answer: row.selections ?? row.answer, assigneeId: row.assigneeId })} · read task.get`;
         for (const recipient of [
           before.assigneeId,
           row.assigneeId,
           row.creatorId,
           row.askedBy,
         ])
-          add(recipient, change.id, null, "task", message);
+          add(recipient, change.id, null, "task", message, { cause });
+      } else if (closed && agentSender)
+        // Another agent closed it: its creator and asker hear, not its actor.
+        for (const recipient of [row.creatorId, row.askedBy])
+          add(recipient, change.id, null, "task", message, {
+            cause,
+            chain: change.id,
+          });
+    } else if (change.entity === "key_version") {
+      if (before) continue;
+      const waiters = await keyWaiters(db, row, entry.at);
+      if (!waiters) continue;
+      const cause = `key:${waiters.ref}`;
+      const message = `${waiters.ref} stored (version ${row.version}) by ${by}`;
+      for (const { lease, assignee } of waiters.leases) {
+        const text = `${message} · read key.status ${lease.batchId}`;
+        add(lease.requesterId, lease.context.taskId, null, "key", text, {
+          cause,
+        });
+        add(assignee, lease.context.taskId, null, "key", text, { cause });
       }
+      for (const item of waiters.handoffs)
+        add(
+          item.requesterId,
+          item.taskId,
+          item.id,
+          "key",
+          `${message} · your hand-over ${item.id} asked for it · read key.get ${waiters.ref}`,
+          { cause },
+        );
     } else if (
       !before &&
       sender &&
-      sender.kind === "human" &&
-      typeof row.taskId === "string"
+      typeof row.taskId === "string" &&
+      (sender.kind === "human" ||
+        row.kind === "comment" ||
+        row.kind === "blocker")
     ) {
       const linked = await db.query.task.findFirst({
         where: eq(task.id, row.taskId),
-        columns: { assigneeId: true, creatorId: true },
+        columns: { assigneeId: true, creatorId: true, num: true },
       });
-      if (entry.op === "task.decline") {
+      const cause = `comment:${change.id}`;
+      const chain = row.taskId;
+      // Mentions are stored as Inbox rows for the mentioned actor in the
+      // same write; the mentioned agent hears it, whoever wrote it.
+      for (const mention of entry.changes)
+        if (
+          mention.entity === "inbox_item" &&
+          !mention.before &&
+          mention.after?.kind === "mention" &&
+          mention.after.commentId === change.id
+        )
+          add(
+            mention.after.actorId,
+            row.taskId,
+            null,
+            "mention",
+            `${by} mentioned you on Z-${linked?.num}: ${shortText(row.body)} · read comment.list Z-${linked?.num}`,
+            { cause, chain },
+          );
+      if (entry.op === "task.decline" && sender.kind === "human") {
         const assignment = relevant.find(
           (c) => c.entity === "task" && c.id === row.taskId,
         );
@@ -394,15 +624,36 @@ export async function addressAgentChanges(
         null,
         "task",
         `${entry.op} · ${String(row.body).slice(0, 500)} · read comment.list`,
+        { cause, chain },
       );
     }
   }
-  for (const signal of signals.values()) {
+  const capped: Signal[] = [];
+  for (const { chain, ...signal } of signals.values()) {
     const agent = await db.query.actor.findFirst({
       where: and(eq(actor.id, signal.agentId), eq(actor.kind, "agent")),
-      columns: { id: true },
+      columns: { id: true, ownerId: true },
     });
     if (!agent) continue;
+    if (chain && agentSender && entry.actorId) {
+      // The acting agent's latest signal on this task: its hop plus one.
+      const [last] = await db
+        .select({ hop: agentSignal.hop })
+        .from(agentSignal)
+        .where(
+          and(
+            eq(agentSignal.agentId, entry.actorId),
+            eq(agentSignal.taskId, chain),
+          ),
+        )
+        .orderBy(desc(agentSignal.cursor))
+        .limit(1);
+      signal.hop = (last?.hop ?? 0) + 1;
+      if (signal.hop > signalHopCap || (await chainStopped(db, chain))) {
+        capped.push({ ...signal, chain, ownerId: agent.ownerId } as Signal);
+        continue;
+      }
+    }
     await db.insert(agentSignal).values(signal);
     if (
       (signal.kind === "task" || signal.kind === "outcome") &&
@@ -419,4 +670,90 @@ export async function addressAgentChanges(
       if (run) await wakeTaskSession(db, run, new Date(entry.at));
     }
   }
+  if (capped.length) await recordCappedChain(db, entry, capped, sender);
+}
+
+/**
+ * One line in the owners' history when a chain of agent-caused signals hit
+ * the cap, once per chain: a person's next act on the task starts a new one.
+ */
+/** The latest time a person acted on the task, or did anything on it. */
+async function lastPersonAct(db: Db, chain: string) {
+  const [last] = await db
+    .select({ at: event.at })
+    .from(event)
+    .innerJoin(actor, eq(actor.id, event.actorId))
+    .where(
+      and(
+        eq(actor.kind, "human"),
+        or(
+          eq(event.entityId, chain),
+          sql`${event.after}->>'taskId' = ${chain}`,
+        ),
+      ),
+    )
+    .orderBy(desc(event.at))
+    .limit(1);
+  return last?.at;
+}
+
+/** A chain once capped stays stopped until a person acts on the task. */
+async function chainStopped(db: Db, chain: string) {
+  const since = await lastPersonAct(db, chain);
+  const [stopped] = await db
+    .select({ id: event.id })
+    .from(event)
+    .where(
+      and(
+        eq(event.op, "signal.capped"),
+        eq(event.entityId, chain),
+        since ? gt(event.at, since) : undefined,
+      ),
+    )
+    .limit(1);
+  return !!stopped;
+}
+
+async function recordCappedChain(
+  db: Db,
+  entry: typeof event.$inferSelect,
+  capped: (typeof agentSignal.$inferInsert & {
+    chain?: string;
+    ownerId?: string | null;
+  })[],
+  sender: { handle: string; ownerId: string | null } | undefined,
+) {
+  const chain = capped[0].chain;
+  if (!chain || (await chainStopped(db, chain))) return;
+  const linked = await db.query.task.findFirst({
+    where: eq(task.id, chain),
+    columns: { num: true },
+  });
+  const receivers = await db
+    .select({ handle: actor.handle })
+    .from(actor)
+    .where(
+      inArray(
+        actor.id,
+        capped.map((signal) => signal.agentId),
+      ),
+    );
+  const owners = [
+    ...new Set(
+      [...capped.map((signal) => signal.ownerId), sender?.ownerId].filter(
+        (id): id is string => typeof id === "string",
+      ),
+    ),
+  ];
+  await db.insert(event).values({
+    at: entry.at,
+    actorId: entry.actorId,
+    via: entry.via,
+    op: "signal.capped",
+    entity: "task",
+    entityId: chain,
+    changes: [],
+    summary: `Stopped a chain of ${signalHopCap} agent-caused signals on Z-${linked?.num}: ${sender ? `@${sender.handle}` : "An agent"} would have woken ${receivers.map((r) => `@${r.handle}`).join(", ")} again. A person's next comment or change on the task starts a new chain.`,
+    audience: owners,
+  });
 }

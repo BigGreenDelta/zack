@@ -40,6 +40,7 @@ import {
   recordExtension,
   sameNames,
 } from "./key-extensions.ts";
+import { relatedKeyActivity, relatedSummary } from "./key-related.ts";
 import { endKeyGrant } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
@@ -736,6 +737,20 @@ export const ask = defineOp({
       });
     }
     await advance(ctx, batchId, ctx.actor);
-    return status(ctx, batchId);
+    const result = await status(ctx, batchId);
+    const related = await relatedKeyActivity(
+      ctx,
+      [...selected].flatMap(([bundle, keys]) =>
+        [...keys].map((name) => ({ bundleId: bundle.id, name })),
+      ),
+      { exceptBatch: batchId },
+    );
+    return related
+      ? {
+          ...result,
+          related,
+          summary: `${result.summary} ${relatedSummary(related, batchId)}`,
+        }
+      : result;
   },
 });

@@ -17,6 +17,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
+import { managedSignalMachine } from "../agent-signals.ts";
 import { readAreas } from "../areas.ts";
 import { visibleRequest } from "../db/record-areas.ts";
 import {
@@ -34,6 +35,7 @@ import {
   worker,
 } from "../db/schema.ts";
 import { forbidden, found } from "../errors.ts";
+import { currentMachine } from "./agent-machines.ts";
 import { defineOp } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import { authorizedRelease } from "./handoff-consent.ts";
@@ -97,6 +99,7 @@ export const receiveSessionSignals = defineOp({
       "Session",
     );
     const session = target.id;
+    const machine = listener ? await currentMachine(ctx) : target.machine;
     const start = mode === "start";
     const [connection] = await ctx.db
       .select()
@@ -144,6 +147,10 @@ export const receiveSessionSignals = defineOp({
       task === undefined ? undefined : (await getTask(ctx, task)).id;
     const visible = visibleRequest(await readAreas(ctx.db));
     const match = and(
+      or(
+        isNull(agentSignal.machine),
+        machine ? eq(agentSignal.machine, machine) : undefined,
+      ),
       mode !== "wait" ? gt(agentSignal.cursor, ctx.actor.wakeAfter) : undefined,
       notExists(
         ctx.db
@@ -153,6 +160,7 @@ export const receiveSessionSignals = defineOp({
             and(
               eq(agentRun.agentId, ctx.actor.id),
               eq(agentRun.taskId, agentSignal.taskId),
+              managedSignalMachine(ctx.db, agentRun.workerId),
               eq(agentSignal.kind, "task"),
               gt(agentSignal.cursor, agentRun.listenAfter),
               isNull(agentRun.endedAt),
@@ -185,6 +193,9 @@ export const receiveSessionSignals = defineOp({
           .where(
             and(
               eq(requestRow.id, agentSignal.requestId),
+              inArray(agentSignal.kind, ["request_follow_up", "outcome"]),
+              managedSignalMachine(ctx.db, agentRun.workerId),
+              isNull(agentRun.endedAt),
               eq(agentRun.agentId, ctx.actor.id),
             ),
           ),
@@ -295,6 +306,7 @@ export const receiveSessionSignals = defineOp({
     const bindings = await ctx.db
       .select({
         subject: sessionSubject.subject,
+        machine: harnessSession.machine,
         sessionId: sessionSubject.sessionId,
         state: harnessSession.state,
       })
@@ -349,7 +361,6 @@ export const receiveSessionSignals = defineOp({
         ),
       )
       .limit(1);
-    let hops = 0;
     const events = [];
     const batches = new Map<string | null, string>();
     let bytes = 2;
@@ -362,58 +373,45 @@ export const receiveSessionSignals = defineOp({
       previousBatch,
       keyBatch,
     } of pending) {
-      const bound =
+      const binding =
         map.get(signal.requestId ?? "") ??
         map.get(keyBatch) ??
         map.get(signal.taskId ?? "");
-      const origin = sessions.find((row) => row.id === bound?.sessionId);
+      const bound =
+        !signal.machine || binding?.machine === signal.machine
+          ? binding
+          : undefined;
       if (target.state === "replacing" || bound?.state === "replacing")
         continue;
-      const addressed = signal.machine
-        ? sessions.find(
-            (row) => row.machine === signal.machine && row.state === "idle",
-          )
-        : undefined;
-      if (
-        !origin &&
-        signal.machine &&
-        signal.machine !== target.machine &&
-        !listener
-      )
-        continue;
-      if (
-        listener
-          ? origin
-            ? origin.connectionId !== ctx.connectionId
-            : signal.machine &&
-              !sessions.some(
-                (row) =>
-                  row.connectionId === ctx.connectionId &&
-                  row.machine === signal.machine,
-              )
-          : (
-              origin ??
-              addressed ??
-              fallback ??
-              (mode !== "runner" ? target : undefined)
-            )?.id !== session
-      )
-        continue;
+      const origin = sessions.find((row) => row.id === bound?.sessionId);
+      if (listener) {
+        if (origin && origin.connectionId !== ctx.connectionId) continue;
+      } else {
+        const idle = signal.machine
+          ? sessions.find(
+              (row) => row.machine === signal.machine && row.state === "idle",
+            )
+          : fallback;
+        if (
+          (origin ?? idle ?? (mode !== "runner" ? target : undefined))?.id !==
+          session
+        )
+          continue;
+      }
       if (mode === "runner" && target.state === "busy") continue;
       const reason = start
         ? null
         : !enabled
           ? "Waking disabled"
-          : signal.hops >= 8
-            ? "Hop limit"
-            : daily.n >= 20
-              ? "Daily wake limit"
-              : recent
-                ? "Session wake limit"
-                : null;
+          : daily.n >= 20
+            ? "Daily wake limit"
+            : recent
+              ? "Session wake limit"
+              : null;
       const item = {
         cursor: signal.cursor,
         kind: signal.kind,
+        hop: signal.hop,
         sender,
         task: signal.taskId,
         request: signal.requestId,
@@ -461,7 +459,6 @@ export const receiveSessionSignals = defineOp({
         .values({ cursor: signal.cursor, ...receipt })
         .onConflictDoUpdate({ target: sessionSignal.cursor, set: receipt });
       if (!reason) {
-        hops = Math.max(hops, signal.hops + 1);
         events.push(item);
         bytes += size;
       }
@@ -472,11 +469,6 @@ export const receiveSessionSignals = defineOp({
         .update(sessionWake)
         .set({ status: "recovered" })
         .where(inArray(sessionWake.id, [...recovered]));
-    if (hops)
-      await ctx.db
-        .update(harnessSession)
-        .set({ hops })
-        .where(eq(harnessSession.id, session));
     return { id: batches.get(null) ?? null, events, known: true, enabled };
   },
 });

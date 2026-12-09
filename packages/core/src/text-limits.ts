@@ -60,6 +60,11 @@ export const fieldLimits = {
   timeRejectNote: 600,
   favouriteLabel: 120,
   requestReply: 240,
+  /**
+   * An agent's answer to another agent (request.deliver result, a reply in
+   * a hand-over's thread): room for a real answer with a code excerpt.
+   */
+  handoffAnswer: 4000,
   requestReturnReason: 300,
   requestStopReason: 240,
   historyQuery: 160,

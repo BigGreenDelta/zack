@@ -17,7 +17,7 @@ export const fetchKeys = defineOp({
   name: "key.fetch",
   kind: "write",
   summary:
-    "Use zack keys run <collection | collection/NAME | NAME…> -- <program> to inject approved values locally under their real names. MCP returns instructions.",
+    "Inject approved values under their real names: zack keys run <collection | NAME…> -- <program>. MCP returns instructions.",
   input: z.strictObject({
     names: z.array(requestLine(161)).min(1).max(64),
     machine: requestLine(120).optional(),

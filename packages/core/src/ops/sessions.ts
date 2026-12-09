@@ -1,6 +1,5 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "../db/index.ts";
 import {
   agentConnection,
   agentSignal,
@@ -38,11 +37,10 @@ const touch = defineOp({
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/)
       .optional(),
-    resetChain: z.boolean().optional(),
     receive: z.enum(["start", "stop"]).optional(),
     state: z.enum(["busy", "idle", "ended"]),
   }),
-  async handler(ctx, { resetChain, receive, ...input }) {
+  async handler(ctx, { receive, ...input }) {
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
     const lastSeen = ctx.now.toISOString();
@@ -55,7 +53,7 @@ const touch = defineOp({
           harnessSession.harness,
           harnessSession.session,
         ],
-        set: { ...input, lastSeen, hops: resetChain ? 0 : undefined },
+        set: { ...input, lastSeen },
       })
       .returning({ id: harnessSession.id });
     const [waiting] =
@@ -132,7 +130,6 @@ export async function visibleSessions(ctx: OpContext) {
     : [];
   const reasonCodes: Record<string, string> = {
     "Waking disabled": "disabled",
-    "Hop limit": "hops",
     "Daily wake limit": "daily",
     "Session wake limit": "interval",
   };
@@ -168,7 +165,7 @@ export const sessionOps = [touch, list] as const;
 export async function writingSession(ctx: OpContext) {
   if (!ctx.harnessSession || !ctx.connectionId) return;
   const [session] = await ctx.db
-    .select({ id: harnessSession.id, hops: harnessSession.hops })
+    .select({ id: harnessSession.id })
     .from(harnessSession)
     .where(
       and(
@@ -181,10 +178,6 @@ export async function writingSession(ctx: OpContext) {
     )
     .orderBy(desc(harnessSession.lastSeen))
     .limit(1);
-  if (session?.hops)
-    await ctx.db.execute(
-      sql`select set_config('zack.wake_hops', ${String(session.hops)}, true)`,
-    );
   return session;
 }
 
@@ -234,29 +227,4 @@ export async function recordSessionSubjects(
         target: [sessionSubject.agentId, sessionSubject.subject],
         set: { sessionId: session.id },
       });
-}
-
-/** Public discovery exposes only machine names for the requested actor. */
-export async function reachableMachines(db: Db, agentId: string, now: Date) {
-  const cutoff = new Date(+now - 24 * 3600000).toISOString();
-  const rows = await db
-    .selectDistinct({ machine: harnessSession.machine })
-    .from(harnessSession)
-    .innerJoin(
-      agentConnection,
-      eq(harnessSession.connectionId, agentConnection.id),
-    )
-    .where(
-      and(
-        eq(agentConnection.agentId, agentId),
-        isNull(agentConnection.revokedAt),
-        or(
-          isNull(agentConnection.expiresAt),
-          gt(agentConnection.expiresAt, now.toISOString()),
-        ),
-        inArray(harnessSession.state, ["busy", "idle"]),
-        gt(harnessSession.lastSeen, cutoff),
-      ),
-    );
-  return rows.map((row) => row.machine);
 }
