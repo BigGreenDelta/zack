@@ -200,7 +200,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
       names: z
         .boolean()
         .optional()
-        .describe("List project, person, agent, asset and page names too."),
+        .describe("List project, person, agent, asset, page names too."),
     }),
     async handler(ctx, { since, project, topic, task, maxTokens, names }) {
       // The brief only reads, so it is built outside the workspace write lock.
