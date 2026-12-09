@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Palette, Pick, Picker,
@@ -159,7 +160,7 @@ pub fn composer(state: &State, look: Look) -> El {
         col()
             .key("composer")
             .role("dialog")
-            .label("Neue Aufgabe")
+            .label(messages::desktop_palette_new_task())
             .w(620.0)
             .padding(20.0)
             .gap(14.0)
@@ -171,7 +172,7 @@ pub fn composer(state: &State, look: Look) -> El {
             .gap(10.0)
             .center_y()
             .child(theme::orb(state.art.as_ref(), 28.0).child(icon(&icons::PLUS, 14.0, on_chrome())))
-            .child(label("Neue Aufgabe", TITLE, text_1()).grow(1.0))
+            .child(label(messages::desktop_palette_new_task(), TITLE, text_1()).grow(1.0))
             .children(project.map(|p| {
                 chip(
                     row()
@@ -185,7 +186,7 @@ pub fn composer(state: &State, look: Look) -> El {
     .child(
         row().w_full().gap(6.0).center_y()
             .child(
-                input(&state.title, "composer-input", "Aufgabentitel", "Was steht an?")
+                input(&state.title, "composer-input", messages::desktop_palette_task_title(), messages::desktop_palette_capture_prompt())
                     .on_edit(|state: &mut State| &mut state.title)
                     .on_submit(|s: &mut State, tx| s.create(false, tx))
                     .grow(1.0)
@@ -205,15 +206,15 @@ pub fn composer(state: &State, look: Look) -> El {
             .w_full()
             .center_y()
             .gap(16.0)
-            .child(shortcut(&crate::keys::hint("text.send"), "Weitere Aufgabe"))
-            .child(shortcut(&crate::keys::hint("close"), "Schließen"))
+            .child(shortcut(&crate::keys::hint("text.send"), messages::desktop_palette_more_tasks()))
+            .child(shortcut(&crate::keys::hint("close"), messages::common_close()))
             .child(el().grow(1.0))
             .child(if state.voice.busy() {
-                label("Wird hochgeladen …", META, text_2()).role("status")
+                label(messages::desktop_palette_uploading(), META, text_2()).role("status")
             } else if state.voice.recording.is_some() {
                 el()
             } else {
-                let caption = if state.voice.attachment.is_some() { "Speichern" } else { "Anlegen" };
+                let caption = if state.voice.attachment.is_some() { messages::settings_save() } else { messages::desktop_palette_create() };
                 primary(state, "create-task", caption, 116.0, |s, tx| s.create(false, tx))
             }),
     );
@@ -276,17 +277,17 @@ fn entry_shortcut(entry: &Entry) -> Option<&'static str> {
             "new-idea" => "idea.new",
             _ => return None,
         },
-        Entry::Context(_, caption, command) => match (command, *caption) {
-            (_, "Entwurf freigeben") => "task.assign",
-            (_, "Entwurf verwerfen") => "task.done",
-            (C::Status(Status::Done), _) => "task.done",
-            (C::Status(Status::Doing | Status::Todo), _) => "task.start",
-            (C::Status(Status::Backlog), _) => "task.backlog",
-            (C::Assign, _) => "task.assign",
-            (C::Priority, _) => "task.priority",
-            (C::Project, _) => "task.project",
-            (C::Plan, _) => "task.plan",
-            (C::Open, _) => "list.open",
+        Entry::Context(_, _, command) => match command {
+            C::ApproveDraft => "task.assign",
+            C::DiscardDraft => "task.done",
+            C::Status(Status::Done) => "task.done",
+            C::Status(Status::Doing | Status::Todo) => "task.start",
+            C::Status(Status::Backlog) => "task.backlog",
+            C::Assign => "task.assign",
+            C::Priority => "task.priority",
+            C::Project => "task.project",
+            C::Plan => "task.plan",
+            C::Open => "list.open",
             _ => return None,
         },
         _ => return None,
@@ -322,14 +323,13 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
             entries.push(Entry::Due(task.num, day.0.clone(), day.1.clone()));
         }
         if task.status != Status::Draft {
-            let person = query
+            let person = query.trim_start_matches('@');
+            let person = ["zuweisen an ", "zuweisen ", "an ", "für ", "assign to ", "assign ", "to ", "for "] // i18n-ignore: query syntax
+                .iter()
+                .find_map(|prefix| person.strip_prefix(prefix))
+                .unwrap_or(person)
                 .trim_start_matches('@')
-                .trim_start_matches("zuweisen an ")
-                .trim_start_matches("zuweisen ")
-                .trim_start_matches("an ")
-                .trim_start_matches("für ")
-                .trim_start_matches('@')
-                .trim();
+                .trim(); // i18n-ignore: accepted query prefixes in both languages.
             if person.chars().count() >= 2 {
                 let hard = task.weight.as_deref() == Some("hard");
                 for actor in data.map(|d| d.actors.as_slice()).unwrap_or_default().iter()
@@ -363,51 +363,51 @@ pub fn palette_entries(state: &State) -> Vec<Entry> {
         }
     }
     for (id, title) in [
-        ("new", "Neue Aufgabe"), ("browser", "Im Browser öffnen"),
-        ("help", "Tastenkürzel anzeigen"), ("rail", "Seitenleiste ein- oder ausklappen"),
-        ("settings", "Einstellungen"), ("new-agent", "Neuer Agent"), ("new-project", "Neues Projekt"),
-        ("trash", "Papierkorb"), ("sign-out", "Abmelden"),
+        ("new", messages::desktop_palette_new_task()), ("browser", messages::desktop_palette_browser()),
+        ("help", messages::desktop_palette_show_shortcuts()), ("rail", messages::desktop_palette_toggle_rail()),
+        ("settings", messages::settings_title()), ("new-agent", messages::desktop_palette_new_agent()), ("new-project", messages::desktop_palette_new_project()),
+        ("trash", messages::labels_status_trash()), ("sign-out", messages::settings_sign_out()),
     ] {
         if hit(title) {
             entries.push(Entry::Command(id, title));
         }
     }
-    if hit("Transkript hier ablegen") {
-        entries.push(Entry::Command("transcript", "Transkript hier ablegen"));
+    if hit(messages::desktop_palette_transcript()) {
+        entries.push(Entry::Command("transcript", messages::desktop_palette_transcript()));
     }
     // The web's name and keywords ("notiz" finds it too).
-    if state.area_on("wiki") && (hit("Neue Seite im Wiki") || hit("notiz")) {
-        entries.push(Entry::Command("new-doc", "Neue Seite im Wiki"));
+    if state.area_on("wiki") && (hit(messages::desktop_palette_new_wiki_page()) || hit("notiz") || hit("note")) {
+        entries.push(Entry::Command("new-doc", messages::desktop_palette_new_wiki_page()));
     }
     // Same commands, words and order as the web palette; gone with the time area.
     if state.time_on() {
         let timer_running = state.time.timer.is_some();
         let hit_any = |words: &[&str]| words.iter().any(|word| hit(word));
-        if timer_running && hit_any(&["Timer stoppen", "zeit", "stoppuhr", "tracking"]) {
-            entries.push(Entry::Command("timer-stop", "Timer stoppen"));
+        if timer_running && hit_any(&[messages::desktop_palette_stop_timer(), "zeit", "stoppuhr", "time", "stopwatch", "tracking"]) {
+            entries.push(Entry::Command("timer-stop", messages::desktop_palette_stop_timer()));
         }
-        if !timer_running && hit_any(&["Timer starten", "zeit", "stoppuhr", "tracking"]) {
-            entries.push(Entry::Command("timer-start", "Timer starten"));
+        if !timer_running && hit_any(&[messages::desktop_palette_start_timer(), "zeit", "stoppuhr", "time", "stopwatch", "tracking"]) {
+            entries.push(Entry::Command("timer-start", messages::desktop_palette_start_timer()));
         }
-        if timer_running && hit_any(&["Timer wechseln", "zeit"]) {
-            entries.push(Entry::Command("timer-switch", "Timer wechseln"));
+        if timer_running && hit_any(&[messages::desktop_palette_switch_timer(), "zeit", "time"]) {
+            entries.push(Entry::Command("timer-switch", messages::desktop_palette_switch_timer()));
         }
-        if hit_any(&["Zeit nachtragen", "stunden", "buchen", "erfassen", "eintragen", "gestern"]) {
-            entries.push(Entry::Command("time-log", "Zeit nachtragen"));
+        if hit_any(&[messages::desktop_palette_log_time(), "stunden", "buchen", "erfassen", "eintragen", "gestern", "hours", "yesterday"]) {
+            entries.push(Entry::Command("time-log", messages::desktop_palette_log_time()));
         }
     }
-    if state.ideas_on() && ["Idee festhalten", "ideen", "ideenboerse", "brainstorm", "funke"].iter().any(|word| hit(word)) {
-        entries.push(Entry::Command("new-idea", "Idee festhalten"));
+    if state.ideas_on() && [messages::desktop_palette_capture_idea(), "ideen", "ideenboerse", "ideas", "brainstorm", "funke"].iter().any(|word| hit(word)) {
+        entries.push(Entry::Command("new-idea", messages::desktop_palette_capture_idea()));
     }
-    if state.area_on("asse") && ["Erfolg festhalten", "asse", "lob", "anhaltspunkt", "win"].iter().any(|word| hit(word)) {
-        entries.push(Entry::Command("new-win", "Erfolg festhalten"));
+    if state.area_on("asse") && [messages::desktop_palette_record_win(), "asse", "aces", "lob", "anhaltspunkt", "win"].iter().any(|word| hit(word)) {
+        entries.push(Entry::Command("new-win", messages::desktop_palette_record_win()));
     }
     for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
         if hit(screen.label()) {
             entries.push(Entry::Screen(screen));
         }
     }
-    for (key, caption) in [('l', "Alle: Liste"), ('o', "Alle: Board"), ('e', "Alle: Tabelle"), ('r', "Alle: Graph")] {
+    for (key, caption) in [('l', messages::desktop_palette_layout_list()), ('o', messages::desktop_palette_layout_board()), ('e', messages::desktop_palette_layout_table()), ('r', messages::desktop_palette_layout_graph())] {
         if hit(caption) { entries.push(Entry::Layout(key, caption)); }
     }
     if query.is_empty() {
@@ -550,24 +550,24 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
     let mut last_kind = "";
     for (index, entry) in entries.iter().enumerate() {
         let kind = match entry {
-            Entry::PinNew(..) | Entry::PinTimeline(..) | Entry::PinTasks(..) => "Angeheftet",
-            Entry::Screen(_) | Entry::Layout(..) => "Gehe zu",
-            Entry::Command(..) => "Aktionen",
-            Entry::Context(..) | Entry::Due(..) | Entry::AssignTo(..) => "Aufgabe",
-            Entry::History(..) => "Verlauf",
-            Entry::Person(..) => "Personen",
-            Entry::Task(..) => "Aufgaben",
-            Entry::Project(..) => "Projekte",
-            Entry::Doc(..) => "Wiki",
-            Entry::Idea(..) => "Ideen",
-            Entry::Asset(..) | Entry::Win(..) => "Asse",
+            Entry::PinNew(..) | Entry::PinTimeline(..) | Entry::PinTasks(..) => messages::desktop_palette_pinned(),
+            Entry::Screen(_) | Entry::Layout(..) => messages::desktop_palette_go_to(),
+            Entry::Command(..) => messages::desktop_palette_actions(),
+            Entry::Context(..) | Entry::Due(..) | Entry::AssignTo(..) => messages::desktop_palette_task(),
+            Entry::History(..) => messages::nav_history(),
+            Entry::Person(..) => messages::desktop_palette_people(),
+            Entry::Task(..) => messages::desktop_palette_tasks(),
+            Entry::Project(..) => messages::nav_projects(),
+            Entry::Doc(..) => messages::nav_wiki(),
+            Entry::Idea(..) => messages::nav_ideas(),
+            Entry::Asset(..) | Entry::Win(..) => messages::nav_aces(),
         };
         if kind != last_kind {
             last_kind = kind;
             let context = match entry {
                 Entry::Context(num, ..) | Entry::Due(num, ..) | Entry::AssignTo(num, ..) => crate::shell::context_task(state)
                     .map(|task| format!("Z-{num} · {}", task.title)),
-                Entry::PinNew(name) => Some(format!("Angeheftet · {name}")),
+                Entry::PinNew(name) => Some(messages::desktop_palette_pinned_project(name)),
                 _ => None,
             };
             list = list.child(label(context.as_deref().unwrap_or(kind), EYEBROW, text_3()).truncate().pl(12.0).pt(8.0).pb(2.0));
@@ -607,16 +607,16 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             Entry::Person(handle, name, count) => (
                 icon(&icons::TEAM, 15.0, text_2()),
                 name.clone(),
-                Some(count.map_or_else(|| format!("@{handle}"), |n| format!("{n} {}", if n == 1 { "offene Aufgabe" } else { "offene Aufgaben" }))),
+                Some(count.map_or_else(|| format!("@{handle}"), |n| messages::desktop_palette_open_tasks_count(n as i64))),
             ),
-            Entry::PinNew(name) => (icon(&icons::PLUS, 15.0, text_2()), format!("Neue Aufgabe in {name}"), None),
-            Entry::PinTimeline(_, name) => (icon(&icons::PIN, 15.0, text_2()), format!("{name}: Timeline"), None),
-            Entry::PinTasks(_, name) => (icon(&icons::ALL, 15.0, text_2()), format!("{name}: Alle Aufgaben"), None),
-            Entry::Due(_, date, label) => (icon(&icons::CALENDAR, 15.0, text_2()), format!("Fällig setzen: {label}"), Some(date.clone())),
-            Entry::AssignTo(_, handle, name) => (icon(&icons::TEAM, 15.0, text_2()), format!("Zuweisen an {name}"), Some(format!("@{handle}"))),
+            Entry::PinNew(name) => (icon(&icons::PLUS, 15.0, text_2()), messages::desktop_palette_new_project_task(name), None),
+            Entry::PinTimeline(_, name) => (icon(&icons::PIN, 15.0, text_2()), messages::desktop_palette_project_timeline(name), None),
+            Entry::PinTasks(_, name) => (icon(&icons::ALL, 15.0, text_2()), messages::desktop_palette_project_tasks(name), None),
+            Entry::Due(_, date, label) => (icon(&icons::CALENDAR, 15.0, text_2()), messages::desktop_palette_set_due_to(label), Some(date.clone())),
+            Entry::AssignTo(_, handle, name) => (icon(&icons::TEAM, 15.0, text_2()), messages::desktop_palette_assign_to(name), Some(format!("@{handle}"))),
             Entry::History(from, to, label) => (
                 icon(&icons::HISTORY, 15.0, text_2()),
-                format!("Verlauf: {label}"),
+                messages::desktop_palette_history_for(label),
                 Some(if from == to { from.clone() } else { format!("{from} – {to}") }),
             ),
             Entry::Idea(num, title, stage) => (
@@ -650,14 +650,14 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
         list = list.child(item);
     }
     if entries.is_empty() {
-        list = list.child(label("Nichts gefunden.", BODY, text_3()).padding(14.0));
+        list = list.child(label(messages::desktop_palette_no_results(), BODY, text_3()).padding(14.0));
     }
     let sheet = rise(
         theme::overlay_sheet(
             col()
                 .key("palette")
                 .role("dialog")
-                .label("Suchen")
+                .label(messages::desktop_palette_search())
                 .w((width - 24.0).clamp(0.0, 640.0))
                 .padding(10.0)
                 .gap(8.0)
@@ -674,14 +674,14 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
                 .child(
                     rune::text_input(&palette.query, LEDE)
                         .key("palette-input")
-                        .label("Suchen")
+                        .label(messages::desktop_palette_search())
                         .single_line()
                         .grow(1.0)
                         .color(text_1())
-                        .placeholder("Aufgaben, Projekte, Wiki oder Befehle …", text_3())
+                        .placeholder(messages::desktop_palette_search_prompt(), text_3())
                         .on_edit(|s: &mut State| &mut s.palette.as_mut().unwrap().query),
                 )
-                .child(keycap("Esc")),
+                .child(keycap(messages::desktop_shortcuts_escape())),
         )
         .child(el().w_full().h(1.0).fill(line()))
         .child(list),
@@ -704,12 +704,12 @@ pub fn due_options() -> Vec<(String, Option<String>)> {
     let until_friday = (11 - weekday) % 7;
     let friday = today + chrono::Days::new(u64::from(if until_friday == 0 { 7 } else { until_friday }));
     [
-        ("Heute", Some(today)),
-        ("Morgen", Some(today + chrono::Days::new(1))),
-        ("Freitag", Some(friday)),
-        ("Nächsten Montag", Some(monday)),
-        ("In zwei Wochen", Some(today + chrono::Days::new(14))),
-        ("Kein Datum", None),
+        (messages::nav_today(), Some(today)),
+        (messages::dates_tomorrow(), Some(today + chrono::Days::new(1))),
+        (messages::desktop_palette_friday(), Some(friday)),
+        (messages::desktop_palette_next_monday(), Some(monday)),
+        (messages::desktop_palette_in_two_weeks(), Some(today + chrono::Days::new(14))),
+        (messages::desktop_palette_no_date(), None),
     ]
     .into_iter()
     .map(|(caption, date)| (caption.into(), date.map(|date| date.to_string())))
@@ -746,62 +746,62 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
     let weights = |none: Option<&str>| {
         none.map(|n| (n.to_string(), None))
             .into_iter()
-            .chain([("Leicht", "easy"), ("Schwer", "hard"), ("Groß", "big")].map(|(c, v)| (c.to_string(), Some(v.to_string()))))
+            .chain([(messages::labels_weight_easy(), "easy"), (messages::labels_weight_hard(), "hard"), (messages::labels_weight_big(), "big")].map(|(c, v)| (c.to_string(), Some(v.to_string()))))
             .collect::<Vec<_>>()
     };
     let priorities = |none: Option<&str>| {
         none.map(|n| (n.to_string(), None))
             .into_iter()
-            .chain([("Hoch", "high"), ("Mittel", "mid"), ("Niedrig", "low")].map(|(c, v)| (c.to_string(), Some(v.to_string()))))
+            .chain([(messages::labels_priority_high(), "high"), (messages::labels_priority_mid(), "mid"), (messages::labels_priority_low(), "low")].map(|(c, v)| (c.to_string(), Some(v.to_string()))))
             .collect::<Vec<_>>()
     };
     match pick {
-        Pick::Pass(_) => people("Niemand (auf die Pinnwand)")
+        Pick::Pass(_) => people(messages::desktop_palette_unassigned_pinboard())
             .into_iter()
             .filter(|(_, h)| h.as_deref() != data.map(|d| d.me.handle.as_str()))
             .collect(),
         Pick::Assign(task) if task.weight.as_deref() == Some("hard") => {
-            let mut list = people("Niemand");
+            let mut list = people(messages::desktop_palette_nobody());
             for (caption, value) in &mut list {
                 if value.as_deref().and_then(|handle| data.and_then(|data| data.actor(None, Some(handle))))
                     .is_some_and(|actor| actor.agent()) {
-                    caption.push_str(" · Schwer: nur Menschen");
+                    caption.push_str(messages::desktop_palette_hard_human_suffix());
                     *value = Some("__disabled".into());
                 }
             }
             list
         }
-        Pick::Assign(_) => people("Niemand"),
+        Pick::Assign(_) => people(messages::desktop_palette_nobody()),
         Pick::FilterPerson => {
-            let mut list = people("Alle");
-            list.insert(1, ("Niemand".into(), Some("__none".into())));
+            let mut list = people(messages::nav_all());
+            list.insert(1, (messages::desktop_palette_nobody().into(), Some("__none".into())));
             list
         }
-        Pick::Project(_) => projects("Kein Projekt"),
-        Pick::FilterProject => projects("Alle Projekte"),
+        Pick::Project(_) => projects(messages::desktop_palette_no_project()),
+        Pick::FilterProject => projects(messages::desktop_palette_all_projects()),
         Pick::FilterStatus => vec![
-            ("Offene Aufgaben".into(), None), ("Alle Status".into(), Some("all".into())),
-            ("Offen".into(), Some("todo".into())), ("In Arbeit".into(), Some("doing".into())),
-            ("Backlog".into(), Some("backlog".into())), ("Freigabe".into(), Some("review".into())),
-            ("Entwurf".into(), Some("draft".into())), ("Erledigt".into(), Some("done".into())),
+            (messages::desktop_palette_open_tasks().into(), None), (messages::desktop_palette_all_statuses().into(), Some("all".into())),
+            (messages::labels_status_todo().into(), Some("todo".into())), (messages::labels_status_doing().into(), Some("doing".into())),
+            (messages::labels_status_backlog().into(), Some("backlog".into())), (messages::desktop_palette_approval().into(), Some("review".into())),
+            (messages::labels_status_draft().into(), Some("draft".into())), (messages::labels_status_done().into(), Some("done".into())),
         ],
         Pick::FilterTier => vec![
-            ("Alle Ebenen".into(), None), ("Firma".into(), Some("firma".into())),
-            ("Produkt".into(), Some("produkt".into())), ("Beratung".into(), Some("beratung".into())),
+            (messages::desktop_palette_all_tiers().into(), None), (messages::labels_tier_company().into(), Some("firma".into())),
+            (messages::labels_side_product().into(), Some("produkt".into())), (messages::labels_tier_consulting().into(), Some("beratung".into())),
         ],
         Pick::Weight(_) => weights(None),
-        Pick::FilterWeight => weights(Some("Alle")),
+        Pick::FilterWeight => weights(Some(messages::nav_all())),
         Pick::Priority(_) => priorities(None),
-        Pick::FilterPriority => priorities(Some("Alle")),
+        Pick::FilterPriority => priorities(Some(messages::nav_all())),
         Pick::Plan(_) => crate::plan::options(),
         Pick::Due(_) => {
             let mut dates = due_options();
-            dates.push(("Datum eingeben …".into(), Some("__custom".into())));
+            dates.push((messages::desktop_palette_enter_date().into(), Some("__custom".into())));
             dates
         }
         Pick::PanelSide(_) => crate::composer::options(state, crate::composer::Field::Side),
-        Pick::PanelAuthor => people("Alle"),
-        Pick::TranscriptProject => projects("Kein Projekt"),
+        Pick::PanelAuthor => people(messages::nav_all()),
+        Pick::TranscriptProject => projects(messages::desktop_palette_no_project()),
         Pick::ComposerField(field) => crate::composer::options(state, *field),
         Pick::FilterTag => {
             let mut tags: Vec<String> = data
@@ -809,7 +809,7 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
                 .unwrap_or_default();
             tags.sort();
             tags.dedup();
-            std::iter::once(("Alle".to_string(), None))
+            std::iter::once((messages::nav_all().to_string(), None))
                 .chain(tags.into_iter().map(|t| (format!("#{t}"), Some(t))))
                 .collect()
         }
@@ -818,24 +818,24 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
 
 pub fn picker(state: &State, picker: &Picker, look: Look) -> El {
     let title = match &picker.pick {
-        Pick::Pass(_) => "Weitergeben an",
-        Pick::Assign(_) => "Wer macht es?",
-        Pick::Project(_) => "Projekt",
-        Pick::Priority(_) => "Priorität",
-        Pick::Weight(_) => "Gewicht",
-        Pick::Due(_) => "Fällig",
-        Pick::Plan(_) => "Einplanen für",
-        Pick::FilterPerson => "Nach Person filtern",
-        Pick::FilterProject => "Nach Projekt filtern",
-        Pick::FilterWeight => "Nach Gewicht filtern",
-        Pick::FilterPriority => "Nach Priorität filtern",
-        Pick::FilterTag => "Nach Tag filtern",
-        Pick::TranscriptProject => "Projekt",
+        Pick::Pass(_) => messages::desktop_palette_hand_over_to(),
+        Pick::Assign(_) => messages::desktop_palette_assign_prompt(),
+        Pick::Project(_) => messages::labels_field_project(),
+        Pick::Priority(_) => messages::desktop_palette_priority(),
+        Pick::Weight(_) => messages::labels_field_weight(),
+        Pick::Due(_) => messages::labels_field_due(),
+        Pick::Plan(_) => messages::desktop_palette_plan_for(),
+        Pick::FilterPerson => messages::desktop_palette_filter_person(),
+        Pick::FilterProject => messages::desktop_palette_filter_project(),
+        Pick::FilterWeight => messages::desktop_palette_filter_weight(),
+        Pick::FilterPriority => messages::desktop_palette_filter_priority(),
+        Pick::FilterTag => messages::desktop_palette_filter_day(),
+        Pick::TranscriptProject => messages::labels_field_project(),
         Pick::ComposerField(field) => field.label(),
-        Pick::PanelSide(_) => "Seite",
-        Pick::PanelAuthor => "Kommentare filtern",
-        Pick::FilterStatus => "Nach Status filtern",
-        Pick::FilterTier => "Nach Ebene filtern",
+        Pick::PanelSide(_) => messages::labels_field_side(),
+        Pick::PanelAuthor => messages::desktop_palette_filter_comments(),
+        Pick::FilterStatus => messages::desktop_palette_filter_status(),
+        Pick::FilterTier => messages::desktop_palette_filter_tier(),
     };
     let data = state.model.data.as_ref();
     let people = matches!(picker.pick, Pick::Pass(_) | Pick::Assign(_) | Pick::FilterPerson | Pick::PanelAuthor | Pick::ComposerField(crate::composer::Field::Person));

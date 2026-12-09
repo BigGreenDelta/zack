@@ -6,6 +6,7 @@
 //! be held or not (symbols need it on some layouts). Native rows the web has no binding for carry
 //! their own ids and stand in `scripts/parity/exceptions.json` with the reason.
 
+use crate::i18n::messages;
 use crate::{Screen, State};
 use rune::{Key, KeyEvent, Tx};
 
@@ -30,16 +31,29 @@ impl Group {
 
     pub fn title(self) -> &'static str {
         match self {
-            Group::Allgemein => "Allgemein",
-            Group::Navigation => "Navigation",
-            Group::Liste => "Liste",
-            Group::Aufgabe => "Aufgabe",
-            Group::Inbox => "Inbox",
-            Group::Wiki => "Wiki",
-            Group::ProjekteAgents => "Projekte und Agents",
-            Group::Text => "Im Text",
+            Group::Allgemein => messages::desktop_shortcuts_general(),
+            Group::Navigation => messages::desktop_shortcuts_navigation(),
+            Group::Liste => messages::desktop_shortcuts_list(),
+            Group::Aufgabe => messages::desktop_shortcuts_task(),
+            Group::Inbox => messages::nav_inbox(),
+            Group::Wiki => messages::nav_wiki(),
+            Group::ProjekteAgents => messages::desktop_shortcuts_projects_agents(),
+            Group::Text => messages::desktop_shortcuts_in_text(),
         }
     }
+    pub fn key(self) -> &'static str {
+        match self {
+            Group::Allgemein => "Allgemein", // i18n-ignore: existing help tree key
+            Group::Navigation => "Navigation", // i18n-ignore: existing help tree key
+            Group::Liste => "Liste", // i18n-ignore: existing help tree key
+            Group::Aufgabe => "Aufgabe", // i18n-ignore: existing help tree key
+            Group::Inbox => "Inbox", // i18n-ignore: existing help tree key
+            Group::Wiki => "Wiki", // i18n-ignore: existing help tree key
+            Group::ProjekteAgents => "Projekte und Agents", // i18n-ignore: existing help tree key
+            Group::Text => "Im Text", // i18n-ignore: existing help tree key
+        }
+    }
+
 }
 
 /// Where a row fires. The handlers add finer conditions (an open panel, a selected row); a key
@@ -61,130 +75,130 @@ pub enum Scope {
 pub struct Binding {
     pub id: &'static str,
     pub keys: &'static [&'static str],
-    pub label: &'static str,
+    pub label: fn() -> &'static str,
     pub group: Group,
     pub scope: Scope,
 }
 
 pub const KEYS: &[Binding] = &[
     // Allgemein
-    Binding { id: "palette", keys: &["$mod+k"], label: "Befehle und Suche", group: Group::Allgemein, scope: Scope::Always },
-    Binding { id: "newTask", keys: &["c"], label: "Neue Aufgabe", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "idea.new", keys: &["i"], label: "Idee festhalten", group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "palette", keys: &["$mod+k"], label: messages::desktop_shortcuts_palette, group: Group::Allgemein, scope: Scope::Always },
+    Binding { id: "newTask", keys: &["c"], label: messages::desktop_shortcuts_new_task, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "idea.new", keys: &["i"], label: messages::desktop_shortcuts_new_idea, group: Group::Allgemein, scope: Scope::Keys },
     // A native window takes these from the menu; browsers keep them for windows and tabs.
-    Binding { id: "newTask", keys: &["$mod+n", "$mod+t"], label: "Neue Aufgabe", group: Group::Allgemein, scope: Scope::Always },
-    Binding { id: "search", keys: &["[Shift]+/"], label: "Suchen", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "help", keys: &["[Shift]+?"], label: "Tastenkürzel", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "undo", keys: &["z"], label: "Rückgängig", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "rail", keys: &["["], label: "Seitenleiste ein/aus", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "close", keys: &["Escape"], label: "Schließen", group: Group::Allgemein, scope: Scope::Always },
-    Binding { id: "time.toggle", keys: &["Shift+T"], label: "Timer starten oder stoppen", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "transcript", keys: &["t"], label: "Transkript ablegen", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "settings.open", keys: &["$mod+,"], label: "Einstellungen", group: Group::Allgemein, scope: Scope::Always },
-    Binding { id: "browser.open", keys: &["$mod+Shift+o"], label: "Im Browser öffnen", group: Group::Allgemein, scope: Scope::Always },
+    Binding { id: "newTask", keys: &["$mod+n", "$mod+t"], label: messages::desktop_shortcuts_new_task, group: Group::Allgemein, scope: Scope::Always },
+    Binding { id: "search", keys: &["[Shift]+/"], label: messages::desktop_shortcuts_search, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "help", keys: &["[Shift]+?"], label: messages::desktop_shortcuts_help, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "undo", keys: &["z"], label: messages::desktop_shortcuts_undo, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "rail", keys: &["["], label: messages::desktop_shortcuts_toggle_rail, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "close", keys: &["Escape"], label: messages::common_close, group: Group::Allgemein, scope: Scope::Always }, // i18n-ignore: shortcut notation
+    Binding { id: "time.toggle", keys: &["Shift+T"], label: messages::desktop_shortcuts_timer, group: Group::Allgemein, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "transcript", keys: &["t"], label: messages::desktop_shortcuts_transcript, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "settings.open", keys: &["$mod+,"], label: messages::settings_title, group: Group::Allgemein, scope: Scope::Always },
+    Binding { id: "browser.open", keys: &["$mod+Shift+o"], label: messages::desktop_shortcuts_browser, group: Group::Allgemein, scope: Scope::Always },
     // Navigation
-    Binding { id: "nav.zeit", keys: &["g z"], label: "Zeit", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.heute", keys: &["g h"], label: "Heute", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.inbox", keys: &["g i"], label: "Inbox", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.pinnwand", keys: &["g n"], label: "Pinnwand", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.backlog", keys: &["g b"], label: "Backlog", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.projekte", keys: &["g p"], label: "Projekte", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.asse", keys: &["g s"], label: "Asse", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.alle", keys: &["g a"], label: "Alle", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.ideen", keys: &["g d"], label: "Ideen", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.team", keys: &["g t"], label: "Team", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.wiki", keys: &["g w"], label: "Wiki", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.verlauf", keys: &["g v"], label: "Verlauf", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "nav.agents", keys: &["g k"], label: "Agents", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "alle.list", keys: &["g l"], label: "Alle: Liste", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "alle.board", keys: &["g o"], label: "Alle: Board", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "alle.table", keys: &["g e"], label: "Alle: Tabelle", group: Group::Navigation, scope: Scope::Keys },
-    Binding { id: "alle.graph", keys: &["g r"], label: "Alle: Graph", group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.zeit", keys: &["g z"], label: messages::nav_time, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.heute", keys: &["g h"], label: messages::nav_today, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.inbox", keys: &["g i"], label: messages::nav_inbox, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.pinnwand", keys: &["g n"], label: messages::nav_pinboard, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.backlog", keys: &["g b"], label: messages::labels_status_backlog, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.projekte", keys: &["g p"], label: messages::nav_projects, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.asse", keys: &["g s"], label: messages::nav_aces, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.alle", keys: &["g a"], label: messages::nav_all, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.ideen", keys: &["g d"], label: messages::nav_ideas, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.team", keys: &["g t"], label: messages::nav_team, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.wiki", keys: &["g w"], label: messages::nav_wiki, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.verlauf", keys: &["g v"], label: messages::nav_history, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.agents", keys: &["g k"], label: messages::labels_agents, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "alle.list", keys: &["g l"], label: messages::desktop_shortcuts_all_list, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "alle.board", keys: &["g o"], label: messages::desktop_shortcuts_all_board, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "alle.table", keys: &["g e"], label: messages::desktop_shortcuts_all_table, group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "alle.graph", keys: &["g r"], label: messages::desktop_shortcuts_all_graph, group: Group::Navigation, scope: Scope::Keys },
     // A native window's tabs; browsers keep these for their own.
     Binding {
         id: "nav.jump",
         keys: &["$mod+1", "$mod+2", "$mod+3", "$mod+4", "$mod+5", "$mod+6", "$mod+7", "$mod+8", "$mod+9"],
-        label: "Über die Seitenleiste springen",
+        label: messages::desktop_shortcuts_rail_jump,
         group: Group::Navigation,
         scope: Scope::Always,
     },
     // Liste
-    Binding { id: "list.down", keys: &["j", "ArrowDown"], label: "Nächste Aufgabe", group: Group::Liste, scope: Scope::Keys },
-    Binding { id: "list.up", keys: &["k", "ArrowUp"], label: "Vorige Aufgabe", group: Group::Liste, scope: Scope::Keys },
-    Binding { id: "list.open", keys: &["Enter"], label: "Öffnen", group: Group::Liste, scope: Scope::Keys },
-    Binding { id: "list.left", keys: &["ArrowLeft"], label: "Vorige Spalte", group: Group::Liste, scope: Scope::Keys },
-    Binding { id: "list.right", keys: &["ArrowRight"], label: "Nächste Spalte", group: Group::Liste, scope: Scope::Keys },
-    Binding { id: "project.tab", keys: &["1", "2", "3"], label: "Aufgaben, Timeline, Graph", group: Group::Liste, scope: Scope::On(Screen::Project) },
-    Binding { id: "timeline.zoomIn", keys: &["[Shift]++", "="], label: "Timeline genauer", group: Group::Liste, scope: Scope::On(Screen::Project) },
-    Binding { id: "timeline.zoomOut", keys: &["-"], label: "Timeline gröber", group: Group::Liste, scope: Scope::On(Screen::Project) },
+    Binding { id: "list.down", keys: &["j", "ArrowDown"], label: messages::desktop_shortcuts_next_task, group: Group::Liste, scope: Scope::Keys },
+    Binding { id: "list.up", keys: &["k", "ArrowUp"], label: messages::desktop_shortcuts_previous_task, group: Group::Liste, scope: Scope::Keys },
+    Binding { id: "list.open", keys: &["Enter"], label: messages::desktop_shortcuts_open, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "list.left", keys: &["ArrowLeft"], label: messages::desktop_shortcuts_previous_column, group: Group::Liste, scope: Scope::Keys },
+    Binding { id: "list.right", keys: &["ArrowRight"], label: messages::desktop_shortcuts_next_column, group: Group::Liste, scope: Scope::Keys },
+    Binding { id: "project.tab", keys: &["1", "2", "3"], label: messages::desktop_shortcuts_project_tabs, group: Group::Liste, scope: Scope::On(Screen::Project) },
+    Binding { id: "timeline.zoomIn", keys: &["[Shift]++", "="], label: messages::desktop_shortcuts_timeline_zoom_in, group: Group::Liste, scope: Scope::On(Screen::Project) },
+    Binding { id: "timeline.zoomOut", keys: &["-"], label: messages::desktop_shortcuts_timeline_zoom_out, group: Group::Liste, scope: Scope::On(Screen::Project) },
     // Aufgabe
-    Binding { id: "task.done", keys: &["x"], label: "Erledigt", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.start", keys: &["s"], label: "Starten", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.backlog", keys: &["b"], label: "In den Backlog", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.assign", keys: &["a"], label: "Zuweisen", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.priority", keys: &["p"], label: "Priorität", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.project", keys: &["[Shift]+#"], label: "Projekt", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.plan", keys: &["d"], label: "Für Tag einplanen", group: Group::Aufgabe, scope: Scope::Keys },
-    Binding { id: "task.today", keys: &["h"], label: "In Heute holen", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
-    Binding { id: "task.extend", keys: &["v"], label: "Verlängern", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
-    Binding { id: "task.drop", keys: &["w"], label: "Weg damit", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
+    Binding { id: "task.done", keys: &["x"], label: messages::labels_status_done, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.start", keys: &["s"], label: messages::desktop_shortcuts_start, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.backlog", keys: &["b"], label: messages::desktop_shortcuts_backlog_move, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.assign", keys: &["a"], label: messages::desktop_shortcuts_assign, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.priority", keys: &["p"], label: messages::desktop_shortcuts_priority, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.project", keys: &["[Shift]+#"], label: messages::labels_field_project, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.plan", keys: &["d"], label: messages::desktop_shortcuts_plan, group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.today", keys: &["h"], label: messages::desktop_shortcuts_today_move, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
+    Binding { id: "task.extend", keys: &["v"], label: messages::desktop_shortcuts_extend, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
+    Binding { id: "task.drop", keys: &["w"], label: messages::desktop_shortcuts_dismiss_card, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
+    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: messages::desktop_shortcuts_move_previous_column, group: Group::Aufgabe, scope: Scope::On(Screen::Alle) }, // i18n-ignore: shortcut notation
+    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::On(Screen::Alle) }, // i18n-ignore: shortcut notation
     // The Ideen pipeline moves a card between its columns with the same keys (the web's PipelineView).
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
-    Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: "Antwortoption wählen", group: Group::Aufgabe, scope: Scope::Keys },
+    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: messages::desktop_shortcuts_move_previous_column, group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) }, // i18n-ignore: shortcut notation
+    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) }, // i18n-ignore: shortcut notation
+    Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_choose_answer, group: Group::Aufgabe, scope: Scope::Keys },
     // Inbox
-    Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: "Option der Karte wählen", group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
+    Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_card_choice, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
     Binding {
         id: "inbox.decide",
         keys: &["ArrowRight", "ArrowLeft"],
-        label: "Ja (→) oder Nein / nicht jetzt (←)",
+        label: messages::desktop_shortcuts_card_yes_no,
         group: Group::Inbox,
         scope: Scope::On(Screen::Inbox),
     },
-    Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: "Nächste / vorige Karte", group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
+    Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: messages::desktop_shortcuts_next_previous_card, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
     Binding {
         id: "inbox.card",
-        keys: &["Enter", "d", "r", "o"],
-        label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
+        keys: &["Enter", "d", "r", "o"], // i18n-ignore: shortcut notation
+        label: messages::desktop_shortcuts_card_controls,
         group: Group::Inbox,
         scope: Scope::On(Screen::Inbox),
     },
     // Wiki
-    Binding { id: "wiki.new", keys: &["n"], label: "Neue Seite (im Wiki)", group: Group::Wiki, scope: Scope::On(Screen::Wiki) },
-    Binding { id: "wiki.save", keys: &["$mod+s"], label: "Jetzt speichern", group: Group::Wiki, scope: Scope::OnAlways(Screen::Wiki) },
+    Binding { id: "wiki.new", keys: &["n"], label: messages::desktop_shortcuts_new_document, group: Group::Wiki, scope: Scope::On(Screen::Wiki) },
+    Binding { id: "wiki.save", keys: &["$mod+s"], label: messages::desktop_shortcuts_save_now, group: Group::Wiki, scope: Scope::OnAlways(Screen::Wiki) },
     Binding {
         id: "wiki.move",
         keys: &["$mod+Shift+ArrowUp", "$mod+Shift+ArrowDown", "$mod+Shift+ArrowRight", "$mod+Shift+ArrowLeft"],
-        label: "Seite im Baum verschieben, ein- oder ausrücken",
+        label: messages::desktop_shortcuts_move_page,
         group: Group::Wiki,
         scope: Scope::On(Screen::Wiki),
     },
     // Projekte und Agents
-    Binding { id: "agent.new", keys: &["n"], label: "Neuer Agent (auf Agents)", group: Group::ProjekteAgents, scope: Scope::On(Screen::Agents) },
-    Binding { id: "project.new", keys: &["Shift+N"], label: "Neues Projekt (auf Projekte)", group: Group::ProjekteAgents, scope: Scope::On(Screen::Projects) },
+    Binding { id: "agent.new", keys: &["n"], label: messages::desktop_shortcuts_new_agent, group: Group::ProjekteAgents, scope: Scope::On(Screen::Agents) },
+    Binding { id: "project.new", keys: &["Shift+N"], label: messages::desktop_shortcuts_new_project, group: Group::ProjekteAgents, scope: Scope::On(Screen::Projects) }, // i18n-ignore: shortcut notation
     // Im Text: the web editor's keys with its tooltip labels (`wiki/editor/Chrome.tsx`,
     // `blocks.ts`, `useWikiEditor.tsx`) and the form keys of `Composer` and `Editors`.
-    Binding { id: "text.bold", keys: &["$mod+b"], label: "Fett", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.italic", keys: &["$mod+i"], label: "Kursiv", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.strike", keys: &["$mod+Shift+s"], label: "Durchgestrichen", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.code", keys: &["$mod+e"], label: "Code", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.highlight", keys: &["$mod+Shift+h"], label: "Markieren", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.link", keys: &["$mod+k"], label: "Link", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.paragraph", keys: &["$mod+Alt+0"], label: "Text", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.heading", keys: &["$mod+Alt+1", "$mod+Alt+2", "$mod+Alt+3"], label: "Überschrift", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.bullet", keys: &["$mod+Shift+8"], label: "Liste", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.numbered", keys: &["$mod+Shift+7"], label: "Nummerierte Liste", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.checklist", keys: &["$mod+Shift+9"], label: "Checkliste", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.quote", keys: &["$mod+Shift+b"], label: "Zitat", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.codeBlock", keys: &["$mod+Alt+c"], label: "Code-Block", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.blockUp", keys: &["$mod+Shift+ArrowUp"], label: "Block nach oben", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.blockDown", keys: &["$mod+Shift+ArrowDown"], label: "Block nach unten", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.indent", keys: &["Tab"], label: "Listenpunkt einrücken", group: Group::Text, scope: Scope::Text },
-    Binding { id: "text.outdent", keys: &["Shift+Tab"], label: "Listenpunkt ausrücken", group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.bold", keys: &["$mod+b"], label: messages::desktop_shortcuts_bold, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.italic", keys: &["$mod+i"], label: messages::desktop_shortcuts_italic, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.strike", keys: &["$mod+Shift+s"], label: messages::desktop_shortcuts_strike, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.code", keys: &["$mod+e"], label: messages::desktop_shortcuts_code, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.highlight", keys: &["$mod+Shift+h"], label: messages::desktop_shortcuts_highlight, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.link", keys: &["$mod+k"], label: messages::desktop_shortcuts_link, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.paragraph", keys: &["$mod+Alt+0"], label: messages::desktop_shortcuts_paragraph, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.heading", keys: &["$mod+Alt+1", "$mod+Alt+2", "$mod+Alt+3"], label: messages::desktop_shortcuts_heading, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.bullet", keys: &["$mod+Shift+8"], label: messages::desktop_shortcuts_list, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.numbered", keys: &["$mod+Shift+7"], label: messages::desktop_shortcuts_numbered_list, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.checklist", keys: &["$mod+Shift+9"], label: messages::desktop_shortcuts_checklist, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.quote", keys: &["$mod+Shift+b"], label: messages::desktop_shortcuts_quote, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.codeBlock", keys: &["$mod+Alt+c"], label: messages::desktop_shortcuts_code_block, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.blockUp", keys: &["$mod+Shift+ArrowUp"], label: messages::desktop_shortcuts_block_up, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.blockDown", keys: &["$mod+Shift+ArrowDown"], label: messages::desktop_shortcuts_block_down, group: Group::Text, scope: Scope::Text },
+    Binding { id: "text.indent", keys: &["Tab"], label: messages::desktop_shortcuts_indent, group: Group::Text, scope: Scope::Text }, // i18n-ignore: shortcut notation
+    Binding { id: "text.outdent", keys: &["Shift+Tab"], label: messages::desktop_shortcuts_outdent, group: Group::Text, scope: Scope::Text }, // i18n-ignore: shortcut notation
     // The composer and the comment field send with ⌘↩ wherever the focus sits inside them.
-    Binding { id: "text.send", keys: &["$mod+Enter"], label: "Senden und weiter", group: Group::Text, scope: Scope::Always },
+    Binding { id: "text.send", keys: &["$mod+Enter"], label: messages::desktop_shortcuts_send_and_continue, group: Group::Text, scope: Scope::Always },
 ];
 
 /// The screen a `nav.*` row opens.
@@ -258,9 +272,9 @@ fn press(binding: &str) -> Press<'_> {
     for part in mods.split('+').filter(|p| !p.is_empty()) {
         match part {
             "$mod" => press.command = true,
-            "Shift" => press.shift = Some(true),
+            "Shift" => press.shift = Some(true), // i18n-ignore: key name
             "[Shift]" => press.shift = None,
-            "Alt" => press.alt = true,
+            "Alt" => press.alt = true, // i18n-ignore: key name
             other => debug_assert!(false, "unknown modifier {other} in {binding}"),
         }
     }
@@ -269,14 +283,14 @@ fn press(binding: &str) -> Press<'_> {
 
 fn named(key: &str) -> Option<Key> {
     Some(match key {
-        "Enter" => Key::Enter,
-        "Escape" => Key::Escape,
-        "Tab" => Key::Tab,
+        "Enter" => Key::Enter, // i18n-ignore: key name
+        "Escape" => Key::Escape, // i18n-ignore: key name
+        "Tab" => Key::Tab, // i18n-ignore: key name
         "ArrowUp" => Key::Up,
         "ArrowDown" => Key::Down,
         "ArrowLeft" => Key::Left,
         "ArrowRight" => Key::Right,
-        "Delete" => Key::Delete,
+        "Delete" => Key::Delete, // i18n-ignore: key name
         _ => return None,
     })
 }
@@ -340,21 +354,21 @@ fn cap(press: &str, mac: bool) -> String {
     let p = self::press(press);
     let mut parts = Vec::new();
     if p.command {
-        parts.push(if mac { "⌘" } else { "Ctrl" }.to_string());
+        parts.push(if mac { "⌘" } else { "Ctrl" }.to_string()); // i18n-ignore: key name
     }
     if p.shift == Some(true) {
-        parts.push(if mac { "⇧" } else { "Shift" }.to_string());
+        parts.push(if mac { "⇧" } else { "Shift" }.to_string()); // i18n-ignore: key name
     }
     if p.alt {
-        parts.push(if mac { "⌥" } else { "Alt" }.to_string());
+        parts.push(if mac { "⌥" } else { "Alt" }.to_string()); // i18n-ignore: key name
     }
     parts.push(match p.key {
         "ArrowDown" => "↓".into(),
         "ArrowUp" => "↑".into(),
         "ArrowLeft" => "←".into(),
         "ArrowRight" => "→".into(),
-        "Escape" => "Esc".into(),
-        "Enter" | "Tab" | "Delete" => p.key.into(),
+        "Escape" => messages::desktop_shortcuts_escape().into(), // i18n-ignore: key name
+        "Enter" | "Tab" | "Delete" => p.key.into(), // i18n-ignore: key name
         key => key.to_uppercase(),
     });
     parts.join(if mac { "" } else { "+" })
@@ -402,7 +416,7 @@ mod tests {
     fn every_binding_parses_and_no_key_is_taken_twice_in_one_scope() {
         let mut seen: Vec<(String, String)> = Vec::new();
         for b in KEYS {
-            assert!(!b.keys.is_empty() && !b.label.is_empty(), "{}", b.id);
+            assert!(!b.keys.is_empty() && !(b.label)().is_empty(), "{}", b.id);
             for k in b.keys {
                 let p = press(k);
                 assert!(!p.key.is_empty(), "{k}");
