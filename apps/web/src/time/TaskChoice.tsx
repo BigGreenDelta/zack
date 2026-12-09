@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useId, useState } from "react";
+import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -13,7 +14,7 @@ export function TaskChoice({
   autoFocus = false,
   onEnterChoice,
   project,
-  label = "Aufgabe oder #Projekt",
+  label,
 }: {
   value?: Choice;
   onChange: (choice?: Choice) => void;
@@ -22,6 +23,7 @@ export function TaskChoice({
   project?: string;
   label?: string;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -71,10 +73,10 @@ export function TaskChoice({
           size="sm"
           variant="ghost"
           type="button"
-          aria-label="Auswahl entfernen"
+          aria-label={t("webTime.auswahlEntfernen")}
           onClick={() => onChange(undefined)}
         >
-          Ändern
+          {t("webTime.aendern")}
         </Button>
       </div>
     );
@@ -82,8 +84,8 @@ export function TaskChoice({
     <div className="relative">
       <Input
         value={query}
-        aria-label={label}
-        placeholder={label}
+        aria-label={label ?? t("webTime.aufgabeOderProjekt")}
+        placeholder={label ?? t("webTime.aufgabeOderProjekt")}
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={shown}
@@ -124,7 +126,7 @@ export function TaskChoice({
       {shown && (
         <div
           role="listbox"
-          aria-label="Vorschläge"
+          aria-label={t("webTime.vorschlaege")}
           id={id}
           className="glass-sheet rim absolute z-10 mt-1 w-full rounded-card p-1.5"
         >

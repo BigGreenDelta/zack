@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors, useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -18,9 +19,10 @@ import { useDownload } from "./Report";
  * All three use the one set of entries the draft shows. Keyed by client, so a
  * number typed for one client never lands on another.
  */
-const hours = (value: number) => decimal(value * 3600);
 
 export function Invoice({ client }: { client: string }) {
+  const language = useLanguage();
+  const t = useT();
   const draft = useQuery(opQuery("time.invoice_draft", { client })).data;
   const projects = useProjects();
   const actors = useActors();
@@ -34,7 +36,7 @@ export function Invoice({ client }: { client: string }) {
   if (!draft.entryIds.length)
     return (
       <p className="px-1 text-meta text-text-2">
-        Für {customer.name} ist alles abgerechnet.
+        {t("webTime.fuerIstAllesAbgerechnet", { name: customer.name })}
       </p>
     );
   // The figures are for owners: only an owner's agent writes the invoice.
@@ -55,13 +57,15 @@ export function Invoice({ client }: { client: string }) {
     void write(
       "time.invoice_handoff",
       { client: customer.id, agent, revision: draft.revision },
-      `Rechnung an ${actors.byHandle.get(agent)?.name ?? agent} gegeben`,
+      t("webTime.rechnungAnGegeben", {
+        value: actors.byHandle.get(agent)?.name ?? agent,
+      }),
     ).catch((error) => setMessage(errorText(error)));
   }
   async function mark(event: FormEvent) {
     event.preventDefault();
     if (!draft || !ref.trim())
-      return setMessage("Gib die Rechnungsnummer ein.");
+      return setMessage(t("webTime.gibDieRechnungsnummerEin"));
     setMessage("");
     try {
       await write(
@@ -80,27 +84,28 @@ export function Invoice({ client }: { client: string }) {
       disabled={busy || !agents.length || draft.missing.length > 0}
       title={
         !agents.length
-          ? "Verbinde zuerst einen Agenten unter Einstellungen"
+          ? t("webTime.verbindeZuerstEinenAgenten")
           : draft.missing.length
-            ? "Erst Adresse und Stundensatz ergänzen"
+            ? t("webTime.erstAdresseUndStundensatz")
             : undefined
       }
       onClick={() => agents.length === 1 && handOff(agents[0].handle)}
     >
-      Rechnung an Agent geben
+      {t("webTime.rechnungAnAgentGeben")}
     </Button>
   );
   return (
     <section
-      aria-label={`Rechnung für ${customer.name}`}
+      aria-label={t("webTime.rechnungFuer", { name: customer.name })}
       className="glass-tile space-y-4 rounded-panel border border-line p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-title font-semibold">
-          Rechnung für {customer.name}
+          {t("webTime.rechnungFuer2")} {customer.name}
         </h2>
         <p className="text-meta text-text-2">
-          {dayLabel(draft.from)} – {dayLabel(draft.to)}
+          {dayLabel(draft.from, undefined, language)} –{" "}
+          {dayLabel(draft.to, undefined, language)}
         </p>
       </div>
       <div className="space-y-1">
@@ -114,43 +119,50 @@ export function Invoice({ client }: { client: string }) {
                 hue={item.project ? projects.hue(item.project.slug) : undefined}
               />
               <span className="truncate">
-                {item.project?.name ?? "Ohne Projekt"}
+                {item.project?.name ?? t("webTime.ohneProjekt")}
               </span>
             </span>
             <span className="font-mono text-meta tabular-nums text-text-2 max-sm:pl-4">
-              {hours(item.hours)} Std. ×{" "}
+              {t("webTime.std2", {
+                hours: decimal(item.hours * 3600, language),
+              })}{" "}
               {item.rateCents === null ? (
-                <span className="text-bernstein">Satz fehlt</span>
+                <span className="text-bernstein">{t("webTime.satzFehlt")}</span>
               ) : (
-                money(item.rateCents, draft.currency)
+                money(item.rateCents, draft.currency, language)
               )}
             </span>
             <span className="ml-auto w-28 shrink-0 text-right font-mono tabular-nums">
-              {money(item.amountCents, draft.currency)}
+              {money(item.amountCents, draft.currency, language)}
             </span>
           </div>
         ))}
         <div className="flex items-baseline gap-3 border-t border-line pt-2 text-body font-semibold">
-          <span className="flex-1 whitespace-nowrap">Summe netto</span>
+          <span className="flex-1 whitespace-nowrap">
+            {t("webTime.summeNetto")}
+          </span>
           <span className="font-mono text-meta tabular-nums text-text-2">
-            {hours(draft.totals.hours)} Std.
+            {t("webTime.std3", {
+              hours: decimal(draft.totals.hours * 3600, language),
+            })}
           </span>
           <span className="w-28 shrink-0 text-right font-mono tabular-nums">
-            {money(draft.totals.amountCents, draft.currency)}
+            {money(draft.totals.amountCents, draft.currency, language)}
           </span>
         </div>
       </div>
       {held && (
         <p className="text-meta text-text-2">
           {held.task
-            ? `Bei Z-${held.task.num} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.`
-            : "Für eine Rechnung reserviert, bis die Rechnungsnummer eingetragen ist."}
+            ? t("webTime.beiZInArbeit", { num: held.task.num })
+            : t("webTime.fuerEineRechnungReserviert")}
         </p>
       )}
       {draft.remaining > 0 && (
         <p className="text-meta text-text-2">
-          Noch {draft.remaining} weitere Einträge kommen in die nächste
-          Rechnung.
+          {t("webTime.nochWeitereEintraegeKommen", {
+            remaining: draft.remaining,
+          })}
         </p>
       )}
       {draft.missing.includes("address") && (
@@ -175,7 +187,7 @@ export function Invoice({ client }: { client: string }) {
             })
           }
         >
-          Leistungsnachweis
+          {t("webTime.leistungsnachweis")}
         </Button>
         {held ? (
           <Button
@@ -185,15 +197,15 @@ export function Invoice({ client }: { client: string }) {
               void write(
                 "time.uninvoice",
                 { claim: held.task ? `Z-${held.task.num}` : held.id },
-                "Einträge zurückgeholt",
+                t("webTime.entriesRetrieved"),
               ).catch((error) => setMessage(errorText(error)))
             }
           >
-            Zurückholen
+            {t("webTime.zurueckholen")}
           </Button>
         ) : agents.length > 1 && !draft.missing.length ? (
           <Menu
-            label="Rechnung an Agent geben"
+            label={t("webTime.rechnungAnAgentGeben")}
             trigger={handButton}
             items={agents.map((agent) => ({
               label: agent.name,
@@ -209,12 +221,12 @@ export function Invoice({ client }: { client: string }) {
         className="flex flex-wrap items-center gap-2 border-t border-line pt-3"
       >
         <label htmlFor={refId} className="text-meta text-text-2">
-          Rechnung geschrieben?
+          {t("webTime.rechnungGeschrieben")}
         </label>
         <Input
           id={refId}
           value={ref}
-          placeholder="Rechnungsnummer"
+          placeholder={t("webTime.rechnungsnummer")}
           onChange={(event) => setRef(event.target.value)}
           className="max-w-[200px]"
         />
@@ -223,7 +235,7 @@ export function Invoice({ client }: { client: string }) {
           variant="secondary"
           disabled={busy || missingRates.length > 0}
         >
-          Als abgerechnet markieren
+          {t("webTime.alsAbgerechnetMarkieren")}
         </Button>
       </form>
       <FieldMessage>{message}</FieldMessage>
@@ -232,6 +244,7 @@ export function Invoice({ client }: { client: string }) {
 }
 
 function Address({ client, name }: { client: string; name: string }) {
+  const t = useT();
   const { write, busy } = useTimeWrite();
   const [text, setText] = useState("");
   const id = useId();
@@ -244,24 +257,24 @@ function Address({ client, name }: { client: string; name: string }) {
         void write(
           "client.update",
           { client, address: text.trim() },
-          "Rechnungsadresse gespeichert",
+          t("webTime.billingAddressSaved"),
         ).catch((error) => toast.error(errorText(error)));
       }}
     >
       <label htmlFor={id} className="block text-meta text-bernstein">
-        Rechnungsadresse für {name} fehlt
+        {t("webTime.rechnungsadresseFuerFehlt", { name })}
       </label>
       <textarea
         id={id}
         rows={3}
         value={text}
-        placeholder={"Straße und Nummer\nPLZ Ort"}
+        placeholder={t("webTime.strasseUndNummerPlz")}
         onChange={(event) => setText(event.target.value)}
         className="well w-full rounded-control px-3 py-2 text-body"
       />
       <div className="flex justify-end">
         <Button type="submit" size="sm" variant="secondary" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
       </div>
     </form>
@@ -279,6 +292,7 @@ function Rate({
   from: string;
   to: string;
 }) {
+  const t = useT();
   const { write, busy } = useTimeWrite();
   const [text, setText] = useState("");
   const id = useId();
@@ -293,20 +307,20 @@ function Rate({
         void write(
           "project.update",
           { slug, hourlyRateCents: cents },
-          "Stundensatz gespeichert",
+          t("webTime.rateSaved"),
         )
           .then(() =>
             write(
               "time.rerate",
               { from, to, project: slug },
-              "Offene Einträge neu bewertet",
+              t("webTime.openEntriesRepriced"),
             ),
           )
           .catch((error) => toast.error(errorText(error)));
       }}
     >
       <label htmlFor={id} className="flex-1 text-meta text-bernstein">
-        Stundensatz für {name} fehlt
+        {t("webTime.stundensatzFuerFehlt", { name })}
       </label>
       <Input
         id={id}
@@ -317,7 +331,7 @@ function Rate({
         className="max-w-[120px]"
       />
       <Button type="submit" size="sm" variant="secondary" disabled={busy}>
-        Speichern
+        {t("settings.save")}
       </Button>
     </form>
   );

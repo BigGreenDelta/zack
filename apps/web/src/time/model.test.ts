@@ -73,9 +73,9 @@ describe("Zeit browser helpers", () => {
         .slice(1, 4)
         .map(({ label }) => label),
     ).toEqual(["01:00", "03:00", "04:00"]);
-    expect(() => dateTime("2026-03-29T02:15", "Europe/Berlin")).toThrow(
-      "Zeitumstellung",
-    );
+    expect(() =>
+      dateTime("2026-03-29T02:15", "Europe/Berlin", { language: "de" }),
+    ).toThrow("Zeitumstellung");
     expect(dateTime("2026-10-25T02:15", "Europe/Berlin")).toBe(
       "2026-10-25T00:15:00.000Z",
     );

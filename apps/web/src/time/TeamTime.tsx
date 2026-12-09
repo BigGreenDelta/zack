@@ -1,5 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -37,6 +38,8 @@ export function TeamTime({
   today: string;
   openReview?: Review;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const range = useRange(today);
   const actors = useActors();
   const openTask = useOpenTask();
@@ -85,13 +88,13 @@ export function TeamTime({
       />
       <RangePicker model={range} />
       {!range.valid && (
-        <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
+        <FieldMessage>{t("webTime.waehleEinEnddatumNach")}</FieldMessage>
       )}
       {overview.isError && (
         <FieldMessage>{errorText(overview.error)}</FieldMessage>
       )}
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-        <TimeSection title="Teamzeit">
+        <TimeSection title={t("webTime.teamzeit")}>
           <div className="divide-y divide-line">
             {overview.data?.people.map((person) => {
               const profile = actors.byHandle.get(person.handle);
@@ -107,12 +110,14 @@ export function TeamTime({
                       <p className="truncate font-semibold">{person.name}</p>
                       {profile && !profile.signedIn && (
                         <p className="text-[12px] text-text-3">
-                          Noch nicht angemeldet
+                          {t("webTime.nochNichtAngemeldet")}
                         </p>
                       )}
                     </div>
                     <span className="shrink-0 font-mono text-meta text-text-2">
-                      {duration(person.seconds)} Std.
+                      {t("webTime.std8", {
+                        duration: duration(person.seconds),
+                      })}
                     </span>
                   </div>
                   {timer && (
@@ -128,29 +133,40 @@ export function TeamTime({
                       <span className="truncate">
                         {timer.task?.title ??
                           timer.project?.name ??
-                          "Timer läuft"}
+                          t("webTime.timerLaeuft")}
                       </span>
                       <span className="shrink-0 text-text-3">
-                        seit {clockTime(timer.startedAt, zone)}
+                        {t("webTime.seit")} {clockTime(timer.startedAt, zone)}
                       </span>
                     </button>
                   )}
                   <p className="flex flex-wrap gap-x-3 text-[12px] text-text-3">
                     <span>
-                      {Math.round(person.billableShare * 100)} % abrechenbar
+                      {t("webTime.abrechenbar2", {
+                        round: Math.round(person.billableShare * 100),
+                      })}
                     </span>
                     <span
                       title={person.daysWithoutTime
-                        .flatMap((day) => (day ? dayLabel(day) : []))
+                        .flatMap((day) =>
+                          day ? dayLabel(day, undefined, language) : [],
+                        )
                         .join(", ")}
                     >
                       {person.daysWithoutTime.length}{" "}
-                      {person.daysWithoutTime.length === 1 ? "Tag" : "Tage"}{" "}
-                      ohne Zeit
+                      {person.daysWithoutTime.length === 1
+                        ? t("webTime.tag")
+                        : t("webTime.tage")}{" "}
+                      {t("webTime.ohneZeit")}
                     </span>
                     {person.lastActivity && (
                       <span>
-                        Zuletzt {dayLabel(localDate(person.lastActivity, zone))}
+                        {t("webTime.zuletzt")}{" "}
+                        {dayLabel(
+                          localDate(person.lastActivity, zone),
+                          undefined,
+                          language,
+                        )}
                       </span>
                     )}
                   </p>
@@ -158,13 +174,13 @@ export function TeamTime({
               );
             })}
             {!overview.data && !overview.isError && range.valid && (
-              <Quiet>Teamzeit wird geladen …</Quiet>
+              <Quiet>{t("webTime.teamzeitWirdGeladen")}</Quiet>
             )}
           </div>
         </TimeSection>
         <div className="space-y-4">
-          <TimeSection title="Zeit auf Aufgaben">
-            {!top.length && <Quiet>Keine Zeit auf Aufgaben im Zeitraum.</Quiet>}
+          <TimeSection title={t("webTime.zeitAufAufgaben")}>
+            {!top.length && <Quiet>{t("webTime.keineZeitAufAufgaben")}</Quiet>}
             <div className="divide-y divide-line">
               {top.map((row, i) => (
                 <div
@@ -192,7 +208,7 @@ export function TeamTime({
         </div>
       </div>
       <TimeSection
-        title="Auffälligkeiten"
+        title={t("webTime.auffaelligkeiten")}
         action={
           <span className="font-mono text-meta text-text-2">
             {audit.data?.findings.length ?? "–"}
@@ -201,7 +217,7 @@ export function TeamTime({
       >
         {audit.isError && <FieldMessage>{errorText(audit.error)}</FieldMessage>}
         {!findings.length && audit.data && (
-          <Quiet>Keine Auffälligkeiten im Zeitraum.</Quiet>
+          <Quiet>{t("webTime.keineAuffaelligkeitenImZeitraum")}</Quiet>
         )}
         <div className="grid gap-3 lg:grid-cols-2">
           {[...grouped].map(([handle, items]) => (
@@ -233,7 +249,7 @@ export function TeamTime({
                       <span
                         className={`size-1.5 shrink-0 rounded-full ${item.severity === "error" ? "bg-glut" : item.severity === "warning" ? "bg-bernstein" : "bg-strom"}`}
                       />
-                      {findingText(item)}
+                      {findingText(item, language)}
                     </button>
                   </li>
                 ))}
@@ -247,7 +263,7 @@ export function TeamTime({
         onOpenChange={(open) => {
           if (!open) setDetail(undefined);
         }}
-        title="Auffälligkeit prüfen"
+        title={t("webTime.auffaelligkeitPruefen")}
         className="max-h-[80vh] overflow-y-auto"
       >
         {detail && <FindingDetail finding={detail} />}
@@ -259,8 +275,10 @@ export function TeamTime({
         }}
         title={
           review
-            ? `Woche prüfen · ${actors.byHandle.get(review.actor)?.name ?? review.actor}`
-            : "Woche prüfen"
+            ? t("webTime.wochePruefen", {
+                value: actors.byHandle.get(review.actor)?.name ?? review.actor,
+              })
+            : t("webTime.wochePruefen2")
         }
         className="max-h-[86vh] overflow-y-auto sm:!w-[min(940px,calc(100vw-32px))]"
       >
@@ -286,6 +304,8 @@ function WeekReview({
   today: string;
   close: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const audit = useQuery(
     opQuery("time.audit", {
       actor: review.actor,
@@ -304,9 +324,13 @@ function WeekReview({
         ? write(
             "time.approve",
             { ...review, revision: sheet?.revision },
-            "Woche freigegeben",
+            t("webTime.wocheFreigegeben"),
           )
-        : write("time.reject", { ...review, note }, "Woche zurückgegeben")
+        : write(
+            "time.reject",
+            { ...review, note },
+            t("webTime.wocheZurueckgegeben"),
+          )
     )
       .then(close)
       .catch((error) => toast.error(errorText(error)));
@@ -314,7 +338,7 @@ function WeekReview({
   return (
     <div className="space-y-4 p-5">
       <WeekGrid week={review.week} actor={review.actor} today={today} review />
-      <TimeSection title="Auffälligkeiten">
+      <TimeSection title={t("webTime.auffaelligkeiten")}>
         {audit?.findings.length ? (
           <ul className="space-y-1 text-meta text-text-2">
             {audit.findings.map((item) => (
@@ -326,19 +350,19 @@ function WeekReview({
                   item.tasks,
                 ])}
               >
-                {findingText(item)}
+                {findingText(item, language)}
               </li>
             ))}
           </ul>
         ) : (
-          <Quiet>Keine Auffälligkeiten.</Quiet>
+          <Quiet>{t("webTime.keineAuffaelligkeiten")}</Quiet>
         )}
       </TimeSection>
       {sheet?.state === "submitted" && (
         <div>
           {returning && (
             <label htmlFor={id} className="time-field mb-3">
-              Was soll geprüft werden?
+              {t("webTime.wasSollGeprueftWerden")}
               <Textarea
                 id={id}
                 value={note}
@@ -355,14 +379,14 @@ function WeekReview({
                 else setReturning(true);
               }}
             >
-              Zurückgeben
+              {t("webTime.zurueckgeben")}
             </Button>
             <Button
               variant="primary"
               disabled={busy || !sheet}
               onClick={() => decide(true)}
             >
-              Woche freigeben
+              {t("webTime.wocheFreigeben")}
             </Button>
           </div>
         </div>
@@ -372,6 +396,8 @@ function WeekReview({
 }
 
 function FindingDetail({ finding }: { finding: Finding }) {
+  const language = useLanguage();
+  const t = useT();
   const { config, zone } = useTimeSettings();
   const person = finding.people[0];
   const query = useQuery({
@@ -390,18 +416,20 @@ function FindingDetail({ finding }: { finding: Finding }) {
   const { write, busy } = useTimeWrite();
   return (
     <div className="space-y-3 p-5">
-      <p className="text-body text-bernstein">{findingText(finding)}</p>
+      <p className="text-body text-bernstein">
+        {findingText(finding, language)}
+      </p>
       <div className="divide-y divide-line">
         {rows.map((entry) => (
           <EntryLine
             key={entry.id}
             entry={entry}
-            lock={freezeReason(entry, config, zone)}
+            lock={freezeReason(entry, config, zone, undefined, language)}
           />
         ))}
       </div>
       {finding.entries.length > 0 && rows.length === 0 && query.isSuccess && (
-        <Quiet>Die Einträge sind nicht mehr verfügbar.</Quiet>
+        <Quiet>{t("webTime.dieEintraegeSindNicht")}</Quiet>
       )}
       {finding.tasks[0] && (
         <form
@@ -412,14 +440,15 @@ function FindingDetail({ finding }: { finding: Finding }) {
             void write(
               "comment.add",
               { id: finding.tasks[0], text: comment },
-              "Kommentar hinzugefügt",
+              t("webTime.commentAdded"),
             )
               .then(() => setComment(""))
               .catch((error) => toast.error(errorText(error)));
           }}
         >
           <label htmlFor={id} className="time-field">
-            Kommentar zu Z-{finding.tasks[0]}
+            {t("webTime.kommentarZuZ")}
+            {finding.tasks[0]}
             <Textarea
               id={id}
               value={comment}
@@ -432,7 +461,7 @@ function FindingDetail({ finding }: { finding: Finding }) {
             icon={<IconComment size={15} />}
             disabled={!comment.trim() || busy}
           >
-            Kommentieren
+            {t("webTime.kommentieren")}
           </Button>
         </form>
       )}
@@ -444,16 +473,16 @@ function FindingDetail({ finding }: { finding: Finding }) {
             void write(
               "task.create",
               {
-                title: "Zeiteintrag prüfen",
-                body: `${findingText(finding)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
+                title: t("webTime.zeiteintragPruefen"),
+                body: `${findingText(finding, language)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
                 assignee: person,
                 project: rows[0]?.project?.slug,
               },
-              "Rückfrage erstellt",
+              t("webTime.questionCreated"),
             ).catch((error) => toast.error(errorText(error)));
           }}
         >
-          Bei @{person} nachfragen
+          {t("webTime.beiNachfragen", { person })}
         </Button>
       )}
     </div>

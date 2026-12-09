@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -28,17 +29,17 @@ import { Quiet, TimeSection } from "./ui";
 type ReportInput = OpInput<"time.report">;
 type Dimension = Extract<ReportInput["groupBy"], string>;
 type ReportRow = OpOutput<"time.report">["rows"][number];
-const dimensions: Record<Dimension, string> = {
-  client: "Kunde",
-  project: "Projekt",
-  person: "Person",
-  task: "Aufgabe",
-  day: "Tag",
-  week: "Woche",
-  month: "Monat",
-  tag: "Schlagwort",
-  billable: "Abrechenbar",
-  description: "Beschreibung",
+const dimensions: Record<Dimension, PlainKey> = {
+  client: "webTime.kunde",
+  project: "labels.fieldProject",
+  person: "webTime.person",
+  task: "webTime.aufgabe",
+  day: "webTime.tag",
+  week: "webTime.woche",
+  month: "webTime.month",
+  tag: "webTime.tagLabel",
+  billable: "webTime.abrechenbar",
+  description: "errors.fieldTimelineBody",
 };
 const groupOptions = Object.keys(dimensions) as Dimension[];
 const seriesColors = [
@@ -49,12 +50,12 @@ const seriesColors = [
   "var(--color-text-3)",
 ];
 const presets = {
-  open: "Alles bis heute",
-  week: "Diese Woche",
-  lastWeek: "Letzte Woche",
-  month: "Dieser Monat",
-  lastMonth: "Letzter Monat",
-  custom: "Freier Zeitraum",
+  open: "webTime.allesBisHeute",
+  week: "webTime.dieseWoche",
+  lastWeek: "webTime.letzteWoche",
+  month: "webTime.dieserMonat",
+  lastMonth: "webTime.letzterMonat",
+  custom: "webTime.freierZeitraum",
 } as const;
 type Preset = keyof typeof presets;
 function presetRange(preset: Preset, today: string): Range {
@@ -90,11 +91,13 @@ export function useRange(today: string, initial: Preset = "week") {
   };
 }
 export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
+  const language = useLanguage();
+  const t = useT();
   const id = useId();
   return (
     <div className="flex flex-wrap items-end gap-2">
       <label htmlFor={id} className="time-field">
-        Zeitraum
+        {t("webTime.zeitraum")}
         <select
           id={id}
           className={`${field} h-11 min-w-40`}
@@ -106,7 +109,7 @@ export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
         >
           {(Object.keys(presets) as Preset[]).map((preset) => (
             <option key={preset} value={preset}>
-              {presets[preset]}
+              {t(presets[preset])}
             </option>
           ))}
         </select>
@@ -114,7 +117,7 @@ export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
       {model.preset === "custom" && (
         <>
           <label htmlFor={`${id}-from`} className="time-field">
-            Von
+            {t("webTime.von")}
             <Input
               id={`${id}-from`}
               type="date"
@@ -125,7 +128,7 @@ export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
             />
           </label>
           <label htmlFor={`${id}-to`} className="time-field">
-            Bis
+            {t("webTime.bis")}
             <Input
               id={`${id}-to`}
               type="date"
@@ -139,7 +142,8 @@ export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
       )}
       {model.preset !== "custom" && (
         <span className="pb-2.5 text-meta text-text-3">
-          {dayLabel(model.range.from)} – {dayLabel(model.range.to)}
+          {dayLabel(model.range.from, undefined, language)} –{" "}
+          {dayLabel(model.range.to, undefined, language)}
         </span>
       )}
     </div>
@@ -194,9 +198,12 @@ export function useDownload() {
   return { prepare, busy };
 }
 const personName = (person: { name: string; signedIn: boolean }) =>
-  person.signedIn ? person.name : `${person.name} · noch nicht angemeldet`;
+  person.signedIn
+    ? person.name
+    : `${person.name} ${t("webTime.notSignedInSuffix")}`;
 type Drill = { row: ReportRow; path: ReportRow[] };
 export function ReportView({ today }: { today: string }) {
+  const t = useT();
   const me = useMe();
   const { humans } = useActors();
   const projects = useProjects();
@@ -257,17 +264,18 @@ export function ReportView({ today }: { today: string }) {
             aria-expanded={showFilters}
             onClick={() => setShowFilters((value) => !value)}
           >
-            Filter{filterCount ? ` (${filterCount})` : ""}
+            {t("webTime.filter")}
+            {filterCount ? ` (${filterCount})` : ""}
           </Button>
           <Menu
-            label="Auswertung exportieren"
+            label={t("webTime.auswertungExportieren")}
             trigger={
               <Button
                 variant="primary"
                 icon={<IconDownload size={16} />}
                 disabled={!range.valid || download.busy}
               >
-                Export
+                {t("webTime.export")}
               </Button>
             }
             items={(
@@ -292,14 +300,14 @@ export function ReportView({ today }: { today: string }) {
         </div>
       </div>
       {showFilters && (
-        <TimeSection title="Filter">
+        <TimeSection title={t("webTime.filter")}>
           <div className="grid gap-3 sm:grid-cols-3">
             <ChoiceField
-              label="Person"
+              label={t("webTime.person")}
               value={person}
               onChange={setPerson}
               options={[
-                ["", "Alle Personen"],
+                ["", t("webTime.allPeople")],
                 ...humans.map((item): [string, string] => [
                   item.handle,
                   personName(item),
@@ -307,11 +315,11 @@ export function ReportView({ today }: { today: string }) {
               ]}
             />
             <ChoiceField
-              label="Projekt"
+              label={t("labels.fieldProject")}
               value={project}
               onChange={setProject}
               options={[
-                ["", "Alle Projekte"],
+                ["", t("webTime.allProjects")],
                 ...projects.list.map((item): [string, string] => [
                   item.slug,
                   item.name,
@@ -319,11 +327,11 @@ export function ReportView({ today }: { today: string }) {
               ]}
             />
             <ChoiceField
-              label="Kunde"
+              label={t("webTime.kunde")}
               value={client}
               onChange={setClient}
               options={[
-                ["", "Alle Kunden"],
+                ["", t("webTime.allClients")],
                 ...clients.map((item): [string, string] => [
                   item.id,
                   item.name,
@@ -331,56 +339,58 @@ export function ReportView({ today }: { today: string }) {
               ]}
             />
             <div className="time-field">
-              <span>Aufgabe</span>
+              <span>{t("webTime.aufgabe")}</span>
               <TaskChoice
                 value={task}
-                label="Alle Aufgaben"
+                label={t("webTime.alleAufgaben")}
                 onChange={setTask}
               />
             </div>
             <ChoiceField
-              label="Abrechenbar"
+              label={t("webTime.abrechenbar")}
               value={billable}
               onChange={setBillable}
               options={[
-                ["", "Alle"],
-                ["yes", "Abrechenbar"],
-                ["no", "Nicht abrechenbar"],
+                ["", t("nav.all")],
+                ["yes", t("webTime.abrechenbar")],
+                ["no", t("webTime.nonBillable")],
               ]}
             />
             <ChoiceField
-              label="Rechnungsstatus"
+              label={t("webTime.rechnungsstatus")}
               value={invoiced}
               onChange={setInvoiced}
               options={[
-                ["", "Alle"],
-                ["yes", "Abgerechnet"],
-                ["no", "Offen"],
+                ["", t("nav.all")],
+                ["yes", t("webTime.invoiced")],
+                ["no", t("webTime.offen")],
               ]}
             />
           </div>
         </TimeSection>
       )}
       {!range.valid && (
-        <FieldMessage>Wähle ein Enddatum nach dem Startdatum.</FieldMessage>
+        <FieldMessage>{t("webTime.waehleEinEnddatumNach")}</FieldMessage>
       )}
       {report.isError && <FieldMessage>{errorText(report.error)}</FieldMessage>}
       {chart.data && (
-        <TimeSection title="Stunden pro Tag">
+        <TimeSection title={t("webTime.stundenProTag")}>
           <StackedChart rows={chart.data.rows} range={range.range} />
         </TimeSection>
       )}
       <TimeSection
-        title="Auswertung"
+        title={t("webTime.auswertung")}
         action={
           <div className="flex max-w-full flex-wrap gap-2">
             {[0, 1, 2].map((index) => (
               <ChoiceField
                 key={index}
-                label={`Ebene ${index + 1}`}
+                label={t("webTime.ebene", { value: index + 1 })}
                 value={groups[index] ?? ""}
                 options={[
-                  ...(index ? [["", "Keine"] as [string, string]] : []),
+                  ...(index
+                    ? [["", t("webTime.keine")] as [string, string]]
+                    : []),
                   ...groupOptions
                     .filter(
                       (option) =>
@@ -388,7 +398,7 @@ export function ReportView({ today }: { today: string }) {
                     )
                     .map((option): [string, string] => [
                       option,
-                      dimensions[option],
+                      t(dimensions[option]),
                     ]),
                 ]}
                 onChange={(value) => {
@@ -404,7 +414,7 @@ export function ReportView({ today }: { today: string }) {
       >
         {report.data && <ReportTable report={report.data} onDrill={setDrill} />}
         {!report.data && range.valid && !report.isError && (
-          <Quiet>Auswertung wird geladen …</Quiet>
+          <Quiet>{t("webTime.auswertungWirdGeladen")}</Quiet>
         )}
       </TimeSection>
       <Dialog
@@ -412,7 +422,11 @@ export function ReportView({ today }: { today: string }) {
         onOpenChange={(open) => {
           if (!open) setDrill(undefined);
         }}
-        title={drill ? `Einträge · ${drill.row.label}` : "Einträge"}
+        title={
+          drill
+            ? t("webTime.eintraege", { label: drill.row.label })
+            : t("webTime.eintraege2")
+        }
         className="max-h-[80vh] overflow-y-auto"
       >
         {drill && <ReportDrill drill={drill} input={args} />}
@@ -422,8 +436,9 @@ export function ReportView({ today }: { today: string }) {
 }
 
 function StackedChart({ rows, range }: { rows: ReportRow[]; range: Range }) {
-  if (!rows.length)
-    return <Quiet>Für diesen Zeitraum ist keine Zeit erfasst.</Quiet>;
+  const language = useLanguage();
+  const t = useT();
+  if (!rows.length) return <Quiet>{t("webTime.fuerDiesenZeitraumIst")}</Quiet>;
   const byDay = new Map(rows.map((row) => [row.key, row]));
   const labels = [
     ...new Set(
@@ -472,20 +487,26 @@ function StackedChart({ rows, range }: { rows: ReportRow[]; range: Range }) {
               const segments = row?.rows.length
                 ? row.rows
                 : row
-                  ? [{ ...row, label: "Zeit" }]
+                  ? [{ ...row, label: t("nav.time") }]
                   : [];
               return (
                 <div
                   key={day}
                   className="grid grid-rows-[114px_auto] items-end text-center"
                   role="img"
-                  aria-label={`${dayLabel(day)}: ${duration(row?.seconds)} Stunden`}
+                  aria-label={t("webTime.stunden2", {
+                    dayLabel: dayLabel(day, undefined, language),
+                    duration: duration(row?.seconds),
+                  })}
                 >
                   <div className="mx-auto flex h-full w-[58%] max-w-12 flex-col-reverse justify-start overflow-hidden rounded-t-[5px]">
                     {segments.map((item) => (
                       <span
                         key={item.key ?? "unassigned"}
-                        title={`${item.label} · ${duration(item.seconds)} Std.`}
+                        title={t("webTime.std7", {
+                          label: item.label,
+                          duration: duration(item.seconds),
+                        })}
                         style={{
                           height: `${(100 * item.seconds) / max}%`,
                           backgroundColor: colors.get(item.label),
@@ -526,6 +547,8 @@ function ReportTable({
   report: OpOutput<"time.report">;
   onDrill: (drill: Drill) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const showMoney = report.totals.amountCents !== undefined;
   const billed = report.totals.roundedSeconds !== report.totals.seconds;
@@ -537,8 +560,8 @@ function ReportTable({
       {billed && <td>{hours(row.roundedSeconds)}</td>}
       {showMoney && (
         <>
-          <td>{money(row.amountCents ?? 0, row.currency)}</td>
-          <td>{money(row.costCents ?? 0, row.currency)}</td>
+          <td>{money(row.amountCents ?? 0, row.currency, language)}</td>
+          <td>{money(row.costCents ?? 0, row.currency, language)}</td>
         </>
       )}
     </>
@@ -564,7 +587,9 @@ function ReportTable({
                     square
                     aria-expanded={!folded}
                     aria-label={
-                      folded ? "Untergruppen öffnen" : "Untergruppen schließen"
+                      folded
+                        ? t("webTime.untergruppenOeffnen")
+                        : t("webTime.untergruppenSchliessen")
                     }
                     onClick={() =>
                       setCollapsed((state) =>
@@ -599,14 +624,14 @@ function ReportTable({
       <table className="time-table min-w-[400px]">
         <thead>
           <tr>
-            <th scope="col">Gruppe</th>
-            <th scope="col">Zeit</th>
-            <th scope="col">Abrechenbar</th>
-            {billed && <th scope="col">Gerundet</th>}
+            <th scope="col">{t("webTime.gruppe")}</th>
+            <th scope="col">{t("nav.time")}</th>
+            <th scope="col">{t("webTime.abrechenbar")}</th>
+            {billed && <th scope="col">{t("webTime.gerundet")}</th>}
             {showMoney && (
               <>
-                <th scope="col">Betrag</th>
-                <th scope="col">Kosten</th>
+                <th scope="col">{t("webTime.betrag")}</th>
+                <th scope="col">{t("webTime.kosten")}</th>
               </>
             )}
           </tr>
@@ -614,7 +639,7 @@ function ReportTable({
         <tbody>{draw(report.rows)}</tbody>
         <tfoot>
           <tr className="border-t border-line font-semibold">
-            <th scope="row">Gesamt</th>
+            <th scope="row">{t("webTime.gesamt")}</th>
             {cells(report.totals)}
           </tr>
         </tfoot>
@@ -627,6 +652,8 @@ function RowGroup({ children }: { children: ReactNode }) {
 }
 
 function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const { zone, config } = useTimeSettings();
   const key = (dim: Dimension) =>
@@ -654,8 +681,8 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
     .filter((bound): bound is string => Boolean(bound))
     .sort()[0];
   const clip = {
-    start: Date.parse(dateTime(`${from}T00:00`, zone)),
-    end: Date.parse(dateTime(`${plusDays(to, 1)}T00:00`, zone)),
+    start: Date.parse(dateTime(`${from}T00:00`, zone, { language })),
+    end: Date.parse(dateTime(`${plusDays(to, 1)}T00:00`, zone, { language })),
   };
   const result = useQuery({
     ...opQuery("time.list", {
@@ -687,11 +714,11 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
   return (
     <div className="p-5">
       <p className="mb-2 text-meta text-text-3">
-        {decimal(drill.row.seconds)} Std.
+        {t("webTime.std6", { decimal: decimal(drill.row.seconds, language) })}
       </p>
       {result.isError && <FieldMessage>{errorText(result.error)}</FieldMessage>}
       {!rows.length && !result.isPending && !result.isError && (
-        <Quiet>Keine Einträge gefunden.</Quiet>
+        <Quiet>{t("webTime.keineEintraegeGefunden")}</Quiet>
       )}
       <div className="divide-y divide-line">
         {rows.map((entry) => (
@@ -699,7 +726,7 @@ function ReportDrill({ drill, input }: { drill: Drill; input: ReportInput }) {
             key={entry.id}
             entry={entry}
             canEdit={me.role === "owner" || entry.person.handle === me.handle}
-            lock={freezeReason(entry, config, zone)}
+            lock={freezeReason(entry, config, zone, undefined, language)}
             clip={clip}
           />
         ))}

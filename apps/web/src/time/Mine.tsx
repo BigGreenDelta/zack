@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type PlainKey, type Translate, useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
@@ -44,6 +45,7 @@ import {
   monday,
   plusDays,
   type Timesheet,
+  weekdayLabel,
   weekLabels,
   weekNumber,
 } from "./model";
@@ -51,30 +53,15 @@ import { type Choice, TaskChoice } from "./TaskChoice";
 import { LiveDigits, RunAway, useTimer } from "./Timer";
 import { WeekGrid } from "./Week";
 
-const short = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const long = [
-  "Montag",
-  "Dienstag",
-  "Mittwoch",
-  "Donnerstag",
-  "Freitag",
-  "Samstag",
-  "Sonntag",
-];
 type Layout = "liste" | "raster" | "kalender";
-const layouts: [Layout, string][] = [
-  ["liste", "Liste"],
-  ["raster", "Raster"],
-  ["kalender", "Kalender"],
+const layouts: [Layout, PlainKey][] = [
+  ["liste", "webTime.listView"],
+  ["raster", "webTime.gridView"],
+  ["kalender", "webTime.calendarView"],
 ];
 const layoutKey = "zeit.layout";
 const gapSeconds = 30 * 60;
 const weekdayIndex = (day: string) => (new Date(day).getUTCDay() + 6) % 7;
-const _monthName = (day: string) =>
-  new Intl.DateTimeFormat("de-DE", { month: "short", timeZone: "UTC" }).format(
-    new Date(day),
-  );
-
 /** Meine Zeit: the line, the week, the day. One surface for my time. */
 export function MyTime({
   today,
@@ -85,6 +72,8 @@ export function MyTime({
   week: string;
   setWeek: (week: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const { zone } = useTimeSettings();
   const line = useRef<LineHandle>(null);
@@ -117,9 +106,12 @@ export function MyTime({
     }),
   );
   // Every entry that touches the day, also one that started the evening before.
-  const dayStart = Date.parse(dateTime(`${day}T00:00`, zone));
+  const dayStart = Date.parse(dateTime(`${day}T00:00`, zone, { language }));
   const dayEnd = Date.parse(
-    dateTime(`${plusDays(day, 1)}T00:00`, zone, { shiftPastGap: true }),
+    dateTime(`${plusDays(day, 1)}T00:00`, zone, {
+      language,
+      shiftPastGap: true,
+    }),
   );
   const entries = (list.data?.entries ?? []).filter(
     (entry) =>
@@ -152,34 +144,35 @@ export function MyTime({
     <div className="space-y-5" onKeyDown={arrows}>
       <Now line={line} day={day === today ? undefined : day} />
       <HandIn today={today} week={week} show={(next, d) => go(d ?? next)} />
-      <section aria-label="Woche" className="space-y-3">
+      <section aria-label={t("webTime.woche")} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1">
             <Button
               size="sm"
               variant="ghost"
               square
-              aria-label="Vorige Woche"
+              aria-label={t("webTime.vorigeWoche")}
               icon={<IconChevron className="rotate-180" size={16} />}
               onClick={() => go(plusDays(day, -7))}
             />
             <h2 className="px-1 text-title font-semibold">
-              KW {weekNumber(week)}
+              {t("webTime.kw2")} {weekNumber(week)}{" "}
               <span className="ml-2 text-meta font-normal text-text-2 max-sm:hidden">
-                {dayLabel(week)} – {dayLabel(weekEnd)}
+                {dayLabel(week, undefined, language)} –{" "}
+                {dayLabel(weekEnd, undefined, language)}
               </span>
             </h2>
             <Button
               size="sm"
               variant="ghost"
               square
-              aria-label="Nächste Woche"
+              aria-label={t("webTime.naechsteWoche")}
               icon={<IconChevron size={16} />}
               onClick={() => go(plusDays(day, 7))}
             />
             {week !== monday(today) && (
               <Button size="sm" variant="ghost" onClick={() => go(today)}>
-                Heute
+                {t("dates.today")}
               </Button>
             )}
           </div>
@@ -206,7 +199,7 @@ export function MyTime({
                           : "text-text-2",
                     )}
                   >
-                    {weekLabels[sheet.state]}
+                    {t(weekLabels[sheet.state])}
                   </span>
                 )}
               </span>
@@ -215,7 +208,7 @@ export function MyTime({
             <div
               className="segmented max-sm:hidden"
               role="group"
-              aria-label="Ansicht"
+              aria-label={t("webTime.ansicht")}
             >
               {layouts.map(([id, label]) => (
                 <button
@@ -225,24 +218,24 @@ export function MyTime({
                   aria-pressed={layout === id}
                   onClick={() => setLayout(id)}
                 >
-                  {label}
+                  {t(label)}
                 </button>
               ))}
             </div>
             <Menu
-              label="Woche"
+              label={t("webTime.woche")}
               trigger={
                 <Button
                   size="sm"
                   square
                   variant="ghost"
-                  aria-label="Mehr zur Woche"
+                  aria-label={t("webTime.mehrZurWoche")}
                   icon={<IconMore size={16} />}
                 />
               }
               items={[
                 {
-                  label: "Urlaub oder Abwesenheit eintragen",
+                  label: t("webTime.urlaubOderAbwesenheitEintragen"),
                   onSelect: () => setAway(day),
                 },
               ]}
@@ -273,7 +266,11 @@ export function MyTime({
           off={
             sheet?.holidays[weekdayIndex(day)] ??
             (sheet?.absences[weekdayIndex(day)]
-              ? awayLabels[sheet.absences[weekdayIndex(day)]?.kind ?? "other"]
+              ? t(
+                  awayLabels[
+                    sheet.absences[weekdayIndex(day)]?.kind ?? "other"
+                  ],
+                )
               : null)
           }
           away={(date) => setAway(date)}
@@ -285,7 +282,7 @@ export function MyTime({
       <Dialog
         open={Boolean(away)}
         onOpenChange={(open) => !open && setAway(undefined)}
-        title="Urlaub oder Abwesenheit"
+        title={t("webTime.urlaubOderAbwesenheit")}
       >
         {away && <Away day={away} close={() => setAway(undefined)} />}
       </Dialog>
@@ -295,6 +292,7 @@ export function MyTime({
 
 /** Only for people with target hours: "von 40:00 · Saldo +3:20". */
 function Saldo({ week, target }: { week: string; target: number }) {
+  const t = useT();
   const me = useMe();
   const person = useQuery(
     opQuery("time.balance", {
@@ -307,11 +305,11 @@ function Saldo({ week, target }: { week: string; target: number }) {
   return (
     <>
       {" "}
-      von {duration(target)}
+      {t("webTime.von3")} {duration(target)}
       {balance !== undefined && (
         <span className={balance < 0 ? "text-bernstein" : "text-text-2"}>
           {" "}
-          · Saldo {balance < 0 ? "−" : "+"}
+          {t("webTime.saldo")} {balance < 0 ? "−" : "+"}
           {duration(Math.abs(balance))}
         </span>
       )}
@@ -327,6 +325,8 @@ function Now({
   line: React.RefObject<LineHandle | null>;
   day?: string;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const timer = useTimer();
   const projects = useProjects();
   const openTask = useOpenTask();
@@ -344,7 +344,7 @@ function Now({
         autoFocus={typeof window !== "undefined" && window.innerWidth > 760}
         placeholder={
           reminder
-            ? `Seit ${reminder} läuft nichts. Woran arbeitest du?`
+            ? t("webTime.seitLaeuftNichtsWoran", { reminder })
             : undefined
         }
       />
@@ -353,7 +353,7 @@ function Now({
   return (
     <div className="space-y-3">
       <section
-        aria-label="Laufender Timer"
+        aria-label={t("webTime.laufenderTimer")}
         className={cx(
           "glass-tile rounded-panel border border-line p-4 sm:p-5",
           overdue && "edge-glut",
@@ -370,10 +370,10 @@ function Now({
                     entry.project ? projects.hue(entry.project.slug) : undefined
                   }
                 />
-                <span className="truncate">{entryLabel(entry)}</span>
+                <span className="truncate">{entryLabel(entry, language)}</span>
               </p>
               <p className="mt-1 flex flex-wrap gap-x-2 text-meta text-text-2">
-                <span>{entry.project?.name ?? "Ohne Projekt"}</span>
+                <span>{entry.project?.name ?? t("webTime.ohneProjekt")}</span>
                 {entry.task && (
                   <button
                     type="button"
@@ -383,7 +383,9 @@ function Now({
                     Z-{entry.task.num}
                   </button>
                 )}
-                <span>seit {clockTime(entry.startedAt, zone)}</span>
+                <span>
+                  {t("webTime.seit")} {clockTime(entry.startedAt, zone)}
+                </span>
               </p>
             </div>
             <span className="font-mono text-[30px] font-semibold leading-none tabular-nums text-strom">
@@ -402,7 +404,7 @@ function Now({
                 aria-expanded={switching}
                 onClick={() => setSwitching((value) => !value)}
               >
-                Wechseln
+                {t("webTime.wechseln")}
               </Button>
               <Button
                 variant="primary"
@@ -411,7 +413,7 @@ function Now({
                 disabled={timer.busy}
                 onClick={timer.stop}
               >
-                Stoppen
+                {t("webTime.stoppen")}
               </Button>
             </div>
           </div>
@@ -422,7 +424,7 @@ function Now({
           handle={line}
           day={day}
           autoFocus={switching}
-          placeholder="Woran arbeitest du jetzt?"
+          placeholder={t("webTime.woranArbeitestDuJetzt")}
           onDone={() => setSwitching(false)}
         />
       )}
@@ -466,6 +468,8 @@ function Strip({
   day: string;
   pick: (day: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const days = sheet?.days ?? [];
   return (
     <div className="grid grid-cols-7 gap-1.5">
@@ -477,14 +481,19 @@ function Strip({
         const off =
           sheet?.holidays[i] ??
           (absence
-            ? `${awayLabels[absence.kind]}${absence.halfDay ? " ½" : ""}`
+            ? `${t(awayLabels[absence.kind])}${absence.halfDay ? " ½" : ""}`
             : null);
         return (
           <button
             key={date}
             type="button"
             aria-pressed={date === day}
-            aria-label={`${long[i]}, ${dayLabel(date)}: ${duration(seconds)} Std.${off ? `, ${off}` : ""}`}
+            aria-label={t("webTime.std4", {
+              value: weekdayLabel(date, language, "long"),
+              dayLabel: dayLabel(date, undefined, language),
+              duration: duration(seconds),
+              value2: off ? `, ${off}` : "",
+            })}
             onClick={() => pick(date)}
             className={cx(
               "press flex min-w-0 flex-col gap-1 rounded-card px-2 pt-2 pb-2 text-left",
@@ -497,7 +506,9 @@ function Strip({
                 date === today ? "text-strom" : "text-text-2",
               )}
             >
-              <span className="font-semibold">{short[i]}</span>
+              <span className="font-semibold">
+                {weekdayLabel(date, language)}
+              </span>
               <span className="text-[12px] max-sm:hidden">
                 {Number(date.slice(8, 10))}.
               </span>
@@ -539,6 +550,8 @@ function HandIn({
   week: string;
   show: (week: string, day?: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const current = monday(today);
   const candidate = week >= current ? plusDays(current, -7) : week;
   const sheet = useQuery(opQuery("time.week", { week: candidate })).data;
@@ -554,14 +567,14 @@ function HandIn({
   const label = `KW ${weekNumber(candidate)}`;
   return (
     <section
-      aria-label="Woche einreichen"
+      aria-label={t("webTime.wocheEinreichen")}
       className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-line px-4 py-3 sm:px-5"
     >
       <p className="min-w-0 text-body">
         <span className="font-semibold">{label}</span>
         <span className="font-mono text-text-2 tabular-nums">
           {" "}
-          · {duration(sheet.totalSeconds)} Std.
+          {t("webTime.std5", { duration: duration(sheet.totalSeconds) })}
         </span>
         {empty.length > 0 && (
           <button
@@ -570,8 +583,10 @@ function HandIn({
             onClick={() => show(candidate, empty[0])}
           >
             {empty.length === 1
-              ? `${long[weekdayIndex(empty[0])]} ist leer`
-              : `${empty.length} Tage leer`}
+              ? t("webTime.istLeer", {
+                  value: weekdayLabel(empty[0], language, "long"),
+                })
+              : t("webTime.tageLeer", { length: empty.length })}
           </button>
         )}
       </p>
@@ -582,11 +597,11 @@ function HandIn({
           void write(
             "time.submit",
             { week: candidate },
-            `${label} eingereicht`,
+            t("webTime.submittedWeekLabel", { label }),
           ).catch((error) => toast.error(errorText(error)));
         }}
       >
-        Woche einreichen
+        {t("webTime.wocheEinreichen")}
       </Button>
     </section>
   );
@@ -594,7 +609,12 @@ function HandIn({
 
 type Suggestion = OpOutput<"time.suggest_day">["suggestions"][number];
 /** "2 übernommen · 1 war schon da · 1 übersprungen: …", one part per outcome. */
-function acceptedLabel(done: number, failed: number, outcomes: Outcome[]) {
+function acceptedLabel(
+  done: number,
+  failed: number,
+  outcomes: Outcome[],
+  t: Translate,
+) {
   const there = outcomes.filter(
     (outcome) =>
       outcome.ok && (outcome.data as { existing?: boolean }).existing,
@@ -603,12 +623,15 @@ function acceptedLabel(done: number, failed: number, outcomes: Outcome[]) {
   const parts = [
     done - there
       ? done - there === 1 && outcomes.length === 1
-        ? "Vorschlag übernommen"
-        : `${done - there} übernommen`
+        ? t("webTime.vorschlagUebernommen")
+        : t("webTime.suggestionsAccepted", { count: done - there })
       : "",
-    there ? `${there} ${there === 1 ? "war" : "waren"} schon da` : "",
+    there ? t("webTime.suggestionsAlreadyPresent", { count: there }) : "",
     failed && reason && !reason.ok
-      ? `${failed} übersprungen: ${reason.reason}`
+      ? t("webTime.suggestionsSkipped", {
+          count: failed,
+          reason: reason.reason,
+        })
       : "",
   ];
   return parts.filter(Boolean).join(" · ");
@@ -645,6 +668,8 @@ function DayList({
   week: string;
   fill: (text: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const timer = useTimer();
   const { config, zone } = useTimeSettings();
@@ -658,7 +683,7 @@ function DayList({
   // What Zack saw you do that day and nobody tracked yet: dashed, never saved unasked.
   const seen =
     useQuery({
-      ...opQuery("time.suggest_day", { date: day }),
+      ...opQuery("time.suggest_day", { date: day, language }),
       enabled: day <= today,
     }).data?.suggestions ?? [];
   const sorted = [...entries].sort((a, b) =>
@@ -739,7 +764,7 @@ function DayList({
           },
         }),
       ),
-      (done, failed, outcomes) => acceptedLabel(done, failed, outcomes),
+      (done, failed, outcomes) => acceptedLabel(done, failed, outcomes, t),
     );
   const total = rows.reduce(
     (sum, row) =>
@@ -757,7 +782,7 @@ function DayList({
     enabled: !entries.length && !loading && day <= today && workday,
   }).data?.entries;
   const lock = (entry: Entry) =>
-    freezeReason(entry, config, zone, approved ? [week] : []);
+    freezeReason(entry, config, zone, approved ? [week] : [], language);
   const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
   function focusRow(index: number) {
     list.current?.querySelectorAll<HTMLElement>("[data-row]")[index]?.focus();
@@ -799,9 +824,11 @@ function DayList({
     else if (key === "Enter" && !lock(entry).frozen) setEditing(entry.id);
     else if (key === " ") toggle(entry.id);
     else if ((key === "Backspace" || key === "Delete") && !lock(entry).frozen)
-      void write("time.delete", { id: entry.id }, "Zeit gelöscht").catch(
-        (error) => toast.error(errorText(error)),
-      );
+      void write(
+        "time.delete",
+        { id: entry.id },
+        t("webTime.zeitGeloescht"),
+      ).catch((error) => toast.error(errorText(error)));
     else return;
     event.preventDefault();
     event.stopPropagation();
@@ -826,20 +853,22 @@ function DayList({
           start: dateTime(
             `${target}T${clockTime(entry.startedAt, zone)}`,
             zone,
+            { language },
           ),
           end: dateTime(
             `${target}T${clockTime(entry.endedAt ?? entry.startedAt, zone)}`,
             zone,
+            { language },
           ),
         },
       }),
     );
   const title =
     day === today
-      ? `Heute · ${dayLabel(day, true)}`
+      ? t("webTime.heute2", { dayLabel: dayLabel(day, true, language) })
       : day === plusDays(today, -1)
-        ? `Gestern · ${dayLabel(day, true)}`
-        : dayLabel(day, true);
+        ? t("webTime.gestern", { dayLabel: dayLabel(day, true, language) })
+        : dayLabel(day, true, language);
   let index = -1;
   return (
     <section aria-label={title} className="space-y-2">
@@ -857,7 +886,7 @@ function DayList({
                 setSelected(new Set());
               }}
             >
-              {choosing ? "Fertig" : "Auswählen"}
+              {choosing ? t("settings.areasDone") : t("webTime.auswaehlen")}
             </Button>
           )}
           {suggestions.length > 1 && (
@@ -867,7 +896,7 @@ function DayList({
               disabled={busy}
               onClick={() => accept(suggestions)}
             >
-              Alle {suggestions.length} übernehmen
+              {t("webTime.alleUebernehmen", { length: suggestions.length })}
             </Button>
           )}
           <span className="font-mono text-meta tabular-nums text-text-2">
@@ -877,7 +906,9 @@ function DayList({
         </div>
       </div>
       {loading ? (
-        <p className="px-1 py-4 text-meta text-text-2">Zeit wird geladen …</p>
+        <p className="px-1 py-4 text-meta text-text-2">
+          {t("webTime.zeitWirdGeladen")}
+        </p>
       ) : !entries.length && !suggestions.length ? (
         <EmptyDay
           day={day}
@@ -889,7 +920,9 @@ function DayList({
           copy={() =>
             void writeAll(
               copyFrom(lastWeek ?? [], day),
-              `Wie letzten ${long[weekdayIndex(day)]} erfasst`,
+              t("webTime.loggedAsLastWeekday", {
+                weekday: weekdayLabel(day, language, "long"),
+              }),
             )
           }
           fill={() => fill(day === today ? "" : "9 bis 17 ")}
@@ -910,7 +943,7 @@ function DayList({
                     void write(
                       "time.suggestion_dismiss",
                       { date: day, fingerprint: row.item.fingerprint },
-                      "Vorschlag verworfen",
+                      t("webTime.suggestionDismissed"),
                     ).catch((error) => toast.error(errorText(error)))
                   }
                 />
@@ -925,7 +958,8 @@ function DayList({
                     {at(row.start)}–{at(row.end)}
                   </span>
                   <span className="flex-1">
-                    Lücke · {duration((row.end - row.start) / 1000)}
+                    {t("webTime.luecke")}{" "}
+                    {duration((row.end - row.start) / 1000)}
                   </span>
                   <span className="flex gap-1">
                     {row.before && (
@@ -933,7 +967,9 @@ function DayList({
                         size="sm"
                         variant="ghost"
                         disabled={busy}
-                        title={`Wie davor: ${entryLabel(row.before)}`}
+                        title={t("webTime.wieDavor", {
+                          entryLabel: entryLabel(row.before, language),
+                        })}
                         onClick={() => {
                           const before = row.before as Entry;
                           void write(
@@ -946,11 +982,11 @@ function DayList({
                               start: new Date(row.start).toISOString(),
                               end: new Date(row.end).toISOString(),
                             },
-                            "Lücke gefüllt",
+                            t("webTime.gapFilled"),
                           ).catch((error) => toast.error(errorText(error)));
                         }}
                       >
-                        Wie davor
+                        {t("webTime.wieDavor2")}
                       </Button>
                     )}
                     <Button
@@ -960,7 +996,7 @@ function DayList({
                         fill(`${at(row.start)} bis ${at(row.end)} `)
                       }
                     >
-                      Füllen
+                      {t("webTime.fuellen")}
                     </Button>
                   </span>
                 </div>
@@ -989,7 +1025,16 @@ function DayList({
                 seconds={(row.end - row.start) / 1000}
                 since={
                   Date.parse(entry.startedAt) < dayStart
-                    ? `seit ${localDate(entry.startedAt, zone) === plusDays(day, -1) ? "gestern" : short[weekdayIndex(localDate(entry.startedAt, zone))]} ${clockTime(entry.startedAt, zone)}`
+                    ? t("webTime.sinceDateTime", {
+                        day:
+                          localDate(entry.startedAt, zone) === plusDays(day, -1)
+                            ? t("webTime.yesterdayLowercase")
+                            : weekdayLabel(
+                                localDate(entry.startedAt, zone),
+                                language,
+                              ),
+                        time: clockTime(entry.startedAt, zone),
+                      })
                     : undefined
                 }
                 selected={selected.has(entry.id)}
@@ -1000,50 +1045,50 @@ function DayList({
                 onToggle={() => toggle(entry.id)}
                 menu={
                   <Menu
-                    label="Eintragaktionen"
+                    label={t("webTime.eintragaktionen")}
                     trigger={
                       <Button
                         size="sm"
                         square
                         variant="ghost"
-                        aria-label="Eintragaktionen"
+                        aria-label={t("webTime.eintragaktionen")}
                         icon={<IconMore size={16} />}
                       />
                     }
                     items={[
                       {
-                        label: "Fortsetzen",
+                        label: t("webTime.fortsetzen"),
                         disabled: running,
                         onSelect: () => timer?.continueEntry(entry.id),
                       },
                       {
-                        label: "Bearbeiten",
+                        label: t("webTime.bearbeiten"),
                         disabled: frozen.frozen,
                         onSelect: () => setEditing(entry.id),
                       },
                       {
-                        label: "Teilen",
+                        label: t("webTime.teilen"),
                         disabled: frozen.frozen || running,
                         onSelect: () => setSplit(entry),
                       },
                       {
-                        label: "Anheften",
+                        label: t("webTime.anheften"),
                         onSelect: () => pin({ from: entry.id }),
                       },
                       {
-                        label: "Auf anderen Tag kopieren",
+                        label: t("webTime.aufAnderenTagKopieren"),
                         disabled: running,
                         // The line takes it from here: add "gestern", "Montag" or "3.12." and Enter.
                         onSelect: () => timer?.openLine(phraseOf(entry)),
                       },
                       {
-                        label: "Löschen",
+                        label: t("webTime.loeschen"),
                         disabled: frozen.frozen,
                         onSelect: () =>
                           void write(
                             "time.delete",
                             { id: entry.id },
-                            "Zeit gelöscht",
+                            t("webTime.zeitGeloescht"),
                           ).catch((error) => toast.error(errorText(error))),
                       },
                     ]}
@@ -1066,7 +1111,7 @@ function DayList({
       <Dialog
         open={Boolean(split)}
         onOpenChange={(open) => !open && setSplit(undefined)}
-        title="Zeiteintrag teilen"
+        title={t("webTime.zeiteintragTeilen")}
       >
         {split && <Split entry={split} close={() => setSplit(undefined)} />}
       </Dialog>
@@ -1099,11 +1144,13 @@ function EntryRow({
   onToggle: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const projects = useProjects();
   const timer = useTimer();
   const running = !entry.endedAt;
-  const label = entryLabel(entry);
-  const project = entry.project?.name ?? "Ohne Projekt";
+  const label = entryLabel(entry, language);
+  const project = entry.project?.name ?? t("webTime.ohneProjekt");
   return (
     <article
       data-row
@@ -1124,7 +1171,7 @@ function EntryRow({
           !choosing && !selected && "hidden hover-fine:group-hover:flex",
         )}
       >
-        <span className="sr-only">Auswählen</span>
+        <span className="sr-only">{t("webTime.auswaehlen")}</span>
         <input type="checkbox" checked={selected} onChange={onToggle} />
       </label>
       <span className="w-[92px] shrink-0 font-mono text-[12.5px] tabular-nums text-text-2 max-sm:hidden">
@@ -1150,12 +1197,14 @@ function EntryRow({
             <span className="truncate text-text-3">{entry.task.title}</span>
           )}
           {!entry.billable && entry.project && (
-            <span className="text-text-3">intern</span>
+            <span className="text-text-3">{t("webTime.intern")}</span>
           )}
           {since && <span className="text-text-3">{since}</span>}
           {entry.seconds > 10 * 3600 && entry.endedAt && (
             <span className="text-bernstein">
-              {duration(entry.seconds)} Std. am Stück. Stimmt das?
+              {t("webTime.stdAmStueckStimmt", {
+                duration: duration(entry.seconds),
+              })}
             </span>
           )}
           {note && <span className="text-text-3">{note}</span>}
@@ -1199,44 +1248,51 @@ function EmptyDay({
   fill: () => void;
   busy: boolean;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const quiet = "px-1 py-4 text-meta text-text-2";
   if (off) return <p className={quiet}>{off}.</p>;
-  if (!workday) return <p className={quiet}>Frei.</p>;
+  if (!workday) return <p className={quiet}>{t("webTime.frei")}</p>;
   if (day > today)
     return (
       <p className={quiet}>
-        Noch nicht.{" "}
+        {t("webTime.nochNicht")}{" "}
         <button
           type="button"
           className="text-text underline-offset-2 hover-fine:underline"
           onClick={away}
         >
-          Urlaub eintragen
+          {t("webTime.urlaubEintragen")}
         </button>
       </p>
     );
   if (day === today)
-    return <p className={quiet}>Noch nichts heute. Tippen und Enter, oben.</p>;
+    return <p className={quiet}>{t("webTime.nochNichtsHeuteTippen")}</p>;
   const sum = lastWeek.reduce((total, entry) => total + entry.seconds, 0);
   return (
     <div className="rounded-panel border border-dashed border-line-strong p-4 sm:p-5">
-      <p className="text-body">Nichts erfasst.</p>
+      <p className="text-body">{t("webTime.nichtsErfasst")}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         {lastWeek.length > 0 && (
           <Button variant="secondary" disabled={busy} onClick={copy}>
-            Wie letzten {long[weekdayIndex(day)]} · {duration(sum)} Std.
+            {t("webTime.wieLetztenStd", {
+              value: weekdayLabel(day, language, "long"),
+              duration: duration(sum),
+            })}
           </Button>
         )}
         <Button variant="ghost" onClick={fill}>
-          Selbst eintragen
+          {t("webTime.selbstEintragen")}
         </Button>
         <Button variant="ghost" onClick={away}>
-          Urlaub oder krank
+          {t("webTime.urlaubOderKrank")}
         </Button>
       </div>
       {lastWeek.length > 0 && (
         <p className="mt-2 text-meta text-text-3">
-          {[...new Set(lastWeek.map(entryLabel))].slice(0, 4).join(", ")}
+          {[...new Set(lastWeek.map((entry) => entryLabel(entry, language)))]
+            .slice(0, 4)
+            .join(", ")}
         </p>
       )}
     </div>
@@ -1257,6 +1313,7 @@ function SuggestionRow({
   accept: () => void;
   dismiss: () => void;
 }) {
+  const t = useT();
   const projects = useProjects();
   const usable = Boolean(item.project || item.task);
   return (
@@ -1285,16 +1342,16 @@ function SuggestionRow({
         size="sm"
         variant="secondary"
         disabled={busy || !usable}
-        title={usable ? undefined : "Ohne Projekt: erst bearbeiten"}
+        title={usable ? undefined : t("webTime.ohneProjektErstBearbeiten")}
         onClick={accept}
       >
-        Übernehmen
+        {t("webTime.uebernehmen")}
       </Button>
       <Button
         size="sm"
         square
         variant="ghost"
-        aria-label="Vorschlag verwerfen"
+        aria-label={t("webTime.vorschlagVerwerfen")}
         disabled={busy}
         icon={<IconClose size={14} />}
         onClick={dismiss}
@@ -1304,6 +1361,8 @@ function SuggestionRow({
 }
 
 function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
+  const language = useLanguage();
+  const t = useT();
   const { zone } = useTimeSettings();
   const { write, busy } = useTimeWrite();
   const id = useId();
@@ -1341,6 +1400,7 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
         patch.start = dateTime(
           `${localDate(entry.startedAt, zone)}T${from}`,
           zone,
+          { language },
         );
       // Von and bis are read on the entry's own day; an earlier bis means overnight.
       const first = localDate(entry.startedAt, zone);
@@ -1348,9 +1408,10 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
         patch.end = dateTime(
           `${to <= from ? plusDays(first, 1) : first}T${to}`,
           zone,
+          { language },
         );
       if (Object.keys(patch).length > 1)
-        await write("time.update", patch, "Zeit geändert");
+        await write("time.update", patch, t("webTime.zeitGeaendert"));
       close();
     } catch (error) {
       setMessage(errorText(error));
@@ -1371,21 +1432,21 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
       }}
     >
       <Input
-        aria-label="Was hast du gemacht?"
+        aria-label={t("webTime.wasHastDuGemacht")}
         autoFocus
         value={description}
-        placeholder={entry.task?.title ?? "Was hast du gemacht?"}
+        placeholder={entry.task?.title ?? t("webTime.wasHastDuGemacht")}
         maxLength={fieldLimits.timeDescription}
         onChange={(event) => setDescription(event.target.value)}
       />
       <TaskChoice
         value={choice}
         onChange={setChoice}
-        label="Aufgabe oder #Projekt"
+        label={t("webTime.aufgabeOderProjekt")}
       />
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={`${id}-from`} className="text-meta text-text-2">
-          Von
+          {t("webTime.von")}
         </label>
         <Input
           id={`${id}-from`}
@@ -1397,7 +1458,7 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
         {!running && (
           <>
             <label htmlFor={`${id}-to`} className="text-meta text-text-2">
-              bis
+              {t("webTime.bis2")}
             </label>
             <Input
               id={`${id}-to`}
@@ -1414,16 +1475,16 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
             checked={billable}
             onChange={(event) => setBillable(event.target.checked)}
           />{" "}
-          Abrechenbar
+          {t("webTime.abrechenbar")}
         </label>
       </div>
       <FieldMessage>{message}</FieldMessage>
       <div className="flex justify-end gap-1.5">
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webTime.abbrechen")}
         </Button>
         <Button type="submit" variant="secondary" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
       </div>
     </form>
@@ -1432,6 +1493,7 @@ function RowEditor({ entry, close }: { entry: Entry; close: () => void }) {
 
 /** Several entries at once: project, billable or gone, as one undoable step. */
 function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
+  const t = useT();
   const projects = useProjects();
   const { write, busy } = useTimeWrite();
   // One server step each, so one undo brings the whole selection back.
@@ -1445,25 +1507,25 @@ function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
   return (
     <div
       role="toolbar"
-      aria-label="Auswahl"
+      aria-label={t("webTime.auswahl")}
       className="glass-float rim fixed left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2 py-1.5 md:bottom-6 max-md:[bottom:calc(var(--dock)+52px)]"
     >
       <span className="shrink-0 px-2 text-meta font-semibold">
-        {ids.length} ausgewählt
+        {t("webTime.ausgewaehlt", { length: ids.length })}
       </span>
       <select
-        aria-label="Projekt für die Auswahl"
+        aria-label={t("webTime.projektFuerDieAuswahl")}
         className="select-capsule h-9 shrink-0"
         value=""
         disabled={busy}
         onChange={(event) =>
           update(
             { project: event.target.value || null, task: null },
-            "Projekt geändert",
+            t("webTime.projectChanged"),
           )
         }
       >
-        <option value="">Projekt …</option>
+        <option value="">{t("webTime.projekt2")}</option>
         {projects.list.map((project) => (
           <option key={project.id} value={project.slug}>
             {project.name}
@@ -1479,11 +1541,11 @@ function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
           onClick={() =>
             update(
               { billable },
-              billable ? "Abrechenbar gemacht" : "Intern gemacht",
+              billable ? t("webTime.setBillable") : t("webTime.setInternal"),
             )
           }
         >
-          {billable ? "Abrechenbar" : "Intern"}
+          {billable ? t("webTime.abrechenbar") : t("webTime.intern2")}
         </Button>
       ))}
       <Button
@@ -1494,16 +1556,16 @@ function BulkBar({ ids, clear }: { ids: string[]; clear: () => void }) {
           void write(
             "time.bulk_delete",
             { ids },
-            `${ids.length} Einträge gelöscht`,
+            t("webTime.entriesDeleted", { count: ids.length }),
           )
             .then(clear)
             .catch((error) => toast.error(errorText(error)))
         }
       >
-        Löschen
+        {t("webTime.loeschen")}
       </Button>
       <Button size="sm" variant="ghost" onClick={clear}>
-        Fertig
+        {t("settings.areasDone")}
       </Button>
     </div>
   );
