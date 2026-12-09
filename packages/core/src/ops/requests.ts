@@ -58,7 +58,7 @@ import {
   readyWorker,
   workRequestFor,
 } from "./handoff-work.ts";
-import { redactPriorRelease } from "./key-review-privacy.ts";
+import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
@@ -153,7 +153,7 @@ async function taskReceipt(ctx: RunContext, row: Request, body: string) {
 const presentation = (row: Request, now: Date, viewer?: string) => ({
   ...row,
   approval:
-    row.ownerId === viewer ? row.approval : redactPriorRelease(row.approval),
+    row.ownerId === viewer ? row.approval : redactKeyReview(row.approval),
   credentialRef:
     row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
   status: requestStatus(row, now),

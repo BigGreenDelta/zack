@@ -312,11 +312,14 @@ function Grants({
               <span className="min-w-0 flex-1 text-body text-text">
                 {grantee(grant, me, language)}
                 {" · "}
-                {grant.machine && !grant.connectionId
-                  ? t("keyExtensions.reportedMachine", {
-                      machine: grant.machine,
-                    })
-                  : (grant.machine ?? t("keyExtensions.anyMachine"))}
+                {grant.machine
+                  ? t(
+                      grant.connectionId
+                        ? "keyExtensions.verifiedInstallation"
+                        : "keyExtensions.reportedMachine",
+                      { machine: grant.machine },
+                    )
+                  : t("keyExtensions.anyMachine")}
                 <span
                   className="block text-meta text-text-3"
                   suppressHydrationWarning

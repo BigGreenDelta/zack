@@ -32,12 +32,16 @@ const pushes: string[] = [];
 const jobs: Promise<void>[] = [];
 const bus = new EventBus();
 bus.subscribe((event) => trace.push(event));
-function client(actor: Actor, connectionId?: string): Call {
+function client(
+  actor: Actor,
+  connectionId?: string,
+  via: OpContext["via"] = connectionId ? "cli" : "api",
+): Call {
   const ctx = (): OpContext => ({
     db: database.db,
     actor,
     connectionId,
-    via: "api",
+    via,
     now,
     bus,
     background: (job) => jobs.push(job),
@@ -1406,12 +1410,14 @@ async function installation(
   agent: Actor,
   label: string,
   replacesConnection?: string,
+  options: { softwareId?: string; scopes?: string[] } = {},
 ) {
   const clientId = randomUUID();
   await database.db.insert(schema.oauthClient).values({
     id: clientId,
     clientId,
     name: label,
+    softwareId: options.softwareId ?? "zack-cli",
     redirectUris: [],
   });
   const [connection] = await database.db
@@ -1420,7 +1426,7 @@ async function installation(
       clientId,
       agentId: agent.id,
       ownerId: required(agent.ownerId),
-      scopes: ["zack:read", "zack:work"],
+      scopes: options.scopes ?? ["zack:read", "zack:work"],
       issuedAt: now.toISOString(),
       replacesConnection,
       capabilities: ["Shell auf made-up-label"],
@@ -1549,4 +1555,237 @@ it("freezes an extension card for eight matching collections", async () => {
       (item) => item.prior?.differences.length === 0,
     ),
   ).toHaveLength(8);
+});
+
+it("shows the registered label on a connected CLI request", async () => {
+  const reviewer = client(member);
+  const target = await installation(agent, "Zack CLI auf cedar-box");
+  await reviewer("key.create", {
+    bundle: "registered-label",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const a = client(agent, target.id);
+  const asked = await a("key.request", {
+    name: "registered-label",
+    machine: "caller-label",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  const id = required(asked.items[0].reviewId);
+  const [row] = (await reviewer("request.list", { id })).requests;
+  expect(row.approval?.review?.card).toMatchObject({
+    machine: "Zack CLI auf cedar-box",
+    installation: true,
+  });
+  await reviewer("request.answer", { id, verdict: "yes" });
+  expect(
+    (await a("key.leases", { bundle: "registered-label" }))[0].lease.machine,
+  ).toBe("Zack CLI auf cedar-box");
+});
+
+it("hides the frozen key review from a requester even without a prior release", async () => {
+  const reviewer = client(member);
+  const a = client(agent);
+  await reviewer("key.create", {
+    bundle: "ordinary-review",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "ordinary-review",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  const id = required(asked.items[0].reviewId);
+  const [personCard] = (await reviewer("request.list", { id })).requests;
+  const [requesterCard] = (await a("request.list", { id })).requests;
+  expect(personCard.approval?.payload).toBeDefined();
+  expect(requesterCard.approval?.payload).toBeUndefined();
+  expect(requesterCard.approval?.fingerprint).toBe("");
+  expect(requesterCard.approval?.review?.batch).toBe(asked.id);
+  expect((await a("key.status", { id: asked.id })).items[0].card).toBe(
+    `/inbox?r=${id}`,
+  );
+});
+
+it("redacts frozen key approvals in the requester's history", async () => {
+  const a = client(agent);
+  const reviewer = client(member);
+  await reviewer("key.create", {
+    bundle: "review-history",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "review-history",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  const id = required(asked.items[0].reviewId);
+  await reviewer("request.answer", { id, verdict: "yes" });
+  const history = (call: Call) =>
+    call("history.list", { entity: "request", entityId: id });
+  const [review] = await history(reviewer);
+  const [event] = await history(a);
+  expect(event?.after).toHaveProperty("approval.review.batch", asked.id);
+  expect(event?.after).not.toHaveProperty("approval.payload");
+  expect(review?.after).toHaveProperty("approval.payload");
+});
+
+it("lets only the collection owner see a vouched batch outside the requester's identity", async () => {
+  const reviewer = client(member);
+  const a = client(agent);
+  await reviewer("key.create", {
+    bundle: "private-status",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "private-status",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+    reply: "Reviewer-only test note",
+  });
+  await expect(
+    client(proofAgent)("key.status", { id: asked.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect((await reviewer("key.status", { id: asked.id })).approved).toEqual([
+    "private-status/KEY",
+  ]);
+});
+
+it("binds a named MCP request to its only matching CLI installation", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Demo MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const cli = await installation(agent, "Zack CLI auf copper-box");
+  const other = await installation(agent, "Zack CLI auf indigo-box");
+  const name = "mcp-to-cli";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  await reviewer("key.set", {
+    name: `${name}/KEY`,
+    credential: "invented-mcp",
+  });
+  const request = async (via: OpContext["via"], machine?: string) => {
+    const asked = await client(
+      agent,
+      mcp.id,
+      via,
+    )("key.request", { name, machine, reason: "Fixture", minutes: 5 });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    await reviewer("request.answer", { id, verdict: "yes" });
+    return required(row.approval?.review?.card);
+  };
+  const pickUp = (id: string, machine: string) =>
+    client(agent, id)("key.fetch", { names: [name], machine });
+  expect(await request("mcp", "copper-box")).toMatchObject({
+    machine: "Zack CLI auf copper-box",
+    installation: true,
+  });
+  await expect(pickUp(cli.id, "copper-box")).resolves.toMatchObject({
+    values: { KEY: "invented-mcp" },
+  });
+  await expect(
+    client(agent, cli.id, "api")("key.fetch", { names: [name] }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-mcp" } });
+  await expect(pickUp(other.id, "copper-box")).rejects.toThrow(noGrant);
+  expect(await request("api", "indigo-box")).toMatchObject({
+    machine: "Zack CLI auf indigo-box",
+    installation: true,
+  });
+  await expect(pickUp(other.id, "unrelated-box")).resolves.toMatchObject({
+    values: { KEY: "invented-mcp" },
+  });
+});
+
+it("labels an ambiguous MCP machine as reported and leaves an omitted machine unbound", async () => {
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Demo MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  await installation(agent, "Zack CLI auf flint-box");
+  const cli = await installation(agent, "Zack CLI auf flint-box · fixture");
+  async function ask(name: string, machine?: string) {
+    await reviewer("key.create", {
+      bundle: name,
+      purpose: "Fixture",
+      variables: ["KEY"],
+    });
+    await reviewer("key.set", {
+      name: `${name}/KEY`,
+      credential: "invented-legacy",
+    });
+    const asked = await client(
+      agent,
+      mcp.id,
+      "mcp",
+    )("key.request", { name, machine, reason: "Fixture", minutes: 5 });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    await reviewer("request.answer", { id, verdict: "yes" });
+    return row.approval?.review?.card;
+  }
+  expect(await ask("ambiguous-mcp", "flint-box")).toMatchObject({
+    machine: "flint-box",
+    installation: false,
+  });
+  await expect(
+    client(agent, cli.id)("key.fetch", {
+      names: ["ambiguous-mcp"],
+      machine: "flint-box",
+    }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-legacy" } });
+  expect(await ask("unmatched-mcp", "unlisted-box")).toMatchObject({
+    machine: "unlisted-box",
+    installation: false,
+  });
+  expect(await ask("any-mcp")).toMatchObject({
+    machine: null,
+    installation: false,
+  });
+  await expect(
+    client(agent, cli.id)("key.fetch", {
+      names: ["any-mcp"],
+      machine: "elsewhere",
+    }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-legacy" } });
+});
+
+it("omits read-only installations from extension targets and rejects a direct extension", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const a = client(agent);
+  const target = await installation(proofAgent, "read-only-box", undefined, {
+    scopes: ["zack:read"],
+  });
+  const name = "read-only-extension";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", { name, reason: "Fixture", minutes: 5 });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const overview = await reviewer("key.overview", {});
+  expect
+    .soft(overview.extensionTargets.flatMap(({ id }) => id))
+    .not.toContain(target.id);
+  await expect(
+    reviewer("key.extend", { id: asked.items[0].id, connection: target.id }),
+  ).rejects.toThrow(/write access/i);
 });

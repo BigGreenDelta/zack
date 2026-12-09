@@ -131,7 +131,7 @@ const machineLabel = (
 ) =>
   machine
     ? installation
-      ? machine
+      ? t("keyExtensions.verifiedInstallation", { machine })
       : t("keyExtensions.reportedMachine", { machine })
     : t("keyExtensions.anyMachine");
 

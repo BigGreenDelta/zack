@@ -12,6 +12,7 @@ import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { recordId } from "./fields.ts";
 import { collectionOf, standing } from "./key-bundles.ts";
 import {
+  canPickUp,
   connectionsFor,
   liveLeaseDestination,
   matchesDestination,
@@ -155,7 +156,9 @@ export async function extensionTargets(ctx: OpContext) {
   ]);
   return agents.flatMap(({ id, handle }) =>
     connections
-      .filter((connection) => connection.agentId === id)
+      .filter(
+        (connection) => connection.agentId === id && canPickUp(connection),
+      )
       .map((connection) => ({
         id: connection.id,
         handle,
@@ -205,6 +208,10 @@ export async function extensionSource(
   );
   if (!destination || destination.agentId !== recipient.id)
     forbidden("Choose one of your own agent's active installations.");
+  if (!canPickUp(destination))
+    forbidden(
+      "The destination installation needs write access to pick up keys.",
+    );
   const source = (await releasesOf(ctx, ctx.actor.id)).find(
     ({ lease }) => lease.id === id,
   );

@@ -1,7 +1,10 @@
 import { and, eq, exists, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { permits } from "../access.ts";
 import type { Db } from "../db/index.ts";
 import { agentConnection, keyLease, oauthClient } from "../db/schema.ts";
+import { forbidden } from "../errors.ts";
+import type { OpContext } from "./define.ts";
 
 type Destination = Pick<
   typeof keyLease.$inferSelect,
@@ -40,6 +43,8 @@ export function connectionsFor(
       id: agentConnection.id,
       agentId: agentConnection.agentId,
       machine: oauthClient.name,
+      softwareId: oauthClient.softwareId,
+      scopes: agentConnection.scopes,
     })
     .from(agentConnection)
     .innerJoin(oauthClient, eq(oauthClient.clientId, agentConnection.clientId))
@@ -50,6 +55,42 @@ export function connectionsFor(
         id ? eq(agentConnection.id, id) : undefined,
       ),
     );
+}
+
+export function canPickUp(connection: { scopes: string[] }) {
+  return permits(connection.scopes, { kind: "write" });
+}
+
+export async function requestDestination(
+  ctx: OpContext,
+  ownerId: string,
+  machine: string | null,
+): Promise<Destination> {
+  const reported = { machine, connectionId: null };
+  if (!machine || !ctx.connectionId) return reported;
+  const cli = ctx.via === "cli";
+  if (!cli && ctx.via !== "mcp" && ctx.via !== "api") return reported;
+  const connections = await connectionsFor(
+    ctx.db,
+    ctx.now,
+    ownerId,
+    cli ? ctx.connectionId : undefined,
+  );
+  const own = connections.filter((row) => row.agentId === ctx.actor.id);
+  if (cli && !own.length)
+    forbidden("This installation is no longer connected.");
+  const matches = cli
+    ? own
+    : own.filter(
+        (row) =>
+          (row.softwareId === "zack-cli" || row.softwareId === "zack-pair") &&
+          (row.machine === machine ||
+            row.machine?.split(" · ")[0].endsWith(` auf ${machine}`)),
+      );
+  const target = matches.length === 1 ? matches[0] : undefined;
+  return target && canPickUp(target)
+    ? { machine: target.machine || target.id, connectionId: target.id }
+    : reported;
 }
 
 const origin = alias(keyLease, "origin_lease");

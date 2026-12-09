@@ -656,7 +656,7 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
 pub fn key_machine_label(machine: Option<&str>, installation: bool) -> String {
     use crate::i18n::messages;
     match machine {
-        Some(machine) if installation => machine.into(),
+        Some(machine) if installation => messages::key_extensions_verified_installation(machine),
         Some(machine) => messages::key_extensions_reported_machine(machine),
         None => messages::key_extensions_any_machine().into(),
     }

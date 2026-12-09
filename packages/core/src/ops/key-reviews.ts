@@ -26,7 +26,10 @@ import {
   standing,
   visibleBundle,
 } from "./key-bundles.ts";
-import { connectionsFor, liveLeaseDestination } from "./key-destinations.ts";
+import {
+  liveLeaseDestination,
+  requestDestination,
+} from "./key-destinations.ts";
 import {
   existingExtension,
   extensionSource,
@@ -168,7 +171,7 @@ async function card(
   values.maschine = first.connectionId
     ? `${first.machine} · Verbindung ${first.connectionId}`
     : first.machine
-      ? `${first.machine} (vom Agenten angegeben)`
+      ? `${first.machine} (vom Agenten angegeben, ungeprüft)`
       : "jeder Rechner dieses Agenten";
   if (task) values.aufgabe = `Z-${task.num}`;
   if (first.context.runId) values.lauf = first.context.runId;
@@ -431,7 +434,7 @@ export async function status(ctx: OpContext, batch: string) {
     ({ lease, bundle }) =>
       lease.requesterId === ctx.actor.id ||
       lease.personId === ctx.actor.id ||
-      (bundle.ownerId === personOf(ctx.actor) && lease.vouched),
+      (bundle.ownerId === ctx.actor.id && lease.vouched),
   );
   if (!all.length) forbidden("This key request is unavailable.");
   return describeKeyStatus(all, batch, ctx.now, ctx.origin);
@@ -580,7 +583,7 @@ export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask for a collection, collection/NAME or unique NAME. Give reason and minutes. Wait, then zack keys run. Never print values.",
+    "Ask for a collection or key with reason and minutes. Request in the CLI profile you run from. Wait. Never print values.",
   positional: ["name"],
   input: z.strictObject({
     name: requestLine(161).optional(),
@@ -630,7 +633,7 @@ export const ask = defineOp({
           ),
         })
       : null;
-    let machine = input.machine ? requestText(input.machine) : null;
+    let reportedMachine = input.machine ? requestText(input.machine) : null;
     if (run?.workerId) {
       const registered = await ctx.db.query.worker.findFirst({
         where: and(
@@ -638,24 +641,20 @@ export const ask = defineOp({
           eq(worker.agentId, ctx.actor.id),
         ),
       });
-      if (!registered || (machine && registered.machine !== machine))
+      if (
+        !registered ||
+        (reportedMachine && registered.machine !== reportedMachine)
+      )
         forbidden(
           "Request this run’s bundle from its registered worker machine.",
         );
-      machine = registered.machine;
+      reportedMachine = registered.machine;
     }
-    const connectionId = ctx.connectionId ?? null;
-    if (connectionId) {
-      const [installation] = await connectionsFor(
-        ctx.db,
-        ctx.now,
-        person.id,
-        connectionId,
-      );
-      if (!installation || installation.agentId !== ctx.actor.id)
-        forbidden("This installation is no longer connected.");
-      machine ??= installation.machine || installation.id;
-    }
+    const { machine, connectionId } = await requestDestination(
+      ctx,
+      person.id,
+      reportedMachine,
+    );
     const batchId = randomUUID();
     for (const [bundle, keys] of selected) {
       const needsOwner =

@@ -15,7 +15,7 @@ import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
-import { redactPriorRelease } from "./ops/key-review-privacy.ts";
+import { redactKeyReview } from "./ops/key-review-privacy.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -742,6 +742,7 @@ export function publicSnapshot(
   value: s.Snapshot | null,
   money = false,
   entity?: string,
+  viewerId?: string,
 ) {
   if (!value) return null;
   const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
@@ -749,8 +750,8 @@ export function publicSnapshot(
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
       : rest;
-  if (entity === "request" && data.approval)
-    data.approval = redactPriorRelease(
+  if (entity === "request" && data.approval && data.ownerId !== viewerId)
+    data.approval = redactKeyReview(
       data.approval as typeof s.request.$inferSelect.approval,
     );
   if (money) return data;
