@@ -171,6 +171,21 @@ const desktopPlaces: Place[] = [
     cap: null,
     ...rust,
   },
+  {
+    field: "wiki Stand, agent notes, memory note and imported fact",
+    file: "views/wiki_memory.rs",
+    anchor: "fn area(",
+    cap: null,
+    from: "fn area(",
+    to: "\n}\n",
+  },
+  {
+    field: "wiki memory note's source",
+    file: "views/wiki_memory.rs",
+    anchor: '"wiki-entry-source", "Quelle"',
+    cap: "crate::text_limits::FACT_SOURCE",
+    ...rust,
+  },
 ];
 
 describe("form limits", () => {
@@ -224,6 +239,7 @@ const formats: Record<string, string[]> = {
   "views/compose_fields.rs": ["10"],
   "views/task_detail.rs": ["10"],
   "views/time_admin.rs": ["3"],
+  "views/wiki_memory.rs": ["3"], // days, 1 to 730
 };
 
 const numbersIn = (source: string) =>

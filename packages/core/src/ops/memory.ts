@@ -25,7 +25,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { textLimit } from "../text-limits.ts";
+import { fieldLimits, textLimit } from "../text-limits.ts";
 import { ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
@@ -160,7 +160,7 @@ const verlaufFields = {
     .string()
     .trim()
     .min(1)
-    .max(200)
+    .max(fieldLimits.factSource)
     .describe("Z-12, meeting:2026-12-08, a URL."),
   sourceRef: z.string().trim().max(300).optional(),
   quote: z.string().trim().max(500).optional(),

@@ -35,6 +35,8 @@ export const fieldLimits = {
   invoiceRef: 120,
   answerOption: 120,
   taskTag: 60,
+  /** Where a wiki fact comes from: Z-12, meeting:2026-12-08, a URL. */
+  factSource: 200,
   /** One line of a task's handover (goal, done, next, where, open). */
   standLine: 300,
   runAnswer: 500,
