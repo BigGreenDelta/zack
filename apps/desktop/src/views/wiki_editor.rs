@@ -90,19 +90,6 @@ pub fn callout_color(kind: CalloutKind) -> Color {
     }
 }
 
-/// Platform-aware shortcut string ("⌘B" on macOS, "Strg+B" on Linux/Windows).
-pub fn shortcut_label(shift: bool, alt: bool, key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("{}{}⌘{key}", if shift { "⇧" } else { "" }, if alt { "⌥" } else { "" })
-    } else {
-        format!(
-            "Strg+{}{}{key}",
-            if shift { "Umschalt+" } else { "" },
-            if alt { "Alt+" } else { "" }
-        )
-    }
-}
-
 fn body_edit(s: &mut State) -> &mut TextEdit {
     match &mut s.wiki.page {
         Some(page) => &mut page.doc_editor.edit,
@@ -142,17 +129,17 @@ fn block_label(block: edit::Block) -> &'static str {
     }
 }
 
+/// The block's key from the shortcut table (`text.*`), as the web's `blocks.ts` names it.
 fn block_shortcut(block: edit::Block) -> String {
+    use crate::keys::{hint, hint_at};
     match block {
-        edit::Block::Text => shortcut_label(false, true, "0"),
-        edit::Block::Heading(1) => shortcut_label(false, true, "1"),
-        edit::Block::Heading(2) => shortcut_label(false, true, "2"),
-        edit::Block::Heading(_) => shortcut_label(false, true, "3"),
-        edit::Block::Bullets => shortcut_label(true, false, "8"),
-        edit::Block::Numbers => shortcut_label(true, false, "7"),
-        edit::Block::Checklist => shortcut_label(true, false, "9"),
-        edit::Block::Quote => shortcut_label(true, false, "B"),
-        edit::Block::Code => shortcut_label(false, true, "C"),
+        edit::Block::Text => hint("text.paragraph"),
+        edit::Block::Heading(level) => hint_at("text.heading", usize::from(level.clamp(1, 3)) - 1),
+        edit::Block::Bullets => hint("text.bullet"),
+        edit::Block::Numbers => hint("text.numbered"),
+        edit::Block::Checklist => hint("text.checklist"),
+        edit::Block::Quote => hint("text.quote"),
+        edit::Block::Code => hint("text.codeBlock"),
         _ => String::new(),
     }
 }
@@ -1629,12 +1616,12 @@ fn format_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
     )
     .child(block_btn)
     .child(el().w(1.0).h(18.0).mx(3.0).fill(line()))
-    .child(fmt_btn("bold", "Fett", shortcut_label(false, false, "B"), &BOLD, bold_on, "bold"))
-    .child(fmt_btn("italic", "Kursiv", shortcut_label(false, false, "I"), &ITALIC, italic_on, "italic"))
-    .child(fmt_btn("strike", "Durchgestrichen", shortcut_label(true, false, "S"), &STRIKE, strike_on, "strike"))
-    .child(fmt_btn("code", "Code", shortcut_label(false, false, "E"), &CODE, code_on, "code"))
-    .child(fmt_btn("highlight", "Markieren", shortcut_label(true, false, "H"), &HIGHLIGHT, hi_on, "highlight"))
-    .child(fmt_btn("link", "Link", shortcut_label(false, false, "K"), &icons::LINK, link_on, "link"));
+    .child(fmt_btn("bold", "Fett", crate::keys::hint("text.bold"), &BOLD, bold_on, "bold"))
+    .child(fmt_btn("italic", "Kursiv", crate::keys::hint("text.italic"), &ITALIC, italic_on, "italic"))
+    .child(fmt_btn("strike", "Durchgestrichen", crate::keys::hint("text.strike"), &STRIKE, strike_on, "strike"))
+    .child(fmt_btn("code", "Code", crate::keys::hint("text.code"), &CODE, code_on, "code"))
+    .child(fmt_btn("highlight", "Markieren", crate::keys::hint("text.highlight"), &HIGHLIGHT, hi_on, "highlight"))
+    .child(fmt_btn("link", "Link", crate::keys::hint("text.link"), &icons::LINK, link_on, "link"));
 
     let mut stack = col().pin(Some(x), Some(y), None, None).gap(6.0).child(pill);
 
