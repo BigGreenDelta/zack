@@ -25,7 +25,7 @@ const known: Known[] = [
   [
     /^([A-Z][A-Z0-9_]*) already exists in bundle (\S+?)\./,
     (m) =>
-      `${m[1]} gibt es schon in ${m[2].startsWith("personal-") ? "deinen eigenen Schlüsseln" : m[2]}.`,
+      `${m[1]} gibt es schon in ${/^personal-[0-9a-f-]{36}$/.test(m[2]) ? "deinen eigenen Schlüsseln" : m[2]}.`,
   ],
   [
     /^(\S+) already holds ([A-Z][A-Z0-9_]*)\./,

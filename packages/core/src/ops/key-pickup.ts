@@ -1,4 +1,3 @@
-import { isNull } from "drizzle-orm";
 import { z } from "zod";
 import { keyBundle } from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
@@ -35,9 +34,9 @@ export const fetchKeys = defineOp({
     // What each reference means comes from the collections the caller can
     // see, exactly as for key.request; the grant is then looked up by that
     // collection's id, so a grant elsewhere can never stand in for it.
-    const catalog = (
-      await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
-    ).filter((b) => visibleBundle(ctx, b));
+    const catalog = (await ctx.db.select().from(keyBundle)).filter((b) =>
+      visibleBundle(ctx, b),
+    );
     const usable = active.grants.filter(
       ({ lease }) => !lease.machine || lease.machine === input.machine,
     );

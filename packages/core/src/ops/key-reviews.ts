@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   actor,
@@ -430,9 +430,9 @@ export const ask = defineOp({
     const requested = input.names ?? (input.name ? [input.name] : []);
     if (!requested.length || (input.names && input.name))
       validation("Supply a service name or an array of names.");
-    const catalog = (
-      await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
-    ).filter((b) => visibleBundle(ctx, b));
+    const catalog = (await ctx.db.select().from(keyBundle)).filter((b) =>
+      visibleBundle(ctx, b),
+    );
     const selected = new Map<Bundle, Set<string>>();
     for (const ref of requested) {
       const { bundle: b, names } = resolveRef(catalog, ref);

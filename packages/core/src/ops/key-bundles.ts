@@ -48,10 +48,16 @@ export function splitRef(ref: string) {
 }
 /** A collection reference matches its name, or `personal` for your own. */
 export const isCollection = (b: Bundle, collection: string) =>
-  b.name === collection || (collection === "personal" && isPersonal(b));
-/** `personal` is each person's own collection: no shared one takes the word. */
+  collection === "personal" ? isPersonal(b) : b.name === collection;
+/**
+ * `personal` is each person's own collection: no shared one takes the word
+ * or the stored form of someone's own, `personal-<person id>`.
+ */
 export const reservedName = (name: string) =>
-  name === "personal" || name.startsWith("personal-");
+  name === "personal" ||
+  /^personal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    name,
+  );
 /** The refusal for a bare name that two granted collections have. */
 export function grantedIn(name: string, collections: string[]) {
   const all = [...new Set(collections)].sort();
@@ -62,10 +68,11 @@ export function grantedIn(name: string, collections: string[]) {
 }
 /**
  * What a reference means, decided from the collections the caller can see,
- * the same way for request, approval and pickup:
+ * archived ones included, the same way for request, approval and pickup:
  * - `praxis/NAME` (or `praxis/alias`) is one key of that collection;
  * - a bare collection name is the whole collection, and it wins over an
- *   alias of the same spelling;
+ *   alias of the same spelling. An archived collection keeps its name, so
+ *   a reference to it is refused rather than passed to an alias;
  * - a bare NAME or alias is the one collection that has it. With `granted`
  *   (pickup), a name several collections have is narrowed to the one that
  *   granted it; otherwise the refusal names every collection that has it.
@@ -76,25 +83,34 @@ export function resolveRef(
   granted?: (bundle: Bundle, name: string) => boolean,
 ) {
   const { collection, name } = splitRef(ref);
+  const open = (b: Bundle) => {
+    if (b.archivedAt)
+      conflict(
+        `${collectionOf(b)} is archived. Ask its owner, or name another collection's key as collection/NAME.`,
+      );
+    return b;
+  };
   if (collection !== undefined) {
     const b = catalog.find((c) => isCollection(c, collection));
     if (!b)
       validation(
         `Collection ${collection} not found. See the collections with key.list.`,
       );
+    open(b);
     const key = b.variables.includes(name) ? name : b.aliases[name];
     if (!name || !key) validation(`${collection} has no key ${name}.`);
     return { bundle: b, names: [key], whole: false };
   }
   const whole = catalog.find((b) => isCollection(b, ref));
-  if (whole) return { bundle: whole, names: whole.variables, whole: true };
+  if (whole)
+    return { bundle: open(whole), names: whole.variables, whole: true };
   const keyIn = (b: Bundle) =>
     b.variables.includes(name)
       ? name
       : Object.hasOwn(b.aliases, name)
         ? b.aliases[name]
         : undefined;
-  let hits = catalog.filter((b) => keyIn(b));
+  let hits = catalog.filter((b) => !b.archivedAt && keyIn(b));
   if (hits.length > 1 && granted) {
     const usable = hits.filter((b) => granted(b, keyIn(b) as string));
     if (usable.length > 1)
@@ -187,7 +203,7 @@ const create = defineOp({
     requestText(bundle);
     if (reservedName(bundle))
       validation(
-        "personal is each person's own collection. Name a shared collection after its project, like praxis.",
+        `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like praxis.`,
       );
     validateAliases(data.aliases, data.variables);
     return ctx.audit.insert("key_bundle", {

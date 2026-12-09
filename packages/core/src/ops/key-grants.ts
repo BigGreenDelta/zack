@@ -147,8 +147,18 @@ export async function explainMissing(
   }
   const { lease, bundle } = hit;
   const name = bundle.aliases[inputName] ?? inputName;
+  // The same order as key.status: withdrawn, ended, expired, then the rest.
+  if (lease.context.withdrawn)
+    conflict(`The request for ${shown} was withdrawn. ${ask}`);
   if (lease.revokedAt) conflict(`The grant for ${shown} was ended. ${ask}`);
-  if (lease.stage === "person" || lease.stage === "owner")
+  if (lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now)
+    conflict(`The grant for ${shown} expired at ${lease.expiresAt}. ${ask}`);
+  const pending = lease.stage === "person" || lease.stage === "owner";
+  if (pending && Date.parse(lease.context.deadline) <= +ctx.now)
+    conflict(
+      `The request for ${shown} expired at ${lease.context.deadline} without an answer. ${ask}`,
+    );
+  if (pending)
     conflict(
       `${shown} still waits for approval. Check key.status ${lease.batchId}.`,
     );
@@ -159,8 +169,6 @@ export async function explainMissing(
     conflict(
       `${shown} was refused${lease.context.note ? ` with this note: ${lease.context.note}` : ""}. Tell your person before you ask again.`,
     );
-  if (lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now)
-    conflict(`The grant for ${shown} expired at ${lease.expiresAt}. ${ask}`);
   if (lease.revision !== bundle.revision)
     conflict(
       `The grant for ${shown} ended because its access or values changed. ${ask}`,

@@ -18,7 +18,7 @@ import { personalName } from "../src/ops/key-bundles.ts";
 
 /** Every way a fetch without a usable grant explains itself. */
 const noGrant =
-  /No grant|Unknown key|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
+  /No grant|Unknown key|still waits|was withdrawn|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor, member: Actor, agent: Actor;

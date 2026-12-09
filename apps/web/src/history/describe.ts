@@ -727,9 +727,18 @@ function describeKey(
   facts: KeyFacts,
   lookup: Lookup,
 ): Description {
-  const personal = facts.bundle?.startsWith("personal-")
+  // A person's own collection is stored as personal-<person id>; a project
+  // may still be called personal-abteilung.
+  const rest = facts.bundle?.startsWith("personal-")
     ? facts.bundle.slice("personal-".length)
     : null;
+  const personal =
+    rest &&
+    (rest === lookup.me ||
+      lookup.actor(rest) ||
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rest))
+      ? rest
+      : null;
   // The server names keys with their collection (praxis/DATABASE_URL),
   // since two projects may each have a DATABASE_URL.
   const from = (collection: string) =>

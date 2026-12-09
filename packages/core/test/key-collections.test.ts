@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type Call, runKey } from "../../cli/src/keys.ts";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
@@ -341,9 +340,10 @@ it("still approves a card from before collections, which offered bare names", as
   });
 });
 
-it("reserves personal for each person's own collection, and renames a shared one that had it", async () => {
-  const d = client(dev);
-  for (const bundle of ["personal", `personal-${dev.id}`, "personal-team"])
+it("reserves personal for each person's own collection, and nothing else", async () => {
+  const d = client(dev),
+    b = client(bot);
+  for (const bundle of ["personal", `personal-${dev.id}`])
     await expect(
       d("key.create", {
         bundle,
@@ -351,43 +351,40 @@ it("reserves personal for each person's own collection, and renames a shared one
         variables: ["SHARED_KEY"],
       }),
     ).rejects.toThrow(
-      "personal is each person's own collection. Name a shared collection after its project, like praxis.",
+      `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like praxis.`,
     );
-  // Collections created before the reservation: a shared one called
-  // personal and one called personal-team, beside lead's real personal one.
-  const rows = await database.db
-    .insert(schema.keyBundle)
-    .values(
-      ["personal", "personal-team"].map((name) => ({
-        name,
-        ownerId: lead.id,
-        purpose: "Alt",
-        variables: ["LEGACY_KEY"],
-        machines: [],
-      })),
-    )
-    .returning();
-  const migration = readFileSync(
-    new URL(
-      "../src/db/migrations/0025_key_personal_reserved.sql",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  await database.db.execute(sql.raw(migration));
-  const names = await database.db
-    .select({ id: schema.keyBundle.id, name: schema.keyBundle.name })
-    .from(schema.keyBundle);
-  const nameOf = (id: string) => names.find((n) => n.id === id)?.name;
-  expect(nameOf(rows[0].id)).toBe(`personal-${rows[0].id.slice(0, 8)}`);
-  expect(nameOf(rows[1].id)).toBe(`personal-team-${rows[1].id.slice(0, 8)}`);
-  // lead's own personal collection keeps its name.
-  expect(names.map((n) => n.name)).toContain(`personal-${lead.id}`);
-  // For dev, personal is their own collection, never the shared one.
+  // Any other word after personal- is an ordinary project name.
+  await d("key.create", {
+    bundle: "personal-abteilung",
+    purpose: "Abteilung",
+    variables: ["ABTEILUNG_KEY"],
+  });
+  // A shared collection called personal from before the reservation: it
+  // stays listed, and personal still means the caller's own collection.
+  await database.db.insert(schema.keyBundle).values({
+    name: "personal",
+    ownerId: lead.id,
+    purpose: "Alt",
+    variables: ["LEGACY_KEY"],
+    machines: [],
+  });
   const listed = await d("key.list", {});
-  expect(listed.filter((b) => b.collection === "personal")).toHaveLength(1);
-  expect(listed.find((b) => b.collection === "personal")?.ownerId).toBe(dev.id);
-  expect(new Set(listed.map((b) => b.collection)).size).toBe(listed.length);
+  expect(listed.find((l) => l.name === "personal")?.personal).toBe(false);
+  const own = await b("key.request", {
+    name: "personal",
+    reason: "Eigene Schlüssel",
+    minutes: 5,
+  });
+  const [card] = await cards(own.id);
+  expect(card.approval?.review?.keys).not.toContain("personal/LEGACY_KEY");
+  await expect(
+    b("key.request", {
+      name: "personal/LEGACY_KEY",
+      reason: "Alter Schlüssel",
+      minutes: 5,
+    }),
+  ).rejects.toThrow("personal has no key LEGACY_KEY.");
+  await d("request.answer", { id: card.id, verdict: "no" });
 });
 
 it("lets a collection name win over an alias, and never lets another collection's grant stand in for it", async () => {
@@ -522,4 +519,81 @@ it("finds the personal collection's grants by either spelling", async () => {
     expect(
       (await d("key.leases", { bundle })).map((l) => l.collection),
     ).toContain("personal");
+});
+
+it("keeps an archived collection's name: a reference to it fails, it never falls to an alias", async () => {
+  const d = client(dev),
+    b = client(bot);
+  now = new Date(+now + 3600000);
+  await d("key.create", {
+    bundle: "garten",
+    purpose: "Garten-Projekt",
+    variables: ["GARTEN_DB"],
+  });
+  await d("key.set", { name: "garten/GARTEN_DB", credential: "demo-garten" });
+  await d("key.create", {
+    bundle: "hof",
+    purpose: "Hof-Projekt",
+    variables: ["HOF_KEY"],
+    aliases: { garten: "HOF_KEY" },
+  });
+  await d("key.set", { name: "hof/HOF_KEY", credential: "demo-hof" });
+  // A grant for the collection garten, and one for hof's key via its alias.
+  for (const name of ["garten", "hof/garten"]) {
+    const asked = await b("key.request", {
+      name,
+      reason: "Projekt starten",
+      minutes: 30,
+    });
+    const [card] = await cards(asked.id);
+    await d("request.answer", { id: card.id, verdict: "yes" });
+  }
+  expect((await b("key.fetch", { names: ["garten"] })).values).toEqual({
+    GARTEN_DB: "demo-garten",
+  });
+  await d("key.archive", { bundle: "garten" });
+  // garten still names the archived collection, so hof's grant cannot
+  // stand in for it: request and run refuse with the reason.
+  const archived =
+    "garten is archived. Ask its owner, or name another collection's key as collection/NAME.";
+  await expect(b("key.fetch", { names: ["garten"] })).rejects.toThrow(archived);
+  await expect(
+    runKey(b, ["garten"], [process.execPath, "-e", "process.exit(0)"]),
+  ).rejects.toThrow(archived);
+  await expect(b("key.fetch", { names: ["garten/GARTEN_DB"] })).rejects.toThrow(
+    archived,
+  );
+  await expect(
+    b("key.request", { name: "garten", reason: "Nochmal", minutes: 5 }),
+  ).rejects.toThrow(archived);
+  // The alias stays reachable when qualified, and status says it that way.
+  expect((await b("key.fetch", { names: ["hof/garten"] })).values).toEqual({
+    HOF_KEY: "demo-hof",
+  });
+  const [hofLease] = await d("key.leases", { bundle: "hof" });
+  const status = await b("key.status", { id: hofLease.lease.batchId });
+  expect(status.summary).toContain("zack keys run hof/HOF_KEY -- your-program");
+});
+
+it("says a whole-collection request expired once its deadline passed unanswered", async () => {
+  const d = client(dev),
+    b = client(bot);
+  await d("key.create", {
+    bundle: "kasse",
+    purpose: "Kassen-Projekt",
+    variables: ["KASSE_KEY"],
+  });
+  await d("key.set", { name: "kasse/KASSE_KEY", credential: "demo-kasse" });
+  const asked = await b("key.request", {
+    name: "kasse",
+    reason: "Kasse starten",
+    minutes: 30,
+  });
+  now = new Date(+now + 25 * 3600000);
+  expect((await b("key.status", { id: asked.id })).items[0].state).toBe(
+    "expired",
+  );
+  await expect(b("key.fetch", { names: ["kasse"] })).rejects.toThrow(
+    /^The request for kasse expired at .+ without an answer\. Request it with key\.request kasse, a reason and minutes\.$/,
+  );
 });
