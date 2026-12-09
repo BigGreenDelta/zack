@@ -714,7 +714,7 @@ fn key_sheet(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El
             row().w_full().gap(8.0).center_y()
                 .child(
                     well(text_input(&state.keys.new_value, MONO).key("key-new-value").label(format!("Neuer Wert für {}", key.name))
-                        .single_line().secure().w_full().h(40.0).px(12.0).py(9.0).radius(12.0).color(text_1()).max_len(8192)
+                        .single_line().secure().w_full().h(40.0).px(12.0).py(9.0).radius(12.0).color(text_1()).max_len(crate::text_limits::CREDENTIAL)
                         .on_edit(|s: &mut State| &mut s.keys.new_value)
                         .on_submit(|s: &mut State, tx| s.save_new_value(tx)))
                     .placeholder("Wert einfügen", text_3()).grow(1.0),
@@ -911,7 +911,7 @@ fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
         sheet = sheet.child(part("Wofür", None, if bundle.mine {
             row().w_full().gap(8.0).center_y()
                 .child(input(&state.keys.purpose, "key-purpose", "Wofür diese Sammlung ist", "Wofür, z. B. Sprach- und Suchtests")
-                    .max_len(160).on_edit(|s: &mut State| &mut s.keys.purpose).on_submit(|s: &mut State, tx| s.save_purpose(tx)).grow(1.0))
+                    .max_len(crate::text_limits::KEY_PURPOSE).on_edit(|s: &mut State| &mut s.keys.purpose).on_submit(|s: &mut State, tx| s.save_purpose(tx)).grow(1.0))
                 .child(ghost("key-purpose-save", "Speichern", None, |s, tx| s.save_purpose(tx))
                     .disabled(state.keys.purpose.text.trim() == bundle.purpose || state.keys.purpose.text.trim().is_empty()))
         } else {
@@ -981,14 +981,14 @@ fn add_form(state: &State, form: &AddForm) -> El {
             body = body
                 .child(col().w_full().gap(6.0)
                     .child(label("Name", META_STRONG, text_2()))
-                    .child(input(&form.name, "key-add-name", "Name", "SPEECH_API_KEY").max_len(80)
+                    .child(input(&form.name, "key-add-name", "Name", "SPEECH_API_KEY").max_len(keys::NAME_MAX)
                         .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().name)
                         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _| s.paste_into_add(content.text(), true)))
                     .children((!name.is_empty() && holds(&name)).then(|| label(format!("{name} gibt es hier schon."), META, text_3()))))
                 .child(col().w_full().gap(6.0)
                     .child(label("Wert", META_STRONG, text_2()))
                     .child(well(text_input(&form.value, MONO).key("key-add-value").label("Wert").single_line().secure()
-                        .w_full().h(44.0).px(14.0).py(11.0).radius(12.0).color(text_1()).max_len(8192)
+                        .w_full().h(44.0).px(14.0).py(11.0).radius(12.0).color(text_1()).max_len(crate::text_limits::CREDENTIAL)
                         .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().value)
                         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _| s.paste_into_add(content.text(), false))
                         .on_submit(|s: &mut State, tx| s.save_add_keys(tx)))
@@ -1022,9 +1022,9 @@ fn add_form(state: &State, form: &AddForm) -> El {
     body = body.child(col().w_full().gap(6.0).child(label("Wo", META_STRONG, text_2())).child(targets).child(label(hint, META, text_3()).wrap()));
     if form.target == Target::New {
         body = body.child(row().w_full().gap(8.0)
-            .child(input(&form.fresh, "key-add-fresh", "Name der neuen Sammlung", "Name, z. B. Staging").max_len(60)
+            .child(input(&form.fresh, "key-add-fresh", "Name der neuen Sammlung", "Name, z. B. Staging").max_len(crate::text_limits::SLUG)
                 .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().fresh).w(200.0))
-            .child(input(&form.fresh_purpose, "key-add-fresh-purpose", "Wofür die Sammlung ist", "Wofür, z. B. Sprach- und Suchtests").max_len(160)
+            .child(input(&form.fresh_purpose, "key-add-fresh-purpose", "Wofür die Sammlung ist", "Wofür, z. B. Sprach- und Suchtests").max_len(crate::text_limits::KEY_PURPOSE)
                 .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().fresh_purpose).grow(1.0)));
     }
     let ready = match &form.block {

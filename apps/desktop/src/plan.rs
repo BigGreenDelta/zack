@@ -11,6 +11,8 @@ use chrono::{Datelike, Days, NaiveDate};
 use rune::{TextEdit, Tx};
 use serde_json::json;
 
+/// How much of a date field `time.parse` reads.
+pub const DATE_WORDS: usize = 400;
 /// What the date fields say they take.
 pub const DATE_HINT: &str = "z. B. übermorgen, Freitag oder 2026-12-18";
 

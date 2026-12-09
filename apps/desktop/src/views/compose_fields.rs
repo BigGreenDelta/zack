@@ -147,7 +147,7 @@ pub fn fields(state: &State) -> El {
                         crate::plan::DATE_HINT,
                     )
                     .grow(1.0)
-                    .max_len(60)
+                    .max_len(crate::plan::DATE_WORDS)
                     .on_edit(|state: &mut State| &mut state.compose.due)
                     .on_submit(State::apply_compose_due),
                 )

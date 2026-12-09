@@ -235,7 +235,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                     input(&date.value, "panel-due-input", if panel.extra.due_plan { "Einplanen für" } else { "Fällig am" }, crate::plan::DATE_HINT)
                         .grow(1.0)
                         .min_w(0.0)
-                        .max_len(60)
+                        .max_len(crate::plan::DATE_WORDS)
                         .on_edit(|state: &mut State| {
                             &mut state
                                 .panel
