@@ -17,12 +17,13 @@ pub enum Screen {
     Meetings,
     Projects,
     Zeit,
+    Ideen,
     Asse,
 }
 
 impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Asse];
+    pub const MORE: [Screen; 9] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Ideen, Screen::Asse];
     // Meetings has no rail entry and no palette command, as on the web: it opens from Settings
     // (Workspace, for owners), a meeting's Inbox card, a link and a pasted transcript.
 
@@ -32,6 +33,7 @@ impl Screen {
             Self::Zeit => Some("time"),
             Self::Keys => Some("keys"),
             Self::Meetings => Some("meetings"),
+            Self::Ideen => Some("ideas"),
             Self::Asse => Some("asse"),
             _ => None,
         }
@@ -52,6 +54,7 @@ impl Screen {
             Self::Keys => "Schlüssel",
             Self::Meetings => "Meetings",
             Self::Projects => "Projekte",
+            Self::Ideen => "Ideen",
             Self::Zeit => "Zeit",
             Self::Asse => "Asse",
         }
@@ -72,6 +75,7 @@ impl Screen {
             Self::Keys => "schluessel",
             Self::Meetings => "meetings",
             Self::Projects => "projekte",
+            Self::Ideen => "ideen",
             Self::Zeit => "zeit",
             Self::Asse => "asse",
         }
@@ -93,6 +97,7 @@ impl Screen {
             Self::Keys => "/schluessel",
             Self::Meetings => "/meetings",
             Self::Projects => "/projekte",
+            Self::Ideen => "/ideen",
             Self::Zeit => "/zeit",
             Self::Asse => "/asse",
         }
@@ -524,6 +529,9 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::DocChange => "Wiki",
         InboxKind::Notice => "Hinweis",
         InboxKind::Meeting => "Meeting",
+        InboxKind::ExperimentDue => "Experiment",
+        InboxKind::IdeaRevisit => "Geparkte Idee",
+        InboxKind::IdeaDraft | InboxKind::IdeaSuggestion => "Ideen-Vorschlag",
     }
 }
 

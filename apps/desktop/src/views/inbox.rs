@@ -369,7 +369,7 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
     if item.kind == InboxKind::Draft {
         card = card.border(1.2, Color::WHITE.alpha(0.3)).border_dash(5.0, 5.0);
     }
-    if item.kind == InboxKind::Expiry {
+    if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
         card = card.border(1.0, glut().alpha(0.5));
     }
     let eyebrow_color = match item.kind {
@@ -422,7 +422,9 @@ fn footer(state: &State, item: &InboxItem) -> El {
     let reference = if item.is_burst() {
         None
     } else {
-        item.task.as_ref().map(|t| t.reference()).or_else(|| item.request.as_ref().and_then(|r| r.task).map(|num| format!("Z-{num}")))
+        item.task.as_ref().map(|t| t.reference())
+            .or_else(|| item.idea.as_ref().map(|idea| format!("I-{}", idea.num)))
+            .or_else(|| item.request.as_ref().and_then(|r| r.task).map(|num| format!("Z-{num}")))
     };
     if let Some(reference) = reference {
         footer = footer.child(label(reference, MONO, text_3()));

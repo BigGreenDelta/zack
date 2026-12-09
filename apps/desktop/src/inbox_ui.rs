@@ -583,6 +583,11 @@ impl State {
             self.open_meeting(&id, tx);
             return true;
         }
+        // An idea card opens its idea, as the web's card links to `/ideen/I-n`.
+        if let Some(idea) = &item.idea {
+            self.open_idea(idea.num, tx);
+            return true;
+        }
         let num = item.task.as_ref().map(|t| t.num).or_else(|| item.request.as_ref()?.task);
         match num {
             Some(num) => {

@@ -70,6 +70,7 @@ pub const KEYS: &[Binding] = &[
     // Allgemein
     Binding { id: "palette", keys: &["$mod+k"], label: "Befehle und Suche", group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "newTask", keys: &["c"], label: "Neue Aufgabe", group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "idea.new", keys: &["i"], label: "Idee festhalten", group: Group::Allgemein, scope: Scope::Keys },
     // A native window takes these from the menu; browsers keep them for windows and tabs.
     Binding { id: "newTask", keys: &["$mod+n", "$mod+t"], label: "Neue Aufgabe", group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "search", keys: &["[Shift]+/"], label: "Suchen", group: Group::Allgemein, scope: Scope::Keys },
@@ -90,6 +91,7 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "nav.projekte", keys: &["g p"], label: "Projekte", group: Group::Navigation, scope: Scope::Keys },
     Binding { id: "nav.asse", keys: &["g s"], label: "Asse", group: Group::Navigation, scope: Scope::Keys },
     Binding { id: "nav.alle", keys: &["g a"], label: "Alle", group: Group::Navigation, scope: Scope::Keys },
+    Binding { id: "nav.ideen", keys: &["g d"], label: "Ideen", group: Group::Navigation, scope: Scope::Keys },
     Binding { id: "nav.team", keys: &["g t"], label: "Team", group: Group::Navigation, scope: Scope::Keys },
     Binding { id: "nav.wiki", keys: &["g w"], label: "Wiki", group: Group::Navigation, scope: Scope::Keys },
     Binding { id: "nav.verlauf", keys: &["g v"], label: "Verlauf", group: Group::Navigation, scope: Scope::Keys },
@@ -128,6 +130,9 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "task.drop", keys: &["w"], label: "Weg damit", group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
     Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Alle) },
+    // The Ideen pipeline moves a card between its columns with the same keys (the web's PipelineView).
+    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: "In vorige Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
+    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: "In nächste Spalte", group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) },
     Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: "Antwortoption wählen", group: Group::Aufgabe, scope: Scope::Keys },
     // Inbox
     Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: "Option der Karte wählen", group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
@@ -197,6 +202,7 @@ pub fn nav_screen(id: &str) -> Option<Screen> {
         "nav.wiki" => Screen::Wiki,
         "nav.verlauf" => Screen::Verlauf,
         "nav.agents" => Screen::Agents,
+        "nav.ideen" => Screen::Ideen,
         _ => return None,
     })
 }
@@ -357,7 +363,15 @@ fn cap(press: &str, mac: bool) -> String {
 /// Key caps for display, one string per binding: `"G H"`, `"⌘K"`, `"Ctrl+K"`.
 pub fn caps_for(id: &str, mac: bool) -> Vec<String> {
     known(id);
-    rows(id).flat_map(|b| b.keys.iter()).map(|binding| binding.split(' ').map(|p| cap(p, mac)).collect::<Vec<_>>().join(" ")).collect()
+    let mut out: Vec<String> = Vec::new();
+    for binding in rows(id).flat_map(|b| b.keys.iter()) {
+        let shown = binding.split(' ').map(|p| cap(p, mac)).collect::<Vec<_>>().join(" ");
+        // A row repeated for another screen (task.moveLeft on Alle and Ideen) shows its keys once.
+        if !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 pub fn caps(id: &str) -> Vec<String> {
@@ -435,6 +449,7 @@ mod tests {
         assert_eq!(caps_for("time.toggle", false), ["Shift+T"]);
         assert_eq!(caps_for("help", false), ["?"]);
         assert_eq!(caps_for("list.down", false), ["J", "↓"]);
+        assert_eq!(caps_for("task.moveLeft", false).len(), 1);
         assert_eq!(caps_for("newTask", false), ["C", "Ctrl+N", "Ctrl+T"]);
     }
 

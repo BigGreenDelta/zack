@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { fieldLimits } from "@zack/core/text-limits";
+import { fieldLimits, textLimits } from "@zack/core/text-limits";
 import { describe, expect, it } from "vitest";
 import { fitTo, inputLimit } from "./limits";
 
@@ -272,7 +272,7 @@ describe("caps with a number", () => {
 });
 
 describe("the desktop's copy of the table", () => {
-  it("matches fieldLimits", () => {
+  it("matches fieldLimits and a person's textLimits", () => {
     const source = read(desktop, "text_limits.rs");
     const constants = [
       ...source.matchAll(/pub const ([A-Z_]+): usize = (\d+);/g),
@@ -282,9 +282,11 @@ describe("the desktop's copy of the table", () => {
       const key = name
         .toLowerCase()
         .replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-      expect(fieldLimits[key as keyof typeof fieldLimits], name).toBe(
-        Number(value),
-      );
+      const cap =
+        key in fieldLimits
+          ? fieldLimits[key as keyof typeof fieldLimits]
+          : textLimits[key as keyof typeof textLimits]?.[0];
+      expect(cap, name).toBe(Number(value));
     }
   });
 });
