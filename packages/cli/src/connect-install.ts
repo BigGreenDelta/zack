@@ -104,14 +104,16 @@ async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
     const preferred = skillRoot(harness);
     const previous =
       harness === "antigravity" ? preferred : await skillsRootFor(client);
-    const root = (
-      await stat(join(previous, "zack", "SKILL.md")).catch(() => null)
-    )?.isFile()
-      ? previous
-      : preferred;
+    const root =
+      ledger.skills.some((entry) => entry.root === previous) ||
+      (
+        await stat(join(previous, "zack", "SKILL.md")).catch(() => null)
+      )?.isFile()
+        ? previous
+        : preferred;
     if (!done.has(root)) {
       const owned = ledger.skills.some((entry) => entry.root === root);
-      const skill = await installConnectSkill(client, root);
+      const skill = await installConnectSkill(client, root, owned);
       if (!owned && skill.managed) {
         ledger.skills.push({ harness, root });
         await saveConnectLedger(ledger);

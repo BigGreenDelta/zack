@@ -315,7 +315,7 @@ const tokenTransaction = new AsyncLocalStorage<{
   events: LiveEvent[];
 }>();
 
-const deviceReplacement = new AsyncLocalStorage<{ connectionId?: string }>();
+const deviceReplacement = new AsyncLocalStorage<{ connectionId: string }>();
 
 export async function handleAuth(
   request: Request,
@@ -337,7 +337,7 @@ export async function handleAuth(
         )
       : null;
     // The device endpoint treats Authorization as OAuth client authentication.
-    if (!bearer) return deviceReplacement.run({}, () => auth.handler(request));
+    if (!bearer) return auth.handler(request);
     headers.delete("authorization");
     const clientRequest = new Request(request.url, {
       method: request.method,
@@ -345,9 +345,11 @@ export async function handleAuth(
       body: await readDeviceBody(),
       signal: request.signal,
     });
-    return deviceReplacement.run({ connectionId: current?.connectionId }, () =>
-      auth.handler(clientRequest),
-    );
+    return current
+      ? deviceReplacement.run({ connectionId: current.connectionId }, () =>
+          auth.handler(clientRequest),
+        )
+      : auth.handler(clientRequest);
   }
   if (path !== "/api/auth/oauth2/token") return auth.handler(request);
   const { db, bus } = await getRuntime();
@@ -367,6 +369,66 @@ export async function handleAuth(
     if (error instanceof Response) return error;
     throw error;
   }
+}
+
+/** Run replacement as part of the device token endpoint, independent of token format. */
+async function replaceDeviceGrant(
+  body: { device_code?: unknown; resource?: unknown },
+  resource: string,
+) {
+  const transaction = tokenTransaction.getStore();
+  if (!transaction || typeof body.device_code !== "string") return;
+  const { db } = transaction;
+  const row = await db.query.agentConnection.findFirst({
+    where: and(
+      eq(schema.agentConnection.grantHash, grantDigest(body.device_code)),
+      isNotNull(schema.agentConnection.replacesConnection),
+      isNull(schema.agentConnection.issuedAt),
+      isNull(schema.agentConnection.revokedAt),
+    ),
+  });
+  if (!row?.replacesConnection) return;
+  requireReplacementResource(body.resource, resource);
+  transaction.replacing = true;
+  const old = await db.query.agentConnection.findFirst({
+    where: and(
+      eq(schema.agentConnection.id, row.replacesConnection),
+      eq(schema.agentConnection.ownerId, row.ownerId),
+      eq(schema.agentConnection.agentId, row.agentId),
+      isNotNull(schema.agentConnection.issuedAt),
+    ),
+  });
+  if (!old || old.clientId === row.clientId)
+    throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
+  if (!old.revokedAt) {
+    const owner = await db.query.actor.findFirst({
+      where: eq(schema.actor.id, row.ownerId),
+    });
+    if (!owner?.userId)
+      throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
+    const at = new Date().toISOString();
+    const audit = new Audit(db, {
+      at,
+      op: "connection.revoke",
+      actorId: row.agentId,
+      via: "cli",
+    });
+    await audit.update("agent_connection", old, { revokedAt: at });
+    transaction.events.push(...audit.events);
+    await dropClientGrants(db, old.clientId, owner.userId);
+  }
+  await db
+    .update(schema.agentConnection)
+    .set({ issuedAt: new Date().toISOString() })
+    .where(eq(schema.agentConnection.id, row.id));
+}
+
+function requireReplacementResource(value: unknown, resource: string) {
+  if (value !== resource)
+    throw new APIError("BAD_REQUEST", {
+      error: "invalid_target",
+      error_description: "A replacement requires the Zack MCP resource.",
+    });
 }
 
 function createAuth(
@@ -459,6 +521,14 @@ function createAuth(
           .where(eq(schema.deviceCode.userCode, returned.user_code));
       }),
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/device/code" && deviceReplacement.getStore())
+          requireReplacementResource(ctx.body?.resource, mcpResource(baseURL));
+        if (
+          ctx.path === "/oauth2/token" &&
+          ctx.body?.grant_type ===
+            "urn:ietf:params:oauth:grant-type:device_code"
+        )
+          await replaceDeviceGrant(ctx.body, mcpResource(baseURL));
         if (
           ctx.path === "/email-otp/send-verification-otp" &&
           ctx.body?.type !== "sign-in"
@@ -749,32 +819,6 @@ export async function boundConnection(
       .select({ id: schema.pairingCode.id })
       .from(schema.pairingCode)
       .where(eq(schema.pairingCode.connectionId, row.id));
-    if (row.replacesConnection) {
-      const transaction = tokenTransaction.getStore();
-      if (!transaction) throw new Error("Missing replacement transaction.");
-      transaction.replacing = true;
-      const old = await db.query.agentConnection.findFirst({
-        where: and(
-          eq(schema.agentConnection.id, row.replacesConnection),
-          eq(schema.agentConnection.ownerId, row.ownerId),
-          eq(schema.agentConnection.agentId, row.agentId),
-          isNotNull(schema.agentConnection.issuedAt),
-          isNull(schema.agentConnection.revokedAt),
-        ),
-      });
-      if (!old || old.clientId === row.clientId)
-        throw new APIError("BAD_REQUEST", { error: "invalid_grant" });
-      const at = new Date().toISOString();
-      const audit = new Audit(db, {
-        at,
-        op: "connection.revoke",
-        actorId: row.agentId,
-        via: "cli",
-      });
-      await audit.update("agent_connection", old, { revokedAt: at });
-      transaction.events.push(...audit.events);
-      await dropClientGrants(db, old.clientId, userId);
-    }
     if (!pairing)
       await db
         .update(schema.agentConnection)

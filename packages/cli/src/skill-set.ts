@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { fetchApi } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
-import { mkdir, mkdtemp, rename, rm, rmdir, writeFile } from "./home-fs.ts";
+import { cp, mkdir, mkdtemp, rename, rm, rmdir, writeFile } from "./home-fs.ts";
 
 export type SkillSetClient = "claude-code" | "codex" | "cursor" | "gemini";
 
@@ -397,7 +397,6 @@ export async function skillsRootFor(client: SkillSetClient): Promise<string> {
 
 async function readLedger(realRoot: string): Promise<SkillLedger | null> {
   const root = await readLedgerAt(realRoot, [ledgerFile]);
-  if (root?.skills.zack) return root;
   const published = await readLedgerAt(realRoot, ["zack", ledgerFile]);
   if (!published?.skills.zack) return root;
   return root
@@ -537,60 +536,66 @@ async function readLegacyInstall(realRoot: string): Promise<{
 export async function installConnectSkill(
   client: SkillSetClient,
   path: string,
+  owned = false,
 ) {
   const root = await resolveRoot(path, true);
   if (!root) throw new Error("Cannot open the skill directory.");
   const target = await assertSafeDescendant(root, ["zack"]);
-  if (!target.ok) throw new Error(`Cannot safely install Zack at ${path}.`);
-  if (await statOrNull(target.fullPath)) {
-    const published = await readLedgerAt(root, ["zack", ledgerFile]);
-    const tracked = (await readLedger(root))?.skills.zack;
-    if (!tracked)
-      return { client, path, state: "modified" as const, managed: false };
-    let modified = false;
-    for (const [file, hash] of Object.entries(tracked)) {
-      const current = await readSafeFile(root, ["zack", ...file.split("/")]);
-      if (current.kind !== "file")
-        throw new Error(
-          "The existing Zack skill is incomplete. Run zack skills install to repair it.",
-        );
-      modified ||= current.hash !== hash;
-    }
-    return {
-      client,
-      path,
-      state: modified ? ("modified" as const) : ("current" as const),
-      managed: !!published,
-    };
+  const backup = await assertSafeDescendant(root, [".zack-previous"]);
+  if (!target.ok || !backup.ok)
+    throw new Error(`Cannot safely install Zack at ${path}.`);
+  // A directory rename cannot overwrite a nonempty directory. Keep the old
+  // complete bundle until publication, and restore it if a prior run stopped.
+  if (await statOrNull(backup.fullPath)) {
+    if (await statOrNull(target.fullPath))
+      await rm(backup.fullPath, { recursive: true });
+    else await rename(backup.fullPath, target.fullPath);
   }
+  const exists = !!(await statOrNull(target.fullPath));
+  const published = await readLedgerAt(root, ["zack", ledgerFile]);
+  const tracked = published ?? (owned ? await readLedger(root) : null);
+  if (exists && !tracked?.skills.zack)
+    return { client, path, state: "modified" as const, managed: false };
+
   const stage = await mkdtemp(join(root, ".zack-stage-"));
-  const files = bundledSkillSet().skills.zack.files;
+  const stagedSkill = join(stage, "zack");
   try {
-    for (const [file, contents] of Object.entries(files))
-      await writeAtomicSafe(stage, file.split("/"), contents);
-    await writeAtomicSafe(
-      stage,
-      [ledgerFile],
-      JSON.stringify({
-        schema: 1,
-        origin: "bundled",
-        version: bundledSkillSet().version,
-        only: ["zack"],
-        skills: {
-          zack: Object.fromEntries(
-            Object.entries(files).map(([file, contents]) => [
-              file,
-              sha256(contents),
-            ]),
-          ),
-        },
-      }),
-    );
-    await rename(stage, target.fullPath);
+    if (exists) {
+      await cp(target.fullPath, stagedSkill, {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      if (!published)
+        await writeAtomicSafe(stage, [ledgerFile], JSON.stringify(tracked));
+    }
+    const [result] = await changeSkillSet("install", undefined, [client], {
+      only: ["zack"],
+      checkServer: false,
+      root: stage,
+    });
+    if (result.state === "failed") throw new Error(result.error);
+    const changed =
+      !exists || !!result.files?.length || !!result.removed?.length;
+    if (changed || tracked?.version !== bundledSkillSet().version) {
+      await rename(join(stage, ledgerFile), join(stagedSkill, ledgerFile));
+      if (exists) await rename(target.fullPath, backup.fullPath);
+      try {
+        await rename(stagedSkill, target.fullPath);
+      } catch (error) {
+        if (exists) await rename(backup.fullPath, target.fullPath);
+        throw error;
+      }
+      if (exists) await rm(backup.fullPath, { recursive: true });
+    }
+    const state = result.modified?.length
+      ? "modified"
+      : changed && exists
+        ? "updated"
+        : result.state;
+    return { client, path, state, managed: true };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
-  return { client, path, state: "installed" as const, managed: true };
 }
 
 function resolveSelection(

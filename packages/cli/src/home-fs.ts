@@ -75,6 +75,7 @@ export const link = guarded(fs.link, [1]);
 export const symlink = guarded(fs.symlink, [1]);
 export const chmod = guarded(fs.chmod);
 export const copyFile = guarded(fs.copyFile, [1]);
+export const cp = guarded(fs.cp, [1]);
 /** fs.open, guarded when the flags write, create or append. */
 export const open = ((
   path: Parameters<typeof fs.open>[0],
