@@ -13,6 +13,12 @@ import { openSettings } from "../settings/Settings";
 import { copyVersion } from "../settings/VersionLine";
 import { tierKey } from "../tasks/labels";
 import { type Project, tiers } from "../tasks/model";
+import {
+  dropClass,
+  type TaskDrop,
+  useDragAutoScroll,
+  useTaskDrop,
+} from "../tasks/task-drag";
 import { ShellTimer } from "../time/Timer";
 import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -56,14 +62,23 @@ export function toggleRail() {
 const itemClass =
   "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
+/** Destinations a task can be dropped on: the same as P, B and the pinboard. */
+const taskDrops: Partial<Record<NavItem["to"], TaskDrop>> = {
+  "/": { kind: "today" },
+  "/backlog": { kind: "backlog" },
+  "/pinnwand": { kind: "pinboard" },
+};
+
 function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const t = useT();
   const Icon = item.icon;
+  const drop = useTaskDrop<HTMLAnchorElement>(taskDrops[item.to] ?? null);
   const link = (
     <Link
+      ref={drop.ref}
       to={item.to}
       activeOptions={{ exact: item.to === "/" }}
-      className={itemClass}
+      className={cx(itemClass, dropClass[drop.phase])}
     >
       <Icon
         size={17}
@@ -113,12 +128,19 @@ function ProjectLink({
     project.tier === "produkt" && project.focus === "sales"
       ? t("labels.sideSales")
       : null;
+  const drop = useTaskDrop<HTMLAnchorElement>({
+    kind: "project",
+    slug: project.slug,
+    name: project.name,
+  });
   return (
     <Link
+      ref={drop.ref}
       to="/projekte/$slug"
       params={{ slug: project.slug }}
       className={cx(
         itemClass,
+        dropClass[drop.phase],
         parent
           ? "h-7 gap-2.5 pl-[30px] text-[14px] font-normal text-white/80"
           : "h-[30px] gap-3 pl-3.5",
@@ -158,36 +180,43 @@ function useKnownProjects() {
 /**
  * The projects under the "Projekte" entry, by area. It scrolls inside its
  * own bounded region, so the destinations below never leave the screen, and
- * each area folds (remembered per person, see `rail-tiers`).
+ * each area folds (remembered per person, see `rail-tiers`). It keeps room
+ * for about six projects (they are drop targets for tasks); below that the
+ * whole list scrolls instead. It scrolls by itself while a task is held at
+ * its edge.
  */
-function ProjectTree() {
+function ProjectTree({ inDrawer }: { inDrawer: boolean }) {
   const t = useT();
   const { tree } = useProjects();
   const me = useMe();
   const arrived = useKnownProjects();
   const { closed, toggle } = useClosedTiers(me.id);
-  const more = useMoreBelow();
+  const more = useMoreBelow(keepRoom);
+  useDragAutoScroll(more.ref);
   return (
     <div
       ref={more.ref}
       data-more={more.below || undefined}
       className="no-scrollbar flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-1 pl-3 [--fade:32px] data-more:fade-bottom rail-collapsed:hidden"
     >
-      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: inline script; the only value is the actor id, JSON-encoded */}
-      <script dangerouslySetInnerHTML={{ __html: tiersScript(me.id) }} />
+      {/* The server's first paint needs it; the phone's sheet mounts on the client, where React refuses a script. */}
+      {!inDrawer && (
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: inline script; the only value is the actor id, JSON-encoded
+        <script dangerouslySetInnerHTML={{ __html: tiersScript(me.id) }} />
+      )}
       {tiers.map((tier) => {
         const roots = tree(tier);
         if (!roots.length) return null;
         const open = !closed.includes(tier);
         return (
           <section key={tier} aria-label={t(tierKey[tier])}>
-            <h3 className="mt-1.5">
+            <h3 className="mt-1.5 short:mt-0.5">
               <button
                 type="button"
                 data-tier-toggle={tier}
                 aria-expanded={open}
                 onClick={() => toggle(tier)}
-                className="flex h-6 w-full items-center gap-1 rounded-[8px] px-2.5 text-left text-[12px] font-medium text-[rgb(230_236_255/0.62)] outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
+                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-[rgb(230_236_255/0.62)] outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
               >
                 <IconChevron
                   size={11}
@@ -326,21 +355,53 @@ function RailNewTask() {
   );
 }
 
+/** Room for about six projects: the tree's group never shrinks below it. */
+const TREE_ROOM = 236;
+function keepRoom(tree: HTMLElement) {
+  const group = tree.closest("section");
+  if (!group) return;
+  // A hidden tree (the collapsed rail) needs no room.
+  if (!tree.getClientRects().length) {
+    group.style.minHeight = "";
+    return;
+  }
+  // The group's own content without the tree, not its height: that is held
+  // up by the minimum set here before, also after tiers were closed.
+  const box = getComputedStyle(group);
+  let rest =
+    Number.parseFloat(box.paddingTop) +
+    Number.parseFloat(box.paddingBottom) +
+    Number.parseFloat(box.borderTopWidth) +
+    Number.parseFloat(box.borderBottomWidth) -
+    tree.offsetHeight;
+  for (const child of group.children) {
+    const margin = getComputedStyle(child);
+    rest +=
+      child.getBoundingClientRect().height +
+      Number.parseFloat(margin.marginTop) +
+      Number.parseFloat(margin.marginBottom);
+  }
+  group.style.minHeight = `${rest + Math.min(tree.scrollHeight, TREE_ROOM)}px`;
+}
+
 /**
  * Whether a scroll area hides content below its bottom edge. The rail hides
  * its scrollbar, so a fade says that Verlauf and Agents are further down
  * when the project tree pushes them out of view.
  */
-function useMoreBelow() {
+function useMoreBelow(onMeasure?: (element: HTMLElement) => void) {
   const ref = useRef<HTMLDivElement>(null);
   const [below, setBelow] = useState(false);
+  const measured = useRef(onMeasure);
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () =>
+    const measure = () => {
+      measured.current?.(element);
       setBelow(
         element.scrollHeight - element.scrollTop - element.clientHeight > 4,
       );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -366,6 +427,8 @@ export function Rail({
   const t = useT();
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
+  const list = useMoreBelow();
+  useDragAutoScroll(list.ref);
   return (
     <nav
       aria-label={t("shell.mainNavigation")}
@@ -417,11 +480,14 @@ export function Rail({
         <Kbd shortcut="palette" className="rail-collapsed:hidden" />
       </button>
 
-      {/* Only the project tree shrinks and scrolls; every destination keeps
-          its place. The whole list scrolls only if even that is not enough. */}
+      {/* Only the project tree shrinks and scrolls, down to about six
+          projects. The whole list scrolls (and fades) only if even that is
+          not enough. */}
       <div
+        ref={list.ref}
+        data-more={(!inDrawer && list.below) || undefined}
         className={cx(
-          "-mx-3 flex flex-col px-3 rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2",
+          "-mx-3 flex flex-col px-3 [--fade:32px] data-more:fade-bottom rail-collapsed:-mx-2 rail-collapsed:items-center rail-collapsed:px-2",
           !inDrawer && "no-scrollbar min-h-0 flex-1 overflow-y-auto",
         )}
       >
@@ -432,7 +498,7 @@ export function Rail({
             className={cx(
               "flex flex-col",
               group.items.some((item) => item.tree)
-                ? "min-h-[min(150px,100%)] shrink"
+                ? "min-h-[min(150px,100%)] shrink rail-collapsed:min-h-0"
                 : "shrink-0",
               index > 0 &&
                 "mt-4 short:mt-1.5 short:border-t short:border-line short:pt-1.5 rail-collapsed:mt-3 rail-collapsed:border-t rail-collapsed:border-line rail-collapsed:pt-3",
@@ -458,7 +524,7 @@ export function Rail({
                       item={item}
                       count={item.to === "/inbox" ? inbox : undefined}
                     />
-                    {item.tree && <ProjectTree />}
+                    {item.tree && <ProjectTree inDrawer={inDrawer} />}
                   </li>
                 ))}
             </ul>

@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { compareText, t as translate } from "@zack/i18n";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Invitations } from "../../access/Invitations";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
@@ -11,6 +11,12 @@ import { useOpenTask } from "../../shell/shell-state";
 import { TeamRuns } from "../../tasks/AgentRuns";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
+import {
+  bindTaskDrag,
+  dropClass,
+  type TaskDrop,
+  useTaskDrop,
+} from "../../tasks/task-drag";
 import { PersonTimer } from "../../time/Timer";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
@@ -56,7 +62,17 @@ function workOf(tasks: TaskCard[]): Work {
   };
 }
 
-/** Who is doing what right now: one block per person, their agents inside. */
+const personDrop = (actor: Actor): TaskDrop => ({
+  kind: "person",
+  handle: actor.handle,
+  name: actor.kind === "agent" ? actor.handle : actor.name,
+  agent: actor.kind === "agent",
+});
+
+/**
+ * Who is doing what right now: one block per person, their agents inside.
+ * A task dropped on a person (or an agent's line) is assigned to them.
+ */
 function Team() {
   const t = useT();
   const language = useLanguage();
@@ -176,10 +192,15 @@ function PersonBlock({
       ? work.next.slice(0, NEXT)
       : [];
   const rest = work.next.slice(lead.length);
+  const drop = useTaskDrop(personDrop(person));
   return (
     <section
+      ref={drop.ref}
       aria-label={agent ? person.handle : person.name}
-      className="glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 max-sm:p-[18px]"
+      className={cx(
+        "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
+        dropClass[drop.phase],
+      )}
     >
       <header className="flex items-center gap-3 pb-4">
         <Avatar actor={person} size="lg" me={me} />
@@ -190,7 +211,13 @@ function PersonBlock({
               agent && "font-mono text-[14.5px]",
             )}
           >
-            {agent ? person.handle : person.name}
+            <Link
+              to="/alle"
+              search={{ wer: person.handle }}
+              className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
+            >
+              {agent ? person.handle : person.name}
+            </Link>
           </h2>
           <p className="truncate text-meta text-text-2">
             {!agent && !person.signedIn
@@ -254,8 +281,15 @@ function PersonBlock({
 function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
   const t = useT();
   const now = work.doing[0] ?? work.blocked[0] ?? work.next[0];
+  const drop = useTaskDrop(personDrop(agent));
   return (
-    <div className="flex flex-col gap-1.5">
+    <div
+      ref={drop.ref}
+      className={cx(
+        "-m-1.5 flex flex-col gap-1.5 rounded-[12px] p-1.5 transition-[background-color,box-shadow] duration-150",
+        dropClass[drop.phase],
+      )}
+    >
       <div className="flex items-center gap-2.5">
         <Avatar actor={agent} size="sm" />
         <span className="min-w-0 flex-1 truncate font-mono text-[13.5px] font-medium text-text">
@@ -345,9 +379,16 @@ function TaskLine({
   const t = useT();
   const openTask = useOpenTask();
   const projects = useProjects();
+  const me = useMe();
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (ref.current && me.kind === "human")
+      return bindTaskDrag(ref.current, task);
+  }, [task, me.kind]);
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   return (
     <button
+      ref={ref}
       type="button"
       onClick={() => openTask(task.num)}
       className="press group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[10px] px-2 py-[7px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid"
