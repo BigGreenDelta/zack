@@ -28,6 +28,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
   defineOp,
@@ -609,7 +610,11 @@ const ingest = defineOp({
       .describe("Transcript or thread text."),
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
-    instruction: z.string().trim().max(4000).optional(),
+    instruction: z
+      .string()
+      .trim()
+      .max(fieldLimits.sourceInstruction)
+      .optional(),
     extract: z
       .enum(["server", "agent"])
       .optional()

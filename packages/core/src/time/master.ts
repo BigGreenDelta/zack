@@ -4,6 +4,7 @@ import * as s from "../db/schema.ts";
 import { conflict, found } from "../errors.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { date, recordId, stamp } from "../ops/fields.ts";
+import { fieldLimits } from "../text-limits.ts";
 import {
   type Client,
   isTimeOwner,
@@ -44,7 +45,12 @@ function publicClient(client: Client, owner: boolean) {
   return { ...profile, ...(owner ? { roundingMinutes } : {}) };
 }
 const clientFields = {
-  name: z.string().trim().min(1).max(120).describe("Client name."),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(fieldLimits.clientName)
+    .describe("Client name."),
   note: note.describe("Client note."),
   address: note.describe("Billing address."),
   roundingMinutes: roundingMinutes

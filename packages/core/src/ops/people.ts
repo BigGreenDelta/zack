@@ -9,6 +9,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
 import {
@@ -28,7 +29,6 @@ import {
   searchLike,
   stamp,
 } from "./fields.ts";
-
 import { rerouteUnavailableHandoffs } from "./requests.ts";
 
 export function publicActor(actor: Actor, money: boolean) {
@@ -259,7 +259,12 @@ export async function authenticateToken(
   return record.actor;
 }
 
-const name = z.string().trim().min(1).max(120).describe("Display name.");
+const name = z
+  .string()
+  .trim()
+  .min(1)
+  .max(fieldLimits.displayName)
+  .describe("Display name.");
 const color = z
   .string()
   .max(32)

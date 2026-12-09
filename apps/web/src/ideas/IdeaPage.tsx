@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
@@ -307,7 +308,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           bare
           data-own-size
           value={title}
-          maxLength={140}
+          maxLength={inputLimit("ideaTitle", me.kind)}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={saveTitleSummary}
           onKeyDown={(e) => {
@@ -408,7 +409,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           bare
           data-own-size
           value={summary}
-          maxLength={600}
+          maxLength={inputLimit("ideaShort", me.kind)}
           onChange={(e) => setSummary(e.target.value)}
           onBlur={saveTitleSummary}
           placeholder="Kurzbeschreibung: Wer hat welches Problem? (1–2 Sätze)"
@@ -660,7 +661,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     <Textarea
                       id={`idea-${field.key}`}
                       value={brief[field.key]}
-                      maxLength={600}
+                      maxLength={inputLimit("ideaShort", me.kind)}
                       placeholder={field.placeholder}
                       onChange={(e) =>
                         setBrief((prev) => ({

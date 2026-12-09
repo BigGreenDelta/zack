@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useEffect, useState } from "react";
 import { ApiError, errorText } from "../lib/api";
 import { useInstanceTickets } from "../lib/draft";
@@ -190,7 +191,7 @@ export function CreateProject({
           aria-label={label}
           aria-invalid={error ? true : undefined}
           placeholder={parent ? "Name des Unterprojekts" : "Name des Projekts"}
-          maxLength={120}
+          maxLength={fieldLimits.projectName}
           onChange={(event) => {
             setName(event.target.value);
             setError(null);

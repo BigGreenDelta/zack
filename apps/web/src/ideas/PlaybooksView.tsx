@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { inputLimit } from "../lib/limits";
+import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
@@ -120,7 +122,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
                         <span className="w-8 shrink-0 font-mono text-[11.5px] text-text-3">
                           +{step.dayOffset}T
                         </span>
-                        <span className="min-w-0 flex-1 text-text">
+                        <span className="min-w-0 flex-1 break-words text-text">
                           {step.title}
                         </span>
                         <span className="shrink-0 text-[11.5px] text-text-3">
@@ -181,6 +183,7 @@ function PlaybookEditor({
   initial: PlaybookItem | null;
   close: () => void;
 }) {
+  const me = useMe();
   const [name, setName] = useState(initial?.name ?? "");
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [whenToUse, setWhenToUse] = useState(initial?.whenToUse ?? "");
@@ -226,7 +229,7 @@ function PlaybookEditor({
     const cleanSteps = steps
       .filter((s) => s.title.trim())
       .map((s) => ({
-        title: s.title.trim().slice(0, 100),
+        title: s.title.trim(),
         body: s.body?.trim() || null,
         weight: s.weight,
         defaultAssignee: s.defaultAssignee,
@@ -483,6 +486,7 @@ function PlaybookEditor({
           >
             <Input
               value={step.title}
+              maxLength={inputLimit("title", me.kind)}
               onChange={(e) => updateStep(idx, { title: e.target.value })}
               placeholder="Aufgabentitel"
               className="h-9 text-meta"

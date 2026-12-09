@@ -5,6 +5,7 @@ import { isAreaOn, readAreas } from "../areas.ts";
 import { requireRecordChange, visibleReference } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import { date, recordId, searchLike, stamp, today } from "./fields.ts";
@@ -28,10 +29,10 @@ const link = defineOp({
   input: z.strictObject({
     from: portfolioRef,
     to: portfolioRef,
-    label: line(60, "Relationship label."),
+    label: line(fieldLimits.linkLabel, "Relationship label."),
     note: z
       .string()
-      .max(800)
+      .max(fieldLimits.linkNote)
       .optional()
       .describe("Optional context for this connection."),
   }),
@@ -125,7 +126,7 @@ const linkList = defineOp({
 });
 
 const winFields = {
-  sentence: line(400, "One concrete proof point."),
+  sentence: line(fieldLimits.winSentence, "One concrete proof point."),
   kind: z.enum(s.winKind.enumValues).describe("Kind of proof."),
   at: date.optional(),
   contactId: recordId

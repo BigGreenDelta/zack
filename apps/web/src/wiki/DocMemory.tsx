@@ -2,7 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { errorText, op, opKey } from "../lib/api";
-import { useActors, useProjects } from "../shell/data";
+import { inputLimit } from "../lib/limits";
+import { useActors, useMe, useProjects } from "../shell/data";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -141,6 +142,30 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             Alias: {doc.aliases.join(", ")}
           </span>
         )}
+        {doc.fixed && <Chip>Fest: Agenten schlagen nur vor</Chip>}
+        {!doc.draft && (
+          <button
+            type="button"
+            disabled={busy !== null}
+            title={
+              doc.fixed
+                ? "Agenten ändern die Seite wieder selbst, mit Quelle."
+                : "Agenten schlagen Änderungen nur noch vor."
+            }
+            className="ml-auto rounded-full px-2 py-1 text-[12.5px] text-text-3 hover-fine:bg-fill-2 hover-fine:text-text"
+            onClick={() =>
+              void runAction(
+                "fixed",
+                () => op("doc.update", { slug: doc.slug, fixed: !doc.fixed }),
+                doc.fixed
+                  ? "Agenten ändern die Seite wieder mit Quelle."
+                  : "Seite festgehalten: Agenten schlagen nur noch vor.",
+              )
+            }
+          >
+            {doc.fixed ? "Lösen" : "Festhalten"}
+          </button>
+        )}
       </div>
 
       {/* Draft banner */}
@@ -217,7 +242,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 
       {/* Open Suggestions */}
       {doc.suggestions.length > 0 && (
-        <section aria-label="Offene Vorschläge" className="flex flex-col gap-2">
+        <section
+          id="vorschlaege"
+          aria-label="Offene Vorschläge"
+          className="flex scroll-mt-20 flex-col gap-2"
+        >
           {doc.suggestions.map((sug) => {
             const sugAuthor = byHandle.get(sug.author);
             return (
@@ -351,13 +380,12 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             <div className="mt-3 flex flex-col gap-2">
               <Textarea
                 value={standDraft}
-                maxLength={1800}
                 rows={4}
                 placeholder="Kurz und klar für Menschen: Was ist der aktuelle Stand?"
                 onChange={(e) => setStandDraft(e.target.value)}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-text-3">
-                <span>{standDraft.length} / 1800 Zeichen</span>
+                <span>{standDraft.length} Zeichen</span>
                 <div className="flex gap-1.5">
                   <Button
                     size="sm"
@@ -410,14 +438,13 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               <div className="flex flex-col gap-2">
                 <Textarea
                   value={notesDraft}
-                  maxLength={4000}
                   rows={5}
                   className="font-mono text-[13px]"
                   placeholder="IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …"
                   onChange={(e) => setNotesDraft(e.target.value)}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-text-3">
-                  <span>{notesDraft.length} / 4000 Zeichen</span>
+                  <span>{notesDraft.length} Zeichen</span>
                   <div className="flex gap-1.5">
                     <Button
                       size="sm"
@@ -542,7 +569,9 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-text">{step.title}</span>
+                    <span className="min-w-0 break-words font-medium text-text">
+                      {step.title}
+                    </span>
                     {step.requiresApproval && (
                       <Chip tone="gold" className="h-[22px] text-[11.5px]">
                         Braucht Freigabe
@@ -555,7 +584,9 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     )}
                   </div>
                   {step.body && (
-                    <p className="mt-0.5 text-meta text-text-2">{step.body}</p>
+                    <p className="mt-0.5 break-words text-meta text-text-2">
+                      {step.body}
+                    </p>
                   )}
                 </div>
               </li>
@@ -569,6 +600,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 
 export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
   const client = useQueryClient();
+  const me = useMe();
   const [verlauf, setVerlauf] = useState(doc.verlauf);
   const [olderCount, setOlderCount] = useState(doc.olderVerlaufCount);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -676,7 +708,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={2}
-              maxLength={1500}
+              maxLength={inputLimit("fact", me.kind)}
               placeholder="Was hat sich ergeben?"
               required
             />
