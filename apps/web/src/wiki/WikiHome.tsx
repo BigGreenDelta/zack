@@ -88,8 +88,8 @@ export function WikiHome({
   return (
     <PageColumn>
       <PageHeader
-        title="Wiki"
-        meta={docs.length === 1 ? "1 Seite" : `${docs.length} Seiten`}
+        title={t("areas.wikiName")}
+        meta={t("webWiki.pageCount", { count: docs.length })}
         actions={
           <>
             {/* An empty wiki offers "Erste Seite anlegen" instead. */}
