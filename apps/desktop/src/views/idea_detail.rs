@@ -618,13 +618,15 @@ fn next_step_callout(
 ) -> El {
     let running_exp = idea.experiments.iter().find(|e| e.state == "laeuft").cloned();
     let heading = if riskiest.is_some() { messages::desktop_idea_detail_riskiest_heading() } else { messages::desktop_idea_detail_next_step() };
-    let main_line = riskiest
-        .map(|a| a.statement.as_str())
-        .unwrap_or(idea.suggested_next_step.label.as_str());
+    let language = crate::i18n::lang();
+    let suggested = &idea.suggested_next_step;
+    let localized = crate::api::ideas::recommendation_text(&suggested.label, language);
+    let reason = crate::api::ideas::recommendation_text(&suggested.reason, language);
+    let main_line = riskiest.map_or(localized, |assumption| assumption.statement.as_str());
     let sub_line = if riskiest.is_some() {
-        messages::desktop_idea_detail_next_step_recommendation(&idea.suggested_next_step.reason, &idea.suggested_next_step.label)
+        messages::desktop_idea_detail_next_step_recommendation(reason, localized)
     } else {
-        idea.suggested_next_step.reason.clone()
+        reason.to_owned()
     };
 
     let cta = if idea.suggested_next_step.playbook.is_none() && running_exp.is_some() {
@@ -641,9 +643,12 @@ fn next_step_callout(
         })
     } else {
         let pb = idea.suggested_next_step.playbook.clone();
-        let caption = if pb.is_some() {
-            let lbl = idea.suggested_next_step.label.trim_end_matches(" starten");
-            messages::desktop_idea_detail_start_label(lbl)
+        let caption = if language == crate::i18n::Lang::De && pb.is_some() {
+            if localized == messages::web_ideas_next_market() {
+                localized.to_owned()
+            } else {
+                messages::desktop_idea_detail_start_label(localized)
+            }
         } else {
             messages::desktop_idea_detail_start_experiment().into()
         };

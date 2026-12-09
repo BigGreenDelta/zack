@@ -270,12 +270,20 @@ pub enum ExpDialogMode {
     EditExisting { id: String, running: bool, initial_threshold: String },
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ExperimentChanges {
+    pub hypothesis: bool,
+    pub metric: bool,
+    pub threshold: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct StartExpDraft {
     pub id: DraftId,
     pub idea_num: u32,
     pub idea_title: String,
     pub mode: ExpDialogMode,
+    pub changes: ExperimentChanges,
     pub title: TextEdit,
     pub hypothesis: TextEdit,
     pub metric: TextEdit,
@@ -286,6 +294,48 @@ pub struct StartExpDraft {
     pub override_warning: bool,
     pub prototype_warning: bool,
     pub error: Option<String>,
+}
+
+impl StartExpDraft {
+    pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
+        let ExpDialogMode::StartPlaybook(playbook) = &mut self.mode else { return };
+        let translated = playbook.localized(language).into_owned();
+        if !self.changes.hypothesis {
+            self.hypothesis.replace_text(&translated.hypothesis_template);
+        }
+        if !self.changes.metric {
+            self.metric.replace_text(&translated.metric);
+        }
+        if !self.changes.threshold {
+            self.threshold.replace_text(&translated.default_threshold);
+        }
+        *playbook = translated;
+    }
+
+    fn playbook_payload(&self, playbook: &PlaybookItem, start_now: bool) -> serde_json::Value {
+        let mut payload = json!({
+            "playbook": playbook.slug,
+            "assumptions": self.assumption_ids,
+        });
+        payload[if start_now { "id" } else { "idea" }] = json!(self.idea_num);
+        for (edited, key, field) in [
+            (self.changes.hypothesis, "hypothesis", &self.hypothesis),
+            (self.changes.metric, "metric", &self.metric),
+            (self.changes.threshold, "threshold", &self.threshold),
+        ] {
+            if edited {
+                payload[key] = json!(field.text.trim());
+            }
+        }
+        // Save the date preview even for a draft. The server assigns a due date only on start.
+        if !self.due_on.text.trim().is_empty() {
+            payload["dueOn"] = json!(self.due_on.text.trim());
+        }
+        if playbook.slug == "prototyp-48h" && self.prototype_warning && self.override_warning {
+            payload["overrideWarning"] = json!(true);
+        }
+        payload
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -345,7 +395,7 @@ impl PlaybookDraft {
     }
 
     pub fn default_duration_label(&self, language: crate::i18n::Lang) -> String {
-        messages::desktop_ideas_days_duration_in(language, i64::from(self.typical_days()))
+        messages::server_playbooks_default_duration_days_in(language, i64::from(self.typical_days()))
     }
 
     pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
@@ -1461,6 +1511,7 @@ impl State {
             idea_num: detail.num,
             idea_title: detail.title,
             mode: ExpDialogMode::PickPlaybook,
+            changes: ExperimentChanges::default(),
             title: TextEdit::default(),
             hypothesis: TextEdit::default(),
             metric: TextEdit::default(),
@@ -1473,7 +1524,7 @@ impl State {
             error: None,
         };
         if let Some(pb) = preselected {
-            apply_playbook_to_draft(&mut draft, pb);
+            apply_playbook_to_draft(&mut draft, pb, self.workspace_language());
         }
         self.ideas.start_exp = Some(draft);
         tx.focus("exp-hypothesis", true);
@@ -1497,6 +1548,7 @@ impl State {
                 running: exp.state == "laeuft",
                 initial_threshold: exp.threshold.clone(),
             },
+            changes: ExperimentChanges::default(),
             title: edit_of(&exp.title),
             hypothesis: edit_of(&exp.hypothesis),
             metric: edit_of(&exp.metric),
@@ -1532,29 +1584,14 @@ impl State {
                     draft.error = Some(messages::desktop_ideas_prototype_ack().into());
                     return;
                 }
-                let mut body = json!({
-                    "id": draft.idea_num,
-                    "playbook": pb.slug,
-                    "hypothesis": hyp,
-                    "metric": metric,
-                    "threshold": threshold,
-                    "assumptions": draft.assumption_ids,
-                });
-                if !due_on.is_empty() {
-                    body["dueOn"] = json!(due_on);
-                }
-                if show_warn {
-                    body["overrideWarning"] = json!(true);
-                }
+                let body = draft.playbook_payload(&pb, start_now);
                 let op = if start_now { "experiment.start" } else { "experiment.create" };
-                if !start_now {
-                    body.as_object_mut().unwrap().remove("id");
-                    body["idea"] = json!(draft.idea_num);
-                }
+                let shown = pb.localized(crate::i18n::lang());
+                let name = &shown.name;
                 let caption = if start_now {
-                    messages::desktop_ideas_experiment_named_started(pb.steps.len() as i64, pb.name)
+                    messages::desktop_ideas_experiment_named_started(pb.steps.len() as i64, name)
                 } else {
-                    messages::desktop_ideas_experiment_named_draft(pb.name)
+                    messages::desktop_ideas_experiment_named_draft(name)
                 };
                 self.submit_idea(
                     op,
@@ -1823,7 +1860,7 @@ impl State {
     }
 
     pub fn copy_playbook(&mut self, pb: &PlaybookItem, tx: &mut Tx) {
-        let language = self.workspace_language();
+        let shown = pb.localized(crate::i18n::lang());
         let suffix = ((self.shell.clock * 1000.0) as u64 % 899) + 100;
         let new_slug: String = format!("{}-kopie-{suffix}", pb.slug).chars().take(75).collect();
         self.submit_idea(
@@ -1831,9 +1868,8 @@ impl State {
             json!({
                 "slug": pb.slug,
                 "newSlug": new_slug,
-                "name": messages::desktop_ideas_copied_name_in(language, &pb.name),
             }),
-            Some(messages::desktop_ideas_playbook_copied(&pb.name)),
+            Some(messages::desktop_ideas_playbook_copied(&shown.name)),
             false,
             IdeaAction::PlaybookCopy,
             tx,
@@ -2334,14 +2370,13 @@ impl State {
     }
 }
 
-pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem) {
-    draft.hypothesis.text = pb.hypothesis_template.clone();
-    draft.metric.text = pb.metric.clone();
-    draft.threshold.text = pb.default_threshold.clone();
-    draft.due_on.text = add_days_iso(pb.typical_duration_days);
+pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem, language: crate::i18n::Lang) {
+    draft.due_on.replace_text(&add_days_iso(pb.typical_duration_days));
     draft.override_warning = false;
     draft.error = None;
+    draft.changes = ExperimentChanges::default();
     draft.mode = ExpDialogMode::StartPlaybook(pb);
+    draft.refresh_workspace_defaults(language);
 }
 
 pub fn stage_tone_color(stage: &str) -> rune::Color {
@@ -2400,6 +2435,37 @@ mod tests {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         (state, tx)
+    }
+
+    #[test]
+    fn built_in_experiment_sends_only_edited_text_and_previews_workspace_copy() {
+        use crate::i18n::Lang;
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(4, &mut tx);
+        state.open_start_experiment(Some("markt-wettbewerbscheck".into()), &mut tx);
+        let draft = state.ideas.start_exp.as_mut().unwrap();
+        let ExpDialogMode::StartPlaybook(pb) = &draft.mode else { panic!("template preview") };
+        assert_eq!(draft.hypothesis.text, messages::server_playbooks_markt_wettbewerbscheck_hypothesis_template_in(Lang::De));
+        for start_now in [false, true] {
+            let unchanged = draft.playbook_payload(pb, start_now);
+            for field in ["hypothesis", "metric", "threshold"] {
+                assert!(unchanged.get(field).is_none());
+            }
+        }
+
+        // Even editing a field to the other language's stock wording is a supplied value.
+        let edited = messages::server_playbooks_markt_wettbewerbscheck_metric_in(Lang::De);
+        draft.metric.replace_text(edited);
+        draft.changes.metric = true;
+        draft.refresh_workspace_defaults(Lang::En);
+        let ExpDialogMode::StartPlaybook(pb) = &draft.mode else { panic!("template preview") };
+        assert_eq!(draft.hypothesis.text, messages::server_playbooks_markt_wettbewerbscheck_hypothesis_template_in(Lang::En));
+        assert_eq!(draft.metric.text, edited);
+        let changed = draft.playbook_payload(pb, true);
+        assert!(changed.get("hypothesis").is_none());
+        assert_eq!(changed["metric"], edited);
+        assert!(changed.get("threshold").is_none());
+        assert_eq!(pb.steps[0].title, messages::server_playbooks_markt_wettbewerbscheck_step1_title_in(Lang::En));
     }
 
     #[test]

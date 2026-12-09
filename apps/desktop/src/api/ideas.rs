@@ -508,6 +508,18 @@ pub struct PlaybookItem {
     pub archived_at: Option<String>,
 }
 
+mod playbook_copy;
+
+impl PlaybookItem {
+    pub fn localized(&self, language: crate::i18n::Lang) -> std::borrow::Cow<'_, Self> {
+        playbook_copy::in_language(self, language)
+    }
+}
+
+pub fn recommendation_text(value: &str, language: crate::i18n::Lang) -> &str {
+    playbook_copy::recommendation(value, language)
+}
+
 /// Idea-specific fields on an inbox card (`experiment_due`, `idea_revisit`, `idea_draft`, `idea_suggestion`).
 #[derive(Clone, Debug, Default)]
 pub struct InboxIdea {

@@ -544,6 +544,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
         let mut list = col().w_full().gap(8.0);
         for pb in state.ideas.playbooks() {
             let picked = pb.clone();
+            let pb = pb.localized(crate::i18n::lang());
             let is_suggested = suggested_slug == Some(pb.slug.as_str());
             let mut card = tile(
                 col()
@@ -560,8 +561,9 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
             .hover_border(line_strong())
             .press_scale(0.985)
             .on_press_tx(move |s: &mut State, tx| {
+                let language = s.workspace_language();
                 if let Some(d) = &mut s.ideas.start_exp {
-                    apply_playbook_to_draft(d, picked.clone());
+                    apply_playbook_to_draft(d, picked.clone(), language);
                 }
                 tx.focus("exp-hypothesis", true);
             })
@@ -623,13 +625,14 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
 
     let mut body = col().w_full().gap(12.0);
     if let ExpDialogMode::StartPlaybook(pb) = &draft.mode {
+        let viewer = pb.localized(crate::i18n::lang());
         body = body.child(
             row()
                 .w_full()
                 .gap(8.0)
                 .center_y()
                 .child(super::lists::capsule(&pb.name, text_1()))
-                .child(label(&pb.duration_label, MONO, text_3()))
+                .child(label(&viewer.duration_label, MONO, text_3()))
                 .child(el().grow(1.0))
                 .child(ghost("exp-other-pb", messages::desktop_idea_dialogs_another_template(), None, |s, _| {
                     if let Some(d) = &mut s.ideas.start_exp {
@@ -682,7 +685,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     ),
             );
         }
-        if let Some(notice) = &pb.notice {
+        if let Some(notice) = &viewer.notice {
             body = body.child(
                 el().w_full()
                     .padding(12.0)
@@ -707,7 +710,12 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
         .child(label(messages::desktop_idea_dialogs_hypothesis_prompt(), EYEBROW, text_3()))
         .child(
             multiline_input(&draft.hypothesis, "exp-hypothesis", messages::desktop_idea_dialogs_hypothesis(), messages::desktop_idea_dialogs_hypothesis_example(), 62.0)
-                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().hypothesis),
+                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().hypothesis)
+                .on_input_change(|s: &mut State, _| {
+                    if let Some(draft) = &mut s.ideas.start_exp {
+                        draft.changes.hypothesis = true;
+                    }
+                }),
         )
         .child(
             row()
@@ -720,8 +728,13 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                         .gap(6.0)
                         .child(label(messages::desktop_idea_dialogs_metric(), EYEBROW, text_3()))
                         .child(
-                            input(&draft.metric, "exp-metric", messages::desktop_idea_dialogs_metric(), messages::desktop_idea_dialogs_metric_prompt())
-                                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().metric),
+                            multiline_input(&draft.metric, "exp-metric", messages::desktop_idea_dialogs_metric(), messages::desktop_idea_dialogs_metric_prompt(), 82.0)
+                                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().metric)
+                .on_input_change(|s: &mut State, _| {
+                    if let Some(draft) = &mut s.ideas.start_exp {
+                        draft.changes.metric = true;
+                    }
+                }),
                         ),
                 )
                 .child(
@@ -737,8 +750,13 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
         )
         .child(label(messages::desktop_idea_dialogs_locked_threshold(), EYEBROW, text_3()))
         .child(
-            input(&draft.threshold, "exp-threshold", messages::desktop_idea_dialogs_threshold(), messages::desktop_idea_dialogs_threshold_example())
-                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().threshold),
+            multiline_input(&draft.threshold, "exp-threshold", messages::desktop_idea_dialogs_threshold(), messages::desktop_idea_dialogs_threshold_example(), 72.0)
+                .on_edit(|s: &mut State| &mut s.ideas.start_exp.as_mut().unwrap().threshold)
+                .on_input_change(|s: &mut State, _| {
+                    if let Some(draft) = &mut s.ideas.start_exp {
+                        draft.changes.threshold = true;
+                    }
+                }),
         );
 
     if let ExpDialogMode::EditExisting { running: true, initial_threshold, .. } = &draft.mode {
@@ -819,7 +837,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(label(format!("+{}T", s.day_offset), MONO, text_3()))
+                    .child(label(messages::desktop_ideas_day_offset_compact(s.day_offset), MONO, text_3()))
                     .child(label(&s.title, META, text_1()).grow(1.0).min_w(0.0).wrap())
                     .child(label(playbook_assignee_label(&s.default_assignee), META, text_3())),
             );
@@ -862,9 +880,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                 s.submit_experiment_dialog(true, tx);
             })),
     };
-    body = body.child(footer);
-
-    dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body, None)
+    dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body, Some(footer))
 }
 
 fn conclude_experiment_dialog(

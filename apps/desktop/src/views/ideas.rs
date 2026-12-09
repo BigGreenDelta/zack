@@ -1839,6 +1839,7 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
 fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
     let pb_copy = pb.clone();
     let pb_edit = pb.clone();
+    let pb = pb.localized(crate::i18n::lang());
     let slug = pb.slug.clone();
     let actions_open = state.ideas.playbook_actions.as_deref() == Some(pb.slug.as_str());
 
