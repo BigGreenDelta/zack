@@ -2,10 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { t as message } from "@zack/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, op, opKey } from "../lib/api";
-import { useActors, useProjects } from "../shell/data";
+import { useActors, useProjects, useWorkspaceLanguage } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -33,7 +35,6 @@ import {
   docsQuery,
   downloadMarkdown,
   isFresh,
-  NEW_TITLE,
   pageUrl,
   registerOpenPage,
   settleFresh,
@@ -64,6 +65,7 @@ import {
   freeSlug,
   type Heading,
   matchesTitle,
+  newDocTitleKey,
   outline,
   parseTime,
   type TreeNode,
@@ -82,6 +84,7 @@ function SaveStatus({
   uploads: number;
   onRetry: () => void;
 }) {
+  const t = useT();
   const [fresh, setFresh] = useState(false);
   useEffect(() => {
     if (status !== "saved") return;
@@ -90,22 +93,26 @@ function SaveStatus({
     return () => clearTimeout(timer);
   }, [status]);
   if (uploads > 0)
-    return <span className="text-meta text-text-3">Lädt hoch …</span>;
+    return (
+      <span className="text-meta text-text-3">{t("webWiki.laedtHoch")}</span>
+    );
   if (status === "error")
     return (
       <span className="flex items-center gap-1.5 text-meta text-danger">
-        Nicht gespeichert
+        {t("webWiki.nichtGespeichert")}
         <button
           type="button"
           onClick={onRetry}
           className="press rounded-[6px] px-1.5 text-text underline-offset-2 outline-none hover-fine:underline focus-visible:outline-solid"
         >
-          Nochmal
+          {t("webWiki.nochmal")}
         </button>
       </span>
     );
   const label =
-    status === "saving" || status === "dirty" ? "Speichert …" : "Gespeichert";
+    status === "saving" || status === "dirty"
+      ? t("settings.saving")
+      : t("webWiki.gespeichert");
   const visible = status === "saving" || status === "dirty" || fresh;
   return (
     <span
@@ -207,6 +214,8 @@ function DocView({
   initial: DocDetail;
   treeButton?: React.ReactNode;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const navigate = useNavigate();
   // A fresh page changes its address once it has a title; the view stays.
@@ -255,12 +264,13 @@ function DocView({
   /** Addresses the server refused (archived pages keep theirs). */
   const clashes = useRef(new Set<string>());
   /** The address a fresh page should move to, once its title is set. */
+  const newDocTitle = message(useWorkspaceLanguage(), newDocTitleKey);
   const wantedSlug = useCallback(() => {
     const current = slugRef.current;
     if (!isFresh(current) || document.activeElement === titleRef.current)
       return undefined;
     const name = latestTitle.current.trim() || savedTitle.current;
-    if (name === NEW_TITLE) return undefined;
+    if (name === newDocTitle) return undefined;
     const taken = new Set(
       (client.getQueryData(docsQuery.queryKey) ?? []).map((d) => d.slug),
     );
@@ -269,7 +279,7 @@ function DocView({
     const next = freeSlug(name, taken);
     if (next === current) settleFresh(current);
     return next === current ? undefined : next;
-  }, [client]);
+  }, [client, newDocTitle]);
 
   const save = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
@@ -419,12 +429,12 @@ function DocView({
         .map(
           (d): PickItem => ({
             id: `page-${d.id}`,
-            group: "Seiten",
+            group: t("webWiki.pageGroup"),
             title: d.title,
             glyph: "▤",
             hint: d.project
               ? (projects.find((p) => p.slug === d.project)?.name ?? d.project)
-              : "Allgemein",
+              : t("webWiki.allgemein"),
             run: (e, range) => {
               // Linked now: the page keeps this address.
               settleFresh(d.slug);
@@ -456,7 +466,7 @@ function DocView({
         .map(
           (a): PickItem => ({
             id: `person-${a.id}`,
-            group: "Personen",
+            group: t("webWiki.peopleGroup"),
             title: a.name,
             glyph: "@",
             hint: `@${a.handle}`,
@@ -503,19 +513,19 @@ function DocView({
         const hits = await op("search", { query: q, limit: 5 }).catch(
           () => null,
         );
-        tasks = (hits?.tasks ?? []).map((t) =>
+        tasks = (hits?.tasks ?? []).map((task) =>
           linkItem(
-            `task-${t.num}`,
-            "Aufgaben",
-            `Z-${t.num} ${t.title}`,
-            `/?t=${t.num}`,
+            `task-${task.num}`,
+            t("webWiki.tasksGroup"),
+            `Z-${task.num} ${task.title}`,
+            `/?t=${task.num}`,
             "☐",
           ),
         );
         found = (hits?.projects ?? []).map((p) =>
           linkItem(
             `project-${p.slug}`,
-            "Projekte",
+            t("nav.projects"),
             p.name,
             `/projekte/${p.slug}`,
             "▦",
@@ -527,7 +537,7 @@ function DocView({
           .map((p) =>
             linkItem(
               `project-${p.slug}`,
-              "Projekte",
+              t("nav.projects"),
               p.name,
               `/projekte/${p.slug}`,
               "▦",
@@ -535,7 +545,7 @@ function DocView({
           );
       return [...pages, ...tasks, ...found, ...people];
     },
-    [actors, docs, projects],
+    [actors, docs, projects, t],
   );
 
   const people = useMemo(
@@ -677,11 +687,11 @@ function DocView({
     if (await settle()) return true;
     toast.error(
       blocked.current
-        ? "Wähle zuerst „Neue Fassung laden“ oder „Meine behalten“."
-        : "Deine Änderungen sind noch nicht gespeichert. Versuch es nochmal.",
+        ? t("webWiki.waehleZuerstNeueFassung")
+        : t("webWiki.deineAenderungenSindNoch"),
     );
     return false;
-  }, [settle]);
+  }, [settle, t]);
   useBlocker({
     // The page's own new address after its first title is no leaving.
     shouldBlockFn: async ({ next }) =>
@@ -722,7 +732,7 @@ function DocView({
 
   const exportMarkdown = () => currentMarkdown() ?? doc.bodyMd;
   const pinItem = {
-    label: pinned ? "Lösen" : "Anheften",
+    label: pinned ? t("webWiki.loesen") : t("webWiki.anheften"),
     icon: <IconPin size={14} />,
     onSelect: () => void actions.setPinned(doc, !pinned),
   };
@@ -730,17 +740,17 @@ function DocView({
   return (
     <div className="flex justify-center gap-10 px-[22px] sm:px-8">
       <article
-        aria-label={title || "Ohne Titel"}
+        aria-label={title || t("webWiki.ohneTitel")}
         className="w-full max-w-[680px] min-w-0 pb-36"
       >
         {/* Top bar: where the page sits, and what you can do with it. */}
         <div className="flex min-h-[52px] items-center gap-2 pt-3 max-md:pt-2">
           <nav
-            aria-label="Pfad"
+            aria-label={t("webWiki.pfad")}
             className="-ml-2.5 flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-meta font-medium text-text-2"
           >
             <Menu
-              label="Projekt der Seite ändern"
+              label={t("webWiki.projektDerSeiteAendern")}
               align="start"
               trigger={
                 <button
@@ -749,13 +759,13 @@ function DocView({
                 >
                   <IconFolder size={14} className="shrink-0" />
                   <span className="truncate">
-                    {project?.name ?? "Allgemein"}
+                    {project?.name ?? t("webWiki.allgemein")}
                   </span>
                 </button>
               }
               items={[
                 {
-                  label: "Allgemein (kein Projekt)",
+                  label: t("webWiki.allgemeinKeinProjekt"),
                   onSelect: () =>
                     node &&
                     void actions.move(node, { kind: "section", project: null }),
@@ -800,10 +810,10 @@ function DocView({
             {showToc && (
               <div className="@min-[1000px]:hidden">
                 <Menu
-                  label="Inhalt"
+                  label={t("webWiki.inhalt")}
                   trigger={
                     <Button variant="ghost" size="sm">
-                      Inhalt
+                      {t("webWiki.inhalt")}
                     </Button>
                   }
                   items={headings.map((heading) => ({
@@ -813,32 +823,38 @@ function DocView({
                 />
               </div>
             )}
-            <Tooltip content={pinned ? "Lösen" : "Anheften"}>
+            <Tooltip
+              content={pinned ? t("webWiki.loesen") : t("webWiki.anheften")}
+            >
               <Button
                 variant="ghost"
                 square
-                aria-label={pinned ? "Lösen" : "Anheften"}
+                aria-label={
+                  pinned ? t("webWiki.loesen") : t("webWiki.anheften")
+                }
                 aria-pressed={pinned}
                 icon={<IconPin />}
                 onClick={() => void actions.setPinned(doc, !pinned)}
                 className={cx("max-sm:hidden", pinned && "text-strom")}
               />
             </Tooltip>
-            <Tooltip content="Link kopieren">
+            <Tooltip content={t("webWiki.linkKopieren")}>
               <Button
                 variant="ghost"
                 square
-                aria-label="Link kopieren"
+                aria-label={t("webWiki.linkKopieren")}
                 icon={<IconLink />}
-                onClick={() => void copyText(pageUrl(slug), "Link kopiert")}
+                onClick={() =>
+                  void copyText(pageUrl(slug), t("webWiki.linkCopied"), t)
+                }
                 className="max-sm:hidden"
               />
             </Tooltip>
-            <Tooltip content="Versionen">
+            <Tooltip content={t("webWiki.versionen")}>
               <Button
                 variant="ghost"
                 square
-                aria-label="Versionen"
+                aria-label={t("webWiki.versionen")}
                 icon={<IconHistory />}
                 onClick={async () => {
                   await save();
@@ -848,34 +864,35 @@ function DocView({
               />
             </Tooltip>
             <Menu
-              label="Seite"
+              label={t("webWiki.seite")}
               trigger={
                 <Button
                   variant="ghost"
                   square
-                  aria-label="Mehr zur Seite"
+                  aria-label={t("webWiki.mehrZurSeite")}
                   icon={<IconMore />}
                 />
               }
               items={[
                 {
-                  label: "Neue Unterseite",
+                  label: t("webWiki.neueUnterseite"),
                   icon: <IconPlus size={14} />,
                   onSelect: () => void newSubpage(),
                 },
                 pinItem,
                 {
-                  label: "Link kopieren",
+                  label: t("webWiki.linkKopieren"),
                   icon: <IconLink size={14} />,
-                  onSelect: () => void copyText(pageUrl(slug), "Link kopiert"),
+                  onSelect: () =>
+                    void copyText(pageUrl(slug), t("webWiki.linkCopied"), t),
                 },
                 {
-                  label: "Verschieben …",
+                  label: t("webWiki.verschieben"),
                   icon: <IconForward size={14} />,
                   onSelect: () => node && setMoving(node),
                 },
                 {
-                  label: "Versionen",
+                  label: t("webWiki.versionen"),
                   icon: <IconHistory size={14} />,
                   onSelect: async () => {
                     await save();
@@ -884,7 +901,7 @@ function DocView({
                 },
                 "separator",
                 {
-                  label: "Als Markdown herunterladen",
+                  label: t("webWiki.alsMarkdownHerunterladen"),
                   icon: <IconDownload size={14} />,
                   onSelect: () =>
                     downloadMarkdown(
@@ -894,14 +911,18 @@ function DocView({
                     ),
                 },
                 {
-                  label: "Markdown kopieren",
+                  label: t("webWiki.markdownKopieren"),
                   icon: <IconCopy size={14} />,
                   onSelect: () =>
-                    void copyText(exportMarkdown(), "Markdown kopiert"),
+                    void copyText(
+                      exportMarkdown(),
+                      t("webWiki.markdownCopied"),
+                      t,
+                    ),
                 },
                 "separator",
                 {
-                  label: "Archivieren",
+                  label: t("webWiki.archivieren"),
                   icon: <IconArchive size={14} />,
                   tone: "danger",
                   onSelect: () => node && void actions.archive(node, slug),
@@ -915,7 +936,7 @@ function DocView({
         <header className="pt-6 pb-4 max-md:pt-3">
           {preview ? (
             <h1 className="text-page font-semibold break-words text-text max-md:text-[34px] max-md:leading-[40px]">
-              {preview.title || "Ohne Titel"}
+              {preview.title || t("webWiki.ohneTitel")}
             </h1>
           ) : (
             <Textarea
@@ -923,8 +944,8 @@ function DocView({
               bare
               rows={1}
               value={title}
-              aria-label="Titel"
-              placeholder="Ohne Titel"
+              aria-label={t("errors.fieldTitle")}
+              placeholder={t("webWiki.ohneTitel")}
               onChange={(event) => {
                 const next = event.target.value.replace(/\n/g, " ");
                 setTitle(next);
@@ -954,25 +975,25 @@ function DocView({
           <p className="mt-2 flex flex-wrap items-center gap-x-1 text-meta text-text-3">
             {preview ? (
               <>
-                Fassung vom{" "}
+                {t("webWiki.fassungVom")}{" "}
                 <time suppressHydrationWarning className="text-text-2">
-                  {editedAt(preview.at)}
+                  {editedAt(preview.at, language)}
                 </time>
                 {previewAuthor && (
                   <>
                     {" "}
-                    von{" "}
+                    {t("webWiki.von")}{" "}
                     <ActorName actor={previewAuthor} className="text-text-2" />
                   </>
                 )}
               </>
             ) : (
               <>
-                Geändert
+                {t("webWiki.geaendert")}
                 {editorActor && (
                   <>
                     {" "}
-                    von{" "}
+                    {t("webWiki.von")}{" "}
                     <ActorName
                       actor={editorActor}
                       className="font-medium text-text-2"
@@ -982,10 +1003,14 @@ function DocView({
                 <span aria-hidden="true">·</span>
                 <time
                   dateTime={new Date(parseTime(doc.updatedAt)).toISOString()}
-                  title={editedAt(doc.updatedAt)}
+                  title={editedAt(doc.updatedAt, language)}
                   suppressHydrationWarning
                 >
-                  {timeAgo(new Date(parseTime(doc.updatedAt)).toISOString())}
+                  {timeAgo(
+                    new Date(parseTime(doc.updatedAt)).toISOString(),
+                    undefined,
+                    language,
+                  )}
                 </time>
                 <span className="ml-2 inline-flex">
                   <SaveStatus
@@ -1005,8 +1030,12 @@ function DocView({
             className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] bg-bernstein/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_196_90/0.38)]"
           >
             <span className="min-w-0 flex-1 text-text">
-              {conflictAuthor ? <ActorName actor={conflictAuthor} /> : "Jemand"}{" "}
-              hat die Seite geändert, während du geschrieben hast.
+              {conflictAuthor ? (
+                <ActorName actor={conflictAuthor} />
+              ) : (
+                t("webWiki.jemand")
+              )}{" "}
+              {t("webWiki.hatDieSeiteGeaendert")}
             </span>
             <span className="flex gap-1.5">
               <Button
@@ -1018,7 +1047,7 @@ function DocView({
                   setStatus("idle");
                 }}
               >
-                Neue Fassung laden
+                {t("webWiki.neueFassungLaden")}
               </Button>
               <Button
                 size="sm"
@@ -1030,7 +1059,7 @@ function DocView({
                   void save();
                 }}
               >
-                Meine behalten
+                {t("webWiki.meineBehalten")}
               </Button>
             </span>
           </div>
@@ -1042,7 +1071,7 @@ function DocView({
             className="glass-tile mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] px-4 py-3 text-meta"
           >
             <span className="min-w-0 flex-1 text-text-2">
-              Ältere Fassung, nur zum Lesen.
+              {t("webWiki.aeltereFassungNurZum")}
             </span>
             <span className="flex gap-1.5">
               <Button
@@ -1053,8 +1082,8 @@ function DocView({
                 }}
               >
                 {versions.busy
-                  ? "Stellt her …"
-                  : "Diese Fassung wiederherstellen"}
+                  ? t("webWiki.stelltHer")
+                  : t("webWiki.dieseFassungWiederherstellen")}
               </Button>
               <Button
                 size="sm"
@@ -1062,14 +1091,17 @@ function DocView({
                 disabled={versions.busy}
                 onClick={() => setPreview(null)}
               >
-                Zurück
+                {t("webWiki.zurueck")}
               </Button>
             </span>
           </div>
         )}
 
         {preview && (
-          <section aria-label="Ältere Fassung" className="min-h-[40vh]">
+          <section
+            aria-label={t("webWiki.aeltereFassung")}
+            className="min-h-[40vh]"
+          >
             <StaticDoc markdown={preview.bodyMd} />
           </section>
         )}
@@ -1092,7 +1124,7 @@ function DocView({
                     id="wiki-children"
                     className="text-meta font-semibold text-text-2"
                   >
-                    Unterseiten
+                    {t("webWiki.unterseiten")}
                   </h2>
                   <Button
                     variant="ghost"
@@ -1100,7 +1132,7 @@ function DocView({
                     icon={<IconPlus size={14} />}
                     onClick={() => void newSubpage()}
                   >
-                    Neue Unterseite
+                    {t("webWiki.neueUnterseite")}
                   </Button>
                 </div>
                 <ul className="grid gap-0.5">
@@ -1120,7 +1152,7 @@ function DocView({
                   id="wiki-backlinks"
                   className="mb-2 text-meta font-semibold text-text-2"
                 >
-                  Verlinkt von
+                  {t("webWiki.verlinktVon")}
                 </h2>
                 <ul className="grid gap-0.5">
                   {backlinks.map((link) => (
@@ -1160,11 +1192,11 @@ function DocView({
 
       {showToc && (
         <nav
-          aria-label="Auf dieser Seite"
+          aria-label={t("webWiki.aufDieserSeite")}
           className="sticky top-0 hidden max-h-dvh w-[200px] shrink-0 self-start overflow-y-auto pt-[124px] pb-10 @min-[1000px]:block"
         >
           <p className="mb-2 px-2 text-[12.5px] font-semibold text-text-3">
-            Auf dieser Seite
+            {t("webWiki.aufDieserSeite")}
           </p>
           <ul className="grid gap-px">
             {headings.map((heading) => (
@@ -1205,6 +1237,7 @@ function PageRow({
   title: string;
   detail?: string;
 }) {
+  const t = useT();
   return (
     <li>
       <Link
@@ -1215,7 +1248,9 @@ function PageRow({
         <span aria-hidden="true" className="text-text-3">
           ▤
         </span>
-        <span className="min-w-0 flex-1 truncate">{title || "Ohne Titel"}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {title || t("webWiki.ohneTitel")}
+        </span>
         {detail && (
           <span className="shrink-0 text-[12.5px] text-text-3">{detail}</span>
         )}

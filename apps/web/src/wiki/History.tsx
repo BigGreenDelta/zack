@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { useActors } from "../shell/data";
 import { timeAgo } from "../tasks/model";
@@ -27,6 +28,7 @@ export function useRestoreVersion({
   beforeRestore: () => Promise<boolean>;
   onRestored: (doc: DocDetail) => void;
 }) {
+  const t = useT();
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const refreshHistory = (docId: string) => {
@@ -44,7 +46,7 @@ export function useRestoreVersion({
     try {
       for (const id of [...events].reverse())
         await op("history.revert", { id });
-      toast("Rückgängig gemacht.");
+      toast(t("webWiki.rueckgaengigGemacht"));
     } catch (error) {
       toast.error(errorText(error));
     } finally {
@@ -65,7 +67,10 @@ export function useRestoreVersion({
       onRestored(detail);
       refreshHistory(doc.id);
       if (events.length)
-        undoToast("Version wiederhergestellt", () => void undo(doc.id, events));
+        undoToast(
+          t("webWiki.versionWiederhergestellt"),
+          () => void undo(doc.id, events),
+        );
       return true;
     } catch (error) {
       toast.error(errorText(error));
@@ -92,6 +97,8 @@ export function History({
   slug: string;
   onPreview: (version: VersionPreview) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const { byHandle } = useActors();
   const { data: versions } = useQuery({ ...historyQuery(slug), enabled: open });
@@ -113,15 +120,19 @@ export function History({
   };
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Versionen">
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("webWiki.versionen")}
+    >
       <div className="flex h-[60px] shrink-0 items-center justify-between px-6 max-sm:h-14">
-        <h2 className="text-panel font-semibold">Versionen</h2>
+        <h2 className="text-panel font-semibold">{t("webWiki.versionen")}</h2>
         <SheetClose
           render={
             <Button
               variant="ghost"
               square
-              aria-label="Schließen"
+              aria-label={t("common.close")}
               icon={<IconClose />}
             />
           }
@@ -145,12 +156,18 @@ export function History({
                 <span className="block truncate text-[14.5px] font-medium text-text">
                   <time
                     dateTime={new Date(parseTime(version.at)).toISOString()}
-                    title={editedAt(version.at)}
+                    title={editedAt(version.at, language)}
                     suppressHydrationWarning
                   >
-                    {timeAgo(new Date(parseTime(version.at)).toISOString())}
+                    {timeAgo(
+                      new Date(parseTime(version.at)).toISOString(),
+                      undefined,
+                      language,
+                    )}
                   </time>
-                  {current && <span className="text-text-3"> · aktuell</span>}
+                  {current && (
+                    <span className="text-text-3"> {t("webWiki.aktuell")}</span>
+                  )}
                 </span>
                 <span className="block truncate text-[12.5px] text-text-2">
                   {actor ? <ActorName actor={actor} /> : `@${version.actor}`}
@@ -158,7 +175,9 @@ export function History({
                 </span>
               </span>
               {loading === version.id && (
-                <span className="shrink-0 text-[12px] text-text-3">Lädt …</span>
+                <span className="shrink-0 text-[12px] text-text-3">
+                  {t("webWiki.laedt")}
+                </span>
               )}
             </>
           );
@@ -183,7 +202,7 @@ export function History({
         })}
         {versions?.length === 0 && (
           <li className="px-3 py-8 text-center text-meta text-text-3">
-            Noch keine Versionen.
+            {t("webWiki.nochKeineVersionen")}
           </li>
         )}
       </ol>

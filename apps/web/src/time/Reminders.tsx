@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { GermanState } from "@zack/core";
 import { type FormEvent, useId, useState } from "react";
+import { type PlainKey, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -9,43 +10,40 @@ import { useTimeSettings, useTimeWrite } from "./actions";
 import { ChoiceField } from "./Report";
 import { Quiet, TimeSection } from "./ui";
 
-const stateNames: Record<GermanState, string> = {
-  BW: "Baden-Württemberg",
-  BY: "Bayern",
-  BE: "Berlin",
-  BB: "Brandenburg",
-  HB: "Bremen",
-  HH: "Hamburg",
-  HE: "Hessen",
-  MV: "Mecklenburg-Vorpommern",
-  NI: "Niedersachsen",
-  NW: "Nordrhein-Westfalen",
-  RP: "Rheinland-Pfalz",
-  SL: "Saarland",
-  SN: "Sachsen",
-  ST: "Sachsen-Anhalt",
-  SH: "Schleswig-Holstein",
-  TH: "Thüringen",
-};
-
-const stateOptions: [string, string][] = (
-  Object.keys(stateNames) as GermanState[]
-).map((code) => [code, `${code} · ${stateNames[code]}`]);
+const stateNames: Record<GermanState, PlainKey> = {
+  BW: "webTime.stateBw",
+  BY: "webTime.stateBy",
+  BE: "webTime.stateBe",
+  BB: "webTime.stateBb",
+  HB: "webTime.stateHb",
+  HH: "webTime.stateHh",
+  HE: "webTime.stateHe",
+  MV: "webTime.stateMv",
+  NI: "webTime.stateNi",
+  NW: "webTime.stateNw",
+  RP: "webTime.stateRp",
+  SL: "webTime.stateSl",
+  SN: "webTime.stateSn",
+  ST: "webTime.stateSt",
+  SH: "webTime.stateSh",
+  TH: "webTime.stateTh",
+} as const;
 
 export function ReminderSettings() {
+  const t = useT();
   const me = useMe();
   const { config } = useTimeSettings();
   const prefQuery = useQuery(opQuery("time.preferences", {}));
   const pref = prefQuery.data;
   if (!pref || !config) {
     return (
-      <TimeSection title="Erinnerungen, Schutz und Bundesland">
-        <Quiet>Persönliche Zeiteinstellungen werden geladen …</Quiet>
+      <TimeSection title={t("webTime.erinnerungenSchutzUndBundesland")}>
+        <Quiet>{t("webTime.persoenlicheZeiteinstellungenWerdenGeladen")}</Quiet>
       </TimeSection>
     );
   }
   return (
-    <TimeSection title="Erinnerungen, Schutz und Bundesland">
+    <TimeSection title={t("webTime.erinnerungenSchutzUndBundesland")}>
       <ReminderForm
         key={`${pref.actor}:${pref.targetMinutes ?? ""}:${pref.workStart}:${pref.workEnd}:${pref.reminderEnabled}:${pref.reminderAfterMinutes}:${pref.reminderMaxPerDay}:${pref.cutoffTime ?? ""}:${pref.longRunMinutes}:${pref.holidayState ?? ""}:${config.holidayState}`}
         pref={pref}
@@ -76,6 +74,10 @@ function ReminderForm({
   workspaceState: string;
   isOwner: boolean;
 }) {
+  const t = useT();
+  const stateOptions: [string, string][] = Object.entries(stateNames).map(
+    ([code, key]) => [code, `${code} · ${t(key)}`],
+  );
   const [enabled, setEnabled] = useState(pref.reminderEnabled);
   const [workStart, setWorkStart] = useState(pref.workStart);
   const [workEnd, setWorkEnd] = useState(pref.workEnd);
@@ -115,9 +117,7 @@ function ReminderForm({
       longMinutes < 60 ||
       longMinutes > 1440
     ) {
-      setError(
-        "Gib für die maximale Laufzeit einen Wert zwischen 1 und 24 Stunden ein.",
-      );
+      setError(t("webTime.gibFuerDieMaximale"));
       return;
     }
     const targetMinutes = target.trim()
@@ -129,9 +129,7 @@ function ReminderForm({
         targetMinutes < 0 ||
         targetMinutes > 1440)
     )
-      return setError(
-        "Gib Sollstunden zwischen 0 und 24 ein, oder lass es leer.",
-      );
+      return setError(t("webTime.gibSollstundenZwischen0"));
     try {
       await write(
         "time.preferences_update",
@@ -146,13 +144,13 @@ function ReminderForm({
           longRunMinutes: longMinutes,
           holidayState: personState ? (personState as GermanState) : null,
         },
-        "Persönliche Zeiteinstellungen gespeichert",
+        t("webTime.persoenlicheZeiteinstellungenGespeichert"),
       );
       if (isOwner && wsState !== workspaceState) {
         await write(
           "time.settings_update",
           { holidayState: wsState as GermanState },
-          "Bundesland des Arbeitsbereichs gespeichert",
+          t("webTime.bundeslandDesArbeitsbereichsGespeichert"),
         );
       }
     } catch (err) {
@@ -163,18 +161,17 @@ function ReminderForm({
   return (
     <form className="space-y-3" onSubmit={(event) => void submit(event)}>
       <label htmlFor={idTarget} className="time-field">
-        Sollstunden pro Arbeitstag
+        {t("webTime.sollstundenProArbeitstag")}
         <Input
           id={idTarget}
           inputMode="decimal"
-          placeholder="Keine"
+          placeholder={t("webTime.keine")}
           value={target}
           onChange={(event) => setTarget(event.target.value)}
           className="max-w-[140px]"
         />
         <span className="text-meta text-text-3">
-          Leer lassen, wenn du kein Soll hast. Dann zeigt Zeit nur, was du
-          gearbeitet hast.
+          {t("webTime.leerLassenWennDu")}
         </span>
       </label>
       <label className="time-toggle">
@@ -183,11 +180,11 @@ function ReminderForm({
           checked={enabled}
           onChange={(event) => setEnabled(event.target.checked)}
         />{" "}
-        Erinnern, wenn in meiner Arbeitszeit kein Timer läuft
+        {t("webTime.erinnernWennInMeiner")}
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
         <label htmlFor={idStart} className="time-field">
-          Arbeitszeit Beginn
+          {t("webTime.arbeitszeitBeginn")}
           <Input
             id={idStart}
             type="time"
@@ -197,7 +194,7 @@ function ReminderForm({
           />
         </label>
         <label htmlFor={idEnd} className="time-field">
-          Arbeitszeit Ende
+          {t("webTime.arbeitszeitEnde")}
           <Input
             id={idEnd}
             type="time"
@@ -207,7 +204,7 @@ function ReminderForm({
           />
         </label>
         <label htmlFor={idAfter} className="time-field">
-          Erinnern nach (Minuten ohne Timer)
+          {t("webTime.erinnernNachMinutenOhne")}
           <Input
             id={idAfter}
             type="number"
@@ -219,7 +216,7 @@ function ReminderForm({
           />
         </label>
         <label htmlFor={idMax} className="time-field">
-          Maximal pro Tag
+          {t("webTime.maximalProTag")}
           <Input
             id={idMax}
             type="number"
@@ -231,7 +228,7 @@ function ReminderForm({
           />
         </label>
         <label htmlFor={idCutoff} className="time-field">
-          Tages-Cut-off für laufende Timer (leer = aus)
+          {t("webTime.tagesCutOffFuer")}
           <Input
             id={idCutoff}
             type="time"
@@ -240,7 +237,7 @@ function ReminderForm({
           />
         </label>
         <label htmlFor={idLong} className="time-field">
-          Langlauf-Warnung nach (Stunden)
+          {t("webTime.langlaufWarnungNachStunden")}
           <Input
             id={idLong}
             inputMode="decimal"
@@ -252,20 +249,26 @@ function ReminderForm({
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <ChoiceField
-          label="Mein Bundesland (Feiertage)"
+          label={t("webTime.meinBundeslandFeiertage")}
           value={personState}
           onChange={setPersonState}
           options={[
             [
               "",
-              `Arbeitsbereich (${workspaceState} · ${stateNames[workspaceState as GermanState] ?? workspaceState})`,
+              t("webTime.workspaceHolidayRegion", {
+                code: workspaceState,
+                name:
+                  workspaceState in stateNames
+                    ? t(stateNames[workspaceState as GermanState])
+                    : workspaceState,
+              }),
             ],
             ...stateOptions,
           ]}
         />
         {isOwner && (
           <ChoiceField
-            label="Bundesland im Arbeitsbereich"
+            label={t("webTime.bundeslandImArbeitsbereich")}
             value={wsState}
             onChange={setWsState}
             options={stateOptions}
@@ -273,12 +276,11 @@ function ReminderForm({
         )}
       </div>
       <p className="text-[12px] text-text-3">
-        Keine Erinnerungen nachts, am Wochenende, an Feiertagen oder bei
-        Abwesenheit.
+        {t("webTime.keineErinnerungenNachtsAm")}
       </p>
       <FieldMessage>{error}</FieldMessage>
       <Button type="submit" variant="secondary" disabled={busy}>
-        Schutz & Erinnerungen speichern
+        {t("webTime.schutzErinnerungenSpeichern")}
       </Button>
     </form>
   );

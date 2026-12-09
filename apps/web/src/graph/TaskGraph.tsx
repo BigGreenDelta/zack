@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { openTasksQuery } from "../projects/data";
 import { EmptyState } from "../ui/EmptyState";
@@ -35,6 +36,7 @@ export function useGraphSize(project: string | undefined, enabled: boolean) {
  * no canvas, just one line. A phone gets the links as a list.
  */
 export function TaskGraph({ project }: { project?: string }) {
+  const t = useT();
   const { data: links } = useQuery(
     opQuery("task.links", project ? { project } : {}),
   );
@@ -46,10 +48,10 @@ export function TaskGraph({ project }: { project?: string }) {
   if (!links) return <div className="min-h-48" />;
   if (!links.length)
     return (
-      <EmptyState hint="Verknüpfe Aufgaben im Aufgabenpanel unter Verknüpft, dann siehst du hier, was zusammenhängt.">
+      <EmptyState hint={t("webGraph.verknuepfeAufgabenImAufgabenpanel")}>
         {project
-          ? "Keine Verknüpfungen in diesem Projekt."
-          : "Noch keine Verknüpfungen."}
+          ? t("webGraph.keineVerknuepfungenInDiesem")
+          : t("webGraph.nochKeineVerknuepfungen")}
       </EmptyState>
     );
   const frame = <div className={graphFrame} />;

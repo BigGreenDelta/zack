@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
@@ -29,6 +30,7 @@ export function MovePicker({
   onClose: () => void;
   onMove: (target: Target) => void;
 }) {
+  const t = useT();
   const { sections } = useSections();
   const { list: projects } = useProjects();
   const [query, setQuery] = useState("");
@@ -44,11 +46,13 @@ export function MovePicker({
       sections.find((s) => s.project === project);
     const roots: (string | null)[] = [null, ...projects.map((p) => p.slug)];
     for (const project of roots) {
-      const label = project ? (named.get(project) ?? project) : "Allgemein";
+      const label = project
+        ? (named.get(project) ?? project)
+        : t("webWiki.allgemein");
       list.push({
         key: `project:${project}`,
         label,
-        detail: "oberste Ebene",
+        detail: t("webWiki.topLevel"),
         depth: 0,
         kind: "project",
         target: { kind: "section", project },
@@ -74,7 +78,7 @@ export function MovePicker({
           .filter((choice) => matchesTitle(choice.label, q))
           .map((c) => ({ ...c, depth: 0 }))
       : list;
-  }, [node, sections, projects, query]);
+  }, [node, sections, projects, query, t]);
 
   const choose = (choice: Choice | undefined) => {
     if (choice) onMove(choice.target);
@@ -90,8 +94,12 @@ export function MovePicker({
           onClose();
         }
       }}
-      title={node ? `„${node.title}“ verschieben` : "Verschieben"}
-      description="Wähle ein Projekt oder eine Seite, unter der sie liegen soll."
+      title={
+        node
+          ? t("webWiki.verschieben2", { title: node.title })
+          : t("webWiki.verschieben3")
+      }
+      description={t("webWiki.waehleEinProjektOder")}
       initialFocus={input}
       placement="top"
     >
@@ -115,8 +123,8 @@ export function MovePicker({
               choose(choices[selected]);
             }
           }}
-          placeholder="Ziel suchen"
-          aria-label="Ziel suchen"
+          placeholder={t("webWiki.zielSuchen")}
+          aria-label={t("webWiki.zielSuchen")}
           aria-controls="wiki-move-targets"
           aria-activedescendant={
             choices[selected] ? `move-${choices[selected].key}` : undefined
@@ -126,7 +134,7 @@ export function MovePicker({
         <div
           id="wiki-move-targets"
           role="listbox"
-          aria-label="Ziele"
+          aria-label={t("webWiki.ziele")}
           className="flex max-h-[50vh] flex-col gap-px overflow-y-auto"
         >
           {choices.map((choice, index) => (
@@ -160,7 +168,7 @@ export function MovePicker({
           ))}
           {choices.length === 0 && (
             <p className="px-2.5 py-2 text-meta text-text-3">
-              Kein Ziel gefunden.
+              {t("webWiki.keinZielGefunden")}
             </p>
           )}
         </div>

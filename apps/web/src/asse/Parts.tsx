@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useId,
 } from "react";
+import { useLanguage, useT } from "../i18n";
 import { cx } from "../ui/cx";
 import { field } from "../ui/Input";
 import { type Asset, assetState, category, number } from "./model";
@@ -63,19 +64,21 @@ export function AssetLabel({
 }: {
   asset: Pick<Asset, "kind" | "status">;
 }) {
+  const t = useT();
   return (
     <span className="asse-state">
       <span data-state={asset.status} aria-hidden="true" />
-      {asset.status ? assetState[asset.status] : category[asset.kind]}
+      {asset.status ? t(assetState[asset.status]) : t(category[asset.kind])}
     </span>
   );
 }
 
 export function Rating({ label, value }: { label: string; value: number }) {
+  const t = useT();
   return (
-    <span className="asse-rating" title={`${label} ${value} von 5`}>
+    <span className="asse-rating" title={t("webAsse.von5", { label, value })}>
       <span className="sr-only">
-        {label} {value} von 5
+        {label} {t("webAsse.von52", { value })}
       </span>
       {[1, 2, 3, 4, 5].map((step) => (
         <i key={step} data-filled={step <= value} aria-hidden="true" />
@@ -107,11 +110,16 @@ export function Sparkline({ values }: { values: number[] }) {
 }
 
 export function Trend({ value }: { value: number | null }) {
+  const language = useLanguage();
+  const t = useT();
   if (value === null) return null;
   return (
-    <span className="asse-trend" title="Veränderung zum vorherigen Wert">
+    <span
+      className="asse-trend"
+      title={t("webAsse.veraenderungZumVorherigenWert")}
+    >
       {value > 0 ? "+" : ""}
-      {number.format(value)}
+      {number(value, language)}
     </span>
   );
 }

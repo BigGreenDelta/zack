@@ -1,4 +1,10 @@
 import type { OpOutput } from "@zack/core";
+import {
+  formatDate,
+  type Language,
+  type PlainKey,
+  translator,
+} from "@zack/i18n";
 import { ideaMoreViews, ideaTabs } from "../shell/views";
 
 export type IdeaListItem = OpOutput<"idea.list">[number];
@@ -23,85 +29,85 @@ export type ExperimentOutcome = NonNullable<
 export const ideaViews = [...ideaTabs, ...ideaMoreViews] as const;
 export type IdeaView = (typeof ideaViews)[number];
 
-export const ideaViewLabel: Record<IdeaView, string> = {
-  wand: "Wand",
-  pipeline: "Pipeline",
-  matrix: "Matrix",
-  experimente: "Experimente",
-  archiv: "Archiv",
-  vorlagen: "Vorlagen",
+export const ideaViewLabel: Record<IdeaView, PlainKey> = {
+  wand: "webIdeas.wall",
+  pipeline: "webIdeas.pipeline",
+  matrix: "webIdeas.matrix",
+  experimente: "webIdeas.experimente",
+  archiv: "webIdeas.archive",
+  vorlagen: "webIdeas.templates",
 };
 
-export const stageLabel: Record<IdeaStage, string> = {
-  funke: "Funke",
-  auswahl: "Auswahl",
-  validierung: "Validierung",
-  bauen: "Bauen",
-  geparkt: "Geparkt",
-  verworfen: "Verworfen",
+export const stageLabel: Record<IdeaStage, PlainKey> = {
+  funke: "webIdeas.spark",
+  auswahl: "webIdeas.shortlist",
+  validierung: "webIdeas.validation",
+  bauen: "webIdeas.build",
+  geparkt: "webIdeas.parked",
+  verworfen: "webIdeas.discarded",
 };
 
-export const decisionReasonLabel: Record<DecisionReason, string> = {
-  kein_akutes_problem: "Kein akutes Problem",
-  zahlt_keiner: "Zahlt keiner",
-  vertrieb_zu_schwer: "Vertrieb zu schwer",
-  technisch_nicht_machbar: "Technisch nicht machbar",
-  rechtliche_huerde: "Rechtliche Hürde",
-  platzhirsch_zu_stark: "Platzhirsch zu stark",
-  passt_nicht_zu_uns: "Passt nicht zu uns",
-  anderes: "Anderes",
+export const decisionReasonLabel: Record<DecisionReason, PlainKey> = {
+  kein_akutes_problem: "webIdeas.keinAkutesProblem",
+  zahlt_keiner: "webIdeas.zahltKeiner",
+  vertrieb_zu_schwer: "webIdeas.vertriebZuSchwer",
+  technisch_nicht_machbar: "webIdeas.technischNichtMachbar",
+  rechtliche_huerde: "webIdeas.rechtlicheHuerde",
+  platzhirsch_zu_stark: "webIdeas.platzhirschZuStark",
+  passt_nicht_zu_uns: "webIdeas.passtNichtZuUns",
+  anderes: "webIdeas.otherReason",
 };
 
 export const decisionReasons = Object.keys(
   decisionReasonLabel,
 ) as DecisionReason[];
 
-export const assumptionKindLabel: Record<AssumptionKind, string> = {
-  wollen: "Wollen sie es?",
-  zahlen: "Zahlt es sich aus?",
-  bauen: "Können wir es bauen?",
+export const assumptionKindLabel: Record<AssumptionKind, PlainKey> = {
+  wollen: "webIdeas.wollenSieEs",
+  zahlen: "webIdeas.zahltEsSichAus",
+  bauen: "webIdeas.koennenWirEsBauen",
 };
 
-export const assumptionStateLabel: Record<AssumptionState, string> = {
-  offen: "Offen",
-  wird_geprueft: "Wird geprüft",
-  bestaetigt: "Bestätigt",
-  widerlegt: "Widerlegt",
+export const assumptionStateLabel: Record<AssumptionState, PlainKey> = {
+  offen: "labels.statusTodo",
+  wird_geprueft: "webIdeas.wirdGeprueft",
+  bestaetigt: "webIdeas.confirmed",
+  widerlegt: "webIdeas.refuted",
 };
 
-export const evidenceKindLabel: Record<EvidenceKind, string> = {
-  gespraech: "Gespräch",
-  zahl: "Zahl",
-  zusage: "Zusage / LOI / Anzahlung",
-  wettbewerber: "Wettbewerber",
-  demo: "Demo",
-  sonstiges: "Sonstiges",
+export const evidenceKindLabel: Record<EvidenceKind, PlainKey> = {
+  gespraech: "webIdeas.conversation",
+  zahl: "webIdeas.number",
+  zusage: "webIdeas.zusageLoiAnzahlung",
+  wettbewerber: "webIdeas.competitor",
+  demo: "webIdeas.demo",
+  sonstiges: "webIdeas.otherEvidence",
 };
 
-export const evidenceVerdictLabel: Record<EvidenceVerdict, string> = {
-  stuetzt: "Stützt",
-  widerspricht: "Widerspricht",
-  neutral: "Neutral",
+export const evidenceVerdictLabel: Record<EvidenceVerdict, PlainKey> = {
+  stuetzt: "webIdeas.stuetzt",
+  widerspricht: "webIdeas.widerspricht",
+  neutral: "webIdeas.neutral",
 };
 
-export const evidenceStrengthLabel: Record<EvidenceStrength, string> = {
-  einsatz: "Einsatz",
-  meinung: "Meinung",
+export const evidenceStrengthLabel: Record<EvidenceStrength, PlainKey> = {
+  einsatz: "webIdeas.commitment",
+  meinung: "webIdeas.meinung2",
 };
 
-export const outcomeLabel: Record<ExperimentOutcome, string> = {
-  bestanden: "Bestanden",
-  durchgefallen: "Durchgefallen",
-  unklar: "Unklar",
+export const outcomeLabel: Record<ExperimentOutcome, PlainKey> = {
+  bestanden: "webIdeas.passed",
+  durchgefallen: "webIdeas.failed",
+  unklar: "webIdeas.inconclusive",
 };
 
 export const playbookAssigneeLabel: Record<
   "owner" | "agent" | "nobody",
-  string
+  PlainKey
 > = {
-  owner: "Verantwortlich",
-  agent: "Agent",
-  nobody: "Offen",
+  owner: "webIdeas.verantwortlich",
+  agent: "labels.weightEasyHint",
+  nobody: "labels.statusTodo",
 };
 
 export function ideasForView(
@@ -114,16 +120,19 @@ export function ideasForView(
 
 export const ideaId = (num: number) => `I-${num}`;
 
-export function formatShortDate(iso: string | null | undefined) {
+export function formatShortDate(
+  iso: string | null | undefined,
+  language: Language = "de",
+) {
   if (!iso) return "";
   const date = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("de-DE", {
+  return formatDate(language, date, {
     day: "numeric",
     month: "short",
     year:
       date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-  }).format(date);
+  });
 }
 
 /** Find existing ideas whose words overlap with what the user is typing. */
@@ -164,45 +173,56 @@ export function findSimilarIdeas(
  * points that way. Opinions are named as opinions, and when Einsatz and
  * opinions disagree the headline says so instead of picking one.
  */
-export function verdict(summary: {
-  einsatz: number;
-  meinung: number;
-  supports: number;
-  contradicts: number;
-  einsatzSupports: number;
-  einsatzContradicts: number;
-}) {
+export function verdict(
+  summary: {
+    einsatz: number;
+    meinung: number;
+    supports: number;
+    contradicts: number;
+    einsatzSupports: number;
+    einsatzContradicts: number;
+  },
+  language: Language = "de",
+) {
+  const t = translator(language);
   const { einsatz, meinung, supports, contradicts } = summary;
   const { einsatzSupports: realFor, einsatzContradicts: realAgainst } = summary;
   if (!supports && !contradicts && !einsatz && !meinung)
     return {
-      headline: "Noch nichts belegt.",
-      detail: "Ein erster Test klärt, ob jemand dafür Zeit oder Geld gibt.",
+      headline: t("webIdeas.nochNichtsBelegt"),
+      detail: t("webIdeas.einErsterTestKlaert"),
     };
   const opinionFor = supports - realFor;
   const opinionAgainst = contradicts - realAgainst;
-  const detail = `Einsatz: ${realFor} dafür, ${realAgainst} dagegen. Meinung: ${opinionFor} dafür, ${opinionAgainst} dagegen.`;
+  const detail = t("webIdeas.einsatzDafuerDagegenMeinung", {
+    realFor,
+    realAgainst,
+    opinionFor,
+    opinionAgainst,
+  });
   // Direction of the real commitments and of the opinions: 1, 0 or -1.
   const real = Math.sign(realFor - realAgainst);
   const opinion = Math.sign(opinionFor - opinionAgainst);
   const headline = (() => {
     // Real commitments on both sides: say so, whatever the opinions think.
     if (real > 0 && realAgainst > 0)
-      return "Echter Einsatz spricht überwiegend dafür.";
+      return t("webIdeas.echterEinsatzSprichtUeberwiegend");
     if (real < 0 && realFor > 0)
-      return "Echter Einsatz spricht überwiegend dagegen.";
+      return t("webIdeas.echterEinsatzSprichtUeberwiegend2");
     if (real > 0)
       return opinion < 0
-        ? "Echter Einsatz spricht dafür, Meinungen dagegen."
-        : "Spricht dafür, mit echtem Einsatz.";
+        ? t("webIdeas.echterEinsatzSprichtDafuer")
+        : t("webIdeas.sprichtDafuerMitEchtem");
     if (real < 0)
       return opinion > 0
-        ? "Echter Einsatz spricht dagegen, Meinungen dafür."
-        : "Spricht dagegen, mit echtem Einsatz.";
-    if (realFor > 0) return "Echter Einsatz hält sich die Waage.";
-    if (opinion > 0) return "Spricht dafür, bisher nur als Meinung.";
-    if (opinion < 0) return "Spricht eher dagegen, bisher nur als Meinung.";
-    return opinionFor > 0 ? "Noch unentschieden." : "Noch kein klares Urteil.";
+        ? t("webIdeas.echterEinsatzSprichtDagegen")
+        : t("webIdeas.sprichtDagegenMitEchtem");
+    if (realFor > 0) return t("webIdeas.echterEinsatzHaeltSich");
+    if (opinion > 0) return t("webIdeas.sprichtDafuerBisherNur");
+    if (opinion < 0) return t("webIdeas.sprichtEherDagegenBisher");
+    return opinionFor > 0
+      ? t("webIdeas.nochUnentschieden")
+      : t("webIdeas.nochKeinKlaresUrteil");
   })();
   return { headline, detail };
 }

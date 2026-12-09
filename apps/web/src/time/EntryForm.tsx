@@ -1,6 +1,7 @@
 import type { OpInput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useId, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -42,6 +43,8 @@ export function EntryForm({
   onDone: () => void;
   onCancel?: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const { config, zone } = useTimeSettings();
   const projects = useProjects();
   const id = useId();
@@ -110,13 +113,13 @@ export function EntryForm({
             start:
               start === initial.start && initial.startInstant
                 ? initial.startInstant
-                : dateTime(start, zone),
+                : dateTime(start, zone, { language }),
             ...(!running
               ? {
                   end:
                     end === initial.end && initial.endInstant
                       ? initial.endInstant
-                      : dateTime(end, zone),
+                      : dateTime(end, zone, { language }),
                 }
               : {}),
           }
@@ -143,14 +146,14 @@ export function EntryForm({
         if (end !== initial.end && timing.end) patch.end = timing.end;
         // The server checks the interval against the other current endpoint.
         if (Object.keys(patch).length > 1)
-          await write("time.update", patch, "Zeit geändert");
+          await write("time.update", patch, t("webTime.zeitGeaendert"));
       } else {
         if (
           timing.start &&
           timing.end &&
           Date.parse(timing.end) <= Date.parse(timing.start)
         )
-          throw new Error("Das Ende muss nach dem Start liegen.");
+          throw new Error(t("webTime.endAfterStart"));
         await write(
           "time.add",
           {
@@ -158,7 +161,7 @@ export function EntryForm({
             ...timing,
             actor: seed?.actor,
           },
-          "Zeit erfasst",
+          t("webTime.zeitErfasst"),
         );
       }
       onDone();
@@ -175,14 +178,14 @@ export function EntryForm({
             variant={mode === "duration" ? "secondary" : "ghost"}
             onClick={() => setMode("duration")}
           >
-            Dauer
+            {t("webTime.dauer")}
           </Button>
           <Button
             size="sm"
             variant={mode === "interval" ? "secondary" : "ghost"}
             onClick={() => setMode("interval")}
           >
-            Von–bis
+            {t("webTime.vonBis")}
           </Button>
         </div>
       )}
@@ -190,7 +193,7 @@ export function EntryForm({
         {mode === "duration" ? (
           <>
             <label className="time-field" htmlFor={`${id}-date`}>
-              Datum
+              {t("webTime.datum")}
               <Input
                 id={`${id}-date`}
                 type="date"
@@ -200,11 +203,11 @@ export function EntryForm({
               />
             </label>
             <label className="time-field" htmlFor={`${id}-duration`}>
-              Dauer
+              {t("webTime.dauer")}
               <Input
                 id={`${id}-duration`}
                 required
-                placeholder="1:30 oder 90m"
+                placeholder={t("webTime.text130Oder90m")}
                 value={length}
                 onChange={(event) => setLength(event.target.value)}
               />
@@ -213,7 +216,7 @@ export function EntryForm({
         ) : (
           <>
             <label className="time-field" htmlFor={`${id}-start`}>
-              Von
+              {t("webTime.von")}
               <Input
                 id={`${id}-start`}
                 type="datetime-local"
@@ -229,7 +232,7 @@ export function EntryForm({
             </label>
             {!running && (
               <label className="time-field" htmlFor={`${id}-end`}>
-                Bis
+                {t("webTime.bis")}
                 <Input
                   id={`${id}-end`}
                   type="datetime-local"
@@ -242,7 +245,7 @@ export function EntryForm({
           </>
         )}
         <label className="time-field">
-          Projekt
+          {t("labels.fieldProject")}
           <select
             className={`${field} h-11`}
             required={config?.requireProject}
@@ -253,7 +256,7 @@ export function EntryForm({
               setBillable(undefined);
             }}
           >
-            <option value="">Projekt wählen</option>
+            <option value="">{t("webTime.projektWaehlen")}</option>
             {entry?.project && !projects.bySlug.has(entry.project.slug) && (
               <option value={entry.project.slug}>{entry.project.name}</option>
             )}
@@ -265,11 +268,11 @@ export function EntryForm({
           </select>
         </label>
         <div className="time-field">
-          <span>Aufgabe</span>
+          <span>{t("webTime.aufgabe")}</span>
           <TaskChoice
             value={task}
             project={project || undefined}
-            label="Aufgabe suchen"
+            label={t("webTime.aufgabeSuchen")}
             onChange={(choice) => {
               setTask(choice);
               if (choice?.project && choice.project !== project) {
@@ -281,11 +284,11 @@ export function EntryForm({
         </div>
       </div>
       <label className="time-field" htmlFor={`${id}-description`}>
-        Beschreibung
+        {t("errors.fieldTimelineBody")}
         <Input
           id={`${id}-description`}
           value={description}
-          placeholder="Was hast du gemacht?"
+          placeholder={t("webTime.wasHastDuGemacht")}
           required={config?.requireDescription && !running}
           maxLength={fieldLimits.timeDescription}
           onChange={(event) => setDescription(event.target.value)}
@@ -298,16 +301,16 @@ export function EntryForm({
             checked={effectiveBillable}
             onChange={(event) => setBillable(event.target.checked)}
           />{" "}
-          Abrechenbar
+          {t("webTime.abrechenbar")}
         </label>
         <div className="flex flex-wrap gap-1">
           {onCancel && (
             <Button variant="ghost" onClick={onCancel}>
-              Abbrechen
+              {t("webTime.abbrechen")}
             </Button>
           )}
           <Button type="submit" variant="primary" disabled={busy}>
-            {entry ? "Speichern" : "Zeit erfassen"}
+            {entry ? t("settings.save") : t("webTime.zeitErfassen")}
           </Button>
         </div>
       </div>

@@ -69,6 +69,7 @@ const uiCalls = new Set([
   "toast.loading",
   "toast.info",
   "toast.warning",
+  "offerUndo",
   "confirm",
   "alert",
   "window.confirm",
@@ -239,11 +240,37 @@ export function extractWeb(file: string, text: string): Finding[] {
     }
   }
 
-  function textOf(node: ts.Node) {
-    const found = literal(node);
-    return found && looksLikeText(found.message.replace(/\{\w+\}/g, " "))
-      ? found
-      : undefined;
+  function textOf(node: ts.Node, uiMessage = false) {
+    const concat =
+      uiMessage &&
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    const found =
+      concat &&
+      (ts.isStringLiteral(node.left) || ts.isStringLiteral(node.right))
+        ? (() => {
+            const values: Record<string, string> = {};
+            const taken = new Set<string>();
+            const parts = [node.left, node.right].map((part) => {
+              if (ts.isStringLiteral(part)) return escapeBraces(part.text);
+              const name = nameFor(part, taken);
+              values[name] = part.getText(source);
+              return `{${name}}`;
+            });
+            return { message: parts.join(""), values };
+          })()
+        : literal(node);
+    if (!found) return;
+    const text = found.message.replace(/\{\w+\}/g, " ");
+    // At a known UI message call, a template such as `${name} copied.`
+    // is prose even if stripping its substitutions leaves just one word.
+    if (
+      looksLikeText(
+        text,
+        concat || (uiMessage && ts.isTemplateExpression(node)),
+      )
+    )
+      return found;
   }
 
   /** The literals shown directly by a JSX expression: `{a ? "x" : "y"}`. */
@@ -350,17 +377,19 @@ export function extractWeb(file: string, text: string): Finding[] {
       const name = callName(node.expression);
       const first = node.arguments[0];
       if (uiCalls.has(name) && first) {
-        const found = textOf(first);
-        if (found)
-          add(
-            first,
-            `call ${name}`,
-            found.message,
-            found.values,
-            first.getStart(source),
-            first.getEnd(),
-            "expression",
-          );
+        for (const expression of shown(first)) {
+          const found = textOf(expression, true);
+          if (found)
+            add(
+              expression,
+              `call ${name}`,
+              found.message,
+              found.values,
+              expression.getStart(source),
+              expression.getEnd(),
+              "expression",
+            );
+        }
         const options = node.arguments[1];
         if (options && ts.isObjectLiteralExpression(options)) {
           // The description of a toast is read as well.
