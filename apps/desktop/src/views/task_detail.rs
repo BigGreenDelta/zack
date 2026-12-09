@@ -494,25 +494,21 @@ pub fn links(state: &State, panel: &Panel) -> El {
         let kind = link.kind.clone();
         let from = link.from;
         let to = link.to;
+        let caption = format!("Z-{other} {title}");
+        let button = ghost_frame(&format!("link-{other}"), &caption, move |state, tx| {
+            state.open_task(other, tx);
+        })
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .child(label(&caption, META_STRONG, text_1()).min_w(0.0).shrink().truncate());
         group = group.child(
             row()
                 .w_full()
                 .gap(5.0)
                 .center_y()
                 .child(label(verb, META, text_2()))
-                .child(
-                    super::context::task_number(ghost(
-                        &format!("link-{other}"),
-                        &format!("Z-{other} {title}"),
-                        None,
-                        move |state, tx| {
-                            state.open_task(other, tx);
-                        },
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .shrink(), other),
-                )
+                .child(super::context::task_number(button, other))
                 .child(round(
                     &format!("unlink-{other}"),
                     "Verknüpfung entfernen",
@@ -529,7 +525,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                             tx,
                         )
                     },
-                )),
+                ).min_w(32.0)),
         );
     }
     if let Some(search) = &panel.extra.link {

@@ -109,6 +109,12 @@ pub fn label_for(screen: Screen) -> &'static Icon {
 
 /// A quiet capsule button: glass fill, a ring on hover, and a press that gives a little.
 pub fn ghost(key: &str, caption: &str, glyph: Option<&'static Icon>, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    ghost_frame(key, caption, press)
+        .children(glyph.map(|g| icon(g, 14.0, text_2())))
+        .child(label(caption, META_STRONG, text_1()))
+}
+
+fn ghost_frame(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -128,8 +134,6 @@ pub fn ghost(key: &str, caption: &str, glyph: Option<&'static Icon>, press: impl
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
         .on_press_tx(press)
-        .children(glyph.map(|g| icon(g, 14.0, text_2())))
-        .child(label(caption, META_STRONG, text_1()))
 }
 
 /// A round icon-only button with a tooltip.
@@ -415,6 +419,18 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("composer", composer),
     ("palette", palette),
     ("detail", detail),
+    ("detail-short-link", |state| {
+        use crate::api::Api;
+        if let Some(mock) = &mut state.mock {
+            if let Some(task) = mock.data.tasks.iter_mut().find(|task| task.num == 51) {
+                task.title = "Übergabe".into();
+            }
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        open_num(state, 48);
+    }),
     ("picker", picker),
     ("setup", setup),
     ("agents", |s| s.show(Screen::Agents, &mut Tx::default())),
