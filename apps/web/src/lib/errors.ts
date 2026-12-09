@@ -234,6 +234,8 @@ export function translateError(
       ? t("errors.tooLongOver", { ...params, over })
       : t("errors.tooLongCount", params);
   }
+  if (code === "area_disabled" && language === "de" && german.test(message))
+    return message;
   return (
     knownError(message, t) ??
     (language === "de" && german.test(message)

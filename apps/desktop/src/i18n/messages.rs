@@ -118,7 +118,7 @@ pub fn capture_date_example_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn capture_date_example() -> &'static str { capture_date_example_in(lang()) }
 pub fn capture_description_label_in(l: Lang) -> &'static str { match l { Lang::En => "Description", Lang::De => "Beschreibung" } }
 pub fn capture_description_label() -> &'static str { capture_description_label_in(lang()) }
-pub fn capture_description_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Details (optional)", Lang::De => "Details (optional)" } }
+pub fn capture_description_placeholder_in(l: Lang) -> &'static str { match l { Lang::En => "Details, context or bullets (optional)", Lang::De => "Details, Kontext oder Stichpunkte (optional)" } }
 pub fn capture_description_placeholder() -> &'static str { capture_description_placeholder_in(lang()) }
 #[allow(unused_variables)]
 pub fn capture_details_count_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: T0, v_limit: T1) -> String { match l { Lang::En => ["Details: ".to_string(), v_count.to_string(), " / ".to_string(), v_limit.to_string(), " characters".to_string()].concat(), Lang::De => ["Details: ".to_string(), v_count.to_string(), " / ".to_string(), v_limit.to_string(), " Zeichen".to_string()].concat() } }
@@ -772,7 +772,7 @@ pub fn nav_inbox_hint_in(l: Lang) -> &'static str { match l { Lang::En => "What 
 pub fn nav_inbox_hint() -> &'static str { nav_inbox_hint_in(lang()) }
 pub fn nav_keys_in(l: Lang) -> &'static str { match l { Lang::En => "Keys", Lang::De => "Schlüssel" } }
 pub fn nav_keys() -> &'static str { nav_keys_in(lang()) }
-pub fn nav_keys_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Manage and share keys securely.", Lang::De => "Schlüssel sicher verwalten und teilen." } }
+pub fn nav_keys_hint_in(l: Lang) -> &'static str { match l { Lang::En => "The team’s encrypted API keys. Agents ask for access and a person approves.", Lang::De => "API-Schlüssel des Teams, verschlüsselt. Agents fragen danach, eine Person gibt frei." } }
 pub fn nav_keys_hint() -> &'static str { nav_keys_hint_in(lang()) }
 pub fn nav_meetings_in(l: Lang) -> &'static str { match l { Lang::En => "Meetings", Lang::De => "Meetings" } }
 pub fn nav_meetings() -> &'static str { nav_meetings_in(lang()) }
@@ -790,7 +790,7 @@ pub fn nav_team_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Who is
 pub fn nav_team_hint() -> &'static str { nav_team_hint_in(lang()) }
 pub fn nav_time_in(l: Lang) -> &'static str { match l { Lang::En => "Time", Lang::De => "Zeit" } }
 pub fn nav_time() -> &'static str { nav_time_in(lang()) }
-pub fn nav_time_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Your working time: timer, day, week and report.", Lang::De => "Deine Arbeitszeit: Timer, Tag, Woche und Auswertung." } }
+pub fn nav_time_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Log what you’re working on or what you worked on.", Lang::De => "Schreib, woran du arbeitest oder was war." } }
 pub fn nav_time_hint() -> &'static str { nav_time_hint_in(lang()) }
 pub fn nav_today_in(l: Lang) -> &'static str { match l { Lang::En => "Today", Lang::De => "Heute" } }
 pub fn nav_today() -> &'static str { nav_today_in(lang()) }
