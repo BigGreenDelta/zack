@@ -32,6 +32,7 @@ fn card_key(row: &InboxItem) -> String {
         (MemoryDigest, ..) => format!("memory_digest:{}", row.id),
         (AgentConnected, ..) => format!("agent_connected:{}", row.id),
         (KeyEnded, ..) => format!("key_ended:{}", row.id),
+        (DocChange, ..) => format!("doc_change:{}", row.id),
         (Notice, ..) => format!("notice:{}", row.id),
         (_, Some(request), _) => format!("request:{}", request.id),
         (Suggestion | Mention, _, Some(_)) => {
@@ -50,7 +51,7 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
         return Role::Record;
     }
     match row.kind {
-        AgentConnected | KeyEnded | Notice | Unknown => Role::Record,
+        AgentConnected | KeyEnded | DocChange | Notice | Unknown => Role::Record,
         MemoryDigest => record(row.digest.as_ref().is_none_or(|d| d.open() == 0)),
         TimeSubmitted => record(row.week.is_none() && row.time_week_id.is_none()),
         TimeRejected | TimeReminder | TimeRunaway | TimeBudget => Role::Record,

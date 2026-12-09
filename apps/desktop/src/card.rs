@@ -39,6 +39,8 @@ pub enum Run {
     Request(usize),
     /// Only take note: `inbox.clear` with this action on every row of the card.
     Clear(&'static str),
+    /// Take an agent's applied wiki change back: `history.revert` on this event, then clear.
+    Revert(String),
     /// A burst: take (`true`) or discard these drafts, by row id, as one undoable step.
     Drafts(bool, Vec<String>),
     /// A step inside a burst card: untick every draft.
@@ -106,6 +108,15 @@ impl State {
             }
             InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
                 return vec![CardOption::new("Gelesen", Run::Clear("read")).right()];
+            }
+            // As `doc-change.card.tsx`: "Passt" keeps the change, "Zurücknehmen" takes it back.
+            InboxKind::DocChange => {
+                let event = item.doc_change().and_then(|change| change.event_id);
+                let mut options = vec![CardOption::new(if event.is_some() { "Passt" } else { "Gelesen" }, Run::Clear("read")).right()];
+                if let Some(event) = event {
+                    options.push(CardOption::new("Zurücknehmen", Run::Revert(event)).danger().left());
+                }
+                return options;
             }
             _ => {}
         }
@@ -469,17 +480,17 @@ mod tests {
         let (mut state, mut tx) = stapel();
         let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
         let lines = digest.digest.clone().unwrap().lines;
-        assert_eq!(digest.digest.as_ref().unwrap().open(), 4);
+        assert_eq!(digest.digest.as_ref().unwrap().open(), 6, "hints and the overflow line do not wait");
         let settle = |state: &mut State, tx: &mut Tx, id: &str| {
             let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
             state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, tx);
         };
         settle(&mut state, &mut tx, "d-3");
         let now = state.model.inbox().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
-        assert_eq!(now.digest.as_ref().unwrap().open(), 3);
+        assert_eq!(now.digest.as_ref().unwrap().open(), 5);
         assert!(now.digest.as_ref().unwrap().lines.iter().any(|l| l.id == "d-3" && l.resolved));
-        // The suggestions and the draft are decided on their pages; here they are done.
-        for id in ["d-1", "d-2", "d-4"] {
+        // The correction, the suggestions and the draft; the hints never need settling.
+        for id in ["d-0", "d-8", "d-1", "d-2", "d-4"] {
             settle(&mut state, &mut tx, id);
         }
         assert!(state.model.inbox().iter().all(|c| c.id != digest.id));
@@ -512,5 +523,21 @@ mod tests {
         let top = state.card().unwrap().id.clone();
         assert!(!state.inbox_option(3, &mut tx));
         assert_eq!(state.card().unwrap().id, top);
+    }
+    #[test]
+    fn an_agents_change_is_kept_with_passt_or_taken_back() {
+        let (state, _) = stapel();
+        let mut change = state.model.records().into_iter().find(|c| c.kind == InboxKind::DocChange).cloned().unwrap();
+        let labels = |options: Vec<CardOption>| options.into_iter().map(|o| (o.label, o.run, o.swipe)).collect::<Vec<_>>();
+        assert_eq!(
+            labels(state.card_options(&change)),
+            vec![
+                ("Passt".to_string(), Run::Clear("read"), Some(Dir::Right)),
+                ("Zurücknehmen".to_string(), Run::Revert("ev-change-1".into()), Some(Dir::Left)),
+            ]
+        );
+        // Without an event there is nothing to take back: it is only read.
+        change.patch = Some(serde_json::json!({ "doc": "workshop-ablauf" }));
+        assert_eq!(labels(state.card_options(&change)), vec![("Gelesen".to_string(), Run::Clear("read"), Some(Dir::Right))]);
     }
 }

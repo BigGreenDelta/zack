@@ -20,7 +20,7 @@ const CARD_OPEN: f32 = 640.0;
 const WIDTH: f32 = 560.0;
 const THRESHOLD: f32 = 96.0;
 
-pub fn view(state: &State, look: Look) -> El {
+pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let cards = state.model.inbox();
     let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
     let has_review = review.is_some();
@@ -98,7 +98,7 @@ pub fn view(state: &State, look: Look) -> El {
             .opacity(1.0 - depth as f32 * 0.25));
         }
     }
-    let mut card = card_face(state, item, true, look)
+    let mut card = card_face(state, item, true, look, Some(window))
         .w_full()
         .shrink()
         .key(format!("card-{}", item.id))
@@ -299,14 +299,43 @@ fn wrap(column: El) -> El {
         .child(column)
 }
 
-fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> El {
+/// What a window keeps from the card's scrolling content at the card's tallest: the header and
+/// tabs above the stack, the option bar and key hints below it, the card's padding, sender line
+/// and footer. Measured at 427 points; a little more keeps the estimate on the safe side.
+const CHROME: f32 = 440.0;
+
+/// How much of a card's content the person sees at once, when the card is as tall as the window
+/// allows, and how wide a digest line's text is next to its badge and its button.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    pub height: f32,
+    pub line_width: f32,
+}
+
+impl Room {
+    pub fn of(window: (f32, f32)) -> Self {
+        // The rail takes up to 240 points; the page keeps 28 on each side, the stack 16.
+        let card = WIDTH.min(window.0 - 240.0 - 88.0).max(320.0);
+        Self { height: (window.1 - CHROME).max(0.0), line_width: card - 44.0 - 90.0 - 20.0 - 120.0 }
+    }
+}
+
+fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, window: Option<(f32, f32)>) -> El {
     let data = state.model.data.as_ref();
     let open = interactive && state.inbox_ui.open.as_deref() == Some(item.id.as_str());
     let sender = data.map_or(Sender::System, |d| requests::sender(item, d));
+    // A nightly correction is read whole before it is taken over: its card grows to the window
+    // (beyond that its content scrolls, with no fade over the text).
+    let correcting = item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved));
+    let tallest = match (window, correcting) {
+        (Some((_, height)), true) => height,
+        _ if open => CARD_OPEN,
+        _ => CARD_MAX,
+    };
     let mut card = sheet(
         col()
             .min_h(CARD_MIN)
-            .max_h(if open { CARD_OPEN } else { CARD_MAX })
+            .max_h(tallest)
             .radius(26.0)
             .padding(22.0)
             .gap(14.0),
@@ -354,18 +383,22 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look) -> 
     // Sized by its content (no grow: that would zero its flex basis), shrinking only when the
     // card reaches its maximum or the window's height.
     let mut content = col()
+        .key(format!("card-content-{}", item.id))
         .w_full()
         .min_h(0.0)
         .shrink()
         .gap(12.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(24.0);
-    // One line on the face; the opened card has it in full.
-    if let Some(why) = cards::why_line(item, data).filter(|_| !open) {
+        .scroll(ScrollSpec { stick_bottom: false });
+    if !correcting {
+        content = content.scroll_edge_fade(24.0);
+    }
+    // One line on the face; the opened card has it in full. A card with a correction to read
+    // gives that line's room to the correction.
+    if let Some(why) = cards::why_line(item, data).filter(|_| !open && !correcting) {
         content = content.child(label(why, META, text_2()).w_full().truncate());
     }
-    content = content.child(label(cards::title(item), CARD, text_1()).w_full().wrap());
-    content = content.child(cards::body(state, item, interactive, open));
+    content = content.child(label(cards::title(item), CARD, text_1()).key(format!("card-title-{}", item.id)).w_full().wrap());
+    content = content.child(cards::body(state, item, interactive, open, window.map(Room::of)));
     let _ = look;
     // A short card keeps its footer at the bottom.
     card.child(content).child(el().grow(1.0)).child(footer(state, item))
@@ -407,7 +440,7 @@ fn gallery(state: &State, look: Look, head: El) -> El {
     }
     let mut cards = row().key("inbox-gallery").w_full().gap(18.0).px(16.0).items_start();
     for item in picked {
-        cards = cards.child(col().w(400.0).shrink().child(card_face(state, item, false, look).w_full()));
+        cards = cards.child(col().w(400.0).shrink().child(card_face(state, item, false, look, None).w_full()));
     }
     col()
         .w_full()
@@ -419,7 +452,7 @@ fn gallery(state: &State, look: Look, head: El) -> El {
 }
 
 fn outgoing(state: &State, flight: &Flight) -> El {
-    card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true })
+    card_face(state, &flight.item, false, Look { vibrancy: false, blur: false, reduced: true }, None)
         .pin(Some(16.0), Some(0.0), Some(16.0), None)
         .key(format!("flight-{}", flight.item.id))
         .live_offset(flight.offset.smooth(Spring::new(0.3, 0.0)))
@@ -505,5 +538,32 @@ fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {
                 state.drag.set([0.0, 0.0]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Room;
+    use crate::views::inbox_cards::{TITLE_HEIGHT, correction_height};
+
+    fn digest_line(id: &str) -> crate::api::DigestLine {
+        let mut mock = crate::mock::Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        let rows = crate::api::Api::snapshot(&mut mock).unwrap().inbox;
+        rows.iter().filter_map(|row| row.digest.as_ref()).flat_map(|d| d.lines.iter()).find(|l| l.id == id).cloned().unwrap()
+    }
+
+    #[test]
+    fn a_correction_is_taken_over_on_the_stack_only_when_it_fits_whole() {
+        let (short, long) = (digest_line("d-0"), digest_line("d-8"));
+        let room = Room::of((1180.0, 760.0));
+        // The first correction is seen whole under the card's title, without scrolling.
+        assert!(TITLE_HEIGHT + correction_height(&short, room.line_width) <= room.height, "{room:?}");
+        assert!(correction_height(&long, room.line_width) > room.height, "{room:?}");
+        // A tall window has room for the long one too; the smallest window for neither.
+        let tall = Room::of((1180.0, 1600.0));
+        assert!(correction_height(&long, tall.line_width) <= tall.height);
+        let small = Room::of((820.0, 560.0));
+        assert!(correction_height(&short, small.line_width) > small.height);
     }
 }
