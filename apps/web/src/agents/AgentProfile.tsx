@@ -1,7 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Actor } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useId } from "react";
 import { op, opKey } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 
@@ -29,6 +31,8 @@ function AgentActionPolicy({
   policy: Actor["actionPolicy"];
   preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
+  const runner = useAreaOn("runner");
+  const keys = useAreaOn("keys");
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: (
@@ -39,43 +43,52 @@ function AgentActionPolicy({
   });
   return (
     <div className="mt-4 grid gap-2">
-      {actionKinds.map((actionKind) => (
-        <label
-          key={actionKind}
-          className="flex flex-wrap items-center justify-between gap-2"
-        >
-          {actionLabels[actionKind]}
-          <select
-            className="well min-h-10 rounded-xl px-2 text-base"
-            disabled={save.isPending}
-            value={
-              policy?.[actionKind] === "never"
-                ? "never"
-                : preset === "approval"
-                  ? "approval"
-                  : (policy?.[actionKind] ??
-                    (preset === "self"
-                      ? "self"
-                      : actionKind === "move-money"
-                        ? "never"
-                        : actionKind === "delete"
-                          ? "approval"
-                          : "self"))
-            }
-            onChange={(event) => {
-              const mode = event.target.value;
-              if (mode === "self" || mode === "approval" || mode === "never")
-                save.mutate({ actionKind, mode });
-            }}
+      {actionKinds
+        .filter((kind) => kind !== "run-task" || runner)
+        .map((actionKind) => (
+          <label
+            key={actionKind}
+            className="flex flex-wrap items-center justify-between gap-2"
           >
-            <option value="self" disabled={preset === "approval"}>
-              Selbst
-            </option>
-            <option value="approval">Mit Freigabe</option>
-            <option value="never">Nie</option>
-          </select>
-        </label>
-      ))}
+            {actionLabels[actionKind]}
+            <select
+              className="well min-h-10 rounded-xl px-2 text-base"
+              disabled={save.isPending}
+              value={
+                policy?.[actionKind] === "never"
+                  ? "never"
+                  : preset === "approval"
+                    ? "approval"
+                    : (policy?.[actionKind] ??
+                      (preset === "self"
+                        ? "self"
+                        : actionKind === "move-money"
+                          ? "never"
+                          : actionKind === "delete"
+                            ? "approval"
+                            : "self"))
+              }
+              onChange={(event) => {
+                const mode = event.target.value;
+                if (mode === "self" || mode === "approval" || mode === "never")
+                  save.mutate({ actionKind, mode });
+              }}
+            >
+              <option value="self" disabled={preset === "approval"}>
+                Selbst
+              </option>
+              <option value="approval">Mit Freigabe</option>
+              <option value="never">Nie</option>
+            </select>
+          </label>
+        ))}
+      {keys && (
+        <p className="text-meta text-text-3">
+          Schlüssel: Dieser Agent fragt für jeden Schlüssel, du gibst ihn in der
+          Inbox frei. Mit „Nie“ bei den sonstigen Schritten fragt er gar nicht
+          erst.
+        </p>
+      )}
       {save.isError && (
         <p role="alert">Aktionsregel konnte nicht gespeichert werden.</p>
       )}
@@ -123,7 +136,7 @@ export function AgentProfile({
             id={`${id}-description`}
             name="description"
             defaultValue={profile?.description}
-            maxLength={200}
+            maxLength={fieldLimits.agentProfile}
             required
           />
         </label>

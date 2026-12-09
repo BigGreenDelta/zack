@@ -4,14 +4,14 @@ use crate::{
     api::{Comment, Edit, Priority, Status, Task},
     task_detail::TextField,
 };
-use rune::{ScrollSpec, Spring, SpringPair};
+use rune::ScrollSpec;
 use serde_json::Value;
 
 pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets, width: f32) -> El {
     let task = &panel.task;
     // Keep clear of Windows' caption buttons, which sit over the top right corner.
     let top = if insets.trailing > 0.0 { insets.height + 6.0 } else { 10.0 };
-    let mut sheet = theme::sheet(
+    let mut sheet = theme::overlay_sheet(
         col()
             .key("task-panel")
             .role("dialog")
@@ -22,17 +22,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
             .pt(14.0)
             .pb(14.0)
             .gap(12.0),
-        look.blur,
     );
-    if !look.reduced {
-        sheet = sheet.transition(
-            Transition::offset(36.0, 0.0)
-                .combined(Transition::opacity())
-                .springs(SpringPair::new(Spring::new(0.4, 0.12), Spring::new(0.26, 0.0))),
-        );
-    } else {
-        sheet = sheet.transition(Transition::opacity());
-    }
+    sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
     let head = row()
         .w_full()
         .px(18.0)
@@ -56,8 +47,10 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .scroll(ScrollSpec { stick_bottom: false })
         .children(panel.extra.detail_error.as_ref().map(|message| label(message, META, glut()).wrap().role("status")))
         .children(super::asse::task_routine_link(task))
-        .child(super::task_detail::editor(panel, TextField::Title))
-        .child(super::task_detail::editor(panel, TextField::Body))
+        // A choice is clicked, not read: the options come first.
+        .children(answers(state, task))
+        .child(super::task_detail::editor(state, panel, TextField::Title))
+        .child(super::task_detail::editor(state, panel, TextField::Body))
         .children(super::task_detail::more(state, panel))
         .children(super::task_detail::forms(state, panel));
     body = body.children(super::memo::detail(state, task));
@@ -80,67 +73,29 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     }
     body = body.child(people(state, task)).child(fields(state, task)).child(actions(state, panel))
         .children(super::task_detail::creator(state, task));
-    if let Some(answer) = &task.answer {
-        body = body.child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(icon(&icons::CHECK, 14.0, minze()))
-                .child(label("Antwort:", META, text_2()))
-                .child(label(answer, STRONG, minze())),
-        );
-    } else if let Some(options) = task.options.as_ref().filter(|o| !o.is_empty())
-        && !matches!(task.status, Status::Done | Status::Trash)
-        && state.model.data.as_ref().is_some_and(|data| task.assignee_id.is_none() || data.mine(task)) {
-        let mut list = col().w_full().gap(6.0).child(label("Frage an dich", META_STRONG, text_2()));
-        for (index, option) in options.iter().take(4).enumerate() {
-            let answered = task.clone();
-            let value = option.clone();
-            list = list.child(
-                row()
-                    .key(format!("panel-answer-{}", index + 1))
-                    .role("button")
-                    .label(option)
-                    .focusable(true)
-                    .press_on_return()
-                    .w_full()
-                    .h(40.0)
-                    .px(12.0)
-                    .gap(10.0)
-                    .center_y()
-                    .radius(12.0)
-                    .fill(Color::WHITE.alpha(0.05))
-                    .border(1.0, line_strong())
-                    .hover_fill(fill_2())
-                    .press_scale(0.985)
-                    .on_press_tx(move |s: &mut State, tx| {
-                        s.submit(Edit::Answer(answered.clone(), value.clone()), Submitted::None, tx)
-                    })
-                    .child(keycap(&(index + 1).to_string()))
-                    .child(label(option, BODY, text_1()).truncate()),
-            );
-        }
-        body = body.child(list);
-    }
     body = body.child(super::task_detail::links(state, panel));
-    body = body.children(super::task_detail::run_section(state, panel.extra.runs.as_ref(), false))
+    body = body.children(super::time::task_panel_time(state, task));
+    body = body.children(super::task_detail::dispatch(state, task));
+    body = body.children(state.area_on("runner").then(|| super::task_detail::run_section(state, panel.extra.runs.as_ref(), false)).flatten())
         .child(comments(state, panel))
         .child(super::task_detail::history(state, panel));
+    // In the sheet's content column; Enter sends, Shift+Enter breaks the line.
     let footer = row()
         .w_full()
-        .px(14.0)
+        .px(24.0)
         .gap(8.0)
-        .center_y()
+        .items_end()
         .child(
-            super::compose_fields::multiline(&panel.input, "comment-input", "Kommentar schreiben …", 66.0, 1500)
+            super::compose_fields::message(&panel.input, "comment-input", "Kommentar schreiben …", 44.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .radius(999.0)
                 .on_edit(|state: &mut State| &mut state.panel.as_mut().unwrap().input)
                 .on_submit(State::comment),
         )
+        .children(mic(state, crate::dictate::Spot::Comment).map(|mic| mic.mb(6.0)))
         .child(
-            theme::orb(state.art.as_ref(), 36.0)
+            theme::orb(state.art.as_ref(), 40.0)
+                .mb(2.0)
                 .key("send-comment")
                 .role("button")
                 .label("Senden")
@@ -152,8 +107,8 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         );
     sheet = sheet.child(head).child(body).child(footer);
     // Clicks beside the sheet close it.
-    super::capture::drop_target(el().key("detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap())
+    super::capture::drop_target(overlay_fade(el().key("detail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap()))
         .child(
             layer()
                 .fill(shade(0.25))
@@ -320,6 +275,24 @@ fn fields(state: &State, task: &Task) -> El {
         )
         .label("Fällig"),
     );
+    // The planned day, as on the web: a chip while the task is open and planned.
+    if crate::plan::plannable(task)
+        && let Some((day, _)) = task.planned_on.as_deref().and_then(due_label)
+    {
+        let planned = task.clone();
+        chips = chips.child(
+            field(
+                "field-plan",
+                row().gap(7.0).center_y()
+                    .child(icon(&icons::TODAY, 13.0, strom()))
+                    .child(label(format!("Geplant · {day}"), META_STRONG, text_1())),
+                move |s: &mut State, _: &mut Tx| s.open_plan_picker(planned.clone()),
+            )
+            .label("Geplant")
+            .fill(strom().alpha(0.14))
+            .border(1.0, strom().alpha(0.35)),
+        );
+    }
     chips = chips.children(super::task_detail::side(state, task));
     for tag in task.tags.iter().flatten() {
         chips = chips.child(chip(label(format!("#{tag}"), META, text_2())));
@@ -571,4 +544,82 @@ pub fn patch_view(patch: Option<&Value>, task: &Task) -> El {
         );
     }
     list
+}
+
+/// The question on a task, first in the sheet: one click answers it, closes the sheet and says
+/// where the answer went. "Etwas anderes" puts the caret in the comment field, which sends on
+/// Enter. The server takes one option per task (`task.answer`), so there is no multiple choice.
+fn answers(state: &State, task: &Task) -> Option<El> {
+    if let Some(answer) = &task.answer {
+        return Some(
+            row()
+                .key("panel-answered")
+                .gap(8.0)
+                .center_y()
+                .child(icon(&icons::CHECK, 14.0, minze()))
+                .child(label("Antwort:", META, text_2()))
+                .child(label(answer, STRONG, minze())),
+        );
+    }
+    let options = task.options.as_ref().filter(|o| !o.is_empty())?;
+    if matches!(task.status, Status::Done | Status::Trash)
+        || !state.model.data.as_ref().is_some_and(|data| task.assignee_id.is_none() || data.mine(task))
+    {
+        return None;
+    }
+    let mut list = col().key("panel-answers").w_full().gap(6.0).child(label("Frage an dich", META_STRONG, text_2()));
+    for (index, option) in options.iter().take(4).enumerate() {
+        let answered = task.clone();
+        let value = option.clone();
+        list = list.child(
+            row()
+                .key(format!("panel-answer-{}", index + 1))
+                .role("button")
+                .label(option)
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .min_h(42.0)
+                .px(12.0)
+                .py(6.0)
+                .gap(10.0)
+                .center_y()
+                .radius(12.0)
+                .fill(Color::WHITE.alpha(0.06))
+                .border(1.0, line_strong())
+                .hover_fill(fill_2())
+                .press_scale(0.985)
+                .on_press_tx(move |s: &mut State, tx| {
+                    if s.pending.is_some() {
+                        return;
+                    }
+                    s.submit(Edit::Answer(answered.clone(), value.clone()), Submitted::None, tx);
+                    s.panel = None;
+                    tx.blur();
+                })
+                .child(keycap(&(index + 1).to_string()))
+                .child(label(option, BODY, text_1()).grow(1.0).min_w(0.0).wrap()),
+        );
+    }
+    list = list.child(
+        row()
+            .key("panel-answer-other")
+            .role("button")
+            .label("Etwas anderes")
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .h(36.0)
+            .px(12.0)
+            .gap(10.0)
+            .center_y()
+            .radius(12.0)
+            .border(1.0, line())
+            .border_dash(4.0, 4.0)
+            .hover_fill(fill_1())
+            .on_press_tx(|_: &mut State, tx| tx.focus("comment-input", true))
+            .child(label("Etwas anderes …", BODY, text_2()).grow(1.0))
+            .child(label("als Kommentar, Enter sendet", META, text_3())),
+    );
+    Some(list)
 }

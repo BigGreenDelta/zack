@@ -1,9 +1,9 @@
 import { createECDH, createHash } from "node:crypto";
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
-import { visibleInboxItems } from "./db/inbox.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
+import { waitingCards } from "./inbox-cards.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
 type Message = { title: string; body: string; path: string; tag: string };
@@ -141,18 +141,21 @@ export async function sendPush(
     );
   if (!devices.length) return;
 
-  const [{ unread }] = await db
-    .select({ unread: count() })
-    .from(s.inboxItem)
-    .leftJoin(s.task, eq(s.task.id, s.inboxItem.taskId))
-    .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
-    .where(
-      and(
-        eq(s.inboxItem.actorId, actorId),
-        isNull(s.inboxItem.clearedAt),
-        visibleInboxItems(),
-      ),
-    );
+  const [person] = await db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, actorId));
+  if (!person) return;
+  // The badge is the number of cards in the pile (inbox-cards.ts), counted
+  // from the same listing the web and Slack use. Loaded lazily: the listing
+  // lives with the operations, which send pushes themselves.
+  const { listInbox } = await import("./ops/collaboration.ts");
+  const unread = waitingCards(
+    await listInbox(
+      { db, actor: person, now: new Date() },
+      { includeAllKinds: true },
+    ),
+  ).length;
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {

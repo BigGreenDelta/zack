@@ -154,6 +154,20 @@ it("previews the first write after real reads without inventing write results", 
   expect(result.result).toBeUndefined();
 });
 
+it("dispatches a registered hyphenated operation through bracket notation", async () => {
+  const report = await executeCode(
+    'return await zack.worker["set-default"]();',
+    [
+      provider({
+        name: "worker.set-default",
+        kind: "write",
+        invoke: async () => ({ data: "saved" }),
+      }),
+    ],
+  );
+  expect(report.result).toBe("saved");
+});
+
 it("combines a second registered namespace with Zack from TypeScript", async () => {
   const first = provider({
     name: "read",
@@ -185,8 +199,11 @@ it.each([
   async (_, source) => {
     const write = vi.fn(async () => ({ data: 1 }));
     const jobs = QuickJSRuntime.prototype.executePendingJobs;
+    // Script time is the thread's CPU time, reported in microseconds.
     let now = 0;
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = vi
+      .spyOn(process, "threadCpuUsage")
+      .mockImplementation(() => ({ user: now * 1000, system: 0 }));
     const continuation = vi
       .spyOn(QuickJSRuntime.prototype, "executePendingJobs")
       .mockImplementation(function (this: QuickJSRuntime, maxJobs) {
@@ -208,3 +225,25 @@ it.each([
     }
   },
 );
+
+it("does not count time spent waiting for a core as script time", async () => {
+  // A busy machine stretches wall-clock time inside every slice of the
+  // program; only the thread's CPU time may end it.
+  let now = 0;
+  const wall = vi.spyOn(performance, "now").mockImplementation(() => {
+    now += codeLimits.cpu;
+    return now % (codeLimits.wall / 2);
+  });
+  try {
+    const report = await executeCode("await zack.read(); return 1;", [
+      provider({
+        name: "read",
+        kind: "read",
+        invoke: async () => ({ data: 1 }),
+      }),
+    ]);
+    expect(report).toEqual({ output: [], result: 1 });
+  } finally {
+    wall.mockRestore();
+  }
+});

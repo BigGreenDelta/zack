@@ -1,16 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { OpInput, OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
-import { op, opQuery } from "../lib/api";
-import { useMe } from "../shell/data";
-import { useOpenTask } from "../shell/shell-state";
+import { errorText, op, opQuery } from "../lib/api";
+import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
-import type { InboxItem } from "./model";
-
-type Request = OpOutput<"request.list">["requests"][number];
 
 const date = new Intl.DateTimeFormat("de-DE", {
   dateStyle: "short",
@@ -18,445 +13,6 @@ const date = new Intl.DateTimeFormat("de-DE", {
   timeZone: "Europe/Berlin",
 });
 const fullDate = (at: string) => date.format(new Date(at));
-
-function useReply(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Omit<OpInput<"request.answer">, "id" | "credential">) =>
-      op("request.answer", { id, ...input }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
-  });
-}
-
-function ApprovalReply({ row }: { row: Request }) {
-  const reply = useReply(row.id);
-  if (!row.approval?.payload)
-    return <p>Bitte lass die Freigabe erneut anfragen.</p>;
-  if (row.state === "fallback")
-    return <p>Freigabe abgelaufen. Der Schritt bleibt angehalten.</p>;
-  return (
-    <div className="grid gap-2">
-      <div className="flex flex-wrap gap-2">
-        <Button
-          className="min-h-10"
-          variant="primary"
-          disabled={reply.isPending}
-          onClick={() => reply.mutate({ verdict: "yes" })}
-        >
-          Ja, freigeben
-        </Button>
-        <Button
-          className="min-h-10"
-          variant="danger"
-          disabled={reply.isPending}
-          onClick={() => reply.mutate({ verdict: "no" })}
-        >
-          Nein
-        </Button>
-      </div>
-      <form
-        className="flex flex-wrap gap-2"
-        action={(fields) => {
-          const note = String(fields.get("note") ?? "").trim();
-          if (note) reply.mutate({ verdict: "change", reply: note });
-        }}
-      >
-        <Input
-          name="note"
-          aria-label="Was soll sich ändern?"
-          placeholder="Was soll sich ändern?"
-          maxLength={240}
-          required
-          className="min-w-0 flex-1 text-base"
-        />
-        <Button className="min-h-10" type="submit" disabled={reply.isPending}>
-          Ändern
-        </Button>
-      </form>
-      {reply.isError && (
-        <p role="alert">Freigabe konnte nicht gespeichert werden.</p>
-      )}
-    </div>
-  );
-}
-
-function ClarificationReply({
-  id,
-  questions,
-}: {
-  id: string;
-  questions: NonNullable<Request["clarify"]>;
-}) {
-  const reply = useReply(id);
-  return (
-    <form
-      className="grid gap-3"
-      action={(fields) => {
-        const selections = questions.map((_, index) =>
-          String(fields.get(`choice-${index}`) ?? ""),
-        );
-        if (selections.every(Boolean)) reply.mutate({ selections });
-      }}
-    >
-      {questions.map((item, index) => (
-        <fieldset key={item.question} className="grid gap-1">
-          <legend className="font-semibold">{item.question}</legend>
-          {item.options.map((choice) => (
-            <label
-              key={choice}
-              className="flex min-h-10 items-center gap-2 rounded-xl bg-fill-1 px-3 py-1"
-            >
-              <input
-                type="radio"
-                name={`choice-${index}`}
-                value={choice}
-                required
-              />
-              {choice}
-              {choice === item.recommended && " · Empfohlen"}
-            </label>
-          ))}
-        </fieldset>
-      ))}
-      <Button
-        className="min-h-10"
-        type="submit"
-        variant="primary"
-        disabled={reply.isPending}
-      >
-        Antworten speichern
-      </Button>
-      {reply.isError && (
-        <p role="alert">Antworten konnten nicht gespeichert werden.</p>
-      )}
-    </form>
-  );
-}
-
-function HandoffReview({ row }: { row: Request }) {
-  const me = useMe();
-  const client = useQueryClient();
-  const review = useMutation({
-    mutationFn: (decision: "once" | "deny") =>
-      op("request.decide", { id: row.id, decision }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
-  });
-  if (row.state === "fallback")
-    return <p>Frist abgelaufen · {row.question.fallback}</p>;
-  if (row.decision) return <p>Erlaubt · wartet auf @{row.to}</p>;
-  if ((row.reviewerId ?? row.ownerId) !== me.id)
-    return <p>Wartet auf Freigabe für @{row.to}.</p>;
-  return (
-    <div className="flex flex-wrap gap-2">
-      <Button
-        className="min-h-10"
-        variant="primary"
-        disabled={review.isPending}
-        onClick={() => review.mutate("once")}
-      >
-        Einmal erlauben
-      </Button>
-      <Button
-        className="min-h-10"
-        variant="danger"
-        disabled={review.isPending}
-        onClick={() => review.mutate("deny")}
-      >
-        Ablehnen
-      </Button>
-      {review.isError && (
-        <p role="alert">Freigabe konnte nicht gespeichert werden.</p>
-      )}
-    </div>
-  );
-}
-
-function CredentialReply({ id, disabled }: { id: string; disabled: boolean }) {
-  const client = useQueryClient();
-  const [status, setStatus] = useState<"idle" | "sending" | "failed">("idle");
-  return (
-    <details>
-      <summary className="cursor-pointer text-meta text-text-2">
-        Zugangsdaten übergeben
-      </summary>
-      <form
-        className="mt-2 flex flex-wrap gap-2"
-        action={async (fields) => {
-          const credential = fields.get("credential");
-          if (typeof credential !== "string" || !credential) return;
-          // Submit directly so the raw value never lives in React Query's mutation cache.
-          setStatus("sending");
-          try {
-            await op("request.answer", { id, credential });
-            await client.invalidateQueries({ queryKey: ["op"] });
-            setStatus("idle");
-          } catch {
-            setStatus("failed");
-          }
-        }}
-      >
-        <Input
-          type="password"
-          name="credential"
-          aria-label="Zugangsdaten"
-          autoComplete="off"
-          required
-          maxLength={8192}
-          className="min-w-0 flex-1 text-base"
-        />
-        <Button
-          type="submit"
-          className="min-h-10"
-          disabled={disabled || status === "sending"}
-        >
-          Privat senden
-        </Button>
-      </form>
-      {status === "failed" && (
-        <p role="alert">Zugangsdaten konnten nicht gesendet werden.</p>
-      )}
-    </details>
-  );
-}
-
-function ConfirmReply({
-  id,
-  label,
-}: {
-  id: string;
-  label: "Erledigt" | "Gesehen";
-}) {
-  const reply = useReply(id);
-  return (
-    <div>
-      <Button
-        className="min-h-10"
-        variant="primary"
-        disabled={reply.isPending}
-        onClick={() => reply.mutate({ reply: label })}
-      >
-        {label}
-      </Button>
-      {reply.isError && (
-        <p role="alert">Bestätigung konnte nicht gespeichert werden.</p>
-      )}
-    </div>
-  );
-}
-
-function QuestionReply({ row }: { row: Request }) {
-  const answer = useReply(row.id);
-  const question = row.question;
-  if (row.prompt && (!row.prompt.interactive || row.state === "fallback")) {
-    return (
-      <>
-        <p>Bitte antworte im Terminal.</p>
-        {!row.prompt.interactive && row.state === "pending" && (
-          <ConfirmReply id={row.id} label="Gesehen" />
-        )}
-      </>
-    );
-  }
-  return (
-    <>
-      <p className="text-meta text-text-2">
-        {row.state === "fallback"
-          ? `Ersatz angewendet · ${question.fallback} Du kannst noch antworten.`
-          : `Ohne Antwort bis ${fullDate(row.deadline)} · ${question.fallback}`}
-      </p>
-      <div className="grid gap-2">
-        {question.options.map((option) => (
-          <Button
-            key={option}
-            variant={option === question.recommended ? "primary" : "secondary"}
-            className="h-auto min-h-10 justify-start whitespace-normal py-2 text-left"
-            disabled={answer.isPending}
-            onClick={() => answer.mutate({ reply: option })}
-          >
-            {option}
-            {option === question.recommended && " · Empfohlen"}
-          </Button>
-        ))}
-      </div>
-      {question.reason && (
-        <p className="text-meta text-text-2">{question.reason}</p>
-      )}
-      <form
-        className="flex flex-wrap gap-2"
-        action={(fields) => {
-          const reply = String(fields.get("reply") ?? "").trim();
-          if (reply) answer.mutate({ reply });
-        }}
-      >
-        <Input
-          name="reply"
-          aria-label="Eigene Antwort"
-          placeholder="Eigene Antwort"
-          required
-          maxLength={240}
-          className="min-w-0 flex-1 text-base"
-        />
-        <Button type="submit" className="min-h-10" disabled={answer.isPending}>
-          Senden
-        </Button>
-      </form>
-      {!row.prompt && (
-        <CredentialReply id={row.id} disabled={answer.isPending} />
-      )}
-      {answer.isError && (
-        <p role="alert" className="text-glut">
-          Antwort fehlgeschlagen. Prüfe den Text und versuche es erneut.
-        </p>
-      )}
-    </>
-  );
-}
-
-const verdictLabels = {
-  yes: "Freigegeben",
-  change: "Änderung erbeten",
-  no: "Abgelehnt",
-};
-
-function RequestResponse({ row }: { row: Request }) {
-  if (row.state === "answered")
-    return (
-      <div>
-        {row.closedAt && <p>Geschlossen · Aufgabe im Papierkorb</p>}
-        {row.stoppedAt && <p>Übergabe gestoppt oder Lieferung gesperrt.</p>}
-        {row.verdict && <p>{verdictLabels[row.verdict]}</p>}
-        {row.answer && <p>Antwort · {row.answer}</p>}
-        {row.clarify?.map((item, index) => (
-          <p key={item.question}>
-            {item.question} · {row.selections?.[index]}
-          </p>
-        ))}
-        {row.evidence && <p>Beleg · {row.evidence}</p>}
-        {row.credentialRef && (
-          <p>
-            Zugangsdaten · <code>{row.credentialRef}</code>
-          </p>
-        )}
-        {row.answeredAt && (
-          <p className="text-meta text-text-2">{fullDate(row.answeredAt)}</p>
-        )}
-      </div>
-    );
-  if (row.approval) return <ApprovalReply row={row} />;
-  if (row.action) return <ConfirmReply id={row.id} label="Erledigt" />;
-  if (row.clarify)
-    return <ClarificationReply id={row.id} questions={row.clarify} />;
-  if (row.handoff && row.to) return <HandoffReview row={row} />;
-  return <QuestionReply row={row} />;
-}
-
-function RequestCard({ row }: { row: Request }) {
-  const openTask = useOpenTask();
-  const task = row.task;
-  const question = row.question;
-  return (
-    <article className="glass-tile my-3 grid gap-3 rounded-[22px] p-4 wrap-anywhere">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-2">
-        <span>
-          @{row.from} · {fullDate(row.createdAt)}
-        </span>
-        {task !== null && (
-          <Button size="sm" onClick={() => openTask(task)}>
-            Z-{task}
-          </Button>
-        )}
-      </div>
-      <h2 className="text-panel font-semibold">
-        {row.approval
-          ? (row.approval.payload?.target ?? "Freigabe")
-          : question.question}
-      </h2>
-      <div className="grid gap-1 text-text-2">
-        {!row.approval && question.activity && <p>{question.activity}</p>}
-        {!row.approval && question.blocker && <p>{question.blocker}</p>}
-      </div>
-      {row.handoff && (
-        <div className="text-meta text-text-2">
-          {row.to && (
-            <p>
-              @{row.from} → @{row.to}
-            </p>
-          )}
-          {row.handoff.capability && (
-            <p>Fähigkeit · {row.handoff.capability}</p>
-          )}
-          <p>Fertig, wenn · {row.handoff.evidenceNeeded}</p>
-          <p>
-            Ergebnis ·{" "}
-            {row.handoff.form === "credential" ? "Zugangsdaten" : "Text"}
-          </p>
-        </div>
-      )}
-      {row.prompt && (
-        <p className="text-meta text-text-2">
-          {row.prompt.harness} · {row.prompt.machine}
-          <br />
-          {row.prompt.cwd}
-          <br />
-          Sitzung {row.prompt.session}
-        </p>
-      )}
-      {row.approval?.payload && (
-        <dl className="grid gap-1">
-          <dt className="font-semibold">Art der Aktion</dt>
-          <dd>
-            {
-              {
-                "move-money": "Geld bewegen",
-                "send-external": "Extern senden",
-                delete: "Löschen",
-                other: "Sonstige Aktion",
-                "run-task": "Aufgabe per Runner starten",
-              }[row.approval.payload.kind]
-            }
-          </dd>
-          {row.approval.payload.values.map(({ name, value }) => (
-            <div key={name}>
-              <dt className="font-semibold">{name}</dt>
-              <dd className="whitespace-pre-wrap">{JSON.stringify(value)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      <RequestResponse row={row} />
-    </article>
-  );
-}
-
-export function RequestCards({
-  items,
-  selected,
-}: {
-  items: InboxItem[];
-  selected?: string;
-}) {
-  const query = useQuery({
-    ...opQuery(
-      "request.list",
-      selected ? { id: selected } : { open: true, limit: 50 },
-    ),
-    enabled: !!selected || items.some((item) => item.requestId),
-    refetchInterval: 30_000,
-  });
-  const unread = new Set(items.map((item) => item.requestId));
-  const rows = (query.data?.requests ?? []).filter(
-    (row) => row.id === selected || unread.has(row.id),
-  );
-  if (selected && query.isSuccess && !rows.length)
-    return <p className="my-4 text-text-2">Anfrage nicht verfügbar.</p>;
-  return (
-    <>
-      {rows.map((row) => (
-        <RequestCard key={row.id} row={row} />
-      ))}
-    </>
-  );
-}
 
 export function RequestLog({ task }: { task?: number }) {
   const { data } = useQuery(
@@ -491,6 +47,12 @@ export function RequestLog({ task }: { task?: number }) {
                   ? " · Wartet"
                   : ""}
             </p>
+            {row.question.withdrawal && (
+              <p>
+                Zurückgezogen von @{row.question.withdrawal.by} ·{" "}
+                {row.question.withdrawal.reason}
+              </p>
+            )}
             {row.answer && <p>{row.answer}</p>}
             {row.evidence && (
               <p className="text-meta text-text-2">Beleg · {row.evidence}</p>
@@ -504,25 +66,67 @@ export function RequestLog({ task }: { task?: number }) {
 
 export function HandoffLog() {
   const me = useMe();
+  const actors = useActors();
   const client = useQueryClient();
+  const [outgoing, setOutgoing] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const [cursors, setCursors] = useState<string[]>([]);
   const before = cursors.at(-1);
-  const { data, isPending, isError } = useQuery(
-    opQuery("request.list", { handoffs: true, limit: 15, before }),
+  const {
+    data,
+    isPending,
+    isError,
+    error: dataError,
+  } = useQuery(
+    opQuery("request.list", {
+      ...(outgoing ? { outgoing: true } : { handoffs: true }),
+      limit: 15,
+      before,
+    }),
   );
   const stop = useMutation({
-    mutationFn: (id: string) => op("request.stop", { id }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
+    mutationFn: (input: { id: string; reason?: string }) =>
+      op("request.stop", input),
+    onSuccess: async () => {
+      setEditing(null);
+      setReason("");
+      await client.invalidateQueries({ queryKey: ["op"] });
+    },
   });
-  if (isPending)
-    return <p className="text-text-2">Übergaben werden geladen.</p>;
-  if (isError)
-    return <p role="alert">Übergaben konnten nicht geladen werden.</p>;
   return (
     <>
-      {!data.requests.length && <p className="text-text-2">Keine Übergaben.</p>}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["Übergaben", false],
+            ["Offene eigene Anfragen", true],
+          ] as const
+        ).map(([label, mode]) => (
+          <Button
+            key={label}
+            aria-pressed={outgoing === mode}
+            onClick={() => {
+              setOutgoing(mode);
+              setCursors([]);
+              setEditing(null);
+              setReason("");
+              stop.reset();
+            }}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      {isError && <p role="alert">{errorText(dataError)}</p>}
+      {isPending && <p>Anfragen werden geladen …</p>}
+      {data && !data.requests.length && (
+        <p className="text-text-2">
+          {outgoing ? "Keine offenen eigenen Anfragen." : "Keine Übergaben."}
+        </p>
+      )}
       <ul className="grid gap-2">
-        {data.requests.map((row) => {
+        {data?.requests.map((row) => {
           const canStop =
             [row.ownerId, row.reviewerId].includes(me.id) &&
             !row.stoppedAt &&
@@ -531,30 +135,39 @@ export function HandoffLog() {
                 (row.secretRef || row.handoff?.slot) &&
                 row.decision !== "denied" &&
                 !row.closedAt));
-          const status = row.stoppedAt
-            ? "Gestoppt"
-            : row.state === "fallback"
-              ? "Frist abgelaufen"
-              : row.state === "answered"
-                ? "Abgeschlossen"
-                : row.to
-                  ? "In Übergabe"
-                  : "Wartet auf passenden Agent";
+          const status = {
+            submitted: "Wartet auf passenden Agent",
+            working: "In Übergabe",
+            input_required: "Braucht eine Entscheidung",
+            completed: "Abgeschlossen",
+            rejected: "Abgelehnt",
+            canceled: "Gestoppt",
+            failed: "Frist abgelaufen",
+          }[row.status];
           return (
             <li
               key={row.id}
               className="glass-tile grid gap-1 rounded-[14px] p-3 wrap-anywhere"
             >
-              <Link
-                to="/inbox"
-                search={{ r: row.id }}
-                className="font-semibold"
-              >
-                {row.question.question}
-              </Link>
+              {outgoing ? (
+                <span className="font-semibold">{row.question.question}</span>
+              ) : (
+                <Link
+                  to="/inbox"
+                  search={{ r: row.id }}
+                  className="font-semibold"
+                >
+                  {row.question.question}
+                </Link>
+              )}
               <p className="text-meta text-text-2">
                 @{row.from}
-                {row.to ? ` → @${row.to}` : ""} · {status} ·{" "}
+                {row.to
+                  ? ` → @${row.to}`
+                  : !row.handoff && actors.byId.get(row.ownerId)
+                    ? ` → @${actors.byId.get(row.ownerId)?.handle}`
+                    : ""}{" "}
+                · {row.question.withdrawal ? "Zurückgezogen" : status} ·{" "}
                 {fullDate(row.createdAt)}
               </p>
               {row.autonomy && (
@@ -572,37 +185,86 @@ export function HandoffLog() {
                   Ziel · privater Abruf durch @{row.from}
                 </p>
               )}
+              {row.question.withdrawal && (
+                <p>
+                  Zurückgezogen von @{row.question.withdrawal.by} ·{" "}
+                  {row.question.withdrawal.reason}
+                </p>
+              )}
               {row.answer && <p>{row.answer}</p>}
               {row.evidence && (
                 <p className="text-meta text-text-2">{row.evidence}</p>
               )}
-              {canStop && (
+              {outgoing &&
+                (editing === row.id ? (
+                  <form
+                    className="grid gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (reason.trim())
+                        stop.mutate({ id: row.id, reason: reason.trim() });
+                    }}
+                  >
+                    <label className="grid gap-1">
+                      Grund für den Rückzug
+                      <input
+                        required
+                        maxLength={fieldLimits.requestStopReason}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        className="rounded-control bg-fill-1 px-3 py-2"
+                      />
+                    </label>
+                    <div className="flex gap-2">
+                      <Button
+                        type="submit"
+                        disabled={!reason.trim() || stop.isPending}
+                      >
+                        Rückzug bestätigen
+                      </Button>
+                      <Button type="button" onClick={() => setEditing(null)}>
+                        Abbrechen
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <Button
+                    onClick={() => {
+                      setEditing(row.id);
+                      setReason("");
+                      stop.reset();
+                    }}
+                  >
+                    Zurückziehen
+                  </Button>
+                ))}
+              {!outgoing && canStop && (
                 <Button
                   className="min-h-10 justify-self-start"
                   disabled={stop.isPending}
-                  onClick={() => stop.mutate(row.id)}
+                  onClick={() => stop.mutate({ id: row.id })}
                 >
                   {row.state === "pending" ? "Stoppen" : "Lieferung sperren"}
                 </Button>
               )}
-              {stop.isError && stop.variables === row.id && (
-                <p role="alert">Übergabe konnte nicht gestoppt werden.</p>
+              {stop.isError && stop.variables?.id === row.id && (
+                <p role="alert">{errorText(stop.error)}</p>
               )}
             </li>
           );
         })}
       </ul>
-      {(before || data.before) && (
+      {(before || data?.before) && (
         <div className="flex gap-2">
           {before && (
             <Button onClick={() => setCursors(cursors.slice(0, -1))}>
               Neuere
             </Button>
           )}
-          {data.before && (
+          {data?.before && (
             <Button
               onClick={() => {
-                if (data.before) setCursors([...cursors, data.before]);
+                if (data?.before) setCursors([...cursors, data.before]);
               }}
             >
               Ältere

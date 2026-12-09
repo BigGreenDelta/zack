@@ -2,20 +2,27 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { agentRun } from "../db/schema.ts";
 import { forbidden, validation } from "../errors.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type OpContext } from "./define.ts";
 import { getTask, stamp, type Task, taskRef } from "./fields.ts";
 import { requestLine, requestText } from "./request-text.ts";
 
 const stand = z.strictObject({
   id: taskRef,
-  goal: requestLine(120, "What should be true when this task is done?"),
-  done: requestLine(120, "What changed or was verified?"),
-  next: requestLine(120, "The next concrete step."),
-  where: requestLine(
-    120,
-    "Where to pick up: path, link, commit or task history.",
+  goal: requestLine(
+    fieldLimits.standLine,
+    "What should be true when this task is done?",
   ),
-  open: requestLine(120, "What is still open, or 'Nichts'."),
+  done: requestLine(fieldLimits.standLine, "What changed or was verified?"),
+  next: requestLine(fieldLimits.standLine, "The next concrete step."),
+  where: requestLine(
+    fieldLimits.standLine,
+    "Where to pick up: branch, commit, path or task history.",
+  ),
+  open: requestLine(
+    fieldLimits.standLine,
+    "Open issues, if-then contingencies and what to leave untouched.",
+  ),
 });
 
 export const taskStand = defineOp({
@@ -29,12 +36,7 @@ export const taskStand = defineOp({
     const task = await getTask(ctx, id);
     if (ctx.actor.kind === "agent" && task.assigneeId !== ctx.actor.id)
       forbidden("Only the assigned agent may update this task’s handover.");
-    const lines = Object.values(notes);
-    if (lines.join("").length > 450)
-      validation(
-        "Keep the five Stand fields within 450 characters total. Point to existing evidence or history.",
-      );
-    for (const note of lines) requestText(note);
+    for (const note of Object.values(notes)) requestText(note);
     const [active] = await ctx.db
       .select({ id: agentRun.id })
       .from(agentRun)
@@ -46,7 +48,17 @@ export const taskStand = defineOp({
         ),
       )
       .limit(1);
+    const sender = task.assignedBy ?? task.creatorId;
+    const first =
+      task.assigneeId === ctx.actor.id &&
+      sender !== ctx.actor.id &&
+      !task.assignmentTakenAt;
+    const takenFrom = first || task.assignmentTakenAt ? sender : undefined;
+    const takenOverAt = first
+      ? stamp(ctx)
+      : (task.assignmentTakenAt ?? undefined);
     const value = {
+      ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
       ...notes,
       by: ctx.actor.id,
       at: stamp(ctx),
@@ -55,6 +67,7 @@ export const taskStand = defineOp({
     };
     await ctx.audit.update("task", task, {
       stand: value,
+      ...(first ? { assignmentTakenAt: takenOverAt } : {}),
       updatedAt: stamp(ctx),
     });
     return value;

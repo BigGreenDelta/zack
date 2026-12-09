@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -360,11 +361,15 @@ function AssetForm({
           required
           name="title"
           defaultValue={asset.title}
-          maxLength={120}
+          maxLength={fieldLimits.assetTitle}
         />
       </Field>
       <Field label="Kurzbeschreibung">
-        <Input name="summary" defaultValue={asset.summary} maxLength={240} />
+        <Input
+          name="summary"
+          defaultValue={asset.summary}
+          maxLength={fieldLimits.assetSummary}
+        />
       </Field>
       {asset.kind !== "kontakt" && (
         <Field label="Zustand">
@@ -395,14 +400,14 @@ function AssetForm({
             <Textarea
               name="relationship"
               defaultValue={asset.relationship ?? ""}
-              maxLength={500}
+              maxLength={fieldLimits.assetLine}
             />
           </Field>
           <Field label="Wofür?">
             <Textarea
               name="useFor"
               defaultValue={asset.useFor ?? ""}
-              maxLength={500}
+              maxLength={fieldLimits.assetLine}
             />
           </Field>
           <Field label="Zuletzt gesprochen">
@@ -419,7 +424,7 @@ function AssetForm({
           <Textarea
             name="expectedEffect"
             defaultValue={asset.expectedEffect ?? ""}
-            maxLength={500}
+            maxLength={fieldLimits.assetLine}
           />
         </Field>
       )}
@@ -446,7 +451,11 @@ function AssetForm({
         <Input name="tags" defaultValue={asset.tags.join(", ")} />
       </Field>
       <Field label="Notizen (Markdown)">
-        <Textarea name="notes" defaultValue={asset.notes} maxLength={8000} />
+        <Textarea
+          name="notes"
+          defaultValue={asset.notes}
+          maxLength={fieldLimits.assetNotes}
+        />
       </Field>
       <div className="asse-form-actions">
         <Button
@@ -529,7 +538,7 @@ function Metrics({ asset }: { asset: AssetDetail }) {
             <Input
               name="label"
               required
-              maxLength={60}
+              maxLength={fieldLimits.metricLabel}
               list="asse-metric-labels"
               placeholder="z. B. Zahlende Kunden"
             />

@@ -1,9 +1,10 @@
 import {
   fromJsonSchema,
   type JsonSchemaType,
+  type Tool,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
-import { OpError, operationHint } from "./errors.ts";
+import { maxLengthMessage, OpError, operationHint } from "./errors.ts";
 import { formatDeletion } from "./output.ts";
 import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
@@ -16,14 +17,16 @@ const groups = {
   comment: "Comments and suggestions",
   inbox: "Inbox cards",
   project: "Projects and focus",
-  doc: "Wiki documents",
+  doc: "Wiki pages",
   timeline: "Project timeline",
   source: "Source material",
   file: "Uploaded attachments",
   tag: "Task, time, idea and Asse tags",
   history: "Audit history",
-  people: "People and API tokens",
+  people: "People, invitations and API tokens",
+  connection: "Agent connections (Code Mode and CLI only)",
   push: "Web Push devices",
+  worker: "Worker machines and task assignment",
   run: "Agent execution leases and results",
   client: "Time tracking clients",
   time: "Timers, timesheets, reports and billing",
@@ -34,15 +37,17 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
-  request: "Questions and replies. See docs.get requests",
+  request: "Questions to people, hand-overs between agents, and their answers.",
+  key: "Request one or several keys by service or variable name, reason and minutes. Use zack keys run locally.",
   routine: "Recurring tasks and run evidence",
+  meeting: "Meetings, their proposals and search",
 };
 
-function address(name: string) {
+export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token", "person"].includes(namespace))
+  if (["actor", "agent", "token", "person", "invite"].includes(namespace))
     return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
@@ -55,6 +60,7 @@ function address(name: string) {
 type Field = {
   type?: string;
   description?: string;
+  maxLength?: number;
   enum?: unknown[];
   items?: Field;
   properties?: Fields;
@@ -113,6 +119,7 @@ export function errorText(error: unknown) {
 function properties(op: ManifestEntry) {
   const { credential: _credential, ...fields } = (op.input.properties ??
     {}) as Fields;
+  if (op.name === "key.import") delete fields.entries;
   return fields;
 }
 
@@ -235,7 +242,7 @@ const sharedFieldHelp = [
 ] as const;
 const sharedDescriptions = new Set<string>(sharedFieldHelp);
 
-export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
   return Object.fromEntries(
@@ -256,7 +263,7 @@ export type GroupedTool = {
   name: string;
   description: string;
   /** Flat JSON Schema advertised to clients; validated per action on resolve. */
-  inputSchema: JsonSchemaType;
+  inputSchema: Tool["inputSchema"] & JsonSchemaType;
   readOnly: boolean;
   destructive: boolean;
   /** Maps tool arguments to one operation and its input, or throws a fix-it message. */
@@ -269,16 +276,19 @@ export function groupedTools(
   manifest: ManifestEntry[],
   include: (op: ManifestEntry) => boolean = () => true,
 ): GroupedTool[] {
+  const ordered = [...manifest].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
   const tools: GroupedTool[] = [];
   const descriptions = new Map<string, string>(Object.entries(groups));
-  for (const op of manifest) {
-    const [group] = address(op.name);
+  for (const op of ordered) {
+    const [group] = groupedAddress(op.name);
     if (!descriptions.has(group)) descriptions.set(group, group);
   }
   for (const [group, description] of descriptions) {
     const actions = new Map(
-      manifest.flatMap((op) => {
-        const [family, action] = address(op.name);
+      ordered.flatMap((op) => {
+        const [family, action] = groupedAddress(op.name);
         return family === group && include(op) ? [[action, op] as const] : [];
       }),
     );
@@ -315,7 +325,7 @@ export function groupedTools(
         type: "object",
         properties: advertisedFields(fields),
         required: ["action"],
-      } as JsonSchemaType,
+      } as GroupedTool["inputSchema"],
       readOnly: [...actions.values()].every((op) => op.kind === "read"),
       destructive: [...actions.values()].some(
         (op) => op.kind === "destructive",
@@ -378,6 +388,16 @@ export function groupedTools(
           }
           const result = await schema["~standard"].validate(value);
           if (result.issues) {
+            if (
+              typeof value === "string" &&
+              field.maxLength !== undefined &&
+              value.length > field.maxLength
+            ) {
+              invalid.push(
+                `${key}: ${maxLengthMessage(field.maxLength, value.length)}`,
+              );
+              continue;
+            }
             const descriptor = publicField(field);
             const expected =
               descriptor.enum?.join(" | ") ??

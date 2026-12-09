@@ -48,4 +48,11 @@ export function useTaskKeys(selected: TaskCard | null) {
     "task.project",
     act((task) => shell.openPicker("project", task)),
   );
+  useShortcut(
+    "task.plan",
+    act((task) => {
+      if (!["draft", "done", "trash"].includes(task.status))
+        shell.openPicker("plan", task);
+    }),
+  );
 }

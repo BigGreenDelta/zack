@@ -10,6 +10,7 @@ export type SlackFile = {
   url_private_download?: string;
   url_private?: string;
   vtt?: string;
+  huddle_transcript_file_id?: string;
   transcription?: {
     status?: string;
     preview?: { content?: string; has_more?: boolean };
@@ -63,6 +64,7 @@ const readMethods = new Set([
   "users.lookupByEmail",
   "conversations.replies",
   "conversations.history",
+  "conversations.info",
   "auth.test",
 ]);
 

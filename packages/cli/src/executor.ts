@@ -6,6 +6,7 @@ import { readJson, saveJson } from "./client.ts";
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
   outcome: "done" | "blocked" | "needs_input" | "cancelled";
+  waitingRequestId?: string;
   infrastructureFailure?: "launch" | "waiter-lost" | "invalid-report";
   bullets: string[];
   evidence: string;
@@ -13,15 +14,23 @@ export type RunResult = {
   url?: string;
 };
 
-const resultSchema = {
+export const resultSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["outcome", "bullets", "evidence", "branch", "pr"],
+  required: [
+    "outcome",
+    "bullets",
+    "evidence",
+    "branch",
+    "pr",
+    "waitingRequestId",
+  ],
   properties: {
     outcome: { type: "string", enum: ["done", "blocked", "needs_input"] },
     bullets: { type: "array", items: { type: "string" }, maxItems: 5 },
     evidence: { type: "string" },
     branch: { type: "string" },
+    waitingRequestId: { type: ["string", "null"] },
     pr: { type: ["string", "null"] },
   },
 };
@@ -45,7 +54,7 @@ export const blocked = (evidence: string): RunResult => ({
   evidence,
 });
 
-function command(
+export function command(
   executable: string,
   args: string[],
   cwd: string,
@@ -53,6 +62,7 @@ function command(
   input = "",
   env: NodeJS.ProcessEnv = process.env,
   onRunning?: (running: boolean) => void,
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void,
 ) {
   signal.throwIfAborted();
   return new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -71,7 +81,17 @@ function command(
         if (!child.pid) return;
         try {
           if (group) process.kill(-child.pid, how);
-          else child.kill(how);
+          else {
+            const killer = spawn(
+              "taskkill.exe",
+              ["/PID", String(child.pid), "/T", "/F"],
+              {
+                stdio: "ignore",
+                windowsHide: true,
+              },
+            );
+            killer.once("error", () => child.kill(how));
+          }
         } catch {
           // The process has already exited.
         }
@@ -85,9 +105,11 @@ function command(
       child.stdin.on("error", () => {});
       child.stdin.end(input);
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stdout", chunk);
         stdout = (stdout + chunk).slice(-1024 * 1024);
       });
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        onOutput?.("stderr", chunk);
         stderr = (stderr + chunk).slice(-8192);
       });
       child.once("spawn", () => onRunning?.(true));
@@ -110,7 +132,7 @@ function command(
 
 const line = (value: string, size: number) =>
   value.replace(/\s+/g, " ").trim().slice(0, size);
-function readResult(raw: unknown, branch: string): RunResult {
+export function readResult(raw: unknown, branch?: string): RunResult {
   const segments =
     typeof raw === "string"
       ? JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -128,6 +150,10 @@ function readResult(raw: unknown, branch: string): RunResult {
   const url = typeof segments.pr === "string" ? URL.parse(segments.pr) : null;
   return {
     outcome: segments.outcome,
+    ...(segments.outcome === "needs_input" &&
+    typeof segments.waitingRequestId === "string"
+      ? { waitingRequestId: segments.waitingRequestId }
+      : {}),
     bullets: segments.bullets
       .filter((item: unknown) => typeof item === "string")
       .map((item: string) => line(item, 120))
@@ -145,7 +171,7 @@ function readResult(raw: unknown, branch: string): RunResult {
   };
 }
 
-function childEnvironment() {
+export function childEnvironment() {
   const env = { ...process.env };
   // The runner owns Zack writes. Don't expose a token from the runner's environment.
   delete env.ZACK_TOKEN;
@@ -153,7 +179,7 @@ function childEnvironment() {
   return env;
 }
 
-async function git(repo: string, signal: AbortSignal, args: string[]) {
+export async function git(repo: string, signal: AbortSignal, args: string[]) {
   const child = await command("git", args, repo, signal);
   if (child.code !== 0)
     throw new Error(`Git could not ${args[0]} in the mapped repository.`);
@@ -167,13 +193,58 @@ export async function repoRoot(repo: string) {
   ]);
 }
 
-export async function resolveCheckout(path: string) {
-  const repo = await repoRoot(path);
-  const baseCommit = await git(repo, AbortSignal.timeout(10_000), [
+export async function checkoutBase(
+  repo: string,
+  branch: string | null | undefined,
+  signal: AbortSignal,
+) {
+  if (branch) {
+    // A branch ref omits dirty files in the old worktree. Keep that receipt actionable.
+    const trees = await git(repo, signal, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    for (const entry of trees.split("\0\0")) {
+      const fields = entry.split("\0");
+      if (fields.includes(`branch refs/heads/${branch}`)) {
+        const path = fields
+          .find((field) => field.startsWith("worktree "))
+          ?.slice(9);
+        if (path && (await git(path, signal, ["status", "--porcelain"])))
+          throw new Error("Commit the changes in the previous worktree first.");
+      }
+    }
+  }
+  return git(repo, signal, [
     "rev-parse",
     "--verify",
-    "HEAD^{commit}",
+    branch ? `refs/heads/${branch}^{commit}` : "HEAD^{commit}",
   ]);
+}
+
+export function missingCheckout(
+  task: number,
+  previous: { id: string; branch: string | null },
+) {
+  return {
+    task,
+    previousRunId: previous.id,
+    where: previous.branch ?? "Repository",
+    instruction:
+      "Sichere die offenen Änderungen auf dem verlorenen Branch und stelle ihn im Repository des neuen Runners bereit.",
+    deadline: new Date(Date.now() + 86400000).toISOString(),
+  };
+}
+
+export async function resolveCheckout(path: string, branch?: string | null) {
+  const repo = await repoRoot(path);
+  const baseCommit = await checkoutBase(
+    repo,
+    branch,
+    AbortSignal.timeout(10000),
+  );
   return { repo, baseCommit };
 }
 

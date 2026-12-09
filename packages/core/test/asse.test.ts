@@ -58,7 +58,9 @@ it("validates states and keeps human text intact until its author approves a pro
     kind: "produkt",
     status: "aktiv",
   });
-  expect(await callOp(context(), "inbox.list", {})).toEqual(
+  expect(
+    await callOp(context(), "inbox.list", { includeAllKinds: true }),
+  ).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ portfolioSuggestionId: proposal.suggestionId }),
     ]),
@@ -211,6 +213,42 @@ it("runs at Berlin wall time across DST, skips open work and keeps agent dispatc
   });
   await callOp(morning("2026-04-05T00:31:00Z"), "sweep", {});
   expect(await runs()).toHaveLength(2);
+});
+
+it("takes a person's routine text at any length, as their tasks, and keeps an agent's short", async () => {
+  const ctx = context();
+  await callOp(ctx, "project.create", {
+    slug: "praxisbrief",
+    name: "Praxisbrief",
+    tier: "firma",
+  });
+  const title = Array(25).fill("Rückruf").join(" ");
+  const body = "Ablauf".repeat(250);
+  const routine = (await invokeOp(ctx, "routine.create", {
+    title,
+    body,
+    project: "praxisbrief",
+    assignee: owner.handle,
+    time: "09:00",
+    weekdays: [1, 2, 3, 4, 5],
+  })) as { id: string };
+  const run = (await invokeOp(ctx, "routine.run", { id: routine.id })) as {
+    task: number;
+  };
+  const task = await callOp(ctx, "task.get", { id: run.task });
+  expect([
+    Array.from(task.title).length,
+    Array.from(task.body ?? "").length,
+  ]).toEqual([199, 1500]);
+  await expect(
+    invokeOp(context(agent), "routine.create", {
+      title,
+      project: "praxisbrief",
+      assignee: agent.handle,
+      time: "09:00",
+      weekdays: [1],
+    }),
+  ).rejects.toThrow(/Title is too long: 199\/120/);
 });
 
 it("keeps project connections and wins attached across project renames and reverts", async () => {
@@ -559,9 +597,9 @@ it("shows every proposed asset value in the inbox before approval", async () => 
     value: 5,
   });
   const id = "suggestionId" in proposal ? proposal.suggestionId : "";
-  const card = (await callOp(ctx, "inbox.list", {})).find(
-    (item) => item.portfolioSuggestionId === id,
-  );
+  const card = (
+    await callOp(ctx, "inbox.list", { includeAllKinds: true })
+  ).find((item) => item.portfolioSuggestionId === id);
   for (const change of [
     "Titel: Neuname",
     "Projekt: vorschauplan",

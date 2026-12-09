@@ -1,5 +1,6 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { usePileCount } from "../inbox/registry";
 import { opQuery } from "../lib/api";
 import type { Actor, Project, Tier } from "../tasks/model";
 import { projectHues } from "../ui/hue";
@@ -9,7 +10,7 @@ export const shellQueries = {
   me: opQuery("me", {}),
   actors: opQuery("actor.list", {}),
   projects: opQuery("project.list", {}),
-  inbox: opQuery("inbox.list", {}),
+  inbox: opQuery("inbox.list", { includeAllKinds: true }),
 };
 
 export function useMe() {
@@ -69,7 +70,8 @@ export function useProjects() {
   }, [data]);
 }
 
+/** Cards waiting in the Inbox: what the stack counts, not raw rows. */
 export function useInboxCount() {
   const { data } = useQuery(shellQueries.inbox);
-  return data?.length ?? 0;
+  return usePileCount(data ?? []);
 }

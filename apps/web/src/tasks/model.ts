@@ -28,13 +28,17 @@ export const statusLabel: Record<Status, string> = {
   done: "Erledigt",
   trash: "Papierkorb",
 };
+export const statusShortLabel: Record<Status, string> = {
+  ...statusLabel,
+  review: "Freigabe",
+};
 export const weightLabel: Record<Weight, string> = {
   big: "Groß",
   hard: "Schwer",
   easy: "Leicht",
 };
 export const weightHint: Record<Weight, string> = {
-  big: "Freigabe nötig",
+  big: "Mensch schließt ab",
   hard: "Mensch",
   easy: "Agent",
 };
@@ -91,6 +95,50 @@ export function daysLeft(at: string, now = new Date()) {
     0,
     Math.ceil((new Date(at).getTime() - now.getTime()) / 86_400_000),
   );
+}
+
+/** Planned for a later day: not part of today's list until that day. */
+export function plannedLater(task: Pick<TaskCard, "plannedOn">, today: string) {
+  return !!task.plannedOn && task.plannedOn > today;
+}
+
+/** Explicit German consequence for a backlog task's expiry countdown. */
+export function expiryPhrase(days: number) {
+  if (days <= 0) return "Heute in den Papierkorb";
+  if (days === 1) return "Morgen in den Papierkorb";
+  return `In ${days} Tagen in den Papierkorb`;
+}
+
+/** Human-readable duration ("8h 15m", "45m") that never reads like a clock time. */
+export function humanDuration(seconds = 0) {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total === 0) return "0m";
+  if (total < 60) return "< 1m";
+  const mins = Math.floor(total / 60);
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (hours === 0) return `${rem}m`;
+  return rem === 0 ? `${hours}h` : `${hours}h ${rem}m`;
+}
+
+/** The next upcoming weekday planning target: Friday on Mon–Thu, Monday on Fri–Sun. */
+export function nextPlanDay(now = new Date()) {
+  const day = now.getDay();
+  if (day >= 1 && day <= 4) {
+    const target = addDays(now, 5 - day);
+    return {
+      label: "Für Freitag einplanen",
+      short: "Freitag",
+      date: isoDate(target),
+    };
+  }
+  const offset = (8 - day) % 7 || 7;
+  const target = addDays(now, offset);
+  return {
+    label: "Für Montag einplanen",
+    short: "Montag",
+    date: isoDate(target),
+  };
 }
 
 const relative = new Intl.RelativeTimeFormat("de-DE", { numeric: "auto" });

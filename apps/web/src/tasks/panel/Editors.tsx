@@ -31,12 +31,26 @@ export function InlineText({
     if (!editing) setDraft(value);
   }, [value, editing]);
 
+  const pending = (text: string) => {
+    const next = multiline ? text.trim() : text.replace(/\s+/g, " ").trim();
+    if (text === editStart.current || next === value.trim()) return null;
+    if (!multiline && !next) return null;
+    return next;
+  };
+  // Leaving the panel (another task, browser back) unmounts the field
+  // without a blur; whatever was typed is saved like on blur.
+  const unsaved = useRef<() => void>(() => {});
+  unsaved.current = () => {
+    const next = editing ? pending(draft) : null;
+    if (next !== null) void onSave(next).catch(() => {});
+  };
+  useEffect(() => () => unsaved.current(), []);
+
   const save = async () => {
     setEditing(false);
-    const next = multiline ? draft.trim() : draft.replace(/\s+/g, " ").trim();
-    if (draft === editStart.current || next === value.trim()) return;
-    if (!multiline && !next) {
-      setDraft(value);
+    const next = pending(draft);
+    if (next === null) {
+      if (!multiline && !draft.replace(/\s+/g, " ").trim()) setDraft(value);
       return;
     }
     try {

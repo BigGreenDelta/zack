@@ -76,6 +76,10 @@ impl Timeline {
 }
 
 impl State {
+    pub fn timeline_editor_open(&self) -> bool {
+        self.timeline.form.is_some()
+    }
+
     pub fn load_timeline(&mut self) {
         if let Some((project, data)) = self.model.current_project().zip(self.model.data.as_ref()) {
             let slugs: Vec<_> = std::iter::once(project)
@@ -251,7 +255,6 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
             "Titel des Eintrags",
             "Was ist passiert?",
         )
-        .max_len(120)
         .on_edit(|s: &mut State| &mut s.timeline.form.as_mut().unwrap().title)
         .on_submit(State::timeline_add),
     )
@@ -373,6 +376,15 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
     if let Some(project) = project {
         caption = caption.child(label(&project.name, META, text_3()).wrap());
     }
+    let expand = {
+        let id = id.clone();
+        move |s: &mut State, _: &mut Tx| {
+            s.timeline.expanded = (!expanded).then(|| id.clone());
+            if !expanded && let Some(source) = source.as_ref().filter(|id| !s.timeline.sources.contains_key(*id)) {
+                s.load(Page::TimelineSource(source.clone()));
+            }
+        }
+    };
     let action = row()
         .key(format!("timeline-entry-{id}"))
         .role("button")
@@ -388,17 +400,7 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
         .center_y()
         .radius(12.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, _| {
-            s.timeline.expanded = (!expanded).then(|| id.clone());
-            if !expanded {
-                if let Some(source) = source
-                    .as_ref()
-                    .filter(|id| !s.timeline.sources.contains_key(*id))
-                {
-                    s.load(Page::TimelineSource(source.clone()));
-                }
-            }
-        })
+        .on_press_tx(expand.clone())
         .child(label(date, META, text_3()).w(66.0))
         .child(
             el().size(25.0, 25.0)
@@ -429,6 +431,53 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
                 .task
                 .map(|num| label(format!("Z-{num}"), MONO, text_3()).pr(5.0)),
         );
+    let path = format!("/projekte/{}?tab=timeline", entry.project.as_deref()
+        .or(state.model.project.as_deref()).unwrap_or_default());
+    let title = entry.title.clone();
+    let task = entry.task;
+    let live_id = id.clone();
+    let action = super::context::with_checked_menu(
+        action,
+        move |s| {
+            s.timeline
+                .entries
+                .as_ref()
+                .and_then(|entries| entries.as_ref().ok())
+                .is_some_and(|entries| entries.iter().any(|entry| entry.id == live_id))
+        },
+        move |state| {
+            use super::context::{Item, references};
+            let mut items = vec![Item::new(
+                if expanded {
+                    "Details schließen"
+                } else {
+                    "Details öffnen"
+                },
+                expand.clone(),
+            )];
+            if let Some(num) = task {
+                items.push(Item::new(format!("Z-{num} öffnen"), move |s, tx| {
+                    s.open_task(num, tx)
+                }));
+            }
+            items.extend(references(id.clone(), path.clone()));
+            if state.pending.is_none() {
+                let id = id.clone();
+                let title = title.clone();
+                items.push(
+                    Item::new("Entfernen", move |s, tx| {
+                        s.submit(
+                            Edit::RemoveTimeline(id.clone()),
+                            Submitted::Project(Action::TimelineRemoved(title.clone())),
+                            tx,
+                        )
+                    })
+                    .danger(),
+                );
+            }
+            items
+        },
+    );
     col()
         .w_full()
         .child(action)

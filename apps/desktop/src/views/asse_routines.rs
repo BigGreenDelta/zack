@@ -580,7 +580,6 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     "Aufgabentitel",
                     "Was soll regelmäßig passieren?",
                 )
-                .max_len(120)
                 .on_edit(|s: &mut State| &mut s.asse.routine_form.as_mut().unwrap().title),
             ),
     )
@@ -595,7 +594,6 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     "asse-routine-body",
                     "Was gehört dazu?",
                     76.0,
-                    800,
                 )
                 .on_edit(|s: &mut State| &mut s.asse.routine_form.as_mut().unwrap().body),
             ),

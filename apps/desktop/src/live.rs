@@ -14,7 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_secs(20);
+const OFFLINE_POLL: Duration = Duration::from_secs(20);
+const RECONCILE: Duration = Duration::from_secs(120);
+const EVENT_BATCH: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Refresh,
@@ -41,24 +43,26 @@ impl Worker {
     pub fn start(config: Config, waker: rune::Waker, enabled: Arc<AtomicBool>) -> Self {
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
-        let (notifications, notify_rx) = mpsc::channel::<(String, String, Option<u32>)>();
+        let (notifications, notify_rx) = mpsc::channel::<(String, (String, String), Option<u32>)>();
         let clicks = responses.clone();
         let click_wake = waker.clone();
         let session = config.id.clone();
         let notification_session = session.clone();
         rune_notify::on_click(move |click| {
             if click.get("session") != Some(session.as_str()) { return; }
-            let target = crate::desktop::notification_target(click.get("target"), click.get("task"));
+            let target = crate::desktop::notification_target(click.get("target"), click.get("task"))
+                .or_card(click.get("card"));
             let token = click.activation_token().map(str::to_string);
             let _ = clicks.send(Response::OpenNotification(target, token));
             click_wake();
         });
         let _ = rune::task::spawn("zack-notifications", move || {
-            for (id, title, task) in notify_rx {
+            for (id, (title, body), task) in notify_rx {
                 if !enabled.load(Ordering::Relaxed) { continue; }
-                let mut notification = rune_notify::Notification::new(id, "Zack")
-                    .body(format!("Neu in deiner Inbox · {title}"))
-                    .info("session", &notification_session);
+                let mut notification = rune_notify::Notification::new(id.clone(), title)
+                    .body(body)
+                    .info("session", &notification_session)
+                    .info("card", &id);
                 if let Some(task) = task {
                     notification = notification.info("task", task.to_string());
                 }
@@ -69,11 +73,13 @@ impl Worker {
         let refresh_queued = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(true));
         let stream_active = Arc::clone(&active);
+        let streaming = Arc::new(AtomicBool::new(false));
+        let stream_status = Arc::clone(&streaming);
         let stream_commands = commands.clone();
         let stream_refresh_queued = Arc::clone(&refresh_queued);
         let stream_config = config.clone();
         let _ = rune::task::spawn("zack-sse", move || {
-            stream_loop(&stream_config, &stream_active, || {
+            stream_loop(&stream_config, &stream_active, &stream_status, || {
                 if !stream_refresh_queued.swap(true, Ordering::Relaxed) {
                     let _ = stream_commands.send(Request::Refresh);
                 }
@@ -99,14 +105,16 @@ impl Worker {
                 if let Ok(data) = &result {
                     if let Some(seen) = &mut seen {
                         for item in &data.inbox {
-                            if seen.insert(item.id.clone()) {
-                                let title = item
+                            // Records ("Notiert") never notify: nobody waits for them.
+                            if seen.insert(item.id.clone()) && !item.is_record() {
+                                // A request is answered on its card, not in its task's sheet.
+                                let task = item
                                     .task
                                     .as_ref()
-                                    .map(|t| t.title.as_str())
-                                    .unwrap_or("Neuer Eintrag");
-                                let task = item.task.as_ref().map(|task| task.num);
-                                let _ = notifications.send((item.id.clone(), title.into(), task));
+                                    .filter(|_| item.kind != crate::api::InboxKind::Request)
+                                    .map(|task| task.num);
+                                let text = crate::requests::notification(item);
+                                let _ = notifications.send((item.id.clone(), text, task));
                             }
                         }
                     } else {
@@ -115,9 +123,19 @@ impl Worker {
                 }
                 result
             };
+            let period = || if streaming.load(Ordering::Relaxed) { RECONCILE } else { OFFLINE_POLL };
             let mut due = Instant::now();
+            let mut event_due = None::<Instant>;
             while work_active.load(Ordering::Relaxed) {
-                match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                let now = Instant::now();
+                if now >= due || event_due.is_some_and(|deadline| now >= deadline) {
+                    event_due = None;
+                    refresh_queued.store(false, Ordering::Relaxed);
+                    publish(Response::Snapshot(snapshot(&mut http)));
+                    due = Instant::now() + period();
+                }
+                let timeout = event_due.map_or(due, |event| event.min(due)).saturating_duration_since(Instant::now());
+                match requests.recv_timeout(timeout) {
                     Ok(Request::Detail(task)) => {
                         publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
                     }
@@ -128,17 +146,16 @@ impl Worker {
                     Ok(Request::Edit(edit, panel)) => {
                         let outcome = http.edit(edit);
                         let data = snapshot(&mut http);
-                        due = Instant::now() + POLL;
+                        due = Instant::now() + period();
                         publish(Response::Edited(outcome, data));
                         if let Some(task) = panel {
                             publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
                         }
                     }
-                    Ok(Request::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                        refresh_queued.store(false, Ordering::Relaxed);
-                        publish(Response::Snapshot(snapshot(&mut http)));
-                        due = Instant::now() + POLL;
+                    Ok(Request::Refresh) => {
+                        event_due.get_or_insert_with(|| Instant::now() + EVENT_BATCH);
                     }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -165,7 +182,7 @@ pub fn detail(api: &mut impl Api, task: &Task) -> api::Result<(Task, Vec<Comment
     Ok((api.task(task)?, api.comments(task)?))
 }
 
-fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) {
+fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut refresh: impl FnMut()) {
     let Ok(client) = api::client_builder()
         .timeout(Duration::from_secs(300))
         .build()
@@ -180,6 +197,7 @@ fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) 
             .bearer_auth(&config.token)
             .send();
         if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {
+            streaming.store(true, Ordering::Relaxed);
             let connected_at = Instant::now();
             refresh();
             let mut saw_data = false;
@@ -195,7 +213,9 @@ fn stream_loop(config: &Config, active: &AtomicBool, mut refresh: impl FnMut()) 
                     refresh();
                 }
             }
-            if connected_at.elapsed() >= POLL {
+            streaming.store(false, Ordering::Relaxed);
+            refresh();
+            if connected_at.elapsed() >= OFFLINE_POLL {
                 delay = Duration::from_secs(1);
             }
         }

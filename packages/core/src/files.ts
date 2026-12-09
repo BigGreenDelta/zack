@@ -1,11 +1,13 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "./areas.ts";
 import { writeTransaction } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { forbidden, found, validation } from "./errors.ts";
+import { found, validation } from "./errors.ts";
 import { Audit } from "./events.ts";
 import type { OpContext, RunContext } from "./ops/define.ts";
 import { stamp } from "./ops/fields.ts";
+import { currentWriter } from "./ops/people.ts";
 import { isTimeOwner } from "./time/access.ts";
 
 export const maxFileSize = 10 * 1024 * 1024;
@@ -28,11 +30,7 @@ export async function storeFile(
   input: { name: string; mime: string; data: Buffer },
 ) {
   const result = await writeTransaction(ctx.db, async (db) => {
-    const current = await db.query.actor.findFirst({
-      where: eq(s.actor.id, ctx.actor.id),
-    });
-    if (!current || current.disabledAt)
-      forbidden("This actor is disabled or no longer exists.");
+    await currentWriter(ctx, db, "file upload", "write");
     const audit = new Audit(db, {
       actorId: ctx.actor.id,
       via: ctx.via,
@@ -52,6 +50,20 @@ export async function getFile(ctx: OpContext, id: string) {
     .select()
     .from(s.file)
     .where(and(eq(s.file.id, id), isNull(s.file.deletedAt)));
+  if (file && !(await isAreaOn(ctx.db, "time"))) {
+    const [exported] = await ctx.db
+      .select({ id: s.event.id })
+      .from(s.event)
+      .where(
+        and(
+          eq(s.event.op, "time.export"),
+          eq(s.event.entity, "file"),
+          eq(s.event.entityId, id),
+        ),
+      )
+      .limit(1);
+    if (exported) throw areaDisabled("time");
+  }
   return found(
     file?.ownerOnly && !(await isTimeOwner(ctx)) ? undefined : file,
     "File",

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 const RUN_WAKE: WakeKey = WakeKey::new(5);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Title,
     Body,
@@ -46,11 +46,19 @@ pub struct Extra {
     pub menu: bool,
     pub answers: Option<Editor<Vec<TextEdit>>>,
     pub due: Option<Editor<TextEdit>>,
+    /// The date field sets the planned day (`todo.plan`), not the due date.
+    pub due_plan: bool,
     pub link: Option<LinkSearch>,
     pub author: Option<String>,
     pub history: Option<api::Result<Vec<HistoryEvent>>>,
     pub runs: Option<api::Result<Vec<Run>>>,
     pub detail_error: Option<String>,
+    /// The run whose retained output is open, and that output once loaded.
+    pub run_output: Option<(String, Option<api::Result<String>>)>,
+    /// The answer being typed for a run that waits for one.
+    pub run_answer: Option<(String, TextEdit)>,
+    /// The machine and harness choice for "Soll es ein Agent lösen?".
+    pub picking: bool,
 }
 
 pub struct Editor<T> {
@@ -64,6 +72,10 @@ impl<T> Editor<T> {
             id: DraftId::default(),
             value,
         }
+    }
+
+    pub(crate) fn id(&self) -> DraftId {
+        self.id
     }
 }
 
@@ -140,6 +152,12 @@ pub enum Write {
     },
     CancelRun(String),
     Revert(String),
+    /// `worker.assign`: the default, or a chosen machine and harness.
+    Assign { task: u32, selection: Option<Value> },
+    /// `run.resume` with the person's answer.
+    Resume { id: String, answer: String },
+    /// `run.acknowledge`: the person checked what an uncertain run left.
+    Acknowledge { task: u32, run: String },
 }
 
 impl Write {
@@ -159,6 +177,17 @@ impl Write {
                 json!({ "id": task, "to": other, "kind": kind }),
             ),
             Self::CancelRun(id) => ("run.cancel", json!({ "id": id })),
+            Self::Assign { task, selection } => (
+                "worker.assign",
+                match selection {
+                    Some(selection) => json!({ "task": task, "selection": selection }),
+                    None => json!({ "task": task }),
+                },
+            ),
+            Self::Resume { id, answer } => ("run.resume", json!({ "id": id, "answer": answer })),
+            Self::Acknowledge { task, run } => {
+                ("run.acknowledge", json!({ "task": task, "uncertainRunId": run }))
+            }
             Self::Revert(id) => ("history.revert", json!({ "id": id })),
         }
     }
@@ -178,6 +207,14 @@ pub struct Run {
     pub cancel_requested_at: Option<String>,
     pub evidence: Option<String>,
     pub url: Option<String>,
+    #[serde(default)]
+    pub awaiting_answer: bool,
+    #[serde(default)]
+    pub has_output: bool,
+    #[serde(default)]
+    pub final_message: Option<String>,
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 impl State {
@@ -249,21 +286,10 @@ impl State {
         let Some(field) = &panel.extra.due else {
             return;
         };
-        let date = field.value.text.trim();
-        let value = if date.is_empty() {
-            None
-        } else if let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-            Some(date.to_string())
-        } else {
-            self.error = Some("Gib ein gültiges Datum ein (JJJJ-MM-TT).".into());
-            return;
-        };
         let num = panel.task.num;
-        self.submit(
-            Edit::Panel(Write::Update(num, json!({ "dueOn": value }))),
-            Submitted::PanelEdit(num, Revision::Due(field.id, field.value.text.clone())),
-            tx,
-        );
+        let target = if panel.extra.due_plan { api::DateTarget::Plan(num) } else { api::DateTarget::Due(num) };
+        let text = field.value.text.clone();
+        self.date_field(target, &text, tx);
     }
 
     pub fn panel_answers(&mut self, tx: &mut Tx) {
@@ -345,11 +371,19 @@ impl State {
             .as_ref()
             .map(|panel| Some(panel.task.num))
             .or_else(|| self.model.data.is_some().then_some(None));
-        if let Some(task) = target {
+        if let Some(task) = target.filter(|_| self.area_on("runner")) {
             if clock >= self.next_runs || Some(task) != self.run_target {
                 self.next_runs = clock + 30.0;
                 self.run_target = Some(task);
                 self.load(Page::Runs(task));
+                if task.is_some() {
+                    // The dispatch in the panel needs the machines and the default.
+                    self.load(Page::Agents(api::agents::AgentsPage::Workers));
+                    self.load(Page::Agents(api::agents::AgentsPage::Defaults));
+                    if let Some(id) = self.panel.as_ref().and_then(|p| p.extra.run_output.as_ref()).map(|(id, _)| id.clone()) {
+                        self.load(Page::Agents(api::agents::AgentsPage::RunOutput(id)));
+                    }
+                }
                 changed = true;
             }
             tx.wake_at_key(RUN_WAKE, self.next_runs);
@@ -399,7 +433,10 @@ impl State {
             if let Some(panel) = &mut self.panel {
                 let mut field = TextEdit::default();
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
+                // Selected, so typed words replace the day instead of trailing it.
+                field.set_selection(0, field.text.len());
                 panel.extra.due = Some(Editor::new(field));
+                panel.extra.due_plan = false;
                 tx.focus("panel-due-input", true);
             }
             return;

@@ -5,12 +5,14 @@ export type ManifestEntry = {
   name: string;
   summary: string;
   kind: OpKind;
+  mcp?: "default" | "code-only";
   input: z.core.JSONSchema.JSONSchema;
   cli: { positional?: string[] };
 };
 export type ErrorCode =
   | "unauthorized"
   | "forbidden"
+  | "area_disabled"
   | "not_found"
   | "conflict"
   | "validation"
@@ -32,4 +34,6 @@ export type LiveEvent = {
   taskId?: string;
   accessChanged?: boolean;
   runId?: string;
+  /** Only these actors may receive the event (fixed when it was written: a meeting's owner). */
+  audience?: string[];
 };

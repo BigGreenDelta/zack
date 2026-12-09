@@ -68,12 +68,14 @@ impl Column {
                 Status::Draft => "4",
                 Status::Done => "5",
                 Status::Trash => "6",
+                Status::Unknown => "7",
             }
             .into(),
             Self::Priority => match task.priority {
                 api::Priority::High => "0",
                 api::Priority::Mid => "1",
                 api::Priority::Low => "2",
+                api::Priority::Unknown => "3",
             }
             .into(),
             Self::Weight => match task.weight.as_deref() {
@@ -257,7 +259,9 @@ impl State {
 
     fn select_board(lists: &mut Lists, task: &Task, tx: &mut Tx) {
         lists.board_selected = Some(task.num);
-        tx.scroll_into_view(format!("board-{}", task.id));
+        let key = format!("board-{}", task.id);
+        tx.scroll_into_view(key.clone());
+        tx.focus_when_shown(key, true);
     }
 
     pub fn task_picker_key(&mut self, event: &KeyEvent, task: &Task) -> bool {
@@ -272,6 +276,7 @@ impl State {
             }
             "p" => Pick::Priority(task.clone()),
             "#" => Pick::Project(task.clone()),
+            "d" if crate::plan::plannable(task) => Pick::Plan(task.clone()),
             _ => return false,
         };
         self.picker = Some(Picker { pick, selected: 0 });

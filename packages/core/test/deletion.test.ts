@@ -178,7 +178,12 @@ it("protects invoiced time, cascades dependencies, leaves other projects alone, 
     billable: true,
     description: "Billed",
   });
-  await op("time.invoice", { ids: [entry.id], ref: "INVOICE-DELETE" });
+  const { revision } = await op("time.invoice_draft", { ids: [entry.id] });
+  await op("time.invoice", {
+    ids: [entry.id],
+    ref: "INVOICE-DELETE",
+    revision,
+  });
   const input = { slug: "cascade", content: "delete" as const };
   await expect(op("project.delete", input)).rejects.toMatchObject({
     code: "conflict",
@@ -276,8 +281,8 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
     weight: "big",
     title: "Pending approval",
   });
-  await op("task.status", { id: review.num, status: "done" });
-  expect(await op("inbox.list", {})).toContainEqual(
+  await op("task.status", { id: review.num, status: "review" });
+  expect(await op("inbox.list", { includeAllKinds: true })).toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );
   const trash = await op("task.create", {
@@ -315,7 +320,7 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
   expect(await op("comment.list", { id: finished.num })).toMatchObject([
     { authorName: "Former Name", authorRemovedAt: expect.any(String) },
   ]);
-  expect(await op("inbox.list", {})).not.toContainEqual(
+  expect(await op("inbox.list", { includeAllKinds: true })).not.toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );
   expect(await op("task.get", { id: review.num })).toMatchObject({
@@ -407,6 +412,7 @@ it("protects client detachment, supports undo, and forbids project and client de
   await op("request.answer", { id: approval.id, verdict: "yes" });
   const otherDraft = await callOp(ctx(agent), "task.create", {
     title: draft.title,
+    notDuplicateOf: [draft.num],
   });
   for (const input of [
     { id: otherDraft.num },

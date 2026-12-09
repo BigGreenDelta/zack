@@ -13,13 +13,25 @@ pub enum Screen {
     Verlauf,
     Wiki,
     Agents,
+    Keys,
     Projects,
+    Zeit,
     Asse,
 }
 
 impl Screen {
-    pub const NAV: [Screen; 4] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog];
-    pub const MORE: [Screen; 7] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects, Screen::Asse];
+    pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
+    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Asse];
+
+    pub fn area(self) -> Option<&'static str> {
+        match self {
+            Self::Wiki => Some("wiki"),
+            Self::Zeit => Some("time"),
+            Self::Keys => Some("keys"),
+            Self::Asse => Some("asse"),
+            _ => None,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,7 +45,9 @@ impl Screen {
             Self::Verlauf => "Verlauf",
             Self::Wiki => "Wiki",
             Self::Agents => "Agents",
+            Self::Keys => "Schlüssel",
             Self::Projects => "Projekte",
+            Self::Zeit => "Zeit",
             Self::Asse => "Asse",
         }
     }
@@ -50,7 +64,9 @@ impl Screen {
             Self::Verlauf => "verlauf",
             Self::Wiki => "wiki",
             Self::Agents => "agents",
+            Self::Keys => "schluessel",
             Self::Projects => "projekte",
+            Self::Zeit => "zeit",
             Self::Asse => "asse",
         }
     }
@@ -68,7 +84,9 @@ impl Screen {
             Self::Verlauf => "/verlauf",
             Self::Wiki => "/wiki",
             Self::Agents => "/agents",
+            Self::Keys => "/schluessel",
             Self::Projects => "/projekte",
+            Self::Zeit => "/zeit",
             Self::Asse => "/asse",
         }
     }
@@ -113,6 +131,8 @@ pub struct Model {
     pub graph: bool,
     /// Inbox cards put back with "Später", in the order they were skipped.
     pub skipped: Vec<String>,
+    /// The pile's order as last shown, so a refresh never reorders the cards a person sees.
+    pub pile_order: Vec<String>,
     pub table: bool,
     pub sort: Option<(crate::list_tools::Column, bool)>,
     pub all_done: Vec<Task>,
@@ -242,21 +262,83 @@ impl Model {
         self.screen.lists_tasks() && !(self.screen == Screen::Alle && self.board)
     }
 
+    /// The pile: the cards the server says wait for this person (`role`), in the order a person
+    /// is working in (`pile_order`), cards that arrived since behind them in the shared order,
+    /// skipped cards at the back. A submitted week is drawn by the time area above the pile.
     pub fn inbox(&self) -> Vec<&InboxItem> {
         let Some(data) = &self.data else {
             return Vec::new();
         };
+        let place = |item: &InboxItem| {
+            self.pile_order.iter().position(|id| *id == item.id).unwrap_or(usize::MAX)
+        };
+        let pile = |item: &&InboxItem| !item.is_record() && !item.kind.is_time_kind();
         let mut cards: Vec<_> = data
             .inbox
             .iter()
+            .filter(pile)
             .filter(|item| !self.skipped.contains(&item.id))
             .collect();
+        cards.sort_by(|a, b| {
+            place(a).cmp(&place(b)).then_with(|| crate::requests::compare(a, b, data))
+        });
         cards.extend(
             self.skipped
                 .iter()
-                .filter_map(|id| data.inbox.iter().find(|item| &item.id == id)),
+                .filter_map(|id| data.inbox.iter().filter(pile).find(|item| &item.id == id)),
         );
         cards
+    }
+
+    /// Harvests, one row each under Notiert ("N Vorschläge aus der Ernte"): the source and its
+    /// noted drafts, as the web's `batch`. Records, never in the pile or the count.
+    pub fn harvests(&self) -> Vec<(String, Vec<&InboxItem>)> {
+        let Some(data) = &self.data else { return Vec::new() };
+        let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
+        for item in data.inbox.iter().filter(|item| item.is_record()) {
+            let Some(source) = crate::requests::harvest(item) else { continue };
+            match rows.iter_mut().find(|(s, _)| s == source) {
+                Some((_, items)) => items.push(item),
+                None => rows.push((source.to_string(), vec![item])),
+            }
+        }
+        rows
+    }
+
+    /// How many cards wait for the person: what the rail, the Dock badge and the header count.
+    /// The server's answer for every row (`waitingCards` in `inbox-cards.ts`): the cards whose
+    /// role is `blocker`, a submitted week included, exactly what the web, push and `prime` count.
+    pub fn waiting(&self) -> usize {
+        self.data.as_ref().map_or(0, |data| data.inbox.iter().filter(|item| !item.is_record()).count())
+    }
+
+    /// What blocks nobody ("Notiert"): grouped by sender, then project, oldest first. Time
+    /// records are listed by the time area, harvests as one row each.
+    pub fn records(&self) -> Vec<&InboxItem> {
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
+        let mut records: Vec<_> = data
+            .inbox
+            .iter()
+            .filter(|item| {
+                item.is_record() && !item.kind.is_time_kind() && crate::requests::harvest(item).is_none()
+            })
+            .collect();
+        records.sort_by(|a, b| {
+            let group = |item: &InboxItem| {
+                (
+                    crate::requests::sender(item, data).name().to_string(),
+                    item.task.as_ref().and_then(|t| t.project.clone()).unwrap_or_default(),
+                )
+            };
+            group(a).cmp(&group(b)).then_with(|| a.created_at.cmp(&b.created_at)).then_with(|| a.id.cmp(&b.id))
+        });
+        records
+    }
+
+    pub fn unskip(&mut self, id: &str) {
+        self.skipped.retain(|other| other != id);
     }
 
     pub fn skip(&mut self, id: &str) {
@@ -305,9 +387,32 @@ impl Model {
                 }
             }
         }
+        // A burst keeps the key it was first seen with while its drafts are taken (the server
+        // anchors a stream on its oldest draft), so it never jumps in the pile.
+        if let Some(previous) = &self.data {
+            for card in snapshot.inbox.iter_mut().filter(|card| card.is_burst()) {
+                if let Some(old) = previous.inbox.iter().find(|old| {
+                    old.is_burst() && old.rows.iter().any(|row| card.rows.iter().any(|new| new.id == row.id))
+                }) {
+                    card.id.clone_from(&old.id);
+                }
+            }
+        }
         self.skipped
             .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
         self.restore(Some(snapshot));
+        // Nothing moves under the hands: cards keep their place, new ones join the end. A card
+        // that left keeps its place too, so one brought back by undo is on top again.
+        let fresh: Vec<String> = self
+            .inbox()
+            .iter()
+            .map(|item| item.id.clone())
+            .filter(|id| !self.pile_order.contains(id))
+            .collect();
+        self.pile_order.extend(fresh);
+        if self.pile_order.len() > 2000 {
+            self.pile_order.drain(..self.pile_order.len() - 2000);
+        }
     }
 
     /// Swaps the data (a rollback, say) and keeps the selected task selected by id.
@@ -361,11 +466,32 @@ impl Model {
         }
         self.skipped.retain(|other| other != id);
     }
-}
 
-/// Whether "Später" only moves the card to the back (nothing changes on the server).
-pub fn skips(item: &InboxItem) -> bool {
-    !matches!(item.kind, InboxKind::Assigned | InboxKind::Answer) || item.task.is_none()
+    /// A digest line settled in place: it shows as done at once, and the digest leaves the
+    /// pile when no line is open any more (the server says so on the next refresh).
+    pub fn settle_digest_line(&mut self, row: &str, line: &str) {
+        let Some(data) = &mut self.data else { return };
+        if let Some(digest) = data.inbox.iter_mut().find(|item| item.id == row).and_then(|item| item.digest.as_mut()) {
+            if let Some(line) = digest.lines.iter_mut().find(|l| l.id == line) {
+                line.resolved = true;
+            }
+        }
+    }
+
+    /// Some drafts of a burst were decided: they leave the card, which stays with the rest
+    /// (and leaves when none is left).
+    pub fn remove_rows(&mut self, card: &str, rows: &[String]) {
+        let Some(data) = &mut self.data else { return };
+        if let Some(item) = data.inbox.iter_mut().find(|item| item.id == card) {
+            item.rows.retain(|row| !rows.contains(&row.id));
+            if let Some(first) = item.rows.first().cloned() {
+                item.task = first.task;
+                item.from = first.from;
+                return;
+            }
+        }
+        self.remove_card(card);
+    }
 }
 
 pub fn eyebrow(kind: InboxKind) -> &'static str {
@@ -377,39 +503,18 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Expiry => "Backlog",
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::TimeSubmitted => "Woche freigeben",
+        InboxKind::TimeRejected => "Woche zurückgegeben",
+        InboxKind::TimeReminder => "Timer-Erinnerung",
+        InboxKind::TimeRunaway => "Timer läuft zu lange",
+        InboxKind::TimeBudget => "Projektbudget",
+        InboxKind::Unknown => "Hinweis",
+        InboxKind::Request => "Anfrage",
+        InboxKind::MemoryDigest => "Gedächtnis",
+        InboxKind::KeyEnded => "Schlüssel",
+        InboxKind::AgentConnected => "Neuer Agent",
+        InboxKind::Notice => "Hinweis",
     }
-}
-
-/// The button text for a card's action, or `None` when the card has no such action.
-pub fn inbox_label(item: &InboxItem, action: &InboxAction) -> Option<&'static str> {
-    use InboxAction::{Accept, Drop, Later, Pass};
-    use InboxKind::*;
-    if item.task.is_none() {
-        return matches!(action, Drop).then_some("Gelesen");
-    }
-    Some(match (item.kind, action) {
-        (_, Later) => "Später",
-        (Assigned | Answer, Accept) => "Annehmen",
-        (Assigned | Answer | Draft, Pass(_)) => "Weitergeben …",
-        (Assigned | Answer | Approval, Drop) => "Zurückgeben",
-        (Draft | Approval, Accept) => "Freigeben",
-        (Draft | Suggestion, Drop) => "Verwerfen",
-        (Expiry, Accept) => "Verlängern",
-        (Expiry, Drop) => "Weg damit",
-        (Suggestion, Accept) => "Übernehmen",
-        (Mention, Accept) => "Öffnen",
-        (Mention, Drop) => "Gelesen",
-        (Answer, InboxAction::Answer(index))
-            if item
-                .task
-                .as_ref()
-                .and_then(|task| task.options.as_ref())
-                .is_some_and(|options| *index < options.len()) =>
-        {
-            "Antworten"
-        }
-        _ => return None,
-    })
 }
 
 /// The status a card's action moves its task to, for the optimistic update.
@@ -500,6 +605,14 @@ mod tests {
             patch: None,
             created_at: None,
             also: Vec::new(),
+            title: None,
+            time_week_id: None,
+            week: None,
+            week_actor: None,
+            week_note: None,
+            time_entry_id: None,
+            request: None,
+            ..Default::default()
         };
         let mut model = Model::default();
         let mut data = snapshot(vec![]);

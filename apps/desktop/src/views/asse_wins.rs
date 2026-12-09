@@ -329,7 +329,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                         "Was hat geklappt?",
                         "Ein Satz, der bleibt",
                     )
-                    .max_len(400)
+                    .max_len(crate::text_limits::WIN_SENTENCE)
                     .on_edit(|s: &mut State| &mut s.asse.win_capture.as_mut().unwrap().sentence)
                     .on_submit(State::save_win_form),
                 ),
@@ -492,7 +492,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim("asse-win-overlay", look).child(
+    super::sheets::scrim("asse-win-overlay").child(
         col()
             .pin(Some(0.0), Some(80.0), Some(0.0), None)
             .items_center()

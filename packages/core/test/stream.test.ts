@@ -152,3 +152,34 @@ it("closes streams at revalidation after token revocation, disablement, or sessi
     await close();
   }
 }, 30_000);
+
+it("streams pin events only to the person who pinned", async () => {
+  const { db, close } = await createTestDb();
+  const bus = new EventBus();
+  runtime.get.mockResolvedValue({ db, bus });
+  const [actor] = await db
+    .insert(schema.actor)
+    .values({ handle: "pin-reader", name: "Reader", kind: "human" })
+    .returning();
+  runtime.session.mockResolvedValue({ actor });
+  const controller = new AbortController();
+  try {
+    const response = await stream(
+      new Request("http://localhost:4310/api/v1/stream", {
+        signal: controller.signal,
+      }),
+    );
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing stream body");
+    await reader.read();
+    const pin = { entity: "doc_pin", id: actor.id, op: "doc.pin" };
+    const own = { ...pin, actorId: actor.id };
+    bus.publish([{ ...pin, actorId: "someone-else" }, own]);
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+      `data: ${JSON.stringify(own)}\n\n`,
+    );
+  } finally {
+    controller.abort();
+    await close();
+  }
+}, 30_000);

@@ -1,5 +1,6 @@
 import { and, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
 import { z } from "zod";
+import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { validation } from "../errors.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
@@ -229,6 +230,8 @@ export async function buildReport(
       );
     }
   }
+  if (includeAgentRuns && !(await isAreaOn(ctx.db, "runner")))
+    throw areaDisabled("runner");
   const agentRuns = includeAgentRuns
     ? await addAgentRuns(ctx, root, bounds, groups, filters)
     : undefined;

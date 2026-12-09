@@ -50,6 +50,10 @@ function matches(
   if (filter.priority && row.priority !== filter.priority) return false;
   if (filter.weight && row.weight !== filter.weight) return false;
   if (filter.tag && !row.tags.includes(filter.tag)) return false;
+  if (filter.blocked !== undefined && Boolean(row.blocker) !== filter.blocked)
+    return false;
+  if (filter.creatorKind && row.creatorKind !== filter.creatorKind)
+    return false;
   return true;
 }
 
@@ -63,10 +67,16 @@ export type TaskPatch = Partial<
     | "project"
     | "side"
     | "dueOn"
+    | "plannedOn"
+    | "expiresAt"
     | "blocker"
     | "title"
   >
-> & { body?: string | null; answer?: string | null };
+> & {
+  body?: string | null;
+  answer?: string | null;
+  selections?: string[] | null;
+};
 
 /**
  * Applies a patch to every cached copy of a task: lists drop it when it no

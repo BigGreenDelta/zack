@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as ARouteImport } from './routes/a'
 import { Route as DesktopAppRouteImport } from './routes/desktop-app'
 import { Route as InstallAppDotps1RouteImport } from './routes/install-app[.]ps1'
 import { Route as InstallAppDotshRouteImport } from './routes/install-app[.]sh'
@@ -18,7 +19,13 @@ import { Route as InstallDotshRouteImport } from './routes/install[.]sh'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as MeetingsSetupDotmdRouteImport } from './routes/meetings-setup[.]md'
 import { Route as SetupDotmdRouteImport } from './routes/setup[.]md'
+import { Route as SlackManifestDotyamlRouteImport } from './routes/slack-manifest[.]yaml'
+import { Route as VerbindenRouteImport } from './routes/verbinden'
+import { Route as WillkommenRouteImport } from './routes/willkommen'
+import { Route as DotwellKnownOauthAuthorizationServerRouteImport } from './routes/[.]well-known.oauth-authorization-server'
+import { Route as DotwellKnownOauthProtectedResourceRouteImport } from './routes/[.]well-known.oauth-protected-resource'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppSplatRouteImport } from './routes/_app/$'
 import { Route as AppAgentsRouteImport } from './routes/_app/agents'
@@ -27,16 +34,25 @@ import { Route as AppAsseRouteImport } from './routes/_app/asse'
 import { Route as AppBacklogRouteImport } from './routes/_app/backlog'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppPinnwandRouteImport } from './routes/_app/pinnwand'
+import { Route as AppSchluesselRouteImport } from './routes/_app/schluessel'
 import { Route as AppStyleguideRouteImport } from './routes/_app/styleguide'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppVerlaufRouteImport } from './routes/_app/verlauf'
 import { Route as AppZeitRouteImport } from './routes/_app/zeit'
+import { Route as AStartRouteImport } from './routes/a.$start'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as CliArtifactRouteImport } from './routes/cli.$artifact'
+import { Route as LoginLinkRouteImport } from './routes/login_.link'
 import { Route as McpCodeRouteImport } from './routes/mcp.code'
 import { Route as McpReadonlyRouteImport } from './routes/mcp.readonly'
+import { Route as SetupPageRouteImport } from './routes/setup/$page'
+import { Route as SkillsSplatRouteImport } from './routes/skills.$'
+import { Route as DotwellKnownOauthAuthorizationServerSplatRouteImport } from './routes/[.]well-known.oauth-authorization-server.$'
+import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known.oauth-protected-resource.$'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
+import { Route as AppMeetingsIndexRouteImport } from './routes/_app/meetings.index'
+import { Route as AppMeetingsIdRouteImport } from './routes/_app/meetings.$id'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
 import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
 import { Route as AppWikiIndexRouteImport } from './routes/_app/wiki.index'
@@ -50,6 +66,7 @@ import { Route as ApiV1FilesRouteImport } from './routes/api/v1/files'
 import { Route as ApiV1OnboardingDotpromptRouteImport } from './routes/api.v1.onboarding[.]prompt'
 import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
 import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
+import { Route as ApiV1PairRouteImport } from './routes/api/v1/pair'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
@@ -58,6 +75,11 @@ import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ARoute = ARouteImport.update({
+  id: '/a',
+  path: '/a',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DesktopAppRoute = DesktopAppRouteImport.update({
@@ -100,11 +122,43 @@ const McpRoute = McpRouteImport.update({
   path: '/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MeetingsSetupDotmdRoute = MeetingsSetupDotmdRouteImport.update({
+  id: '/meetings-setup.md',
+  path: '/meetings-setup.md',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SetupDotmdRoute = SetupDotmdRouteImport.update({
   id: '/setup.md',
   path: '/setup.md',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SlackManifestDotyamlRoute = SlackManifestDotyamlRouteImport.update({
+  id: '/slack-manifest.yaml',
+  path: '/slack-manifest.yaml',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VerbindenRoute = VerbindenRouteImport.update({
+  id: '/verbinden',
+  path: '/verbinden',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WillkommenRoute = WillkommenRouteImport.update({
+  id: '/willkommen',
+  path: '/willkommen',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DotwellKnownOauthAuthorizationServerRoute =
+  DotwellKnownOauthAuthorizationServerRouteImport.update({
+    id: '/.well-known/oauth-authorization-server',
+    path: '/.well-known/oauth-authorization-server',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const DotwellKnownOauthProtectedResourceRoute =
+  DotwellKnownOauthProtectedResourceRouteImport.update({
+    id: '/.well-known/oauth-protected-resource',
+    path: '/.well-known/oauth-protected-resource',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -145,6 +199,11 @@ const AppPinnwandRoute = AppPinnwandRouteImport.update({
   path: '/pinnwand',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSchluesselRoute = AppSchluesselRouteImport.update({
+  id: '/schluessel',
+  path: '/schluessel',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppStyleguideRoute = AppStyleguideRouteImport.update({
   id: '/styleguide',
   path: '/styleguide',
@@ -165,6 +224,11 @@ const AppZeitRoute = AppZeitRouteImport.update({
   path: '/zeit',
   getParentRoute: () => AppRoute,
 } as any)
+const AStartRoute = AStartRouteImport.update({
+  id: '/$start',
+  path: '/$start',
+  getParentRoute: () => ARoute,
+} as any)
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
@@ -173,6 +237,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
 const CliArtifactRoute = CliArtifactRouteImport.update({
   id: '/cli/$artifact',
   path: '/cli/$artifact',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginLinkRoute = LoginLinkRouteImport.update({
+  id: '/login_/link',
+  path: '/login/link',
   getParentRoute: () => rootRouteImport,
 } as any)
 const McpCodeRoute = McpCodeRouteImport.update({
@@ -185,6 +254,28 @@ const McpReadonlyRoute = McpReadonlyRouteImport.update({
   path: '/readonly',
   getParentRoute: () => McpRoute,
 } as any)
+const SetupPageRoute = SetupPageRouteImport.update({
+  id: '/setup/$page',
+  path: '/setup/$page',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SkillsSplatRoute = SkillsSplatRouteImport.update({
+  id: '/skills/$',
+  path: '/skills/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DotwellKnownOauthAuthorizationServerSplatRoute =
+  DotwellKnownOauthAuthorizationServerSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => DotwellKnownOauthAuthorizationServerRoute,
+  } as any)
+const DotwellKnownOauthProtectedResourceSplatRoute =
+  DotwellKnownOauthProtectedResourceSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => DotwellKnownOauthProtectedResourceRoute,
+  } as any)
 const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
   id: '/ideen/',
   path: '/ideen/',
@@ -193,6 +284,16 @@ const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
 const AppIdeenRefRoute = AppIdeenRefRouteImport.update({
   id: '/ideen/$ref',
   path: '/ideen/$ref',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMeetingsIndexRoute = AppMeetingsIndexRouteImport.update({
+  id: '/meetings/',
+  path: '/meetings/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMeetingsIdRoute = AppMeetingsIdRouteImport.update({
+  id: '/meetings/$id',
+  path: '/meetings/$id',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProjekteIndexRoute = AppProjekteIndexRouteImport.update({
@@ -261,6 +362,11 @@ const ApiV1OpsRoute = ApiV1OpsRouteImport.update({
   path: '/api/v1/ops',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1PairRoute = ApiV1PairRouteImport.update({
+  id: '/api/v1/pair',
+  path: '/api/v1/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   id: '/api/v1/stream',
   path: '/api/v1/stream',
@@ -289,6 +395,7 @@ const ApiV1OpNameRoute = ApiV1OpNameRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -297,7 +404,13 @@ export interface FileRoutesByFullPath {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
+  '/verbinden': typeof VerbindenRoute
+  '/willkommen': typeof WillkommenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -305,15 +418,23 @@ export interface FileRoutesByFullPath {
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
+  '/schluessel': typeof AppSchluesselRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
+  '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -325,16 +446,19 @@ export interface FileRoutesByFullPath {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen/': typeof AppIdeenIndexRoute
+  '/meetings/': typeof AppMeetingsIndexRoute
   '/projekte/': typeof AppProjekteIndexRoute
   '/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
   '/api/v1/op/$name': typeof ApiV1OpNameRoute
 }
 export interface FileRoutesByTo {
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -343,7 +467,13 @@ export interface FileRoutesByTo {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
+  '/verbinden': typeof VerbindenRoute
+  '/willkommen': typeof WillkommenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/$': typeof AppSplatRoute
   '/agents': typeof AppAgentsRoute
   '/alle': typeof AppAlleRoute
@@ -351,16 +481,24 @@ export interface FileRoutesByTo {
   '/backlog': typeof AppBacklogRoute
   '/inbox': typeof AppInboxRoute
   '/pinnwand': typeof AppPinnwandRoute
+  '/schluessel': typeof AppSchluesselRoute
   '/styleguide': typeof AppStyleguideRoute
   '/team': typeof AppTeamRoute
   '/verlauf': typeof AppVerlaufRoute
   '/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/': typeof AppIndexRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
+  '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -372,10 +510,12 @@ export interface FileRoutesByTo {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen': typeof AppIdeenIndexRoute
+  '/meetings': typeof AppMeetingsIndexRoute
   '/projekte': typeof AppProjekteIndexRoute
   '/wiki': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -384,6 +524,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/a': typeof ARouteWithChildren
   '/desktop-app': typeof DesktopAppRoute
   '/install-app.ps1': typeof InstallAppDotps1Route
   '/install-app.sh': typeof InstallAppDotshRoute
@@ -392,7 +533,13 @@ export interface FileRoutesById {
   '/llms.txt': typeof LlmsDottxtRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRouteWithChildren
+  '/meetings-setup.md': typeof MeetingsSetupDotmdRoute
   '/setup.md': typeof SetupDotmdRoute
+  '/slack-manifest.yaml': typeof SlackManifestDotyamlRoute
+  '/verbinden': typeof VerbindenRoute
+  '/willkommen': typeof WillkommenRoute
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/_app/$': typeof AppSplatRoute
   '/_app/agents': typeof AppAgentsRoute
   '/_app/alle': typeof AppAlleRoute
@@ -400,16 +547,24 @@ export interface FileRoutesById {
   '/_app/backlog': typeof AppBacklogRoute
   '/_app/inbox': typeof AppInboxRoute
   '/_app/pinnwand': typeof AppPinnwandRoute
+  '/_app/schluessel': typeof AppSchluesselRoute
   '/_app/styleguide': typeof AppStyleguideRoute
   '/_app/team': typeof AppTeamRoute
   '/_app/verlauf': typeof AppVerlaufRoute
   '/_app/zeit': typeof AppZeitRoute
+  '/a/$start': typeof AStartRoute
   '/api/health': typeof ApiHealthRoute
   '/cli/$artifact': typeof CliArtifactRoute
+  '/login_/link': typeof LoginLinkRoute
   '/mcp/code': typeof McpCodeRoute
   '/mcp/readonly': typeof McpReadonlyRoute
+  '/setup/$page': typeof SetupPageRoute
+  '/skills/$': typeof SkillsSplatRoute
   '/_app/': typeof AppIndexRoute
+  '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
+  '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
+  '/_app/meetings/$id': typeof AppMeetingsIdRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
   '/_app/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -421,10 +576,12 @@ export interface FileRoutesById {
   '/api/v1/onboarding.prompt': typeof ApiV1OnboardingDotpromptRoute
   '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/api/v1/ops': typeof ApiV1OpsRoute
+  '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/_app/ideen/': typeof AppIdeenIndexRoute
+  '/_app/meetings/': typeof AppMeetingsIndexRoute
   '/_app/projekte/': typeof AppProjekteIndexRoute
   '/_app/wiki/': typeof AppWikiIndexRoute
   '/api/v1/files/$id': typeof ApiV1FilesIdRoute
@@ -434,6 +591,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -442,7 +600,13 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
+    | '/slack-manifest.yaml'
+    | '/verbinden'
+    | '/willkommen'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/$'
     | '/agents'
     | '/alle'
@@ -450,15 +614,23 @@ export interface FileRouteTypes {
     | '/backlog'
     | '/inbox'
     | '/pinnwand'
+    | '/schluessel'
     | '/styleguide'
     | '/team'
     | '/verlauf'
     | '/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
+    | '/skills/$'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
+    | '/meetings/$id'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -470,16 +642,19 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen/'
+    | '/meetings/'
     | '/projekte/'
     | '/wiki/'
     | '/api/v1/files/$id'
     | '/api/v1/op/$name'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -488,7 +663,13 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
+    | '/slack-manifest.yaml'
+    | '/verbinden'
+    | '/willkommen'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/$'
     | '/agents'
     | '/alle'
@@ -496,16 +677,24 @@ export interface FileRouteTypes {
     | '/backlog'
     | '/inbox'
     | '/pinnwand'
+    | '/schluessel'
     | '/styleguide'
     | '/team'
     | '/verlauf'
     | '/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
+    | '/skills/$'
     | '/'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/ideen/$ref'
+    | '/meetings/$id'
     | '/projekte/$slug'
     | '/wiki/$slug'
     | '/api/auth/$'
@@ -517,10 +706,12 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/ideen'
+    | '/meetings'
     | '/projekte'
     | '/wiki'
     | '/api/v1/files/$id'
@@ -528,6 +719,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/a'
     | '/desktop-app'
     | '/install-app.ps1'
     | '/install-app.sh'
@@ -536,7 +728,13 @@ export interface FileRouteTypes {
     | '/llms.txt'
     | '/login'
     | '/mcp'
+    | '/meetings-setup.md'
     | '/setup.md'
+    | '/slack-manifest.yaml'
+    | '/verbinden'
+    | '/willkommen'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/_app/$'
     | '/_app/agents'
     | '/_app/alle'
@@ -544,16 +742,24 @@ export interface FileRouteTypes {
     | '/_app/backlog'
     | '/_app/inbox'
     | '/_app/pinnwand'
+    | '/_app/schluessel'
     | '/_app/styleguide'
     | '/_app/team'
     | '/_app/verlauf'
     | '/_app/zeit'
+    | '/a/$start'
     | '/api/health'
     | '/cli/$artifact'
+    | '/login_/link'
     | '/mcp/code'
     | '/mcp/readonly'
+    | '/setup/$page'
+    | '/skills/$'
     | '/_app/'
+    | '/.well-known/oauth-authorization-server/$'
+    | '/.well-known/oauth-protected-resource/$'
     | '/_app/ideen/$ref'
+    | '/_app/meetings/$id'
     | '/_app/projekte/$slug'
     | '/_app/wiki/$slug'
     | '/api/auth/$'
@@ -565,10 +771,12 @@ export interface FileRouteTypes {
     | '/api/v1/onboarding.prompt'
     | '/api/v1/openapi.json'
     | '/api/v1/ops'
+    | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
     | '/skills/zack/$'
     | '/_app/ideen/'
+    | '/_app/meetings/'
     | '/_app/projekte/'
     | '/_app/wiki/'
     | '/api/v1/files/$id'
@@ -577,6 +785,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  ARoute: typeof ARouteWithChildren
   DesktopAppRoute: typeof DesktopAppRoute
   InstallAppDotps1Route: typeof InstallAppDotps1Route
   InstallAppDotshRoute: typeof InstallAppDotshRoute
@@ -585,9 +794,18 @@ export interface RootRouteChildren {
   LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRouteWithChildren
+  MeetingsSetupDotmdRoute: typeof MeetingsSetupDotmdRoute
   SetupDotmdRoute: typeof SetupDotmdRoute
+  SlackManifestDotyamlRoute: typeof SlackManifestDotyamlRoute
+  VerbindenRoute: typeof VerbindenRoute
+  WillkommenRoute: typeof WillkommenRoute
+  DotwellKnownOauthAuthorizationServerRoute: typeof DotwellKnownOauthAuthorizationServerRouteWithChildren
+  DotwellKnownOauthProtectedResourceRoute: typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   ApiHealthRoute: typeof ApiHealthRoute
   CliArtifactRoute: typeof CliArtifactRoute
+  LoginLinkRoute: typeof LoginLinkRoute
+  SetupPageRoute: typeof SetupPageRoute
+  SkillsSplatRoute: typeof SkillsSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiSlackCommandsRoute: typeof ApiSlackCommandsRoute
   ApiSlackEventsRoute: typeof ApiSlackEventsRoute
@@ -597,6 +815,7 @@ export interface RootRouteChildren {
   ApiV1OnboardingDotpromptRoute: typeof ApiV1OnboardingDotpromptRoute
   ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
   ApiV1OpsRoute: typeof ApiV1OpsRoute
+  ApiV1PairRoute: typeof ApiV1PairRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
@@ -610,6 +829,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/a': {
+      id: '/a'
+      path: '/a'
+      fullPath: '/a'
+      preLoaderRoute: typeof ARouteImport
       parentRoute: typeof rootRouteImport
     }
     '/desktop-app': {
@@ -668,11 +894,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/meetings-setup.md': {
+      id: '/meetings-setup.md'
+      path: '/meetings-setup.md'
+      fullPath: '/meetings-setup.md'
+      preLoaderRoute: typeof MeetingsSetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/setup.md': {
       id: '/setup.md'
       path: '/setup.md'
       fullPath: '/setup.md'
       preLoaderRoute: typeof SetupDotmdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/slack-manifest.yaml': {
+      id: '/slack-manifest.yaml'
+      path: '/slack-manifest.yaml'
+      fullPath: '/slack-manifest.yaml'
+      preLoaderRoute: typeof SlackManifestDotyamlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/verbinden': {
+      id: '/verbinden'
+      path: '/verbinden'
+      fullPath: '/verbinden'
+      preLoaderRoute: typeof VerbindenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/willkommen': {
+      id: '/willkommen'
+      path: '/willkommen'
+      fullPath: '/willkommen'
+      preLoaderRoute: typeof WillkommenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-authorization-server': {
+      id: '/.well-known/oauth-authorization-server'
+      path: '/.well-known/oauth-authorization-server'
+      fullPath: '/.well-known/oauth-authorization-server'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-protected-resource': {
+      id: '/.well-known/oauth-protected-resource'
+      path: '/.well-known/oauth-protected-resource'
+      fullPath: '/.well-known/oauth-protected-resource'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/': {
@@ -731,6 +999,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPinnwandRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/schluessel': {
+      id: '/_app/schluessel'
+      path: '/schluessel'
+      fullPath: '/schluessel'
+      preLoaderRoute: typeof AppSchluesselRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/styleguide': {
       id: '/_app/styleguide'
       path: '/styleguide'
@@ -759,6 +1034,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppZeitRouteImport
       parentRoute: typeof AppRoute
     }
+    '/a/$start': {
+      id: '/a/$start'
+      path: '/$start'
+      fullPath: '/a/$start'
+      preLoaderRoute: typeof AStartRouteImport
+      parentRoute: typeof ARoute
+    }
     '/api/health': {
       id: '/api/health'
       path: '/api/health'
@@ -771,6 +1053,13 @@ declare module '@tanstack/react-router' {
       path: '/cli/$artifact'
       fullPath: '/cli/$artifact'
       preLoaderRoute: typeof CliArtifactRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login_/link': {
+      id: '/login_/link'
+      path: '/login/link'
+      fullPath: '/login/link'
+      preLoaderRoute: typeof LoginLinkRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mcp/code': {
@@ -787,6 +1076,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof McpReadonlyRouteImport
       parentRoute: typeof McpRoute
     }
+    '/setup/$page': {
+      id: '/setup/$page'
+      path: '/setup/$page'
+      fullPath: '/setup/$page'
+      preLoaderRoute: typeof SetupPageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/skills/$': {
+      id: '/skills/$'
+      path: '/skills/$'
+      fullPath: '/skills/$'
+      preLoaderRoute: typeof SkillsSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-authorization-server/$': {
+      id: '/.well-known/oauth-authorization-server/$'
+      path: '/$'
+      fullPath: '/.well-known/oauth-authorization-server/$'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerSplatRouteImport
+      parentRoute: typeof DotwellKnownOauthAuthorizationServerRoute
+    }
+    '/.well-known/oauth-protected-resource/$': {
+      id: '/.well-known/oauth-protected-resource/$'
+      path: '/$'
+      fullPath: '/.well-known/oauth-protected-resource/$'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceSplatRouteImport
+      parentRoute: typeof DotwellKnownOauthProtectedResourceRoute
+    }
     '/_app/ideen/': {
       id: '/_app/ideen/'
       path: '/ideen'
@@ -799,6 +1116,20 @@ declare module '@tanstack/react-router' {
       path: '/ideen/$ref'
       fullPath: '/ideen/$ref'
       preLoaderRoute: typeof AppIdeenRefRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/meetings/': {
+      id: '/_app/meetings/'
+      path: '/meetings'
+      fullPath: '/meetings/'
+      preLoaderRoute: typeof AppMeetingsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/meetings/$id': {
+      id: '/_app/meetings/$id'
+      path: '/meetings/$id'
+      fullPath: '/meetings/$id'
+      preLoaderRoute: typeof AppMeetingsIdRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/projekte/': {
@@ -892,6 +1223,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1OpsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/pair': {
+      id: '/api/v1/pair'
+      path: '/api/v1/pair'
+      fullPath: '/api/v1/pair'
+      preLoaderRoute: typeof ApiV1PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/stream': {
       id: '/api/v1/stream'
       path: '/api/v1/stream'
@@ -938,15 +1276,18 @@ interface AppRouteChildren {
   AppBacklogRoute: typeof AppBacklogRoute
   AppInboxRoute: typeof AppInboxRoute
   AppPinnwandRoute: typeof AppPinnwandRoute
+  AppSchluesselRoute: typeof AppSchluesselRoute
   AppStyleguideRoute: typeof AppStyleguideRoute
   AppTeamRoute: typeof AppTeamRoute
   AppVerlaufRoute: typeof AppVerlaufRoute
   AppZeitRoute: typeof AppZeitRoute
   AppIndexRoute: typeof AppIndexRoute
   AppIdeenRefRoute: typeof AppIdeenRefRoute
+  AppMeetingsIdRoute: typeof AppMeetingsIdRoute
   AppProjekteSlugRoute: typeof AppProjekteSlugRoute
   AppWikiSlugRoute: typeof AppWikiSlugRoute
   AppIdeenIndexRoute: typeof AppIdeenIndexRoute
+  AppMeetingsIndexRoute: typeof AppMeetingsIndexRoute
   AppProjekteIndexRoute: typeof AppProjekteIndexRoute
   AppWikiIndexRoute: typeof AppWikiIndexRoute
 }
@@ -959,20 +1300,33 @@ const AppRouteChildren: AppRouteChildren = {
   AppBacklogRoute: AppBacklogRoute,
   AppInboxRoute: AppInboxRoute,
   AppPinnwandRoute: AppPinnwandRoute,
+  AppSchluesselRoute: AppSchluesselRoute,
   AppStyleguideRoute: AppStyleguideRoute,
   AppTeamRoute: AppTeamRoute,
   AppVerlaufRoute: AppVerlaufRoute,
   AppZeitRoute: AppZeitRoute,
   AppIndexRoute: AppIndexRoute,
   AppIdeenRefRoute: AppIdeenRefRoute,
+  AppMeetingsIdRoute: AppMeetingsIdRoute,
   AppProjekteSlugRoute: AppProjekteSlugRoute,
   AppWikiSlugRoute: AppWikiSlugRoute,
   AppIdeenIndexRoute: AppIdeenIndexRoute,
+  AppMeetingsIndexRoute: AppMeetingsIndexRoute,
   AppProjekteIndexRoute: AppProjekteIndexRoute,
   AppWikiIndexRoute: AppWikiIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
+interface ARouteChildren {
+  AStartRoute: typeof AStartRoute
+}
+
+const ARouteChildren: ARouteChildren = {
+  AStartRoute: AStartRoute,
+}
+
+const ARouteWithChildren = ARoute._addFileChildren(ARouteChildren)
 
 interface McpRouteChildren {
   McpCodeRoute: typeof McpCodeRoute
@@ -985,6 +1339,36 @@ const McpRouteChildren: McpRouteChildren = {
 }
 
 const McpRouteWithChildren = McpRoute._addFileChildren(McpRouteChildren)
+
+interface DotwellKnownOauthAuthorizationServerRouteChildren {
+  DotwellKnownOauthAuthorizationServerSplatRoute: typeof DotwellKnownOauthAuthorizationServerSplatRoute
+}
+
+const DotwellKnownOauthAuthorizationServerRouteChildren: DotwellKnownOauthAuthorizationServerRouteChildren =
+  {
+    DotwellKnownOauthAuthorizationServerSplatRoute:
+      DotwellKnownOauthAuthorizationServerSplatRoute,
+  }
+
+const DotwellKnownOauthAuthorizationServerRouteWithChildren =
+  DotwellKnownOauthAuthorizationServerRoute._addFileChildren(
+    DotwellKnownOauthAuthorizationServerRouteChildren,
+  )
+
+interface DotwellKnownOauthProtectedResourceRouteChildren {
+  DotwellKnownOauthProtectedResourceSplatRoute: typeof DotwellKnownOauthProtectedResourceSplatRoute
+}
+
+const DotwellKnownOauthProtectedResourceRouteChildren: DotwellKnownOauthProtectedResourceRouteChildren =
+  {
+    DotwellKnownOauthProtectedResourceSplatRoute:
+      DotwellKnownOauthProtectedResourceSplatRoute,
+  }
+
+const DotwellKnownOauthProtectedResourceRouteWithChildren =
+  DotwellKnownOauthProtectedResourceRoute._addFileChildren(
+    DotwellKnownOauthProtectedResourceRouteChildren,
+  )
 
 interface ApiV1FilesRouteChildren {
   ApiV1FilesIdRoute: typeof ApiV1FilesIdRoute
@@ -1000,6 +1384,7 @@ const ApiV1FilesRouteWithChildren = ApiV1FilesRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  ARoute: ARouteWithChildren,
   DesktopAppRoute: DesktopAppRoute,
   InstallAppDotps1Route: InstallAppDotps1Route,
   InstallAppDotshRoute: InstallAppDotshRoute,
@@ -1008,9 +1393,20 @@ const rootRouteChildren: RootRouteChildren = {
   LlmsDottxtRoute: LlmsDottxtRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRouteWithChildren,
+  MeetingsSetupDotmdRoute: MeetingsSetupDotmdRoute,
   SetupDotmdRoute: SetupDotmdRoute,
+  SlackManifestDotyamlRoute: SlackManifestDotyamlRoute,
+  VerbindenRoute: VerbindenRoute,
+  WillkommenRoute: WillkommenRoute,
+  DotwellKnownOauthAuthorizationServerRoute:
+    DotwellKnownOauthAuthorizationServerRouteWithChildren,
+  DotwellKnownOauthProtectedResourceRoute:
+    DotwellKnownOauthProtectedResourceRouteWithChildren,
   ApiHealthRoute: ApiHealthRoute,
   CliArtifactRoute: CliArtifactRoute,
+  LoginLinkRoute: LoginLinkRoute,
+  SetupPageRoute: SetupPageRoute,
+  SkillsSplatRoute: SkillsSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiSlackCommandsRoute: ApiSlackCommandsRoute,
   ApiSlackEventsRoute: ApiSlackEventsRoute,
@@ -1020,6 +1416,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1OnboardingDotpromptRoute: ApiV1OnboardingDotpromptRoute,
   ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
   ApiV1OpsRoute: ApiV1OpsRoute,
+  ApiV1PairRoute: ApiV1PairRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,

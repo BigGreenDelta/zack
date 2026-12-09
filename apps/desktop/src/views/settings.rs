@@ -19,6 +19,7 @@ pub struct Settings {
     handle: TextEdit,
     error: Option<String>,
     device_error: Option<String>,
+    pub(super) choose_areas: bool,
 }
 
 pub enum NotificationReply {
@@ -33,6 +34,12 @@ impl Settings {
 }
 
 impl State {
+    pub fn settings_dirty(&self) -> bool {
+        self.settings.as_ref().zip(self.model.data.as_ref()).is_some_and(|(form, data)| {
+            form.name.text != data.me.name || form.handle.text != data.me.handle
+        })
+    }
+
     pub fn open_settings(&mut self, tx: &mut Tx) {
         let Some(data) = self.model.data.as_ref() else {
             return;
@@ -47,7 +54,9 @@ impl State {
     }
 
     pub fn close_settings(&mut self, tx: &mut Tx) {
-        self.settings = None;
+        if self.settings.take().is_some_and(|settings| settings.choose_areas) {
+            super::areas::remember_setup(self);
+        }
         tx.focus("settings-open", true);
     }
 
@@ -179,7 +188,7 @@ impl State {
     }
 }
 
-fn toggle(
+pub(super) fn toggle(
     key: &str,
     name: &str,
     hint: &str,
@@ -224,7 +233,7 @@ fn toggle(
         )
 }
 
-pub fn view(state: &State, settings: &Settings, look: Look) -> El {
+pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     let me = &state.model.data.as_ref().unwrap().me;
     let dirty = me.name != settings.name.text.trim() || me.handle != settings.handle.text.trim();
     let perms = match state.notification_permission {
@@ -266,11 +275,14 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
         .key("settings-content")
         .w_full()
         .min_h(0.0)
+        .max_h((height - 150.0).max(0.0))
+        .shrink()
         .gap(16.0)
         .padding(2.0)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
+        .child(super::update::settings_line(state))
         .child(
             col()
                 .w_full()
@@ -278,7 +290,7 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                 .child(label("Name", META_STRONG, text_2()))
                 .child(
                     input(&settings.name, "settings-name", "Name", "")
-                        .max_len(120)
+                        .max_len(crate::text_limits::DISPLAY_NAME)
                         .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().name)
                         .on_submit(State::save_profile),
                 )
@@ -335,6 +347,10 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                     ),
                 ),
         )
+        .children(state.model.data.as_ref().filter(|data| data.me.role == "owner" && !data.areas.is_empty())
+            .map(|data| col().w_full().gap(4.0)
+                .child(label("Bereiche", EYEBROW, text_2()))
+                .child(super::areas::view(state, data, true))))
         .child(
             col()
                 .w_full()
@@ -426,11 +442,25 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
                 ),
         );
 
-    let dialog = theme::sheet(
+    let (title, content) = if settings.choose_areas {
+        let data = state.model.data.as_ref().unwrap();
+        ("Was braucht ihr?", col()
+            .min_h(0.0)
+            .max_h((height - 150.0).max(0.0))
+            .shrink()
+            .gap(10.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false })
+            .child(super::areas::view(state, data, false))
+            .child(row().w_full().justify_end().gap(8.0)
+                .child(primary(state, "areas-done", "Fertig", 90.0, State::close_settings))))
+    } else {
+        ("Einstellungen", content)
+    };
+    let dialog = theme::overlay_sheet(
         col()
             .key("settings")
             .role("dialog")
-            .label("Einstellungen")
+            .label(title)
             .modal_tx(true, State::close_settings)
             .w_full()
             .max_w(460.0)
@@ -439,13 +469,12 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
             .padding(20.0)
             .gap(12.0)
             .radius(24.0),
-        look.blur,
     )
     .child(
         row()
             .w_full()
             .center_y()
-            .child(label("Einstellungen", PANEL, text_1()).grow(1.0))
+            .child(label(title, PANEL, text_1()).grow(1.0))
             .child(round(
                 "settings-close",
                 "Schließen",
@@ -454,7 +483,7 @@ pub fn view(state: &State, settings: &Settings, look: Look) -> El {
             )),
     )
     .child(content);
-    super::sheets::scrim("settings-overlay", look).child(
+    super::sheets::scrim("settings-overlay").child(
         col()
             .pin(Some(0.0), Some(36.0), Some(0.0), Some(18.0))
             .padding(12.0)

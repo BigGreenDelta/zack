@@ -1928,7 +1928,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                         &format!("Name für den Eintrag {}", category_label(kind)),
                         &format!("{} benennen …", category_label(kind)),
                     )
-                    .max_len(120)
+                    .max_len(crate::text_limits::ASSET_TITLE)
                     .grow(1.0)
                     .min_w(0.0)
                     .on_edit(|s: &mut State| &mut s.asse.inline_add.as_mut().unwrap().title)
@@ -1963,7 +1963,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     &format!("{title} durchsuchen"),
                     "Suchen …",
                 )
-                .max_len(200)
+                .max_len(crate::text_limits::ASSET_QUERY)
                 .on_edit(|s: &mut State| &mut s.asse.search),
             ),
     );
@@ -2778,7 +2778,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
         14.0,
     );
 
-    super::sheets::scrim("asse-pick-overlay", look).child(layer().center().child(dialog))
+    super::sheets::scrim("asse-pick-overlay").child(layer().center().child(dialog))
 }
 
 // ============================================================================

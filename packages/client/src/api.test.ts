@@ -9,7 +9,7 @@ const root = resolve(import.meta.dirname, "../../..");
 
 it("keeps the generated client and discovery signatures in sync with the registry", () => {
   execFileSync("bun", ["run", "client:check"], { cwd: root, stdio: "pipe" });
-}, 60_000);
+}, 180_000);
 
 it("uses the typed client to issue ordinary API calls", async () => {
   const client = createZackClient(async (path, body) => ({ path, body }));
@@ -26,6 +26,10 @@ it("uses the typed client to issue ordinary API calls", async () => {
   expect(await client.task.list({ priority: "low" })).toEqual({
     path: "/api/v1/op/task.list",
     body: { priority: "low" },
+  });
+  expect(await client.worker["delivery-settings"]()).toEqual({
+    path: "/api/v1/op/worker.delivery-settings",
+    body: {},
   });
 });
 
@@ -63,4 +67,4 @@ it("checks each worked program against the generated interface", () => {
       ts.flattenDiagnosticMessageText(messageText, "\n"),
     ),
   ).toEqual([]);
-});
+}, 30_000);

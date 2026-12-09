@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
@@ -8,17 +9,21 @@ import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
+import { Fold } from "../ui/Fold";
 import { Input, Textarea } from "../ui/Input";
 import {
   IconArrowUp,
   IconLink,
+  IconMore,
   IconPlus,
   IconSpark,
   IconTrash,
 } from "../ui/icons";
+import { Menu } from "../ui/Menu";
 import { ringState, StateRing } from "../ui/StateRing";
 import { ConcludeExperimentDialog } from "./ConcludeExperimentDialog";
 import { DecisionDialog } from "./DecisionDialog";
+import { FoldCard } from "./FoldCard";
 import {
   type AssumptionKind,
   type AssumptionLevel,
@@ -38,6 +43,7 @@ import {
   ideaId,
   outcomeLabel,
   stageLabel,
+  verdict,
 } from "./model";
 import { useIdeaMutations } from "./queries";
 import { type MatrixPoint, ScatterMatrix } from "./ScatterMatrix";
@@ -302,7 +308,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           bare
           data-own-size
           value={title}
-          maxLength={140}
+          maxLength={inputLimit("ideaTitle", me.kind)}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={saveTitleSummary}
           onKeyDown={(e) => {
@@ -403,7 +409,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           bare
           data-own-size
           value={summary}
-          maxLength={600}
+          maxLength={inputLimit("ideaShort", me.kind)}
           onChange={(e) => setSummary(e.target.value)}
           onBlur={saveTitleSummary}
           placeholder="Kurzbeschreibung: Wer hat welches Problem? (1–2 Sätze)"
@@ -474,7 +480,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   size="sm"
                   onClick={() => setDecisionOpen("bauen")}
                 >
-                  Projekt anlegen
+                  Als Projekt starten
                 </Button>
               )}
               <Button
@@ -527,22 +533,31 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               size="sm"
               onClick={() => setDecisionOpen("bauen")}
             >
-              Bauen
+              Als Projekt starten
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setDecisionOpen("geparkt")}
-            >
-              Parken
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => setDecisionOpen("verworfen")}
-            >
-              Verwerfen
-            </Button>
+            <Menu
+              label="Anders entscheiden"
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  square
+                  aria-label="Anders entscheiden"
+                  icon={<IconMore size={14} />}
+                />
+              }
+              items={[
+                {
+                  label: "Parken …",
+                  onSelect: () => setDecisionOpen("geparkt"),
+                },
+                {
+                  label: "Verwerfen …",
+                  tone: "danger",
+                  onSelect: () => setDecisionOpen("verworfen"),
+                },
+              ]}
+            />
           </div>
         </section>
       )}
@@ -618,9 +633,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
       )}
 
       {/* Main two-column responsive layout */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_1fr]">
         {/* Left column: Brief, Assumptions, Experiments, Evidence, Notes & Comments */}
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="order-2 flex min-w-0 flex-col gap-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
           {/* Brief (Steckbrief) */}
           <section className="glass-tile rounded-[20px] p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2">
@@ -646,7 +661,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     <Textarea
                       id={`idea-${field.key}`}
                       value={brief[field.key]}
-                      maxLength={600}
+                      maxLength={inputLimit("ideaShort", me.kind)}
                       placeholder={field.placeholder}
                       onChange={(e) =>
                         setBrief((prev) => ({
@@ -669,11 +684,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           </section>
 
           {/* Assumptions (Annahmen) + reusable ScatterMatrix */}
-          <section className="glass-tile rounded-[20px] p-4 sm:p-5">
+          <FoldCard title="Annahmen" count={idea.assumptions.length}>
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-title font-semibold text-text">
-                Annahmen ({idea.assumptions.length})
-              </h2>
               <div className="segmented h-8">
                 <button
                   type="button"
@@ -872,14 +884,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 </Button>
               </div>
             </form>
-          </section>
+          </FoldCard>
 
           {/* Experiments */}
-          <section className="glass-tile rounded-[20px] p-4 sm:p-5">
+          <FoldCard title="Experimente" count={idea.experiments.length}>
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-title font-semibold text-text">
-                Experimente ({idea.experiments.length})
-              </h2>
               <Button
                 variant="secondary"
                 size="sm"
@@ -993,56 +1002,25 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         </div>
                       )}
 
-                      {exp.tasks.length > 0 && (
-                        <div className="flex flex-col gap-1 border-t border-line pt-2 pl-1">
-                          <span className="text-[11.5px] font-medium text-text-3">
-                            Aufgaben ({exp.tasksDone}/{exp.tasksTotal})
-                          </span>
-                          {exp.tasks.map((t) => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => openTask(t.num)}
-                              className="flex items-center gap-2 rounded-[8px] px-2 py-1 text-left text-meta text-text transition-colors hover-fine:bg-fill-2"
-                            >
-                              <StateRing
-                                size={15}
-                                state={ringState({
-                                  status: t.status,
-                                  blocker: null,
-                                  assigneeKind: t.assigneeKind,
-                                })}
-                              />
-                              <span
-                                className={cx(
-                                  "min-w-0 flex-1 truncate",
-                                  t.status === "done" &&
-                                    "text-text-3 line-through",
-                                )}
-                              >
-                                {t.title}
-                              </span>
-                              <span className="shrink-0 font-mono text-[11.5px] text-text-3">
-                                {taskId(t.num)}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
+                      {exp.tasksTotal > 0 && (
+                        <a
+                          className="text-meta underline"
+                          href="#ideen-aufgaben"
+                        >
+                          {exp.tasksDone} von {exp.tasksTotal} Aufgaben erledigt
+                        </a>
                       )}
                     </div>
                   );
                 })}
               </div>
             )}
-          </section>
+          </FoldCard>
 
           {/* Evidence (Belege) */}
-          <section className="glass-tile rounded-[20px] p-4 sm:p-5">
+          <FoldCard title="Belege" count={idea.evidence.length}>
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-title font-semibold text-text">
-                  Belege ({idea.evidence.length})
-                </h2>
                 <Chip
                   tone={idea.evidenceSummary.einsatz > 0 ? "ok" : "default"}
                 >
@@ -1308,13 +1286,10 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 })}
               </ul>
             )}
-          </section>
+          </FoldCard>
 
           {/* Notes + Comments & Suggestions */}
-          <section className="glass-tile rounded-[20px] p-4 sm:p-5">
-            <h2 className="mb-2.5 text-title font-semibold text-text">
-              Notizen & Diskussion
-            </h2>
+          <FoldCard title="Notizen & Diskussion">
             <Textarea
               value={notesMd}
               onChange={(e) => setNotesMd(e.target.value)}
@@ -1423,157 +1398,157 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 Senden
               </Button>
             </form>
-          </section>
+          </FoldCard>
         </div>
 
         {/* Right sidebar: Ratings (Wert/Aufwand/Sicherheit + Evidence check), Linked tasks, Quick actions */}
-        <aside className="flex min-w-0 flex-col gap-5">
-          {/* Ratings card */}
-          <section className="glass-tile flex flex-col gap-3.5 rounded-[20px] p-4 sm:p-5">
-            <div className="flex items-baseline justify-between">
-              <h2 className="text-title font-semibold text-text">Bewertung</h2>
-              <span className="text-[12px] text-text-3">
-                {idea.ratings.count}{" "}
-                {idea.ratings.count === 1 ? "Stimme" : "Stimmen"}
-              </span>
-            </div>
 
-            {(
-              [
-                ["wert", "Wert", idea.ratings.averages.wert],
-                ["aufwand", "Aufwand", idea.ratings.averages.aufwand],
-                ["sicherheit", "Sicherheit", idea.ratings.averages.sicherheit],
-              ] as const
-            ).map(([key, label, avg]) => {
-              const mine = idea.ratings.myRating?.[key] ?? null;
-              return (
-                <div key={key} className="flex flex-col gap-1.5">
-                  <div className="flex items-baseline justify-between text-meta">
-                    <span className="font-medium text-text">{label}</span>
-                    <span className="tabular font-mono text-[12.5px] text-text-2">
-                      {avg !== null ? `Ø ${avg}` : "–"}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        aria-pressed={mine === n}
-                        onClick={() => setRating(key, n)}
-                        className={cx(
-                          "press h-8 rounded-[10px] font-mono text-[13px] font-semibold transition-colors",
-                          mine === n
-                            ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
-                            : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
-                        )}
-                      >
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* Evidence reality check right next to Sicherheit */}
-            <div
-              className={cx(
-                "rounded-card p-3 text-[12.5px]",
-                highConfidenceWithoutProof
-                  ? "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(255_196_90/0.35)]"
-                  : "bg-fill-1 text-text-2",
-              )}
-            >
-              <p className="font-semibold text-text">Was die Belege sagen</p>
-              <p className="mt-0.5">
-                <span className="font-medium text-minze">
-                  {idea.evidenceSummary.einsatz} Einsatz
-                </span>
-                {" · "}
-                <span>{idea.evidenceSummary.meinung} Meinung</span>
-                {" · "}
-                <span>{idea.evidenceSummary.supports} stützen</span>
-                {idea.evidenceSummary.contradicts > 0 && (
-                  <span className="text-[#ffb7a3]">
-                    {" · "}
-                    {idea.evidenceSummary.contradicts} widersprechen
-                  </span>
-                )}
-              </p>
-              {highConfidenceWithoutProof && (
-                <p className="mt-1 text-bernstein">
-                  Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.
-                </p>
-              )}
-            </div>
-          </section>
-
-          {/* Linked tasks + promote to task */}
-          <section className="glass-tile flex flex-col gap-3 rounded-[20px] p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-title font-semibold text-text">
-                Aufgaben ({idea.tasks.length})
-              </h2>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() =>
-                  void run(
-                    "idea.promote",
-                    { id: idea.num, to: "task" },
-                    `Aufgabe aus ${ideaId(idea.num)} angelegt`,
-                  )
-                }
-              >
-                Aufgabe daraus machen
-              </Button>
-            </div>
-            {idea.tasks.length === 0 ? (
-              <p className="text-meta text-text-3">
-                Noch keine Aufgaben verknüpft. Experimente legen ihre Schritte
-                automatisch hier an.
-              </p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {idea.tasks.map((t) => (
-                  <li key={t.id}>
-                    <button
-                      type="button"
-                      onClick={() => openTask(t.num)}
-                      className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-meta text-text transition-colors hover-fine:bg-fill-2"
-                    >
-                      <StateRing
-                        size={16}
-                        state={ringState({
-                          status: t.status,
-                          blocker: null,
-                          assigneeKind: t.assigneeKind,
-                        })}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                      <span className="shrink-0 font-mono text-[11.5px] text-text-3">
-                        {taskId(t.num)} · {statusLabel[t.status]}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+        {/* The verdict in words; the scorecard folded under it */}
+        <section className="glass-tile order-1 flex flex-col gap-1 rounded-[20px] p-4 sm:p-5 lg:col-start-2 lg:row-start-1">
+          <h2 className="text-title font-semibold text-text">Urteil</h2>
+          <div
+            className={cx(
+              "mt-1 rounded-card p-3 text-meta",
+              highConfidenceWithoutProof
+                ? "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(255_196_90/0.35)]"
+                : "bg-fill-1 text-text-2",
             )}
-          </section>
-
-          {/* Source quote if extracted from transcript */}
-          {idea.sourceQuote && (
-            <section className="glass-tile rounded-[18px] p-4 text-meta">
-              <p className="mb-1 text-eyebrow font-medium text-text-3">
-                Aus einem Transkript
+          >
+            <p className="font-medium text-text">
+              {verdict(idea.evidenceSummary).headline}
+            </p>
+            <p className="mt-0.5">{verdict(idea.evidenceSummary).detail}</p>
+            {highConfidenceWithoutProof && (
+              <p className="mt-1 text-bernstein">
+                Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.
               </p>
-              <blockquote className="border-l-2 border-line-strong pl-3 italic text-text-2">
-                „{idea.sourceQuote}“
-              </blockquote>
-            </section>
+            )}
+          </div>
+          <Fold
+            className="mt-2"
+            summary={
+              <>
+                Bewerten
+                <span className="text-text-3">
+                  {idea.ratings.count}{" "}
+                  {idea.ratings.count === 1 ? "Stimme" : "Stimmen"}
+                </span>
+              </>
+            }
+          >
+            <div className="flex flex-col gap-3.5 pt-1">
+              {(
+                [
+                  ["wert", "Wert", idea.ratings.averages.wert],
+                  ["aufwand", "Aufwand", idea.ratings.averages.aufwand],
+                  [
+                    "sicherheit",
+                    "Sicherheit",
+                    idea.ratings.averages.sicherheit,
+                  ],
+                ] as const
+              ).map(([key, label, avg]) => {
+                const mine = idea.ratings.myRating?.[key] ?? null;
+                return (
+                  <div key={key} className="flex flex-col gap-1.5">
+                    <div className="flex items-baseline justify-between text-meta">
+                      <span className="font-medium text-text">{label}</span>
+                      <span className="tabular font-mono text-[12.5px] text-text-2">
+                        {avg !== null ? `Ø ${avg}` : "–"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          aria-pressed={mine === n}
+                          onClick={() => setRating(key, n)}
+                          className={cx(
+                            "press h-8 rounded-[10px] font-mono text-[13px] font-semibold transition-colors pointer-coarse:h-11",
+                            mine === n
+                              ? "bg-strom/25 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)]"
+                              : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
+                          )}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Fold>
+        </section>
+
+        {/* Linked tasks + promote to task */}
+        <section
+          id="ideen-aufgaben"
+          className="glass-tile order-3 flex flex-col gap-3 rounded-[20px] p-4 sm:p-5 lg:col-start-2 lg:row-start-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-title font-semibold text-text">
+              Aufgaben ({idea.tasks.length})
+            </h2>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                void run(
+                  "idea.promote",
+                  { id: idea.num, to: "task" },
+                  `Aufgabe aus ${ideaId(idea.num)} angelegt`,
+                )
+              }
+            >
+              Aufgabe daraus machen
+            </Button>
+          </div>
+          {idea.tasks.length === 0 ? (
+            <p className="text-meta text-text-3">
+              Noch keine Aufgaben verknüpft. Experimente legen ihre Schritte
+              automatisch hier an.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {idea.tasks.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    onClick={() => openTask(t.num)}
+                    className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-meta text-text transition-colors hover-fine:bg-fill-2"
+                  >
+                    <StateRing
+                      size={16}
+                      state={ringState({
+                        status: t.status,
+                        blocker: null,
+                        assigneeKind: t.assigneeKind,
+                      })}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                    <span className="shrink-0 font-mono text-[11.5px] text-text-3">
+                      {taskId(t.num)} · {statusLabel[t.status]}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-        </aside>
+        </section>
+
+        {/* Source quote if extracted from transcript */}
+        {idea.sourceQuote && (
+          <section className="glass-tile order-4 rounded-[18px] p-4 text-meta lg:col-start-2">
+            <p className="mb-1 text-eyebrow font-medium text-text-3">
+              Aus einem Transkript
+            </p>
+            <blockquote className="border-l-2 border-line-strong pl-3 italic text-text-2">
+              „{idea.sourceQuote}“
+            </blockquote>
+          </section>
+        )}
       </div>
 
       {/* Dialogs */}

@@ -598,7 +598,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                 "Kennzahl",
                 "z. B. Zahlende Kunden",
             )
-            .max_len(60)
+            .max_len(crate::text_limits::METRIC_LABEL)
             .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().label),
         );
         if !groups.is_empty() {
@@ -754,7 +754,7 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 .child(label("Name", META_STRONG, text_2()))
                 .child(
                     input(&form.title, "asse-edit-title", "Name", "")
-                        .max_len(120)
+                        .max_len(crate::text_limits::ASSET_TITLE)
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().title),
                 ),
         )
@@ -765,7 +765,7 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 .child(label("Kurzbeschreibung", META_STRONG, text_2()))
                 .child(
                     input(&form.summary, "asse-edit-summary", "Kurzbeschreibung", "")
-                        .max_len(240)
+                        .max_len(crate::text_limits::ASSET_SUMMARY)
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().summary),
                 ),
         );
@@ -826,12 +826,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .gap(4.0)
                     .child(label("Woher kennt ihr euch?", META_STRONG, text_2()))
                     .child(
-                        super::compose_fields::multiline(
+                        long_text(
                             &form.relationship,
                             "asse-edit-relationship",
                             "Woher kennt ihr euch?",
                             70.0,
-                            500,
+                            crate::text_limits::ASSET_LINE,
                         )
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().relationship),
                     ),
@@ -842,12 +842,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .gap(4.0)
                     .child(label("Wofür?", META_STRONG, text_2()))
                     .child(
-                        super::compose_fields::multiline(
+                        long_text(
                             &form.use_for,
                             "asse-edit-usefor",
                             "Wofür?",
                             70.0,
-                            500,
+                            crate::text_limits::ASSET_LINE,
                         )
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().use_for),
                     ),
@@ -877,12 +877,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 .gap(4.0)
                 .child(label("Erwarteter Effekt", META_STRONG, text_2()))
                 .child(
-                    super::compose_fields::multiline(
+                    long_text(
                         &form.expected_effect,
                         "asse-edit-effect",
                         "Erwarteter Effekt",
                         70.0,
-                        500,
+                        crate::text_limits::ASSET_LINE,
                     )
                     .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().expected_effect),
                 ),
@@ -943,12 +943,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 .gap(4.0)
                 .child(label("Notizen (Markdown)", META_STRONG, text_2()))
                 .child(
-                    super::compose_fields::multiline(
+                    long_text(
                         &form.notes,
                         "asse-edit-notes",
                         "Notizen (Markdown)",
                         130.0,
-                        8000,
+                        crate::text_limits::ASSET_NOTES,
                     )
                     .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().notes),
                 ),
@@ -1004,5 +1004,24 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 primary(state, "asse-edit-save", "Speichern", 112.0, State::save_asset_edit)
                     .disabled(state.pending.is_some()),
             ),
+    )
+}
+
+/// A long field the server caps for everyone (`fieldLimits`): `compose_fields::multiline` with
+/// the cap from `text_limits`.
+pub(super) fn long_text(value: &TextEdit, key: &str, caption: &str, height: f32, cap: usize) -> El {
+    well(
+        text_input(value, BODY)
+            .key(key)
+            .label(caption)
+            .placeholder(caption, text_3())
+            .return_inserts_newline(true)
+            .max_len(cap)
+            .w_full()
+            .h(height)
+            .px(14.0)
+            .py(10.0)
+            .radius(12.0)
+            .color(text_1()),
     )
 }

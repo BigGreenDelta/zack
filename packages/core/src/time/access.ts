@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, type SQL, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
@@ -23,6 +23,40 @@ export async function humanActor(ctx: OpContext) {
 }
 export const isTimeOwner = async (ctx: OpContext) =>
   (await humanActor(ctx)).role === "owner";
+/**
+ * Time records that belong to one person. Only that person, their agents and
+ * the workspace owners read them (time.absence_list, time.preferences) or
+ * revert them; the same goes for the person's time cards in the Inbox.
+ */
+export const personalTimeEntities = [
+  "time_preference",
+  "time_favourite",
+  "time_absence",
+  "time_runaway_alert",
+  "time_suggestion_dismissal",
+];
+/** Whether the caller may read this person's personal time records. */
+export async function readsPersonalTime(ctx: OpContext, actorId: string) {
+  const me = await humanActor(ctx);
+  return me.role === "owner" || me.id === actorId;
+}
+/** The same rule as a filter over the audit trail, for callers who are not owners. */
+export async function personalTimeFilter(
+  ctx: OpContext,
+): Promise<SQL | undefined> {
+  const me = await humanActor(ctx);
+  if (me.role === "owner") return undefined;
+  const entities = sql.join(
+    personalTimeEntities.map((entity) => sql`${entity}`),
+    sql`, `,
+  );
+  return sql`not (
+    (${s.event.entity}::text in (${entities})
+      or (${s.event.entity} = 'inbox_item'
+        and coalesce(${s.event.after}->>'kind', ${s.event.before}->>'kind') like 'time\_%'))
+    and coalesce(${s.event.after}->>'actorId', ${s.event.before}->>'actorId') is distinct from ${me.id}
+  )`;
+}
 export async function timeOwner(ctx: OpContext) {
   if (!(await isTimeOwner(ctx)))
     forbidden("Ask the workspace owner to perform this operation.");
@@ -69,9 +103,14 @@ export async function entryActor(ctx: OpContext, actorId: string) {
     .where(eq(s.actor.id, actorId));
   return found(person, "Person");
 }
+/** What decides whether recorded time may still change. */
+type Protected = Pick<
+  Entry,
+  "actorId" | "startedAt" | "endedAt" | "invoiceRef"
+> & { invoiceClaim?: string | null };
 export async function checkEditable(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   const own = await humanActor(ctx);
@@ -82,7 +121,7 @@ export async function checkEditable(
 }
 export async function frozenReason(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   return (await frozenTime(ctx, entry, config))[0]?.message ?? null;
@@ -90,7 +129,7 @@ export async function frozenReason(
 
 export async function frozenTime(
   ctx: OpContext,
-  entry: Pick<Entry, "actorId" | "startedAt" | "endedAt" | "invoiceRef">,
+  entry: Protected,
   config: Settings,
 ) {
   const reasons: {
@@ -104,6 +143,17 @@ export async function frozenTime(
       op: "time.uninvoice",
       input: { ref: entry.invoiceRef },
     });
+  else if (entry.invoiceClaim) {
+    const task = await ctx.db.query.task.findFirst({
+      where: (t, { eq }) => eq(t.id, entry.invoiceClaim as string),
+    });
+    const claim = task ? `Z-${task.num}` : entry.invoiceClaim;
+    reasons.push({
+      message: `Time is held for the invoice handed off in ${claim}. Finish it with time.invoice or release it with time.uninvoice before editing.`,
+      op: "time.uninvoice",
+      input: { claim },
+    });
+  }
   const zone = timezone(ctx);
   const start = Date.parse(entry.startedAt);
   const end = entry.endedAt ? Date.parse(entry.endedAt) : ctx.now.getTime();

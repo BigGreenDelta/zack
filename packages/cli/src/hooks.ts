@@ -1,19 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
 import { getCredentials, invoke, profile } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
+import { shouldSilence } from "./hook-events.ts";
 
 const harnesses = {
   claude: {
@@ -53,20 +47,42 @@ type Handler = { command?: string; [key: string]: unknown };
 type Group = { hooks: Handler[]; [key: string]: unknown };
 type Config = { hooks?: Record<string, Group[]>; [key: string]: unknown };
 
-function commandFor(harness: Harness) {
-  // Bun source runs need the script path. Published CLI is invoked through Node.
-  const cli = [process.execPath, resolve(process.argv[1])];
+export function hookCommand(args: string[]) {
+  const script = resolve(process.argv[1]);
   if (process.platform !== "win32") {
     const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
-    return `${cli.map(quote).join(" ")} __zack-request-hook ${harness} ${profile()}`;
+    return [quote(process.execPath), quote(script), ...args].join(" ");
   }
-  throw new Usage("Zack hook installation currently supports macOS and Linux.");
+  // The CLI install on Windows requires node (or Bun for source runs) on PATH.
+  // Leave the executable bare so both PowerShell and Cmd invoke it directly.
+  return [basename(process.execPath), `"${script}"`, ...args].join(" ");
+}
+
+function commandFor(harness: Harness) {
+  return hookCommand(["__zack-request-hook", harness, profile()]);
+}
+
+export function requestHookEntries(harness: Harness, connected = false) {
+  return harnesses[harness].entries.map(([event, matcher, timeout]) => ({
+    event,
+    group: {
+      ...(matcher ? { matcher } : {}),
+      hooks: [
+        {
+          type: "command",
+          timeout,
+          command: commandFor(harness) + (connected ? " connect" : ""),
+          ...(harness === "gemini" ? { name: "zack-request" } : {}),
+        },
+      ],
+    },
+  }));
 }
 
 export async function changeHooks(action: "install" | "remove") {
   const changed: string[] = [];
   for (const harness of Object.keys(harnesses) as Harness[]) {
-    const { path, entries } = harnesses[harness];
+    const { path } = harnesses[harness];
     const configured = path();
     const actual = await realpath(configured).catch(
       async (error: NodeJS.ErrnoException) => {
@@ -87,7 +103,8 @@ export async function changeHooks(action: "install" | "remove") {
     if (
       !actual &&
       (action === "remove" ||
-        spawnSync("which", [harness], { stdio: "ignore" }).status !== 0)
+        spawnSync(harness, ["--version"], { stdio: "ignore", timeout: 5000 })
+          .status !== 0)
     )
       continue;
     const file = actual ?? configured;
@@ -96,7 +113,7 @@ export async function changeHooks(action: "install" | "remove") {
       : {};
     const before = JSON.stringify(config);
     config.hooks ??= {};
-    for (const [event, matcher, timeout] of entries) {
+    for (const { event, group } of requestHookEntries(harness)) {
       const current = config.hooks[event] ?? [];
       const marker = new RegExp(
         ` __zack-request-hook ${harness}(?: [a-zA-Z0-9_-]+)?$`,
@@ -107,19 +124,7 @@ export async function changeHooks(action: "install" | "remove") {
         const kept = group.hooks.filter((handler) => !owned(handler));
         return kept.length ? [{ ...group, hooks: kept }] : [];
       });
-      if (action === "install") {
-        groups.push({
-          ...(matcher ? { matcher } : {}),
-          hooks: [
-            {
-              type: "command",
-              timeout,
-              command: commandFor(harness),
-              ...(harness === "gemini" ? { name: "zack-request" } : {}),
-            },
-          ],
-        });
-      }
+      if (action === "install") groups.push(group);
       if (groups.length) config.hooks[event] = groups;
       else if (current.length) delete config.hooks[event];
     }
@@ -142,6 +147,7 @@ export async function changeHooks(action: "install" | "remove") {
 }
 
 type Hook = {
+  cursor_version?: string;
   hook_event_name?: string;
   session_id?: string;
   cwd?: string;
@@ -160,6 +166,14 @@ type Hook = {
 
 export async function reportHook(harness: Harness, raw: string) {
   const input: Hook = JSON.parse(raw);
+  if (
+    !input ||
+    shouldSilence(
+      harness === "claude" ? "claude-code" : harness,
+      input.cursor_version,
+    )
+  )
+    return;
   const event = input.hook_event_name;
   if (!input.session_id || !input.cwd || !event) return;
   const isQuestion =
@@ -169,7 +183,7 @@ export async function reportHook(harness: Harness, raw: string) {
   if (!isQuestion && event !== "PermissionRequest" && event !== "Notification")
     return;
 
-  const credential = await getCredentials();
+  const credential = await getCredentials(AbortSignal.timeout(1500));
   if (!credential) return;
   const questions = isQuestion ? input.tool_input?.questions : undefined;
   const single =

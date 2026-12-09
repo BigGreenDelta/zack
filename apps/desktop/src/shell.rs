@@ -16,6 +16,7 @@ pub const NAVIGATION: &[(char, Screen)] = &[
     ('t', Screen::Team),
     ('w', Screen::Wiki),
     ('v', Screen::Verlauf),
+    ('z', Screen::Zeit),
     ('s', Screen::Asse),
 ];
 
@@ -65,6 +66,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("B", "In den Backlog"),
             ("A", "Zuweisen / freigeben"),
             ("P / #", "Priorität / Projekt"),
+            ("D", "Für Tag einplanen"),
             ("N", "Aufgabe von der Pinnwand nehmen"),
             ("H / V / W", "In Heute holen / verlängern / weg damit"),
             ("1–4", "Antwortoption wählen"),
@@ -75,10 +77,17 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
     (
         "Inbox",
         &[
-            ("→", "Annehmen"),
-            ("←", "Später"),
-            ("↑", "Weitergeben"),
-            ("↓", "Zurückgeben oder verwerfen"),
+            ("1–4", "Option der Karte wählen"),
+            ("→ / ←", "Ja (→) oder Nein / nicht jetzt (←)"),
+            ("↓ / J / ↑ / K", "Nächste / vorige Karte"),
+            ("Enter / D / R / O", "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)"),
+        ],
+    ),
+    (
+        "Zeit",
+        &[
+            ("Umschalt+T", "Timer starten oder stoppen"),
+            ("G Z", "Zeit"),
         ],
     ),
     ("Asse", crate::views::asse::SHORTCUTS),
@@ -198,7 +207,7 @@ impl State {
             .take()
             .is_some_and(|until| self.shell.clock <= until)
         {
-            if let Some((_, screen)) = NAVIGATION.iter().find(|(letter, _)| *letter == key) {
+            if let Some((_, screen)) = NAVIGATION.iter().find(|(letter, screen)| *letter == key && self.screen_visible(*screen)) {
                 if *screen == Screen::Project {
                     let slug = self.model.project.clone().or_else(|| {
                         self.model
