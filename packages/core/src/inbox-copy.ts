@@ -1,6 +1,11 @@
 import { type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
-import type { MemoryDigestLine, MemoryDigestLineData } from "./db/schema.ts";
+import type {
+  MemoryDigestLine,
+  MemoryDigestLineData,
+  Question,
+  request,
+} from "./db/schema.ts";
 
 export type KeyEndedData = {
   bundle: string;
@@ -554,4 +559,188 @@ export function localizeInboxRow<
   }
 
   return { ...row, meetingLate };
+}
+
+export type RequestCopy = {
+  activity?:
+    | "promptActivity"
+    | "approvalActivity"
+    | "actionActivity"
+    | "clarifyActivity";
+  fallback?:
+    | "recoveryFallback"
+    | "promptFallback"
+    | "handoffFallback"
+    | "approvalFallback"
+    | "actionFallback"
+    | "clarifyFallback";
+  blocker?:
+    | "recoveryBlocker"
+    | "handoffDeadlineExpired"
+    | "handoffNoAgent"
+    | "handoffAgentOffline"
+    | "handoffAgentCanTakeOver"
+    | "handoffWaitingAgent"
+    | "handoffReturned";
+  answer?:
+    | "handoffDenied"
+    | "handoffPrivateChannel"
+    | "handoffStopped"
+    | "standingApprovalRemoved"
+    | "requestTaskTrashed";
+};
+
+type RequestCopyRow = Pick<
+  typeof request.$inferSelect,
+  | "question"
+  | "answer"
+  | "handoff"
+  | "recoveryRunId"
+  | "prompt"
+  | "approval"
+  | "action"
+  | "clarify"
+  | "decision"
+  | "stoppedAt"
+  | "closedAt"
+>;
+
+function requestBlockerText(
+  code: NonNullable<RequestCopy["blocker"]>,
+  language: Language,
+  capability: string,
+  reason: string,
+) {
+  switch (code) {
+    case "handoffNoAgent":
+      return t(language, "serverInbox.handoffNoAgent", { capability });
+    case "handoffReturned":
+      return t(language, "serverInbox.handoffReturned", { reason });
+    default:
+      return t(language, `serverInbox.${code}`);
+  }
+}
+
+/** Resolves legacy rows whose generated copy was stored as a translated sentence. */
+function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
+  const matches = (
+    value: string | null,
+    code: NonNullable<RequestCopy["activity" | "fallback" | "answer"]>,
+  ) =>
+    value === t("en", `serverInbox.${code}`) ||
+    value === t("de", `serverInbox.${code}`);
+  const prompt = row.prompt
+    ? "prompt"
+    : row.action
+      ? "action"
+      : row.clarify
+        ? "clarify"
+        : row.approval
+          ? "approval"
+          : null;
+  const activity = prompt ? (`${prompt}Activity` as const) : undefined;
+  const fallback = prompt
+    ? (`${prompt}Fallback` as const)
+    : row.handoff
+      ? "handoffFallback"
+      : row.recoveryRunId
+        ? "recoveryFallback"
+        : undefined;
+  const answerCandidates: NonNullable<RequestCopy["answer"]>[] = [];
+  if (row.decision === "denied")
+    answerCandidates.push("handoffDenied", "standingApprovalRemoved");
+  if (row.stoppedAt) answerCandidates.push("handoffStopped");
+  if (row.closedAt) answerCandidates.push("requestTaskTrashed");
+  if (row.handoff?.returnedAt && row.handoff.form === "credential")
+    answerCandidates.push("handoffPrivateChannel");
+  const answer = answerCandidates.find((code) => matches(row.answer, code));
+  const blockers = [
+    "handoffDeadlineExpired",
+    "handoffNoAgent",
+    "handoffAgentOffline",
+    "handoffAgentCanTakeOver",
+    "handoffWaitingAgent",
+    "handoffReturned",
+  ] as const;
+  const blocker =
+    row.handoff &&
+    blockers.find((code) =>
+      (["en", "de"] as const).some((language) => {
+        const reason =
+          answer === "handoffPrivateChannel"
+            ? t(language, "serverInbox.handoffPrivateChannel")
+            : (row.answer ?? "");
+        return (
+          row.question.blocker ===
+          requestBlockerText(
+            code,
+            language,
+            row.handoff?.capability ?? "",
+            reason,
+          )
+        );
+      }),
+    );
+  return {
+    activity:
+      activity && matches(row.question.activity, activity)
+        ? activity
+        : undefined,
+    fallback:
+      fallback && matches(row.question.fallback, fallback)
+        ? fallback
+        : undefined,
+    blocker: blocker || undefined,
+    answer,
+  };
+}
+
+export function requestOptionLabel(
+  recoveryRunId: string | null,
+  option: string,
+  language: Language,
+) {
+  return recoveryRunId &&
+    (option === t("de", "serverInbox.recoveryTakeOverSelf") ||
+      option === t("en", "serverInbox.recoveryTakeOverSelf"))
+    ? t(language, "serverInbox.recoveryTakeOverSelf")
+    : option;
+}
+
+export function renderRequestCopy<T extends RequestCopyRow>(
+  row: T,
+  language: Language,
+): T {
+  const q: Question = row.question;
+  const copy = q.generatedCopy ?? legacyRequestCopy(row);
+  const answer = copy.answer
+    ? t(language, `serverInbox.${copy.answer}`)
+    : row.answer;
+  return {
+    ...row,
+    answer,
+    question: {
+      ...q,
+      generatedCopy:
+        q.generatedCopy ??
+        (Object.values(copy).some(Boolean) ? copy : undefined),
+      question: row.recoveryRunId
+        ? t(language, "serverInbox.recoveryQuestion")
+        : q.question,
+      activity: copy.activity
+        ? t(language, `serverInbox.${copy.activity}`)
+        : q.activity,
+      fallback: copy.fallback
+        ? t(language, `serverInbox.${copy.fallback}`)
+        : q.fallback,
+      blocker: copy.blocker
+        ? requestBlockerText(
+            copy.blocker,
+            language,
+            row.handoff?.capability ?? "",
+            answer ?? "",
+          )
+        : q.blocker,
+    },
+  };
 }

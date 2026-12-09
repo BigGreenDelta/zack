@@ -9,6 +9,10 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
 import {
+  type MeetingHealth,
+  meetingHealthText,
+} from "../meeting-health-copy.ts";
+import {
   arriveIn,
   removeSource,
   saveMeeting,
@@ -115,7 +119,7 @@ const status = defineOp({
         createdAt: s.meetingConnection.createdAt,
       })
       .from(s.meetingConnection);
-    const health = new Map<string, string | null>();
+    const health = new Map<string, MeetingHealth | null>();
     for (const row of connections)
       if (row.enabled && row.provider !== "upload")
         health.set(
@@ -126,7 +130,6 @@ const status = defineOp({
             String(row.config.connectedAt ?? row.createdAt),
             ctx.now,
             viewer(ctx),
-            "en",
           ),
         );
     const last = await ctx.db
@@ -153,6 +156,10 @@ const status = defineOp({
       platforms: (["google", "slack"] as const).map((name) => {
         const connection = connections.find((row) => row.provider === name);
         const arrival = last.find((row) => row.provider === name);
+        const warning =
+          connection?.enabled && !connection.problem
+            ? (health.get(name) ?? null)
+            : null;
         return {
           provider: name,
           connected: !!connection?.enabled,
@@ -162,11 +169,11 @@ const status = defineOp({
               : null,
           problem: connection?.enabled
             ? (translateGoogleProblem(connection.problem, "en") ??
-              health.get(name) ??
-              null)
+              (warning ? meetingHealthText(warning, "en") : null))
             : name === "slack" && !process.env.SLACK_BOT_TOKEN
               ? t("en", "serverErrors.meetingSlackNotConfiguredShort")
               : null,
+          health: warning,
           checkedAt: connection?.checkedAt ?? null,
           lastMeetingAt: arrival?.at ?? null,
           meetings: arrival?.count ?? 0,

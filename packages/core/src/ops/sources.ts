@@ -34,6 +34,7 @@ import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import { fieldLimits } from "../text-limits.ts";
+import { voiceFailureFor, voiceFailureText } from "../voice-failure.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
   defineOp,
@@ -931,11 +932,12 @@ const retry = defineOp({
       .select()
       .from(s.actor)
       .where(eq(s.actor.id, previous.createdBy));
+    const { voiceFailure: _voiceFailure, ...meta } = previous.meta ?? {};
     const source = await ctx.audit.update("source", previous, {
       status: "processing",
       error: null,
       meta: {
-        ...previous.meta,
+        ...meta,
         ...processingMeta(ctx),
       },
     });
@@ -979,6 +981,17 @@ const listedStatuses = s.sourceStatus.enumValues.filter(
 ) as [Status, ...Status[]];
 type Status = (typeof s.sourceStatus.enumValues)[number];
 
+function withVoiceDiagnostic<T extends Parameters<typeof voiceFailureFor>[0]>(
+  row: T,
+) {
+  const voiceFailure = voiceFailureFor(row);
+  return {
+    ...row,
+    voiceFailure,
+    error: voiceFailure ? voiceFailureText(voiceFailure, "en") : row.error,
+  };
+}
+
 const list = defineOp({
   name: "source.list",
   summary: "List previously ingested sources.",
@@ -991,7 +1004,7 @@ const list = defineOp({
   }),
   async handler(ctx, { project, status, limit }) {
     const parent = project ? await getProject(ctx, project) : undefined;
-    return ctx.db
+    const rows = await ctx.db
       .select({
         id: s.source.id,
         kind: s.source.kind,
@@ -1000,6 +1013,7 @@ const list = defineOp({
         occurredAt: s.source.occurredAt,
         status: s.source.status,
         error: s.source.error,
+        meta: s.source.meta,
         drafts: draftCounts,
       })
       .from(s.source)
@@ -1019,6 +1033,10 @@ const list = defineOp({
       .groupBy(s.source.id, s.project.slug)
       .orderBy(desc(s.source.occurredAt))
       .limit(limit ?? 100);
+    return rows.map((row) => {
+      const { meta: _meta, ...item } = withVoiceDiagnostic(row);
+      return item;
+    });
   },
 });
 const get = defineOp({
@@ -1047,7 +1065,7 @@ const get = defineOp({
         ),
       )
       .groupBy(s.source.id);
-    return found(row, "Source");
+    return withVoiceDiagnostic(found(row, "Source"));
   },
 });
 /**

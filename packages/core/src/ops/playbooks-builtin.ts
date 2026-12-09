@@ -1,7 +1,5 @@
 import { type Language, type PlainKey, t } from "@zack/i18n";
-import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { PlaybookStep } from "../db/schema.ts";
-import * as schema from "../db/schema.ts";
 
 export type BuiltInPlaybook = {
   slug: string;
@@ -552,26 +550,25 @@ export function resolvePlaybookForLanguage<
       target.durationLabel,
     ),
     notice: pick(pb.notice, de.notice, en.notice, target.notice),
-    steps: pb.steps.map((step, index) => {
-      const deStep = de.steps[index];
-      const enStep = en.steps[index];
-      const targetStep = target.steps[index];
-      if (!deStep || !enStep || !targetStep) return step;
+    steps: pb.steps.map((step) => {
+      const match = (field: "title" | "body") => {
+        const value = step[field];
+        const index = de.steps.findIndex(
+          (original, i) =>
+            original[field] === value || en.steps[i][field] === value,
+        );
+        return index === -1 ? value : target.steps[index][field];
+      };
       return {
         ...step,
-        title: pick(step.title, deStep.title, enStep.title, targetStep.title),
-        body: pick(step.body, deStep.body, enStep.body, targetStep.body),
+        title: match("title") ?? step.title,
+        ...(step.body == null ? {} : { body: match("body") }),
       };
     }),
   };
 }
 
-/**
- * Resolves an experiment field submitted alongside a built-in playbook:
- * if a client submits the untouched German or English built-in default as an
- * explicit value, normalize it into the workspace's resolved language; custom
- * edits are kept verbatim.
- */
+/** Supplies the workspace default only when the caller omits the field. */
 export function resolveBuiltInExperimentField(
   pb: {
     slug: string;
@@ -585,7 +582,8 @@ export function resolveBuiltInExperimentField(
   submitted: string | undefined,
   language: Language,
 ): string {
-  const resolved = resolvePlaybookForLanguage(
+  if (submitted !== undefined) return submitted;
+  return resolvePlaybookForLanguage(
     {
       ...pb,
       whenToUse: "",
@@ -594,16 +592,7 @@ export function resolveBuiltInExperimentField(
       steps: [],
     },
     language,
-  );
-  if (submitted === undefined) return resolved[field];
-  if (!pb.builtIn) return submitted;
-  const de = builtInPlaybookIn(pb.slug, "de");
-  const en = builtInPlaybookIn(pb.slug, "en");
-  if (!de || !en) return submitted;
-  if (submitted === de[field] || submitted === en[field]) {
-    return resolved[field];
-  }
-  return submitted;
+  )[field];
 }
 
 /**
@@ -612,30 +601,3 @@ export function resolveBuiltInExperimentField(
  */
 export const builtInPlaybooks: readonly BuiltInPlaybook[] =
   builtInPlaybooksIn("de");
-
-/**
- * Installs the nine built-in validation playbooks idempotently right after
- * database migrations run. Read operations never write playbooks.
- */
-export async function installBuiltInPlaybooks(
-  db: PgDatabase<PgQueryResultHKT, typeof schema>,
-) {
-  await db
-    .insert(schema.playbook)
-    .values(
-      builtInPlaybooks.map((item) => ({
-        slug: item.slug,
-        name: item.name,
-        whenToUse: item.whenToUse,
-        hypothesisTemplate: item.hypothesisTemplate,
-        metric: item.metric,
-        defaultThreshold: item.defaultThreshold,
-        typicalDurationDays: item.typicalDurationDays,
-        durationLabel: item.durationLabel,
-        steps: item.steps,
-        notice: item.notice,
-        builtIn: true,
-      })),
-    )
-    .onConflictDoNothing({ target: schema.playbook.slug });
-}

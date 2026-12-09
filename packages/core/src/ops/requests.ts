@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Language, t } from "@zack/i18n";
+import { t } from "@zack/i18n";
 import {
   and,
   asc,
@@ -36,7 +36,12 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { formatRequestWithdrawn } from "../inbox-copy.ts";
+import {
+  formatRequestWithdrawn,
+  type RequestCopy,
+  renderRequestCopy,
+  requestOptionLabel,
+} from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
@@ -152,13 +157,27 @@ async function taskReceipt(ctx: RunContext, row: Request, body: string) {
     });
 }
 
-const presentation = (row: Request, now: Date) => ({
-  ...row,
-  credentialRef:
-    row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
-  status: requestStatus(row, now),
-  state: state(row, now),
-});
+const presentation = (row: Request, now: Date) => {
+  const rendered = renderRequestCopy(row, "en");
+  if (row.recoveryRunId) {
+    const option = (value: string) =>
+      requestOptionLabel(row.recoveryRunId, value, "en");
+    rendered.question.options = row.question.options.map(option);
+    rendered.question.recommended = option(row.question.recommended);
+  }
+  return {
+    ...rendered,
+    credentialRef:
+      row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
+    status: requestStatus(row, now),
+    state: state(row, now),
+  };
+};
+
+function questionWithCopy(row: Request, copy: RequestCopy) {
+  const question = renderRequestCopy(row, "en").question;
+  return { ...question, generatedCopy: { ...question.generatedCopy, ...copy } };
+}
 
 async function requestById(ctx: OpContext, id: string, actionable = false) {
   const [row] = await ctx.db
@@ -291,7 +310,7 @@ export async function notifyOwner(
                     ? "serverPush.requestPromptTitle"
                     : "serverPush.requestQuestionTitle",
         ),
-        body: row.question.question,
+        body: renderRequestCopy(row, language).question.question,
         path: `/inbox?r=${row.id}`,
         tag: delivery.action
           ? `zack-request-${row.id}-${delivery.action}`
@@ -333,8 +352,7 @@ export async function offerRecovery(
     )
     .orderBy(actor.handle)
     .limit(3);
-  const ownerLanguage = await languageOfActor(ctx.db, owner);
-  const takeOverSelf = t(ownerLanguage, "serverInbox.recoveryTakeOverSelf");
+  const takeOverSelf = t("en", "serverInbox.recoveryTakeOverSelf");
   const card = await ctx.audit.insert("request", {
     taskId: linked.id,
     ownerId: owner.id,
@@ -342,14 +360,17 @@ export async function offerRecovery(
     recoveryRunId: run.id,
     deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
     question: {
-      question: t(ownerLanguage, "serverInbox.recoveryQuestion"),
+      generatedCopy: {
+        blocker: linked.blocker == null ? "recoveryBlocker" : undefined,
+        fallback: "recoveryFallback",
+      },
+      question: t("en", "serverInbox.recoveryQuestion"),
       activity: linked.title,
-      blocker:
-        linked.blocker ?? t(ownerLanguage, "serverInbox.recoveryBlocker"),
+      blocker: linked.blocker ?? t("en", "serverInbox.recoveryBlocker"),
       options: [...agents.map((item) => `@${item.handle}`), takeOverSelf],
       recommended: takeOverSelf,
       reason: "",
-      fallback: t(ownerLanguage, "serverInbox.recoveryFallback"),
+      fallback: t("en", "serverInbox.recoveryFallback"),
     },
   });
   await notifyOwner(ctx, card);
@@ -360,7 +381,15 @@ async function applyRecovery(
   row: Request,
   reply: string | undefined,
 ) {
-  if (!reply || !row.question.options.includes(reply) || !row.taskId)
+  if (
+    !reply ||
+    !row.question.options.some(
+      (option) =>
+        requestOptionLabel(row.recoveryRunId, option, "en") ===
+        requestOptionLabel(row.recoveryRunId, reply, "en"),
+    ) ||
+    !row.taskId
+  )
     validation("Choose a listed recipient after checking the previous run.");
   const linked = found(
     await ctx.db.query.task.findFirst({ where: eq(task.id, row.taskId) }),
@@ -548,7 +577,6 @@ const reportPrompt = defineOp({
     for (const value of [label, ...(choices ?? []), ...Object.values(location)])
       requestText(value);
     await limitRequests(ctx);
-    const ownerLanguage = await languageOfActor(ctx.db, owner);
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
@@ -558,13 +586,17 @@ const reportPrompt = defineOp({
         +ctx.now + (choices ? 30_000 : 3_600_000),
       ).toISOString(),
       question: {
-        activity: t(ownerLanguage, "serverInbox.promptActivity"),
+        generatedCopy: {
+          activity: "promptActivity",
+          fallback: "promptFallback",
+        },
+        activity: t("en", "serverInbox.promptActivity"),
         blocker: `${location.harness} · ${location.machine}`,
         question: label,
         options: choices ?? [],
         recommended: "",
         reason: "",
-        fallback: t(ownerLanguage, "serverInbox.promptFallback"),
+        fallback: t("en", "serverInbox.promptFallback"),
       },
     });
     await notifyOwner(ctx, row);
@@ -605,7 +637,7 @@ function claimableNeeds(ctx: OpContext) {
   );
 }
 
-const pendingCrossOwnerTitle = "Wartet auf Freigabe deiner Ansprechperson.";
+const pendingCrossOwnerTitle = t("en", "serverInbox.crossOwnerWaiting");
 
 function availablePresentation(row: Request, ctx: OpContext) {
   if (row.ownerId === ctx.actor.ownerId) return presentation(row, ctx.now);
@@ -614,6 +646,7 @@ function availablePresentation(row: Request, ctx: OpContext) {
       ...row,
       taskId: null,
       runId: null,
+      recoveryRunId: null,
       handoff: row.handoff && {
         ...row.handoff,
         evidenceNeeded: "",
@@ -788,7 +821,10 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
         answeredAt: row.answeredAt ?? now,
         answer: row.answeredAt
           ? row.answer
-          : "Die Aufgabe wurde in den Papierkorb gelegt.",
+          : t("en", "serverInbox.requestTaskTrashed"),
+        question: row.answeredAt
+          ? undefined
+          : questionWithCopy(row, { answer: "requestTaskTrashed" }),
       },
       true,
     );
@@ -1048,7 +1084,7 @@ const answer = defineOp({
 
 async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   if (!row.handoff) return row;
-  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+  const blocker = expired ? "handoffDeadlineExpired" : "handoffNoAgent";
   const updated = await ctx.audit.update("request", row, {
     targetId: null,
     reviewerId: null,
@@ -1057,10 +1093,10 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
     decidedAt: null,
     handoff: { ...row.handoff, ownerNotifiedAt: ctx.now.toISOString() },
     question: {
-      ...row.question,
+      ...questionWithCopy(row, { blocker }),
       blocker: expired
-        ? t(ownerLanguage, "serverInbox.handoffDeadlineExpired")
-        : t(ownerLanguage, "serverInbox.handoffNoAgent", {
+        ? t("en", "serverInbox.handoffDeadlineExpired")
+        : t("en", "serverInbox.handoffNoAgent", {
             capability: row.handoff.capability ?? "",
           }),
     },
@@ -1461,7 +1497,7 @@ export async function sweepRequests(ctx: RunContext) {
         if (!current) return;
         await sendPush(db, push, row.ownerId, (language) => ({
           title: t(language, "serverPush.requestExpiringTitle"),
-          body: row.question.question,
+          body: renderRequestCopy(row, language).question.question,
           path: `/inbox?r=${row.id}`,
           tag: `zack-request-${row.id}`,
         }));
@@ -1544,11 +1580,8 @@ export async function rerouteUnavailableHandoffs(
       autonomy: null,
       decidedAt: null,
       question: {
-        ...row.question,
-        blocker: t(
-          await languageOfActor(ctx.db, recipient),
-          "serverInbox.handoffAgentOffline",
-        ),
+        ...questionWithCopy(row, { blocker: "handoffAgentOffline" }),
+        blocker: t("en", "serverInbox.handoffAgentOffline"),
       },
     });
     if (
@@ -1702,7 +1735,7 @@ const handoff = defineOp({
           )
         : undefined;
     await limitRequests(ctx);
-    const ownerLanguage = await languageOfActor(ctx.db, owner);
+    const blocker = route ? "handoffAgentCanTakeOver" : "handoffWaitingAgent";
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
@@ -1720,17 +1753,13 @@ const handoff = defineOp({
       },
       question: {
         activity: input.why,
-        blocker: t(
-          ownerLanguage,
-          route
-            ? "serverInbox.handoffAgentCanTakeOver"
-            : "serverInbox.handoffWaitingAgent",
-        ),
+        generatedCopy: { blocker, fallback: "handoffFallback" },
+        blocker: t("en", `serverInbox.${blocker}`),
         question: input.need,
         options: [],
         recommended: "",
         reason: "",
-        fallback: t(ownerLanguage, "serverInbox.handoffFallback"),
+        fallback: t("en", "serverInbox.handoffFallback"),
       },
       deadline: due,
     });
@@ -1804,18 +1833,14 @@ const claim = defineOp({
         };
       }
     }
-    const reviewerLanguage = await languageOfActor(
-      ctx.db,
-      route.reviewerId ?? row.ownerId,
-    );
     const claimed = await deliverWorkTask(
       ctx,
       await ctx.audit.update("request", row, {
         ...route,
         handoff,
         question: {
-          ...row.question,
-          blocker: t(reviewerLanguage, "serverInbox.handoffAgentCanTakeOver"),
+          ...questionWithCopy(row, { blocker: "handoffAgentCanTakeOver" }),
+          blocker: t("en", "serverInbox.handoffAgentCanTakeOver"),
         },
       }),
     );
@@ -1929,6 +1954,7 @@ const decide = defineOp({
       ...(decision === "deny"
         ? {
             answer: t("en", "serverInbox.handoffDenied"),
+            question: questionWithCopy(row, { answer: "handoffDenied" }),
             answeredAt: ctx.now.toISOString(),
           }
         : {}),
@@ -1980,18 +2006,12 @@ async function returnHandoffWithReason(
   )
     forbidden("Only the released recipient can return this handoff.");
   if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
   const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-  const ownerReason =
-    typeof reason === "string"
-      ? requestText(reason)
-      : t(ownerLanguage, reason.key);
+  const answer =
+    typeof reason === "string" ? requestText(reason) : t("en", reason.key);
   const wsReason =
-    typeof reason === "string" ? ownerReason : t(wsLanguage, reason.key);
-  const answer = typeof reason === "string" ? reason : t("en", reason.key);
-  const blocker = t(ownerLanguage, "serverInbox.handoffReturned", {
-    reason: ownerReason,
-  });
+    typeof reason === "string" ? answer : t(wsLanguage, reason.key);
+  const blocker = t("en", "serverInbox.handoffReturned", { reason: answer });
   const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
     reason: wsReason,
   });
@@ -2010,7 +2030,14 @@ async function returnHandoffWithReason(
     routedAt: null,
     decidedAt: null,
     autonomy: null,
-    question: { ...row.question, blocker },
+    question: {
+      ...questionWithCopy(row, {
+        blocker: "handoffReturned",
+        answer:
+          typeof reason === "string" ? undefined : "handoffPrivateChannel",
+      }),
+      blocker,
+    },
   });
   await taskReceipt(ctx, row, receipt);
   await notifyOwner(ctx, returned, true);
@@ -2310,16 +2337,16 @@ const stop = defineOp({
         conflict("The credential destination could not revoke this delivery.");
       }
     }
-    const ownerLanguage = row.answeredAt
-      ? undefined
-      : await languageOfActor(ctx.db, row.ownerId);
     const now = ctx.now.toISOString();
     const stopped = await ctx.audit.update("request", row, {
       stoppedAt: now,
       answeredAt: row.answeredAt ?? now,
       answer: row.answeredAt
         ? row.answer
-        : t(ownerLanguage ?? "en", "serverInbox.handoffStopped"),
+        : t("en", "serverInbox.handoffStopped"),
+      question: row.answeredAt
+        ? undefined
+        : questionWithCopy(row, { answer: "handoffStopped" }),
       acknowledged: null,
     });
     await clearInbox(ctx, id);
@@ -2524,11 +2551,11 @@ export const capabilityProfile = defineOp({
             ))
       )
         continue;
-      const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
       await ctx.audit.update("request", row, {
         decision: "denied",
         decidedAt: ctx.now.toISOString(),
-        answer: t(ownerLanguage, "serverInbox.standingApprovalRemoved"),
+        answer: t("en", "serverInbox.standingApprovalRemoved"),
+        question: questionWithCopy(row, { answer: "standingApprovalRemoved" }),
         answeredAt: ctx.now.toISOString(),
       });
     }
@@ -2593,26 +2620,17 @@ async function createHumanPrompt(
   ctx: RunContext,
   input: {
     title: string;
-    activity: string | ((language: Language) => string);
+    activity: NonNullable<RequestCopy["activity"]>;
     where: string;
-    fallback: string | ((language: Language) => string);
+    fallback: NonNullable<RequestCopy["fallback"]>;
     taskId: string | null;
     deadline: string;
     kind: HumanPrompt;
   },
 ) {
   const owner = await requestOwner(ctx);
-  const ownerLanguage = await languageOfActor(ctx.db, owner);
   await assertRequestTaskVisible(ctx, input.taskId);
   await limitRequests(ctx);
-  const activity =
-    typeof input.activity === "function"
-      ? input.activity(ownerLanguage)
-      : input.activity;
-  const fallback =
-    typeof input.fallback === "function"
-      ? input.fallback(ownerLanguage)
-      : input.fallback;
   const row = await insertRequest(ctx, {
     ...input.kind,
     ownerId: owner.id,
@@ -2621,9 +2639,10 @@ async function createHumanPrompt(
     deadline: deadlineFor(ctx, input.deadline),
     question: {
       question: requestText(input.title),
-      activity: requestText(activity),
+      generatedCopy: { activity: input.activity, fallback: input.fallback },
+      activity: requestText(t("en", `serverInbox.${input.activity}`)),
       blocker: requestText(input.where),
-      fallback: requestText(fallback),
+      fallback: requestText(t("en", `serverInbox.${input.fallback}`)),
       recommended: "",
       reason: "",
       options: [],
@@ -2657,9 +2676,9 @@ const approval = defineOp({
       input.task === undefined ? null : await getTask(ctx, input.task);
     return createHumanPrompt(ctx, {
       title: frozen.payload.target,
-      activity: (language) => t(language, "serverInbox.approvalActivity"),
+      activity: "approvalActivity",
       where: "",
-      fallback: (language) => t(language, "serverInbox.approvalFallback"),
+      fallback: "approvalFallback",
       taskId: linked?.id ?? null,
       deadline: input.deadline,
       kind: { approval: frozen },
@@ -2706,9 +2725,9 @@ const takeover = defineOp({
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,
-      activity: (language) => t(language, "serverInbox.actionActivity"),
+      activity: "actionActivity",
       where: input.where,
-      fallback: (language) => t(language, "serverInbox.actionFallback"),
+      fallback: "actionFallback",
       taskId: linked?.id ?? null,
       deadline: input.deadline,
       kind: {
@@ -2778,9 +2797,9 @@ const clarify = defineOp({
       conflict("A clarification card is already open for this task.");
     return createHumanPrompt(ctx, {
       title: linked.title,
-      activity: (language) => t(language, "serverInbox.clarifyActivity"),
+      activity: "clarifyActivity",
       where: "",
-      fallback: (language) => t(language, "serverInbox.clarifyFallback"),
+      fallback: "clarifyFallback",
       taskId: linked.id,
       deadline: input.deadline,
       kind: { clarify: q },

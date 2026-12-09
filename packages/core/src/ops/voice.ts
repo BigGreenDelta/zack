@@ -7,13 +7,14 @@ import {
 } from "../ai/batches.ts";
 import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor } from "../ai/index.ts";
-import { AiUnavailable, aiProblemText } from "../ai/run.ts";
+import { AiUnavailable } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
+import { type VoiceFailure, voiceFailureText } from "../voice-failure.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
 
@@ -94,7 +95,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
           task,
         );
       }
-      const meta = { ...current.meta };
+      const meta = { ...current.meta, ...patch.meta };
       if (patch.status && patch.status !== "processing")
         delete meta.processingStartedAt;
       await audit.update("source", current, { ...patch, meta });
@@ -125,8 +126,15 @@ export async function processVoice(ctx: OpContext, source: Source) {
       text = (await provider.transcribe(file)).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
-      const failedMessage = t(wsLanguage, "serverErrors.voiceFailed");
-      await save({ status: "failed", error: failedMessage }, failedMessage);
+      const reason = "transcription_failed";
+      await save(
+        {
+          status: "failed",
+          error: voiceFailureText(reason, "en"),
+          meta: { voiceFailure: reason },
+        },
+        voiceFailureText(reason, wsLanguage),
+      );
       return;
     }
     if (
@@ -182,12 +190,15 @@ export async function processVoice(ctx: OpContext, source: Source) {
     checkText(ctx, "body", body, true);
     generated = { title: first.title, body };
   } catch (error) {
-    const message =
-      error instanceof AiUnavailable
-        ? aiProblemText(error.problem, wsLanguage)
-        : t(wsLanguage, "serverErrors.voiceSummaryFailed");
+    const reason: VoiceFailure =
+      error instanceof AiUnavailable ? error.problem : "summary_failed";
+    const message = voiceFailureText(reason, wsLanguage);
     await save(
-      { status: "failed", error: message },
+      {
+        status: "failed",
+        error: voiceFailureText(reason, "en"),
+        meta: { voiceFailure: reason },
+      },
       message,
       undefined,
       error instanceof AiUnavailable && error.persistent ? message : undefined,

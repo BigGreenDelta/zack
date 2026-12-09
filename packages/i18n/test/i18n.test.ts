@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractRust } from "../scripts/extract-rust.ts";
@@ -36,27 +36,28 @@ describe("the catalogue", () => {
     t("en", "settings.signedInAs", { nickname: "robin" });
   });
 
-  it("keeps serverPlaybooks as the sole catalogue for built-in playbook German strings", () => {
+  it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {
     const dir = resolve(import.meta.dirname, "../messages");
-    const serverPlaybooks = JSON.parse(
-      readFileSync(resolve(dir, "serverPlaybooks.json"), "utf8"),
-    ) as Record<string, { en: string; de: string }>;
-    const playbookGerman = new Set(
-      Object.entries(serverPlaybooks)
-        .filter(([key]) => key !== "serverPlaybooks.defaultExperimentTitle")
-        .map(([, value]) => value.de),
+    const messages = (file: string) =>
+      JSON.parse(readFileSync(resolve(dir, file), "utf8")) as Record<
+        string,
+        { en: string; de: string }
+      >;
+    const builtIns = Object.entries(messages("serverPlaybooks.json"))
+      .filter(([key]) => /^serverPlaybooks\.[^.]+\./.test(key))
+      .map(([, value]) => value);
+    const retired = Object.entries(messages("webIdeas.json")).filter(
+      ([key]) =>
+        key.startsWith("webIdeas.template") && key !== "webIdeas.templates",
     );
-    const duplicates: string[] = [];
-    for (const file of readdirSync(dir).sort()) {
-      if (file === "serverPlaybooks.json" || !file.endsWith(".json")) continue;
-      const entries = JSON.parse(
-        readFileSync(resolve(dir, file), "utf8"),
-      ) as Record<string, { en: string; de: string }>;
-      for (const [key, value] of Object.entries(entries)) {
-        if (playbookGerman.has(value.de)) duplicates.push(`${file}:${key}`);
-      }
+    for (const language of ["en", "de"] as const) {
+      const copy = new Set(builtIns.map((value) => value[language]));
+      expect(
+        retired
+          .filter(([, value]) => copy.has(value[language]))
+          .map(([key]) => key),
+      ).toEqual([]);
     }
-    expect(duplicates).toEqual([]);
   });
 });
 

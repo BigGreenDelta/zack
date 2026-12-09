@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { voiceFailureText } from "@zack/core/voice-failure";
 import { type CSSProperties, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
@@ -158,7 +159,10 @@ export function VoiceMemo({
             : t("webTasks.transcribingVoiceMemo"))}
         {memo?.status === "untranscribed" &&
           t("webTasks.transcriptionNotSetUp")}
-        {memo?.status === "failed" && memo.error}
+        {memo?.status === "failed" &&
+          (memo.voiceFailure
+            ? voiceFailureText(memo.voiceFailure, language)
+            : t("webTasks.transcriptLoadFailed"))}
         {memo?.status === "ready" && t("webTasks.editTitleBodyHint")}
         {source.isError && t("webTasks.transcriptLoadFailed")}
       </p>
