@@ -66,6 +66,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             ("B", "In den Backlog"),
             ("A", "Zuweisen / freigeben"),
             ("P / #", "Priorität / Projekt"),
+            ("D", "Für Tag einplanen"),
             ("N", "Aufgabe von der Pinnwand nehmen"),
             ("H / V / W", "In Heute holen / verlängern / weg damit"),
             ("1–4", "Antwortoption wählen"),
