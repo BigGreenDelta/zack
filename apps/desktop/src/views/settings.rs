@@ -415,6 +415,21 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                 .as_ref()
                 .map(|e| label(e, META, glut()).wrap().role("status")),
         )
+        // The workspace's own setup, for its owners; Meetings only while the area is on.
+        .children((state.model.data.as_ref().is_some_and(|d| d.me.role == "owner") && state.area_on("meetings")).then(|| {
+            col().w_full().gap(4.0)
+                .child(label("Workspace", EYEBROW, text_2()))
+                .child(row().key("settings-meetings").role("button").label("Meetings").focusable(true).press_on_return()
+                    .w_full().min_h(48.0).gap(12.0).center_y().radius(10.0).hover_fill(fill_1())
+                    .on_press_tx(|s: &mut State, tx| {
+                        s.settings = None;
+                        s.show(Screen::Meetings, tx);
+                    })
+                    .child(col().grow(1.0).min_w(0.0)
+                        .child(label("Meetings", STRONG, text_1()))
+                        .child(label("Google Meet und Slack-Huddles verbinden, Regeln.", META, text_2()).wrap()))
+                    .child(icon(&icons::CHEVRON, 14.0, text_2())))
+        }))
         .child(
             row()
                 .w_full()

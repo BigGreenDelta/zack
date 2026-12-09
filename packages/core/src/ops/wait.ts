@@ -7,7 +7,8 @@ import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { authorizedRelease } from "./handoff-consent.ts";
-import { requestTaskVisibility } from "./request-access.ts";
+import { keyRequesterStatus } from "./key-reviews.ts";
+import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(
@@ -73,6 +74,7 @@ export async function waitForAgentEvents(
           message: agentSignal.message,
           task: task.num,
           requestId: agentSignal.requestId,
+          keyBatch: keyBatchRef,
           outcome: {
             id: request.id,
             answer: request.answer,
@@ -123,5 +125,17 @@ export async function waitForAgentEvents(
         )
         .digest("hex")
     : null;
-  return { cursor: events.at(-1)?.cursor ?? since, batchId, events };
+  const outcomes = await Promise.all(
+    events.map(async ({ keyBatch, ...event }) => {
+      if (!keyBatch) return event;
+      const keys = await keyRequesterStatus(
+        ctx.db,
+        keyBatch,
+        ctx.actor.id,
+        ctx.clock?.() ?? ctx.now,
+      );
+      return { ...event, requestId: keyBatch, outcome: keys };
+    }),
+  );
+  return { cursor: events.at(-1)?.cursor ?? since, batchId, events: outcomes };
 }

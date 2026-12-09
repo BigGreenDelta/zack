@@ -55,6 +55,8 @@ function standText(value: unknown) {
 }
 
 function requestRow(row: RecordValue) {
+  if (typeof row.summary === "string")
+    return `Key request ${row.id}. ${row.summary}`;
   const question = isRecord(row.question) ? row.question : {};
   const handoff = isRecord(row.handoff) ? row.handoff : undefined;
   return [
@@ -266,7 +268,9 @@ export function formatResult(
       .join("\n");
   if (isRecord(data)) {
     if (
-      (name === "key.request" || name === "key.status") &&
+      (name === "key.request" ||
+        name === "key.status" ||
+        name === "request.wait") &&
       typeof data.summary === "string"
     )
       return `Request ${data.id}. ${data.summary}`;
@@ -613,7 +617,8 @@ function keyText(name: string, data: Record<string, unknown>) {
   const provider = rotate
     ? ` Change ${rotate} at the provider${typeof data.rotationUrl === "string" ? ` (${data.rotationUrl})` : ""}: a value that was read keeps working until then.`
     : " Nothing was fetched, so nothing needs changing.";
-  if (name === "key.end") return `Grant ended.${provider}`;
+  if (name === "key.end" || (name === "request.stop" && "rotate" in data))
+    return `Grant ended.${provider}`;
   if (name === "key.revoke") {
     const left = recordRows(data.remainingAccess)
       .filter((row) => Array.isArray(row.via) && row.via.length)

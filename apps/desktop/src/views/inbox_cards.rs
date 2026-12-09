@@ -86,6 +86,9 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
     if let Some(request) = &item.request {
         return Some(requests::why(request));
     }
+    if let Some(card) = &item.meeting {
+        return card.data.as_ref().map(|m| format!("Meeting vom {}", super::meetings::weekday_day(&m.started_at)));
+    }
     let who = who(item, data);
     let noted = item.is_record();
     Some(match item.kind {
@@ -138,6 +141,19 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     }
     if let Some(request) = &item.request {
         return requests::until(request);
+    }
+    if let Some(card) = &item.meeting {
+        let external = card.data.as_ref().is_some_and(|m| m.external);
+        return match card.asking() {
+            true if external => Some("Externe waren dabei. Auswerten?".into()),
+            true => Some("Als privat markiert. Auswerten?".into()),
+            // Opened, the details are on screen: only what accepting means stays.
+            false if card.open() > 0 && state.inbox_ui.open.as_deref() == Some(item.id.as_str()) => {
+                Some("Was du annimmst, sieht das Team.".into())
+            }
+            false if card.open() > 0 => Some("Was du annimmst, sieht das Team. In den Details (D) durchsehen und annehmen.".into()),
+            false => None,
+        };
     }
     let noted = item.is_record();
     let question = item.task.as_ref().is_some_and(|t| t.answer.is_none() && t.options.as_ref().is_some_and(|o| !o.is_empty()));
@@ -230,6 +246,15 @@ pub fn title(item: &InboxItem) -> String {
         if !q.question.trim().is_empty() {
             return q.question.clone();
         }
+    }
+    if let Some(card) = &item.meeting {
+        let name = card.name(item.title.as_deref());
+        return match card.open() {
+            _ if card.asking() => name.to_string(),
+            0 => format!("„{name}“: nichts mehr offen"),
+            1 => format!("1 Vorschlag aus „{name}“"),
+            n => format!("{n} Vorschläge aus „{name}“"),
+        };
     }
     match item.kind {
         InboxKind::MemoryDigest => {
@@ -489,6 +514,9 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
     if let Some(change) = item.doc_change() {
         return content.child(doc_change_body(&item.id, &change, true));
     }
+    if let Some(card) = &item.meeting {
+        return content.child(meeting_body(state, card, interactive && open, room));
+    }
     if let Some(idea) = &item.idea {
         if let Some(text) = idea_body(item, idea) {
             content = content.child(label(text, LEDE, text_2()).w_full().wrap());
@@ -672,6 +700,38 @@ pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El
     Some(body)
 }
 
+/// A meeting card: closed, the first proposals by title; opened, the full, editable list where
+/// accepting is (the same review as on the meeting page). Never a one-click accept of
+/// something not shown in full.
+fn meeting_body(state: &State, card: &crate::api::meetings::MeetingCard, open: bool, room: Option<super::inbox::Room>) -> El {
+    let Some(meeting) = card.data.as_deref() else { return col() };
+    if card.asking() {
+        let people: Vec<String> =
+            meeting.people.iter().map(|p| if p.external { format!("{} (extern)", p.name) } else { p.name.clone() }).collect();
+        return if people.is_empty() { col() } else { label(format!("Dabei: {}", people.join(", ")), META, text_2()).w_full().wrap() };
+    }
+    let mine = meeting.mine();
+    if open {
+        // The opened card grows to the window; "Alle annehmen" only where the whole list fits
+        // under the card's title in what it shows at once.
+        let seen = room.map(|room| super::meetings::Seen {
+            height: room.height,
+            width: room.text_width,
+            // The card's title ("3 Vorschläge aus „…“") in CARD type: about 14 points a character.
+            above: lines(&format!("{} Vorschläge aus „{}“", mine.len(), meeting.title), room.text_width * 8.0 / 14.0) * 34.0 + 12.0,
+        });
+        return super::meetings::review(state, &meeting.id, &mine, true, seen);
+    }
+    let mut lines = col().key("meeting-preview").w_full().gap(3.0);
+    for proposal in mine.iter().take(crate::card::PREVIEW) {
+        lines = lines.child(label(format!("• {}", proposal.proposed.title), LEDE, text_2()).w_full().wrap());
+    }
+    if mine.len() > crate::card::PREVIEW {
+        lines = lines.child(label(format!("… und {} weitere", mine.len() - crate::card::PREVIEW), META, text_3()));
+    }
+    lines
+}
+
 /// The day's wiki digest, as `InboxDigest.tsx`: one line per point, each settled in place or
 /// opened where it is decided. A nightly correction shows passage, replacement and quote in full,
 /// and only it is taken over here; the hints (tasks that look alike, a statement no source
@@ -806,7 +866,7 @@ pub const TITLE_HEIGHT: f32 = 42.0;
 
 /// Lines `text` takes at `width` in BODY (15 points); 8 points a character keeps the count on the
 /// safe side.
-fn lines(text: &str, width: f32) -> f32 {
+pub(super) fn lines(text: &str, width: f32) -> f32 {
     let per_line = (width / 8.0).floor().max(1.0);
     text.split('\n').map(|part| (part.chars().count() as f32 / per_line).ceil().max(1.0)).sum()
 }

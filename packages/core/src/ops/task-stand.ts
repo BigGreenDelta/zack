@@ -82,7 +82,7 @@ export function requireStand(ctx: OpContext, task: Task, runId?: string) {
     (runId && task.stand.runId !== runId)
   )
     validation(
-      "Update task.stand before handing off or finishing: goal, done, next, where, and open.",
+      "Update task.stand before handing off, blocking or leaving the task open: goal, done, next, where, and open.",
     );
 }
 

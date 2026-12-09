@@ -310,13 +310,15 @@ const CHROME: f32 = 440.0;
 pub struct Room {
     pub height: f32,
     pub line_width: f32,
+    /// The width of the card's own text, inside its padding.
+    pub text_width: f32,
 }
 
 impl Room {
     pub fn of(window: (f32, f32)) -> Self {
         // The rail takes up to 240 points; the page keeps 28 on each side, the stack 16.
         let card = WIDTH.min(window.0 - 240.0 - 88.0).max(320.0);
-        Self { height: (window.1 - CHROME).max(0.0), line_width: card - 44.0 - 90.0 - 20.0 - 120.0 }
+        Self { height: (window.1 - CHROME).max(0.0), line_width: card - 44.0 - 90.0 - 20.0 - 120.0, text_width: card - 44.0 }
     }
 }
 
@@ -326,7 +328,10 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
     let sender = data.map_or(Sender::System, |d| requests::sender(item, d));
     // A nightly correction is read whole before it is taken over: its card grows to the window
     // (beyond that its content scrolls, with no fade over the text).
-    let correcting = item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved));
+    // An opened meeting card is read the same way: its proposals are accepted only where they are
+    // in view.
+    let correcting = item.digest.as_ref().is_some_and(|d| d.lines.iter().any(|l| l.correction.is_some() && !l.resolved))
+        || (open && item.meeting.as_ref().is_some_and(|m| m.open() > 0));
     let tallest = match (window, correcting) {
         (Some((_, height)), true) => height,
         _ if open => CARD_OPEN,
@@ -376,6 +381,8 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
         "Entwürfe"
     } else if item.kind == InboxKind::Request {
         requests::eyebrow(item.request.as_deref())
+    } else if item.meeting.as_ref().is_some_and(|m| m.late) {
+        "Nachtrag"
     } else {
         eyebrow(item.kind)
     };

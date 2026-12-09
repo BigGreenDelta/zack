@@ -39,6 +39,7 @@ import {
   taskRef,
 } from "./fields.ts";
 import { pendingWorkRequest, workRequestFor } from "./handoff-work.ts";
+import { keyBatchRef, keyReviewBatch } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
 import { requestText } from "./request-text.ts";
 import {
@@ -610,15 +611,24 @@ const heartbeat = defineOp({
     if (launch && run.launchedAt) conflict("The harness turn already started.");
     const launchedAt = launch && !cancelRequestedAt ? stamp(ctx) : undefined;
     if (launchedAt && run.resumeAnswer && run.waitingRequestId) {
-      const row = await ctx.db.query.request.findFirst({
+      const rows = await ctx.db.query.request.findMany({
         where: and(
-          eq(s.request.id, run.waitingRequestId),
+          or(
+            eq(s.request.id, run.waitingRequestId),
+            eq(keyBatchRef, run.waitingRequestId),
+          ),
           eq(s.request.runId, run.id),
           isNull(s.request.wokeAt),
         ),
       });
-      if (row && (row.answeredAt || row.fallbackAt || row.question.withdrawal))
-        await ctx.audit.update("request", row, { wokeAt: launchedAt });
+      for (const row of rows)
+        if (
+          keyReviewBatch(row.approval) ||
+          row.answeredAt ||
+          row.fallbackAt ||
+          row.question.withdrawal
+        )
+          await ctx.audit.update("request", row, { wokeAt: launchedAt });
     }
     if (
       launchedAt ||
@@ -748,7 +758,10 @@ const finish = defineOp({
     const requested = waitingRequestId
       ? await ctx.db.query.request.findFirst({
           where: and(
-            eq(s.request.id, waitingRequestId),
+            or(
+              eq(s.request.id, waitingRequestId),
+              eq(keyBatchRef, waitingRequestId),
+            ),
             eq(s.request.runId, run.id),
             eq(s.request.requesterId, run.agentId),
             eq(s.request.taskId, run.taskId),
@@ -764,10 +777,10 @@ const finish = defineOp({
     async function suspend(patch: Partial<Run>) {
       const updated = await ctx.audit.update("agent_run", run, {
         ...patch,
-        waitingRequestId: requested?.id ?? null,
+        waitingRequestId: waitingRequestId ?? null,
       });
       if (requested) await queueRequestOutcome(ctx, requested);
-      await wakeTaskSession(ctx.db, updated);
+      await wakeTaskSession(ctx.db, updated, ctx.now);
       return updated;
     }
     if (managedT3(run) && outcome === "needs_input") {

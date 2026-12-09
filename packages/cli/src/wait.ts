@@ -206,6 +206,7 @@ export async function waitForAnswer(
     let revision = 0;
     let changed = () => {};
     let subject = id;
+    let keyReviews = new Set<string>();
     let streamError: unknown;
     const wake = () => {
       revision++;
@@ -218,6 +219,7 @@ export async function waitForAnswer(
       (event) => {
         if (
           (event.entity === kind && event.id === subject) ||
+          keyReviews.has(event.id) ||
           (kind === "task" && event.taskId === subject) ||
           event.op === "sweep"
         )
@@ -240,7 +242,15 @@ export async function waitForAnswer(
             id,
             seconds: 0,
           })) as Extract<OpOutput<"request.wait">, { id: string }>;
-          if (
+          if ("pending" in row) {
+            if (!row.pending.length) return row;
+            keyReviews = new Set(
+              row.items.flatMap((item) =>
+                item.reviewId ? [item.id, item.reviewId] : [item.id],
+              ),
+            );
+            remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+          } else if (
             row.state !== "pending" ||
             row.status === "rejected" ||
             row.status === "canceled"
@@ -264,7 +274,7 @@ export async function waitForAnswer(
               evidence: row.evidence,
               credentialRef: row.credentialRef,
             };
-          remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
+          else remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
         } else {
           const row = (await invoke(credentials, "task.get", {
             id,
