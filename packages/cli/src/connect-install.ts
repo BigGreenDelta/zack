@@ -42,6 +42,7 @@ import {
 } from "./hook-runtime.ts";
 import {
   changeSkillSet,
+  installConnectSkill,
   type SkillSetClientResult,
   skillsRootFor,
 } from "./skill-set.ts";
@@ -95,11 +96,7 @@ async function applyBlock(files: ConnectFiles, harness: Harness) {
 const skillClient = (harness: Harness) =>
   harness === "antigravity" ? "gemini" : harness;
 
-async function installSkills(
-  ledger: ConnectLedger,
-  harnesses: Harness[],
-  deadline?: number,
-) {
+async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
   const done = new Map<string, SkillSetClientResult>();
   const result: SkillSetClientResult[] = [];
   for (const harness of harnesses) {
@@ -114,24 +111,12 @@ async function installSkills(
       : preferred;
     if (!done.has(root)) {
       const owned = ledger.skills.some((entry) => entry.root === root);
-      if (
-        !owned &&
-        (await stat(join(root, "zack", "SKILL.md")).catch(() => null))?.isFile()
-      ) {
-        done.set(root, { client, path: root, state: "current" });
-      } else {
-        const [skill] = await changeSkillSet("install", undefined, [client], {
-          only: ["zack"],
-          checkServer: false,
-          root,
-          deadline,
-        });
-        if (!owned && skill.state === "installed") {
-          ledger.skills.push({ harness, root });
-          await saveConnectLedger(ledger);
-        }
-        done.set(root, skill);
+      const skill = await installConnectSkill(client, root);
+      if (!owned && skill.managed) {
+        ledger.skills.push({ harness, root });
+        await saveConnectLedger(ledger);
       }
+      done.set(root, skill);
     }
     const skill = done.get(root);
     if (skill) result.push({ ...skill, client });
@@ -170,7 +155,7 @@ export async function installConnection(
     const files = new ConnectFiles(ledger);
     ledger.harnesses = [...new Set([...ledger.harnesses, ...harnesses])];
     await saveConnectLedger(ledger);
-    const skills = await installSkills(ledger, harnesses, options.deadline);
+    const skills = await installSkills(ledger, harnesses);
     const mcp: Awaited<ReturnType<typeof installMcp>>[] = [];
     const hooks: Partial<Record<Harness, HookStatus>> = {};
     const changes: string[] = changedIdentity

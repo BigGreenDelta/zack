@@ -12,6 +12,7 @@ export const en = (h: Helpers) => ({
 With a Unix shell, run \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --begin --wait 0\`.
 If Zack prints an approval link, show it to me immediately in a progress message. Stay in the same turn and run the continuation Zack prints using \`~/.local/bin/zack\`. Keep its profile, URL and approval code. Follow each new command Zack prints. For short shell timeouts, add \`--wait 0\` to the approval check and leave five seconds between checks. After I click, run the printed setup command.
 On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.`,
+  "agentsConnect.replacesConnection": "This replaces the agent’s existing connection when it finishes connecting.",
   "agentsConnect.restartWrongAccount": "This link belongs to the account that opened it first. Ask your agent for a new approval link and open it in a browser signed in as you.",
   "agentsConnect.shareLink": "You can also share the setup link.",
   "agentsConnect.signInAgain": "Sign in again",
@@ -520,6 +521,7 @@ export const de = (h: Helpers) => ({
 Mit einer Unix-Shell führ \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --begin --wait 0\` aus.
 Wenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Bleib im selben Turn und führ den ausgegebenen Folgebefehl mit \`~/.local/bin/zack\` aus. Übernimm Profil, URL und Bestätigungscode. Führ jeden neuen Folgebefehl aus, den Zack ausgibt. Bei kurzen Shell-Zeitlimits ergänze \`--wait 0\` bei der Bestätigungsabfrage und lass fünf Sekunden zwischen Abfragen. Führ nach meinem Klick den ausgegebenen Einrichtungsbefehl aus.
 Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.`,
+  "agentsConnect.replacesConnection": "Diese Freigabe ersetzt die bestehende Verbindung, sobald der Agent sich verbindet.",
   "agentsConnect.restartWrongAccount": "Dieser Link gehört dem Konto, das ihn zuerst geöffnet hat. Bitte deinen Agent um einen neuen Bestätigungslink und öffne ihn in einem Browser, in dem du angemeldet bist.",
   "agentsConnect.shareLink": "Du kannst auch den Einrichtungslink weitergeben.",
   "agentsConnect.signInAgain": "Neu anmelden",

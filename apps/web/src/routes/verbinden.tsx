@@ -248,6 +248,11 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         </span>{" "}
         möchte mit deinem Zack arbeiten.
       </p>
+      {data.replacementAgent && agent === data.replacementAgent && (
+        <p className="mt-2 text-meta text-text-2">
+          {t("agentsConnect.replacesConnection")}
+        </p>
+      )}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta text-text-2">
         <dt>Absender</dt>
         <dd className="min-w-0 break-words">{claimed}</dd>

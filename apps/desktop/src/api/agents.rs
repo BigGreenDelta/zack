@@ -110,6 +110,7 @@ pub struct ConnectRequest {
     #[serde(default)]
     pub agents: Vec<RequestAgent>,
     pub current_agent: Option<String>,
+    pub replacement_agent: Option<String>,
     #[serde(default)]
     pub access: String,
     pub days: Option<u32>,

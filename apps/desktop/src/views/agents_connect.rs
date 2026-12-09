@@ -566,6 +566,9 @@ pub fn consent(state: &State) -> Option<El> {
             if let Some(data) = &state.model.data {
                 facts = facts.child(line(format!("Für: {}", data.me.name)));
             }
+            if request.replacement_agent.is_some() && consent.agent == request.replacement_agent {
+                facts = facts.child(line(messages::agents_connect_replaces_connection()));
+            }
             let mut who = col()
                 .gap(6.0)
                 .child(label("Wer ist das?", META_STRONG, text_1()))
