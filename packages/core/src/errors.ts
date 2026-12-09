@@ -22,8 +22,10 @@ export function forbidden(message: string, hint?: string): never {
 export function conflict(message: string, hint?: string): never {
   throw new OpError("conflict", message, hint);
 }
-export function found<T>(value: T | undefined, what: string): T {
-  if (value === undefined) throw new OpError("not_found", `${what} not found.`);
+/** A lookup's row, or not_found: lookups answer undefined or null for none. */
+export function found<T>(value: T | null | undefined, what: string): T {
+  if (value === undefined || value === null)
+    throw new OpError("not_found", `${what} not found.`);
   return value;
 }
 

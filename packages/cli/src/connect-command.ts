@@ -204,19 +204,16 @@ Never ask your human for a password, API key or code.`);
             ({ path, bytes, date }) =>
               `  ${JSON.stringify(path)} · ${bytes} bytes · ${date}`,
           ),
-          "Read the relevant notes outside Zack's standing block. Bring over each fact, decision and working agreement a teammate would need, item by item: a private remark or a secret in the same file stays here and does not hold back the rest.",
+          "Read the relevant notes outside Zack's standing block. Bring over each fact, decision and working preference a teammate would need, item by item: a private remark or a secret in the same file stays here and does not hold back the rest.",
           report.memoryOps.includes("doc.import")
             ? "Use zack doc import --input with one batch of items. Include each page title, fact, source path and confidence."
-            : ["search", "doc.get", "doc.update"].every((op) =>
-                  report.memoryOps.includes(op),
-                )
-              ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
-              : "Use the available wiki operations for the pages where the facts belong.",
-          ...(report.memoryOps.includes("doc.remember")
-            ? [
-                "Use zack doc remember for a fact, decision or working preference on its existing page.",
-              ]
-            : []),
+            : report.memoryOps.includes("doc.remember")
+              ? "Use zack doc remember for each item on its existing page."
+              : ["search", "doc.get", "doc.update"].every((op) =>
+                    report.memoryOps.includes(op),
+                  )
+                ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
+                : "Use the available wiki operations for the pages where the facts belong.",
           "Machine-specific details stay here too. Tell your person in one line what you brought over and what you left, and why.",
         ]
       : ["No local memory files found."]),
