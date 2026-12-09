@@ -233,11 +233,15 @@ export async function createTask(
       ideaId?: string | null;
       experimentId?: string | null;
       playbookDocId?: string | null;
+      /** A playbook step's text, checked against its writer when the step was saved. */
+      fromPlaybook?: boolean;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
 ) {
-  checkText(ctx, "title", input.title, !!source?.draft);
-  checkText(ctx, "body", input.body, !!source?.draft);
+  if (!input.fromPlaybook) {
+    checkText(ctx, "title", input.title, !!source?.draft);
+    checkText(ctx, "body", input.body, !!source?.draft);
+  }
   const project = input.project ? await getProject(ctx, input.project) : null;
   const { ideaId, experimentId } = await resolveTaskIdeaLinks(
     ctx,

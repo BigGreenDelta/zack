@@ -23,9 +23,10 @@ import { berlinDay } from "./routine-schedule.ts";
 
 type Doc = typeof s.doc.$inferSelect;
 
+// A step becomes a task, so its text follows the task's rule (checkDocPatch).
 export const docPlaybookStepSchema = z.strictObject({
-  title: title.max(120),
-  body: z.string().max(400).nullable().optional(),
+  title,
+  body: z.string().nullable().optional(),
   weight: z.enum(s.weight.enumValues).optional(),
   defaultAssignee: z.enum(["owner", "agent", "nobody"]).optional(),
   dayOffset: z.number().int().min(0).max(90).optional(),
@@ -443,6 +444,15 @@ export function checkDocPatch(
       "doc",
       before ? addedText(before.bodyMd, patch.bodyMd, false) : patch.bodyMd,
     );
+  // A playbook step becomes a task, so the text a write adds to one follows
+  // the task's rule.
+  const steps = before?.playbook?.steps ?? [];
+  const titles = new Set(steps.map((step) => step.title));
+  const bodies = new Set(steps.map((step) => step.body));
+  for (const step of patch.playbook?.steps ?? []) {
+    if (!titles.has(step.title)) checkText(ctx, "title", step.title);
+    if (!bodies.has(step.body)) checkText(ctx, "body", step.body);
+  }
   guardMemoryText(ctx, {
     title: added("title"),
     Stand: added("standMd"),

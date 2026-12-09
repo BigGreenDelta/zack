@@ -63,7 +63,6 @@ export const fieldLimits = {
   requestStopReason: 240,
   historyQuery: 160,
   sourceInstruction: 4000,
-  playbookStepTitle: 100,
 } as const;
 
 export type TextField = keyof typeof textLimits;

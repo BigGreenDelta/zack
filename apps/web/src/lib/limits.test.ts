@@ -130,7 +130,7 @@ const webPlaces: Place[] = [
     field: "playbook step title",
     file: "ideas/PlaybooksView.tsx",
     anchor: 'placeholder="Aufgabentitel"',
-    cap: "fieldLimits.playbookStepTitle",
+    cap: 'inputLimit("title", me.kind)',
   },
 ];
 

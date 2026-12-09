@@ -437,6 +437,7 @@ export async function runPlaybook(
     const task = await createTask(ctx, {
       title: step.title,
       body: step.body ?? `Playbook: [[${doc.slug}]]`,
+      fromPlaybook: true,
       project: project.slug,
       weight,
       assignee,

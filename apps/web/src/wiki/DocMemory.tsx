@@ -541,7 +541,9 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-text">{step.title}</span>
+                    <span className="min-w-0 break-words font-medium text-text">
+                      {step.title}
+                    </span>
                     {step.requiresApproval && (
                       <Chip tone="gold" className="h-[22px] text-[11.5px]">
                         Braucht Freigabe
@@ -554,7 +556,9 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     )}
                   </div>
                   {step.body && (
-                    <p className="mt-0.5 text-meta text-text-2">{step.body}</p>
+                    <p className="mt-0.5 break-words text-meta text-text-2">
+                      {step.body}
+                    </p>
                   )}
                 </div>
               </li>
