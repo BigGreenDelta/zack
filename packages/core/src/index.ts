@@ -108,6 +108,7 @@ export {
 export {
   actorForUser,
   authenticateToken,
+  authenticateTokenRecord,
   loginRemoved,
   provisionActor,
 } from "./ops/people.ts";

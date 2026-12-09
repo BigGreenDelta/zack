@@ -1,7 +1,7 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { type GrantService, OpError, schema as s } from "@zack/core";
 import { and, eq, sql } from "drizzle-orm";
-import { deviceHolder, getAuth } from "./auth.server";
+import { asSignedIn, deviceHolder, getAuth } from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
 function authError(error: unknown): never {
@@ -33,14 +33,18 @@ function clientName(
 
 /**
  * Better Auth's side of agent connections, bound to the signed-in person of
- * one browser request.
+ * one request: the browser session in `headers`, or, for the desktop app's
+ * app session, `appUser`, for whom each approval call holds a server-side
+ * session of its own (asSignedIn).
  */
-export async function createGrants(headers: Headers): Promise<GrantService> {
+export async function createGrants(
+  request: Headers,
+  appUser?: string | null,
+): Promise<GrantService> {
   const auth = await getAuth();
   const { db } = await getRuntime();
-  // Only approval needs the browser session; revocation works from any surface.
-  const signedIn = async () =>
-    (await auth.api.getSession({ headers }))?.user.id;
+  const signedIn = <T>(use: (headers: Headers) => Promise<T>) =>
+    appUser ? asSignedIn(appUser, use) : use(request);
   const client = async (clientId: string) => {
     const [row] = await db
       .select({ name: s.oauthClient.name, clientId: s.oauthClient.clientId })
@@ -57,67 +61,69 @@ export async function createGrants(headers: Headers): Promise<GrantService> {
     return row;
   };
   return {
-    async deviceRequest(userCode) {
-      // A sign-in started for this request holds it for that address;
-      // otherwise Better Auth binds it to the first signed-in person here.
-      const holder = await deviceHolder(db, userCode);
-      const me = await auth.api.getSession({ headers });
-      if (holder && holder !== me?.user.email.toLowerCase())
-        throw new OpError(
-          "forbidden",
-          "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.",
-        );
-      await auth.api
-        .deviceVerify({ query: { user_code: userCode }, headers })
-        .catch(authError);
-      const row = await deviceRow(userCode);
-      if (!row?.oauthClientId)
-        throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
-      if (row.userId !== (await signedIn()))
-        throw new OpError(
-          "forbidden",
-          "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.",
-        );
-      const found = await client(row.oauthClientId);
-      return {
-        clientId: row.oauthClientId,
-        clientName: clientName(found),
-        verifiedHost: null,
-        requestedScopes: (row.scope ?? "").split(/\s+/).filter(Boolean),
-        requestedAt: new Date(
-          row.expiresAt.getTime() - 10 * 60_000,
-        ).toISOString(),
-        expiresAt: row.expiresAt.toISOString(),
-        ip: row.requestIp,
-        userAgent: row.requestAgent,
-        status: row.status as "pending" | "approved" | "denied",
-      };
-    },
-    async decideDevice(userCode, decision) {
-      const row = await deviceRow(userCode);
-      if (!row)
-        throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
-      if (decision.approve) {
-        // The person's choice replaces what the agent asked for.
-        await db
-          .update(s.deviceCode)
-          .set({ scope: decision.scope })
-          .where(
-            and(
-              eq(s.deviceCode.id, row.id),
-              eq(s.deviceCode.status, "pending"),
-            ),
+    deviceRequest: (userCode) =>
+      signedIn(async (headers) => {
+        // A sign-in started for this request holds it for that address;
+        // otherwise Better Auth binds it to the first signed-in person here.
+        const holder = await deviceHolder(db, userCode);
+        const me = await auth.api.getSession({ headers });
+        if (holder && holder !== me?.user.email.toLowerCase())
+          throw new OpError(
+            "forbidden",
+            "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.",
           );
         await auth.api
-          .deviceApprove({ body: { userCode: row.userCode }, headers })
+          .deviceVerify({ query: { user_code: userCode }, headers })
           .catch(authError);
-        return row.deviceCode;
-      }
-      await auth.api
-        .deviceDeny({ body: { userCode: row.userCode }, headers })
-        .catch(authError);
-      return null;
-    },
+        const row = await deviceRow(userCode);
+        if (!row?.oauthClientId)
+          throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
+        if (row.userId !== me?.user.id)
+          throw new OpError(
+            "forbidden",
+            "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.",
+          );
+        const found = await client(row.oauthClientId);
+        return {
+          clientId: row.oauthClientId,
+          clientName: clientName(found),
+          verifiedHost: null,
+          requestedScopes: (row.scope ?? "").split(/\s+/).filter(Boolean),
+          requestedAt: new Date(
+            row.expiresAt.getTime() - 10 * 60_000,
+          ).toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          ip: row.requestIp,
+          userAgent: row.requestAgent,
+          status: row.status as "pending" | "approved" | "denied",
+        };
+      }),
+    decideDevice: (userCode, decision) =>
+      signedIn(async (headers) => {
+        const row = await deviceRow(userCode);
+        if (!row)
+          throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
+        if (decision.approve) {
+          // The person's choice replaces what the agent asked for.
+          await db
+            .update(s.deviceCode)
+            .set({ scope: decision.scope })
+            .where(
+              and(
+                eq(s.deviceCode.id, row.id),
+                eq(s.deviceCode.status, "pending"),
+              ),
+            );
+          await auth.api
+            .deviceApprove({ body: { userCode: row.userCode }, headers })
+            .catch(authError);
+          return row.deviceCode;
+        }
+        await auth.api
+          .deviceDeny({ body: { userCode: row.userCode }, headers })
+          .catch(authError);
+        return null;
+      }),
     async authorizationRequest(query) {
       const raw = query.replace(/^\?/, "");
       const auth = await getAuth();
@@ -151,30 +157,31 @@ export async function createGrants(headers: Headers): Promise<GrantService> {
         status: "pending",
       };
     },
-    async decideAuthorization(query, decision) {
-      const raw = query.replace(/^\?/, "");
-      const requested = new Set(
-        (new URLSearchParams(raw).get("scope") ?? "").split(/\s+/),
-      );
-      // Better Auth accepts only a subset of what was asked; the connection
-      // row holds the person's real choice either way.
-      const subset = decision.approve
-        ? decision.scope.split(" ").filter((scope) => requested.has(scope))
-        : [];
-      const result = await auth.api
-        .oauth2Consent({
-          body: {
-            accept: decision.approve,
-            oauth_query: raw,
-            ...(subset.some((scope) => scope.startsWith("zack:"))
-              ? { scope: subset.join(" ") }
-              : {}),
-          },
-          headers,
-        })
-        .catch(authError);
-      return (result as { url: string }).url;
-    },
+    decideAuthorization: (query, decision) =>
+      signedIn(async (headers) => {
+        const raw = query.replace(/^\?/, "");
+        const requested = new Set(
+          (new URLSearchParams(raw).get("scope") ?? "").split(/\s+/),
+        );
+        // Better Auth accepts only a subset of what was asked; the connection
+        // row holds the person's real choice either way.
+        const subset = decision.approve
+          ? decision.scope.split(" ").filter((scope) => requested.has(scope))
+          : [];
+        const result = await auth.api
+          .oauth2Consent({
+            body: {
+              accept: decision.approve,
+              oauth_query: raw,
+              ...(subset.some((scope) => scope.startsWith("zack:"))
+                ? { scope: subset.join(" ") }
+                : {}),
+            },
+            headers,
+          })
+          .catch(authError);
+        return (result as { url: string }).url;
+      }),
     async revoke(clientId, ownerUserId) {
       // Approved but unredeemed codes belong to this approval and die with
       // it; a later redemption must not mint tokens for its successor.

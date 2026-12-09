@@ -232,6 +232,17 @@ export async function authenticateToken(
   token: string,
   now: Date | null = new Date(),
 ) {
+  return (await authenticateTokenRecord(db, token, now))?.actor ?? null;
+}
+/**
+ * The actor behind a `zk_` token and whether the token is the desktop app's
+ * own sign-in (see token.app-session).
+ */
+export async function authenticateTokenRecord(
+  db: Db,
+  token: string,
+  now: Date | null = new Date(),
+) {
   if (!/^zk_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [record] = await db
     .select({ token: s.apiToken, actor: s.actor })
@@ -253,7 +264,7 @@ export async function authenticateToken(
       .update(s.apiToken)
       .set({ lastUsedAt: now.toISOString() })
       .where(eq(s.apiToken.id, record.token.id));
-  return record.actor;
+  return { actor: record.actor, appSession: record.token.appSession };
 }
 
 const name = z.string().trim().min(1).max(120).describe("Display name.");
@@ -450,6 +461,7 @@ const tokenFields = {
   createdAt: s.apiToken.createdAt,
   lastUsedAt: s.apiToken.lastUsedAt,
   revokedAt: s.apiToken.revokedAt,
+  appSession: s.apiToken.appSession,
 };
 const tokenCreate = defineOp({
   name: "token.create",
@@ -472,6 +484,43 @@ const tokenCreate = defineOp({
       name: input.name,
       prefix: token.slice(0, 15),
       tokenHash: sha256(token).toString("hex"),
+    });
+    return { ...info, token };
+  },
+});
+/**
+ * The desktop app's sign-in: a token that stands for the signed-in app, so
+ * it may pair and approve agents like the web app. Only a browser session
+ * (the email code sign-in) can mint one; no token of any kind can, and
+ * token.create never sets the mark. It is listed and revoked like any token.
+ */
+const tokenAppSession = defineOp({
+  name: "token.app-session",
+  mcp: "code-only",
+  summary: "Sign in the desktop app on this device (browser session only).",
+  kind: "write",
+  input: z.strictObject({
+    device: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .describe("The device the app runs on, shown in the token list."),
+  }),
+  async handler(ctx, input) {
+    human(ctx);
+    if (ctx.via !== "ui")
+      forbidden(
+        "Only a sign-in with the email code can start an app session.",
+        "Sign in to the desktop app with your email address.",
+      );
+    const token = `zk_${randomBytes(32).toString("base64url")}`;
+    const { tokenHash: _hash, ...info } = await ctx.audit.insert("api_token", {
+      actorId: ctx.actor.id,
+      name: `Desktop-App · ${input.device}`,
+      prefix: token.slice(0, 15),
+      tokenHash: sha256(token).toString("hex"),
+      appSession: true,
     });
     return { ...info, token };
   },
@@ -549,6 +598,7 @@ export const peopleOps = [
   update,
   agent,
   tokenCreate,
+  tokenAppSession,
   tokenList,
   tokenRevoke,
 ] as const;

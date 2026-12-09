@@ -79,13 +79,16 @@ export function permits(
 }
 
 /**
- * Operations only a signed-in person in the browser can use (the approval
- * page). Agents' tool lists and catalogs leave them out.
+ * Operations only the signed-in app can use: the web app on a browser session,
+ * or the desktop app on its app-session token (`ctx.app`), never a token a
+ * person handed out or an agent. Agents' tool lists and catalogs leave them
+ * out. token.app-session itself needs the browser session.
  */
 export const browserOnly: ReadonlySet<string> = new Set([
   "connection.request",
   "connection.decide",
   "connection.pair",
+  "token.app-session",
 ]);
 
 /**
