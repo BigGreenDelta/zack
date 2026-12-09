@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 const RUN_WAKE: WakeKey = WakeKey::new(5);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Title,
     Body,
@@ -46,6 +46,8 @@ pub struct Extra {
     pub menu: bool,
     pub answers: Option<Editor<Vec<TextEdit>>>,
     pub due: Option<Editor<TextEdit>>,
+    /// The date field sets the planned day (`todo.plan`), not the due date.
+    pub due_plan: bool,
     pub link: Option<LinkSearch>,
     pub author: Option<String>,
     pub history: Option<api::Result<Vec<HistoryEvent>>>,
@@ -64,6 +66,10 @@ impl<T> Editor<T> {
             id: DraftId::default(),
             value,
         }
+    }
+
+    pub(crate) fn id(&self) -> DraftId {
+        self.id
     }
 }
 
@@ -249,21 +255,10 @@ impl State {
         let Some(field) = &panel.extra.due else {
             return;
         };
-        let date = field.value.text.trim();
-        let value = if date.is_empty() {
-            None
-        } else if let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-            Some(date.to_string())
-        } else {
-            self.error = Some("Gib ein gültiges Datum ein (JJJJ-MM-TT).".into());
-            return;
-        };
         let num = panel.task.num;
-        self.submit(
-            Edit::Panel(Write::Update(num, json!({ "dueOn": value }))),
-            Submitted::PanelEdit(num, Revision::Due(field.id, field.value.text.clone())),
-            tx,
-        );
+        let target = if panel.extra.due_plan { api::DateTarget::Plan(num) } else { api::DateTarget::Due(num) };
+        let text = field.value.text.clone();
+        self.date_field(target, &text, tx);
     }
 
     pub fn panel_answers(&mut self, tx: &mut Tx) {
@@ -400,6 +395,7 @@ impl State {
                 let mut field = TextEdit::default();
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
                 panel.extra.due = Some(Editor::new(field));
+                panel.extra.due_plan = false;
                 tx.focus("panel-due-input", true);
             }
             return;
