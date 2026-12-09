@@ -10,7 +10,6 @@ use crate::{
 use chrono::{DateTime, Local, TimeZone, Utc};
 use std::collections::BTreeMap;
 
-pub const SHORTCUTS: &[(&str, &str)] = &[("+ / =", "Timeline genauer"), ("−", "Timeline gröber")];
 const LEVELS: [&str; 3] = ["Meilensteine", "Alles Wichtige", "Atomar"];
 const NAMES: [&str; 3] = ["Meilenstein", "Wichtig", "Atomar"];
 
@@ -525,7 +524,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
     let mut bar = row().w_full().gap(5.0).center_y().flex_wrap().child(
         ghost("timeline-minus", "−", None, |s, _| s.timeline_zoom(-1))
             .label("Timeline gröber")
-            .help(SHORTCUTS[1].0)
+            .help(crate::keys::hint("timeline.zoomOut"))
             .disabled(zoom == 1),
     );
     for (index, caption) in LEVELS.into_iter().enumerate() {
@@ -544,7 +543,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
         .child(
             ghost("timeline-plus", "+", None, |s, _| s.timeline_zoom(1))
                 .label("Timeline genauer")
-                .help(SHORTCUTS[0].0)
+                .help(crate::keys::hint("timeline.zoomIn"))
                 .disabled(zoom == 3),
         )
         .child(el().grow(1.0))

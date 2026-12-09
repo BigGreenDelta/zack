@@ -437,7 +437,7 @@ fn segmented(state: &State) -> El {
         .child(option("view-board", "Board", &icons::BOARD, true))
         .child(option("view-table", "Tabelle", &icons::ALL, false))
         .child(super::projects::selected_button(ghost("view-graph", "Graph", Some(&icons::LINK),
-            State::show_alle_graph).h(28.0).px(10.0).help(super::graph::SHORTCUTS[0].0), state.model.graph))
+            State::show_alle_graph).h(28.0).px(10.0).help(crate::keys::hint("alle.graph")), state.model.graph))
 }
 
 fn filters(state: &State) -> El {
