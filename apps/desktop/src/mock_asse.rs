@@ -79,7 +79,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000001".into(),
                 kind: "produkt".into(),
-                title: "Sprechzimmer-Brücke".into(),
+                title: "Sprechzimmer-Brücke".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_inbox_summary().into(),
                 notes: messages::desktop_mock_asse_next_step().into(),
                 tags: vec!["pilot".into(), "praxis".into()],
@@ -98,11 +98,11 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000002".into(),
                 kind: "produkt".into(),
-                title: "Briefablage".into(),
+                title: "Briefablage".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_mail_summary().into(),
                 notes: messages::desktop_mock_asse_mail_notes().into(),
                 tags: vec!["baustein".into()],
-                status: Some("läuft von selbst".into()),
+                status: Some("läuft von selbst".into()), // i18n-ignore: status wire values
                 value: 4,
                 effort: 2,
                 confidence: 5,
@@ -117,7 +117,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000003".into(),
                 kind: "produkt".into(),
-                title: "Terminfenster".into(),
+                title: "Terminfenster".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_booking_summary().into(),
                 notes: messages::desktop_mock_asse_booking_notes().into(),
                 tags: vec![],
@@ -136,7 +136,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000004".into(),
                 kind: "produkt".into(),
-                title: "Listensteg".into(),
+                title: "Listensteg".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_import_summary().into(),
                 notes: String::new(),
                 tags: vec![],
@@ -155,7 +155,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000005".into(),
                 kind: "kontakt".into(),
-                title: "Marla Eibensteg".into(),
+                title: "Marla Eibensteg".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_lead_summary().into(),
                 notes: String::new(),
                 tags: vec!["netzwerk".into()],
@@ -174,7 +174,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000006".into(),
                 kind: "kontakt".into(),
-                title: "Jorin Kiesbogen".into(),
+                title: "Jorin Kiesbogen".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_editor_summary().into(),
                 notes: String::new(),
                 tags: vec![],
@@ -193,7 +193,7 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000007".into(),
                 kind: "kontakt".into(),
-                title: "Nele Talriss".into(),
+                title: "Nele Talriss".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_onboard_summary().into(),
                 notes: String::new(),
                 tags: vec![],
@@ -235,7 +235,7 @@ impl AsseMock {
                 summary: messages::desktop_mock_asse_partner_summary().into(),
                 notes: String::new(),
                 tags: vec!["netzwerk".into()],
-                status: Some("läuft".into()),
+                status: Some("läuft".into()), // i18n-ignore: status wire values
                 value: 5,
                 effort: 2,
                 confidence: 4,
@@ -363,7 +363,7 @@ impl AsseMock {
                 kind: "lob".into(),
                 at: day(-1),
                 contact_id: Some("11111111-1111-4111-8111-000000000005".into()),
-                contact: Some("Marla Eibensteg".into()),
+                contact: Some("Marla Eibensteg".into()), // i18n-ignore: fictional names
                 of: Some("asset:11111111-1111-4111-8111-000000000001".into()),
                 pinned: true,
                 agent_written: false,
@@ -389,7 +389,7 @@ impl AsseMock {
                 kind: "meilenstein".into(),
                 at: day(-4),
                 contact_id: Some("11111111-1111-4111-8111-000000000006".into()),
-                contact: Some("Jorin Kiesbogen".into()),
+                contact: Some("Jorin Kiesbogen".into()), // i18n-ignore: fictional names
                 of: Some("asset:11111111-1111-4111-8111-000000000009".into()),
                 pinned: false,
                 agent_written: false,
@@ -428,7 +428,7 @@ impl AsseMock {
                 kind: "abschluss".into(),
                 at: day(-12),
                 contact_id: Some("11111111-1111-4111-8111-000000000005".into()),
-                contact: Some("Marla Eibensteg".into()),
+                contact: Some("Marla Eibensteg".into()), // i18n-ignore: fictional names
                 of: Some("asset:11111111-1111-4111-8111-000000000001".into()),
                 pinned: false,
                 agent_written: false,
