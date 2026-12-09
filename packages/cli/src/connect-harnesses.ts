@@ -295,7 +295,10 @@ export async function installHooks(
   // Codex runs a user's hook only after the person reviewed and trusted its
   // exact definition, and documents no way for an installer to do that for
   // them. Zack installs the hooks and says what is left; it never records
-  // that trust itself.
+  // that trust itself. Trust entries an earlier Zack wrote without the
+  // person's review go again, each exactly as the ledger recorded it; one
+  // that changed since stays.
+  await files.remove(({ id }) => id.startsWith("hook codex trust "));
   return inspectCodexTrust(hooks);
 }
 
