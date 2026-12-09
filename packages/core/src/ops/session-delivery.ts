@@ -108,7 +108,7 @@ export const receiveSessionSignals = defineOp({
         .where(
           and(
             eq(sessionWake.sessionId, session),
-            eq(sessionWake.mode, "runner"),
+            inArray(sessionWake.mode, ["runner", "wait"]),
             inArray(sessionWake.status, [
               "claimed",
               "handed",
