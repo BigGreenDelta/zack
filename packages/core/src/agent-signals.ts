@@ -27,26 +27,14 @@ import {
   task,
   taskLink,
 } from "./db/schema.ts";
+import { renderRequestCopy } from "./inbox-copy.ts";
 import { isPersonal, keyRef } from "./ops/key-bundles.ts";
 import { keyRequesterStatus } from "./ops/key-reviews.ts";
 import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
 
-function outcomeData(
-  row: Pick<
-    typeof request.$inferSelect,
-    | "answer"
-    | "answerText"
-    | "question"
-    | "selections"
-    | "evidence"
-    | "verdict"
-    | "fallbackAt"
-    | "decision"
-    | "handoff"
-    | "secretRef"
-  >,
-) {
+function outcomeData(requestRow: typeof request.$inferSelect) {
+  const row = renderRequestCopy(requestRow, "en");
   return {
     withdrawn: row.question.withdrawal,
     answer:
@@ -187,7 +175,10 @@ export async function wakeTaskSession(
                 ["sweep", "request.wait", "request.ack"].includes(
                   signal.message.split(" · ", 1)[0],
                 )
-                ? { answer: signal.request.question.fallback }
+                ? {
+                    answer: renderRequestCopy(signal.request, "en").question
+                      .fallback,
+                  }
                 : outcomeData(signal.request),
             )
           }`

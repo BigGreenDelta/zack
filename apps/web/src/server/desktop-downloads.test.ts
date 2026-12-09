@@ -102,6 +102,19 @@ describe("desktop downloads", () => {
     expect(desktopDownloadLabel(macBuild?.version)).toBe(
       "Desktop-App herunterladen · 0.1.0",
     );
+    expect(desktopDownloadLabel(macBuild?.version, "en")).toBe(
+      "Get the desktop app · 0.1.0",
+    );
+    expect(await (await desktopInstaller()).text()).toContain(
+      "This installer is for macOS.",
+    );
+    expect(
+      await (
+        await desktopInstaller(
+          new Request("https://zack.example/install-app.sh?lang=de"),
+        )
+      ).text(),
+    ).toContain("Dieser Installer ist für macOS.");
     expect(await (await desktopInstaller()).text()).toContain(mac.file);
 
     const nextMac = {

@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { formatDate, type Language, translator } from "@zack/i18n";
 import { useState } from "react";
 import { ChangeDetail } from "../../history/ChangeDetail";
 import { excerpt, fieldChange } from "../../history/describe";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
 import { ActorName } from "../../ui/Avatar";
@@ -10,13 +12,8 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconChevron, IconUndo } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
-import {
-  type Actor,
-  priorityLabel,
-  statusLabel,
-  timeAgo,
-  weightLabel,
-} from "../model";
+import { priorityKey, statusKey, weightKey } from "../labels";
+import { type Actor, timeAgo } from "../model";
 
 type Event = OpOutput<"history.list">[number];
 
@@ -27,60 +24,71 @@ const viaLabel: Partial<Record<Event["via"], string>> = {
   api: "API",
 };
 
-const dateFormat = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
+const formatLongDate = (language: Language, iso: string) =>
+  formatDate(language, new Date(`${iso}T12:00:00`), {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 
 type TaskHistoryLine = {
   text: string;
   detail?: string;
 };
 
-/** One German summary + optional quoted first line per audited change. */
+/** One summary + optional quoted first line per audited change. */
 export function describeTaskEvent(
   event: Event,
   byId: Map<string, Actor>,
+  language: Language = "de",
 ): TaskHistoryLine {
+  const t = translator(language);
   const after = (event.after ?? {}) as Record<string, unknown>;
   const before = (event.before ?? {}) as Record<string, unknown>;
   const str = (value: unknown) => (typeof value === "string" ? value : "");
   switch (event.op) {
     case "task.create":
-      return { text: "hat die Aufgabe angelegt" };
+      return { text: t("webTasks.historyCreated") };
     case "task.status":
-    case "task.claim":
+    case "task.claim": {
+      const key = statusKey[after.status as keyof typeof statusKey];
       return {
-        text: `Status: ${statusLabel[after.status as keyof typeof statusLabel] ?? after.status}`,
+        text: t("webTasks.historyStatus", {
+          status: key ? t(key) : String(after.status ?? ""),
+        }),
       };
+    }
     case "task.approve":
-      return { text: "hat freigegeben" };
+      return { text: t("webTasks.historyApproved") };
     case "task.reject":
-      return { text: "hat abgelehnt" };
+      return { text: t("webTasks.historyRejected") };
     case "task.decline":
-      return { text: "hat zurückgegeben" };
+      return { text: t("webTasks.historyDeclined") };
     case "task.assign": {
       const who = byId.get(String(after.assigneeId));
       return {
         text: who
-          ? `hat zugewiesen an ${who.kind === "agent" ? who.handle : who.name}`
-          : "hat die Zuweisung entfernt",
+          ? t("webTasks.historyAssignedTo", {
+              name: who.kind === "agent" ? who.handle : who.name,
+            })
+          : t("webTasks.historyUnassigned"),
       };
     }
     case "todo.plan": {
       const on = str(after.plannedOn);
       return {
         text: on
-          ? `hat für den ${dateFormat.format(new Date(`${on}T12:00:00`))} eingeplant`
-          : "hat die Tagesplanung entfernt",
+          ? t("webTasks.historyPlannedFor", {
+              date: formatLongDate(language, on),
+            })
+          : t("webTasks.historyPlanCleared"),
       };
     }
     case "task.update": {
       if (event.entity === "comment") {
         return {
-          text: "hat eine Änderung vorgeschlagen",
-          detail: excerpt(after.body),
+          text: t("webTasks.historySuggested"),
+          detail: excerpt(after.body, 96, language),
         };
       }
       const changed = Object.keys(after).filter(
@@ -88,78 +96,91 @@ export function describeTaskEvent(
           key !== "updatedAt" &&
           JSON.stringify(after[key]) !== JSON.stringify(before[key]),
       );
-      if (changed.includes("priority"))
+      if (changed.includes("priority")) {
+        const key = priorityKey[after.priority as keyof typeof priorityKey];
         return {
-          text: `Priorität: ${priorityLabel[after.priority as keyof typeof priorityLabel]}`,
+          text: t("webTasks.historyPriority", {
+            priority: key ? t(key) : String(after.priority ?? ""),
+          }),
         };
-      if (changed.includes("weight"))
+      }
+      if (changed.includes("weight")) {
+        const key = weightKey[after.weight as keyof typeof weightKey];
         return {
-          text: `Gewicht: ${weightLabel[after.weight as keyof typeof weightLabel]}`,
+          text: t("webTasks.historyWeight", {
+            weight: key ? t(key) : String(after.weight ?? ""),
+          }),
         };
+      }
       if (changed.includes("title"))
-        return { text: "hat den Titel geändert", detail: excerpt(after.title) };
+        return {
+          text: t("webTasks.historyTitleChanged"),
+          detail: excerpt(after.title, 96, language),
+        };
       if (changed.includes("body"))
-        return { text: "hat die Beschreibung geändert" };
+        return { text: t("webTasks.historyBodyChanged") };
       if (changed.includes("projectId"))
-        return { text: "hat das Projekt geändert" };
+        return { text: t("webTasks.historyProjectChanged") };
       if (changed.includes("dueOn"))
         return {
           text: str(after.dueOn)
-            ? `Fällig: ${dateFormat.format(new Date(`${str(after.dueOn)}T12:00:00`))}`
-            : "hat die Fälligkeit entfernt",
+            ? t("webTasks.historyDue", {
+                date: formatLongDate(language, str(after.dueOn)),
+              })
+            : t("webTasks.historyDueCleared"),
         };
       if (changed.includes("options"))
-        return { text: "hat die Antwortoptionen geändert" };
-      return { text: "hat Details geändert" };
+        return { text: t("webTasks.historyOptionsChanged") };
+      return { text: t("webTasks.historyDetailsChanged") };
     }
     case "task.block":
       return {
-        text: "hat blockiert",
-        detail: excerpt(after.blocker),
+        text: t("webTasks.historyBlocked"),
+        detail: excerpt(after.blocker, 96, language),
       };
     case "task.unblock":
-      return { text: "hat den Blocker aufgehoben" };
+      return { text: t("webTasks.historyUnblocked") };
     case "task.answer":
       return {
-        text: "hat geantwortet",
-        detail: excerpt(after.answer),
+        text: t("webTasks.historyAnswered"),
+        detail: excerpt(after.answer, 96, language),
       };
     case "task.link":
-      return { text: "hat eine Verknüpfung hinzugefügt" };
+      return { text: t("webTasks.historyLinked") };
     case "task.unlink":
-      return { text: "hat eine Verknüpfung entfernt" };
+      return { text: t("webTasks.historyUnlinked") };
     case "task.extend":
-      return { text: "hat 7 Tage verlängert" };
+      return { text: t("webTasks.historyExtended") };
     case "task.restore":
-      return { text: "hat aus dem Papierkorb geholt" };
+      return { text: t("webTasks.historyRestored") };
     case "comment.add":
       return {
-        text: "hat kommentiert",
-        detail: excerpt(after.body),
+        text: t("webTasks.historyCommented"),
+        detail: excerpt(after.body, 96, language),
       };
     case "suggestion.apply":
-      return { text: "hat einen Vorschlag übernommen" };
+      return { text: t("webTasks.historySuggestionApplied") };
     case "suggestion.dismiss":
-      return { text: "hat einen Vorschlag verworfen" };
+      return { text: t("webTasks.historySuggestionDismissed") };
     case "run.start":
-      return { text: "hat die Arbeit begonnen" };
+      return { text: t("webTasks.historyRunStarted") };
     case "run.heartbeat":
-      return { text: "arbeitet weiter" };
+      return { text: t("webTasks.historyRunHeartbeat") };
     case "run.finish":
       return {
-        text: "hat die Arbeit beendet",
+        text: t("webTasks.historyRunFinished"),
         detail:
-          excerpt(after.evidence) ??
+          excerpt(after.evidence, 96, language) ??
           (Array.isArray(after.bullets)
-            ? excerpt(after.bullets[0])
+            ? excerpt(after.bullets[0], 96, language)
             : undefined),
       };
     case "run.cancel":
-      return { text: "hat den Abbruch angefordert" };
+      return { text: t("webTasks.historyRunCancelled") };
     case "history.revert":
-      return { text: "hat eine Änderung rückgängig gemacht" };
+      return { text: t("webTasks.historyReverted") };
     case "sweep":
-      return { text: "Automatisch aufgeräumt" };
+      return { text: t("webTasks.historySweep") };
     default:
       return { text: event.op };
   }
@@ -167,6 +188,8 @@ export function describeTaskEvent(
 
 /** The audit trail of a task, collapsed by default, with revert per entry. */
 export function History({ num }: { num: number }) {
+  const t = useT();
+  const language = useLanguage();
   const [open, setOpen] = useState(false);
   const { data } = useQuery({
     ...opQuery("history.list", { task: num, limit: 50 }),
@@ -190,14 +213,14 @@ export function History({ num }: { num: number }) {
   const client = useQueryClient();
   const revert = useMutation({
     mutationFn: (id: string) => op("history.revert", { id }),
-    onSuccess: () => toast("Rückgängig gemacht."),
-    onError: (error) => toast.error(errorText(error)),
+    onSuccess: () => toast(t("webTasks.undone")),
+    onError: (error) => toast.error(errorText(error, language)),
     onSettled: () => client.invalidateQueries({ queryKey: ["op"] }),
   });
   const events = data ?? [];
   const reverted = new Set(events.map((e) => e.revertsId).filter(Boolean));
   return (
-    <section aria-label="Verlauf">
+    <section aria-label={t("nav.history")}>
       <button
         type="button"
         aria-expanded={open}
@@ -211,13 +234,13 @@ export function History({ num }: { num: number }) {
             open && "rotate-90",
           )}
         />
-        Verlauf
+        {t("nav.history")}
       </button>
       {open && (
         <ol className="mt-2 flex flex-col">
           {events.length === 0 && data && (
             <li className="py-1 text-meta text-text-3">
-              Noch nichts passiert.
+              {t("webTasks.historyEmpty")}
             </li>
           )}
           {events.map((event) => {
@@ -226,18 +249,30 @@ export function History({ num }: { num: number }) {
               : undefined;
             const canRevert =
               event.op !== "history.revert" && !reverted.has(event.id);
-            const change = fieldChange(event, lookup);
+            const change = fieldChange(event, lookup, language);
             const isOpen = expanded.has(event.id);
-            const summary = describeTaskEvent(event, actors.byId);
+            const summary = describeTaskEvent(event, actors.byId, language);
+            const owner =
+              event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
+            const delegation =
+              event.forOwnerId &&
+              (owner
+                ? t("taskHandover.forOwner", { owner })
+                : t("taskHandover.forOwnPerson"));
             const line = (
               <>
                 <span className="block">
                   {actor ? (
                     <ActorName actor={actor} className="mr-1 text-text" />
                   ) : (
-                    <span className="mr-1 text-text">System</span>
+                    <span className="mr-1 text-text">
+                      {t("webTasks.system")}
+                    </span>
                   )}
-                  {summary.text}
+                  {event.forOwnerId && event.op === "task.stand"
+                    ? t("taskHandover.updatedStand")
+                    : summary.text}
+                  {delegation && ` · ${delegation}`}
                   {viaLabel[event.via] && (
                     <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
                       {viaLabel[event.via]}
@@ -270,15 +305,15 @@ export function History({ num }: { num: number }) {
                     dateTime={event.at}
                     className="mt-0.5 shrink-0 text-[12px] text-text-3"
                   >
-                    {timeAgo(event.at)}
+                    {timeAgo(event.at, undefined, language)}
                   </time>
                   {canRevert && (
                     <Button
                       variant="ghost"
                       size="sm"
                       square
-                      aria-label="Rückgängig machen"
-                      title="Rückgängig machen"
+                      aria-label={t("webTasks.undoChange")}
+                      title={t("webTasks.undoChange")}
                       disabled={revert.isPending}
                       onClick={() => revert.mutate(event.id)}
                       className="-my-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"

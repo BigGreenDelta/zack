@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { renderRequestCopy } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
+import { useLanguage } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useActors, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -22,7 +24,9 @@ export function RequestLog({ task }: { task?: number }) {
       task === undefined ? { open: true, limit: 50 } : { task },
     ),
   );
-  const rows = data?.requests ?? [];
+  const language = useLanguage();
+  const rows =
+    data?.requests.map((row) => renderRequestCopy(row, language)) ?? [];
   if (!rows.length)
     return task === undefined ? (
       <p className="text-text-2">Keine offenen Anfragen.</p>
@@ -67,6 +71,7 @@ export function RequestLog({ task }: { task?: number }) {
 
 export function HandoffLog() {
   const me = useMe();
+  const language = useLanguage();
   const actors = useActors();
   const client = useQueryClient();
   const [outgoing, setOutgoing] = useState(false);
@@ -127,7 +132,8 @@ export function HandoffLog() {
         </p>
       )}
       <ul className="grid gap-2">
-        {data?.requests.map((row) => {
+        {data?.requests.map((request) => {
+          const row = renderRequestCopy(request, language);
           const canStop =
             [row.ownerId, row.reviewerId].includes(me.id) &&
             !row.stoppedAt &&

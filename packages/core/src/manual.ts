@@ -103,7 +103,7 @@ function builtIn(input: ManualInput) {
           .join(" and ")
       : "";
   const holds: string[] = [
-    `- Tasks (Z-12), each with an owner, a status and a Stand: \`zack next\`, \`zack claim Z-12\`, \`zack task stand Z-12 --goal "…" --done "…" --next "…" --where "…" --open "…"\`, \`zack done Z-12 --note "<proof>"\`, \`zack task block Z-12 "<cause, next step> ${me}"\`, \`zack comment Z-12 "…"\`, \`zack add "<title>" --project <slug>\`.`,
+    `- Tasks (Z-12): \`zack next\`, \`zack claim Z-12\`, \`zack task stand Z-12 --goal "…" --done "…" --next "…" --where "…" --open "…"\`, \`zack done Z-12 --note "<proof>"\`, \`zack task block Z-12 "<cause, next step> ${me}"\`, \`zack comment Z-12 "…"\`, \`zack add "<title>"\`. Write Stand before \`task.assign\`. On your person’s task, use it only to hand off to another person or agent.`,
   ];
   const asks = [
     has("request.ask") && "a decision (`request.ask`, 2–4 options, your pick)",
@@ -111,8 +111,7 @@ function builtIn(input: ManualInput) {
   ].filter(Boolean);
   const requests = [
     asks.length && `to a person: ${asks.join(", ")}`,
-    has("request.handoff") &&
-      "to the agent that has it (`actor.list --query`): `request.handoff`",
+    has("request.handoff") && "to another agent: `request.handoff`",
   ].filter(Boolean);
   if (requests.length)
     holds.push(

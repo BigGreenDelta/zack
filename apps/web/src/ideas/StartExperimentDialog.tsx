@@ -109,14 +109,21 @@ function StartExperimentBody({
     if (!selected || busy) return;
     setBusy(true);
     try {
+      const nextHypothesis = hypothesis.trim();
+      const nextMetric = metric.trim();
+      const nextThreshold = threshold.trim();
       const res = await run(
         "experiment.start",
         {
           id: idea.num,
           playbook: selected.slug,
-          hypothesis: hypothesis.trim(),
-          metric: metric.trim(),
-          threshold: threshold.trim(),
+          ...(nextHypothesis !== selected.hypothesisTemplate
+            ? { hypothesis: nextHypothesis }
+            : {}),
+          ...(nextMetric !== selected.metric ? { metric: nextMetric } : {}),
+          ...(nextThreshold !== selected.defaultThreshold
+            ? { threshold: nextThreshold }
+            : {}),
           dueOn: dueOn || undefined,
           assumptions: assumptionIds,
           overrideWarning: showProtoWarning ? overrideWarning : undefined,

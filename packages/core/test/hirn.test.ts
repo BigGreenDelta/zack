@@ -84,6 +84,10 @@ beforeAll(async () => {
     .values([{ id: "hirn-owner", name: "Mara", email: "mara@hirn.test" }])
     .returning();
   owner = await provisionActor(database.db, person);
+  await callOp(ctx(owner), "language.set", {
+    language: "de",
+    workspace: true,
+  });
   const [second] = await database.db
     .insert(schema.user)
     .values([{ id: "hirn-colleague", name: "Jon", email: "jon@hirn.test" }])
@@ -564,7 +568,7 @@ describe("upkeep checks facts against their sources", () => {
     );
     expect(run.factCheck?.unchecked).toBeGreaterThan(0);
     expect(run.factCheck?.note).toMatch(
-      /^\d+ Seiten? warte.* kein Modell eingerichtet und kein Agent verbunden/,
+      /^\d+ pages? (?:is|are) waiting.* no model is set up and no agent is connected/,
     );
   });
 

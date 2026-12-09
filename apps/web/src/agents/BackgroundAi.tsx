@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { type PlainKey, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -13,11 +14,46 @@ const money = new Intl.NumberFormat("de-DE", {
   maximumFractionDigits: 2,
 });
 
+const tierLabelKey: Record<string, PlainKey> = {
+  fast: "serverAi.tierFast",
+  balanced: "serverAi.tierBalanced",
+  deep: "serverAi.tierDeep",
+};
+
+const jobLabelKey: Record<string, PlainKey> = {
+  "source.extract": "serverAi.jobSourceExtract",
+  "source.voice": "serverAi.jobSourceVoice",
+  "agent.chat": "serverAi.jobAgentChat",
+  "agent.authorize": "serverAi.jobAgentAuthorize",
+  "memory.stand": "serverAi.jobMemoryStand",
+  "memory.merge": "serverAi.jobMemoryMerge",
+  "memory.check": "serverAi.jobMemoryCheck",
+  "memory.playbook": "serverAi.jobMemoryPlaybook",
+  "memory.intake": "serverAi.jobMemoryIntake",
+  "meeting.summary": "serverAi.jobMeetingSummary",
+  "meeting.extract": "serverAi.jobMeetingExtract",
+  "meeting.match": "serverAi.jobMeetingMatch",
+  "meeting.briefing": "serverAi.jobMeetingBriefing",
+};
+
+const problemLabelKey: Record<string, PlainKey> = {
+  budget: "serverErrors.aiBudget",
+  no_key: "serverErrors.aiNoKey",
+  invalid_key: "serverErrors.aiInvalidKey",
+  no_credit: "serverErrors.aiNoCredit",
+  outage: "serverErrors.aiOutage",
+  no_model: "serverErrors.aiNoModel",
+  refused: "serverErrors.aiRefused",
+  invalid_output: "serverErrors.aiInvalidOutput",
+  failed: "serverErrors.aiFailed",
+};
+
 /**
  * Background AI on the Agents page, for the owner only (the page gates it):
  * this month's spend, the model per tier, the budget.
  */
 export function BackgroundAi() {
+  const t = useT();
   const budgetId = useId();
   const errorId = useId();
   const client = useQueryClient();
@@ -66,14 +102,20 @@ export function BackgroundAi() {
         </div>
         {data.problem && (
           <p role="status" className="text-meta text-glut">
-            {data.problem}
+            {data.problemCode && problemLabelKey[data.problemCode]
+              ? t(problemLabelKey[data.problemCode])
+              : data.problem}
           </p>
         )}
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-meta">
         {data.tiers.map((tier) => (
           <div key={tier.tier} className="contents">
-            <dt className="text-text-2">{tier.label}</dt>
+            <dt className="text-text-2">
+              {tierLabelKey[tier.tier]
+                ? t(tierLabelKey[tier.tier])
+                : tier.label}
+            </dt>
             <dd className="min-w-0 truncate text-text">
               {tier.name}
               {tier.override && (
@@ -88,7 +130,7 @@ export function BackgroundAi() {
           {used.map((job) => (
             <li key={job.job} className="flex gap-3">
               <span className="min-w-0 flex-1 truncate text-text-2">
-                {job.label}
+                {jobLabelKey[job.job] ? t(jobLabelKey[job.job]) : job.label}
               </span>
               <span className="tabular text-text">
                 {money.format(job.spentUsd)}

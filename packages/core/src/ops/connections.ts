@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { t } from "@zack/i18n";
 import {
   and,
   count,
@@ -26,6 +27,11 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
+import {
+  type AgentConnectedData,
+  formatAgentConnected,
+} from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import {
   isPairingCode,
   pairingLink,
@@ -354,7 +360,13 @@ async function announce(
         isNull(s.actor.disabledAt),
       ),
     );
-  const title = `${ctx.actor.name} hat ${harnessName(info.clientName)} als @${agent.handle} verbunden · ${accessLabels[level].title}`;
+  const data: AgentConnectedData = {
+    kind: "connected",
+    actorName: ctx.actor.name,
+    harness: harnessName(info.clientName),
+    agentHandle: agent.handle,
+    level,
+  };
   // The approver gets a record too: a phished approval shows up on every
   // device they use. Workspace owners also get a push.
   const people = [
@@ -362,20 +374,22 @@ async function announce(
     ...owners.filter((person) => person.id !== ctx.actor.id),
   ];
   for (const person of people) {
+    const personLanguage = await languageOfActor(ctx.db, person);
     await ctx.audit.insert("inbox_item", {
       actorId: person.id,
       kind: "agent_connected",
-      title,
+      title: formatAgentConnected(data, personLanguage),
+      meta: data,
     });
     const push = ctx.push ?? configuredPush;
     if (push && person.id !== ctx.actor.id)
       ctx.afterCommit.push((db) =>
-        sendPush(db, push, person.id, {
-          title: "Neuer Agent verbunden",
-          body: title,
+        sendPush(db, push, person.id, (language) => ({
+          title: t(language, "serverPush.agentConnectedTitle"),
+          body: formatAgentConnected(data, language),
           path: "/agents",
           tag: `zack-agent-${agent.id}`,
-        }),
+        })),
       );
   }
 }
@@ -1203,23 +1217,26 @@ async function reusedPairing(ctx: RunContext, connectionId: string | null) {
         .where(eq(s.agentConnection.id, connectionId))
     : [];
   if (row && !row.connection.revokedAt) await disconnect(ctx, row.connection);
-  const title = row
-    ? `Ein Verbindungs-Prompt wurde zweimal benutzt. @${row.agent.handle} ist sicherheitshalber getrennt. War es deiner, kopier einen neuen Prompt.`
-    : "Ein Verbindungs-Prompt wurde zweimal benutzt. Kopier für deinen Agent einen neuen Prompt.";
+  const data: AgentConnectedData = {
+    kind: "reused_pairing",
+    agentHandle: row?.agent.handle ?? null,
+  };
+  const actorLanguage = await languageOfActor(ctx.db, ctx.actor);
   await ctx.audit.insert("inbox_item", {
     actorId: ctx.actor.id,
     kind: "agent_connected",
-    title,
+    title: formatAgentConnected(data, actorLanguage),
+    meta: data,
   });
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push((db) =>
-      sendPush(db, push, ctx.actor.id, {
-        title: "Agent getrennt",
-        body: title,
+      sendPush(db, push, ctx.actor.id, (language) => ({
+        title: t(language, "serverPush.agentDisconnectedTitle"),
+        body: formatAgentConnected(data, language),
         path: "/agents",
         tag: `zack-pairing-${connectionId ?? "reused"}`,
-      }),
+      })),
     );
 }
 

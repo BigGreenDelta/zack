@@ -270,13 +270,19 @@ export async function notify(
     | "answered",
   actorId: string | null,
   commentId?: string,
-  initiatorId = ctx.actor.id,
+  {
+    initiatorId = ctx.actor.id,
+    forOwnerId,
+  }: {
+    initiatorId?: string;
+    forOwnerId?: string;
+  } = {},
 ) {
   if (!actorId) return;
   const push = ctx.push ?? configuredPush;
   if (
     push &&
-    actorId !== initiatorId &&
+    actorId !== (forOwnerId ?? initiatorId) &&
     kind !== "expiry" &&
     kind !== "answer" &&
     // A record is listed for its person but never pushed: nobody waits.
@@ -302,6 +308,9 @@ export async function notify(
     kind: kind === "declined" ? "assigned" : kind,
     taskId: task.id,
     commentId,
+    meta: forOwnerId
+      ? { assignmentOwnerId: forOwnerId, assignmentAgentId: ctx.actor.id }
+      : undefined,
   });
 }
 export async function clearTaskInbox(

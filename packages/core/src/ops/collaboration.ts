@@ -14,6 +14,8 @@ import {
   inboxCards,
   inboxRowRole,
 } from "../inbox-cards.ts";
+import { localizeInboxRow } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
@@ -291,9 +293,10 @@ export async function listInbox(
   // Blocker: someone waits for this person. Record: an agent noted its
   // own work; nobody waits, it is listed after the blockers.
   const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
-  const fromKind = sql<
-    "human" | "agent" | null
-  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
+  const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
+  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const rows = await ctx.db
     .select({
       id: s.inboxItem.id,
@@ -318,8 +321,11 @@ export async function listInbox(
       blocker: s.task.blocker,
       from: sql<
         string | null
-      >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-      fromKind,
+      >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+      fromKind: sql<
+        "human" | "agent" | null
+      >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
+      assignmentAgent: assignmentAgent.handle,
       project: s.project.slug,
       weight: s.task.weight,
       priority: s.task.priority,
@@ -387,6 +393,14 @@ export async function listInbox(
       portfolioAuthor,
       eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
     )
+    .leftJoin(
+      assignmentOwner,
+      sql`${assignmentOwner.id}::text = ${s.inboxItem.meta}->>'assignmentOwnerId'`,
+    )
+    .leftJoin(
+      assignmentAgent,
+      sql`${assignmentAgent.id}::text = ${s.inboxItem.meta}->>'assignmentAgentId'`,
+    )
     .leftJoin(creator, eq(creator.id, s.task.creatorId))
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
@@ -424,12 +438,13 @@ export async function listInbox(
     // What people put on this person's plate comes before agents' items.
     .orderBy(
       sql`${role} = 'record'`,
-      sql`${fromKind} = 'agent' nulls first`,
+      sql`${sortFromKind} = 'agent' nulls first`,
       desc(s.inboxItem.createdAt),
     )
     .limit(limit ?? 100);
+  const viewerLanguage = await languageOfActor(ctx.db, ctx.actor.id);
   const listed = rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
-    ...row,
+    ...localizeInboxRow(row, viewerLanguage),
     portfolioPreview:
       portfolioInput && portfolioBase && row.portfolioOp
         ? portfolioChangePreview(
@@ -444,6 +459,7 @@ export async function listInbox(
                   input: portfolioInput,
                   base: portfolioBase,
                 }),
+            viewerLanguage,
           )
         : null,
   }));

@@ -17,6 +17,8 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
+import { formatDocEdited } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -377,10 +379,11 @@ export async function recordAppliedChange(
   );
   const recipientId = await docEffectiveOwnerId(ctx, after);
   if (recipientId === ctx.actor.id) return;
+  const recipientLanguage = await languageOfActor(ctx.db, recipientId);
   await ctx.audit.insert("inbox_item", {
     actorId: recipientId,
     kind: "doc_change",
-    title: `@${ctx.actor.handle} hat „${after.title}“ geändert`,
+    title: formatDocEdited(ctx.actor.handle, after.title, recipientLanguage),
     meta: {
       doc: after.slug,
       docTitle: after.title,
