@@ -1,6 +1,44 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CapabilityProfile {
+    pub description: String,
+    pub tags: Vec<String>,
+    pub allowed: Vec<String>,
+}
+
+pub const AUTONOMY: [(&str, &str); 3] = [
+    ("self", "Alles selbst"),
+    ("safe", "Selbst, außer Geld bewegen und endgültig löschen"),
+    ("approval", "Alles mit Freigabe"),
+];
+
+pub const ACTION_KINDS: [(&str, &str); 5] = [
+    ("move-money", "Geld bewegen"),
+    ("send-external", "Extern senden"),
+    ("delete", "Löschen"),
+    ("other", "Sonstige irreversible Schritte"),
+    ("run-task", "Aufgaben per Runner starten"),
+];
+
+pub fn action_mode<'a>(actor: &'a Actor, preset: &str, action: &str) -> &'a str {
+    let saved = actor.action_policy.as_ref().and_then(|policy| policy.get(action)).map(String::as_str);
+    if saved == Some("never") {
+        "never"
+    } else if preset == "approval" {
+        "approval"
+    } else {
+        saved.unwrap_or(match (preset, action) {
+            ("self", _) => "self",
+            (_, "move-money") => "never",
+            (_, "delete") => "approval",
+            _ => "self",
+        })
+    }
+}
+
 pub const HANDLE_RULE: &str =
     "Nur Kleinbuchstaben, Ziffern und Bindestriche, ohne Bindestrich am Anfang.";
 
@@ -378,6 +416,9 @@ pub enum AgentsData {
 
 #[derive(Clone, Debug)]
 pub enum AgentsEdit {
+    Autonomy(&'static str),
+    ActionPolicy { agent: String, kind: &'static str, mode: &'static str },
+    Capability { agent: String, profile: CapabilityProfile },
     Create { handle: String, name: String },
     Token { actor: Option<String>, name: String },
     Revoke { id: String },
@@ -483,6 +524,17 @@ impl Http {
     pub(super) fn edit_agents(&self, edit: AgentsEdit) -> Result<Outcome> {
         let mut outcome = Outcome::default();
         match edit {
+            AgentsEdit::Autonomy(preset) => {
+                self.write("agent.autonomy", json!({ "preset": preset }))?;
+            }
+            AgentsEdit::ActionPolicy { agent, kind, mode } => {
+                self.write("agent.action-policy", json!({ "agent": agent, "actionKind": kind, "mode": mode }))?;
+            }
+            AgentsEdit::Capability { agent, profile } => {
+                self.write("agent.profile", json!({
+                    "agent": agent, "description": profile.description, "tags": profile.tags, "allowed": profile.allowed,
+                }))?;
+            }
             AgentsEdit::Create { handle, name } => {
                 let mut body = json!({"handle": handle});
                 if !name.is_empty() {

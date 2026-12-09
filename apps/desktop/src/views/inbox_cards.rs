@@ -1299,6 +1299,24 @@ pub mod scenes {
         }
     }
 
+    pub fn shared_handoff(state: &mut State) {
+        question(state);
+        if let Some(request) = state.model.data.as_mut().and_then(|data| {
+            data.inbox.iter_mut().find(|card| card.id == "in-r1")?.request.as_mut()
+        }) {
+            request.to = Some("scout-robin".into());
+            request.question.question = "Darf der Agent die Testnotiz für Lichtpunkt teilen?".into();
+            request.question.fallback = "Die Testnotiz bleibt intern.".into();
+            request.handoff = Some(crate::requests::Handoff {
+                shared: true,
+                form: "text".into(),
+                capability: Some("testnotiz".into()),
+                evidence_needed: "Eine kurze Zusammenfassung".into(),
+                ..Default::default()
+            });
+        }
+    }
+
     pub fn opened(state: &mut State) {
         question(state);
         state.toggle_card(&mut Tx::default());

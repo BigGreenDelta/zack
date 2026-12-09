@@ -28,6 +28,7 @@ pub enum Spot {
     Comment,
     /// The open task's title or description while it is being edited.
     Inline(TextField),
+    Stand(usize, crate::DraftId),
     /// A free-text answer on an Inbox card. Never the credential field.
     Card(Field),
 }
@@ -40,6 +41,7 @@ impl Spot {
             Self::Comment => "comment".into(),
             Self::Inline(TextField::Title) => "inline-title".into(),
             Self::Inline(TextField::Body) => "inline-body".into(),
+            Self::Stand(index, _) => format!("stand-{index}"),
             Self::Card(field) => format!("card-{}", field.key()),
         };
         format!("dictate-{name}")
@@ -116,6 +118,8 @@ impl State {
             Spot::Comment => self.panel.as_mut().map(|panel| &mut panel.input),
             Spot::Inline(field) => self.panel.as_mut()?.extra.inline.as_mut()
                 .filter(|inline| inline.field == field).map(|inline| &mut inline.value),
+            Spot::Stand(index, id) => self.panel.as_mut()?.extra.stand.as_mut()
+                .filter(|editor| editor.id() == id)?.value.get_mut(index),
             Spot::Card(Field::Credential) => None,
             Spot::Card(field) => (self.inbox_ui.field.as_ref().map(|(_, f)| *f) == Some(field))
                 .then(|| self.inbox_ui.field_text(field)),
@@ -187,11 +191,23 @@ impl State {
                         Ok(text) => match self.dictation_field(done.spot) {
                             Some(field) => {
                                 insert(field, done.selection, &text);
+                                if matches!(done.spot, Spot::Stand(_, _)) {
+                                    let mut units = 0;
+                                    let keep = field.text.char_indices().find(|(_, ch)| {
+                                        units += ch.len_utf16();
+                                        units > crate::text_limits::STAND_LINE
+                                    }).map(|(index, _)| index);
+                                    if let Some(keep) = keep {
+                                        let clipped = field.text[..keep].to_owned();
+                                        field.replace_text(&clipped);
+                                    }
+                                }
                                 let key = match done.spot {
                                     Spot::ComposeTitle => "composer-input".to_string(),
                                     Spot::ComposeBody => "composer-body".into(),
                                     Spot::Comment => "comment-input".into(),
                                     Spot::Inline(field) => field.key().into(),
+                                    Spot::Stand(index, _) => format!("stand-{}", crate::task_detail::STAND_FIELDS[index].0),
                                     Spot::Card(field) => field.key().into(),
                                 };
                                 tx.focus(key, true);

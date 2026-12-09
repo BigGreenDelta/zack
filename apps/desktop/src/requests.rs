@@ -153,6 +153,7 @@ pub struct Clarify {
 #[serde(default, rename_all = "camelCase")]
 pub struct Handoff {
     pub capability: Option<String>,
+    pub shared: bool,
     pub evidence_needed: String,
     pub form: String,
     pub slot: Option<String>,
@@ -514,7 +515,7 @@ impl RequestEdit {
                 Some(Some(slot)) => format!("Zugangsdaten an „{slot}“ übergeben"),
                 _ => "Zugangsdaten übergeben".into(),
             },
-            Reply::Decide("once") => "Erlaubt".into(),
+            Reply::Decide("once" | "always") => "Erlaubt".into(),
             Reply::Decide(_) => "Abgelehnt".into(),
             Reply::Seen => return "Gesehen".into(),
             // A key decision's own sentence comes from `key.status` once it went through.
@@ -813,7 +814,7 @@ impl Field {
 
 /// Everything a request card offers. `picked` are the clarifications already chosen, `off`
 /// the keys of a key request the person unticked.
-pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String]) -> (Vec<Choice>, Vec<Field>) {
+pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], may_grant: bool) -> (Vec<Choice>, Vec<Field>) {
     let seen = || {
         let mut seen = Choice::new("Gesehen", Reply::Seen);
         seen.side = Some(Side::Right);
@@ -826,6 +827,9 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String]) -
     }
     // Given back by whoever took it over: only to read, under Notiert.
     if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
+        return (vec![seen()], vec![]);
+    }
+    if request.state == RequestState::Answered || request.stopped_at.is_some() {
         return (vec![seen()], vec![]);
     }
     let expired = request.expired();
@@ -916,7 +920,16 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String]) -
             deny.side = Some(Side::Down);
             deny.arm = true;
             deny.danger = true;
-            (vec![once, deny], vec![])
+            let mut options = vec![once, deny];
+            if let Some(handoff) = request.handoff.as_ref().filter(|handoff| {
+                may_grant && handoff.shared && handoff.form == "text"
+            }) && let Some(capability) = handoff.capability.as_ref().filter(|tag| !tag.is_empty()) {
+                let mut always = Choice::new("Bis Mitternacht erlauben", Reply::Decide("always"));
+                always.hint_text = Some(capability.clone());
+                always.arm = true;
+                options.push(always);
+            }
+            (options, vec![])
         }
         Form::Ask | Form::Prompt => {
             if request.terminal_only() {
@@ -970,9 +983,9 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String]) -
 
 /// The choices of an inbox item that points at a request. A request this version has not
 /// read offers none.
-pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String]) -> (Vec<Choice>, Vec<Field>) {
+pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String], may_grant: bool) -> (Vec<Choice>, Vec<Field>) {
     match &item.request {
-        Some(request) => choices(request, me, picked, off),
+        Some(request) => choices(request, me, picked, off, may_grant),
         // Not read yet (a failed or still missing lookup): the next refresh tries again, and
         // nothing on the card lets a person clear a question that may still be waiting.
         None => (vec![], vec![]),
@@ -1116,7 +1129,7 @@ mod tests {
             "approval": { "payload": { "kind": "send-external", "target": "", "values": [] } }
         }))
         .unwrap();
-        let (choices, fields) = choices(&request, "me", &[], &[]);
+        let (choices, fields) = choices(&request, "me", &[], &[], true);
         assert!(choices.iter().all(|c| c.label != "Freigeben"));
         assert!(fields.is_empty());
     }
@@ -1129,7 +1142,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let yes = |request: &Request| choices(request, "me", &[], &[]).0.iter().any(|c| c.label == "Freigeben");
+        let yes = |request: &Request| choices(request, "me", &[], &[], true).0.iter().any(|c| c.label == "Freigeben");
         assert!(yes(&approval(serde_json::json!([{ "name": "Betrag", "value": 12 }, { "name": "An", "value": "a@b.example" }]))));
         for broken in [
             serde_json::json!([{ "name": "Betrag", "value": 12 }, { "value": "a@b.example" }]),
@@ -1151,7 +1164,7 @@ mod tests {
             "question": { "question": "Welche Seiten?", "options": ["Start", "Preise"], "recommended": "Start", "multiple": true }
         }))
         .unwrap();
-        let (choices, fields) = choices(&request, "me", &[], &[]);
+        let (choices, fields) = choices(&request, "me", &[], &[], true);
         assert!(matches!(&choices[1].reply, Reply::Selections(s) if s == &["Preise".to_string()]));
         assert!(fields.is_empty());
     }
@@ -1163,7 +1176,7 @@ mod tests {
             "state": "withdrawn",
             "question": { "question": "Welche Variante?", "options": ["A", "B"], "recommended": "A" }
         })).unwrap()));
-        let (options, fields) = item_choices(&item, "me", &[], &[]);
+        let (options, fields) = item_choices(&item, "me", &[], &[], true);
         assert_eq!(options.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Gesehen"]);
         assert!(fields.is_empty());
     }
@@ -1171,7 +1184,7 @@ mod tests {
     #[test]
     fn an_unread_request_cannot_be_cleared_and_stays_in_the_pile() {
         let item = item("r", InboxKind::Request, "helper", None);
-        let (options, fields) = item_choices(&item, "me", &[], &[]);
+        let (options, fields) = item_choices(&item, "me", &[], &[], true);
         assert!(options.is_empty() && fields.is_empty());
     }
 
@@ -1258,7 +1271,7 @@ mod tests {
             },
             "somethingNew": {"the": "server grew"}
         }));
-        let (options, fields) = choices(&asked, "me", &[], &[]);
+        let (options, fields) = choices(&asked, "me", &[], &[], true);
         assert_eq!(options.len(), 3);
         assert_eq!(options.iter().filter(|o| o.side == Some(Side::Right)).count(), 1);
         assert_eq!(options[1].hint, Some("Empfohlen"));
@@ -1281,7 +1294,7 @@ mod tests {
         let facts = facts(&approval);
         assert_eq!(facts[0], ("Art der Aktion".into(), "Extern senden".into()));
         assert_eq!(facts[2].1, "129900");
-        let (options, fields) = choices(&approval, "me", &[], &[]);
+        let (options, fields) = choices(&approval, "me", &[], &[], true);
         assert!(options[0].arm && options[0].side == Some(Side::Right));
         assert_eq!(options[1].side, Some(Side::Down));
         assert_eq!(fields, [Field::Change]);
@@ -1340,7 +1353,7 @@ mod tests {
             );
             assert_eq!(key_timing(card, &[offered[0].to_string()]), "Gilt 1 Stunde ab deiner Freigabe.");
             // Approving some sends the ticked values back unchanged.
-            let (choices, fields) = choices(request, "me", &[], &[offered[1].to_string()]);
+            let (choices, fields) = choices(request, "me", &[], &[offered[1].to_string()], true);
             assert_eq!(choices[0].label, "2 von 3 freigeben");
             assert!(matches!(&choices[0].reply, Reply::Keys(keys) if keys == &[offered[0].to_string(), offered[2].to_string()]));
             assert_eq!(fields, [Field::Decline]);
@@ -1362,6 +1375,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_reviewable_shared_text_handoff_offers_scoped_approval() {
+        let mut row = request(json!({
+            "id": "shared", "state": "pending", "ownerId": "me", "to": "scout-robin",
+            "handoff": { "shared": true, "form": "text", "capability": "testnotiz" }
+        }));
+        let offered = |row: &Request, reviewer, may_grant| {
+            choices(row, reviewer, &[], &[], may_grant).0.into_iter().find(|choice| {
+                matches!(choice.reply, Reply::Decide("always"))
+            })
+        };
+        let choice = offered(&row, "me", true).unwrap();
+        assert_eq!(choice.hint_text.as_deref(), Some("testnotiz"));
+        assert!(choice.arm && !choice.reply.undoable());
+        assert!(offered(&row, "someone-else", true).is_none());
+        assert!(offered(&row, "me", false).is_none());
+        row.handoff.as_mut().unwrap().form = "credential".into();
+        assert!(offered(&row, "me", true).is_none());
+        row.handoff.as_mut().unwrap().form = "text".into();
+        row.state = RequestState::Answered;
+        assert!(matches!(choices(&row, "me", &[], &[], true).0.as_slice(), [Choice { reply: Reply::Seen, .. }]));
+    }
+
+    #[test]
     fn clarifications_step_through_and_send_all_selections() {
         let clarify = request(json!({
             "id": "r4", "state": "pending",
@@ -1370,9 +1406,9 @@ mod tests {
                 {"question": "Wann?", "options": ["Jetzt", "Später"], "recommended": "Später"}
             ]
         }));
-        let (first, _) = choices(&clarify, "me", &[], &[]);
+        let (first, _) = choices(&clarify, "me", &[], &[], true);
         assert!(first.iter().all(|c| c.step));
-        let (second, _) = choices(&clarify, "me", &["Sie".into()], &[]);
+        let (second, _) = choices(&clarify, "me", &["Sie".into()], &[], true);
         assert!(second.iter().all(|c| !c.step));
         assert!(matches!(&second[1].reply, Reply::Selections(s) if s == &["Sie".to_string(), "Später".to_string()]));
     }

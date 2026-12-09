@@ -421,7 +421,10 @@ impl State {
     /// The top card's answers, when it is a request.
     pub fn request_choices(&self, item: &InboxItem) -> (Vec<Choice>, Vec<Field>) {
         let off = item.request.as_ref().and_then(|r| self.inbox_ui.unticked.get(&r.id)).map_or(&[][..], Vec::as_slice);
-        requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item), off)
+        let may_grant = self.model.data.as_ref().is_some_and(|data| {
+            data.me.autonomy_preset.as_deref() != Some("approval")
+        });
+        requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item), off, may_grant)
     }
 
     /// Whether the card left the pile (a step of a clarification keeps it).
