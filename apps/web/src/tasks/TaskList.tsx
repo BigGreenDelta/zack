@@ -252,11 +252,10 @@ export function TaskList({
       taskItems[Math.max(0, Math.min(taskItems.length - 1, from + delta))];
     if (next?.type !== "task") return;
     setSelectedNum(next.task.num);
-    if (onMoveSide)
-      navigationFocus.current = focusRow(next.task.num)
-        ? undefined
-        : next.task.num;
-    else reveal(next.task.num);
+    navigationFocus.current = focusRow(next.task.num)
+      ? undefined
+      : next.task.num;
+    if (navigationFocus.current !== undefined) reveal(next.task.num);
   };
 
   const onOpen = useCallback(
@@ -401,6 +400,7 @@ export function TaskList({
         )}
         onOpen={onOpen}
         onCheck={onCheck}
+        onBacklog={actions.toBacklog}
         onExtend={
           item.task.status === "backlog" && !item.task.dueOn
             ? (task) => void actions.extend(task)

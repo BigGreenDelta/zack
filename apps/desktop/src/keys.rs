@@ -90,7 +90,7 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "newTask", keys: &["$mod+n", "$mod+t"], label: messages::desktop_shortcuts_new_task, group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "search", keys: &["[Shift]+/"], label: messages::desktop_shortcuts_search, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "help", keys: &["[Shift]+?"], label: messages::desktop_shortcuts_help, group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "undo", keys: &["z"], label: messages::desktop_shortcuts_undo, group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "undo", keys: &["$mod+z", "z"], label: messages::desktop_shortcuts_undo, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "rail", keys: &["["], label: messages::desktop_shortcuts_toggle_rail, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "close", keys: &["Escape"], label: messages::common_close, group: Group::Allgemein, scope: Scope::Always }, // i18n-ignore: shortcut notation
     Binding { id: "time.toggle", keys: &["Shift+T"], label: messages::desktop_shortcuts_timer, group: Group::Allgemein, scope: Scope::Keys }, // i18n-ignore: shortcut notation
@@ -453,6 +453,18 @@ mod tests {
         assert!(matches("Shift+ArrowLeft", &KeyEvent { key: Key::Left, mods: shift }));
         assert!(!matches("ArrowLeft", &KeyEvent { key: Key::Left, mods: shift }));
         assert!(!matches("g h", &text("h", none)));
+    }
+
+    #[test]
+    fn application_undo_matches_plain_and_platform_z_outside_editors() {
+        let binding = rows("undo").next().unwrap();
+        assert_eq!(binding.scope, Scope::Keys);
+        let none = Mods::default();
+        for mods in [none, Mods { ctrl: true, ..none }, Mods { cmd: true, ..none }] {
+            assert!(binding.keys.iter().any(|key| matches(key, &text("z", mods))));
+        }
+        let redo = text("z", Mods { ctrl: true, shift: true, ..none });
+        assert!(!binding.keys.iter().any(|key| matches(key, &redo)));
     }
 
     #[test]
