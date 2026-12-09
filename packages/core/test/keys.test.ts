@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -169,9 +169,9 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
   const first = asked.items[0].reviewId;
   if (!first) throw new Error("Missing first review");
   await m("request.answer", { id: first, verdict: "yes" });
-  expect(
-    (await b("request.wait", { since: cursor, seconds: 0 })).events,
-  ).toEqual([]);
+  expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
+    events: [],
+  });
   expect((await b("prime", {})).requests ?? []).not.toContainEqual(
     expect.objectContaining({ id }),
   );
@@ -193,14 +193,78 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
     refused: [`${bundle}/OMIT_KEY`],
     notes: ["Use the test endpoint."],
   });
-  expect(
-    (await b("request.wait", { since: cursor, seconds: 0 })).events,
-  ).toMatchObject([{ kind: "outcome", requestId: id, outcome: decided }]);
+  expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
+    events: [{ kind: "outcome", requestId: id, outcome: decided }],
+  });
   expect((await b("prime", {})).requests).toContainEqual(decided);
   await b("request.ack", { id, outcome: "answered" });
   expect((await b("prime", {})).requests ?? []).not.toContainEqual(
     expect.objectContaining({ id }),
   );
+});
+
+it("resumes a managed run on the final key decision by batch ID", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(proofAgent);
+  const workerId = randomUUID();
+  await b("worker.pulse", {
+    workerId,
+    machine: "wait-test",
+    platform: "linux",
+    version: "fixture",
+    harnesses: ["fixture"],
+    dailyCap: 20,
+    concurrency: 1,
+    allowedDirectories: 0,
+  });
+  const task = await a("task.create", {
+    title: "Test resuming a key request",
+    assignee: proofAgent.handle,
+  });
+  await a("key.create", {
+    bundle: "wait-managed",
+    purpose: "Key wait test",
+    variables: ["WORK_KEY"],
+  });
+  const run = await b("run.start", {
+    task: task.num,
+    executor: "fixture",
+    runner: workerId,
+    workerId,
+  });
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await b("run.heartbeat", { ...turn, launch: true });
+  const asked = await b("key.request", {
+    task: task.num,
+    name: "wait-managed",
+    reason: "Test",
+    minutes: 5,
+  });
+  await b("run.finish", {
+    ...turn,
+    outcome: "needs_input",
+    externalRef: "key-session",
+    waitingRequestId: asked.id,
+    evidence: "Waiting for key approval.",
+  });
+  const first = asked.items[0].reviewId;
+  if (!first) throw new Error("Missing first review");
+  await m("request.answer", { id: first, verdict: "yes" });
+  await expect(
+    b("run.continue", { id: run.id, runner: run.runner }),
+  ).rejects.toThrow();
+  const forwarding = await b("key.status", { id: asked.id });
+  const second = forwarding.items[0].reviewId;
+  if (!second) throw new Error("Missing second review");
+  await a("request.answer", { id: second, verdict: "yes" });
+  const resumed = await b("run.continue", { id: run.id, runner: run.runner });
+  expect(resumed.answer).toContain(asked.id);
+  expect(resumed.answer).toContain("Approved: wait-managed/WORK_KEY.");
 });
 
 it("returns refused, withdrawn and expired batches from the focused wait", async () => {
@@ -216,8 +280,10 @@ it("returns refused, withdrawn and expired batches from the focused wait", async
   const ask = () =>
     b("key.request", { name: bundle, reason: "Test", minutes: 5 });
   const refused = await ask();
+  const review = refused.items[0].reviewId;
+  if (!review) throw new Error("Missing review");
   await m("request.answer", {
-    id: refused.items[0].reviewId,
+    id: review,
     verdict: "no",
     reply: "Use no credentials.",
   });
@@ -275,7 +341,9 @@ it("lets only the requesting agent end the whole decided batch and returns fetch
     await a("key.grant", { bundle, person: member.handle });
   }
   const asked = await b("key.request", { names, reason: "Test", minutes: 5 });
-  await m("request.answer", { id: asked.items[0].reviewId, verdict: "yes" });
+  const review = asked.items[0].reviewId;
+  if (!review) throw new Error("Missing review");
+  await m("request.answer", { id: review, verdict: "yes" });
   for (const bundle of names)
     await b("key.fetch", { names: [`${bundle}/USED_KEY`] });
   const id = asked.id;

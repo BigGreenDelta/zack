@@ -615,13 +615,11 @@ it("enforces owner action policy on the actual run dispatch inputs", async () =>
     checkout: { repo: dispatch.repo, baseCommit: dispatch.baseCommit },
   });
   expect(
-    (
-      await callOp(ctx(requester, hour), "request.wait", {
-        id: approval.id,
-        seconds: 0,
-      })
-    ).consumedAt,
-  ).toBeTruthy();
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: approval.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ consumedAt: expect.any(String) });
 });
 
 it("allows only the agent owner to reverse profile or action policy changes", async () => {
@@ -899,9 +897,8 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     reply: "Erledigt",
   });
   expect(
-    (await callOp(receiving, "request.wait", { id: hands.id, seconds: 0 }))
-      .answer,
-  ).toBe("Erledigt");
+    await callOp(receiving, "request.wait", { id: hands.id, seconds: 0 }),
+  ).toMatchObject({ answer: "Erledigt" });
   const delivered = await callOp(receiving, "request.deliver", {
     id: row.id,
     result: "Bereit",
@@ -1436,13 +1433,11 @@ it("replays addressed decisions, assignments, human comments and task answers by
     selections: question(hour).options,
   });
   expect(
-    (
-      await callOp(ctx(requester, hour), "request.wait", {
-        id: ask.id,
-        seconds: 0,
-      })
-    ).selections,
-  ).toEqual(question(hour).options);
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: ask.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ selections: question(hour).options });
   const item = await callOp(ctx(owner, hour), "task.create", {
     title: "Mehrere Ergebnisse",
     assignee: requester.handle,
@@ -1592,13 +1587,11 @@ it("delivers a directed question only to the named active person", async () => {
     reply: ask.options[0],
   });
   expect(
-    (
-      await callOp(ctx(requester, hour), "request.wait", {
-        id: row.id,
-        seconds: 0,
-      })
-    ).answer,
-  ).toBe(ask.options[0]);
+    await callOp(ctx(requester, hour), "request.wait", {
+      id: row.id,
+      seconds: 0,
+    }),
+  ).toMatchObject({ answer: ask.options[0] });
   await expect(
     callOp(ctx(requester, hour), "request.ask", {
       ...ask,

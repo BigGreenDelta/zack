@@ -39,7 +39,7 @@ import {
   taskRef,
 } from "./fields.ts";
 import { pendingWorkRequest, workRequestFor } from "./handoff-work.ts";
-import { keyBatchRef } from "./request-access.ts";
+import { keyBatchRef, keyReviewBatch } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
 import { requestText } from "./request-text.ts";
 import {
@@ -622,7 +622,12 @@ const heartbeat = defineOp({
         ),
       });
       for (const row of rows)
-        if (row.answeredAt || row.fallbackAt || row.question.withdrawal)
+        if (
+          keyReviewBatch(row.approval) ||
+          row.answeredAt ||
+          row.fallbackAt ||
+          row.question.withdrawal
+        )
           await ctx.audit.update("request", row, { wokeAt: launchedAt });
     }
     if (

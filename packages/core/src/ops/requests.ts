@@ -1039,24 +1039,29 @@ export async function queueRequestOutcome(ctx: RunContext, row: Request) {
   )
     return;
   const batch = keyReviewBatch(row.approval);
-  const run = await ctx.db.query.agentRun.findFirst({
-    where: and(
-      eq(agentRun.id, row.runId),
-      eq(agentRun.agentId, row.requesterId),
-      batch
-        ? or(
-            eq(agentRun.waitingRequestId, batch),
-            sql`exists (select 1 from ${request}
+  const [run] = await ctx.db
+    .select()
+    .from(agentRun)
+    .where(
+      and(
+        eq(agentRun.id, row.runId),
+        eq(agentRun.agentId, row.requesterId),
+        batch
+          ? or(
+              eq(agentRun.waitingRequestId, batch),
+              sql`exists (select 1 from ${request}
               where ${request.id} = ${agentRun.waitingRequestId} and ${keyBatchRef} = ${batch})`,
-          )
-        : eq(agentRun.waitingRequestId, row.id),
-      eq(agentRun.state, "needs_input"),
-      isNull(agentRun.endedAt),
-      isNull(agentRun.cancelRequestedAt),
-      isNull(agentRun.resumeAnswer),
-    ),
-  });
+            )
+          : eq(agentRun.waitingRequestId, row.id),
+        eq(agentRun.state, "needs_input"),
+        isNull(agentRun.endedAt),
+        isNull(agentRun.cancelRequestedAt),
+        isNull(agentRun.resumeAnswer),
+      ),
+    )
+    .limit(1);
   if (!run) return;
+  if (batch && !(await isAreaOn(ctx.db, "keys"))) return;
   const keys =
     batch &&
     (await keyRequesterStatus(ctx.db, batch, row.requesterId, ctx.now));
@@ -2129,7 +2134,7 @@ const stop = defineOp({
   name: "request.stop",
   kind: "write",
   summary:
-    "Withdraw with a reason as soon as you no longer need the answer; owners can stop a handoff or revoke delivery without a reason.",
+    "Withdraw with a reason or end your key grants. Owners can stop a handoff or revoke delivery without a reason.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
