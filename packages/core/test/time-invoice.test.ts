@@ -150,6 +150,64 @@ describe("the hand-off", () => {
     expect(after.entryIds).toEqual([]);
     await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });
   });
+
+  it("writes the same short task for a person or an agent, however long the client's name", async () => {
+    const { eq } = await import("drizzle-orm");
+    const [bot] = await database.db
+      .select()
+      .from(schema.actor)
+      .where(eq(schema.actor.handle, "chef-bot"));
+    // The longest name a client may have; the long text is the address.
+    const longName = (suffix: string) =>
+      `${"Genossenschaft für nachhaltige Quartiersarbeit und Nachbarschaftshilfe am Lindenhof ".repeat(2).slice(0, 119)}${suffix}`;
+    const address =
+      `Zu Händen der Buchhaltung\n${"Gebäude C, dritter Stock, Eingang über den Hof. ".repeat(40)}`.slice(
+        0,
+        1500,
+      );
+    for (const [suffix, by] of [
+      ["A", bot],
+      ["P", owner],
+    ] as const) {
+      const name = longName(suffix);
+      expect(Array.from(name)).toHaveLength(120);
+      const row = await callOp(ctx(), "client.create", { name, address });
+      await callOp(ctx(), "project.create", {
+        slug: `lindenhof-${suffix.toLowerCase()}`,
+        name: `Lindenhof ${suffix}`,
+        tier: "beratung",
+        client: row.id,
+        billable: true,
+        hourlyRateCents: 9000,
+      });
+      await add(
+        `lindenhof-${suffix.toLowerCase()}`,
+        "2026-12-04T09:00:00+01:00",
+        "2026-12-04T10:00:00+01:00",
+      );
+      const draft = await callOp(ctx(by), "time.invoice_draft", {
+        client: row.id,
+      });
+      // The full address lives on the draft, not in the task.
+      expect(draft.client?.address).toBe(address);
+      const handed = await callOp(ctx(by), "time.invoice_handoff", {
+        client: row.id,
+        agent: "chef-bot",
+        revision: draft.revision,
+      });
+      const task = await callOp(ctx(), "task.get", {
+        id: `Z-${handed.claim?.num}`,
+      });
+      expect(Array.from(task.title).length).toBeLessThanOrEqual(120);
+      expect(task.title).toMatch(/^Rechnung für Genossenschaft .*…$/);
+      expect(task.body).toContain(`Rechnung für ${name} schreiben`);
+      expect(task.body).toContain(
+        "Leistungszeitraum 4.12.2026 – 4.12.2026, 1 Eintrag.",
+      );
+      expect(task.body).not.toContain("Gebäude C");
+      expect(Array.from(task.body ?? "").length).toBeLessThanOrEqual(800);
+    }
+  });
 });
 
 describe("one set for draft, attachment and marking", () => {
