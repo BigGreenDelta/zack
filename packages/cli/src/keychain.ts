@@ -38,7 +38,11 @@ function run(
 
 const quote = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
 
-export async function keychainSet(account: string, secret: string) {
+export async function keychainSet(
+  account: string,
+  secret: string,
+  signal?: AbortSignal,
+) {
   if (process.env.ZACK_KEYCHAIN === "off") return false;
   if (process.platform === "darwin") {
     // `security -i` reads its command from stdin, keeping the secret off argv.
@@ -46,6 +50,7 @@ export async function keychainSet(account: string, secret: string) {
       "security",
       ["-i"],
       `add-generic-password -U -s ${quote(service)} -a ${quote(account)} -w ${quote(secret)}\n`,
+      signal,
     );
     return result?.code === 0;
   }
@@ -54,6 +59,7 @@ export async function keychainSet(account: string, secret: string) {
       "secret-tool",
       ["store", "--label=Zack CLI", "service", service, "account", account],
       secret,
+      signal,
     );
     return result?.code === 0;
   }

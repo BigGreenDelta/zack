@@ -42,6 +42,7 @@ import {
 } from "./hook-runtime.ts";
 import {
   changeSkillSet,
+  installConnectSkill,
   type SkillSetClientResult,
   skillsRootFor,
 } from "./skill-set.ts";
@@ -103,30 +104,21 @@ async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
     const preferred = skillRoot(harness);
     const previous =
       harness === "antigravity" ? preferred : await skillsRootFor(client);
-    const root = (
-      await stat(join(previous, "zack", "SKILL.md")).catch(() => null)
-    )?.isFile()
-      ? previous
-      : preferred;
+    const root =
+      ledger.skills.some((entry) => entry.root === previous) ||
+      (
+        await stat(join(previous, "zack", "SKILL.md")).catch(() => null)
+      )?.isFile()
+        ? previous
+        : preferred;
     if (!done.has(root)) {
       const owned = ledger.skills.some((entry) => entry.root === root);
-      if (
-        !owned &&
-        (await stat(join(root, "zack", "SKILL.md")).catch(() => null))?.isFile()
-      ) {
-        done.set(root, { client, path: root, state: "current" });
-      } else {
-        const [skill] = await changeSkillSet("install", undefined, [client], {
-          only: ["zack"],
-          checkServer: false,
-          root,
-        });
-        if (!owned && skill.state === "installed") {
-          ledger.skills.push({ harness, root });
-          await saveConnectLedger(ledger);
-        }
-        done.set(root, skill);
+      const skill = await installConnectSkill(client, root, owned);
+      if (!owned && skill.managed) {
+        ledger.skills.push({ harness, root });
+        await saveConnectLedger(ledger);
       }
+      done.set(root, skill);
     }
     const skill = done.get(root);
     if (skill) result.push({ ...skill, client });
@@ -137,8 +129,16 @@ async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
 export async function installConnection(
   identity: StandingIdentity,
   harnesses: Harness[],
+  options: {
+    beforeWrite?: () => Promise<void>;
+    signal?: AbortSignal;
+    deadline?: number;
+  } = {},
 ) {
+  const { signal } = options;
   return withConnectLock(async () => {
+    await options.beforeWrite?.();
+    signal?.throwIfAborted();
     const ledger = (await readConnectLedger()) ?? newLedger(identity);
     const previousProfile = ledger.profile;
     const changedIdentity =
@@ -173,7 +173,9 @@ export async function installConnection(
         handle: identity.handle,
       });
     for (const harness of harnesses) {
-      mcp.push(await installMcp(files, harness));
+      signal?.throwIfAborted();
+      mcp.push(await installMcp(files, harness, signal));
+      signal?.throwIfAborted();
       try {
         changes.push(`${harness} · ${await applyBlock(files, harness)}`);
       } catch {
@@ -182,7 +184,7 @@ export async function installConnection(
         );
       }
       try {
-        const status = await installHooks(files, harness);
+        const status = await installHooks(files, harness, signal);
         hooks[harness] = status;
         changes.push(`${harness} hooks · ${status.text}`);
       } catch {
@@ -191,8 +193,9 @@ export async function installConnection(
         );
       }
     }
+    signal?.throwIfAborted();
     return { skills, mcp, changes, hooks };
-  });
+  }, options.deadline);
 }
 
 export async function updateStandingBlocks() {
