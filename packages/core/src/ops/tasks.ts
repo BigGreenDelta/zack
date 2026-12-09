@@ -72,6 +72,7 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
+import { readableSignals } from "./recipients.ts";
 import {
   inOwnCircle,
   isRecord,
@@ -1227,6 +1228,13 @@ const get = defineOp({
       .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
       .leftJoin(s.idea, eq(s.idea.id, s.task.ideaId))
       .where(eq(s.task.id, task.id));
+    if (card.answerCursor) {
+      const match = await ctx.db
+        .select()
+        .from(s.agentSignal)
+        .where(eq(s.agentSignal.cursor, card.answerCursor));
+      if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
+    }
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db

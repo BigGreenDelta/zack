@@ -1,4 +1,5 @@
-import { type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, type SQLWrapper, sql } from "drizzle-orm";
+import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { dayAt, midnight, plusDays, timezone } from "../time/calendar.ts";
 import type { OpContext } from "./define.ts";
@@ -55,4 +56,49 @@ export function authorizedRelease(
         ))
       )
   )`;
+}
+
+const released = ["once", "standing", "preset"];
+const endFields = [
+  "answeredAt",
+  "fallbackAt",
+  "stoppedAt",
+  "closedAt",
+] as const;
+
+/**
+ * Rule F: a request ends with the release it has at that moment. When an
+ * update ends a released hand-over whose release is no longer authorized,
+ * the same update clears the decision, so the target is no receiver of the
+ * ended request either (its terminal signal and every later read go by the
+ * stored decision). Audit.update applies it to every request update.
+ */
+export async function releaseAtEnd(
+  db: Db,
+  at: string,
+  before: typeof s.request.$inferSelect,
+  values: Partial<typeof s.request.$inferInsert>,
+) {
+  const ends =
+    endFields.some((field) => values[field] && !before[field]) ||
+    (!!values.handoff?.returnedAt && !before.handoff?.returnedAt);
+  if (
+    !ends ||
+    "decision" in values ||
+    !before.targetId ||
+    !released.includes(String(before.decision))
+  )
+    return {};
+  // Just before the transition: a sweep past the deadline asks as of then.
+  const moment = Math.min(Date.parse(at), Date.parse(before.deadline) - 1);
+  const [authorized] = await db
+    .select({ id: s.request.id })
+    .from(s.request)
+    .where(
+      and(
+        eq(s.request.id, before.id),
+        authorizedRelease(new Date(moment), s.request.id),
+      ),
+    );
+  return authorized ? {} : { decision: null };
 }

@@ -272,6 +272,8 @@ export async function invokeOpWithEvents(
       proposed: !!ctx.proposed,
       at,
     });
+    // The desktop app's own sign-in arrives as "api"; its changes say so.
+    const desktop = !!ctx.app && ctx.via === "api";
     const afterCommit: ((db: OpContext["db"]) => Promise<void>)[] = [];
     const requested = idempotent(operation)
       ? requestedKey(input, ctx.idempotencyKey)
@@ -282,7 +284,11 @@ export async function invokeOpWithEvents(
     if (operation.kind === "read") {
       await checkArea(ctx.db);
       const data = await operation.run(
-        { ...ctx, audit: new Audit(ctx.db, identity(stamp(ctx))), afterCommit },
+        {
+          ...ctx,
+          audit: new Audit(ctx.db, identity(stamp(ctx)), desktop),
+          afterCommit,
+        },
         input,
       );
       return { data };
@@ -317,13 +323,13 @@ export async function invokeOpWithEvents(
           ? await replay(db, current.id, name, key, print ?? "", now)
           : undefined;
         if (first) return { ...first, events: [], liveEvents: [] };
-        const prepared = new Audit(db, identity(now.toISOString()));
+        const prepared = new Audit(db, identity(now.toISOString()), desktop);
         await operation.prepareWrite?.(
           { ...opContext, audit: prepared },
           input,
         );
         const run = async (tx: OpContext["db"]) => {
-          const audit = new Audit(tx, identity(now.toISOString()));
+          const audit = new Audit(tx, identity(now.toISOString()), desktop);
           const session = await writingSession({ ...opContext, db: tx });
           const data = await operation.run(
             { ...opContext, db: tx, audit },

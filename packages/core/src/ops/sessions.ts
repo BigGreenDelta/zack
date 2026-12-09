@@ -14,7 +14,7 @@ import { forbidden } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
 
-import { visibleAgentSignal } from "./request-access.ts";
+import { readableSignals } from "./recipients.ts";
 import { receiveSessionSignals, recordReceipt } from "./session-delivery.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -110,7 +110,7 @@ export async function visibleSessions(ctx: OpContext) {
     )
     .orderBy(desc(harnessSession.lastSeen));
   const ids = rows.map((row) => row.session.id);
-  const receipts = ids.length
+  const candidates = ids.length
     ? await ctx.db
         .select({
           id: sessionWake.id,
@@ -120,22 +120,28 @@ export async function visibleSessions(ctx: OpContext) {
           status: sessionWake.status,
           reason: sessionWake.reason,
           kind: agentSignal.kind,
-          task: agentSignal.taskId,
-          request: agentSignal.requestId,
+          taskId: agentSignal.taskId,
+          requestId: agentSignal.requestId,
+          key: agentSignal.key,
+          connectionId: agentSignal.connectionId,
         })
         .from(sessionWake)
         .innerJoin(agentSignal, eq(sessionWake.cursor, agentSignal.cursor))
-        .where(
-          and(
-            inArray(sessionWake.sessionId, ids),
-            ctx.actor.kind === "agent"
-              ? await visibleAgentSignal(ctx)
-              : undefined,
-          ),
-        )
+        .where(inArray(sessionWake.sessionId, ids))
         .orderBy(desc(sessionWake.at))
         .limit(100)
     : [];
+  const visible =
+    ctx.actor.kind === "agent"
+      ? await readableSignals(ctx, candidates)
+      : candidates;
+  const receipts = visible.map(
+    ({ key: _key, connectionId: _connection, taskId, requestId, ...row }) => ({
+      ...row,
+      task: taskId,
+      request: requestId,
+    }),
+  );
   const reasonCodes: Record<string, string> = {
     "Waking disabled": "disabled",
     "Daily wake limit": "daily",

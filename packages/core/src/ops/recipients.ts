@@ -1,11 +1,24 @@
-import { and, eq, isNull, type SQLWrapper, sql } from "drizzle-orm";
-import { isAreaOn } from "../areas.ts";
+import {
+  type AnyColumn,
+  and,
+  eq,
+  inArray,
+  isNull,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
+import { isAreaOn, readAreas } from "../areas.ts";
 import type { Db } from "../db/index.ts";
-import { actor, agentConnection, apiToken } from "../db/schema.ts";
+import { visibleRequest } from "../db/record-areas.ts";
+import { actor, agentConnection, apiToken, request } from "../db/schema.ts";
 import type { Actor, OpContext } from "./define.ts";
 import { readyWorker } from "./handoff-work.ts";
 import { personalName, personOf } from "./key-bundles.ts";
-import { canSeeRequestTask } from "./request-access.ts";
+import {
+  canSeeRequestTask,
+  requestParticipant,
+  requestTaskVisibility,
+} from "./request-access.ts";
 
 /**
  * Who receives what an agent did, and what they may learn from it. Fan-out
@@ -36,25 +49,26 @@ export function recentlyConnected(
 }
 
 /**
- * The active recipient: an actor that is neither disabled nor removed and,
- * where routing needs it, reachable now. Signals go only to one.
+ * Rule D, the one active-actor predicate: neither disabled nor removed.
+ * Fan-out asks it as is; routing adds a live connection (routable).
  */
-export async function activeRecipient(
-  ctx: { db: Db; now: Date },
-  id: string,
-  { reachable = false } = {},
-) {
-  const [row] = await ctx.db
+/** The actor table or an alias of it. */
+type ActorColumns = Record<"id" | "disabledAt" | "removedAt", AnyColumn>;
+export const activeActor = (a: ActorColumns = actor) =>
+  and(isNull(a.disabledAt), isNull(a.removedAt));
+
+/** An agent a need can be routed to now: active and recently connected. */
+export const routable = (
+  ctx: Pick<OpContext, "now">,
+  a: ActorColumns = actor,
+) => and(activeActor(a), recentlyConnected(ctx, a.id));
+
+/** The active recipient of a signal, or nothing. */
+export async function activeRecipient(db: Db, id: string) {
+  const [row] = await db
     .select()
     .from(actor)
-    .where(
-      and(
-        eq(actor.id, id),
-        isNull(actor.disabledAt),
-        isNull(actor.removedAt),
-        reachable ? recentlyConnected(ctx, actor.id) : undefined,
-      ),
-    );
+    .where(and(eq(actor.id, id), activeActor()));
   return row;
 }
 
@@ -74,6 +88,12 @@ export function storedKeyRef(ref: string, writer: string | null) {
 }
 
 /** The same key as this recipient would name it. */
+/** The key a signal stored (`collection/NAME`), as mayLearn reads it. */
+export const storedKey = (key: string | null | undefined) =>
+  key
+    ? { collection: storedKeyRef(key, null).collection, writer: null }
+    : undefined;
+
 export function keyRefFor(
   recipient: Actor,
   collection: string | null,
@@ -119,4 +139,56 @@ export async function mayLearn(
       about.taskId,
     );
   return true;
+}
+
+type SignalRow = {
+  requestId: string | null;
+  taskId: string | null;
+  key: string | null;
+  connectionId: string | null;
+};
+
+/**
+ * Rule E: a signal is a pointer. Read back, each one passes the check a
+ * direct read of its subject passes now, for this session: its
+ * installation, its request (participant, task, area), its key (mayLearn,
+ * Keys on) and its task. What fails is dropped. The feed, request.wait
+ * follow-ups and the run wake read signals only through here.
+ */
+export async function readableSignals<T extends SignalRow>(
+  ctx: OpContext,
+  rows: T[],
+) {
+  const ids = [
+    ...new Set(rows.flatMap((row) => (row.requestId ? [row.requestId] : []))),
+  ];
+  const readable = new Set(
+    ids.length
+      ? (
+          await ctx.db
+            .select({ id: request.id })
+            .from(request)
+            .where(
+              and(
+                inArray(request.id, ids),
+                requestParticipant(ctx),
+                requestTaskVisibility(ctx, request.taskId),
+                visibleRequest(await readAreas(ctx.db)),
+              ),
+            )
+        ).map((row) => row.id)
+      : [],
+  );
+  const kept: T[] = [];
+  for (const row of rows)
+    if (
+      (!row.connectionId || row.connectionId === ctx.connectionId) &&
+      (!row.requestId || readable.has(row.requestId)) &&
+      (await mayLearn(ctx.db, ctx.actor, {
+        key: storedKey(row.key),
+        taskId: row.taskId,
+      }))
+    )
+      kept.push(row);
+  return kept;
 }

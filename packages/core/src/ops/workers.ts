@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
+import { workerAudience } from "./agent-machines.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
   dispatchableTask,
@@ -47,6 +48,15 @@ type Worker = typeof s.worker.$inferSelect;
 const online = (ctx: RunContext, worker: Worker) =>
   Date.parse(worker.lastSeen) > ctx.now.getTime() - workerTtl;
 const idInput = z.strictObject({ workerId: recordId });
+/** JSON with object keys sorted: equal content, equal text. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)),
+        )
+      : item,
+  );
 
 export async function workerById(ctx: RunContext, id: string) {
   const [row] = await ctx.db.select().from(s.worker).where(eq(s.worker.id, id));
@@ -118,13 +128,17 @@ const pulse = defineOp({
     const onlineSince = online(ctx, existing)
       ? existing.onlineSince
       : stamp(ctx);
+    // Liveness (lastSeen, onlineSince) is the worker row, never history: a
+    // pulse every few seconds would bury the audit trail. Only a change to
+    // the machine itself is recorded. Postgres returns jsonb keys in its own
+    // order, so capabilities are compared by content.
     const changed = Object.entries(metadata).some(
       ([field, value]) =>
-        JSON.stringify(value) !==
-        JSON.stringify(existing[field as keyof typeof metadata]),
+        canonical(value) !==
+        canonical(existing[field as keyof typeof metadata]),
     );
     const values = { ...metadata, onlineSince, lastSeen: stamp(ctx) };
-    if (changed || onlineSince !== existing.onlineSince) {
+    if (changed) {
       const updated = await ctx.audit.update("worker", existing, values);
       if (updated.state === "ready" && updated.harnesses.length)
         await routeWorkerNeeds(ctx);
@@ -132,7 +146,7 @@ const pulse = defineOp({
     }
     const [row] = await ctx.db
       .update(s.worker)
-      .set({ lastSeen: values.lastSeen })
+      .set({ lastSeen: values.lastSeen, onlineSince })
       .where(eq(s.worker.id, workerId))
       .returning();
     if (row.state === "ready" && row.harnesses.length)
@@ -156,11 +170,7 @@ const list = defineOp({
       })
       .from(s.worker)
       .innerJoin(s.actor, eq(s.actor.id, s.worker.agentId))
-      .where(
-        ctx.actor.kind === "agent"
-          ? eq(s.worker.agentId, ctx.actor.id)
-          : undefined,
-      )
+      .where(workerAudience(ctx))
       .orderBy(desc(s.worker.lastSeen));
     const active = await ctx.db
       .select({ workerId: s.agentRun.workerId, task: s.task.num })

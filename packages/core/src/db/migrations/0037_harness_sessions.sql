@@ -36,7 +36,7 @@ CREATE TABLE "session_wake" (
 	"reason" text
 );
 --> statement-breakpoint
-ALTER TABLE "actor" ADD COLUMN "wake_after" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "actor" ADD COLUMN "wake_after" bigint DEFAULT coalesce(pg_sequence_last_value(pg_get_serial_sequence('agent_signal', 'cursor')::regclass), 0) NOT NULL;--> statement-breakpoint
 ALTER TABLE "actor" ADD COLUMN "wake_enabled" boolean DEFAULT true NOT NULL;--> statement-breakpoint
 ALTER TABLE "agent_connection" ADD COLUMN "wake_enabled" boolean DEFAULT true NOT NULL;--> statement-breakpoint
 ALTER TABLE "harness_session" ADD CONSTRAINT "harness_session_connection_id_agent_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."agent_connection"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -51,5 +51,3 @@ CREATE UNIQUE INDEX "harness_session_connection_id_harness_session_index" ON "ha
 CREATE INDEX "session_signal_session_id_at_index" ON "session_signal" USING btree ("session_id","at");--> statement-breakpoint
 CREATE INDEX "session_signal_batch_index" ON "session_signal" USING btree ("batch");--> statement-breakpoint
 CREATE INDEX "session_wake_session_id_at_index" ON "session_wake" USING btree ("session_id","at");
---> statement-breakpoint
-UPDATE "actor" SET "wake_after" = coalesce((SELECT max("cursor") FROM "agent_signal" WHERE "agent_id" = "actor"."id"), 0);

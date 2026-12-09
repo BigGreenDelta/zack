@@ -143,7 +143,7 @@ export const shortcuts = {
     group: "inbox",
   },
   "inbox.card": {
-    keys: ["Enter", "d", "r", "o"],
+    keys: ["Enter", "d", "r", "o", "f"],
     label: "webKeyboard.inboxCard",
     group: "inbox",
   },

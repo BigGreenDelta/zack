@@ -50,6 +50,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import { actorRef, getActor, human, recordId, stamp } from "./fields.ts";
+import { connectionAudience } from "./key-destinations.ts";
 
 export { harnessName };
 
@@ -674,12 +675,7 @@ const list = defineOp({
       )
       .where(
         and(
-          // People see their own; the workspace owner sees all; an agent sees itself.
-          ctx.actor.kind === "agent"
-            ? eq(s.agentConnection.agentId, ctx.actor.id)
-            : ctx.actor.role === "owner"
-              ? undefined
-              : eq(s.agentConnection.ownerId, ctx.actor.id),
+          connectionAudience(ctx),
           input.agent ? eq(agentActor.handle, input.agent) : undefined,
           // A pending connection is nobody's yet: its tokens are not out.
           isNotNull(s.agentConnection.issuedAt),

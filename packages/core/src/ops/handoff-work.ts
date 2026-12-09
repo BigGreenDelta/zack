@@ -17,6 +17,9 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
     !row.handoff ||
     // A question is answered in its thread, never as a task.
     row.handoff.form === "question" ||
+    // Work for one installation stays there: no worker task another
+    // installation could pick up; that session takes it from its feed.
+    row.handoff.connectionId ||
     !row.targetId ||
     !row.decision ||
     row.decision === "denied" ||

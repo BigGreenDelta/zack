@@ -15,6 +15,9 @@ import {
 } from "../src/index.ts";
 import { groupedTools } from "../src/tools.ts";
 
+/** request.list with available true answers with the pending payload. */
+const needs = (page: { available?: { id: string }[] }) => page.available ?? [];
+
 const start = new Date("2026-12-08T10:00:00Z");
 const at = (hours: number) => new Date(+start + hours * 3_600_000);
 const bus = new EventBus();
@@ -864,13 +867,14 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     expect.objectContaining({ id: row.id, from: requester.handle }),
   ]);
   expect(
-    (await callOp(receiving, "request.list", { available: true })).requests.map(
+    needs(await callOp(receiving, "request.list", { available: true })).map(
       ({ id }) => id,
     ),
   ).toEqual([row.id]);
   expect(
-    (await callOp(ctx(outsider, hour), "request.list", { available: true }))
-      .requests,
+    needs(
+      await callOp(ctx(outsider, hour), "request.list", { available: true }),
+    ),
   ).toEqual([]);
   const claimed = await callOp(receiving, "request.claim", { id: row.id });
   expect(claimed).toMatchObject({
@@ -973,21 +977,28 @@ it("requires a one-time receiving-owner decision across owners after an offline 
     expect.objectContaining({ id: filed.id, capability: "browser" }),
   );
   expect(
-    (
+    needs(
       await callOp(ctx(receiver, hour), "request.list", {
         available: true,
         id: filed.id,
-      })
-    ).requests,
+      }),
+    ),
   ).toEqual([]);
   const available = await callOp(receiverCtx, "request.list", {
     available: true,
     id: filed.id,
   });
-  expect(available.requests).toHaveLength(1);
+  expect(needs(available)).toHaveLength(1);
   expect(JSON.stringify(available)).not.toContain(filed.question.question);
-  const row = await callOp(receiverCtx, "request.claim", { id: filed.id });
-  expect(JSON.stringify(row)).not.toContain(filed.question.question);
+  const claimed = await callOp(receiverCtx, "request.claim", { id: filed.id });
+  // Until released, the claim answers with the pending payload only.
+  expect(JSON.stringify(claimed)).not.toContain(filed.question.question);
+  expect(Object.keys(claimed).sort()).toEqual(
+    ["capability", "deadline", "form", "from", "id", "need"].sort(),
+  );
+  const [row] = (
+    await callOp(ctx(outsider, hour), "request.list", { id: filed.id })
+  ).requests;
   expect(row).toMatchObject({
     targetId: foreign.id,
     decision: null,
@@ -1906,4 +1917,151 @@ it("explains answered, expired and closed requests without changing their outcom
       }),
     ).rejects.toThrow(`${status}. Read its outcome`);
   }
+});
+
+it("gives the asking agent the card's full link and how to wait for it", async () => {
+  const asking = {
+    ...ctx(requester, 5000),
+    origin: "https://zack.example.test",
+  };
+  const asked = await callOp(asking, "request.ask", question(5000));
+  const url = `https://zack.example.test/inbox?r=${asked.id}`;
+  expect(asked.url).toBe(url);
+  expect(asked.next).toContain(url);
+  expect(asked.next).toContain(
+    `zack request wait ${asked.id} --until-answered`,
+  );
+  expect(asked.next).toMatch(/never/i);
+  const step = await callOp(asking, "request.takeover", {
+    instruction: "Bitte melde dich im Testportal an.",
+    where: "https://portal.example.test",
+    deadline: at(5001).toISOString(),
+  });
+  expect(step.url).toBe(`https://zack.example.test/inbox?r=${step.id}`);
+  // Without a known origin the link is the path, never a made-up host.
+  const local = await callOp(
+    ctx(requester, 5000),
+    "request.ask",
+    question(5000),
+  );
+  expect(local.url).toBe(`/inbox?r=${local.id}`);
+});
+
+it("says who answered a request, when and through which door", async () => {
+  const asked = await callOp(
+    ctx(requester, 5020),
+    "request.ask",
+    question(5020),
+  );
+  const before = await callOp(ctx(owner, 5020), "request.list", {
+    id: asked.id,
+  });
+  expect(before.requests[0]).toMatchObject({
+    answeredBy: null,
+    answeredVia: null,
+  });
+  await callOp({ ...ctx(owner, 5020.01), via: "cli" }, "request.answer", {
+    id: asked.id,
+    reply: "Erster Weg",
+  });
+  for (const reader of [owner, requester]) {
+    const [row] = (
+      await callOp(ctx(reader, 5020.02), "request.list", { id: asked.id })
+    ).requests;
+    expect(row).toMatchObject({
+      state: "answered",
+      answeredBy: owner.handle,
+      answeredVia: "cli",
+      answeredAt: expect.any(String),
+    });
+  }
+});
+
+it("tells the desktop app's answer from a plain API call", async () => {
+  const doors: string[] = [];
+  for (const [index, app] of [false, true].entries()) {
+    const hour = 5040 + index;
+    const asked = await callOp(
+      ctx(requester, hour),
+      "request.ask",
+      question(hour),
+    );
+    // The desktop app's own sign-in arrives as "api", like any token.
+    await callOp(
+      { ...ctx(owner, hour + 0.01), via: "api", app },
+      "request.answer",
+      { id: asked.id, reply: "Erster Weg" },
+    );
+    const [row] = (
+      await callOp(ctx(owner, hour + 0.02), "request.list", { id: asked.id })
+    ).requests;
+    doors.push(String(row.answeredVia));
+  }
+  expect(doors).toEqual(["api", "desktop"]);
+});
+
+it("gives the card's link when a handoff waits on a person, also on retry", async () => {
+  const hour = 5060;
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "approval" });
+  await database.db
+    .update(schema.apiToken)
+    .set({ lastUsedAt: at(hour).toISOString() })
+    .where(eq(schema.apiToken.actorId, receiver.id));
+  await callOp(ctx(owner, hour), "agent.profile", {
+    agent: receiver.handle,
+    description: "Browser am Laptop",
+    tags: ["browser"],
+  });
+  const input = { ...handoff(hour, "text"), idempotencyKey: "handoff-link" };
+  const first = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(first.decision).toBeNull();
+  expect(first).toMatchObject({
+    url: `/inbox?r=${first.id}`,
+    next: expect.stringContaining("never answer it in their browser"),
+  });
+  const again = await callOp(ctx(requester, hour), "request.handoff", input);
+  expect(again).toMatchObject({
+    id: first.id,
+    url: `/inbox?r=${first.id}`,
+    next: expect.stringContaining(`/inbox?r=${first.id}`),
+  });
+  // Denied in the web app: the settled card says who and through which door.
+  await callOp({ ...ctx(owner, hour + 0.01), via: "ui" }, "request.decide", {
+    id: first.id,
+    decision: "deny",
+  });
+  const [denied] = (
+    await callOp(ctx(owner, hour + 0.02), "request.list", { id: first.id })
+  ).requests;
+  expect(denied).toMatchObject({ answeredBy: owner.handle, answeredVia: "ui" });
+  // Waiting for an agent with the capability: nobody's card, no link.
+  const waitsForAgents = {
+    ...handoff(hour, "text"),
+    capability: "nobody-has-this",
+    idempotencyKey: "handoff-escalated",
+  };
+  const agents = await callOp(
+    ctx(requester, hour),
+    "request.handoff",
+    waitsForAgents,
+  );
+  expect(agents).not.toHaveProperty("url");
+  // No agent took it in time: it went to the owner. A retry now gets their card.
+  const [row] = await database.db
+    .select()
+    .from(schema.request)
+    .where(eq(schema.request.id, agents.id));
+  if (!row.handoff) throw new Error("not a handoff");
+  await database.db
+    .update(schema.request)
+    .set({
+      handoff: { ...row.handoff, ownerNotifiedAt: at(hour).toISOString() },
+      targetId: null,
+      decision: null,
+    })
+    .where(eq(schema.request.id, agents.id));
+  expect(
+    await callOp(ctx(requester, hour), "request.handoff", waitsForAgents),
+  ).toMatchObject({ id: agents.id, url: `/inbox?r=${agents.id}` });
+  await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });

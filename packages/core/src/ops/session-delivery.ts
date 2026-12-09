@@ -6,6 +6,7 @@ import {
   desc,
   eq,
   exists,
+  getTableColumns,
   gt,
   gte,
   inArray,
@@ -36,12 +37,8 @@ import { forbidden, found } from "../errors.ts";
 import { currentMachine } from "./agent-machines.ts";
 import { defineOp } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
-import { activeRecipient } from "./recipients.ts";
-import {
-  closedQuestionUpdate,
-  keyBatchRef,
-  visibleAgentSignal,
-} from "./request-access.ts";
+import { activeRecipient, readableSignals } from "./recipients.ts";
+import { closedQuestionUpdate, keyBatchRef } from "./request-access.ts";
 import { visibleSessions } from "./sessions.ts";
 
 const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
@@ -147,7 +144,7 @@ export const receiveSessionSignals = defineOp({
     );
     const taskId =
       task === undefined ? undefined : (await getTask(ctx, task)).id;
-    if (!(await activeRecipient(ctx, ctx.actor.id)))
+    if (!(await activeRecipient(ctx.db, ctx.actor.id)))
       return { id: null, events: [], known: false, enabled: false };
     const match = and(
       or(
@@ -204,7 +201,7 @@ export const receiveSessionSignals = defineOp({
             ),
           ),
       ),
-      await visibleAgentSignal(ctx),
+      eq(agentSignal.agentId, ctx.actor.id),
       request
         ? or(
             eq(agentSignal.requestId, request),
@@ -231,18 +228,22 @@ export const receiveSessionSignals = defineOp({
     );
     // Several historical outcomes may exist (fallback, later answer). A focused
     // wait represents only the latest outcome, even when it was already claimed.
-    const focusedOutcome =
+    const focusedRows =
       request && focus === "outcome"
-        ? ctx.db
-            .select({ cursor: agentSignal.cursor })
-            .from(agentSignal)
-            .where(match)
-            .orderBy(desc(agentSignal.cursor))
-            .limit(1)
+        ? await readableSignals(
+            ctx,
+            await ctx.db
+              .select()
+              .from(agentSignal)
+              .where(match)
+              .orderBy(desc(agentSignal.cursor)),
+          )
         : undefined;
-    const pending = await ctx.db
+    if (focusedRows && !focusedRows.length)
+      return { id: null, events: [], known: false, enabled };
+    const candidates = await ctx.db
       .select({
-        signal: agentSignal,
+        ...getTableColumns(agentSignal),
         closed: closedQuestionUpdate(ctx.now),
         previous: sessionSignal.status,
         previousBatch: sessionSignal.batch,
@@ -264,8 +265,8 @@ export const receiveSessionSignals = defineOp({
       .where(
         and(
           match,
-          focusedOutcome
-            ? inArray(agentSignal.cursor, focusedOutcome)
+          focusedRows
+            ? eq(agentSignal.cursor, focusedRows[0].cursor)
             : undefined,
           or(
             isNull(sessionSignal.cursor),
@@ -291,15 +292,16 @@ export const receiveSessionSignals = defineOp({
         asc(sessionSignal.at),
         asc(agentSignal.cursor),
       );
+    const pending = await readableSignals(ctx, candidates);
     if (!pending.length) {
       const known =
         (request || taskId) &&
         (
-          await ctx.db
-            .select({ id: agentSignal.cursor })
-            .from(agentSignal)
-            .where(match)
-            .limit(1)
+          focusedRows ??
+          (await readableSignals(
+            ctx,
+            await ctx.db.select().from(agentSignal).where(match),
+          ))
         ).length;
       return { id: null, events: [], known: !!known, enabled };
     }
@@ -368,12 +370,12 @@ export const receiveSessionSignals = defineOp({
     let reservations = 0;
     const recovered = new Set<string>();
     for (const {
-      signal,
       sender,
       previous,
       previousBatch,
       closed,
       keyBatch,
+      ...signal
     } of pending) {
       const binding =
         map.get(signal.requestId ?? "") ??
@@ -522,8 +524,8 @@ export const recordReceipt = defineOp({
     if (status === "handed" || status === "queueing") {
       const rows = await ctx.db
         .select({
-          id: sessionSignal.cursor,
-          allowed: sql<boolean>`(${await visibleAgentSignal(ctx)} and not ${closedQuestionUpdate(ctx.now)})`,
+          ...getTableColumns(agentSignal),
+          closed: closedQuestionUpdate(ctx.now),
         })
         .from(sessionSignal)
         .innerJoin(agentSignal, eq(agentSignal.cursor, sessionSignal.cursor))
@@ -534,7 +536,10 @@ export const recordReceipt = defineOp({
             inArray(sessionSignal.sessionId, own),
           ),
         );
-      if (rows.some((row) => !row.allowed)) {
+      if (
+        rows.some((row) => row.closed) ||
+        (await readableSignals(ctx, rows)).length !== rows.length
+      ) {
         // No handoff yet. Release the entire batch so its remaining visible cursors can be routed afresh.
         await ctx.db
           .update(sessionWake)
@@ -599,14 +604,14 @@ export const recordReceipt = defineOp({
       owner
     ) {
       const signals = await ctx.db
-        .select({ request: agentSignal.requestId, task: agentSignal.taskId })
+        .select(getTableColumns(agentSignal))
         .from(sessionSignal)
         .innerJoin(agentSignal, eq(agentSignal.cursor, sessionSignal.cursor))
         .where(eq(sessionSignal.batch, batch));
       const subjects = new Map<string, "task" | "request">();
-      for (const signal of signals) {
-        if (signal.task) subjects.set(signal.task, "task");
-        if (signal.request) subjects.set(signal.request, "request");
+      for (const signal of await readableSignals(ctx, signals)) {
+        if (signal.taskId) subjects.set(signal.taskId, "task");
+        if (signal.requestId) subjects.set(signal.requestId, "request");
       }
       // A receipt is history for the agent and its owner. Creating a comment here would wake more agents.
       if (subjects.size)
