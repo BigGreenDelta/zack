@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { areaDefinitions, areaIds } from "../area-definitions.ts";
+import { areaDefinition, areaIds } from "../area-definitions.ts";
 import { assertAreaCanChange, readAreas } from "../areas.ts";
 import { workspaceArea } from "../db/schema.ts";
 import { readSlackHealth } from "../slack-health.ts";
@@ -18,11 +18,11 @@ const list = defineOp({
     const areas = await readAreas(ctx.db);
     const slack =
       ctx.actor.kind === "agent" || ctx.actor.role === "owner"
-        ? await readSlackHealth(ctx.db)
+        ? await readSlackHealth(ctx.db, "en")
         : undefined;
     return areaIds.map((id) => ({
       id,
-      ...areaDefinitions[id],
+      ...areaDefinition(id, "en"),
       enabled: areas[id],
       ...(id === "slack" && slack ? { slack } : {}),
     }));

@@ -12,7 +12,7 @@ import {
   parseTree,
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-import { directory, saveJson } from "./client.ts";
+import { directory, ProfileBusy, saveJson, withOwnedLock } from "./client.ts";
 import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 import type { StandingIdentity } from "./standing-block.ts";
@@ -81,21 +81,18 @@ export async function saveConnectLedger(ledger: ConnectLedger | null) {
   else await rm(receipt(), { force: true });
 }
 
-export async function withConnectLock<T>(callback: () => Promise<T>) {
+export async function withConnectLock<T>(
+  callback: () => Promise<T>,
+  deadline = Date.now(),
+) {
   const lock = join(directory, "connect-install.lock");
-  await mkdir(directory, { recursive: true, mode: 0o700 });
   try {
-    await mkdir(lock);
+    return await withOwnedLock(lock, callback, deadline);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    throw new Error(
-      `Another Zack setup holds ${lock}. If it stopped, remove the empty lock directory and retry.`,
+    if (!(error instanceof ProfileBusy)) throw error;
+    throw new ProfileBusy(
+      `Another Zack setup holds ${lock}. If it stopped, remove the lock directory and retry.`,
     );
-  }
-  try {
-    return await callback();
-  } finally {
-    await rm(lock, { recursive: true, force: true });
   }
 }
 

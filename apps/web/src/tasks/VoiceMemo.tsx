@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { voiceFailureText } from "@zack/core/voice-failure";
 import { type CSSProperties, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button, Orb } from "../ui/Button";
@@ -18,7 +20,7 @@ const clock = (seconds: number) =>
 export function AudioPlayer({
   src,
   fileId,
-  label = "Sprachnotiz abspielen",
+  label,
   glass = false,
   className,
 }: ({ src: string; fileId?: never } | { src?: never; fileId: string }) & {
@@ -26,6 +28,8 @@ export function AudioPlayer({
   glass?: boolean;
   className?: string;
 }) {
+  const t = useT();
+  const playLabel = label ?? t("webTasks.playVoiceMemo");
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -54,7 +58,7 @@ export function AudioPlayer({
       <Orb
         glass={glass}
         size="md"
-        aria-label={playing ? "Pausieren" : label}
+        aria-label={playing ? t("webTasks.pause") : playLabel}
         disabled={failed}
         onClick={() => {
           const element = audio.current;
@@ -67,7 +71,7 @@ export function AudioPlayer({
       </Orb>
       <input
         type="range"
-        aria-label="Position"
+        aria-label={t("webTasks.position")}
         min={0}
         max={known ? length : 1}
         step={0.1}
@@ -87,7 +91,7 @@ export function AudioPlayer({
       />
       <span className="tabular shrink-0 font-mono text-[12.5px] text-text-2">
         {failed
-          ? "Nicht abspielbar"
+          ? t("webTasks.unplayable")
           : known
             ? `${clock(time)} / ${clock(length)}`
             : clock(time)}
@@ -105,6 +109,8 @@ export function VoiceMemo({
   sourceId: string;
   num: number;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const client = useQueryClient();
   const source = useQuery({
@@ -129,7 +135,7 @@ export function VoiceMemo({
   return (
     <section
       className="glass-tile grid gap-3 rounded-[18px] p-3"
-      aria-label="Sprachnotiz"
+      aria-label={t("webTasks.voiceMemo")}
     >
       <AudioPlayer fileId={fileId} />
       {memo?.text && (
@@ -139,7 +145,7 @@ export function VoiceMemo({
               size={12}
               className="transition-transform duration-150 group-open:rotate-90"
             />
-            Transkript
+            {t("webTasks.transcript")}
           </summary>
           <p className="mt-1.5 border-l border-line-strong pl-3 whitespace-pre-wrap break-words text-body text-text-2">
             {memo.text}
@@ -149,14 +155,16 @@ export function VoiceMemo({
       <p role="status" className="px-2 text-meta text-text-3 empty:hidden">
         {memo?.status === "processing" &&
           (memo.text
-            ? "Aufgabentext wird erstellt …"
-            : "Sprachnotiz wird transkribiert …")}
+            ? t("webTasks.creatingTaskText")
+            : t("webTasks.transcribingVoiceMemo"))}
         {memo?.status === "untranscribed" &&
-          "Transkription nicht eingerichtet."}
-        {memo?.status === "failed" && memo.error}
-        {memo?.status === "ready" &&
-          "Titel und Beschreibung kannst du direkt bearbeiten."}
-        {source.isError && "Transkript konnte nicht geladen werden."}
+          t("webTasks.transcriptionNotSetUp")}
+        {memo?.status === "failed" &&
+          (memo.voiceFailure
+            ? voiceFailureText(memo.voiceFailure, language)
+            : t("webTasks.transcriptLoadFailed"))}
+        {memo?.status === "ready" && t("webTasks.editTitleBodyHint")}
+        {source.isError && t("webTasks.transcriptLoadFailed")}
       </p>
       {canRetry && (
         <Button
@@ -166,10 +174,12 @@ export function VoiceMemo({
           disabled={retry.isPending}
           onClick={() => retry.mutate()}
         >
-          Erneut versuchen
+          {t("webTasks.retry")}
         </Button>
       )}
-      {retry.error && <FieldMessage>{errorText(retry.error)}</FieldMessage>}
+      {retry.error && (
+        <FieldMessage>{errorText(retry.error, language)}</FieldMessage>
+      )}
     </section>
   );
 }

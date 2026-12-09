@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   desc,
@@ -16,6 +17,7 @@ import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import {
@@ -81,7 +83,12 @@ import {
   type Who,
 } from "./records.ts";
 import { closeTaskRequests } from "./requests.ts";
-import { inheritedStand, requireStand, taskStand } from "./task-stand.ts";
+import {
+  inheritedStand,
+  ownerAssignee,
+  requireStand,
+  taskStand,
+} from "./task-stand.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -347,7 +354,9 @@ export async function createTask(
   });
   if (initial === "draft") {
     const recipient = await draftWaitsFor(ctx, task, source);
-    await notify(ctx, task, "draft", recipient, undefined, source?.extractorId);
+    await notify(ctx, task, "draft", recipient, undefined, {
+      initiatorId: source?.extractorId,
+    });
   } else {
     await notifyAssignment(ctx, task);
   }
@@ -608,11 +617,19 @@ async function ownsRecord(ctx: RunContext, task: Task) {
   return taskIsRecord(ctx.db, task);
 }
 
-async function notifyAssignment(ctx: RunContext, task: Task) {
-  if (task.assigneeId !== ctx.actor.id)
-    await notify(ctx, task, "assigned", task.assigneeId);
+async function notifyAssignment(
+  ctx: RunContext,
+  task: Task,
+  forOwnerId?: string,
+) {
+  if (task.assigneeId !== (forOwnerId ?? ctx.actor.id))
+    await notify(ctx, task, "assigned", task.assigneeId, undefined, {
+      forOwnerId,
+    });
   if (task.options?.length && !task.answer)
-    await notify(ctx, task, "answer", task.assigneeId);
+    await notify(ctx, task, "answer", task.assigneeId, undefined, {
+      forOwnerId,
+    });
 }
 
 const assignee = alias(s.actor, "assignee");
@@ -1589,7 +1606,7 @@ const release = defineOp({
 });
 export const assignTask = defineOp({
   name: "task.assign",
-  summary: "Assign or unassign.",
+  summary: "Stand first. For your owner, name someone else.",
   kind: "write",
   positional: ["id", "assignee"],
   input: z.strictObject({ id, assignee: actorRef.nullable() }),
@@ -1606,13 +1623,17 @@ export const assignTask = defineOp({
       validation("Nur Menschen können große Aufgaben von der Pinnwand nehmen.");
     const assigneeId = person?.id ?? null;
     if (task.assigneeId === assigneeId) return task;
+    const forOwnerId = await ownerAssignee(ctx, task);
+    if (forOwnerId && (!assigneeId || assigneeId === ctx.actor.id))
+      forbidden("Assign your owner's task to another person or agent.");
     const role = await moveDraft(ctx, task, {
       status: task.status,
       sourceId: task.sourceId,
       assignee: person,
     });
     // Claiming an unassigned task begins work. Any other agent reassignment leaves work behind.
-    if (task.assigneeId || assigneeId !== ctx.actor.id) requireStand(ctx, task);
+    if (task.assigneeId || assigneeId !== ctx.actor.id)
+      requireStand(ctx, task, { forOwnerId });
     const changed = await ctx.audit.update("task", task, {
       assigneeId,
       expiresAt: role.expiresAt,
@@ -1628,13 +1649,23 @@ export const assignTask = defineOp({
             : null,
       updatedAt: stamp(ctx),
     });
-    for (const kind of ["assigned", "answer", "draft"] as const)
+    const draftReviewer =
+      task.status === "draft" ? await draftRecipient(ctx, changed) : null;
+    // The owner already reviews a draft assigned to them.
+    const keepDraft = forOwnerId && draftReviewer === forOwnerId;
+    for (const kind of ["assigned", "answer", "draft"] as const) {
+      if (kind === "draft" && keepDraft) continue;
       await clearTaskInbox(ctx, task, kind, "reassigned");
+    }
     await transferExpiryCards(ctx, changed);
-    if (task.status === "draft")
-      await notify(ctx, changed, "draft", await draftRecipient(ctx, changed));
-    else if (!["done", "trash"].includes(task.status))
-      await notifyAssignment(ctx, changed);
+    if (draftReviewer) {
+      if (!keepDraft)
+        await notify(ctx, changed, "draft", draftReviewer, undefined, {
+          forOwnerId,
+        });
+    } else if (!["done", "trash"].includes(task.status)) {
+      await notifyAssignment(ctx, changed, forOwnerId);
+    }
     return changed;
   },
 });
@@ -1681,7 +1712,10 @@ const decline = defineOp({
     requireStand(ctx, task);
     const note = reason || undefined;
     checkText(ctx, "declineReason", note);
-    const comment = note ? `Zurückgegeben: ${note}` : "Zurückgegeben.";
+    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+    const comment = note
+      ? t(wsLanguage, "serverErrors.taskDeclinedNote", { note })
+      : t(wsLanguage, "serverErrors.taskDeclined");
     checkText(ctx, "comment", comment);
     const changed =
       task.status === "doing"

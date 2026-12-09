@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useId, useRef } from "react";
+import { useT } from "../i18n";
 import { cx } from "./cx";
 import { IconChevron, IconMore } from "./icons";
 import { Menu, type MenuEntry } from "./Menu";
@@ -27,7 +28,7 @@ export function ViewSwitcher<Id extends string>({
   value,
   onChange,
   label,
-  moreLabel = "Mehr Ansichten",
+  moreLabel,
   extraItems,
 }: {
   /**
@@ -46,6 +47,9 @@ export function ViewSwitcher<Id extends string>({
   /** Actions that go into the same menu, below the views. */
   extraItems?: MenuEntry[];
 }) {
+  const t = useT();
+  const defaultMore = t("webUi.moreViews");
+  const resolvedMore = moreLabel === undefined ? defaultMore : moreLabel;
   const base = useId();
   const more = useRef<HTMLButtonElement>(null);
   const show = (id: Id): PageTab<Id> => ({ id, ...describe(id) });
@@ -124,24 +128,22 @@ export function ViewSwitcher<Id extends string>({
                 type="button"
                 role="tab"
                 aria-selected={active !== undefined}
-                aria-label={
-                  active ? undefined : (moreLabel ?? "Mehr Ansichten")
-                }
-                title={active ? undefined : (moreLabel ?? "Mehr Ansichten")}
+                aria-label={active ? undefined : (resolvedMore ?? defaultMore)}
+                title={active ? undefined : (resolvedMore ?? defaultMore)}
                 tabIndex={active ? 0 : -1}
                 className={cx(
                   "segment outline-none focus-visible:outline-solid",
-                  !active && moreLabel === null && "px-3",
+                  !active && resolvedMore === null && "px-3",
                 )}
               >
                 {active ? (
                   active.label
-                ) : moreLabel === null ? (
+                ) : resolvedMore === null ? (
                   <IconMore size={14} />
                 ) : (
-                  moreLabel
+                  resolvedMore
                 )}
-                {(active || moreLabel !== null) && (
+                {(active || resolvedMore !== null) && (
                   <IconChevron size={11} className="rotate-90 opacity-70" />
                 )}
               </button>

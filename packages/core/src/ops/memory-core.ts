@@ -17,7 +17,13 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
-import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
+import { digestLineWaits } from "../inbox-cards.ts";
+import { formatDocEdited } from "../inbox-copy.ts";
+import {
+  languageOfActor,
+  resolvedActorLanguage,
+  workspaceLanguage,
+} from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
@@ -382,14 +388,11 @@ export async function recordAppliedChange(
   );
   const recipientId = await docEffectiveOwnerId(ctx, after);
   if (recipientId === ctx.actor.id) return;
-  const lang = await sharedWorkspaceLanguage(ctx.db);
+  const recipientLanguage = await languageOfActor(ctx.db, recipientId);
   await ctx.audit.insert("inbox_item", {
     actorId: recipientId,
     kind: "doc_change",
-    title: t(lang, "memoryUpkeep.docChanged", {
-      agent: ctx.actor.handle,
-      title: after.title,
-    }),
+    title: formatDocEdited(ctx.actor.handle, after.title, recipientLanguage),
     meta: {
       doc: after.slug,
       docTitle: after.title,

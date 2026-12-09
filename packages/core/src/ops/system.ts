@@ -908,6 +908,24 @@ const historyEntities = s.entity.enumValues.filter(
 ) as [Entity, ...Entity[]];
 type Entity = (typeof s.entity.enumValues)[number];
 
+function delegatedTaskOwner({
+  op,
+  actorId,
+  before,
+  after,
+}: Pick<typeof s.event.$inferSelect, "op" | "actorId" | "before" | "after">) {
+  const stand = after?.stand as s.Stand | undefined;
+  if (!stand?.forOwnerId || stand.by !== actorId) return undefined;
+  if (op === "task.stand" && stand.current) return stand.forOwnerId;
+  // The hand-off inherits the agent's current Stand from the owner.
+  if (
+    op === "task.assign" &&
+    before?.assigneeId === stand.forOwnerId &&
+    (before?.stand as s.Stand | undefined)?.current
+  )
+    return stand.forOwnerId;
+}
+
 const historyList = defineOp({
   name: "history.list",
   summary: "Read the audit trail.",
@@ -1061,27 +1079,32 @@ const historyList = defineOp({
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
     const facts = await keyFacts(ctx.db, rows);
-    return rows.map(({ before, after, changes: _changes, ...row }, i) => ({
-      ...row,
-      // Key events name what happened; none of them can be undone here.
-      ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
-      ...((row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
-      (row.entity === "actor" &&
-        row.op === "language.set" &&
-        row.entityId !== ctx.actor.id)
-        ? { undoable: false }
-        : {}),
-      before: publicSnapshot(
-        visibleRecordFields(areas, row.entity, before),
-        money,
-        row.entity,
-      ),
-      after: publicSnapshot(
-        visibleRecordFields(areas, row.entity, after),
-        money,
-        row.entity,
-      ),
-    }));
+    return rows.map(({ before, after, changes: _changes, ...row }, i) => {
+      const forOwnerId = delegatedTaskOwner({ ...row, before, after });
+      return {
+        ...row,
+        ...(forOwnerId ? { forOwnerId } : {}),
+        // Key events name what happened; none of them can be undone here.
+        ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+        ...((forOwnerId && ctx.actor.kind === "agent") ||
+        (row.entity === "workspace_settings" && ctx.actor.role !== "owner") ||
+        (row.entity === "actor" &&
+          row.op === "language.set" &&
+          row.entityId !== ctx.actor.id)
+          ? { undoable: false }
+          : {}),
+        before: publicSnapshot(
+          visibleRecordFields(areas, row.entity, before),
+          money,
+          row.entity,
+        ),
+        after: publicSnapshot(
+          visibleRecordFields(areas, row.entity, after),
+          money,
+          row.entity,
+        ),
+      };
+    });
   },
 });
 
@@ -1173,6 +1196,8 @@ const revert = defineOp({
         ),
       );
     const { event, author } = found(row, "Event");
+    if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))
+      forbidden("Only humans can undo a delegated task write.");
     // A meeting has its own delete; its records are not undone one by one.
     if (event.changes.some(meetingRecord))
       validation(

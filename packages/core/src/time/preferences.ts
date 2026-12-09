@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   desc,
@@ -11,6 +12,8 @@ import {
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
+import { formatTimeRunaway } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { defineOp, type OpContext, type RunContext } from "../ops/define.ts";
 import { actorRef, datetime, recordId, stamp } from "../ops/fields.ts";
 import { configuredPush, sendPush } from "../push.ts";
@@ -355,15 +358,17 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
           const label =
             linkedTask?.title ??
             linkedProject?.name ??
-            (running.description || "Timer");
-          const title =
-            runaway.reason === "cutoff"
-              ? `Timer läuft über ${pref.cutoffTime} Uhr`
-              : `Timer läuft schon lange`;
-          const body =
-            runaway.reason === "cutoff"
-              ? `${label} läuft seit ${localDateTime(running.startedAt, zone).slice(11, 16)} Uhr. Behalten, abschneiden oder verwerfen?`
-              : `${label} läuft seit ${Math.floor(runaway.elapsedMinutes / 60)} Std. Behalten, abschneiden oder verwerfen?`;
+            (running.description || undefined);
+          const since = localDateTime(running.startedAt, zone).slice(11, 16);
+          const runawayData = {
+            reason: runaway.reason,
+            cutoffTime: pref.cutoffTime,
+            elapsedMinutes: runaway.elapsedMinutes,
+            label,
+            since,
+          };
+          const personLanguage = await languageOfActor(ctx.db, person);
+          const { title } = formatTimeRunaway(runawayData, personLanguage);
           await ctx.audit.insert("inbox_item", {
             kind: "time_runaway",
             actorId: person.id,
@@ -387,11 +392,14 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
           });
           if (push) {
             ctx.afterCommit.push((db) =>
-              sendPush(db, push, person.id, {
-                title,
-                body,
-                path: "/zeit",
-                tag: `zack-time-runaway-${running.id}`,
+              sendPush(db, push, person.id, (language) => {
+                const copy = formatTimeRunaway(runawayData, language);
+                return {
+                  title: copy.title,
+                  body: copy.body,
+                  path: "/zeit",
+                  tag: `zack-time-runaway-${running.id}`,
+                };
               }),
             );
           }
@@ -467,21 +475,25 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
     });
 
     const idleMinutes = Math.floor((nowMs - idleSince) / 60_000);
-    const hint = lastTask
+    const contextHint = lastTask
       ? `Z-${lastTask.num} · ${lastTask.title}`
       : lastProject
         ? lastProject.name
-        : "Timer in Zack starten";
+        : null;
     // A reminder is a push and a quiet state on the shell timer, never an
     // Inbox item: it is about now, not something to work through later.
     if (push) {
       ctx.afterCommit.push((db) =>
-        sendPush(db, push, person.id, {
-          title: "Kein Timer läuft",
-          body: `Seit ${idleMinutes} Min. ohne Timer · ${hint}`,
+        sendPush(db, push, person.id, (language) => ({
+          title: t(language, "serverPush.timeReminderTitle"),
+          body: t(language, "serverPush.timeReminderBody", {
+            minutes: idleMinutes,
+            hint:
+              contextHint ?? t(language, "serverPush.timeReminderStartHint"),
+          }),
           path: "/zeit",
           tag: `zack-time-reminder-${person.id}`,
-        }),
+        })),
       );
     }
     await ctx.audit.flush(`Timer-Erinnerung für @${person.handle}.`);

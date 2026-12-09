@@ -14,6 +14,8 @@ import {
   inboxCards,
   inboxRowRole,
 } from "../inbox-cards.ts";
+import { localizeInboxRow } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
@@ -354,9 +356,12 @@ export async function listInbox(
     when ${s.inboxItem.kind} = 'time_submitted' then ${s.timeWeek.week} is not null
     else false
   end`;
-  const fromKind = sql<
-    "human" | "agent" | null
-  >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  // A task an agent assigned for its owner comes from that owner (the meta
+  // names both); the sort still puts people's own items first.
+  const assignmentOwner = alias(s.actor, "inbox_assignment_owner");
+  const assignmentAgent = alias(s.actor, "inbox_assignment_agent");
+  const sortFromKind = sql`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
+  const delegated = sql`${s.inboxItem.meta}->>'assignmentOwnerId' is not null`;
   const areas = await readAreas(ctx.db);
   const baseWhere = and(
     eq(s.inboxItem.actorId, viewerId),
@@ -398,8 +403,11 @@ export async function listInbox(
         blocker: s.task.blocker,
         from: sql<
           string | null
-        >`coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle})`,
-        fromKind,
+        >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
+        fromKind: sql<
+          "human" | "agent" | null
+        >`case when ${delegated} then ${assignmentOwner.kind} else ${sortFromKind} end`,
+        assignmentAgent: assignmentAgent.handle,
         project: s.project.slug,
         weight: s.task.weight,
         priority: s.task.priority,
@@ -484,6 +492,14 @@ export async function listInbox(
         portfolioAuthor,
         eq(portfolioAuthor.id, s.portfolioSuggestion.authorId),
       )
+      .leftJoin(
+        assignmentOwner,
+        sql`${assignmentOwner.id}::text = ${s.inboxItem.meta}->>'assignmentOwnerId'`,
+      )
+      .leftJoin(
+        assignmentAgent,
+        sql`${assignmentAgent.id}::text = ${s.inboxItem.meta}->>'assignmentAgentId'`,
+      )
       .leftJoin(creator, eq(creator.id, s.task.creatorId))
       .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
@@ -505,13 +521,14 @@ export async function listInbox(
       .where(and(baseWhere, roleFilter))
       // What people put on this person's plate comes before agents' items.
       .orderBy(
-        sql`${fromKind} = 'agent' nulls first`,
+        sql`${sortFromKind} = 'agent' nulls first`,
         desc(s.inboxItem.createdAt),
         desc(s.inboxItem.id),
       );
     return rowLimit !== undefined ? query.limit(rowLimit) : query;
   };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
+  const viewerLanguage = await languageOfActor(ctx.db, viewerId);
   const stampRows = (rawRows: RawRow[]) =>
     groupBursts(
       rawRows.map((raw) => {
@@ -558,7 +575,7 @@ export async function listInbox(
               }
             : undefined;
         return {
-          ...row,
+          ...localizeInboxRow(row, viewerLanguage),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(
@@ -573,6 +590,7 @@ export async function listInbox(
                         input: portfolioInput,
                         base: portfolioBase,
                       }),
+                  viewerLanguage,
                 )
               : null,
           card: inboxCardKey(row),

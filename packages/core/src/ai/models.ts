@@ -1,6 +1,9 @@
+import { t } from "@zack/i18n";
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { formatNoticeEntry, type NoticeEntry } from "../inbox-copy.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { AiTier } from "./jobs.ts";
 import { noticeOwners, systemAudit } from "./notice.ts";
 import { priceOf } from "./prices.ts";
@@ -26,9 +29,18 @@ export const pinnedModels: Record<AiTier, string> = {
 };
 
 export const tierLabels: Record<AiTier, string> = {
-  fast: "schnelle Jobs",
-  balanced: "mittlere Jobs",
-  deep: "schwere Jobs",
+  fast: "Fast jobs",
+  balanced: "Balanced jobs",
+  deep: "Deep jobs",
+};
+
+const tierLabelKeys: Record<
+  AiTier,
+  "serverAi.tierFast" | "serverAi.tierBalanced" | "serverAi.tierDeep"
+> = {
+  fast: "serverAi.tierFast",
+  balanced: "serverAi.tierBalanced",
+  deep: "serverAi.tierDeep",
 };
 
 /** How long a resolved model is trusted before the Models API is asked again. */
@@ -223,6 +235,7 @@ export async function resolveTier(
     const model = chosen.id;
     const origin = "api" as const;
     const audit = systemAudit(tx, now, "ai.resolve");
+    const wsLanguage = await resolvedWorkspaceLanguage(tx);
     if (!current) {
       const created = await audit.insert("ai_tier", {
         tier,
@@ -232,7 +245,10 @@ export async function resolveTier(
         checkedAt: at,
       });
       await audit.flush(
-        `KI-Modell für ${tierLabels[tier]}: ${displayName(model)}.`,
+        t(wsLanguage, "serverAi.auditTierResolved", {
+          tier: t(wsLanguage, tierLabelKeys[tier]),
+          model: displayName(model),
+        }),
       );
       return { ...created };
     }
@@ -249,9 +265,14 @@ export async function resolveTier(
       resolvedAt: at,
       checkedAt: at,
     });
-    const sentence = `Zack nutzt jetzt ${displayName(model)} für ${tierLabels[tier]} (bisher ${displayName(current.model)}).`;
-    await audit.flush(sentence);
-    await noticeOwners(tx, sentence, now);
+    const notice: NoticeEntry = {
+      kind: "ai_tier_changed",
+      tier,
+      model: displayName(model),
+      previous: displayName(current.model),
+    };
+    await audit.flush(formatNoticeEntry(notice, wsLanguage));
+    await noticeOwners(tx, notice, now);
     return { ...updated };
   });
   return usable(resolved);

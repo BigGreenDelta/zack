@@ -38,7 +38,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
       {
         slug: pb.slug,
         newSlug,
-        name: message(workspaceLanguage, "webIdeas.templateCopyName", {
+        name: message(workspaceLanguage, "serverPlaybooks.copyName", {
           name: localizePlaybook(pb, workspaceLanguage).name,
         }),
       },
@@ -282,9 +282,13 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              message(workspaceLanguage, "webIdeas.templateDuration", {
-                days: typicalDurationDays,
-              }),
+              message(
+                workspaceLanguage,
+                "serverPlaybooks.defaultDurationDays",
+                {
+                  days: typicalDurationDays,
+                },
+              ),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },
@@ -314,9 +318,13 @@ function PlaybookEditor({
             typicalDurationDays,
             durationLabel:
               durationLabel.trim() ||
-              message(workspaceLanguage, "webIdeas.templateDuration", {
-                days: typicalDurationDays,
-              }),
+              message(
+                workspaceLanguage,
+                "serverPlaybooks.defaultDurationDays",
+                {
+                  days: typicalDurationDays,
+                },
+              ),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },

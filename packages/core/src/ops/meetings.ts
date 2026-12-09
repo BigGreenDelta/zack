@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { t } from "@zack/i18n";
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { normalizeEvidence } from "../ai/batches.ts";
 import { extractionResultSchema } from "../ai/index.ts";
+import { translateAiProblem } from "../ai/run.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
+import {
+  type MeetingHealth,
+  meetingHealthText,
+} from "../meeting-health-copy.ts";
 import {
   arriveIn,
   removeSource,
@@ -17,6 +24,7 @@ import {
   googleApi,
   googleProblem,
   serviceAccountKey,
+  translateGoogleProblem,
 } from "../meetings/google.ts";
 import { meetingHealth } from "../meetings/health.ts";
 import { meetingJob, meetingModel } from "../meetings/model.ts";
@@ -111,7 +119,7 @@ const status = defineOp({
         createdAt: s.meetingConnection.createdAt,
       })
       .from(s.meetingConnection);
-    const health = new Map<string, string | null>();
+    const health = new Map<string, MeetingHealth | null>();
     for (const row of connections)
       if (row.enabled && row.provider !== "upload")
         health.set(
@@ -148,6 +156,10 @@ const status = defineOp({
       platforms: (["google", "slack"] as const).map((name) => {
         const connection = connections.find((row) => row.provider === name);
         const arrival = last.find((row) => row.provider === name);
+        const warning =
+          connection?.enabled && !connection.problem
+            ? (health.get(name) ?? null)
+            : null;
         return {
           provider: name,
           connected: !!connection?.enabled,
@@ -156,10 +168,12 @@ const status = defineOp({
               ? ((connection?.config.admin as string | undefined) ?? null)
               : null,
           problem: connection?.enabled
-            ? (connection.problem ?? health.get(name) ?? null)
+            ? (translateGoogleProblem(connection.problem, "en") ??
+              (warning ? meetingHealthText(warning, "en") : null))
             : name === "slack" && !process.env.SLACK_BOT_TOKEN
-              ? "Slack ist auf diesem Server nicht eingerichtet."
+              ? t("en", "serverErrors.meetingSlackNotConfiguredShort")
               : null,
+          health: warning,
           checkedAt: connection?.checkedAt ?? null,
           lastMeetingAt: arrival?.at ?? null,
           meetings: arrival?.count ?? 0,
@@ -168,7 +182,8 @@ const status = defineOp({
       // Budget, spend per job and the model in use are shown by the AI core.
       model: {
         jobs: [meetingJob],
-        problem: "reason" in model ? model.reason : null,
+        problem:
+          "reason" in model ? translateAiProblem(model.reason, "en") : null,
         waitingForAgent: waitingForAgent[0]?.count ?? 0,
       },
       settings: {
@@ -228,7 +243,7 @@ const connect = defineOp({
       try {
         members = (await googleApi(key, input.admin).users()).length;
       } catch (error) {
-        validation(googleProblem(error));
+        validation(googleProblem(error, "en"));
       }
       values = {
         enabled: true,
@@ -1037,8 +1052,9 @@ const remove = defineOp({
       .from(s.meeting)
       .where(eq(s.meeting.id, id));
     // A tombstone keeps the platform ID, so the next sync does not bring it back.
+    const deletedLanguage = await resolvedWorkspaceLanguage(ctx.db);
     await saveMeeting(ctx, current, {
-      title: "Gelöschtes Meeting",
+      title: t(deletedLanguage, "serverErrors.meetingDeletedTitle"),
       participants: [],
       summary: null,
       sourceId: null,

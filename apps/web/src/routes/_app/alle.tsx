@@ -1,6 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useEffect, useState } from "react";
 import { useGraphSize } from "../../graph/TaskGraph";
+import { useT } from "../../i18n";
 import { type AlleView, alleViews } from "../../keyboard/shortcuts";
 import { opQuery } from "../../lib/api";
 import { useMe } from "../../shell/data";
@@ -27,7 +29,11 @@ export const Route = createFileRoute("/_app/alle")({
   loaderDeps: ({ search }) => parseAlleSearch(search),
   loader: ({ context: { queryClient }, deps }) =>
     queryClient.query(opQuery("task.list", toTaskFilter(deps))),
-  head: () => ({ meta: [{ title: "Alle · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webRoutes.allPageTitle") },
+    ],
+  }),
   component: Alle,
 });
 
@@ -81,6 +87,7 @@ function useView(handle: string, requested?: AlleView) {
 }
 
 function Alle() {
+  const t = useT();
   const { ansicht, ...search } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const me = useMe();
@@ -125,13 +132,13 @@ function Alle() {
   const content = (
     <>
       <PageHeader
-        title="Alle"
+        title={t("nav.all")}
         meta={
           <>
             <span className="tabular">
-              {count} {count === 1 ? "Aufgabe" : "Aufgaben"}
-              {view.id === "board" && " offen"}
-              {view.id === "graph" && " im Graph"}
+              {t("webRoutes.taskCount", { count })}
+              {view.id === "board" && t("webRoutes.allOpenSuffix")}
+              {view.id === "graph" && t("webRoutes.allGraphSuffix")}
             </span>
             <span className="px-1.5 text-text-3">·</span>
             {/* Recurring tasks live under Asse; the way there starts here. */}
@@ -140,17 +147,18 @@ function Alle() {
               search={{ tab: "routinen" }}
               className="rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid pointer-coarse:py-3"
             >
-              Routinen
+              {t("webRoutes.todayRoutines")}
             </Link>
           </>
         }
         tabs={
           <ViewSwitcher
             views={areaViews.alle}
-            label="Ansicht"
-            describe={(id) => ({
-              label: views.find((v) => v.id === id)?.label ?? id,
-            })}
+            label={t("webUi.view")}
+            describe={(id) => {
+              const found = views.find((v) => v.id === id);
+              return { label: found ? t(found.label) : id };
+            }}
             value={view.id as AlleView}
             onChange={chooseView}
           />
@@ -167,13 +175,9 @@ function Alle() {
       <View
         filter={filter}
         empty={
-          filtered
-            ? "Nichts passt zu diesen Filtern."
-            : "Keine offenen Aufgaben."
+          filtered ? t("webRoutes.allEmptyFiltered") : t("webRoutes.allEmpty")
         }
-        emptyHint={
-          filtered ? undefined : "Hier steht jede offene Aufgabe des Teams."
-        }
+        emptyHint={filtered ? undefined : t("webRoutes.allEmptyHint")}
       />
     </>
   );

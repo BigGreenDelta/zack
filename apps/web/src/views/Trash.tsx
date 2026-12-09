@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -14,6 +15,7 @@ export const trashFilter: TaskFilter = { statuses: ["trash"], limit: 200 };
 
 /** Full, directly visible trash list for /backlog?tab=papierkorb. */
 export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
+  const t = useT();
   const { data = [] } = useQuery({
     ...opQuery("task.list", trashFilter),
     enabled: raw === undefined,
@@ -24,8 +26,8 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
   );
   if (!tasks.length)
     return (
-      <EmptyState hint="Verworfene und abgelaufene Aufgaben landen hier und lassen sich mit einem Klick zurückholen.">
-        Der Papierkorb ist leer.
+      <EmptyState hint={t("webViews.trashEmptyHint")}>
+        {t("webViews.trashEmpty")}
       </EmptyState>
     );
   return (
@@ -41,6 +43,7 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
  * Collapsible trash disclosure kept for any caller that embeds trash inline.
  */
 export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const t = useT();
   const [open, setOpen] = useState(defaultOpen);
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -68,7 +71,7 @@ export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
             open ? "rotate-90" : "rotate-0",
           )}
         />
-        Papierkorb
+        {t("labels.statusTrash")}
         {data.length > 0 && <span className="tabular">{count}</span>}
       </button>
       {open && (
@@ -82,6 +85,8 @@ export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
 
 /** One click restores a task, undoable like any other action. */
 function TrashRow({ task }: { task: TaskCard }) {
+  const t = useT();
+  const language = useLanguage();
   const projects = useProjects();
   const actions = useTaskActions();
   const openTask = useOpenTask();
@@ -98,7 +103,7 @@ function TrashRow({ task }: { task: TaskCard }) {
         className="max-sm:h-11 pointer-coarse:h-11"
         onClick={() => restore("backlog")}
       >
-        Zurückholen
+        {t("webViews.restore")}
       </Button>
       <Button
         size="sm"
@@ -106,7 +111,7 @@ function TrashRow({ task }: { task: TaskCard }) {
         className="max-sm:h-11 pointer-coarse:h-11"
         onClick={() => restore("todo")}
       >
-        In Heute
+        {t("webViews.toToday")}
       </Button>
     </>
   );
@@ -129,8 +134,10 @@ function TrashRow({ task }: { task: TaskCard }) {
             <span className="mt-0.5 block truncate text-meta text-text-3">
               {project ? `${project.name} · ` : ""}
               {task.trashedAt
-                ? `${timeAgo(task.trashedAt)} weggeworfen`
-                : "Weggeworfen"}
+                ? t("webViews.trashedAgo", {
+                    ago: timeAgo(task.trashedAt, undefined, language),
+                  })
+                : t("webViews.trashed")}
             </span>
           </button>
           <div className="mt-2 hidden gap-2 max-sm:flex">{buttons}</div>

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { fetchApi } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
-import { mkdir, rename, rm, rmdir, writeFile } from "./home-fs.ts";
+import { cp, mkdir, mkdtemp, rename, rm, rmdir, writeFile } from "./home-fs.ts";
 
 export type SkillSetClient = "claude-code" | "codex" | "cursor" | "gemini";
 
@@ -396,7 +396,24 @@ export async function skillsRootFor(client: SkillSetClient): Promise<string> {
 }
 
 async function readLedger(realRoot: string): Promise<SkillLedger | null> {
-  const entry = await readSafeFile(realRoot, [ledgerFile]);
+  const root = await readLedgerAt(realRoot, [ledgerFile]);
+  const published = await readLedgerAt(realRoot, ["zack", ledgerFile]);
+  if (!published?.skills.zack) return root;
+  return root
+    ? { ...root, skills: { ...root.skills, zack: published.skills.zack } }
+    : published;
+}
+
+async function removePublishedLedger(root: string) {
+  const marker = await assertSafeDescendant(root, ["zack", ledgerFile]);
+  if (marker.ok) await rm(marker.fullPath, { force: true });
+}
+
+async function readLedgerAt(
+  realRoot: string,
+  parts: string[],
+): Promise<SkillLedger | null> {
+  const entry = await readSafeFile(realRoot, parts);
   if (entry.kind === "unsafe") {
     throw new Error(`Refusing to read symlinked ledger at ${entry.path}.`);
   }
@@ -513,6 +530,72 @@ async function readLegacyInstall(realRoot: string): Promise<{
       skills: { zack: hashes },
     },
   };
+}
+
+/** Publish the automatic connect install as a complete, self-describing directory. */
+export async function installConnectSkill(
+  client: SkillSetClient,
+  path: string,
+  owned = false,
+) {
+  const root = await resolveRoot(path, true);
+  if (!root) throw new Error("Cannot open the skill directory.");
+  const target = await assertSafeDescendant(root, ["zack"]);
+  const backup = await assertSafeDescendant(root, [".zack-previous"]);
+  if (!target.ok || !backup.ok)
+    throw new Error(`Cannot safely install Zack at ${path}.`);
+  // A directory rename cannot overwrite a nonempty directory. Keep the old
+  // complete bundle until publication, and restore it if a prior run stopped.
+  if (await statOrNull(backup.fullPath)) {
+    if (await statOrNull(target.fullPath))
+      await rm(backup.fullPath, { recursive: true });
+    else await rename(backup.fullPath, target.fullPath);
+  }
+  const exists = !!(await statOrNull(target.fullPath));
+  const published = await readLedgerAt(root, ["zack", ledgerFile]);
+  const tracked = published ?? (owned ? await readLedger(root) : null);
+  if (exists && !tracked?.skills.zack)
+    return { client, path, state: "modified" as const, managed: false };
+
+  const stage = await mkdtemp(join(root, ".zack-stage-"));
+  const stagedSkill = join(stage, "zack");
+  try {
+    if (exists) {
+      await cp(target.fullPath, stagedSkill, {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      if (!published)
+        await writeAtomicSafe(stage, [ledgerFile], JSON.stringify(tracked));
+    }
+    const [result] = await changeSkillSet("install", undefined, [client], {
+      only: ["zack"],
+      checkServer: false,
+      root: stage,
+    });
+    if (result.state === "failed") throw new Error(result.error);
+    const changed =
+      !exists || !!result.files?.length || !!result.removed?.length;
+    if (changed || tracked?.version !== bundledSkillSet().version) {
+      await rename(join(stage, ledgerFile), join(stagedSkill, ledgerFile));
+      if (exists) await rename(target.fullPath, backup.fullPath);
+      try {
+        await rename(stagedSkill, target.fullPath);
+      } catch (error) {
+        if (exists) await rename(backup.fullPath, target.fullPath);
+        throw error;
+      }
+      if (exists) await rm(backup.fullPath, { recursive: true });
+    }
+    const state = result.modified?.length
+      ? "modified"
+      : changed && exists
+        ? "updated"
+        : result.state;
+    return { client, path, state, managed: true };
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }
 
 function resolveSelection(
@@ -803,10 +886,15 @@ export async function changeSkillSet(
         try {
           let existing = await readLedger(realRoot);
           let migratedLegacy = false;
-          if (!existing) {
+          if (!existing?.skills.zack) {
             const legacy = await readLegacyInstall(realRoot);
             if (legacy.state === "managed" && legacy.ledger) {
-              existing = legacy.ledger;
+              existing = existing
+                ? {
+                    ...existing,
+                    skills: { ...existing.skills, ...legacy.ledger.skills },
+                  }
+                : legacy.ledger;
               migratedLegacy = true;
             }
           }
@@ -855,6 +943,7 @@ export async function changeSkillSet(
                   await rm(markerCheck.fullPath, { force: true });
                 }
               }
+              if (skillName === "zack") await removePublishedLedger(realRoot);
               await pruneEmptyDirsSafe(realRoot, [skillName, "references"]);
               await pruneEmptyDirsSafe(realRoot, [skillName]);
             }
@@ -1022,16 +1111,6 @@ export async function changeSkillSet(
             }
           }
 
-          if (migratedLegacy) {
-            const markerCheck = await assertSafeDescendant(realRoot, [
-              "zack",
-              legacyMarker,
-            ]);
-            if (markerCheck.ok) {
-              await rm(markerCheck.fullPath, { force: true });
-            }
-          }
-
           const nextLedger: SkillLedger = {
             schema: 1,
             origin: url ?? existing?.origin ?? "bundled",
@@ -1044,6 +1123,18 @@ export async function changeSkillSet(
             [ledgerFile],
             `${JSON.stringify(nextLedger, null, 2)}\n`,
           );
+
+          if (migratedLegacy) {
+            const markerCheck = await assertSafeDescendant(realRoot, [
+              "zack",
+              legacyMarker,
+            ]);
+            if (markerCheck.ok) {
+              await rm(markerCheck.fullPath, { force: true });
+            }
+          }
+
+          if (nextSkills.zack) await removePublishedLedger(realRoot);
 
           const state: SkillSetClientResult["state"] =
             !existing && installedPaths.length > 0

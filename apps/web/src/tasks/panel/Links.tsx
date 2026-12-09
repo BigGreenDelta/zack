@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { useDeferredValue, useState } from "react";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useOpenTask } from "../../shell/shell-state";
 import { Button } from "../../ui/Button";
@@ -30,6 +31,8 @@ export function Links({
   /** Hide the empty-state trigger when the panel exposes a single unified "+". */
   hideEmptyButton?: boolean;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const openTask = useOpenTask();
   const client = useQueryClient();
   const [localAdding, setLocalAdding] = useState(false);
@@ -40,10 +43,10 @@ export function Links({
     other: link.from === task.num ? link.to : link.from,
     label:
       link.kind === "relates"
-        ? "verbunden mit"
+        ? t("webTasks.linkRelates")
         : link.from === task.num
-          ? "blockiert"
-          : "wird blockiert von",
+          ? t("webTasks.linkBlocks")
+          : t("webTasks.linkBlockedBy"),
   }));
   const linked = useQueries({
     queries: others.map((link) => ({
@@ -64,7 +67,7 @@ export function Links({
       if (remove) await op("task.unlink", { id: task.num, to, kind });
       else await op("task.link", { id: task.num, to, kind });
     },
-    onError: (error) => toast.error(errorText(error)),
+    onError: (error) => toast.error(errorText(error, language)),
     onSettled: () =>
       client.invalidateQueries({
         queryKey: opKey("task.get", { id: task.num }),
@@ -82,7 +85,7 @@ export function Links({
           className="press -mx-2 flex min-h-9 items-center gap-1.5 rounded-control px-2 py-1 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:text-text focus-visible:outline-solid max-sm:min-h-11 pointer-coarse:min-h-11"
         >
           <IconPlus size={14} />
-          Verknüpfen
+          {t("webTasks.linkAction")}
         </button>
       </div>
     );
@@ -92,7 +95,7 @@ export function Links({
     <section aria-labelledby="links-heading" className="flex flex-col gap-1.5">
       <div className="flex items-center">
         <h3 id="links-heading" className="text-meta font-semibold text-text-2">
-          Verknüpft
+          {t("webTasks.linkedHeading")}
         </h3>
         {!adding && (
           <Button
@@ -102,7 +105,7 @@ export function Links({
             icon={<IconPlus size={14} />}
             onClick={() => setAdding(true)}
           >
-            Verknüpfen
+            {t("webTasks.linkAction")}
           </Button>
         )}
       </div>
@@ -137,7 +140,7 @@ export function Links({
                 variant="ghost"
                 size="sm"
                 square
-                aria-label="Verknüpfung entfernen"
+                aria-label={t("webTasks.removeLink")}
                 className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:size-11 max-sm:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
                 icon={<IconClose size={12} />}
                 onClick={() =>
@@ -179,6 +182,7 @@ function LinkSearch({
   onPick: (num: number, kind: Kind) => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind>("relates");
   const deferred = useDeferredValue(query.trim());
@@ -190,7 +194,7 @@ function LinkSearch({
   return (
     <Command
       shouldFilter={false}
-      label="Aufgabe zum Verknüpfen suchen"
+      label={t("webTasks.linkSearchLabel")}
       className="rounded-card border border-line-strong bg-raised"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -204,11 +208,11 @@ function LinkSearch({
           autoFocus
           value={query}
           onValueChange={setQuery}
-          placeholder="Aufgabe suchen oder Z-Nummer"
+          placeholder={t("webTasks.linkSearchPlaceholder")}
           className="h-10 min-w-0 flex-1 bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3"
         />
         <fieldset className="flex rounded-control bg-white/[0.04] p-0.5 text-[12px]">
-          <legend className="sr-only">Art der Verknüpfung</legend>
+          <legend className="sr-only">{t("webTasks.linkKindLegend")}</legend>
           {(["relates", "blocks"] as const).map((value) => (
             <button
               key={value}
@@ -221,8 +225,8 @@ function LinkSearch({
               )}
             >
               {value === "relates"
-                ? "verbunden mit"
-                : `${taskId(num)} blockiert`}
+                ? t("webTasks.linkRelates")
+                : t("webTasks.taskBlocks", { taskId: taskId(num) })}
             </button>
           ))}
         </fieldset>
@@ -230,7 +234,7 @@ function LinkSearch({
       <Command.List className="max-h-56 overflow-y-auto p-1">
         {deferred && results.length === 0 && data && (
           <Command.Empty className="px-3 py-3 text-meta text-text-2">
-            Nichts gefunden.
+            {t("webTasks.nothingFound")}
           </Command.Empty>
         )}
         {results.map((result) => (

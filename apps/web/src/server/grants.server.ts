@@ -1,5 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
+  type Db,
   type DeviceRequest,
   type GrantService,
   OpError,
@@ -49,6 +50,55 @@ const expired = () =>
     "Dieser Link ist abgelaufen. Lass den Agent einen neuen schicken.",
   );
 
+export async function dropClientGrants(
+  db: Db,
+  clientId: string,
+  ownerUserId: string,
+) {
+  // Approved but unredeemed codes belong to this approval and die with
+  // it; a later redemption must not mint tokens for its successor.
+  await db
+    .delete(s.deviceCode)
+    .where(
+      and(
+        eq(s.deviceCode.oauthClientId, clientId),
+        eq(s.deviceCode.userId, ownerUserId),
+        eq(s.deviceCode.status, "approved"),
+      ),
+    );
+  // Authorization codes: other verification values are not JSON.
+  const value = s.verification.value;
+  await db
+    .delete(s.verification)
+    .where(
+      sql`case when ${value} like '{"type":"authorization_code"%' then ${value}::jsonb->'query'->>'client_id' = ${clientId} and ${value}::jsonb->>'userId' = ${ownerUserId} else false end`,
+    );
+  await db
+    .delete(s.oauthAccessToken)
+    .where(
+      and(
+        eq(s.oauthAccessToken.clientId, clientId),
+        eq(s.oauthAccessToken.userId, ownerUserId),
+      ),
+    );
+  await db
+    .delete(s.oauthRefreshToken)
+    .where(
+      and(
+        eq(s.oauthRefreshToken.clientId, clientId),
+        eq(s.oauthRefreshToken.userId, ownerUserId),
+      ),
+    );
+  await db
+    .delete(s.oauthConsent)
+    .where(
+      and(
+        eq(s.oauthConsent.clientId, clientId),
+        eq(s.oauthConsent.userId, ownerUserId),
+      ),
+    );
+}
+
 /**
  * Better Auth's side of agent connections, bound to the signed-in person of
  * one request: the browser session in `headers`, or the desktop app's app
@@ -88,6 +138,7 @@ export async function createGrants(
     const found = await client(row.oauthClientId);
     return {
       clientId: row.oauthClientId,
+      replacement: row.replacement ?? undefined,
       clientName: clientName(found),
       verifiedHost: null,
       requestedScopes: (row.scope ?? "").split(/\s+/).filter(Boolean),
@@ -141,50 +192,8 @@ export async function createGrants(
       status: "pending",
     };
   }
-  async function revoke(clientId: string, ownerUserId: string) {
-    // Approved but unredeemed codes belong to this approval and die with
-    // it; a later redemption must not mint tokens for its successor.
-    await db
-      .delete(s.deviceCode)
-      .where(
-        and(
-          eq(s.deviceCode.oauthClientId, clientId),
-          eq(s.deviceCode.userId, ownerUserId),
-          eq(s.deviceCode.status, "approved"),
-        ),
-      );
-    // Authorization codes: other verification values are not JSON.
-    const value = s.verification.value;
-    await db
-      .delete(s.verification)
-      .where(
-        sql`case when ${value} like '{"type":"authorization_code"%' then ${value}::jsonb->'query'->>'client_id' = ${clientId} and ${value}::jsonb->>'userId' = ${ownerUserId} else false end`,
-      );
-    await db
-      .delete(s.oauthAccessToken)
-      .where(
-        and(
-          eq(s.oauthAccessToken.clientId, clientId),
-          eq(s.oauthAccessToken.userId, ownerUserId),
-        ),
-      );
-    await db
-      .delete(s.oauthRefreshToken)
-      .where(
-        and(
-          eq(s.oauthRefreshToken.clientId, clientId),
-          eq(s.oauthRefreshToken.userId, ownerUserId),
-        ),
-      );
-    await db
-      .delete(s.oauthConsent)
-      .where(
-        and(
-          eq(s.oauthConsent.clientId, clientId),
-          eq(s.oauthConsent.userId, ownerUserId),
-        ),
-      );
-  }
+  const revoke = (clientId: string, ownerUserId: string) =>
+    dropClientGrants(db, clientId, ownerUserId);
   if (appUser) {
     const [person] = await db
       .select({ email: s.user.email })
