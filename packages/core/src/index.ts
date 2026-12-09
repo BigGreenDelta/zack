@@ -22,6 +22,7 @@ export {
 } from "./ai/index.ts";
 export type { AiJob, AiTier } from "./ai/jobs.ts";
 export { aiJobs } from "./ai/jobs.ts";
+export type { MemoryModel } from "./ai/memory.ts";
 export type { AiProvider, ModelInfo } from "./ai/provider.ts";
 export {
   AnthropicProvider,

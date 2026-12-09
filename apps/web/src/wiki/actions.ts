@@ -158,7 +158,9 @@ export function useWikiActions() {
             project: parent ? undefined : (project ?? null),
             sort,
           });
-          client.setQueryData(docQuery(doc.slug).queryKey, doc);
+          void client.invalidateQueries({
+            queryKey: docQuery(doc.slug).queryKey,
+          });
           await refresh();
           if (!open) return doc;
           if (title === NEW_TITLE) fresh.add(doc.slug);
@@ -169,7 +171,13 @@ export function useWikiActions() {
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
         } catch (error) {
-          if (error instanceof ApiError && error.code === "conflict") {
+          // Only a taken slug is worth another try; any other refusal is shown.
+          if (
+            error instanceof ApiError &&
+            error.code === "conflict" &&
+            (error.message.startsWith("Wiki slug") ||
+              error.message.startsWith("A record already uses"))
+          ) {
             taken.add(slug);
             continue;
           }

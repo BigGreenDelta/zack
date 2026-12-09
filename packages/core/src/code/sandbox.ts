@@ -23,6 +23,14 @@ type Pending = {
 
 const engine = newQuickJSWASMModuleFromVariant(variant);
 
+// Script time is this thread's CPU time, in milliseconds. Time the process
+// spends waiting for a core on a busy machine is not the program's work and
+// must not end it; the wall-clock deadline still bounds the whole run.
+function scriptClock() {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+}
+
 export async function executeCode(
   source: string,
   providers: CodeProvider[],
@@ -73,19 +81,22 @@ export async function executeCode(
     using runtime = wasm.newRuntime();
     runtime.setMemoryLimit(codeLimits.heap);
     runtime.setMaxStackSize(codeLimits.stack);
-    let slice = performance.now();
+    let slice = scriptClock();
     let cpu = 0;
     const runGuest = <T>(action: () => T) => {
-      slice = performance.now();
+      slice = scriptClock();
       try {
         return action();
       } finally {
-        cpu += performance.now() - slice;
+        cpu += scriptClock() - slice;
       }
     };
     runtime.setInterruptHandler(() => {
-      const now = performance.now();
-      if (now < deadline && cpu + now - slice < codeLimits.cpu) return false;
+      if (
+        performance.now() < deadline &&
+        cpu + scriptClock() - slice < codeLimits.cpu
+      )
+        return false;
       fail("limit", codeTimeout);
       return true;
     });

@@ -40,6 +40,8 @@ import { stamp } from "./fields.ts";
 import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
+import { memoryOps } from "./memory.ts";
+import { recordProjectActivity } from "./memory-core.ts";
 import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
 import { portfolioEvidenceOps } from "./portfolio-evidence.ts";
@@ -97,6 +99,7 @@ export const operations = [
   ...assetOps,
   ...portfolioEvidenceOps,
   ...routineOps,
+  ...memoryOps,
   ...planOps,
   ...aiOps,
   ...requestOps,
@@ -286,6 +289,9 @@ export async function invokeOpWithEvents(
             { ...opContext, db: tx, audit },
             input,
           );
+          // Scheduler runs and upkeep never count as a project being worked on.
+          if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
+            await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
           const result =
             name.startsWith("task.") &&

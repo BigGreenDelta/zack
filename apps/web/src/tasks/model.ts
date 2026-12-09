@@ -38,7 +38,7 @@ export const weightLabel: Record<Weight, string> = {
   easy: "Leicht",
 };
 export const weightHint: Record<Weight, string> = {
-  big: "Freigabe nötig",
+  big: "Mensch schließt ab",
   hard: "Mensch",
   easy: "Agent",
 };

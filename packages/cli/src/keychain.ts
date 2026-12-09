@@ -8,11 +8,19 @@ import { spawn } from "node:child_process";
  */
 const service = "zack-cli";
 
-function run(command: string, args: string[], input?: string) {
+function run(
+  command: string,
+  args: string[],
+  input?: string,
+  signal?: AbortSignal,
+) {
   return new Promise<{ code: number; out: string } | null>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] });
+      child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "ignore"],
+        signal,
+      });
     } catch {
       resolve(null);
       return;
@@ -23,6 +31,7 @@ function run(command: string, args: string[], input?: string) {
     });
     child.on("error", () => resolve(null));
     child.on("close", (code) => resolve({ code: code ?? 1, out }));
+    child.stdin?.on("error", () => resolve(null));
     child.stdin?.end(input ?? "");
   });
 }
@@ -51,26 +60,23 @@ export async function keychainSet(account: string, secret: string) {
   return false;
 }
 
-export async function keychainGet(account: string) {
+export async function keychainGet(account: string, signal?: AbortSignal) {
   if (process.platform === "darwin") {
-    const result = await run("security", [
-      "find-generic-password",
-      "-s",
-      service,
-      "-a",
-      account,
-      "-w",
-    ]);
+    const result = await run(
+      "security",
+      ["find-generic-password", "-s", service, "-a", account, "-w"],
+      undefined,
+      signal,
+    );
     return result?.code === 0 ? result.out.replace(/\n$/, "") : null;
   }
   if (process.platform === "linux") {
-    const result = await run("secret-tool", [
-      "lookup",
-      "service",
-      service,
-      "account",
-      account,
-    ]);
+    const result = await run(
+      "secret-tool",
+      ["lookup", "service", service, "account", account],
+      undefined,
+      signal,
+    );
     return result?.code === 0 && result.out ? result.out : null;
   }
   return null;

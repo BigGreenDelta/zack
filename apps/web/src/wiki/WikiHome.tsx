@@ -6,10 +6,12 @@ import { timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { IconPin, IconPlus, IconSearch } from "../ui/icons";
 import { useWikiActions } from "./actions";
 import { SearchResults, useSections } from "./DocTree";
+import { type MemoryView, MemoryViewPage } from "./MemoryViews";
 import { type DocItem, parseTime } from "./model";
 
 const sectionTitle = "pb-2.5 text-eyebrow font-semibold text-text-2";
@@ -35,9 +37,12 @@ function Edited({ doc }: { doc: DocItem }) {
 export function WikiHome({
   requested,
   treeButton,
+  view,
 }: {
   requested: boolean;
   treeButton?: ReactNode;
+  /** One of the quiet views behind the tree instead of the start page. */
+  view?: MemoryView;
 }) {
   const navigate = useNavigate({ from: "/wiki/" });
   const actions = useWikiActions();
@@ -110,7 +115,9 @@ export function WikiHome({
           className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-text-3"
         />
       </label>
-      {query.trim() ? (
+      {view ? (
+        <MemoryViewPage view={view} />
+      ) : query.trim() ? (
         <div className="-mx-3 flex min-h-[40vh] flex-col">
           <SearchResults query={query.trim()} onNavigate={() => setQuery("")} />
         </div>
@@ -177,8 +184,23 @@ export function WikiHome({
                     params={{ slug: doc.slug }}
                     className="-mx-3 flex min-h-12 items-center gap-3 rounded-[12px] px-3 py-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 focus-visible:outline-solid max-sm:flex-col max-sm:items-start max-sm:gap-0.5"
                   >
-                    <span className="min-w-0 flex-1 truncate text-body font-medium text-text max-sm:w-full">
-                      {doc.title}
+                    <span className="flex min-w-0 flex-1 items-center gap-2 max-sm:w-full">
+                      <span className="truncate text-body font-medium text-text">
+                        {doc.title}
+                      </span>
+                      {doc.kind === "playbook" && (
+                        <Chip className="h-[22px] shrink-0 text-[11px]">
+                          Playbook
+                        </Chip>
+                      )}
+                      {doc.stale && (
+                        <Chip
+                          tone="warn"
+                          className="h-[22px] shrink-0 text-[11px]"
+                        >
+                          Prüfen
+                        </Chip>
+                      )}
                     </span>
                     <span className="flex shrink-0 items-center gap-2 max-sm:w-full">
                       <span className="flex min-w-0 items-center gap-[7px] text-meta text-text-3">

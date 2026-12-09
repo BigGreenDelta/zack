@@ -92,9 +92,10 @@ describe("blockers and records", () => {
         ?.role,
     ).toBe("blocker");
 
-    // Records never count as waiting.
+    // Records never count as waiting. The two blocking drafts came from one
+    // agent in one go, so they are one card (inbox-cards.ts).
     const { inbox: counts } = await callOp(context(), "prime", {});
-    expect(counts.draft).toBe(2);
+    expect(counts.draft).toBe(1);
     const cards = await callOp(context(), "task.list", { status: "draft" });
     expect(cards.find((card) => card.num === own.num)?.record).toBe(true);
     expect(cards.find((card) => card.num === forPerson.num)?.record).toBe(
@@ -145,9 +146,9 @@ describe("blockers and records", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
-      callOp(context(), "task.approve", { id: ask.num }),
+      callOp(context(), "task.status", { id: ask.num, status: "done" }),
     ).resolves.toMatchObject({
-      status: "todo",
+      status: "done",
       unconfirmed: false,
       approvedBy: owner.id,
     });
@@ -330,10 +331,23 @@ describe("one decision for blocker or record", () => {
       title: "Check the invoice export",
       project: "notes",
     });
+    // The same title for a person reads as the same work: named, not
+    // answered with the record.
+    await expect(
+      callOp(context(helper), "task.create", {
+        title: "Check the invoice export",
+        project: "notes",
+        assignee: owner.handle,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`Z-${note.num} `),
+    });
     const forPerson = await callOp(context(helper), "task.create", {
       title: "Check the invoice export",
       project: "notes",
       assignee: owner.handle,
+      notDuplicateOf: [note.num],
     });
     expect(forPerson).not.toHaveProperty("duplicate");
     expect(forPerson.num).not.toBe(note.num);
@@ -382,9 +396,19 @@ describe("one decision for blocker or record", () => {
     const theirs = await callOp(context(stranger), "task.create", {
       title: "Rotate the deploy keys",
     });
+    await expect(
+      callOp(context(helper), "task.create", {
+        title: "Rotate the deploy keys",
+        assignee: stranger.handle,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`Z-${theirs.num} `),
+    });
     const mine = await callOp(context(helper), "task.create", {
       title: "Rotate the deploy keys",
       assignee: stranger.handle,
+      notDuplicateOf: [theirs.num],
     });
     expect(mine).not.toHaveProperty("duplicate");
     expect(mine.num).not.toBe(theirs.num);

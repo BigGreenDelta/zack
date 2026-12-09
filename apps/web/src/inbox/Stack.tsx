@@ -55,6 +55,8 @@ type Step = {
   tag: object;
   /** Settles when the write has: true if it went through. */
   settled: Promise<boolean>;
+  /** Only some rows of a card that stays: undo does not move the card. */
+  part?: boolean;
 };
 type View = "stack" | "list";
 type Armed = { key: string; label: string };
@@ -231,12 +233,14 @@ export function Stack({
 
   const decide = (
     card: Card,
-    option: Pick<CardOption, "undo" | "swipe">,
+    option: Pick<CardOption, "undo" | "swipe" | "rows">,
     run: () => Promise<unknown>,
     velocity?: Velocity,
   ) => {
     // One decision per card until its write has settled.
     if (pendingRef.current.has(card.key)) return;
+    if (option.rows?.length && option.rows.length < card.items.length)
+      return decidePart(card, option.rows, option.undo, run);
     if (option.swipe) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
@@ -284,6 +288,49 @@ export function Stack({
       );
   };
 
+  /**
+   * Some of a card's rows (a batch of drafts: take these, discard those): the
+   * card stays with the rows left, only these are hidden, and Z takes back
+   * exactly this write.
+   */
+  const decidePart = (
+    card: Card,
+    rows: InboxItem[],
+    undo: CardOption["undo"],
+    run: () => Promise<unknown>,
+  ) => {
+    const tag = {};
+    cache(rows, "hide");
+    setArmed(null);
+    const write = actions.tagged(tag, run);
+    const settled = write.then(
+      () => true,
+      () => false,
+    );
+    const step: Step = {
+      card: { ...card, items: rows },
+      undoable: undo !== "none",
+      tag,
+      settled,
+      part: true,
+    };
+    history.current.push(step);
+    void write
+      .catch(async (error) => {
+        history.current = history.current.filter((entry) => entry !== step);
+        if (!(error instanceof ApiError && error.code === "conflict"))
+          await actions.undoTag(tag);
+        if (!(error instanceof ApiError && error.code === "conflict"))
+          cache(rows, "show");
+      })
+      .finally(
+        () =>
+          void client.invalidateQueries({
+            queryKey: shellQueries.inbox.queryKey,
+          }),
+      );
+  };
+
   /** Chooses an option for a card; false when the card stays. */
   const choose = (card: Card, option: CardOption, velocity?: Velocity) => {
     if (option.step) {
@@ -298,7 +345,7 @@ export function Stack({
       return !!velocity && false;
     }
     decide(card, option, () => option.run(), velocity);
-    return true;
+    return !(option.rows?.length && option.rows.length < card.items.length);
   };
 
   const skip = (dir: Swipe, velocity?: Velocity) => {
@@ -377,7 +424,9 @@ export function Stack({
         toast(text.noUndo);
         return;
       }
-      setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
+      // Some rows of a card that stayed: the card keeps its place.
+      if (!step.part)
+        setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
       cache(step.card.items, "show");
     });
   };

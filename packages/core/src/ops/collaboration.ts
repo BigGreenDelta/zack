@@ -7,7 +7,12 @@ import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
-import { inboxCardKey, inboxCards, inboxRowRole } from "../inbox-cards.ts";
+import {
+  groupBursts,
+  inboxCardKey,
+  inboxCards,
+  inboxRowRole,
+} from "../inbox-cards.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -24,6 +29,7 @@ import {
   stamp,
   taskRef,
 } from "./fields.ts";
+import { markDigestLineResolved, resolveDocSuggestion } from "./memory-core.ts";
 import { approveWin, getWin, winUpdate } from "./portfolio-evidence.ts";
 import {
   closePortfolioSuggestion,
@@ -50,7 +56,9 @@ const commentAdd = defineOp({
   }),
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
-    return addComment(ctx, await getTask(ctx, id), { body: text });
+    const task = await getTask(ctx, id);
+    const created = await addComment(ctx, task, { body: text });
+    return created;
   },
 });
 const commentList = defineOp({
@@ -114,8 +122,8 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
   return defineOp({
     name,
     summary: apply
-      ? "Apply a suggested task edit."
-      : "Dismiss a suggested task edit.",
+      ? "Apply a suggested task or page edit."
+      : "Dismiss a suggested task or page edit.",
     kind: "write",
     positional: ["id"],
     input: z.strictObject({ id: recordId.describe("Suggestion ID.") }),
@@ -167,6 +175,20 @@ function resolveSuggestion<N extends "suggestion.apply" | "suggestion.dismiss">(
           await operation.run({ ...ctx, proposed: true }, input);
         }
         return closePortfolioSuggestion(ctx, portfolio, apply);
+      }
+      const [docSug] = await ctx.db
+        .select()
+        .from(s.docSuggestion)
+        .where(eq(s.docSuggestion.id, id));
+      if (docSug) {
+        const resolved = await resolveDocSuggestion(ctx, docSug, apply);
+        await markDigestLineResolved(
+          ctx,
+          "doc_suggestion",
+          docSug.id,
+          apply ? "applied" : "dismissed",
+        );
+        return resolved;
       }
       const [row] = await ctx.db
         .select()
@@ -247,7 +269,7 @@ export async function listInbox(
 ) {
   // Blocker: someone waits for this person. Record: an agent noted its
   // own work; nobody waits, it is listed after the blockers.
-  const role = inboxRoleSql(s.inboxItem.kind, s.task, creator, assignee);
+  const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
   const fromKind = sql<
     "human" | "agent" | null
   >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
@@ -313,9 +335,17 @@ export async function listInbox(
       ideaCommentId: s.inboxItem.ideaCommentId,
       ideaComment: s.ideaComment.body,
       ideaPatch: s.ideaComment.patch,
+      memoryDigestId: s.inboxItem.memoryDigestId,
+      digestDay: s.memoryDigest.dayBerlin,
+      digestLines: s.memoryDigest.lines,
+      digestSummary: s.memoryDigest.summaryText,
       createdAt: s.inboxItem.createdAt,
       clearedAt: s.inboxItem.clearedAt,
       action: s.inboxItem.action,
+      // Facts the card's role depends on (inbox-cards.ts); not listed.
+      creatorKind: creator.kind,
+      creatorOwnerId: creator.ownerId,
+      assigneeOwnerId: assignee.ownerId,
       // Blocker: someone waits for this person. Record: an agent noted its
       // own work; nobody waits, it is listed apart and never counted.
       role,
@@ -345,6 +375,7 @@ export async function listInbox(
       ideaCommentAuthor,
       eq(ideaCommentAuthor.id, s.ideaComment.authorId),
     )
+    .leftJoin(s.memoryDigest, eq(s.memoryDigest.id, s.inboxItem.memoryDigestId))
     .where(
       and(
         eq(s.inboxItem.actorId, ctx.actor.id),
@@ -398,22 +429,37 @@ export async function listInbox(
         ).map((row) => [row.id, row])
       : [],
   );
-  const stamped = listed.map((row) => ({
-    ...row,
-    card: inboxCardKey(row),
-    role: inboxRowRole(
-      { ...row, record: row.role === "record" },
-      row.requestId ? requests.get(row.requestId) : undefined,
-      ctx.actor.id,
-      ctx.now,
-    ),
-  }));
+  const stamped = groupBursts(
+    listed.map((row) => ({
+      ...row,
+      card: inboxCardKey(row),
+      role: inboxRowRole(
+        {
+          ...row,
+          record: row.role === "record",
+          digestOpen: row.digestLines?.some(
+            (line) => !line.resolved && line.kind !== "more",
+          ),
+        },
+        row.requestId ? requests.get(row.requestId) : undefined,
+        ctx.actor.id,
+        ctx.now,
+      ),
+    })),
+  );
   const roles = new Map(
     inboxCards(stamped).map((card) => [card.key, card.role]),
   );
   // Every row of a card shares the card's role; what waits comes first.
   return stamped
-    .map((row) => ({ ...row, role: roles.get(row.card) ?? row.role }))
+    .map(
+      ({
+        creatorKind: _kind,
+        creatorOwnerId: _owner,
+        assigneeOwnerId: _assignee,
+        ...row
+      }) => ({ ...row, role: roles.get(row.card) ?? row.role }),
+    )
     .sort((a, b) => Number(a.role === "record") - Number(b.role === "record"));
 }
 

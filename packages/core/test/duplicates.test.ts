@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import {
@@ -9,7 +9,7 @@ import {
   schema,
 } from "../src/index.ts";
 import { draftLimit } from "../src/ops/tasks.ts";
-import { similarity, workThresholds } from "../src/similar.ts";
+import { workThresholds } from "../src/similar.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -50,16 +50,23 @@ afterAll(async () => {
   await database?.close();
 });
 
+/** What the duplicate checks compare: pg_trgm on lower-cased text. */
+async function similarity(a: string, b: string) {
+  const { rows } = await database.db.execute<{ score: number }>(
+    sql`select similarity(lower(${a}), lower(${b})) as score`,
+  );
+  return Number(rows[0].score);
+}
+
 describe("trigram similarity", () => {
-  it("is pg_trgm's number, and 0.6 separates reworded twins from other steps", () => {
-    // Values checked against Postgres' similarity(lower(a), lower(b)).
+  it("separates reworded twins from other steps at 0.6", async () => {
     expect(
-      similarity(
+      await similarity(
         "Musterkarten-Fotos in Papierstern ablegen",
         "Fotos der Musterkarten im Papierstern ablegen",
       ),
     ).toBeCloseTo(0.822, 3);
-    expect(similarity("Jour fixe", "Jour-fixe")).toBe(1);
+    expect(await similarity("Jour fixe", "Jour-fixe")).toBe(1);
     const twins = [
       ["Exportdatum falsch formatiert", "Datum im Export falsch formatiert"],
       [
@@ -73,7 +80,7 @@ describe("trigram similarity", () => {
       ["DATEV-Format prüfen", "DATEV-Exportformat prüfen"],
     ];
     for (const [a, b] of twins)
-      expect(similarity(a, b), `${a} / ${b}`).toBeGreaterThanOrEqual(
+      expect(await similarity(a, b), `${a} / ${b}`).toBeGreaterThanOrEqual(
         workThresholds.title,
       );
     const different = [
@@ -92,7 +99,7 @@ describe("trigram similarity", () => {
       ],
     ];
     for (const [a, b] of different)
-      expect(similarity(a, b), `${a} / ${b}`).toBeLessThan(
+      expect(await similarity(a, b), `${a} / ${b}`).toBeLessThan(
         workThresholds.title,
       );
   });

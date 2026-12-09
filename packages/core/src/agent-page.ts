@@ -1,46 +1,45 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { systemAudit } from "./ai/notice.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, validation } from "./errors.ts";
 import { recipientLanguage } from "./language.ts";
-import { wikiLinks } from "./wiki-links.ts";
 
 /**
  * "Für Agenten": the one wiki page in which a team tells every agent how it
- * works. Each agent's manual (prime) carries its start as the team's rules
+ * works. Each agent's manual (prime) carries its Stand as the team's rules
  * and lists the pages it links to. It belongs to the workspace owner, is
  * pinned for them, and is created with the workspace or, for a workspace
- * that existed before, the next time the server starts or an agent primes.
- * Its address stays fixed so every agent finds it; people edit it like any
- * page, agents do not (they would be writing rules for all other agents).
+ * that existed before, the next time the server starts. Its address stays
+ * fixed so every agent finds it. People edit it like any page; an agent's
+ * change becomes a suggestion a person accepts (memory's rule for every
+ * published page), and no agent archives it.
  */
 export const agentPageSlug = "fuer-agenten";
 
-/** How much of the page the manual carries. */
+/** How much of the page the manual carries: the Stand's limit for agents. */
 export const agentPageChars = 1800;
 
 const seeds = {
   de: {
     title: "Für Agenten",
-    bodyMd: `Wie wir in diesem Team mit Agenten arbeiten. Jeder Agent bekommt diese Seite zu Beginn jeder Sitzung; ändern darf sie jeder Mensch im Team.
+    standMd: `Wie wir in diesem Team mit Agenten arbeiten. Jeder Agent bekommt diesen Stand zu Beginn jeder Sitzung; ändern darf ihn jeder Mensch im Team.
 
 - Kunden und Projekte heißen so wie in Zack; vor einem neuen Namen erst suchen.
 - Zusagen an Kunden sind Entscheidungen: auf der Seite des Kunden mit Quelle festhalten.
-- Was nur im Chat gesagt wurde, kommt in Zack, bevor die Sitzung endet.
-
-Seiten, die Agenten bei Bedarf lesen sollen, hier verlinken.
+- Was nur im Chat gesagt wurde, kommt in Zack, bevor die Sitzung endet.`,
+    bodyMd: `Der Stand oben ist, was jeder Agent liest (bis 1.800 Zeichen). Seiten, die Agenten bei Bedarf lesen sollen, dort verlinken; Hintergrund und Beispiele gehören hierher.
 `,
   },
   en: {
     title: "For agents",
-    bodyMd: `How this team works with agents. Every agent gets this page at the start of each session; anyone in the team may change it.
+    standMd: `How this team works with agents. Every agent gets this Stand at the start of each session; anyone in the team may change it.
 
 - Customers and projects are called what Zack calls them; search before you add a new name.
 - Promises to customers are decisions: record them on the customer's page with their source.
-- What was only said in chat goes into Zack before the session ends.
-
-Link pages here that agents should read when relevant.
+- What was only said in chat goes into Zack before the session ends.`,
+    bodyMd: `The Stand above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
 `,
   },
 } as const;
@@ -76,7 +75,13 @@ export async function ensureAgentPage(db: Db, at: Date) {
   const doc = await audit.insert("doc", {
     slug: agentPageSlug,
     title: seed.title,
+    standMd: seed.standMd,
     bodyMd: seed.bodyMd,
+    ownerId: owner.id,
+    standUpdatedAt: stamp,
+    standUpdatedBy: owner.id,
+    verifiedAt: stamp,
+    verifiedBy: owner.id,
     createdBy: owner.id,
     updatedBy: owner.id,
     updatedAt: stamp,
@@ -84,6 +89,7 @@ export async function ensureAgentPage(db: Db, at: Date) {
   await audit.insert("doc_version", {
     docId: doc.id,
     title: doc.title,
+    standMd: doc.standMd,
     bodyMd: doc.bodyMd,
     actorId: owner.id,
     at: stamp,
@@ -98,76 +104,90 @@ export async function ensureAgentPage(db: Db, at: Date) {
 export type AgentPage = {
   title: string;
   slug: string;
-  /** The page's first `agentPageChars` characters, cut at a line end. */
+  /** The page's Stand, cut at `agentPageChars` characters and a line end. */
   text: string;
   /** More text follows on the page. */
   more: boolean;
+  /** When and by whom the Stand last changed. */
   updatedAt: string;
   updatedBy: string;
-  /** Pages it links to that exist, in link order. */
+  /** Published pages it links to, by title. */
   links: { title: string; slug: string }[];
 };
 
 /** The page as the manual shows it, or null when there is none or it is archived. */
-export async function readAgentPage(
-  db: Db,
-  origin?: string,
-): Promise<AgentPage | null> {
+export async function readAgentPage(db: Db): Promise<AgentPage | null> {
   const [page] = await db
     .select({
+      id: s.doc.id,
       title: s.doc.title,
       slug: s.doc.slug,
-      bodyMd: s.doc.bodyMd,
-      updatedAt: s.doc.updatedAt,
+      standMd: s.doc.standMd,
+      updatedAt: sql<string>`coalesce(${s.doc.standUpdatedAt}, ${s.doc.updatedAt})`,
       archivedAt: s.doc.archivedAt,
+      draft: s.doc.draft,
       updatedBy: s.actor.handle,
     })
     .from(s.doc)
-    .innerJoin(s.actor, eq(s.actor.id, s.doc.updatedBy))
+    .innerJoin(
+      s.actor,
+      eq(
+        s.actor.id,
+        sql`coalesce(${s.doc.standUpdatedBy}, ${s.doc.updatedBy})`,
+      ),
+    )
     .where(eq(s.doc.slug, agentPageSlug));
-  if (!page || page.archivedAt) return null;
-  const body = page.bodyMd.trim();
-  let text = body.slice(0, agentPageChars);
-  if (text.length < body.length) {
+  if (!page || page.archivedAt || page.draft) return null;
+  const stand = (page.standMd ?? "").trim();
+  let text = stand.slice(0, agentPageChars);
+  if (text.length < stand.length) {
     const end = text.lastIndexOf("\n");
     if (end > agentPageChars / 2) text = text.slice(0, end);
   }
-  const slugs = [...wikiLinks(page.bodyMd, origin)].filter(
-    (slug) => slug !== agentPageSlug,
-  );
-  const linked = slugs.length
-    ? await db
-        .select({ title: s.doc.title, slug: s.doc.slug })
-        .from(s.doc)
-        .where(and(inArray(s.doc.slug, slugs), isNull(s.doc.archivedAt)))
-    : [];
+  const target = alias(s.doc, "target");
+  const links = await db
+    .selectDistinct({ title: target.title, slug: target.slug })
+    .from(s.docLink)
+    .innerJoin(target, eq(target.id, s.docLink.targetDocId))
+    .where(
+      and(
+        eq(s.docLink.fromDocId, page.id),
+        isNull(target.archivedAt),
+        eq(target.draft, false),
+      ),
+    )
+    .orderBy(target.title);
   return {
     title: page.title,
     slug: page.slug,
     text: text.trimEnd(),
-    more: text.length < body.length,
-    updatedAt: page.updatedAt,
+    more: text.length < stand.length,
+    updatedAt: new Date(page.updatedAt).toISOString(),
     updatedBy: page.updatedBy,
-    links: slugs.flatMap((slug) => linked.filter((doc) => doc.slug === slug)),
+    links,
   };
 }
 
 /**
- * Agents read the team's rules; people write them. Any change to the page
- * by an agent is refused, and nobody moves it off its address.
+ * Nobody moves the page off its address, no agent creates a page there,
+ * and no agent archives it. An agent's edit goes on as a suggestion.
  */
 export function guardAgentPage(
   actor: { kind: string },
-  doc: { slug: string },
-  change: { slug?: string } = {},
+  doc: { slug?: string },
+  change: { slug?: string } | "create" | "archive" = {},
 ) {
   if (doc.slug !== agentPageSlug) return;
-  if (actor.kind === "agent")
+  if (actor.kind === "agent" && typeof change === "string")
     forbidden(
-      "Only people edit the team's rules for agents (fuer-agenten).",
-      "Tell your person what you would change and why; they edit the page.",
+      "Only people keep the team's rules for agents (fuer-agenten).",
+      "Propose a change with doc.update; a person accepts it, or tell your person.",
     );
-  if (change.slug !== undefined && change.slug !== agentPageSlug)
+  if (
+    typeof change === "object" &&
+    change.slug !== undefined &&
+    change.slug !== agentPageSlug
+  )
     validation(
       "This page keeps its address: every agent reads it as fuer-agenten.",
       "Change its title or text instead.",

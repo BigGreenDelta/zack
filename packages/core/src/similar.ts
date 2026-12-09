@@ -1,25 +1,22 @@
+import { and, type Column, or, type SQL, sql } from "drizzle-orm";
+
 /**
- * Near-duplicate text, the way Postgres' pg_trgm measures it: lower-cased
- * words, each padded with two spaces in front and one behind, cut into
- * three-character pieces; similarity is the share of pieces two texts have
- * in common (shared / all distinct). Word order does not matter.
- *
- * Written in TypeScript so tasks and timeline entries need no database
- * extension; it returns exactly what pg_trgm's `similarity()` returns. The
- * wiki's page check (`findDuplicateDoc` on the memory branch) computes the
- * same number in SQL with `pageThresholds`; when that branch lands, both are
- * `nearDuplicate` with their thresholds.
+ * Near-duplicate text, measured by Postgres' pg_trgm: lower-cased words cut
+ * into three-character pieces; similarity is the share of pieces two texts
+ * have in common. Word order does not matter. Pages (findDuplicateDoc),
+ * tasks and timeline entries all ask through `nearDuplicateSql`, each with
+ * its thresholds.
  */
 export type Thresholds = {
   /** A title this close names the same thing. */
   title: number;
   /** A body (or a page's Stand) this close says the same thing… */
   body: number;
-  /** …when both have at least this many characters to compare. */
+  /** …when the new one has at least this many characters to compare. */
   minBody: number;
 };
 
-/** Pages are named by nouns: 0.55 on the title (findDuplicateDoc). */
+/** Pages are named by nouns: 0.55 on the title. */
 export const pageThresholds: Thresholds = {
   title: 0.55,
   body: 0.5,
@@ -29,61 +26,62 @@ export const pageThresholds: Thresholds = {
 /**
  * Tasks and timeline entries differ by their verb: "Angebot an X schicken"
  * and "Angebot an X nachfassen" score 0.59, "Termin mit X vereinbaren" and
- * "… absagen" 0.59, while reworded twins scored 0.64 to 0.82 (tested with
- * German titles in similar.test.ts). Hence 0.6 on the title.
+ * "… absagen" 0.59, while reworded twins scored 0.64 to 0.82 (German titles
+ * in duplicates.test.ts). Hence 0.6 on the title.
  */
 export const workThresholds: Thresholds = { ...pageThresholds, title: 0.6 };
 
-/** How much of a body is compared, as findDuplicateDoc does. */
+/** How much of the new body is compared. */
 const bodySample = 1200;
 
-export function trigrams(text: string) {
-  const grams = new Set<string>();
-  for (const word of text.toLocaleLowerCase("de").match(/[\p{L}\p{N}]+/gu) ??
-    []) {
-    const padded = `  ${word} `;
-    for (let i = 0; i + 3 <= padded.length; i++)
-      grams.add(padded.slice(i, i + 3));
-  }
-  return grams;
-}
-
-export function similarity(a: string, b: string) {
-  const left = trigrams(a);
-  const right = trigrams(b);
-  if (!left.size || !right.size) return 0;
-  let shared = 0;
-  for (const gram of left) if (right.has(gram)) shared++;
-  return shared / (left.size + right.size - shared);
-}
-
-const sample = (text: string | null | undefined) =>
-  (text ?? "").trim().slice(0, bodySample);
-
 /**
- * The candidate that most likely says the same as `input`: its title is at
- * least `limits.title` close, or both bodies are long enough and at least
- * `limits.body` close. Null when none is.
+ * The condition that a row's title or body reads like `input`, and the score
+ * to order candidates by (the closer of the two). `%` lets a trigram index
+ * narrow the rows first where there is one.
  */
-export function nearDuplicate<
-  T extends { title: string; body?: string | null },
->(
+export function nearDuplicateSql(
+  columns: { title: Column | SQL; body?: Column | SQL },
   input: { title: string; body?: string | null },
-  candidates: readonly T[],
   limits: Thresholds,
 ) {
-  const body = sample(input.body);
-  let best: { item: T; score: number } | null = null;
-  for (const item of candidates) {
-    const titleScore = similarity(input.title, item.title);
-    const other = sample(item.body);
-    const bodyScore =
-      body.length >= limits.minBody && other.length >= limits.minBody
-        ? similarity(body, other)
-        : 0;
-    if (titleScore < limits.title && bodyScore < limits.body) continue;
-    const score = Math.max(titleScore, bodyScore);
-    if (!best || score > best.score) best = { item, score };
-  }
-  return best;
+  const name = input.title.trim().toLowerCase();
+  const sample = (input.body ?? "").trim().toLowerCase().slice(0, bodySample);
+  const compareBody = !!columns.body && sample.length >= limits.minBody;
+  const title = sql`lower(${columns.title})`;
+  const body = sql`lower(coalesce(${columns.body}, ''))`;
+  const titleScore = sql<number>`similarity(${title}, ${name})`;
+  const bodyScore = compareBody
+    ? sql<number>`similarity(${body}, ${sample})`
+    : sql<number>`0`;
+  return {
+    match: or(
+      and(sql`${title} % ${name}`, sql`${titleScore} >= ${limits.title}`),
+      compareBody
+        ? and(sql`${body} % ${sample}`, sql`${bodyScore} >= ${limits.body}`)
+        : undefined,
+    ) as SQL,
+    score: sql<number>`greatest(${titleScore}, ${bodyScore})`,
+  };
+}
+
+/**
+ * Two titles that both carry labels (numbers or single letters), and not
+ * the same ones, name different work however alike their words:
+ * "Protokoll 3" and "Protokoll 4", "Variante A" and "Variante B", an
+ * invoice for 11/2026 and one for 12/2026.
+ */
+export function differentLabels(a: string, b: string) {
+  const labels = (text: string) =>
+    [
+      ...new Set(
+        text
+          .toLowerCase()
+          .match(/(?<![\p{L}\p{N}])(?:\p{N}+|\p{L})(?![\p{L}\p{N}])/gu) ?? [],
+      ),
+    ]
+      .sort()
+      .join(" ");
+  const left = labels(a);
+  const right = labels(b);
+  return !!left && !!right && left !== right;
 }
