@@ -616,7 +616,7 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
   // says what to change at the provider.
   const ended = rows.filter((row) => row.kind === "key_ended");
   expect(ended).toHaveLength(1);
-  expect(ended[0].title).toContain("auf DAY_KEY beendet");
+  expect(ended[0].title).toContain("auf DAY_KEY aus „day-keys“ beendet");
   expect(ended[0].card).toBe(`key_ended:${ended[0].id}`);
   expect(ended[0].role).toBe("record");
   expect(JSON.stringify(rows)).not.toContain("demo-day-value");

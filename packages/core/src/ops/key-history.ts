@@ -1,6 +1,7 @@
 import { inArray } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import { type Change, keyBundle, keyGroup } from "../db/schema.ts";
+import { keyRef } from "./key-bundles.ts";
 
 const keyEntities = new Set([
   "key_access",
@@ -31,7 +32,11 @@ const text = (value: unknown) => (typeof value === "string" ? value : null);
 const added = (before: unknown, after: unknown) =>
   list(after).filter((v) => !list(before).includes(v));
 
-/** What a key event did, in names: which keys, which bundle, for whom, until when. Never values. */
+/**
+ * What a key event did, in names: which keys (as collection/NAME, since a
+ * name is unique only within its collection), which bundle, for whom,
+ * until when. Never values.
+ */
 export type KeyFacts = {
   names: string[];
   bundle: string | null;
@@ -59,7 +64,11 @@ export async function keyFacts(
     }
   const bundles = bundleIds.size
     ? await db
-        .select({ id: keyBundle.id, name: keyBundle.name })
+        .select({
+          id: keyBundle.id,
+          name: keyBundle.name,
+          ownerId: keyBundle.ownerId,
+        })
         .from(keyBundle)
         .where(inArray(keyBundle.id, [...bundleIds]))
     : [];
@@ -87,23 +96,27 @@ export async function keyFacts(
     };
     for (const { entity, before, after } of changes) {
       const row = after ?? before ?? {};
-      const bundle =
-        bundles.find((b) => b.id === text(row.bundleId))?.name ?? null;
-      facts.bundle ??= entity === "key_bundle" ? text(row.name) : bundle;
-      if (entity === "key_version") name(String(row.name));
+      const of =
+        entity === "key_bundle"
+          ? { name: String(row.name), ownerId: String(row.ownerId) }
+          : bundles.find((b) => b.id === text(row.bundleId));
+      facts.bundle ??= of?.name ?? null;
+      // A name with its collection; records without one stay bare.
+      const key = (n: string) => name(of ? keyRef(of, n) : n);
+      if (entity === "key_version") key(String(row.name));
       if (entity === "key_access") {
         facts.action ??= text(row.action);
-        for (const n of list(row.names)) name(n);
+        for (const n of list(row.names)) key(n);
       }
       if (entity === "key_lease") {
         facts.to ??= text(row.requesterId);
-        for (const n of list(after?.selected ?? before?.selected)) name(n);
+        for (const n of list(after?.selected ?? before?.selected)) key(n);
         if (after?.expiresAt && !before?.expiresAt)
           facts.until = text(after.expiresAt);
       }
       if (entity === "key_bundle" && before && after) {
-        for (const n of added(before.variables, after.variables)) name(n);
-        for (const n of added(after.variables, before.variables)) name(n);
+        for (const n of added(before.variables, after.variables)) key(n);
+        for (const n of added(after.variables, before.variables)) key(n);
         facts.granted.push(
           ...added(before.standing, after.standing),
           ...added(before.roles, after.roles).map((r) => `role:${r}`),
