@@ -676,11 +676,11 @@ const inboxLimit = z
   .min(1)
   .max(500)
   .optional()
-  .describe("Max cards (default 200); waiting first.");
+  .describe("Max cards (default 200).");
 
 const inboxList = defineOp({
   name: "inbox.list",
-  summary: "Unread Inbox, all kinds; waiting cards (role blocker) first.",
+  summary: "Unread Inbox, all kinds; waiting (role blocker) first.",
   kind: "read",
   input: z.strictObject({
     cleared: z.boolean().optional().describe("Include cleared."),

@@ -9,7 +9,7 @@ import { areaDisabled, visibleManifest } from "./areas.ts";
 import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { formatResult } from "./output.ts";
-import { zackLine } from "./rules.ts";
+import { sessionRule, zackLine } from "./rules.ts";
 import {
   errorText,
   groupedAddress,
@@ -55,7 +55,7 @@ export function createZackMcp(
     { name: "zack", version },
     {
       capabilities: { tools: subscribe ? { listChanged: true } : {} },
-      instructions: `${zackLine} Here: zack_prime with action "prime", since "last". ${mcpFieldInstructions}`,
+      instructions: `${zackLine} Here: zack_prime with action "prime", since "last". ${sessionRule} ${mcpFieldInstructions}`,
     },
   );
   const scopes =

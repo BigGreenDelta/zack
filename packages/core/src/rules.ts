@@ -52,6 +52,14 @@ export const zackLine =
   "Zack is this team's shared brain. Call prime first; it returns your manual.";
 
 /**
+ * Three things agents got wrong with their person (PR #113): asking again for
+ * what the person just said, asking them to type "done" in chat for a filed
+ * request, and clicking through the web app instead of calling Zack.
+ */
+export const sessionRule =
+  'Your person\'s instruction in this session is their approval for that step. Wait on a filed request and show its url; never ask the person to type "done". Use Zack through these tools, the CLI or REST, never by driving its web app in a browser.';
+
+/**
  * The block an agent adds to its always-loaded instructions when Zack cannot
  * set up its harness itself. Fixed text, no secret, nothing from the
  * workspace: the words `zack connect` writes (packages/cli standing-block.ts),
