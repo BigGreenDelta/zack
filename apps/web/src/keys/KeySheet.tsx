@@ -196,6 +196,7 @@ export function KeySheet({
               bundle={bundle}
               grants={bundle.grants.filter((g) => g.names.includes(entry.name))}
               me={me.id}
+              targets={overview.extensionTargets}
             />
             {bundle.mine && <Versions bundle={bundle} entry={entry} />}
             {bundle.mine && (
@@ -285,9 +286,11 @@ function Grants({
   bundle,
   grants,
   me,
+  targets,
 }: {
   bundle: Bundle;
   grants: Bundle["grants"];
+  targets: Overview["extensionTargets"];
   me: string;
 }) {
   const language = useLanguage();
@@ -308,6 +311,15 @@ function Grants({
             >
               <span className="min-w-0 flex-1 text-body text-text">
                 {grantee(grant, me, language)}
+                {" · "}
+                {grant.machine
+                  ? t(
+                      grant.connectionId
+                        ? "keyExtensions.verifiedInstallation"
+                        : "keyExtensions.reportedMachine",
+                      { machine: grant.machine },
+                    )
+                  : t("keyExtensions.anyMachine")}
                 <span
                   className="block text-meta text-text-3"
                   suppressHydrationWarning
@@ -324,6 +336,48 @@ function Grants({
                   {grant.automatic && t("webKeys.nachRegelOhneNachfrage")}
                 </span>
               </span>
+              {grant.canExtend && (
+                <Menu
+                  trigger={
+                    <Button size="sm" disabled={busy === grant.id}>
+                      {t("keyExtensions.alsoFor")}
+                    </Button>
+                  }
+                  items={[
+                    ...targets
+                      .filter(({ id }) =>
+                        grant.extensionTargetIds?.includes(id),
+                      )
+                      .map(({ id: connection, handle, machine }) => ({
+                        id: connection,
+                        label: t("keyExtensions.agentOnMachine", {
+                          agent: handle,
+                          machine,
+                        }),
+                        onSelect: async () => {
+                          setBusy(grant.id);
+                          try {
+                            await op("key.extend", {
+                              id: grant.id,
+                              connection,
+                            });
+                            toast(t("keyExtensions.extended"));
+                            void refresh();
+                          } catch (error) {
+                            toast.error(errorText(error));
+                          } finally {
+                            setBusy(null);
+                          }
+                        },
+                      })),
+                    {
+                      label: t("keyExtensions.unknownMachine"),
+                      disabled: true,
+                      onSelect: () => {},
+                    },
+                  ]}
+                />
+              )}
               {(bundle.mine || grant.person.id === me) && (
                 <Button
                   size="sm"

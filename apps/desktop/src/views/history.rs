@@ -28,6 +28,26 @@ fn describe(
     data: Option<&crate::api::Snapshot>,
     index: &[Task],
 ) -> Described {
+    if let Some(keys) = &event.keys {
+        use crate::i18n::messages;
+        let field = |key| keys.get(key).and_then(Value::as_str);
+        if let (Some(agent), Some(end)) = (field("handle"), field("until")) {
+            let machine = match field("machine") {
+                Some(machine) if keys.get("installation").and_then(Value::as_bool) == Some(false) => messages::key_extensions_reported_machine(machine),
+                Some(machine) => machine.into(),
+                None => messages::key_extensions_any_machine().into(),
+            };
+            let until = super::keys::until(end);
+            let text = if let Some(origin) = field("originId") {
+                messages::key_extensions_history_extended(agent, machine, origin, until)
+            } else {
+                let names: Vec<_> = keys.get("names").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(Value::as_str).collect();
+                messages::key_extensions_history_released(names.join(", "), messages::key_extensions_history_target(agent, machine), until)
+            };
+            return Described { text, detail: None, num: None };
+        }
+    }
     let row = match (&event.after, &event.before) {
         (Value::Object(_), _) => &event.after,
         (_, before) => before,
