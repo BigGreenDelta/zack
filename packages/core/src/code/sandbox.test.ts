@@ -247,3 +247,40 @@ it("does not count time spent waiting for a core as script time", async () => {
     wall.mockRestore();
   }
 });
+
+it("names the call that exists when a program calls one that does not", async () => {
+  const status = vi.fn(async () => ({ data: "closed" }));
+  const methods = [
+    { name: "task.status", kind: "write" as const, invoke: status },
+    {
+      name: "task.claim",
+      kind: "write" as const,
+      invoke: async () => ({ data: null }),
+    },
+  ];
+  const done = await executeCode(
+    'return await zack.task.done({ id: "Z-1", note: "test passes" })',
+    [provider(...methods)],
+  );
+  expect(done.error).toMatchObject({
+    code: "program",
+    message:
+      'zack.task.done is not an operation. Use zack.task.status({ id: "Z-12", status: "done", note: "<one line of proof>" }).',
+  });
+  expect(status).not.toHaveBeenCalled();
+  const other = await executeCode("return await zack.task.closeAll()", [
+    provider(...methods),
+  ]);
+  expect(other.error?.message).toBe(
+    "zack.task.closeAll is not an operation. zack.task has: status, claim.",
+  );
+  // Reading a registered name, or serializing the namespace, is unchanged.
+  expect(
+    (
+      await executeCode(
+        "return [typeof zack.task.status, JSON.stringify(zack.task)]",
+        [provider(...methods)],
+      )
+    ).result,
+  ).toEqual(["function", "{}"]);
+});

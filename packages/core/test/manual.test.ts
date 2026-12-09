@@ -179,14 +179,9 @@ describe("the manual", () => {
       if (!on.includes("time"))
         expect(manual).not.toMatch(/zack time\b(?!line)/);
       if (!on.includes("ideas")) expect(manual).not.toContain("zack idea");
-      // Recorded meetings are the owner's to accept, never an agent's to file.
-      if (on.includes("meetings")) {
-        expect(manual).toContain("its owner accepts what comes of it");
-        expect(manual).toContain("Other notes give one timeline entry");
-      } else {
-        expect(manual).not.toContain("huddle");
-        expect(manual).toContain("A meeting gives one timeline entry");
-      }
+      // No platform brings this person's meetings here: they are filed.
+      expect(manual).not.toContain("arrive by themselves");
+      expect(manual).toContain("A meeting gives one timeline entry");
     }
     // The core of the manual is checked, not skipped.
     for (const name of [
@@ -228,6 +223,21 @@ describe("the manual", () => {
       hasField: () => false,
     });
     expect(without).toContain("zack doc edit");
+    // Who the agent is, in the words a document would use.
+    expect(
+      renderManual({
+        ...base,
+        handle: "claude-code-nela",
+        name: "Takt",
+        has: () => true,
+        hasField: () => false,
+      }),
+    ).toMatch(
+      /^# Zack manual: you are Takt \(@claude-code-nela\), agent of Nela Flock · /,
+    );
+    expect(without).toMatch(
+      /^# Zack manual: you are @takt, agent of Nela Flock · /,
+    );
     expect(without).not.toContain("doc remember");
     const later = renderManual({
       ...base,
@@ -293,7 +303,9 @@ describe("the manual", () => {
 
   it("is given to agents in place of habits, and not to people", async () => {
     const brief = await primeAs(agent);
-    expect(brief.manual).toMatch(/^# Zack manual: @takt, agent of Nela Flock/);
+    expect(brief.manual).toMatch(
+      /^# Zack manual: you are @takt, agent of Nela Flock/,
+    );
     expect(brief).not.toHaveProperty("habits");
     expect(brief.writingRules).toBeDefined();
     expect(await primeAs(owner)).not.toHaveProperty("manual");
@@ -324,6 +336,46 @@ describe("the page Für Agenten", () => {
         ),
       );
     expect(pins).toHaveLength(1);
+  });
+
+  it("says a meeting arrives by itself only when this person's meetings do", async () => {
+    const filed = "A meeting gives one timeline entry";
+    const arrives =
+      "Your person's recorded Google Meets arrive by themselves for them to accept: file nothing from them. Any other meeting gives one timeline entry";
+    await setAreas(["wiki", "runner", "meetings"]);
+    try {
+      // Area on, nothing connected.
+      expect((await primeAs(agent)).manual).toContain(filed);
+      // Connected, but none of this person's meetings came through it.
+      await database.db.insert(schema.meetingConnection).values({
+        provider: "google",
+        config: {},
+        createdBy: owner.id,
+      });
+      expect((await primeAs(agent)).manual).toContain(filed);
+      // One of theirs arrived with text.
+      await database.db.insert(schema.meeting).values({
+        provider: "google",
+        externalId: "manual-1",
+        title: "Jour fixe",
+        startedAt: "2026-12-08T09:00:00Z",
+        endedAt: "2026-12-08T10:00:00Z",
+        participants: [],
+        ownerId: owner.id,
+        state: "ready",
+      });
+      const { manual = "" } = await primeAs(agent);
+      expect(manual).toContain(arrives);
+      expect(manual).not.toContain(filed);
+      expect(Buffer.byteLength(manual)).toBeLessThanOrEqual(manualBytes);
+      // Area off: the old rule, whatever is connected.
+      await setAreas(["wiki", "runner"]);
+      expect((await primeAs(agent)).manual).toContain(filed);
+    } finally {
+      await database.db.delete(schema.meeting);
+      await database.db.delete(schema.meetingConnection);
+      await setAreas(["wiki", "runner"]);
+    }
   });
 
   it("reaches every agent's next manual as the team's rules, with linked pages and who changed it", async () => {
@@ -502,7 +554,11 @@ describe("a scoped prime", () => {
 });
 
 describe("names for a per-turn hook", () => {
-  it("lists projects, people and pages the caller may read, only on request", async () => {
+  it("lists projects, people, other agents and pages the caller may read, only on request", async () => {
+    await callOp(context(), "agent.create", {
+      handle: "codex-nela",
+      name: "Feder",
+    });
     expect(await primeAs(agent)).not.toHaveProperty("names");
     const { names } = (await primeAs(agent, { names: true })) as {
       names: { name: string; kind: string; ref: string }[];
@@ -522,8 +578,15 @@ describe("names for a per-turn hook", () => {
       kind: "page",
       ref: "rechnungen",
     });
-    // Agents are not people; an area that is off names nothing.
+    // Another agent is named like a person, so a note that hands it work
+    // can be resolved; the caller itself is not in its own list.
+    expect(names).toContainEqual({
+      name: "Feder",
+      kind: "agent",
+      ref: "@codex-nela",
+    });
     expect(names.some(({ ref }) => ref === "@takt")).toBe(false);
+    // An area that is off names nothing.
     await setAreas(["runner"]);
     const off = (await primeAs(agent, { names: true })) as {
       names: { kind: string }[];

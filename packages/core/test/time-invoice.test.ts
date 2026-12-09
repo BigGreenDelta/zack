@@ -68,9 +68,11 @@ describe("the hand-off", () => {
       "2026-12-02T09:00:00+01:00",
       "2026-12-02T10:00:00+01:00",
     );
-    const { revision } = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei",
-    });
+    const { revision, client: kanzlei } = await callOp(
+      ctx(),
+      "time.invoice_draft",
+      { client: "Kanzlei" },
+    );
     await expect(
       callOp(ctx(), "time.invoice_handoff", {
         client: "Kanzlei",
@@ -95,9 +97,13 @@ describe("the hand-off", () => {
     const task = await callOp(ctx(mia), "task.get", {
       id: `Z-${first.claim?.num}`,
     });
-    // Only the text a person reads: ids and timestamps can contain "300" by chance.
+    // The text names the client and the period, never an id: a random id
+    // could look like a figure ("300" sits in about one UUID in 200).
     expect(`${task.title}\n${task.body}`).not.toMatch(/€|\d+,\d\d|300/);
-    expect(task.body).toContain("time.invoice_draft");
+    expect(kanzlei?.id).toBeTruthy();
+    expect(task.body).not.toContain(kanzlei?.id);
+    // The draft takes the name; below it returns what the hand-off holds.
+    expect(task.body).toContain('`time.invoice_draft` mit `client` "Kanzlei"');
 
     // Held: no edits, no new rate, no other invoice.
     await expect(

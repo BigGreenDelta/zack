@@ -189,7 +189,7 @@ fn counter(text: &str) -> El {
 /// Kind, banners, suggestions, Stand, agent notes and playbook (`DocMemoryTop`).
 pub fn top(state: &State, page: &Page) -> El {
     let m = &page.mem.data;
-    let mut out = col().key("wiki-memory").w_full().gap(12.0).pb(20.0).child(chips(m));
+    let mut out = col().key("wiki-memory").w_full().gap(12.0).pb(20.0).child(chips(page, m));
     if m.draft {
         out = out.child(
             row()
@@ -265,7 +265,7 @@ pub fn top(state: &State, page: &Page) -> El {
     out
 }
 
-fn chips(m: &Memory) -> El {
+fn chips(page: &Page, m: &Memory) -> El {
     let mut row_ = row().key("wiki-memory-chips").w_full().gap(8.0).center_y().flex_wrap().child(pill(memory::doc_kind_label(m.kind()), Tone::Plain));
     if let Some(entity) = m.entity_type.as_deref().filter(|e| !e.is_empty()) {
         row_ = row_.child(pill(entity, Tone::Plain));
@@ -296,6 +296,35 @@ fn chips(m: &Memory) -> El {
     }
     if let Some(aliases) = m.aliases.as_ref().filter(|a| !a.is_empty()) {
         row_ = row_.child(label(format!("Alias: {}", aliases.join(", ")), META, text_3()));
+    }
+    if m.fixed {
+        row_ = row_.child(pill("Fest: Agenten schlagen nur vor", Tone::Gold).key("wiki-fixed"));
+    }
+    if !m.draft {
+        // A person marks the page fixed: agents then only propose (`personApproves`).
+        let (caption, help) = if m.fixed {
+            ("Lösen", "Agenten ändern die Seite wieder selbst, mit Quelle.")
+        } else {
+            ("Festhalten", "Agenten schlagen Änderungen nur noch vor.")
+        };
+        row_ = row_.child(el().grow(1.0)).child(
+            row()
+                .key("wiki-fixed-toggle")
+                .role("button")
+                .label(caption)
+                .help(help)
+                .focusable(true)
+                .press_on_return()
+                .h(26.0)
+                .px(9.0)
+                .center_y()
+                .radius(999.0)
+                .hover_fill(fill_2())
+                .focus_ring(2.0, 2.0, strom().alpha(0.7))
+                .disabled(page.mem.busy.is_some())
+                .on_press_tx(|s: &mut State, tx: &mut Tx| s.memory_toggle_fixed(tx))
+                .child(label(caption, META, text_3())),
+        );
     }
     row_
 }
