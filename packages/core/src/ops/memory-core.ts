@@ -16,6 +16,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
+import { digestLineWaits } from "../inbox-cards.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
@@ -254,7 +255,7 @@ export function guardMemoryText(
 
 // ---- The one rule for writes into a page's published faces ----
 
-export type MemoryRoute = "direct" | "suggestion" | "draft";
+export type MemoryRoute = "direct" | "suggestion" | "draft" | "applied";
 
 /** Fields an agent may propose for a published page; anything else is human-only. */
 export const suggestableDocFields = new Set<string>([
@@ -268,10 +269,29 @@ export const suggestableDocFields = new Set<string>([
 ]);
 
 /**
+ * The team's page for agents. Its text is injected into every agent's
+ * session, so a person approves every change to it.
+ */
+// The same address as agentPageSlug (agent-page.ts imports this module).
+export const agentManualSlug = "fuer-agenten";
+
+/** A page whose every agent change waits for a person: fixed, or the page for agents. */
+export function personApproves(doc: Pick<Doc, "fixed" | "slug" | "aliases">) {
+  return (
+    doc.fixed ||
+    doc.slug === agentManualSlug ||
+    doc.aliases.includes(agentManualSlug)
+  );
+}
+
+/**
  * Decides how a write lands: humans write directly; an agent's new page is a
- * draft; an agent may edit its own unpublished draft; every other agent change
- * to a page is a suggestion for the page's owner. Fields that cannot be
- * suggested (owner, placement, archive, slug, aliases, review period) are
+ * draft; an agent may edit its own unpublished draft. An agent's change to a
+ * published page of its own person is applied at once and recorded for that
+ * person, who can take it back in one step (`applied`; agentMayApply);
+ * everywhere else, and on a fixed page, a playbook or the page for agents,
+ * it is a suggestion for the owner. Fields that cannot be suggested
+ * (owner, placement, archive, slug, aliases, review period, fixed) are
  * human-only on published pages, and ownership is human-only everywhere.
  * Every entry point that writes page text calls this.
  */
@@ -279,6 +299,7 @@ export function memoryWriteRoute(
   ctx: OpContext,
   doc: Doc | null,
   patch: Record<string, unknown> = {},
+  backed = false,
 ): MemoryRoute {
   if (ctx.actor.kind !== "agent") return "direct";
   if (patch.ownerId !== undefined)
@@ -293,7 +314,86 @@ export function memoryWriteRoute(
     forbidden(
       `Only a human can change ${humanOnly.join(", ")} of a published page. Ask the page owner, or propose text with doc.update.`,
     );
-  return "suggestion";
+  // A playbook's steps are a person's call, like a fixed page.
+  const playbook =
+    doc.kind === "playbook" ||
+    patch.playbook !== undefined ||
+    patch.kind !== undefined;
+  return backed && !personApproves(doc) && !playbook ? "applied" : "suggestion";
+}
+
+const rewritable = ["title", "standMd", "agentNotes", "bodyMd"] as const;
+
+/**
+ * An agent's change that is applied without a person must be made against
+ * the page as it is now: several agents writing one page must not overwrite
+ * each other. A rewrite against an older version is refused with the current
+ * text, so the agent merges and sends again; nothing is merged blindly.
+ * Verlauf entries are additions and never need this.
+ */
+export function requireCurrentPage(
+  doc: Doc,
+  patch: DocPatch,
+  expectedUpdatedAt: string | undefined,
+) {
+  const touched = rewritable.filter((key) => patch[key] !== undefined);
+  if (!touched.length || expectedUpdatedAt === doc.updatedAt) return;
+  const current = [
+    `updatedAt: ${doc.updatedAt}`,
+    ...touched.map(
+      (key) =>
+        `${key}: ${clip(doc[key], key === "bodyMd" ? 3000 : 2000) || "(leer)"}`,
+    ),
+  ].join("\n");
+  conflict(
+    `${expectedUpdatedAt ? "The page changed since you read it." : "Say which version you rewrote: pass expectedUpdatedAt."} Current page:\n${current}`,
+    "Merge your change into the current text and send it again with this updatedAt as expectedUpdatedAt.",
+  );
+}
+
+/**
+ * Records an agent's applied change for the page's owner: who, which page,
+ * which source, what changed, and the event that takes it back in one step
+ * (`history.revert`). The change is its own event, so taking it back never
+ * touches anything else. A record, never a card in the pile.
+ */
+export async function recordAppliedChange(
+  ctx: RunContext,
+  before: Doc,
+  after: Doc,
+  source: string,
+  options: { quote?: string | null } = {},
+) {
+  const fields = patchFields.filter(
+    (key) =>
+      JSON.stringify(before[key] ?? null) !==
+      JSON.stringify(after[key] ?? null),
+  );
+  const event = await ctx.audit.flush(
+    `@${ctx.actor.handle} changed ${after.slug}.`,
+    undefined,
+    { entity: "doc", id: after.id },
+  );
+  const recipientId = await docEffectiveOwnerId(ctx, after);
+  if (recipientId === ctx.actor.id) return;
+  await ctx.audit.insert("inbox_item", {
+    actorId: recipientId,
+    kind: "doc_change",
+    title: `@${ctx.actor.handle} hat „${after.title}“ geändert`,
+    meta: {
+      doc: after.slug,
+      docTitle: after.title,
+      agent: ctx.actor.handle,
+      agentId: ctx.actor.id,
+      source,
+      fields,
+      eventId: event?.id ?? null,
+      ...(fields.includes("standMd")
+        ? { before: clip(before.standMd, 400), after: clip(after.standMd, 400) }
+        : {}),
+      ...(options.quote ? { quote: clip(options.quote, 500) } : {}),
+    },
+  });
 }
 
 /** Pages or suggestions this agent has created since midnight in Berlin. */
@@ -316,7 +416,24 @@ async function agentDailyCount(ctx: OpContext, kind: "page" | "suggestion") {
               gte(s.docSuggestion.createdAt, since),
             ),
           );
-  return total;
+  if (kind === "page") return total;
+  // Changes applied at once count against the same cap as suggestions,
+  // counted from what was committed to a published page, not from records.
+  const [{ applied }] = await ctx.db
+    .select({ applied: count() })
+    .from(s.event)
+    .where(
+      and(
+        eq(s.event.actorId, ctx.actor.id),
+        eq(s.event.entity, "doc"),
+        isNull(s.event.revertsId),
+        gte(s.event.at, since),
+        sql`${s.event.before}->>'draft' = 'false'`,
+        sql`${s.event.after}->>'draft' = 'false'`,
+        sql`${s.event.before}->>'updatedAt' is distinct from ${s.event.after}->>'updatedAt'`,
+      ),
+    );
+  return total + applied;
 }
 
 /**
@@ -360,24 +477,47 @@ export async function checkAgentDailyLimit(
   }
 }
 
+/**
+ * The person a page belongs to: its owner, or for a page owned by an agent
+ * that agent's person; without an owner its human creator or the creating
+ * agent's person; else the workspace owner. Never an agent.
+ */
 export async function docEffectiveOwnerId(
   ctx: OpContext,
   doc: Pick<Doc, "ownerId" | "createdBy">,
 ): Promise<string> {
-  if (doc.ownerId) return doc.ownerId;
-  const [creator] = await ctx.db
-    .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
-    .from(s.actor)
-    .where(eq(s.actor.id, doc.createdBy))
-    .limit(1);
-  if (creator?.kind === "human") return creator.id;
-  if (creator?.ownerId) return creator.ownerId;
+  for (const id of [doc.ownerId, doc.createdBy]) {
+    if (!id) continue;
+    const [row] = await ctx.db
+      .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
+      .from(s.actor)
+      .where(eq(s.actor.id, id))
+      .limit(1);
+    if (row?.kind === "human") return row.id;
+    if (row?.ownerId) return row.ownerId;
+  }
   const [workspaceOwner] = await ctx.db
     .select({ id: s.actor.id })
     .from(s.actor)
     .where(and(eq(s.actor.role, "owner"), eq(s.actor.kind, "human")))
     .limit(1);
   return workspaceOwner?.id ?? doc.createdBy;
+}
+
+/**
+ * Whether an agent's change to this published page applies without a
+ * person: the page belongs to the agent's own person. A fixed page, a
+ * playbook and the page for agents still wait (memoryWriteRoute).
+ */
+export async function agentMayApply(
+  ctx: OpContext,
+  doc: Pick<Doc, "ownerId" | "createdBy">,
+) {
+  return Boolean(
+    ctx.actor.kind === "agent" &&
+      ctx.actor.ownerId &&
+      (await docEffectiveOwnerId(ctx, doc)) === ctx.actor.ownerId,
+  );
 }
 
 export type DocPatch = {
@@ -469,7 +609,11 @@ export async function createDocSuggestion(
   doc: Doc,
   patch: DocPatch,
   reason?: string | null,
-  options: { importId?: string; mergeDocId?: string } = {},
+  options: {
+    importId?: string;
+    mergeDocId?: string;
+    correction?: s.DocCorrection;
+  } = {},
 ) {
   const settings = await getMemorySettings(ctx);
   await checkAgentDailyLimit(ctx, "suggestion", settings);
@@ -496,6 +640,7 @@ export async function createDocSuggestion(
     base,
     reason: reason?.trim() || null,
     importId: options.importId ?? null,
+    correction: options.correction ?? null,
   });
   const [recipient] = await ctx.db
     .select({ handle: s.actor.handle })
@@ -550,6 +695,23 @@ export async function resolveDocSuggestion(
       conflict("A suggestion cannot clear the title.");
     if (fields.includes("bodyMd")) values.bodyMd = suggestion.bodyMd ?? "";
     if (fields.includes("kind") && !suggestion.kind) values.kind = "note";
+    // A correction from the source check enters the Verlauf once a person
+    // accepts it, with its quote, and backs the new Stand.
+    if (suggestion.correction) {
+      const entry = await ctx.audit.insert("doc_entry", {
+        docId: doc.id,
+        at: now,
+        kind: "correction",
+        text: suggestion.correction.reason,
+        source: suggestion.correction.label,
+        sourceRef: suggestion.correction.ref,
+        quote: suggestion.correction.quote,
+        actorId: suggestion.authorId,
+        reviewedBy: ctx.actor.id,
+        reviewedAt: now,
+      });
+      values.standSources = [...new Set([...doc.standSources, entry.id])];
+    }
     const updated = await ctx.audit.update("doc", doc, {
       ...values,
       ...(fields.includes("standMd")
@@ -1760,7 +1922,7 @@ export async function markDigestLineResolved(
       .update(s.memoryDigest)
       .set({ lines })
       .where(eq(s.memoryDigest.id, digest.id));
-    if (lines.every((line) => line.resolved || line.kind === "more"))
+    if (!lines.some(digestLineWaits))
       await ctx.audit.update("inbox_item", inbox, {
         clearedAt: stamp(ctx),
         action: "resolved",
