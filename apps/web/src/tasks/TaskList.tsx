@@ -262,9 +262,8 @@ export function TaskList({
     const next = step(delta);
     if (!next) return;
     setSelectedNum(next.num);
-    if (onMoveSide)
-      navigationFocus.current = focusRow(next.num) ? undefined : next.num;
-    else reveal(next.num);
+    navigationFocus.current = focusRow(next.num) ? undefined : next.num;
+    if (navigationFocus.current !== undefined) reveal(next.num);
   };
 
   // With the panel open, J/K show the next task in it. Replacing `?t=` keeps
@@ -436,6 +435,7 @@ export function TaskList({
         )}
         onOpen={onOpen}
         onCheck={onCheck}
+        onBacklog={actions.toBacklog}
         onExtend={
           item.task.status === "backlog" && !item.task.dueOn
             ? (task) => void actions.extend(task)

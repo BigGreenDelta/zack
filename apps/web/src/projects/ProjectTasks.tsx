@@ -355,7 +355,19 @@ function ProductTaskSides({
               aria-labelledby={narrow ? `${tabId}-${side}` : undefined}
               aria-label={narrow ? undefined : label[side]}
               tabIndex={-1}
-              onPointerDown={() => setActive(side)}
+              onPointerDown={(event) => {
+                if (
+                  (event.button === 1 ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey) &&
+                  (event.target as Element).closest("a[href]")
+                ) {
+                  event.preventDefault();
+                  return;
+                }
+                setActive(side);
+              }}
               onFocus={() => setActive(side)}
               className={cx(
                 "min-w-0 rounded-card transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
