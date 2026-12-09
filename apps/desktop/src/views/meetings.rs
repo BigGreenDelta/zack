@@ -11,7 +11,8 @@
 //!
 //! [`review`] is the one place proposals are reviewed, on the Inbox card and on the meeting
 //! page alike: the wording the team will read, editable, the quote it rests on underneath, and
-//! "Annehmen" / "Alle annehmen" sending exactly the proposals shown with the wording as shown.
+//! messages::desktop_meetings_accept() / messages::desktop_meetings_accept_all() sending exactly the proposals shown with the wording as shown.
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
@@ -53,9 +54,9 @@ pub struct Meetings {
     pub one: Option<Result<Meeting>>,
     /// Typed wording by proposal id, for the page and the opened Inbox card.
     pub drafts: HashMap<String, Draft>,
-    /// "Mit dem Team teilen" asked; the next press shares for good.
+    /// messages::desktop_meetings_share() asked; the next press shares for good.
     pub sharing: bool,
-    /// A list row whose "Löschen" was pressed once.
+    /// A list row whose messages::desktop_meetings_delete() was pressed once.
     pub deleting: Option<String>,
     pub connect: Option<Connect>,
     pub filing: bool,
@@ -101,82 +102,92 @@ pub fn wording(shown: &[&Proposal], drafts: &HashMap<String, Draft>) -> Vec<Word
         .collect()
 }
 
-/// The setup steps for people, read from the same guide the agent playbook lives in (as the
-/// web's `setupSteps` does), so the two never drift apart.
+/// Person-facing setup steps for the same flow as the agent guide.
 pub fn setup_steps(platform: &str) -> Vec<String> {
-    const GUIDE: &str = include_str!("../../../../docs/integrations/meetings-setup.md");
-    let Some(section) = GUIDE.split("\n## ").find(|part| part.starts_with(platform)) else { return Vec::new() };
-    section
-        .split("\n\n")
-        .filter_map(|paragraph| paragraph.trim().strip_prefix("**Du:** "))
-        .map(|step| step.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect()
+    let steps: &[fn() -> &'static str] = match platform {
+        "Google Workspace" => &[ // i18n-ignore: setup guide section identifier
+            messages::desktop_meetings_google_setup_project,
+            messages::desktop_meetings_google_setup_apis,
+            messages::desktop_meetings_google_setup_account,
+            messages::desktop_meetings_google_setup_scopes,
+            messages::desktop_meetings_google_setup_capture,
+            messages::desktop_meetings_google_setup_zack,
+        ],
+        "Slack huddles" => &[ // i18n-ignore: setup guide section identifier
+            messages::desktop_meetings_slack_setup_manifest,
+            messages::desktop_meetings_slack_setup_reinstall,
+            messages::desktop_meetings_slack_setup_enable,
+            messages::desktop_meetings_slack_setup_invite,
+        ],
+        _ => &[],
+    };
+    steps.iter().map(|message| message().to_owned()).collect()
 }
-
-const WEEKDAYS_SHORT: [&str; 7] = ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."];
-const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-const MONTHS_SHORT: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
 
 fn local(at: &str) -> Option<DateTime<Local>> {
     crate::api::parse_time(at).map(|t| t.with_timezone(&Local))
 }
 
-/// "Di., 8. Dez., 10:00", as the web's `when`.
+/// A short local date and time, as the web's `when`.
 pub fn when(at: &str) -> String {
-    local(at).map_or_else(String::new, |t| {
-        format!(
-            "{}, {}. {}, {}",
-            WEEKDAYS_SHORT[t.weekday().num_days_from_monday() as usize],
-            t.day(),
-            MONTHS_SHORT[t.month0() as usize],
-            t.format("%H:%M")
-        )
+    local(at).map_or_else(String::new, |time| {
+        let weekday = crate::i18n::short_weekday(time.weekday().num_days_from_monday() as usize);
+        let month = if time.month() == 9 { messages::desktop_asse_september_short() } else { crate::i18n::short_month(time.month()) };
+        messages::desktop_meetings_date_time(time.format("%H:%M"), time.day(), month, weekday)
     })
 }
 
-/// "Mittwoch, 9.12." for the card's "Meeting vom …".
 pub fn weekday_day(at: &str) -> String {
-    local(at).map_or_else(String::new, |t| {
-        format!("{}, {}.{}.", WEEKDAYS[t.weekday().num_days_from_monday() as usize], t.day(), t.month())
+    local(at).map_or_else(String::new, |time| {
+        let date = super::formatted_due_date(time.date_naive());
+        format!("{}, {date}", crate::i18n::full_weekday(time.weekday()))
     })
 }
 
-/// "2026-12-08" as "8.12.2026".
 fn day(date: &str) -> String {
-    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_or_else(|_| date.to_string(), |d| format!("{}.{}.{}", d.day(), d.month(), d.year()))
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_or_else(
+        |_| date.to_string(),
+        |date| {
+            let pattern = match crate::i18n::lang() {
+                crate::i18n::Lang::En => "%-d/%-m/%Y",
+                crate::i18n::Lang::De => "%-d.%-m.%Y",
+            };
+            date.format(pattern).to_string()
+        },
+    )
 }
 
 pub fn provider_name(provider: &str) -> &'static str {
     match provider {
-        "google" => "Google Meet",
-        "slack" => "Slack-Huddle",
-        _ => "Hinzugefügt",
+        "google" => messages::desktop_meetings_google_meet(),
+        "slack" => messages::desktop_meetings_slack_huddle(),
+        _ => messages::desktop_meetings_added(),
     }
 }
 
 fn state_label(state: &str) -> &str {
     match state {
-        "waiting" => "wartet auf Text",
-        "asking" => "Rückfrage",
-        "processing" => "wird gelesen",
-        "agent" => "wartet auf Auswertung",
+        "waiting" => messages::desktop_meetings_pending_transcript(),
+        "asking" => messages::desktop_meetings_question(),
+        "processing" => messages::desktop_meetings_reading(),
+        "agent" => messages::desktop_meetings_pending_analysis(),
         "ready" => "fertig",
-        "skipped" => "übersprungen",
-        "empty" => "ohne Text",
+        "skipped" => messages::desktop_meetings_skipped(),
+        "empty" => messages::desktop_meetings_no_text(),
         other => other,
     }
 }
 
 fn status_label(status: &str) -> &str {
     match status {
-        "draft" => "Vorschlag",
-        "backlog" => "Backlog",
-        "todo" => "Offen",
-        "doing" => "In Arbeit",
-        "review" => "Prüfen",
-        "blocked" => "Blockiert",
-        "done" => "Erledigt",
-        "trash" => "Verworfen",
+        "draft" => messages::desktop_meetings_suggestion(),
+        "backlog" => messages::labels_status_backlog(),
+        "todo" => messages::desktop_meetings_open(),
+        "doing" => messages::labels_status_doing(),
+        "review" => messages::desktop_meetings_review(),
+        "blocked" => messages::desktop_meetings_blocked(),
+        "done" => messages::labels_status_done(),
+        "trash" => messages::desktop_meetings_discarded(),
         other => other,
     }
 }
@@ -199,7 +210,7 @@ impl State {
     pub fn meetings_loaded(&mut self, page: MeetingsPage, result: Result<Loaded>) {
         let result = result.and_then(|loaded| match loaded {
             Loaded::Meetings(data) => Ok(data),
-            _ => Err(crate::api::ApiError::local("Unerwartete Antwort.")),
+            _ => Err(crate::api::ApiError::local(messages::desktop_meetings_unexpected_response())),
         });
         match (page, result) {
             (MeetingsPage::Status, Ok(MeetingsData::Status(status))) => self.meetings.status = Some(Ok(*status)),
@@ -293,7 +304,7 @@ impl State {
         self.submit(Edit::Meetings(edit), Submitted::Meetings(action), tx);
     }
 
-    /// "Annehmen" or "Verwerfen" for exactly the proposals shown (`ids`), with the wording as
+    /// messages::desktop_meetings_accept() or messages::desktop_meetings_discard() for exactly the proposals shown (`ids`), with the wording as
     /// shown. From a card the write is `Card`, so the Inbox redraws from the refresh.
     pub fn decide_meeting(&mut self, id: &str, accept: bool, ids: &[String], tx: &mut Tx) {
         let Some(meeting) = self.meeting_shown(id) else { return };
@@ -374,7 +385,7 @@ impl State {
     fn open_setup_guide(&mut self, tx: &mut Tx) {
         match self.origin() {
             Some(origin) => self.open_url(&format!("{origin}/meetings-setup.md"), tx),
-            None => self.error = Some("Kein Zack-Server eingestellt.".into()),
+            None => self.error = Some(messages::desktop_meetings_no_server().into()),
         }
     }
 }
@@ -397,17 +408,17 @@ pub struct Seen {
 fn eyebrow(proposal: &Proposal) -> String {
     let p = &proposal.proposed;
     let kind = match proposal.kind.as_str() {
-        "task" => "Aufgabe",
-        "update" => "Notiz zu einer Aufgabe",
-        "decision" => "Entscheidung",
-        _ => "Vorschlag",
+        "task" => messages::desktop_meetings_task(),
+        "update" => messages::desktop_meetings_task_note(),
+        "decision" => messages::desktop_meetings_decision(),
+        _ => messages::desktop_meetings_suggestion(),
     };
     let details: Vec<String> = [
         p.task.filter(|_| proposal.kind == "update").map(|n| format!("Z-{n}")),
         p.assignee.as_ref().map(|a| format!("@{a}")),
         p.project.clone(),
-        p.due_on.as_ref().map(|d| format!("bis {d}")),
-        p.decided_on.as_ref().map(|d| format!("entschieden am {}", day(d))),
+        p.due_on.as_ref().map(|d| messages::desktop_meetings_due_on(d)),
+        p.decided_on.as_ref().map(|d| messages::desktop_meetings_decided_on(day(d))),
     ]
     .into_iter()
     .flatten()
@@ -448,9 +459,9 @@ fn seen_whole(proposals: &[&Proposal], seen: Seen) -> bool {
 }
 
 /// The proposals of meeting `id`, each with the wording the team will read (editable when the
-/// person decides them), the quote it rests on and its own "Verwerfen" / "Annehmen" under it;
-/// under a list of several, "Alle verwerfen" and, only where the whole list is seen at once
-/// (`seen`, from its first word to its last without scrolling), "Alle annehmen" for exactly the
+/// person decides them), the quote it rests on and its own messages::desktop_meetings_discard() / messages::desktop_meetings_accept() under it;
+/// under a list of several, messages::desktop_meetings_discard_all() and, only where the whole list is seen at once
+/// (`seen`, from its first word to its last without scrolling), messages::desktop_meetings_accept_all() for exactly the
 /// ones listed. An accept never sits where the text it accepts is not all in view.
 pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, seen: Option<Seen>) -> El {
     let busy = state.pending.is_some();
@@ -467,7 +478,7 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
             Some(draft) => {
                 if proposal.kind != "update" {
                     let pid = proposal.id.clone();
-                    let caption = if proposal.kind == "task" { "Titel für das Team" } else { "Entscheidung, wie das Team sie liest" };
+                    let caption = if proposal.kind == "task" { messages::desktop_meetings_team_title() } else { messages::desktop_meetings_decision_for_team() };
                     entry = entry.child(
                         input(&draft.title, &format!("proposal-title-{}", proposal.id), caption, caption)
                             .on_edit(move |s: &mut State| &mut s.meetings.drafts.entry(pid.clone()).or_default().title)
@@ -476,7 +487,7 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
                 }
                 if proposal.kind != "decision" {
                     let pid = proposal.id.clone();
-                    let caption = if proposal.kind == "task" { "Text für das Team" } else { "Notiz für das Team" };
+                    let caption = if proposal.kind == "task" { messages::desktop_meetings_team_text() } else { messages::desktop_meetings_team_note() };
                     entry = entry.child(
                         well(
                             text_input(&draft.body, BODY)
@@ -510,10 +521,10 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
             let (mid2, pid2) = (mid.clone(), pid.clone());
             entry = entry.child(
                 row().w_full().gap(8.0).justify_end()
-                    .child(ghost(&format!("proposal-discard-{}", proposal.id), "Verwerfen", None, move |s, tx| {
+                    .child(ghost(&format!("proposal-discard-{}", proposal.id), messages::desktop_meetings_discard(), None, move |s, tx| {
                         s.decide_meeting(&mid, false, std::slice::from_ref(&pid), tx)
                     }).disabled(busy))
-                    .child(ghost(&format!("proposal-accept-{}", proposal.id), "Annehmen", Some(&icons::CHECK), move |s, tx| {
+                    .child(ghost(&format!("proposal-accept-{}", proposal.id), messages::desktop_meetings_accept(), Some(&icons::CHECK), move |s, tx| {
                         s.decide_meeting(&mid2, true, std::slice::from_ref(&pid2), tx)
                     }).disabled(busy)),
             );
@@ -528,9 +539,9 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
         let ids: Vec<String> = proposals.iter().map(|p| p.id.clone()).collect();
         let (mid, mid2, ids2) = (id.to_string(), id.to_string(), ids.clone());
         let mut buttons = row().w_full().gap(8.0).justify_end().pt(4.0)
-            .child(ghost("proposals-discard-all", "Alle verwerfen", None, move |s, tx| s.decide_meeting(&mid, false, &ids, tx)).disabled(busy));
+            .child(ghost("proposals-discard-all", messages::desktop_meetings_discard_all(), None, move |s, tx| s.decide_meeting(&mid, false, &ids, tx)).disabled(busy));
         if whole {
-            buttons = buttons.child(ghost("proposals-accept-all", "Alle annehmen", Some(&icons::CHECK), move |s, tx| s.decide_meeting(&mid2, true, &ids2, tx)).disabled(busy));
+            buttons = buttons.child(ghost("proposals-accept-all", messages::desktop_meetings_accept_all(), Some(&icons::CHECK), move |s, tx| s.decide_meeting(&mid2, true, &ids2, tx)).disabled(busy));
         }
         out = out.child(buttons);
     }
@@ -577,10 +588,10 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
     let status = task.status.clone().unwrap_or_else(|| if task.done { "done".into() } else { "todo".into() });
     let mut meta = Vec::new();
     if assignee {
-        meta.push(task.assignee.as_ref().map_or("noch niemand".to_string(), |a| format!("@{a}")));
+        meta.push(task.assignee.as_ref().map_or(messages::desktop_meetings_unassigned().to_string(), |a| format!("@{a}")));
     }
     if let Some(due) = &task.due_on {
-        meta.push(format!("bis {due}"));
+        meta.push(messages::desktop_meetings_due(due));
     }
     meta.push(format!("Z-{num}"));
     row().key(format!("meeting-task-{num}")).role("button").label(&task.title).focusable(true).press_on_return()
@@ -612,42 +623,42 @@ fn list_page(state: &State) -> El {
         body = body.child(error_line(error));
     }
     match &state.meetings.status {
-        None => body = body.child(label("Meetings werden geladen …", META, text_2()).key("meetings-loading").px(4.0)),
-        Some(Err(_)) => body = body.child(label("Meetings konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).key("meetings-error").role("alert").wrap()),
+        None => body = body.child(label(messages::desktop_meetings_meetings_loading(), META, text_2()).key("meetings-loading").px(4.0)),
+        Some(Err(_)) => body = body.child(label(messages::desktop_meetings_meetings_failed(), BODY, text_2()).key("meetings-error").role("alert").wrap()),
         Some(Ok(status)) => {
             let mut sources = col().w_full().gap(10.0);
             for platform in &status.platforms {
                 sources = sources.child(if platform.provider == "google" { google_tile(state, platform, owner) } else { slack_tile(state, platform, owner) });
             }
-            body = body.child(section("meetings-sources", "Verbunden", None, sources));
+            body = body.child(section("meetings-sources", messages::desktop_meetings_connected(), None, sources));
             body = body.child(rules(state, status, owner));
             body = body.child(model(status));
         }
     }
     let mut recent = col().w_full();
     match &state.meetings.list {
-        Some(Ok(rows)) if rows.is_empty() => recent = recent.child(label("Noch keine Meetings.", BODY, text_3()).px(8.0).py(6.0)),
+        Some(Ok(rows)) if rows.is_empty() => recent = recent.child(label(messages::desktop_meetings_no_meetings(), BODY, text_3()).px(8.0).py(6.0)),
         Some(Ok(rows)) => {
             for row in rows {
                 recent = recent.child(recent_row(state, row));
             }
         }
-        Some(Err(_)) => recent = recent.child(label("Die Liste konnte nicht geladen werden.", BODY, text_2()).role("alert")),
+        Some(Err(_)) => recent = recent.child(label(messages::desktop_meetings_list_failed(), BODY, text_2()).role("alert")),
         None => {}
     }
     body = body.child(section(
         "meetings-recent",
-        "Letzte Meetings",
-        Some("Eins-zu-eins-Meetings siehst nur du und die andere Person."),
+        messages::desktop_meetings_recent_meetings(),
+        Some(messages::desktop_meetings_one_to_one_visibility()),
         tile(recent.w_full().px(6.0).py(6.0).radius(18.0)),
     ));
     let right = row().gap(8.0).center_y()
-        .child(ghost("meetings-add", "Transkript hinzufügen", Some(&icons::PLUS), |s, tx| s.open_transcripts(tx)))
+        .child(ghost("meetings-add", messages::desktop_meetings_add_transcript(), Some(&icons::PLUS), |s, tx| s.open_transcripts(tx)))
         .child(browser_button());
     col().w_full().grow(1.0).min_h(0.0)
-        .child(header("Meetings", Some("Google Meet und Slack-Huddles kommen von selbst an.".into()), Some(right)))
+        .child(header(messages::settings_meetings(), Some(messages::desktop_meetings_automatic_imports().into()), Some(right)))
         // The promise in full, never cut off: the header's line is a single one.
-        .child(label("Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus.", BODY, text_2())
+        .child(label(messages::desktop_meetings_privacy_explanation(), BODY, text_2())
             .key("meetings-promise").wrap().px(4.0).pb(12.0))
         .child(body)
 }
@@ -657,11 +668,11 @@ fn sentence(platform: &Platform) -> String {
         return problem.clone();
     }
     if !platform.connected {
-        return "Nicht verbunden.".into();
+        return messages::desktop_meetings_disconnected().into();
     }
     match &platform.last_meeting_at {
-        None => "Verbunden. Noch kein Meeting angekommen.".into(),
-        Some(at) => format!("Verbunden. Zuletzt angekommen: {} · {} Meetings.", when(at), platform.meetings),
+        None => messages::desktop_meetings_connected_no_meetings().into(),
+        Some(at) => messages::desktop_meetings_connected_last_meeting(platform.meetings, when(at)),
     }
 }
 
@@ -681,41 +692,41 @@ fn google_tile(state: &State, platform: &Platform, owner: bool) -> El {
     match (&state.meetings.connect, owner) {
         (Some(form), true) => {
             let mut steps = col().w_full().gap(4.0);
-            for (index, step) in setup_steps("Google Workspace").iter().enumerate() {
+            for (index, step) in setup_steps("Google Workspace").iter().enumerate() { // i18n-ignore: setup guide section identifier
                 steps = steps.child(label(format!("{}. {step}", index + 1), META, text_2()).wrap());
             }
             let ready = !form.admin.text.trim().is_empty() && !form.key.text.trim().is_empty();
             tile_body = tile_body
                 .child(steps)
                 .child(row().w_full().gap(8.0).center_y().flex_wrap()
-                    .child(label("Ein Agent mit Browser kann das übernehmen: gib ihm den Leitfaden", META, text_2()))
-                    .child(ghost("meetings-guide", "Meetings einrichten", Some(&icons::EXTERNAL), |s, tx| s.open_setup_guide(tx))))
-                .child(input(&form.admin, "meetings-admin", "E-Mail eines Workspace-Admins", "E-Mail eines Workspace-Admins")
+                    .child(label(messages::desktop_meetings_agent_guide(), META, text_2()))
+                    .child(ghost("meetings-guide", messages::desktop_meetings_setup(), Some(&icons::EXTERNAL), |s, tx| s.open_setup_guide(tx))))
+                .child(input(&form.admin, "meetings-admin", messages::desktop_meetings_admin_email(), messages::desktop_meetings_admin_email())
                     .on_edit(|s: &mut State| &mut s.meetings.connect.get_or_insert_with(Connect::default).admin))
                 .child(col().w_full().gap(4.0)
-                    .child(well(text_input(&form.key, MONO).key("meetings-key").label("Schlüsseldatei (JSON)")
+                    .child(well(text_input(&form.key, MONO).key("meetings-key").label(messages::desktop_meetings_key_file())
                         .single_line().secure().w_full().h(40.0).px(12.0).py(9.0).radius(12.0).color(text_1())
                         .max_len(crate::text_limits::CREDENTIAL)
                         .on_edit(|s: &mut State| &mut s.meetings.connect.get_or_insert_with(Connect::default).key)
                         .on_submit(|s: &mut State, tx| s.connect_google(tx)))
-                        .placeholder("Inhalt der JSON-Datei einfügen", text_3()))
-                    .child(label("Wird verschlüsselt gespeichert und nie wieder angezeigt.", META, text_3())))
+                        .placeholder(messages::desktop_meetings_json_placeholder(), text_3()))
+                    .child(label(messages::desktop_meetings_key_privacy(), META, text_3())))
                 .children(form.error.as_deref().map(error_line))
                 .child(row().w_full().gap(8.0).justify_end()
-                    .child(ghost("meetings-connect-cancel", "Abbrechen", None, |s, _| s.meetings.connect = None))
-                    .child(ghost("meetings-connect-save", if busy { "Prüft …" } else { "Verbinden" }, None, |s, tx| s.connect_google(tx))
+                    .child(ghost("meetings-connect-cancel", messages::desktop_meetings_cancel(), None, |s, _| s.meetings.connect = None))
+                    .child(ghost("meetings-connect-save", if busy { messages::desktop_meetings_reviewing() } else { messages::desktop_meetings_connect() }, None, |s, tx| s.connect_google(tx))
                         .disabled(busy || !ready)));
         }
         (None, true) => {
             let mut buttons = row().w_full().gap(8.0).flex_wrap()
-                .child(ghost("meetings-google-connect", if platform.connected { "Schlüssel ersetzen" } else { "Verbinden" }, None, |s, tx| {
+                .child(ghost("meetings-google-connect", if platform.connected { messages::desktop_meetings_replace_key() } else { messages::desktop_meetings_connect() }, None, |s, tx| {
                     s.meetings.connect = Some(Connect::default());
                     tx.focus("meetings-admin", true);
                 }));
             if platform.connected {
                 buttons = buttons
-                    .child(ghost("meetings-sync", "Jetzt abrufen", None, |s, tx| s.meeting_submit(MeetingEdit::Sync, Action::Write, tx)).disabled(busy))
-                    .child(ghost("meetings-google-disconnect", "Trennen", None, |s, tx| {
+                    .child(ghost("meetings-sync", messages::desktop_meetings_sync_now(), None, |s, tx| s.meeting_submit(MeetingEdit::Sync, Action::Write, tx)).disabled(busy))
+                    .child(ghost("meetings-google-disconnect", messages::desktop_meetings_disconnect(), None, |s, tx| {
                         s.meeting_submit(MeetingEdit::Disconnect { provider: "google".into() }, Action::Write, tx)
                     }).disabled(busy));
             }
@@ -730,10 +741,10 @@ fn slack_tile(state: &State, platform: &Platform, owner: bool) -> El {
     let connected = platform.connected;
     let mut tile_body = col().key("meetings-slack").gap(12.0).child(platform_head(platform));
     if !connected {
-        tile_body = tile_body.child(label("Liest die KI-Notizen von Huddles in Kanälen, in denen Zack ist. Notizen aus einem DM-Huddle teilst du mit Zack per DM.", META, text_2()).wrap());
+        tile_body = tile_body.child(label(messages::desktop_meetings_slack_import_hint(), META, text_2()).wrap());
     }
     if owner {
-        tile_body = tile_body.child(row().child(ghost("meetings-slack-toggle", if connected { "Ausschalten" } else { "Einschalten" }, None, move |s, tx| {
+        tile_body = tile_body.child(row().child(ghost("meetings-slack-toggle", if connected { messages::settings_turn_off() } else { messages::desktop_meetings_enable() }, None, move |s, tx| {
             let edit = if connected {
                 MeetingEdit::Disconnect { provider: "slack".into() }
             } else {
@@ -771,36 +782,36 @@ fn rules(state: &State, status: &Status, owner: bool) -> El {
                 .child(label(hint, META, text_2()).wrap()))
             .child(chips)
     };
-    let rule_choices = || meetings::RULES.iter().map(|(v, t)| (v.to_string(), t.to_string())).collect::<Vec<_>>();
+    let rule_choices = || meetings::rules().iter().map(|(v, t)| (v.to_string(), t.to_string())).collect::<Vec<_>>();
     let rows = col().w_full()
-        .child(choice_row("meetings-external", "Mit Externen", "Kunden oder Gäste waren dabei.", &settings.external_rule, rule_choices(),
+        .child(choice_row("meetings-external", messages::desktop_meetings_with_guests(), messages::desktop_meetings_external_guests(), &settings.external_rule, rule_choices(),
             |rule| MeetingEdit::Settings { external_rule: Some(rule), private_rule: None, transcript_days: None }))
-        .child(choice_row("meetings-private", "Privat markiert", "Im Kalender als privat markiert.", &settings.private_rule, rule_choices(),
+        .child(choice_row("meetings-private", messages::desktop_meetings_marked_private(), messages::desktop_meetings_private_on_calendar(), &settings.private_rule, rule_choices(),
             |rule| MeetingEdit::Settings { external_rule: None, private_rule: Some(rule), transcript_days: None }))
-        .child(choice_row("meetings-retention", "Transkripte behalten", "Danach löscht Zack den Rohtext; Aufgaben und Entscheidungen bleiben.",
+        .child(choice_row("meetings-retention", messages::desktop_meetings_retention(), messages::desktop_meetings_retention_hint(),
             &settings.transcript_days.to_string(),
-            meetings::RETENTION.iter().map(|d| (d.to_string(), format!("{d} Tage"))).collect(),
+            meetings::RETENTION.iter().map(|d| (d.to_string(), messages::desktop_meetings_retention_days(d))).collect(),
             |days| MeetingEdit::Settings { external_rule: None, private_rule: None, transcript_days: days.parse().ok() }));
     section(
         "meetings-rules",
-        "Regeln",
-        Some(if owner { "Gilt für alle. Nur Owner können sie ändern." } else { "Gilt für alle. Owner können sie ändern." }),
+        messages::desktop_meetings_rules_title(),
+        Some(if owner { messages::desktop_meetings_owner_rules_only() } else { messages::desktop_meetings_owner_settings_only() }),
         card(rows.px(2.0)),
     )
 }
 
 fn model(status: &Status) -> El {
     let model = &status.model;
-    let jobs: Vec<&str> = model.jobs.iter().map(|job| if job == "meeting.extract" { "Meeting zusammenfassen, Aufgaben finden und abgleichen" } else { job.as_str() }).collect();
-    let waiting = if model.waiting_for_agent > 0 { format!(" · {} warten auf Auswertung", model.waiting_for_agent) } else { String::new() };
+    let jobs: Vec<&str> = model.jobs.iter().map(|job| if job == "meeting.extract" { messages::desktop_meetings_analyse_job() } else { job.as_str() }).collect();
+    let waiting = if model.waiting_for_agent > 0 { messages::desktop_meetings_meetings_pending(model.waiting_for_agent) } else { String::new() };
     section(
         "meetings-model",
-        "KI",
-        Some("Budget und Modell verwaltet Zack zentral für alle Hintergrund-Aufgaben. Ohne KI wertet ein verbundener Agent aus."),
+        messages::desktop_meetings_ai(),
+        Some(messages::desktop_meetings_ai_hint()),
         card(col().gap(6.0)
-            .child(label(model.problem.as_deref().unwrap_or("Bereit: Meetings werden automatisch ausgewertet."), BODY,
+            .child(label(model.problem.as_deref().unwrap_or(messages::desktop_meetings_analysis_ready()), BODY,
                 if model.problem.is_some() { bernstein() } else { text_1() }).wrap())
-            .child(label(format!("Aufgabe: {}{waiting}", jobs.join(", ")), META, text_2()).wrap())),
+            .child(label(messages::desktop_meetings_jobs(jobs.join(", "), waiting), META, text_2()).wrap())),
     )
 }
 
@@ -813,23 +824,23 @@ fn recent_row(state: &State, meeting: &Row) -> El {
             when(at),
             provider_name(provider),
             meeting.project.as_ref().map(|p| format!(" · {p}")).unwrap_or_default(),
-            if meeting.shared { " · geteilt" } else { "" }
+            if meeting.shared { messages::desktop_meetings_shared_suffix() } else { "" }
         )),
         _ => None,
     };
     let mut line = row().key(format!("meeting-row-{}", meeting.id)).w_full().min_h(48.0).px(8.0).gap(10.0).center_y().radius(12.0);
     let text = col().grow(1.0).min_w(0.0)
         .child(if meeting.orphan {
-            label("Privates Meeting einer Person, die nicht mehr dabei ist", BODY, text_2()).wrap()
+            label(messages::desktop_meetings_former_member_private(), BODY, text_2()).wrap()
         } else {
-            label(meeting.title.as_deref().unwrap_or("Meeting"), BODY, text_1()).wrap()
+            label(meeting.title.as_deref().unwrap_or(messages::desktop_meetings_meeting()), BODY, text_1()).wrap()
         })
         .children(meta.map(|m| label(m, META, text_2()).wrap()));
     if meeting.orphan {
         line = line.child(text);
     } else {
         let open = id.clone();
-        line = line.role("button").label(meeting.title.as_deref().unwrap_or("Meeting")).focusable(true).press_on_return()
+        line = line.role("button").label(meeting.title.as_deref().unwrap_or(messages::desktop_meetings_meeting())).focusable(true).press_on_return()
             .hover_fill(fill_1())
             .on_press_tx(move |s: &mut State, tx| s.open_meeting(&open, tx))
             .child(text);
@@ -845,7 +856,7 @@ fn recent_row(state: &State, meeting: &Row) -> El {
     if meeting.yours || meeting.orphan {
         let armed = state.meetings.deleting.as_deref() == Some(meeting.id.as_str());
         let target = id.clone();
-        let mut button = ghost(&format!("meeting-delete-{}", meeting.id), if armed { "Wirklich löschen" } else { "Löschen" }, armed.then_some(&icons::TRASH), move |s, tx| {
+        let mut button = ghost(&format!("meeting-delete-{}", meeting.id), if armed { messages::desktop_meetings_confirm_delete() } else { messages::desktop_meetings_delete() }, armed.then_some(&icons::TRASH), move |s, tx| {
             if s.meetings.deleting.as_deref() == Some(target.as_str()) {
                 s.meeting_submit(MeetingEdit::Delete { id: target.clone() }, Action::Deleted(target.clone()), tx);
             } else {
@@ -862,20 +873,20 @@ fn recent_row(state: &State, meeting: &Row) -> El {
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {
-    let back = row().w_full().pb(6.0).child(ghost("meeting-back", "Alle Meetings", None, |s, tx| {
+    let back = row().w_full().pb(6.0).child(ghost("meeting-back", messages::desktop_meetings_all_meetings(), None, |s, tx| {
         s.meetings_back(tx);
     }));
     let meeting = match &state.meetings.one {
-        None => return col().w_full().child(back).child(label("Meeting wird geladen …", META, text_2()).key("meeting-loading")),
+        None => return col().w_full().child(back).child(label(messages::desktop_meetings_meeting_loading(), META, text_2()).key("meeting-loading")),
         Some(Err(_)) => {
-            return col().w_full().child(back).child(header("Meeting", None, None))
-                .child(label("Dieses Meeting gibt es nicht (mehr).", BODY, text_2()).key("meeting-gone"));
+            return col().w_full().child(back).child(header(messages::desktop_meetings_meeting(), None, None))
+                .child(label(messages::desktop_meetings_meeting_missing(), BODY, text_2()).key("meeting-gone"));
         }
         Some(Ok(meeting)) => meeting,
     };
     let busy = state.pending.is_some();
     let id = meeting.id.clone();
-    let people: Vec<String> = meeting.people.iter().map(|p| if p.external { format!("{} (extern)", p.name) } else { p.name.clone() }).collect();
+    let people: Vec<String> = meeting.people.iter().map(|p| if p.external { messages::desktop_meetings_external_person(&p.name) } else { p.name.clone() }).collect();
     let lede = format!("{} · {} · {}", provider_name(&meeting.provider), when(&meeting.started_at), people.join(", "));
     let mut body = col().key("meeting-page").w_full().grow(1.0).min_h(0.0).gap(30.0).pb(24.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
@@ -885,18 +896,18 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if meeting.state == "asking" && meeting.yours {
         let (read, skip) = (id.clone(), id.clone());
         body = body.child(card(col().key("meeting-asking").gap(12.0)
-            .child(label(if meeting.external { "Externe waren dabei. Soll Zack dieses Meeting auswerten?" } else { "Soll Zack dieses Meeting auswerten?" }, BODY, text_1()).wrap())
+            .child(label(if meeting.external { messages::desktop_meetings_ask_external() } else { messages::desktop_meetings_ask_analyse() }, BODY, text_1()).wrap())
             .child(row().gap(8.0)
-                .child(ghost("meeting-read", "Auswerten", Some(&icons::CHECK), move |s, tx| s.meeting_submit(MeetingEdit::Read { id: read.clone() }, Action::Write, tx)).disabled(busy))
-                .child(ghost("meeting-skip", "Nicht auswerten", None, move |s, tx| s.meeting_submit(MeetingEdit::Skip { id: skip.clone() }, Action::Write, tx)).disabled(busy)))));
+                .child(ghost("meeting-read", messages::desktop_meetings_analyse(), Some(&icons::CHECK), move |s, tx| s.meeting_submit(MeetingEdit::Read { id: read.clone() }, Action::Write, tx)).disabled(busy))
+                .child(ghost("meeting-skip", messages::desktop_meetings_do_not_analyse(), None, move |s, tx| s.meeting_submit(MeetingEdit::Skip { id: skip.clone() }, Action::Write, tx)).disabled(busy)))));
     }
     match meeting.state.as_str() {
-        "waiting" => body = body.child(card(label("Zack wartet noch auf Transkript oder Notizen.", BODY, text_2()).key("meeting-waiting"))),
-        "processing" => body = body.child(card(label("Zack liest das Meeting gerade.", BODY, text_2()).key("meeting-waiting"))),
+        "waiting" => body = body.child(card(label(messages::desktop_meetings_waiting_for_transcript(), BODY, text_2()).key("meeting-waiting"))),
+        "processing" => body = body.child(card(label(messages::desktop_meetings_analysing(), BODY, text_2()).key("meeting-waiting"))),
         "agent" => {
             let reason = meeting.agent.as_ref().and_then(|a| a.reason.as_ref()).map(|r| r.as_str().map_or_else(|| r.to_string(), String::from))
-                .unwrap_or_else(|| "Die KI ist gerade nicht verfügbar.".into());
-            body = body.child(card(label(format!("Wartet auf Auswertung: {reason}"), BODY, text_2()).key("meeting-agent").wrap()));
+                .unwrap_or_else(|| messages::desktop_meetings_ai_unavailable().into());
+            body = body.child(card(label(messages::desktop_meetings_awaiting_reason(reason), BODY, text_2()).key("meeting-agent").wrap()));
         }
         _ => {}
     }
@@ -904,8 +915,8 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if !mine.is_empty() {
         body = body.child(section(
             "meeting-proposed",
-            &format!("Für dich zu entscheiden ({})", mine.len()),
-            Some("Von Zack aus dem Gesagten gelesen. Was du annimmst, sieht das Team so, wie es hier steht; passe den Text vorher an."),
+            &messages::desktop_meetings_your_pending_decisions(mine.len()),
+            Some(messages::desktop_meetings_suggestion_hint()),
             // The page's scroller below the back button, the header and this section's title:
             // measured at about 270 points; a little more keeps it on the safe side.
             tile(review(state, &id, &mine, true, Some(Seen {
@@ -919,32 +930,32 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if !others.is_empty() {
         body = body.child(section(
             "meeting-proposed-others",
-            &format!("Offen ({})", others.len()),
-            Some("Darüber entscheidet, wem das Meeting gehört."),
+            &messages::desktop_meetings_open_decisions(others.len()),
+            Some(messages::desktop_meetings_owner_decides()),
             tile(review(state, &id, &others, false, None).w_full().px(14.0).py(2.0).radius(18.0)),
         ));
     }
     let mut summary = col().gap(14.0)
         .child(col().w_full().gap(6.0)
-            .child(label("Entschieden", EYEBROW, text_3()))
-            .child(points(&meeting.summary.decisions, Some("Nichts festgehalten."))));
+            .child(label(messages::desktop_meetings_decided(), EYEBROW, text_3()))
+            .child(points(&meeting.summary.decisions, Some(messages::desktop_meetings_nothing_recorded()))));
     if !meeting.summary.open.is_empty() {
-        summary = summary.child(col().w_full().gap(6.0).child(label("Offen", EYEBROW, text_3())).child(points(&meeting.summary.open, None)));
+        summary = summary.child(col().w_full().gap(6.0).child(label(messages::desktop_meetings_open(), EYEBROW, text_3())).child(points(&meeting.summary.open, None)));
     }
-    body = body.child(section("meeting-summary", "Besprochen", None, card(summary)));
+    body = body.child(section("meeting-summary", messages::desktop_meetings_discussed(), None, card(summary)));
     if !meeting.tasks.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.tasks {
             list = list.child(task_row(task, true));
         }
-        body = body.child(section("meeting-tasks", "Alle Aufgaben aus dem Meeting", None, tile(list.px(6.0).py(6.0).radius(18.0))));
+        body = body.child(section("meeting-tasks", messages::desktop_meetings_all_tasks(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if !meeting.mentioned.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.mentioned {
             list = list.child(task_row(task, false));
         }
-        body = body.child(section("meeting-mentioned", "Schon vorhanden", Some("Angenommene Notizen zu Aufgaben, die es schon gab."), tile(list.px(6.0).py(6.0).radius(18.0))));
+        body = body.child(section("meeting-mentioned", messages::desktop_meetings_already_exists(), Some(messages::desktop_meetings_accepted_notes()), tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if let Some(follow) = meeting.follow_ups.as_ref().filter(|f| !f.tasks.is_empty()) {
         let earlier = follow.meeting.id.clone();
@@ -954,7 +965,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         for task in &follow.tasks {
             list = list.child(task_row(task, true));
         }
-        body = body.child(section("meeting-follow-ups", "Vom letzten Mal", None, tile(list.px(6.0).py(6.0).radius(18.0))));
+        body = body.child(section("meeting-follow-ups", messages::desktop_meetings_from_last_time(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     body = body.child(sharing(state, meeting));
     body = body.child(filing(state, meeting));
@@ -968,8 +979,8 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
 /// taken, and cannot be taken back: what people read once cannot be unread.
 fn sharing(state: &State, meeting: &Meeting) -> El {
     if meeting.shared {
-        return section("meeting-sharing", "Wer es sieht", None,
-            card(label("Das ganze Team: das Meeting, sein Text und die Vorschläge.", BODY, text_2()).wrap()));
+        return section("meeting-sharing", messages::desktop_meetings_visibility(), None,
+            card(label(messages::desktop_meetings_team_visibility(), BODY, text_2()).wrap()));
     }
     if !meeting.yours {
         return el();
@@ -980,37 +991,37 @@ fn sharing(state: &State, meeting: &Meeting) -> El {
     let mut buttons = row().w_full().gap(8.0).justify_end();
     buttons = if asking {
         buttons
-            .child(ghost("meeting-share-cancel", "Abbrechen", None, |s, _| s.meetings.sharing = false).disabled(busy))
-            .child(ghost("meeting-share-confirm", "Endgültig teilen", None, move |s, tx| {
+            .child(ghost("meeting-share-cancel", messages::desktop_meetings_cancel(), None, |s, _| s.meetings.sharing = false).disabled(busy))
+            .child(ghost("meeting-share-confirm", messages::desktop_meetings_confirm_share(), None, move |s, tx| {
                 s.meeting_submit(MeetingEdit::Share { id: id.clone() }, Action::Write, tx)
             }).disabled(busy).border(1.0, bernstein()))
     } else {
-        buttons.child(ghost("meeting-share", "Mit dem Team teilen", None, |s, tx| {
+        buttons.child(ghost("meeting-share", messages::desktop_meetings_share(), None, |s, tx| {
             s.meetings.sharing = true;
             tx.focus("meeting-share-cancel", false);
         }).disabled(busy))
     };
-    section("meeting-sharing", "Wer es sieht", None, card(col().gap(12.0)
+    section("meeting-sharing", messages::desktop_meetings_visibility(), None, card(col().gap(12.0)
         .child(label(if asking {
-            "Ab jetzt sieht das ganze Team dieses Meeting, seinen Text und die Vorschläge, auch was später dazukommt. Das lässt sich nicht zurücknehmen. Entscheiden kannst weiter nur du."
+            messages::desktop_meetings_share_confirmation()
         } else {
-            "Nur du. Was du annimmst, sieht das Team; das Meeting selbst bleibt bei dir."
+            messages::desktop_meetings_private_visibility()
         }, BODY, if asking { text_1() } else { text_2() }).wrap().role(if asking { "alert" } else { "text" }))
         .child(buttons)))
 }
 
 fn filing(state: &State, meeting: &Meeting) -> El {
     let filed = match meeting.filed.as_deref() {
-        Some("person") => Some("von Hand zugeordnet"),
-        Some("series") => Some("wie die Serie"),
-        Some("inferred") => Some("von Zack vermutet"),
+        Some("person") => Some(messages::desktop_meetings_assigned_manually()),
+        Some("series") => Some(messages::desktop_meetings_same_as_series()),
+        Some("inferred") => Some(messages::desktop_meetings_inferred_by_zack()),
         _ => None,
     };
-    let current = meeting.project.as_ref().map_or("Kein Projekt".to_string(), |p| p.name.clone());
+    let current = meeting.project.as_ref().map_or(messages::desktop_meetings_no_project().to_string(), |p| p.name.clone());
     let mut content = col().gap(10.0).child(row().w_full().gap(10.0).center_y()
         .child(label(&current, BODY, text_1()).grow(1.0).min_w(0.0))
         .children(filed.map(|f| chip(label(f, META, text_2()))))
-        .children(meeting.yours.then(|| ghost("meeting-file", if state.meetings.filing { "Fertig" } else { "Ändern" }, None, |s, _| {
+        .children(meeting.yours.then(|| ghost("meeting-file", if state.meetings.filing { messages::settings_areas_done() } else { messages::desktop_meetings_change() }, None, |s, _| {
             s.meetings.filing = !s.meetings.filing;
         }))));
     if state.meetings.filing && meeting.yours {
@@ -1027,7 +1038,7 @@ fn filing(state: &State, meeting: &Meeting) -> El {
         }
         content = content.child(chips);
     }
-    section("meeting-filing", "Projekt", None, card(content))
+    section("meeting-filing", messages::labels_field_project(), None, card(content))
 }
 
 /// Scenes for the smoke run, with the made-up team and its meetings (nothing real).
@@ -1104,8 +1115,8 @@ pub mod scenes {
         super::super::capture::scene(state);
         if let Some(form) = &mut state.capture.form {
             form.paste = true;
-            form.text.text = "Mara: Ich schreibe den Messplan bis Freitag.\nJonas, kannst du das Raster prüfen?\nWir bleiben beim Start am 4. Januar.".into();
-            form.title.text = "Abstimmung Lichtpunkt".into();
+            form.text.text = messages::desktop_meetings_mock_transcript().into();
+            form.title.text = messages::desktop_meetings_mock_meeting().into();
         }
     }
 

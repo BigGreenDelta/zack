@@ -5,6 +5,7 @@
 //! that carries content prints only its id when debugged, so no log, panic message or test
 //! report can carry a title, a name or a quote.
 
+use crate::i18n::messages;
 use super::*;
 use crate::requests::Secret;
 use std::fmt;
@@ -215,7 +216,7 @@ pub struct Evidence {
 only_id!(Row, Meeting, Proposal, Earlier);
 impl fmt::Debug for Person {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Person")
+        f.write_str("Person") // i18n-ignore: debug type name
     }
 }
 impl fmt::Debug for Summary {
@@ -235,12 +236,12 @@ impl fmt::Debug for FollowUps {
 }
 impl fmt::Debug for Proposed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Proposed")
+        f.write_str("Proposed") // i18n-ignore: debug type name
     }
 }
 impl fmt::Debug for Evidence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Evidence")
+        f.write_str("Evidence") // i18n-ignore: debug type name
     }
 }
 
@@ -275,7 +276,7 @@ impl MeetingCard {
 
     /// The meeting's name: its title once read, else the row's.
     pub fn name<'a>(&'a self, row: Option<&'a str>) -> &'a str {
-        self.data.as_ref().map(|m| m.title.as_str()).or(row).unwrap_or("Meeting")
+        self.data.as_ref().map(|m| m.title.as_str()).or(row).unwrap_or(messages::desktop_meetings_meeting())
     }
 }
 
@@ -323,7 +324,9 @@ impl Wording {
 }
 
 /// A meeting rule: `process`, `ask` or `skip`.
-pub const RULES: [(&str, &str); 3] = [("process", "Auswerten"), ("ask", "Erst fragen"), ("skip", "Überspringen")];
+pub fn rules() -> [(&'static str, &'static str); 3] {
+    [("process", messages::desktop_meetings_analyse()), ("ask", messages::desktop_meetings_ask_first()), ("skip", messages::desktop_meetings_skip())]
+}
 /// The retention choices the web offers.
 pub const RETENTION: [u32; 3] = [30, 90, 365];
 
@@ -353,18 +356,18 @@ pub enum MeetingEdit {
 impl fmt::Debug for MeetingEdit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, id) = match self {
-            Self::Accept { id, .. } => ("Accept", id.as_str()),
-            Self::Discard { id, .. } => ("Discard", id.as_str()),
-            Self::Read { id } => ("Read", id.as_str()),
-            Self::Skip { id } => ("Skip", id.as_str()),
-            Self::Share { id } => ("Share", id.as_str()),
-            Self::File { id, .. } => ("File", id.as_str()),
-            Self::Delete { id } => ("Delete", id.as_str()),
-            Self::Add { .. } => ("Add", ""),
-            Self::Connect { provider, .. } => ("Connect", provider.as_str()),
-            Self::Disconnect { provider } => ("Disconnect", provider.as_str()),
-            Self::Sync => ("Sync", ""),
-            Self::Settings { .. } => ("Settings", ""),
+            Self::Accept { id, .. } => ("Accept", id.as_str()), // i18n-ignore: debug variant name
+            Self::Discard { id, .. } => ("Discard", id.as_str()), // i18n-ignore: debug variant name
+            Self::Read { id } => ("Read", id.as_str()), // i18n-ignore: debug variant name
+            Self::Skip { id } => ("Skip", id.as_str()), // i18n-ignore: debug variant name
+            Self::Share { id } => ("Share", id.as_str()), // i18n-ignore: debug variant name
+            Self::File { id, .. } => ("File", id.as_str()), // i18n-ignore: debug variant name
+            Self::Delete { id } => ("Delete", id.as_str()), // i18n-ignore: debug variant name
+            Self::Add { .. } => ("Add", ""), // i18n-ignore: debug variant name
+            Self::Connect { provider, .. } => ("Connect", provider.as_str()), // i18n-ignore: debug variant name
+            Self::Disconnect { provider } => ("Disconnect", provider.as_str()), // i18n-ignore: debug variant name
+            Self::Sync => ("Sync", ""), // i18n-ignore: debug variant name
+            Self::Settings { .. } => ("Settings", ""), // i18n-ignore: debug variant name
         };
         write!(f, "MeetingEdit::{what}({id})")
     }
@@ -428,22 +431,22 @@ impl MeetingEdit {
         let count = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { format!("{n} {many}") };
         match self {
             Self::Accept { proposals, .. } => {
-                count(proposals.len(), "Vorschlag angenommen.", "Vorschläge angenommen.")
+                count(proposals.len(), messages::desktop_meetings_proposal_accepted(), messages::desktop_meetings_proposals_accepted())
             }
             Self::Discard { proposals, .. } => {
-                count(proposals.len(), "Vorschlag verworfen.", "Vorschläge verworfen.")
+                count(proposals.len(), messages::desktop_meetings_proposal_discarded(), messages::desktop_meetings_proposals_discarded())
             }
-            Self::Read { .. } => "Wird ausgewertet.".into(),
-            Self::Skip { .. } => "Nicht ausgewertet, Text gelöscht.".into(),
-            Self::Share { .. } => "Mit dem Team geteilt.".into(),
-            Self::File { .. } => "Gemerkt, auch für die nächsten Meetings der Serie.".into(),
-            Self::Delete { .. } => "Überall gelöscht: Text, Vorschläge und Karten. Angenommenes bleibt.".into(),
-            Self::Add { .. } => "Als Meeting angelegt. Nur du siehst es, bis du es teilst.".into(),
-            Self::Connect { provider, .. } if provider == "google" => "Google Workspace verbunden.".into(),
-            Self::Connect { .. } => "Slack-Huddles eingeschaltet.".into(),
-            Self::Disconnect { provider } if provider == "google" => "Getrennt. Der Schlüssel ist gelöscht.".into(),
-            Self::Disconnect { .. } => "Slack-Huddles ausgeschaltet.".into(),
-            Self::Sync => "Wird abgerufen.".into(),
+            Self::Read { .. } => messages::desktop_meetings_analysing_toast().into(),
+            Self::Skip { .. } => messages::desktop_meetings_skip_toast().into(),
+            Self::Share { .. } => messages::desktop_meetings_shared_toast().into(),
+            Self::File { .. } => messages::desktop_meetings_series_saved().into(),
+            Self::Delete { .. } => messages::desktop_meetings_deleted_toast().into(),
+            Self::Add { .. } => messages::desktop_meetings_added_toast().into(),
+            Self::Connect { provider, .. } if provider == "google" => messages::desktop_meetings_google_connected().into(),
+            Self::Connect { .. } => messages::desktop_meetings_slack_enabled().into(),
+            Self::Disconnect { provider } if provider == "google" => messages::desktop_meetings_google_disconnected().into(),
+            Self::Disconnect { .. } => messages::desktop_meetings_slack_disabled().into(),
+            Self::Sync => messages::desktop_meetings_syncing().into(),
             Self::Settings { .. } => "Gespeichert.".into(),
         }
     }
