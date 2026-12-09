@@ -14,9 +14,10 @@ import {
   useState,
 } from "react";
 import { revertLatest, useUndo } from "../history/undo";
+import { type Translate, useFormat, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
-import { shortDate, sinceLabel, spanLabel, toDate } from "../projects/time";
+import { toDate } from "../projects/time";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { isoDate, type Project, taskId } from "../tasks/model";
@@ -94,6 +95,7 @@ function EntryDetail({
   onRemove: (entry: Entry) => void;
   onMeasure: (id: string, height: number) => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const openTask = useOpenTask();
   const actors = useActors();
@@ -115,6 +117,7 @@ function EntryDetail({
       onMeasure(entry.id, 0);
     };
   }, [entry.id, onMeasure]);
+  const { date } = useFormat();
   const when = toDate(entry.at);
   return (
     <div ref={ref} className="pt-0.5 pb-4">
@@ -125,14 +128,16 @@ function EntryDetail({
       )}
       {source && (
         <p className="mt-2 flex max-w-[60ch] min-w-0 gap-1.5 text-meta text-text-2">
-          <span className="shrink-0 text-text-3">Quelle</span>
+          <span className="shrink-0 text-text-3">
+            {t("webTimeline.quelle")}
+          </span>
           <span className="truncate">{source.title}</span>
         </p>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-text-3">
         <span>
-          {kindLabel[entry.kind]} · {levelName[entry.level as Level]} ·{" "}
-          {when.toLocaleDateString("de-DE", {
+          {t(kindLabel[entry.kind])} · {t(levelName[entry.level as Level])} ·{" "}
+          {date(when, {
             day: "numeric",
             month: "long",
             year: "numeric",
@@ -140,7 +145,8 @@ function EntryDetail({
         </span>
         {actor && (
           <span className="flex items-center gap-1">
-            von <ActorName actor={actor} className="text-text-2" />
+            {t("webTimeline.von")}{" "}
+            <ActorName actor={actor} className="text-text-2" />
           </span>
         )}
         {taskNum !== undefined && (
@@ -149,7 +155,7 @@ function EntryDetail({
             onClick={() => openTask(taskNum)}
             className="rounded-[4px] font-mono text-[12px] text-text-2 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
           >
-            {taskId(taskNum)} öffnen
+            {t("webTimeline.oeffnen", { taskId: taskId(taskNum) })}
           </button>
         )}
         <Button
@@ -159,7 +165,7 @@ function EntryDetail({
           icon={<IconTrash size={13} />}
           onClick={() => onRemove(entry)}
         >
-          Entfernen
+          {t("webTimeline.entfernen")}
         </Button>
       </div>
     </div>
@@ -190,6 +196,12 @@ const Row = memo(function Row({
   onRemove,
   onMeasure,
 }: RowProps) {
+  const { dayMonth, dayMonthYear } = useFormat();
+  const day = toDate(entry.at);
+  const shortDate =
+    day.getFullYear() === new Date().getFullYear()
+      ? dayMonth(day)
+      : dayMonthYear(day);
   const level = entry.level;
   const height = rowHeight(level);
   const pending = entry.id.startsWith("temp-");
@@ -218,7 +230,7 @@ const Row = memo(function Row({
           className="shrink-0 pr-1 text-right text-meta tabular text-text-3"
           style={{ width: DATE_W }}
         >
-          {showDate ? shortDate(entry.at) : ""}
+          {showDate ? shortDate : ""}
         </span>
         <span
           className="absolute flex -translate-x-1/2 items-center justify-center rounded-full bg-[#0b0e20]"
@@ -293,7 +305,22 @@ const Row = memo(function Row({
 });
 
 /** An empty stretch: how long nothing happened, or how much the zoom hides. */
+function gapSpan(days: number, t: Translate, since = false) {
+  if (days < 60)
+    return t("webTimeline.gapWeeks", { count: Math.round(days / 7) });
+  if (days < 365)
+    return t("webTimeline.gapMonths", {
+      count: Math.round(days / 30.4),
+      form: since ? "since" : "other",
+    });
+  return t("webTimeline.gapYears", {
+    count: Math.round(days / 365),
+    form: since ? "since" : "other",
+  });
+}
+
 function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
+  const t = useT();
   const silent = gap.silence >= SILENCE_DAYS;
   if (!silent && !gap.hidden) return null;
   return (
@@ -320,19 +347,23 @@ function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
             onClick={onZoomIn}
             className="press rounded-full bg-fill-2 px-3 py-1 font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
           >
-            {gap.hidden} {gap.hidden === 1 ? "weiterer" : "weitere"}
+            {t("webTimeline.hiddenEntries", { count: gap.hidden })}
           </button>
         ) : null}
         {silent &&
           (gap.leading && !gap.hidden ? (
             <span className="text-text-2">
-              Seit {sinceLabel(gap.silence)} nichts
+              {t("webTimeline.seitNichts", {
+                sinceLabel: gapSpan(gap.silence, t, true),
+              })}
             </span>
           ) : (
             <span className="text-text-3 italic">
               {gap.hidden > 0
-                ? `längste Pause ${spanLabel(gap.silence)}`
-                : `${spanLabel(gap.silence)} nichts`}
+                ? t("webTimeline.laengstePause", {
+                    spanLabel: gapSpan(gap.silence, t),
+                  })
+                : t("webTimeline.silence", { span: gapSpan(gap.silence, t) })}
             </span>
           ))}
       </span>
@@ -347,11 +378,12 @@ function ZoomControl({
   zoom: Level;
   onZoom: (level: Level) => void;
 }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-2">
       <Kbd shortcut="timeline.zoomOut" className="max-md:hidden" />
       <fieldset className="segmented">
-        <legend className="sr-only">Zoom</legend>
+        <legend className="sr-only">{t("webTimeline.zoom")}</legend>
         {([1, 2, 3] as const).map((level) => (
           <button
             key={level}
@@ -360,7 +392,7 @@ function ZoomControl({
             onClick={() => onZoom(level)}
             className="segment max-sm:px-2.5"
           >
-            {levelLabel[level]}
+            {t(levelLabel[level])}
           </button>
         ))}
       </fieldset>
@@ -382,6 +414,7 @@ export function Timeline({
   project: Project;
   subprojects: Project[];
 }) {
+  const t = useT();
   const { entries, loading } = useEntries(project, subprojects);
   const client = useQueryClient();
   const me = useMe();
@@ -590,7 +623,7 @@ export function Timeline({
             icon={<IconPlus size={14} />}
             onClick={() => setAdding(true)}
           >
-            Eintrag
+            {t("webTimeline.eintrag")}
           </Button>
         )}
         {entries.length > 0 && (
@@ -611,8 +644,8 @@ export function Timeline({
       {loading ? (
         <div className="min-h-48" />
       ) : entries.length === 0 ? (
-        <EmptyState hint="Calls, Meetings, Mails und erledigte Aufgaben landen hier als kurze Einträge, mit Abstand nach Zeit.">
-          Noch nichts in der Timeline.
+        <EmptyState hint={t("webTimeline.callsMeetingsMailsUnd")}>
+          {t("webTimeline.nochNichtsInDer")}
         </EmptyState>
       ) : (
         <div
@@ -633,7 +666,7 @@ export function Timeline({
               className="pr-1 text-right text-meta font-semibold text-text"
               style={{ width: DATE_W }}
             >
-              Heute
+              {t("dates.today")}
             </span>
             <span
               aria-hidden="true"
