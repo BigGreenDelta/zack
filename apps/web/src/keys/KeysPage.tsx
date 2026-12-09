@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { Fragment, useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useMe } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
@@ -45,6 +46,7 @@ type Open =
  * service alias and opens matching collections with their matching keys.
  */
 export function KeysPage() {
+  const t = useT();
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
   const [adding, setAdding] = useState(false);
@@ -121,38 +123,38 @@ export function KeysPage() {
       : undefined;
 
   const meta = count
-    ? `${compact ? `${bundles.length} Sammlungen · ` : ""}${count} Schlüssel${live ? ` · ${live} ${live === 1 ? "Freigabe läuft" : "Freigaben laufen"}` : ""}`
-    : "API-Schlüssel und Tokens des Teams, verschlüsselt";
+    ? `${compact ? t("webKeys.collectionsCount", { count: bundles.length }) : ""}${t("webKeys.schluessel3", { matchedKeys: count })}${live ? t("webKeys.activeApprovalCount", { count: live }) : ""}`
+    : t("webKeys.apiSchluesselUndTokens");
 
   return (
     <PageColumn>
       <PageHeader
-        title="Schlüssel"
+        title={t("webKeys.keysHeading")}
         meta={meta}
         actions={
           count > 0 && (
             <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
-              Hinzufügen
+              {t("webKeys.hinzufuegen")}
             </Button>
           )
         }
       />
       {isError && (
         <p role="alert" className="text-body text-text-2">
-          Die Schlüssel konnten nicht geladen werden. Lade die Seite neu.
+          {t("webKeys.dieSchluesselKonntenNicht")}
         </p>
       )}
       {data && !count && (
         <EmptyState
           className="min-h-[40vh]"
-          hint="Hier liegen API-Schlüssel und Tokens, verschlüsselt. Braucht ein Agent einen, fragt er danach, und du gibst ihn in der Inbox frei. Den Wert sieht er dabei nie im Chat."
+          hint={t("webKeys.hierLiegenApiSchluessel")}
           action={
             <Button variant="primary" onClick={() => setAdding(true)}>
-              Ersten Schlüssel hinzufügen
+              {t("webKeys.erstenSchluesselHinzufuegen")}
             </Button>
           }
         >
-          Noch keine Schlüssel.
+          {t("webKeys.nochKeineSchluessel")}
         </EmptyState>
       )}
       {bundles.length > 0 && (
@@ -165,8 +167,8 @@ export function KeysPage() {
               enterKeyHint="search"
               value={query}
               maxLength={fieldLimits.keyQuery}
-              aria-label="Schlüssel und Sammlungen durchsuchen"
-              placeholder="Sammlung, Schlüssel oder Dienst …"
+              aria-label={t("webKeys.schluesselUndSammlungenDurchsuchen")}
+              placeholder={t("webKeys.sammlungSchluesselOderDienst")}
               onChange={(event) => updateQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
@@ -189,7 +191,7 @@ export function KeysPage() {
             {query ? (
               <button
                 type="button"
-                aria-label="Suche leeren"
+                aria-label={t("webKeys.sucheLeeren")}
                 onClick={() => {
                   updateQuery("");
                   searchRef.current?.focus();
@@ -211,8 +213,10 @@ export function KeysPage() {
               className="mt-2.5 px-1 text-meta text-text-3 tabular"
             >
               {filtered.length}{" "}
-              {filtered.length === 1 ? "Sammlung" : "Sammlungen"} ·{" "}
-              {matchedKeys} Schlüssel
+              {filtered.length === 1
+                ? t("webKeys.sammlung")
+                : t("webKeys.sammlungen")}{" "}
+              · {t("webKeys.schluessel3", { matchedKeys })}
             </p>
           )}
         </div>
@@ -220,7 +224,7 @@ export function KeysPage() {
       {searching && filtered.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-12 text-center">
           <p className="text-body text-text-2">
-            Keine Treffer für „{trimmed}“.
+            {t("webKeys.keineTrefferFuer", { trimmed })}
           </p>
           <Button
             variant="ghost"
@@ -230,7 +234,7 @@ export function KeysPage() {
               searchRef.current?.focus();
             }}
           >
-            Suche leeren
+            {t("webKeys.sucheLeeren")}
           </Button>
         </div>
       ) : compact ? (
@@ -331,23 +335,31 @@ function CompactBundleGroup({
   onOpenKey: (name: string) => void;
   onOpenBundle: () => void;
 }) {
-  const who = accessWords(bundle, me);
+  const language = useLanguage();
+  const t = useT();
+  const who = accessWords(bundle, me, language);
   const accessLine = bundle.personal
-    ? "Nur du und deine Agents nach deiner Freigabe."
+    ? t("webKeys.nurDuUndDeine")
     : [
         bundle.purpose,
-        `Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`,
+        t("webKeys.nutzenDuerfen", {
+          join: who.join(", "),
+          value: bundle.alwaysAsk ? ` ${t("webKeys.alwaysAskSuffix")}` : "",
+        }),
       ]
         .filter(Boolean)
         .join(" · ");
   const live = bundle.grants.length;
   const countLabel =
     filtered && keys.length !== bundle.keys.length
-      ? `${keys.length} von ${bundle.keys.length}`
-      : `${bundle.keys.length} Schlüssel`;
+      ? t("webKeys.filteredKeyCount", {
+          shown: keys.length,
+          total: bundle.keys.length,
+        })
+      : t("webKeys.schluessel3", { matchedKeys: bundle.keys.length });
 
   return (
-    <section aria-label={bundleLabel(bundle)} className="py-0.5">
+    <section aria-label={bundleLabel(bundle, language)} className="py-0.5">
       <div className="flex items-center gap-1">
         <button
           type="button"
@@ -364,7 +376,7 @@ function CompactBundleGroup({
           />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="min-w-0 truncate text-[14.5px] font-medium text-text">
-              {bundleLabel(bundle)}
+              {bundleLabel(bundle, language)}
             </span>
             <span className="truncate text-meta text-text-3">{accessLine}</span>
           </span>
@@ -375,7 +387,8 @@ function CompactBundleGroup({
                   aria-hidden="true"
                   className="size-1.5 rounded-full bg-strom shadow-[0_0_8px_rgb(111_157_255/0.8)]"
                 />
-                {live} {live === 1 ? "Freigabe" : "Freigaben"}
+                {live}{" "}
+                {live === 1 ? t("webKeys.freigabe") : t("webKeys.freigaben")}
               </span>
             )}
             <span className="min-w-[82px] text-right text-meta text-text-3 tabular max-sm:min-w-0 max-sm:text-left">
@@ -387,7 +400,9 @@ function CompactBundleGroup({
           variant="ghost"
           size="sm"
           square
-          aria-label={`Sammlung ${bundleLabel(bundle)} verwalten`}
+          aria-label={t("webKeys.sammlungVerwalten", {
+            bundleLabel: bundleLabel(bundle, language),
+          })}
           icon={<IconSettings size={14} />}
           onClick={onOpenBundle}
           className="shrink-0 text-text-3 hover-fine:text-text"
@@ -408,7 +423,7 @@ function CompactBundleGroup({
           </ul>
         ) : (
           <p className="mb-2 ml-4 border-l border-line py-1.5 pl-5 text-meta text-text-3">
-            Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.
+            {t("webKeys.nochLeerBeimHinzufuegen")}
           </p>
         ))}
     </section>
@@ -428,9 +443,11 @@ function BundleGroup({
   onOpenKey: (name: string) => void;
   onOpenBundle: () => void;
 }) {
-  const who = accessWords(bundle, me);
+  const language = useLanguage();
+  const t = useT();
+  const who = accessWords(bundle, me, language);
   return (
-    <section aria-label={bundleLabel(bundle)}>
+    <section aria-label={bundleLabel(bundle, language)}>
       <button
         type="button"
         onClick={onOpenBundle}
@@ -438,7 +455,7 @@ function BundleGroup({
       >
         <span className="flex w-full items-baseline gap-2">
           <span className="min-w-0 [overflow-wrap:anywhere] text-eyebrow font-semibold text-text-2 group-hover:text-text">
-            {bundleLabel(bundle)}
+            {bundleLabel(bundle, language)}
           </span>
           <span className="text-eyebrow text-text-3 tabular">
             {keys.length === bundle.keys.length
@@ -453,8 +470,13 @@ function BundleGroup({
         )}
         <span className="text-meta text-text-3">
           {bundle.personal
-            ? "Nur du und deine Agents nach deiner Freigabe."
-            : `Nutzen dürfen: ${who.join(", ")}${bundle.alwaysAsk ? " · immer fragen" : ""}`}
+            ? t("webKeys.nurDuUndDeine")
+            : t("webKeys.nutzenDuerfen", {
+                join: who.join(", "),
+                value: bundle.alwaysAsk
+                  ? ` ${t("webKeys.alwaysAskSuffix")}`
+                  : "",
+              })}
         </span>
       </button>
       {keys.length ? (
@@ -471,7 +493,7 @@ function BundleGroup({
         </ul>
       ) : (
         <p className="px-3 text-meta text-text-3">
-          Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.
+          {t("webKeys.nochLeerBeimHinzufuegen")}
         </p>
       )}
     </section>
@@ -489,6 +511,8 @@ function KeyLine({
   me: string;
   onOpen: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const grants = bundle.grants.filter((g) => g.names.includes(entry.name));
   const next = grants[0];
   return (
@@ -520,13 +544,14 @@ function KeyLine({
                 aria-hidden="true"
                 className="mr-1.5 inline-block size-1.5 -translate-y-px rounded-full bg-strom shadow-[0_0_8px_rgb(111_157_255/0.8)]"
               />
-              {grantee(next, me)} bis {until(next.until ?? "")}
+              {t("webKeys.bis2", { grantee: grantee(next, me, language) })}{" "}
+              {until(next.until ?? "", undefined, language)}
               {grants.length > 1 && ` · +${grants.length - 1}`}
             </>
           ) : entry.changedAt ? (
-            `geändert ${ago(entry.changedAt)}`
+            t("webKeys.geaendert2", { ago: ago(entry.changedAt, language) })
           ) : (
-            "noch kein Wert"
+            t("webKeys.nochKeinWert")
           )}
         </span>
       </button>

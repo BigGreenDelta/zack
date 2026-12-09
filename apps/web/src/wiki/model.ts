@@ -1,7 +1,10 @@
 import type { OpOutput } from "@zack/core";
+import { formatClock, formatDate, type Language, translator } from "@zack/i18n";
 import type { Project } from "../tasks/model";
 
 export type DocItem = OpOutput<"doc.list">[number];
+export const newDocTitleKey = "webWiki.neueSeite";
+
 export type DocDetail = OpOutput<"doc.get">;
 export type DocVersion = OpOutput<"doc.history">[number];
 
@@ -28,6 +31,7 @@ export function parseTime(value: string) {
 export function buildSections(
   docs: DocItem[],
   projects: Pick<Project, "slug" | "name">[],
+  language: Language = "de",
 ): Section[] {
   const byId = new Map(
     docs.map((doc) => [doc.id, { ...doc, children: [] as TreeNode[] }]),
@@ -44,7 +48,11 @@ export function buildSections(
   const sections: Section[] = [];
   const general = groups.get(null);
   if (general)
-    sections.push({ project: null, label: "Allgemein", nodes: general });
+    sections.push({
+      project: null,
+      label: translator(language)("webWiki.allgemein"),
+      nodes: general,
+    });
   for (const project of projects) {
     const nodes = groups.get(project.slug);
     if (nodes)
@@ -212,23 +220,19 @@ export function tidyMarkdown(markdown: string) {
   return out.join("\n");
 }
 
-const day = new Intl.DateTimeFormat("de-DE", {
+const day = {
   day: "numeric",
   month: "long",
-});
-const dayYear = new Intl.DateTimeFormat("de-DE", {
+} as const;
+const dayYear = {
   day: "numeric",
   month: "long",
   year: "numeric",
-});
-const clock = new Intl.DateTimeFormat("de-DE", {
-  hour: "2-digit",
-  minute: "2-digit",
-});
+} as const;
 
 /** `7. Dezember, 19:10` (with the year when it is not this year). */
-export function editedAt(value: string, now = new Date()) {
+export function editedAt(value: string, language: Language, now = new Date()) {
   const date = new Date(parseTime(value));
   const format = date.getFullYear() === now.getFullYear() ? day : dayYear;
-  return `${format.format(date)}, ${clock.format(date)}`;
+  return `${formatDate(language, date, format)}, ${formatClock(language, date)}`;
 }

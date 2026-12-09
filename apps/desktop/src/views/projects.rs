@@ -2,7 +2,7 @@ use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
-    api::{Edit, Project, Snapshot, Status, Task, projects::{ProjectEdit, ProjectPatch}},
+    api::{Edit, Field, Project, Snapshot, Status, Task, projects::{ProjectEdit, ProjectPatch}},
 };
 use chrono::Utc;
 
@@ -76,6 +76,8 @@ enum Confirm {
 #[derive(Default)]
 pub struct Projects {
     pub tab: Tab,
+    side: Option<&'static str>,
+    drag: Option<SideDrag>,
     create: Option<NewProject>,
     menu: Option<String>,
     selected: Option<String>,
@@ -85,6 +87,68 @@ pub struct Projects {
     confirm: Option<Confirm>,
     archive_open: bool,
     archived: Option<crate::api::Result<Vec<Project>>>,
+}
+
+#[derive(Clone)]
+struct SidePayload {
+    num: u32,
+    target: &'static str,
+}
+
+struct SideDrag {
+    num: u32,
+    target: &'static str,
+    over: bool,
+}
+
+pub(super) fn task_move_target(state: &State, task: &Task) -> Option<&'static str> {
+    let data = state.model.data.as_ref()?;
+    (state.model.screen == Screen::Project
+        && state.projects.tab == Tab::Tasks
+        && !data.me.agent()
+        && state.model.current_project().is_some_and(|p| project_tier(p) == "produkt")
+        && data.project(task).is_some_and(|p| project_tier(p) == "produkt")
+        && task.status != Status::Trash)
+        .then_some(if task.side.as_deref() == Some("sales") { "produkt" } else { "sales" })
+}
+
+fn side_drop_target(element: El, side: &'static str) -> El {
+    element
+        .accepts_payload(move |state: &State, payload| {
+            state.pending.is_none()
+                && payload.downcast_ref::<SidePayload>().is_some_and(|item| item.target == side)
+        })
+        .on_payload_hover(move |state: &mut State, hover, _| {
+            if let Some(drag) = state.projects.drag.as_mut().filter(|drag| drag.target == side) {
+                drag.over = !hover.left();
+            }
+        })
+        .on_payload_drop_as(move |state: &mut State, item: &SidePayload, _, tx| {
+            state.projects.drag = None;
+            state.move_project_task(item.num, side, false, tx);
+        })
+}
+
+fn side_task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
+    let mut row = super::lists::task_row(state, task, index, look);
+    if state.projects.drag.as_ref().is_some_and(|drag| drag.num == task.num) {
+        row = row.opacity(0.0).instant_changes();
+    }
+    let Some(target) = task_move_target(state, task).filter(|_| state.pending.is_none()) else {
+        return row;
+    };
+    let num = task.num;
+    let ghost = task.clone();
+    row.drag_payload(SidePayload { num, target })
+        .drag_preview(move |state: &State| {
+            super::lists::task_row(state, &ghost, index, look).fill(hex("#222638"))
+        })
+        .on_payload_drag_start(move |state: &mut State, _, _| {
+            state.projects.drag = Some(SideDrag { num, target, over: false });
+        })
+        .on_payload_drag_end(|state: &mut State, _, _| {
+            state.projects.drag = None;
+        })
 }
 
 pub enum Action {
@@ -109,6 +173,8 @@ impl State {
 
     pub fn reset_project_view(&mut self) {
         self.projects.tab = Tab::Tasks;
+        self.projects.side = None;
+        self.projects.drag = None;
         self.timeline.reset_view();
     }
 
@@ -446,7 +512,71 @@ impl State {
         }
     }
 
+    pub fn move_project_task(&mut self, num: u32, side: &'static str, focus: bool, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some((index, task)) = self.model.tasks().into_iter().enumerate()
+            .find(|(_, task)| task.num == num && task_move_target(self, task) == Some(side))
+            .map(|(index, task)| (index, task.clone())) else { return };
+        let original = if side == "sales" { "produkt" } else { "sales" };
+        self.projects.side = Some(side);
+        if focus {
+            self.model.selected = index;
+            tx.focus_when_shown(task.row_key(), true);
+            tx.scroll_into_view(task.row_key());
+        }
+        self.submit(Edit::Update(task, Field::Side(side)), Submitted::ProjectTaskSide(num, original, focus), tx);
+    }
+
+    fn active_project_side(&self) -> &'static str {
+        self.projects.side.unwrap_or_else(|| {
+            if self.model.current_project().and_then(|p| p.focus.as_deref()) == Some("sales") {
+                "sales"
+            } else {
+                "produkt"
+            }
+        })
+    }
+
+    fn selected_project_task_index(
+        &self, tasks: &[&Task], focused: Option<&str>, visible_side: Option<&str>,
+    ) -> Option<usize> {
+        let visible = |task: &Task| {
+            visible_side.is_none_or(|side| task.side.as_deref().unwrap_or("produkt") == side)
+        };
+        tasks.iter().position(|task| visible(task) && focused == Some(task.row_key().as_str()))
+            .or_else(|| tasks.get(self.model.selected).filter(|task| visible(task)).map(|_| self.model.selected))
+    }
+
+    pub fn move_selected_project_task(&mut self, side: &'static str, tx: &mut Tx) {
+        let focused = tx.focused().map(str::to_owned);
+        tx.read_layout("project-side-tabs", move |state: &mut State, tabs, tx| {
+            let tasks = state.model.tasks();
+            let visible_side = tabs.map(|_| state.active_project_side());
+            let task = state.selected_project_task_index(&tasks, focused.as_deref(), visible_side)
+                .and_then(|index| tasks.get(index).copied())
+                .or_else(|| tasks.into_iter().find(|task| {
+                    visible_side == Some(task.side.as_deref().unwrap_or("produkt"))
+                }));
+            if let Some(task) = task {
+                state.move_project_task(task.num, side, true, tx);
+            }
+        });
+    }
+
+    pub fn project_task_side_failed(&mut self, num: u32, side: &'static str, focus: bool, tx: &mut Tx) {
+        if let Some(task) = self.model.tasks().into_iter().find(|task| task.num == num) {
+            self.projects.side = Some(side);
+            if focus {
+                tx.focus_when_shown(task.row_key(), true);
+            }
+        }
+        self.error = Some(messages::project_task_side_move_failed().into());
+    }
+
     pub fn project_column(&mut self, side: &'static str, tx: &mut Tx) {
+        self.projects.side = Some(side);
         let tasks = self.model.tasks();
         if let Some(index) = tasks
             .iter()
@@ -460,26 +590,32 @@ impl State {
     }
 
     pub fn select_project_task(&mut self, delta: isize, tx: &mut Tx) {
-        let tasks = self.model.tasks();
-        let Some(current) = tasks.get(self.model.selected) else {
-            return;
-        };
-        let side = current.side.as_deref().unwrap_or("produkt");
-        let indices: Vec<_> = tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.side.as_deref().unwrap_or("produkt") == side)
-            .map(|(index, _)| index)
-            .collect();
-        let index = indices
-            .iter()
-            .position(|i| *i == self.model.selected)
-            .unwrap_or(0);
-        let next = indices[index.saturating_add_signed(delta).min(indices.len() - 1)];
-        let key = tasks[next].row_key();
-        self.model.selected = next;
-        tx.scroll_into_view(key.clone());
-        tx.focus_when_shown(key, true);
+        let focused = tx.focused().map(str::to_owned);
+        tx.read_layout("project-side-tabs", move |state: &mut State, tabs, tx| {
+            let tasks = state.model.tasks();
+            let visible_side = tabs.map(|_| state.active_project_side());
+            let current = state.selected_project_task_index(&tasks, focused.as_deref(), visible_side);
+            let side = visible_side.or_else(|| current.map(|index| {
+                tasks[index].side.as_deref().unwrap_or("produkt")
+            }));
+            let indices: Vec<_> = tasks.iter().enumerate()
+                .filter(|(_, task)| side == Some(task.side.as_deref().unwrap_or("produkt")))
+                .map(|(index, _)| index)
+                .collect();
+            if indices.is_empty() {
+                return;
+            }
+            let next = current.and_then(|index| indices.iter().position(|i| *i == index))
+                .map_or_else(
+                    || if delta > 0 { 0 } else { indices.len() - 1 },
+                    |index| index.saturating_add_signed(delta).min(indices.len() - 1),
+                );
+            let index = indices[next];
+            let key = tasks[index].row_key();
+            state.model.selected = index;
+            tx.scroll_into_view(key.clone());
+            tx.focus_when_shown(key, true);
+        });
     }
 
     pub fn move_project_row(&mut self, delta: isize, tx: &mut Tx) {
@@ -1011,24 +1147,37 @@ fn project_task_groups(
         .chain(children(data, project))
         .enumerate()
     {
-        let tasks = all
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                side.is_none_or(|side| {
-                    t.side.as_deref() == Some(side) || (side == "produkt" && t.side.is_none())
-                }) && data.project(t).is_some_and(|p| p.id == group.id)
-            })
-            .collect::<Vec<_>>();
-        if tasks.is_empty() {
+        let mut tasks = all.iter().enumerate().filter_map(|(index, task)| {
+            if !data.project(task).is_some_and(|p| p.id == group.id) {
+                return None;
+            }
+            let own_side = task.side.as_deref().unwrap_or("produkt");
+            if side.is_none() || side == Some(own_side) {
+                return Some((index, task, false));
+            }
+            state.projects.drag.as_ref().filter(|drag| {
+                drag.over && drag.num == task.num && side == Some(drag.target)
+            })?;
+            Some((index, task, true))
+        }).peekable();
+        if tasks.peek().is_none() {
             continue;
         }
         shown = true;
         if index > 0 {
-            content = content.child(section(&group.name, Some(tasks.len())));
+            content = content.child(section(&group.name, Some(tasks.clone().filter(|(_, _, slot)| !slot).count())));
         }
-        for (index, task) in tasks {
-            content = content.child(super::lists::task_row(state, task, index, look));
+        for (index, task, slot) in tasks {
+            let item = if slot {
+                el().key(format!("side-drop-slot-{}", task.num)).w_full().h(56.0)
+                    .radius(14.0).fill(strom().alpha(0.12)).border(1.0, strom().alpha(0.35))
+                    .transition(Transition::none())
+            } else if side.is_some() {
+                side_task_row(state, task, index, look)
+            } else {
+                super::lists::task_row(state, task, index, look)
+            };
+            content = content.child(item);
         }
     }
     if !shown {
@@ -1053,7 +1202,7 @@ fn project_task_groups(
     content
 }
 
-pub fn view(state: &State, look: Look) -> El {
+pub fn view(state: &State, look: Look, window_width: f32) -> El {
     let Some(data) = state.model.data.as_ref() else {
         return el();
     };
@@ -1115,13 +1264,35 @@ pub fn view(state: &State, look: Look) -> El {
         Tab::Graph => super::graph::view(state, data),
         Tab::Tasks if product => {
             let all = state.model.tasks();
+            let narrow = window_width < RAIL + 712.0;
+            let active = state.active_project_side();
             let mut columns = row()
                 .key("product-columns")
                 .w_full()
-                .flex_wrap()
                 .gap(16.0)
-                .items_start();
-            for (side, caption) in [("sales", messages::labels_side_sales()), ("produkt", messages::labels_side_product())] {
+                .items_stretch();
+            let mut side_tabs = row().key("project-side-tabs").role("tablist")
+                .label(messages::project_task_side_sides()).gap(5.0);
+            for (side, caption) in [
+                ("sales", messages::project_task_side_sales()),
+                ("produkt", messages::project_task_side_product()),
+            ] {
+                let over = state.projects.drag.as_ref().is_some_and(|drag| drag.over && drag.target == side);
+                if narrow {
+                    let tab = selected_button(
+                        ghost(&format!("project-side-tab-{side}"), caption, None, move |s, tx| {
+                            s.project_column(side, tx);
+                        }).role("tab"),
+                        active == side,
+                    );
+                    side_tabs = side_tabs.child(side_drop_target(
+                        if over { tab.fill(strom().alpha(0.18)) } else { tab },
+                        side,
+                    ));
+                    if active != side {
+                        continue;
+                    }
+                }
                 let count = open_count(data, project, Some(side))
                     + children(data, project)
                         .map(|p| open_count(data, p, Some(side)))
@@ -1135,12 +1306,14 @@ pub fn view(state: &State, look: Look) -> El {
                 if project.focus.as_deref() == Some(side) {
                     title = title.child(chip(label(messages::desktop_projects_focus(), META, strom())));
                 }
-                columns = columns.child(
-                    col()
-                        .w(320.0)
+                let column = col()
+                        .key(format!("project-side-{side}"))
+                        .w(0.0)
                         .grow(1.0)
-                        .min_w(320.0)
+                        .min_w(0.0)
                         .gap(5.0)
+                        .radius(14.0)
+                        .fill(if over { strom().alpha(0.07) } else { Color::TRANSPARENT })
                         .child(title)
                         .child(project_task_groups(
                             state,
@@ -1149,10 +1322,10 @@ pub fn view(state: &State, look: Look) -> El {
                             &all,
                             Some(side),
                             look,
-                        )),
-                );
+                        ));
+                columns = columns.child(side_drop_target(column, side));
             }
-            columns
+            if narrow { col().gap(8.0).child(side_tabs).child(columns) } else { columns }
         }
         Tab::Tasks => project_task_groups(state, data, project, &state.model.tasks(), None, look),
     };

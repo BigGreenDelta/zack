@@ -1,9 +1,10 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
+import type { Translate } from "../../i18n";
 
 /** A block type people can turn text into ("Umwandeln in"). */
 export type BlockType = {
   id: string;
-  label: string;
+  label: (t: Translate) => string;
   /** Tiptap key notation, shown in tooltips (`Mod-Alt-1`). */
   keys?: string;
   glyph: string;
@@ -14,7 +15,7 @@ export type BlockType = {
 export const blockTypes: BlockType[] = [
   {
     id: "paragraph",
-    label: "Text",
+    label: (t) => t("webWiki.text"),
     keys: "Mod-Alt-0",
     glyph: "¶",
     active: (e) =>
@@ -29,7 +30,7 @@ export const blockTypes: BlockType[] = [
   ...([1, 2, 3] as const).map(
     (level): BlockType => ({
       id: `h${level}`,
-      label: `Überschrift ${level}`,
+      label: (t) => t("webWiki.ueberschrift", { level }),
       keys: `Mod-Alt-${level}`,
       glyph: `H${level}`,
       active: (e) => e.isActive("heading", { level }),
@@ -38,7 +39,7 @@ export const blockTypes: BlockType[] = [
   ),
   {
     id: "bulletList",
-    label: "Liste",
+    label: (t) => t("webWiki.liste"),
     keys: "Mod-Shift-8",
     glyph: "•",
     active: (e) => e.isActive("bulletList"),
@@ -46,7 +47,7 @@ export const blockTypes: BlockType[] = [
   },
   {
     id: "orderedList",
-    label: "Nummerierte Liste",
+    label: (t) => t("webWiki.nummerierteListe"),
     keys: "Mod-Shift-7",
     glyph: "1.",
     active: (e) => e.isActive("orderedList"),
@@ -54,7 +55,7 @@ export const blockTypes: BlockType[] = [
   },
   {
     id: "taskList",
-    label: "Checkliste",
+    label: (t) => t("webWiki.checkliste"),
     keys: "Mod-Shift-9",
     glyph: "☐",
     active: (e) => e.isActive("taskList"),
@@ -62,7 +63,7 @@ export const blockTypes: BlockType[] = [
   },
   {
     id: "blockquote",
-    label: "Zitat",
+    label: (t) => t("webWiki.zitat"),
     keys: "Mod-Shift-b",
     glyph: "❝",
     active: (e) => e.isActive("blockquote"),
@@ -70,7 +71,7 @@ export const blockTypes: BlockType[] = [
   },
   {
     id: "codeBlock",
-    label: "Code-Block",
+    label: (t) => t("webWiki.codeBlock"),
     keys: "Mod-Alt-c",
     glyph: "{}",
     active: (e) => e.isActive("codeBlock"),

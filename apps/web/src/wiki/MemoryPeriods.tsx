@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -13,6 +14,7 @@ export function MemoryPeriods() {
 }
 
 function PeriodsForm() {
+  const t = useT();
   const client = useQueryClient();
   const { data } = useQuery(opQuery("doc.settings", {}));
 
@@ -41,7 +43,7 @@ function PeriodsForm() {
         playbookVerifyDays: Math.max(7, Number(playbookDays) || 90),
       });
       void client.invalidateQueries({ queryKey: opKey("doc.settings") });
-      toast("Gedächtnis-Einstellungen gespeichert.");
+      toast(t("webWiki.gedaechtnisEinstellungenGespeichert"));
     } catch (error) {
       toast.error(errorText(error));
     } finally {
@@ -55,12 +57,14 @@ function PeriodsForm() {
         id="memory-settings"
         className="text-eyebrow font-semibold text-text-3"
       >
-        Fristen für den ganzen Arbeitsbereich
+        {t("webWiki.fristenFuerDenGanzen")}
       </h3>
 
       <form onSubmit={save} className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-1 text-[12.5px] text-text-2">
-          <label htmlFor="mem-dormant-days">Projekt ruhend (Tage)</label>
+          <label htmlFor="mem-dormant-days">
+            {t("webWiki.projektRuhendTage")}
+          </label>
           <Input
             id="mem-dormant-days"
             type="number"
@@ -71,7 +75,9 @@ function PeriodsForm() {
           />
         </div>
         <div className="flex flex-col gap-1 text-[12.5px] text-text-2">
-          <label htmlFor="mem-page-days">Seiten prüfen (Tage)</label>
+          <label htmlFor="mem-page-days">
+            {t("webWiki.seitenPruefenTage")}
+          </label>
           <Input
             id="mem-page-days"
             type="number"
@@ -82,7 +88,9 @@ function PeriodsForm() {
           />
         </div>
         <div className="flex flex-col gap-1 text-[12.5px] text-text-2">
-          <label htmlFor="mem-playbook-days">Playbooks prüfen (Tage)</label>
+          <label htmlFor="mem-playbook-days">
+            {t("webWiki.playbooksPruefenTage")}
+          </label>
           <Input
             id="mem-playbook-days"
             type="number"
@@ -94,7 +102,7 @@ function PeriodsForm() {
         </div>
         <div className="col-span-2 flex justify-end">
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? "Speichert …" : "Fristen speichern"}
+            {busy ? t("settings.saving") : t("webWiki.fristenSpeichern")}
           </Button>
         </div>
       </form>

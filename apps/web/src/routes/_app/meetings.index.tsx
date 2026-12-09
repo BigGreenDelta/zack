@@ -1,9 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import type { OpInput, OpOutput } from "@zack/core";
+import { t as translate } from "@zack/i18n";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
+import {
+  type Language,
+  type PlainKey,
+  type Translate,
+  useLanguage,
+  useT,
+} from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { providerName, Section, Tile, when } from "../../meetings/parts";
+import { meetingReason } from "../../meetings/reasons";
 import { setupSteps } from "../../meetings/setup";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -22,34 +31,51 @@ export const Route = createFileRoute("/_app/meetings/")({
       context.queryClient.query(statusQuery),
       context.queryClient.query(listQuery),
     ]),
-  head: () => ({ meta: [{ title: "Meetings · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webMeetings.meetingsZack") },
+    ],
+  }),
   component: MeetingsPage,
 });
+
+const translateLabel = (
+  t: Translate,
+  key: PlainKey | undefined,
+  fallback: string,
+) => (key ? t(key) : fallback);
 
 type Status = OpOutput<"meeting.status">;
 type Platform = Status["platforms"][number];
 
-const jobName: Record<string, string> = {
-  "meeting.extract": "Meeting zusammenfassen, Aufgaben finden und abgleichen",
+const jobName: Partial<Record<string, PlainKey>> = {
+  "meeting.extract": "webMeetings.meetingZusammenfassenAufgabenFinden",
 };
 
-const stateLabel: Record<string, string> = {
-  waiting: "wartet auf Text",
-  asking: "Rückfrage",
-  processing: "wird gelesen",
-  agent: "wartet auf Auswertung",
-  ready: "fertig",
-  skipped: "übersprungen",
-  empty: "ohne Text",
+const stateLabel: Partial<Record<string, PlainKey>> = {
+  waiting: "webMeetings.waitingForText",
+  asking: "webMeetings.question",
+  processing: "webMeetings.processing",
+  agent: "webMeetings.waitingForAnalysis",
+  ready: "webMeetings.ready",
+  skipped: "webMeetings.skipped",
+  empty: "webMeetings.ohneText",
 };
 
 /** The one sentence about a platform: what is wrong, or when the last meeting came. */
-function sentence(platform: Platform) {
-  if (platform.problem) return platform.problem;
-  if (!platform.connected) return "Nicht verbunden.";
-  if (!platform.lastMeetingAt)
-    return "Verbunden. Noch kein Meeting angekommen.";
-  return `Verbunden. Zuletzt angekommen: ${when(platform.lastMeetingAt)} · ${platform.meetings} Meetings.`;
+function sentence(platform: Platform, t: Translate, language: Language) {
+  if (platform.problem)
+    return meetingReason(
+      platform.problem,
+      language,
+      "webMeetings.connectionProblem",
+    );
+  if (!platform.connected) return t("webMeetings.nichtVerbunden");
+  if (!platform.lastMeetingAt) return t("webMeetings.verbundenNochKeinMeeting");
+  return t("webMeetings.verbundenZuletztAngekommenMeetings", {
+    when: when(platform.lastMeetingAt, language),
+    meetings: platform.meetings,
+  });
 }
 
 function useRefresh() {
@@ -63,6 +89,7 @@ function useRefresh() {
 
 /** `/meetings`: what is connected, the rules, whether the model runs, recent meetings. */
 function MeetingsPage() {
+  const t = useT();
   const me = useMe();
   const owner = me.role === "owner";
   const { data: status } = useQuery(statusQuery);
@@ -77,11 +104,11 @@ function MeetingsPage() {
   return (
     <PageColumn>
       <PageHeader
-        title="Meetings"
-        meta="Google Meet und Slack-Huddles kommen von selbst an. Ein Meeting gehört einer Person, meist der, die es angesetzt hat. Bis sie es teilt, bekommt niemand sonst seinen Inhalt: Text, Titel, Personen, Projekt, Vorschläge. Nur was sie annimmt, veröffentlicht Zack daraus."
+        title={t("nav.meetings")}
+        meta={t("webMeetings.pageDescription")}
       />
       <div className="flex flex-col gap-10">
-        <Section id="sources" title="Verbunden">
+        <Section id="sources" title={t("webMeetings.verbunden")}>
           {google && <GoogleTile platform={google} owner={owner} />}
           {slack && <SlackTile platform={slack} owner={owner} />}
         </Section>
@@ -89,8 +116,8 @@ function MeetingsPage() {
         <Model status={status} />
         <Section
           id="recent"
-          title="Letzte Meetings"
-          hint="Eins-zu-eins-Meetings siehst nur du und die andere Person."
+          title={t("webMeetings.letzteMeetings")}
+          hint={t("webMeetings.einsZuEinsMeetings")}
         >
           <Tile className="px-2 py-1.5">
             {meetings.length ? (
@@ -101,7 +128,7 @@ function MeetingsPage() {
               </ul>
             ) : (
               <p className="px-2 py-2 text-body text-text-3">
-                Noch keine Meetings.
+                {t("webMeetings.nochKeineMeetings")}
               </p>
             )}
           </Tile>
@@ -112,6 +139,8 @@ function MeetingsPage() {
 }
 
 function PlatformHead({ platform }: { platform: Platform }) {
+  const language = useLanguage();
+  const t = useT();
   return (
     <div className="flex min-w-0 items-start gap-3">
       <span
@@ -127,7 +156,7 @@ function PlatformHead({ platform }: { platform: Platform }) {
       />
       <div className="min-w-0 flex-1">
         <h3 className="text-body font-semibold text-text">
-          {providerName[platform.provider]}
+          {t(providerName[platform.provider])}
         </h3>
         <p
           className={cx(
@@ -135,11 +164,11 @@ function PlatformHead({ platform }: { platform: Platform }) {
             platform.problem ? "text-bernstein" : "text-text-2",
           )}
         >
-          {sentence(platform)}
+          {sentence(platform, t, language)}
         </p>
         {platform.account && (
           <p className="truncate text-meta text-text-3">
-            Admin: {platform.account}
+            {t("webMeetings.admin")} {platform.account}
           </p>
         )}
       </div>
@@ -154,6 +183,7 @@ function GoogleTile({
   platform: Platform;
   owner: boolean;
 }) {
+  const t = useT();
   const refresh = useRefresh();
   const [open, setOpen] = useState(false);
   const [admin, setAdmin] = useState("");
@@ -176,7 +206,7 @@ function GoogleTile({
       setKey("");
       setOpen(false);
       await refresh();
-      toast("Google Workspace verbunden.");
+      toast(t("webMeetings.googleWorkspaceVerbunden"));
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -192,7 +222,9 @@ function GoogleTile({
             variant={platform.connected ? "secondary" : "primary"}
             onClick={() => setOpen(true)}
           >
-            {platform.connected ? "Schlüssel ersetzen" : "Verbinden"}
+            {platform.connected
+              ? t("webMeetings.schluesselErsetzen")
+              : t("webMeetings.verbinden")}
           </Button>
           {platform.connected && (
             <>
@@ -205,17 +237,17 @@ function GoogleTile({
                   await refresh();
                 }}
               >
-                Jetzt abrufen
+                {t("webMeetings.jetztAbrufen")}
               </Button>
               <Button
                 variant="ghost"
                 onClick={async () => {
                   await op("meeting.disconnect", { provider: "google" });
                   await refresh();
-                  toast("Getrennt. Der Schlüssel ist gelöscht.");
+                  toast(t("webMeetings.getrenntDerSchluesselIst"));
                 }}
               >
-                Trennen
+                {t("webMeetings.trennen")}
               </Button>
             </>
           )}
@@ -224,17 +256,17 @@ function GoogleTile({
       {open && (
         <form onSubmit={connect} className="flex flex-col gap-3">
           <ol className="list-decimal pl-5 text-meta text-text-2">
-            {setupSteps("Google Workspace").map((step) => (
-              <li key={step}>{step}</li>
+            {setupSteps.map((step) => (
+              <li key={step}>{t(step)}</li>
             ))}
           </ol>
           <p className="text-meta text-text-2">
-            Ein Agent mit Browser kann das übernehmen: gib ihm den Leitfaden{" "}
+            {t("webMeetings.einAgentMitBrowser")}{" "}
             <a
               className="underline decoration-text-3 underline-offset-2"
               href="/meetings-setup.md"
             >
-              Meetings einrichten
+              {t("webMeetings.meetingsEinrichten")}
             </a>
             .
           </p>
@@ -243,7 +275,7 @@ function GoogleTile({
               htmlFor={adminId}
               className="text-meta font-medium text-text-2"
             >
-              E-Mail eines Workspace-Admins
+              {t("webMeetings.eMailEinesWorkspace")}
             </label>
             <Input
               id={adminId}
@@ -258,7 +290,7 @@ function GoogleTile({
               htmlFor={keyId}
               className="text-meta font-medium text-text-2"
             >
-              Schlüsseldatei (JSON)
+              {t("webMeetings.schluesseldateiJson")}
             </label>
             <Textarea
               id={keyId}
@@ -272,7 +304,7 @@ function GoogleTile({
               data-own-size
             />
             <p className="text-[12px] text-text-3">
-              Wird verschlüsselt gespeichert und nie wieder angezeigt.
+              {t("webMeetings.wirdVerschluesseltGespeichertUnd")}
             </p>
             <FieldMessage id={errorId}>{error}</FieldMessage>
           </div>
@@ -282,14 +314,14 @@ function GoogleTile({
               variant="ghost"
               onClick={() => setOpen(false)}
             >
-              Abbrechen
+              {t("webMeetings.abbrechen")}
             </Button>
             <Button
               type="submit"
               variant="primary"
               disabled={busy || !admin.trim() || !key.trim()}
             >
-              {busy ? "Prüft …" : "Verbinden"}
+              {busy ? t("webMeetings.prueft") : t("webMeetings.verbinden")}
             </Button>
           </div>
         </form>
@@ -305,6 +337,7 @@ function SlackTile({
   platform: Platform;
   owner: boolean;
 }) {
+  const t = useT();
   const refresh = useRefresh();
   const toggle = async () => {
     try {
@@ -321,14 +354,15 @@ function SlackTile({
       <PlatformHead platform={platform} />
       {!platform.connected && (
         <p className="text-meta text-text-2">
-          Liest die KI-Notizen von Huddles in Kanälen, in denen Zack ist.
-          Notizen aus einem DM-Huddle teilst du mit Zack per DM.
+          {t("webMeetings.liestDieKiNotizen")}
         </p>
       )}
       {owner && (
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={toggle}>
-            {platform.connected ? "Ausschalten" : "Einschalten"}
+            {platform.connected
+              ? t("settings.turnOff")
+              : t("webMeetings.einschalten")}
           </Button>
         </div>
       )}
@@ -337,45 +371,52 @@ function SlackTile({
 }
 
 function Rules({ status, owner }: { status: Status; owner: boolean }) {
+  const t = useT();
   const refresh = useRefresh();
   const settings = status.settings;
   const save = async (input: OpInput<"meeting.settings">) => {
     try {
       await op("meeting.settings", input);
       await refresh();
-      toast("Gespeichert.");
+      toast(t("settings.saved"));
     } catch (failure) {
       toast(errorText(failure));
     }
   };
   const rule = [
-    { value: "process", label: "Auswerten" },
-    { value: "ask", label: "Erst fragen" },
-    { value: "skip", label: "Überspringen" },
+    { value: "process", label: t("webMeetings.auswerten") },
+    { value: "ask", label: t("webMeetings.erstFragen") },
+    { value: "skip", label: t("webMeetings.ueberspringen") },
   ] as const;
   return (
     <Section
       id="rules"
-      title="Regeln"
+      title={t("webMeetings.regeln")}
       hint={
         owner
-          ? "Gilt für alle. Nur Owner können sie ändern."
-          : "Gilt für alle. Owner können sie ändern."
+          ? t("webMeetings.giltFuerAlleNur")
+          : t("webMeetings.giltFuerAlleOwner")
       }
     >
       <Tile className="flex flex-col divide-y divide-line px-4 py-1">
-        <Row label="Mit Externen" hint="Kunden oder Gäste waren dabei.">
+        <Row
+          label={t("webMeetings.mitExternen")}
+          hint={t("webMeetings.kundenOderGaesteWaren")}
+        >
           <Select
-            label="Mit Externen"
+            label={t("webMeetings.mitExternen")}
             disabled={!owner}
             value={settings.externalRule}
             options={rule}
             onChange={(value) => save({ externalRule: value as "process" })}
           />
         </Row>
-        <Row label="Privat markiert" hint="Im Kalender als privat markiert.">
+        <Row
+          label={t("webMeetings.privatMarkiert")}
+          hint={t("webMeetings.imKalenderAlsPrivat")}
+        >
           <Select
-            label="Privat markiert"
+            label={t("webMeetings.privatMarkiert")}
             disabled={!owner}
             value={settings.privateRule}
             options={rule}
@@ -383,16 +424,16 @@ function Rules({ status, owner }: { status: Status; owner: boolean }) {
           />
         </Row>
         <Row
-          label="Transkripte behalten"
-          hint="Danach löscht Zack den Rohtext; Aufgaben und Entscheidungen bleiben."
+          label={t("webMeetings.transkripteBehalten")}
+          hint={t("webMeetings.danachLoeschtZackDen")}
         >
           <Select
-            label="Transkripte behalten"
+            label={t("webMeetings.transkripteBehalten")}
             disabled={!owner}
             value={String(settings.transcriptDays)}
             options={[30, 90, 365].map((days) => ({
               value: String(days),
-              label: `${days} Tage`,
+              label: t("webMeetings.tage", { days }),
             }))}
             onChange={(value) => save({ transcriptDays: Number(value) })}
           />
@@ -403,12 +444,14 @@ function Rules({ status, owner }: { status: Status; owner: boolean }) {
 }
 
 function Model({ status }: { status: Status }) {
+  const language = useLanguage();
+  const t = useT();
   const { model } = status;
   return (
     <Section
       id="model"
-      title="KI"
-      hint="Budget und Modell verwaltet Zack zentral für alle Hintergrund-Aufgaben. Ohne KI wertet ein verbundener Agent aus."
+      title={t("webMeetings.ki")}
+      hint={t("webMeetings.budgetUndModellVerwaltet")}
     >
       <Tile className="flex flex-col gap-2">
         <p
@@ -417,12 +460,19 @@ function Model({ status }: { status: Status }) {
             model.problem ? "text-bernstein" : "text-text",
           )}
         >
-          {model.problem ?? "Bereit: Meetings werden automatisch ausgewertet."}
+          {model.problem
+            ? meetingReason(model.problem, language)
+            : t("webMeetings.bereitMeetingsWerdenAutomatisch")}
         </p>
         <p className="text-meta text-text-2">
-          Aufgabe: {model.jobs.map((job) => jobName[job] ?? job).join(", ")}
+          {t("webMeetings.aufgabe")}{" "}
+          {model.jobs
+            .map((job) => translateLabel(t, jobName[job], job))
+            .join(", ")}
           {model.waitingForAgent > 0
-            ? ` · ${model.waitingForAgent} warten auf Auswertung`
+            ? t("webMeetings.wartenAufAuswertung", {
+                waitingForAgent: model.waitingForAgent,
+              })
             : ""}
         </p>
       </Tile>
@@ -431,6 +481,8 @@ function Model({ status }: { status: Status }) {
 }
 
 function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
+  const language = useLanguage();
+  const t = useT();
   const refresh = useRefresh();
   const [confirm, setConfirm] = useState(false);
   // A departed person's meeting: listed for the workspace owner to delete,
@@ -439,9 +491,10 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
   const meta =
     meeting.startedAt && meeting.provider ? (
       <span className="block truncate text-meta text-text-2">
-        {when(meeting.startedAt)} · {providerName[meeting.provider]}
+        {when(meeting.startedAt, language)} ·{" "}
+        {t(providerName[meeting.provider])}
         {meeting.project ? ` · ${meeting.project}` : ""}
-        {meeting.shared ? " · geteilt" : ""}
+        {meeting.shared ? t("webMeetings.geteilt") : ""}
       </span>
     ) : null;
   return (
@@ -449,7 +502,7 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
       {orphan ? (
         <span className="min-w-0 flex-1">
           <span className="block truncate text-body text-text-2">
-            Privates Meeting einer Person, die nicht mehr dabei ist
+            {t("webMeetings.privatesMeetingEinerPerson")}
           </span>
           {meta}
         </span>
@@ -475,7 +528,7 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
                 : "draft"
           }
         >
-          {stateLabel[meeting.state] ?? meeting.state}
+          {translateLabel(t, stateLabel[meeting.state], meeting.state)}
         </Chip>
       )}
       {(meeting.yours || orphan) && (
@@ -488,15 +541,15 @@ function RecentRow({ meeting }: { meeting: OpOutput<"meeting.list">[number] }) {
             try {
               await op("meeting.delete", { id: meeting.id });
               await refresh();
-              toast(
-                "Überall gelöscht: Text, Vorschläge und Karten. Angenommenes bleibt.",
-              );
+              toast(t("webMeetings.ueberallGeloeschtTextVorschlaege"));
             } catch (failure) {
               toast(errorText(failure));
             }
           }}
         >
-          {confirm ? "Wirklich löschen" : "Löschen"}
+          {confirm
+            ? t("webMeetings.wirklichLoeschen")
+            : t("webMeetings.loeschen")}
         </Button>
       )}
     </li>

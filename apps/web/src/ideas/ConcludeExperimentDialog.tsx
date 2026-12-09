@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Input, Textarea } from "../ui/Input";
@@ -20,11 +21,12 @@ export function ConcludeExperimentDialog({
     initialThreshold?: string | null;
   };
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Experiment auswerten"
+      title={t("webIdeas.experimentAuswerten")}
       description={experiment.title}
       className="sm:w-[min(540px,calc(100vw-32px))]"
     >
@@ -51,6 +53,7 @@ function ConcludeForm({
   };
   close: () => void;
 }) {
+  const t = useT();
   const [result, setResult] = useState("");
   const [outcome, setOutcome] = useState<ExperimentOutcome>("bestanden");
   const [learning, setLearning] = useState("");
@@ -70,7 +73,7 @@ function ConcludeForm({
           outcome,
           learning: learning.trim(),
         },
-        "Experiment ausgewertet",
+        t("webIdeas.experimentAusgewertet"),
         true,
       );
       close();
@@ -84,13 +87,14 @@ function ConcludeForm({
       <div className="glass-tile rounded-card p-3 text-meta">
         <p className="text-text-2">{experiment.hypothesis}</p>
         <p className="mt-1.5 text-text">
-          <span className="text-text-3">Schwelle: </span>
+          <span className="text-text-3">{t("webIdeas.schwelle")} </span>
           {experiment.threshold}
         </p>
         {experiment.initialThreshold &&
           experiment.initialThreshold !== experiment.threshold && (
             <p className="mt-1 text-[12px] text-bernstein">
-              Ursprüngliche Schwelle beim Start: {experiment.initialThreshold}
+              {t("webIdeas.urspruenglicheSchwelleBeimStart")}{" "}
+              {experiment.initialThreshold}
             </p>
           )}
       </div>
@@ -100,26 +104,28 @@ function ConcludeForm({
           htmlFor="conclude-result"
           className="text-eyebrow font-medium text-text-3"
         >
-          Ergebnis (Zahl / Beobachtung)
+          {t("webIdeas.ergebnisZahlBeobachtung")}
         </label>
         <Input
           id="conclude-result"
           autoFocus
           value={result}
           onChange={(e) => setResult(e.target.value)}
-          placeholder="z. B. 6,4 % (18 von 280), 5 Rückmeldungen"
+          placeholder={t("webIdeas.zB64")}
           required
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <span className="text-eyebrow font-medium text-text-3">Urteil</span>
+        <span className="text-eyebrow font-medium text-text-3">
+          {t("webIdeas.urteil")}
+        </span>
         <div className="segmented w-fit">
           {(
             [
-              ["bestanden", "Bestanden"],
-              ["durchgefallen", "Durchgefallen"],
-              ["unklar", "Unklar"],
+              ["bestanden", t("webIdeas.passed")],
+              ["durchgefallen", t("webIdeas.failed")],
+              ["unklar", t("webIdeas.inconclusive")],
             ] as const
           ).map(([val, label]) => (
             <button
@@ -140,13 +146,13 @@ function ConcludeForm({
           htmlFor="conclude-learning"
           className="text-eyebrow font-medium text-text-3"
         >
-          Ein Satz: Was haben wir gelernt?
+          {t("webIdeas.einSatzWasHaben")}
         </label>
         <Textarea
           id="conclude-learning"
           value={learning}
           onChange={(e) => setLearning(e.target.value)}
-          placeholder="Was bedeutet das Ergebnis für den nächsten Schritt?"
+          placeholder={t("webIdeas.wasBedeutetDasErgebnis")}
           className="min-h-[64px]"
           required
         />
@@ -154,14 +160,14 @@ function ConcludeForm({
 
       <div className="flex justify-end gap-2 pt-1">
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webIdeas.abbrechen")}
         </Button>
         <Button
           type="submit"
           variant="primary"
           disabled={!result.trim() || !learning.trim() || busy}
         >
-          Auswertung speichern
+          {t("webIdeas.auswertungSpeichern")}
         </Button>
       </div>
     </form>

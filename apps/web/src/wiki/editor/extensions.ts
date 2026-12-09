@@ -14,6 +14,7 @@ import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import type { Schema } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
+import { type Language, translator } from "@zack/i18n";
 import { tidyMarkdown } from "../model";
 import { escapeText } from "./escape";
 import {
@@ -143,11 +144,6 @@ const WikiTaskItem = TaskItem.extend({
       ...(this.parent?.() ?? []),
     ];
   },
-}).configure({
-  nested: true,
-  a11y: {
-    checkboxLabel: (node) => `Erledigt: ${node.textContent || "leerer Punkt"}`,
-  },
 });
 
 /** A line break is a visible `\` at the end of the line (`<br>` in a table cell). */
@@ -223,7 +219,9 @@ export function documentExtensions(
   views: Partial<
     Record<"codeBlock" | "image" | "callout" | "details", AnyExtension>
   > = {},
+  language: Language = "en",
 ): AnyExtension[] {
+  const t = translator(language);
   return [
     StarterKit.configure({
       codeBlock: false,
@@ -237,10 +235,18 @@ export function documentExtensions(
     WikiHighlight,
     views.codeBlock ?? WikiCodeBlock,
     TaskList,
-    WikiTaskItem,
+    WikiTaskItem.configure({
+      nested: true,
+      a11y: {
+        checkboxLabel: (node) =>
+          t("webWiki.taskItemCheckbox", {
+            label: node.textContent || t("webWiki.emptyTaskItem"),
+          }),
+      },
+    }),
     TableKit.configure({ table: false }),
     WikiTable,
-    views.image ?? WikiImage,
+    views.image ?? WikiImage.configure({ language }),
     views.callout ?? Callout,
     views.details ??
       WikiDetails.configure({
@@ -248,7 +254,7 @@ export function documentExtensions(
         renderToggleButton: ({ element, isOpen }) => {
           element.setAttribute(
             "aria-label",
-            isOpen ? "Zuklappen" : "Aufklappen",
+            isOpen ? t("webWiki.zuklappen") : t("webWiki.aufklappen"),
           );
           element.setAttribute("aria-expanded", String(isOpen));
           element.className = "wiki-details-toggle";

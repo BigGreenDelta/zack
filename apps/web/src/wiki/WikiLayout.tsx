@@ -1,5 +1,6 @@
 import { Drawer } from "@base-ui/react/drawer";
 import { type ReactNode, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { useScope, useShortcut } from "../keyboard/registry";
 import { useShell } from "../shell/shell-state";
 import { Button } from "../ui/Button";
@@ -22,6 +23,7 @@ export function WikiLayout({
   current?: string;
   children: (treeButton: ReactNode) => ReactNode;
 }) {
+  const t = useT();
   const searchRef = useRef<HTMLInputElement>(null);
   const [drawer, setDrawer] = useState(false);
   const shell = useShell();
@@ -44,11 +46,15 @@ export function WikiLayout({
   });
 
   const treeButton = (
-    <Tooltip content={hidden && wide ? "Seitenbaum zeigen" : "Seitenbaum"}>
+    <Tooltip
+      content={
+        hidden && wide ? t("webWiki.seitenbaumZeigen") : t("webWiki.seitenbaum")
+      }
+    >
       <Button
         variant="ghost"
         square
-        aria-label="Seitenbaum"
+        aria-label={t("webWiki.seitenbaum")}
         icon={<IconSidebar />}
         onClick={() =>
           hidden && wide ? setTreeHidden(false) : setDrawer(true)
@@ -62,17 +68,17 @@ export function WikiLayout({
     <div className="flex min-h-full">
       {docked && (
         <aside
-          aria-label="Seitenbaum"
+          aria-label={t("webWiki.seitenbaum")}
           className="sticky top-0 flex h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-[rgb(8_10_24/0.26)] pt-4 max-[1199px]:hidden"
         >
           <DocTree
             current={current}
             searchRef={searchRef}
             footer={
-              <Tooltip content="Seitenbaum ausblenden">
+              <Tooltip content={t("webWiki.seitenbaumAusblenden")}>
                 <button
                   type="button"
-                  aria-label="Seitenbaum ausblenden"
+                  aria-label={t("webWiki.seitenbaumAusblenden")}
                   onClick={() => setTreeHidden(true)}
                   className="press flex size-8 items-center justify-center rounded-full text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
                 >
@@ -89,7 +95,9 @@ export function WikiLayout({
           <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 motion-reduce:transition-none" />
           <Drawer.Viewport className="fixed inset-0 z-40 flex p-2">
             <Drawer.Popup className="glass-sheet rim relative flex h-full w-[320px] max-w-[88vw] flex-col overflow-hidden rounded-[26px] bg-[rgb(14_17_31/0.86)] pt-[calc(16px+var(--safe-top))] pb-[var(--safe-bottom)] outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-[420ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateX(calc(-100%-16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateX(calc(-100%-16px))] data-[swiping]:duration-0 motion-reduce:transition-none">
-              <Drawer.Title className="sr-only">Seitenbaum</Drawer.Title>
+              <Drawer.Title className="sr-only">
+                {t("webWiki.seitenbaum")}
+              </Drawer.Title>
               <DocTree current={current} onNavigate={() => setDrawer(false)} />
             </Drawer.Popup>
           </Drawer.Viewport>

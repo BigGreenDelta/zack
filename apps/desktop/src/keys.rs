@@ -66,6 +66,7 @@ pub enum Scope {
     Keys,
     /// On one screen, not while typing.
     On(Screen),
+    TaskColumns,
     /// On one screen, also while typing.
     OnAlways(Screen),
     /// Only while a text field has focus.
@@ -142,11 +143,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "task.today", keys: &["h"], label: messages::desktop_shortcuts_today_move, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.extend", keys: &["v"], label: messages::desktop_shortcuts_extend, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
     Binding { id: "task.drop", keys: &["w"], label: messages::desktop_shortcuts_dismiss_card, group: Group::Aufgabe, scope: Scope::On(Screen::Backlog) },
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: messages::desktop_shortcuts_move_previous_column, group: Group::Aufgabe, scope: Scope::On(Screen::Alle) }, // i18n-ignore: shortcut notation
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::On(Screen::Alle) }, // i18n-ignore: shortcut notation
-    // The Ideen pipeline moves a card between its columns with the same keys (the web's PipelineView).
-    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: messages::desktop_shortcuts_move_previous_column, group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) }, // i18n-ignore: shortcut notation
-    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::On(Screen::Ideen) }, // i18n-ignore: shortcut notation
+    Binding { id: "task.moveLeft", keys: &["Shift+ArrowLeft"], label: messages::desktop_shortcuts_move_previous_column, group: Group::Aufgabe, scope: Scope::TaskColumns }, // i18n-ignore: shortcut notation
+    Binding { id: "task.moveRight", keys: &["Shift+ArrowRight"], label: messages::desktop_shortcuts_move_next_column, group: Group::Aufgabe, scope: Scope::TaskColumns }, // i18n-ignore: shortcut notation
     Binding { id: "task.answer", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_choose_answer, group: Group::Aufgabe, scope: Scope::Keys },
     // Inbox
     Binding { id: "inbox.option", keys: &["1", "2", "3", "4"], label: messages::desktop_shortcuts_card_choice, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
@@ -323,6 +321,8 @@ pub fn in_scope(scope: Scope, state: &State, tx: &Tx) -> bool {
         Scope::Always => true,
         Scope::Keys => !tx.text_focused(),
         Scope::On(screen) => state.model.screen == screen && !tx.text_focused(),
+        Scope::TaskColumns => !tx.text_focused()
+            && matches!(state.model.screen, Screen::Alle | Screen::Ideen | Screen::Project),
         Scope::OnAlways(screen) => state.model.screen == screen,
         Scope::Text => tx.text_focused(),
     }

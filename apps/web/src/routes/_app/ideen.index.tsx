@@ -1,5 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useRef } from "react";
+import { useT } from "../../i18n";
 import { ArchiveView } from "../../ideas/ArchiveView";
 import { ExperimentsView } from "../../ideas/ExperimentsView";
 import { MatrixView } from "../../ideas/MatrixView";
@@ -23,9 +25,17 @@ import {
 import { WandView } from "../../ideas/WandView";
 import { useShortcut } from "../../keyboard/registry";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { ideaViewHint } from "../../shell/terms";
 import { areaViews } from "../../shell/views";
 import { ViewSwitcher } from "../../ui/ViewSwitcher";
+
+const viewHints = {
+  wand: "webIdeas.viewHintWand",
+  pipeline: "webIdeas.viewHintPipeline",
+  matrix: "webIdeas.viewHintMatrix",
+  experimente: "webIdeas.viewHintExperimente",
+  archiv: "webIdeas.viewHintArchiv",
+  vorlagen: "webIdeas.viewHintVorlagen",
+} as const;
 
 type IdeenSearch = { ansicht?: IdeaView };
 
@@ -41,11 +51,14 @@ export const Route = createFileRoute("/_app/ideen/")({
       queryClient.query(playbooksListQuery({})),
     ]);
   },
-  head: () => ({ meta: [{ title: "Ideen · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webIdeas.ideenZack") }],
+  }),
   component: IdeenPage,
 });
 
 function IdeenPage() {
+  const t = useT();
   const { ansicht = "wand" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const captureRef = useRef<HTMLInputElement>(null);
@@ -85,24 +98,25 @@ function IdeenPage() {
   return (
     <PageColumn wide>
       <PageHeader
-        title="Ideen"
+        title={t("nav.ideas")}
         meta={
           <span className="tabular">
-            {activeCount} aktiv · {runningExpCount}{" "}
+            {t("webIdeas.aktiv", { activeCount })} {runningExpCount}{" "}
             {runningExpCount === 1
-              ? "laufendes Experiment"
-              : "laufende Experimente"}{" "}
-            · {ideas.length} gesamt
+              ? t("webIdeas.laufendesExperiment")
+              : t("webIdeas.laufendeExperimente")}{" "}
+            {t("webIdeas.gesamt", { length: ideas.length })}
           </span>
         }
         tabs={
           <ViewSwitcher
             views={areaViews.ideen}
-            label="Ansicht"
+            moreLabel={t("webIdeas.moreViews")}
+            label={t("webIdeas.ansicht")}
             describe={(view) => ({
               // The page is called Ideen; its first view is the wall of them.
-              label: view === "wand" ? "Ideen" : ideaViewLabel[view],
-              hint: ideaViewHint[view],
+              label: view === "wand" ? t("nav.ideas") : t(ideaViewLabel[view]),
+              hint: t(viewHints[view]),
             })}
             value={ansicht}
             onChange={setView}

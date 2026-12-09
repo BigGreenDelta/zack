@@ -74,6 +74,8 @@ impl Edit {
                     Field::Weight(_) => messages::desktop_activity_weight_changed(),
                     Field::Due(_) => messages::desktop_activity_due_changed(),
                     Field::Project(_) => messages::desktop_activity_project_changed(),
+                    Field::Side("sales") => crate::i18n::messages::project_task_side_moved_sales(),
+                    Field::Side(_) => crate::i18n::messages::project_task_side_moved_product(),
                 }
                 .into(),
             ),

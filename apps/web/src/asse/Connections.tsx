@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
+import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Input, Textarea } from "../ui/Input";
@@ -25,6 +26,7 @@ export function ConnectDialog({
   fixed?: boolean;
   close: () => void;
 }) {
+  const t = useT();
   const [from, setFrom] = useState(initial.from ?? "");
   const [to, setTo] = useState(initial.to ?? "");
   const { write, busy } = usePortfolioWrite();
@@ -32,7 +34,7 @@ export function ConnectDialog({
     <Dialog
       open
       onOpenChange={(open) => !open && close()}
-      title="Verbinden mit …"
+      title={t("webAsse.verbindenMit")}
       className="asse-dialog"
     >
       <form
@@ -49,71 +51,71 @@ export function ConnectDialog({
                 label: formString(data, "label"),
                 note: formString(data, "note"),
               },
-              "Verbindung angelegt.",
+              t("webAsse.connectionCreated"),
             )
           )
             close();
         }}
       >
         {!fixed && (
-          <Field label="Von">
+          <Field label={t("webAsse.von")}>
             <Select
               value={from}
               required
               onChange={(event) => setFrom(event.target.value)}
             >
-              <option value="">Ausgang wählen</option>
+              <option value="">{t("webAsse.ausgangWaehlen")}</option>
               {nodes
                 .filter(({ id }) => id !== to)
                 .map((node) => (
                   <option key={node.id} value={node.id}>
-                    {node.title} · {nodeKind[node.kind]}
+                    {node.title} · {t(nodeKind[node.kind])}
                   </option>
                 ))}
             </Select>
           </Field>
         )}
-        <Field label="Mit">
+        <Field label={t("webAsse.mit")}>
           <Select
             value={to}
             required
             onChange={(event) => setTo(event.target.value)}
           >
-            <option value="">Ziel wählen</option>
+            <option value="">{t("webAsse.zielWaehlen")}</option>
             {nodes
               .filter(({ id }) => id !== from)
               .map((node) => (
                 <option key={node.id} value={node.id}>
-                  {node.title} · {nodeKind[node.kind]}
+                  {node.title} · {t(nodeKind[node.kind])}
                 </option>
               ))}
           </Select>
         </Field>
-        <Field label="Verbindung">
+        <Field label={t("webAsse.verbindung")}>
           <Input
             name="label"
-            placeholder="z. B. öffnet die Tür zu"
+            placeholder={t("webAsse.zBOeffnetDie")}
             required
             maxLength={fieldLimits.linkLabel}
           />
         </Field>
-        <Field label="Notiz">
+        <Field label={t("webAsse.notiz")}>
           <Textarea
             name="note"
             maxLength={fieldLimits.linkNote}
-            placeholder="Optional"
+            placeholder={t("webAsse.optional")}
           />
         </Field>
         <div className="asse-form-actions">
           <Button variant="ghost" onClick={close}>
-            Abbrechen
+            {t("webAsse.abbrechen")}
           </Button>
           <Button
             variant="primary"
             type="submit"
             disabled={busy || !from || !to}
           >
-            Verbinden
+            {t("webAsse.verbinden")}
           </Button>
         </div>
       </form>
@@ -128,7 +130,8 @@ export function NodeName({
   node?: Node;
   open: (id: string) => void;
 }) {
-  if (!node) return <span>Archivierter Eintrag</span>;
+  const t = useT();
+  if (!node) return <span>{t("webAsse.archivierterEintrag")}</span>;
   if (node.kind === "project")
     return (
       <Link to="/projekte/$slug" params={{ slug: node.id.slice(8) }}>
@@ -154,6 +157,7 @@ export function ConnectionList({
   only?: string;
   open: (id: string) => void;
 }) {
+  const t = useT();
   const { write, busy } = usePortfolioWrite();
   const names = new Map(map?.nodes.map((node) => [node.id, node]));
   return (
@@ -188,10 +192,14 @@ export function ConnectionList({
             square
             size="sm"
             className="min-h-10"
-            aria-label="Verbindung entfernen"
+            aria-label={t("webAsse.verbindungEntfernen")}
             icon={<IconTrash size={15} />}
             onClick={() =>
-              void write("link.remove", { id: edge.id }, "Verbindung entfernt.")
+              void write(
+                "link.remove",
+                { id: edge.id },
+                t("webAsse.connectionRemoved"),
+              )
             }
             disabled={busy}
           />

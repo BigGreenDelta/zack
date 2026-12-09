@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useCallback } from "react";
 import { toast } from "sonner";
+import { useT } from "../i18n";
 import { errorText, op, opQuery, opWithEvents } from "../lib/api";
 
 export const ideasListQuery = (input: OpInput<"idea.list"> = {}) =>
@@ -33,6 +34,7 @@ export function usePlaybooks(input: OpInput<"playbook.list"> = {}) {
 }
 
 export function useIdeaMutations() {
+  const t = useT();
   const client = useQueryClient();
 
   const invalidate = useCallback(() => {
@@ -63,12 +65,12 @@ export function useIdeaMutations() {
             eventId
               ? {
                   action: {
-                    label: "Rückgängig",
+                    label: t("webIdeas.rueckgaengig"),
                     onClick: () => {
                       void op("history.revert", { id: eventId })
                         .then(() => {
                           invalidate();
-                          toast("Rückgängig gemacht");
+                          toast(t("webIdeas.rueckgaengigGemacht"));
                         })
                         .catch((err) => toast.error(errorText(err)));
                     },
@@ -83,7 +85,7 @@ export function useIdeaMutations() {
         throw err;
       }
     },
-    [invalidate],
+    [invalidate, t],
   );
 
   return { run, invalidate };

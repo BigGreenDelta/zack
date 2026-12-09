@@ -536,9 +536,14 @@ pub fn patch_view(patch: Option<&Value>, task: &Task) -> El {
             "weight" => messages::labels_field_weight(),
             "dueOn" => messages::labels_field_due(),
             "project" => messages::labels_field_project(),
+            "side" => messages::project_task_side_sides(),
             other => other,
         };
         let show = |v: Option<&Value>| match v {
+            Some(Value::String(s)) if key == "side" && s == "sales" =>
+                messages::project_task_side_sales().into(),
+            Some(Value::String(s)) if key == "side" && s == "produkt" =>
+                messages::project_task_side_product().into(),
             Some(Value::String(s)) => s.clone(),
             Some(Value::Null) | None => "–".into(),
             Some(other) => other.to_string(),

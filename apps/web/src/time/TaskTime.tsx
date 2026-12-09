@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
 import { humanDuration, type TaskDetail } from "../tasks/model";
@@ -18,6 +19,8 @@ import { TaskTimerButton, useTimer } from "./Timer";
  * entries, timer and manual log.
  */
 export function TaskTime({ task }: { task: TaskDetail }) {
+  const language = useLanguage();
+  const t = useT();
   const timer = useTimer();
   const actors = useActors();
   const { zone } = useTimeSettings();
@@ -36,15 +39,15 @@ export function TaskTime({ task }: { task: TaskDetail }) {
 
   const label = mine
     ? tracked
-      ? `${humanDuration(task.time.seconds)} · läuft`
-      : "Timer läuft"
+      ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
+      : t("webTime.timerLaeuft")
     : running
       ? tracked
-        ? `${humanDuration(task.time.seconds)} · läuft`
-        : "Läuft"
+        ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
+        : t("webTime.laeuft2")
       : tracked
         ? humanDuration(task.time.seconds)
-        : "Zeit";
+        : t("nav.time");
 
   return (
     <Popover
@@ -56,7 +59,11 @@ export function TaskTime({ task }: { task: TaskDetail }) {
         <button
           type="button"
           aria-label={
-            tracked ? `Zeit: ${humanDuration(task.time.seconds)}` : "Zeit"
+            tracked
+              ? t("webTime.taskTimeTooltip", {
+                  duration: humanDuration(task.time.seconds),
+                })
+              : t("nav.time")
           }
           className={cx(
             "press inline-flex h-[30px] max-w-full shrink-0 items-center gap-[7px] rounded-full pr-3 pl-2.5 text-meta leading-none font-medium whitespace-nowrap outline-none transition-[background-color,box-shadow,color,transform] duration-150 ease-out focus-visible:outline-solid max-sm:h-11 max-sm:pr-4 max-sm:pl-3 max-sm:text-body pointer-coarse:h-11 pointer-coarse:pr-4 pointer-coarse:pl-3 pointer-coarse:text-body",
@@ -81,7 +88,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-body font-semibold text-text">
-            Zeit{" "}
+            {t("nav.time")}{" "}
             <span className="tabular ml-1 font-mono text-meta font-normal text-text-2">
               {humanDuration(task.time.seconds)}
             </span>
@@ -111,14 +118,22 @@ export function TaskTime({ task }: { task: TaskDetail }) {
                 className="flex items-center justify-between gap-2 py-2 text-meta"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-text">{entryLabel(entry)}</p>
+                  <p className="truncate text-text">
+                    {entryLabel(entry, language)}
+                  </p>
                   <p className="text-[12px] text-text-3">
-                    {dayLabel(localDate(entry.startedAt, zone))} ·{" "}
-                    {entry.person.name}
+                    {dayLabel(
+                      localDate(entry.startedAt, zone),
+                      undefined,
+                      language,
+                    )}{" "}
+                    · {entry.person.name}
                   </p>
                 </div>
                 <span className="tabular shrink-0 font-mono text-text-2">
-                  {entry.endedAt ? humanDuration(entry.seconds) : "Läuft"}
+                  {entry.endedAt
+                    ? humanDuration(entry.seconds)
+                    : t("webTime.laeuft2")}
                 </span>
               </li>
             ))}
@@ -134,7 +149,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
               timer?.openLine(`Z-${task.num} `);
             }}
           >
-            Zeit nachtragen
+            {t("webTime.zeitNachtragen")}
           </Button>
           <PinTaskButton task={task} />
         </div>

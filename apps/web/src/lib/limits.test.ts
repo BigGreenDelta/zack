@@ -68,7 +68,7 @@ const webPlaces: Place[] = [
   {
     field: "wiki memory note",
     file: "wiki/DocMemory.tsx",
-    anchor: 'placeholder="Was hat sich ergeben?"',
+    anchor: 'placeholder={t("webWiki.wasHatSichErgeben")}',
     cap: 'inputLimit("fact", me.kind)',
   },
   {
@@ -123,13 +123,13 @@ const webPlaces: Place[] = [
   {
     field: "new key collection name",
     file: "keys/AddKeys.tsx",
-    anchor: 'aria-label="Name der neuen Sammlung"',
+    anchor: 'aria-label={t("webKeys.nameDerNeuenSammlung")}',
     cap: "fieldLimits.slug",
   },
   {
     field: "playbook step title",
     file: "ideas/PlaybooksView.tsx",
-    anchor: 'placeholder="Aufgabentitel"',
+    anchor: 'placeholder={t("webIdeas.aufgabentitel")}',
     cap: 'inputLimit("title", me.kind)',
   },
 ];
