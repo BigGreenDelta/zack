@@ -1124,7 +1124,10 @@ fn extension_choices(state: &State, grant: &Grant) -> El {
         let same_installation = if let Some(connection) = &grant.connection_id {
             connection == &target.id
         } else {
-            grant.machine.as_ref().is_none_or(|m| m == &target.machine)
+            grant.machine.as_ref().is_none_or(|machine| match (&grant.host, &target.host) {
+                (Some(grant), Some(target)) => grant == target,
+                _ => machine == &target.machine,
+            })
         };
         if target.handle == grant.to.handle && same_installation {
             continue;

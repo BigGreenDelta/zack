@@ -15,6 +15,7 @@ import {
   canPickUp,
   connectionsFor,
   liveLeaseDestination,
+  machineName,
   matchesDestination,
 } from "./key-destinations.ts";
 import {
@@ -79,7 +80,11 @@ export function sameDestination(
 ) {
   return (
     lease.requesterId === agentId &&
-    matchesDestination(lease, machine, connectionId)
+    matchesDestination(
+      lease,
+      machineName(machine, !!connectionId),
+      connectionId,
+    )
   );
 }
 
@@ -163,6 +168,7 @@ export async function extensionTargets(ctx: OpContext) {
         id: connection.id,
         handle,
         machine: connection.machine || connection.id,
+        host: machineName(connection.machine, true),
       })),
   );
 }

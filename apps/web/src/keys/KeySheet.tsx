@@ -346,11 +346,14 @@ function Grants({
                   items={[
                     ...targets
                       .filter(
-                        ({ id, handle, machine }) =>
+                        ({ id, handle, machine, host }) =>
                           handle !== grant.to.handle ||
                           (grant.connectionId
                             ? id !== grant.connectionId
-                            : !!grant.machine && machine !== grant.machine),
+                            : !!grant.machine &&
+                              (host && grant.host
+                                ? host !== grant.host
+                                : machine !== grant.machine)),
                       )
                       .map(({ id: connection, handle, machine }) => ({
                         id: connection,

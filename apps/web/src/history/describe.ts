@@ -937,7 +937,11 @@ function describeKey(
         }),
       })
     : "";
-  const machine = facts.machine ?? t("keyExtensions.anyMachine");
+  const machine = facts.machine
+    ? facts.installation === false
+      ? t("keyExtensions.reportedMachine", { machine: facts.machine })
+      : facts.machine
+    : t("keyExtensions.anyMachine");
   const agent = facts.handle ?? (to?.kind === "agent" ? to.handle : undefined);
   const target =
     agent && facts.machine !== undefined
@@ -998,7 +1002,11 @@ function describeKey(
     case "key.group":
       return { text: t("webHistory.keyGroup") };
     case "key.request":
-      return { text: t("webHistory.keyRequest", { keys }) };
+      return {
+        text: t("webHistory.keyRequest", { keys }),
+        detail:
+          facts.until && facts.installation === false ? target : undefined,
+      };
     case "key.end":
       return {
         text: target

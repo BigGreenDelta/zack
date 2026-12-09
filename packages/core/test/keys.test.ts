@@ -1505,7 +1505,7 @@ it("binds pickup to the authenticated installation across hostname changes and r
     verdict: "yes",
   });
   await expect(
-    legacy("key.fetch", { names: [name], machine: "legacy-box" }),
+    legacy("key.fetch", { names: [name], machine: "LEGACY-BOX.example.test" }),
   ).resolves.toMatchObject({
     values: { FIXTURE_KEY: "invented-installation" },
   });
@@ -1790,3 +1790,68 @@ it("omits read-only installations from extension targets and rejects a direct ex
     reviewer("key.extend", { id: asked.items[0].id, connection: target.id }),
   ).rejects.toThrow(/write access/i);
 });
+
+it.each([
+  {
+    bundle: "writable-installation",
+    label: "Zack CLI auf fern-box",
+    machine: "fern-box",
+    readOnly: true,
+  },
+  {
+    bundle: "normalized-installation",
+    label: "Zack CLI auf Pine-Box · fixture @ a1b2c3",
+    machine: "  PINE-BOX.example.test  ",
+    readOnly: false,
+  },
+])(
+  "resolves $bundle to the writable registered installation",
+  async ({ bundle, label, machine, readOnly }) => {
+    const reviewer = client(member);
+    const mcp = await installation(agent, "Demo MCP", undefined, {
+      softwareId: "demo-mcp",
+    });
+    const cli = await installation(agent, label);
+    if (readOnly)
+      await installation(agent, label, undefined, { scopes: ["zack:read"] });
+    await reviewer("key.create", {
+      bundle,
+      purpose: "Fixture",
+      variables: ["KEY"],
+    });
+    await reviewer("key.set", {
+      name: `${bundle}/KEY`,
+      credential: "invented-match",
+    });
+    const asked = await client(
+      agent,
+      mcp.id,
+      "mcp",
+    )("key.request", {
+      name: bundle,
+      machine,
+      reason: "Fixture",
+      minutes: 5,
+    });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    expect(row.approval?.review?.card).toMatchObject({
+      machine: label,
+      installation: true,
+    });
+    expect(
+      (await reviewer("key.overview", {})).extensionTargets,
+    ).toContainEqual({
+      id: cli.id,
+      handle: agent.handle,
+      machine: label,
+      host: readOnly ? "fern-box" : "pine-box",
+    });
+    await reviewer("request.answer", { id, verdict: "yes" });
+    await expect(
+      client(agent, cli.id)("key.fetch", { names: [bundle] }),
+    ).resolves.toMatchObject({
+      values: { KEY: "invented-match" },
+    });
+  },
+);

@@ -20,7 +20,7 @@ import {
   storedName,
   visibleBundle,
 } from "./key-bundles.ts";
-import { liveLeaseDestination } from "./key-destinations.ts";
+import { liveLeaseDestination, machineName } from "./key-destinations.ts";
 import { canExtend, extend, extensionTargets } from "./key-extensions.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
@@ -276,6 +276,7 @@ const overview = defineOp({
                 until: g.expiresAt,
                 automatic: g.automatic,
                 machine: g.machine,
+                host: g.connectionId ? null : machineName(g.machine),
                 connectionId: g.connectionId,
                 canExtend:
                   g.personId === ctx.actor.id &&

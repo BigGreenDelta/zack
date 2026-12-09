@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { and, eq, exists, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { permits } from "../access.ts";
@@ -11,6 +12,23 @@ type Destination = Pick<
   "machine" | "connectionId"
 >;
 
+/** Registration stores a label, optionally with a harness, profile and reconnect suffix. */
+export function machineName(label?: string | null, registered = false) {
+  const name = label?.trim().toLowerCase();
+  if (!name) return null;
+  const host = registered
+    ? name
+        .replace(/ @ [a-f0-9]{6}$/, "")
+        .split(" · ", 1)[0]
+        .split(/\s+(?:auf|on|@)\s+/)
+        .at(-1)
+    : name;
+  if (!host) return null;
+  return isIP(host) || !/^[a-z0-9_][a-z0-9_.-]*$/.test(host)
+    ? host
+    : host.split(".", 1)[0];
+}
+
 export function matchesDestination(
   lease: Destination,
   machine?: string | null,
@@ -18,7 +36,7 @@ export function matchesDestination(
 ) {
   return lease.connectionId
     ? lease.connectionId === connectionId
-    : !lease.machine || lease.machine === machine;
+    : !lease.machine || machineName(lease.machine) === machineName(machine);
 }
 
 function liveConnection(now: Date) {
@@ -68,27 +86,23 @@ export async function requestDestination(
 ): Promise<Destination> {
   const reported = { machine, connectionId: null };
   if (!machine || !ctx.connectionId) return reported;
-  const cli = ctx.via === "cli";
-  if (!cli && ctx.via !== "mcp" && ctx.via !== "api") return reported;
-  const connections = await connectionsFor(
-    ctx.db,
-    ctx.now,
-    ownerId,
-    cli ? ctx.connectionId : undefined,
+  const own = (await connectionsFor(ctx.db, ctx.now, ownerId)).filter(
+    (row) => row.agentId === ctx.actor.id,
   );
-  const own = connections.filter((row) => row.agentId === ctx.actor.id);
-  if (cli && !own.length)
+  if (!own.some((row) => row.id === ctx.connectionId))
     forbidden("This installation is no longer connected.");
-  const matches = cli
-    ? own
-    : own.filter(
-        (row) =>
-          (row.softwareId === "zack-cli" || row.softwareId === "zack-pair") &&
-          (row.machine === machine ||
-            row.machine?.split(" · ")[0].endsWith(` auf ${machine}`)),
-      );
-  const target = matches.length === 1 ? matches[0] : undefined;
-  return target && canPickUp(target)
+  const installations = own.filter(
+    (row) =>
+      canPickUp(row) &&
+      (row.softwareId === "zack-cli" || row.softwareId === "zack-pair"),
+  );
+  const current = installations.find((row) => row.id === ctx.connectionId);
+  const host = machineName(machine);
+  const matches = installations.filter(
+    (row) => host && machineName(row.machine, true) === host,
+  );
+  const target = current ?? (matches.length === 1 ? matches[0] : undefined);
+  return target
     ? { machine: target.machine || target.id, connectionId: target.id }
     : reported;
 }

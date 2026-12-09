@@ -43,6 +43,7 @@ export type KeyFacts = {
   to: string | null;
   handle?: string;
   machine?: string | null;
+  installation?: boolean;
   originId?: string;
   until: string | null;
   action: string | null;
@@ -125,7 +126,10 @@ export async function keyFacts(
         facts.handle ??= requesters.find(
           (p) => p.id === facts.to && p.kind === "agent",
         )?.handle;
-        if (facts.machine === undefined) facts.machine = text(row.machine);
+        if (facts.machine === undefined) {
+          facts.machine = text(row.machine);
+          facts.installation = !!row.connectionId;
+        }
         if (!before?.originId && after?.originId) {
           facts.originId = String(after.originId);
           facts.action = "extend";
@@ -157,6 +161,7 @@ export async function keyFacts(
                   card?: {
                     agent: { id: string; handle: string; kind: string };
                     machine: string | null;
+                    installation?: boolean;
                   };
                 };
               }
@@ -168,6 +173,7 @@ export async function keyFacts(
           if (review.card.agent.kind === "agent")
             facts.handle = review.card.agent.handle;
           facts.machine = review.card.machine;
+          facts.installation = review.card.installation;
         }
       }
     }
