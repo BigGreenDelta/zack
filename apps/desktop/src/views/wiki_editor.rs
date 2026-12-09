@@ -3,6 +3,7 @@
 //! selection Formatleiste, grouped `/` and `+` block menu, `[[` / `@` link picker,
 //! floating link bar, and left-gutter block handle.
 
+use crate::i18n::messages;
 use super::*;
 use crate::wiki::doc::{self, CalloutKind, Embed, HIGHLIGHT_HEX, RichDoc};
 use crate::wiki::{LinkCandidateKind, Page, edit};
@@ -17,44 +18,46 @@ const CODE_EDIT: TextStyle = TextStyle::new(13.0, 450.0).lh(20.0).mono();
 const CELL_BODY: TextStyle = TextStyle::new(14.0, 450.0).lh(20.0);
 const CELL_HEAD: TextStyle = TextStyle::new(13.5, 600.0).lh(20.0);
 
-static BOLD: Icon = Icon { name: "zack-wiki-bold", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 2.8h3.9a2.5 2.5 0 0 1 0 5H4.6zM4.6 7.8h4.6a2.7 2.7 0 0 1 0 5.4H4.6z"/></g>"# };
-static ITALIC: Icon = Icon { name: "zack-wiki-italic", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8H7.2M8.8 13.2H4M9.8 2.8 6.2 13.2"/></g>"# };
-static STRIKE: Icon = Icon { name: "zack-wiki-strike", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 8h11.2M10.6 4.8c0-1.2-1.2-2-2.7-2s-2.6.8-2.6 1.9c0 1 .9 1.6 2.4 2M5.2 11.2c.2 1.2 1.4 2 2.9 2 1.6 0 2.7-.8 2.7-2 0-.6-.3-1.1-.9-1.4"/></g>"# };
-static HIGHLIGHT: Icon = Icon { name: "zack-wiki-highlight", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9.6 2.4 4 4-6.4 6.4H3.2V8.8zM2.4 13.6h11.2"/></g>"# };
-static TEXT: Icon = Icon { name: "zack-wiki-text", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2V3h9.6v1.2M8 3v10M6 13h4"/></g>"# };
-static H1: Icon = Icon { name: "zack-wiki-h1", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.6 7.4l2-1.4v6.6"/></g>"# };
-static H2: Icon = Icon { name: "zack-wiki-h2", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 7.2a1.6 1.6 0 0 1 3.1.6c0 1.6-3.1 2.6-3.1 4.8h3.2"/></g>"# };
-static H3: Icon = Icon { name: "zack-wiki-h3", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 6.6a1.5 1.5 0 0 1 2.9.6c0 .8-.7 1.5-1.6 1.5 1 0 1.8.7 1.8 1.7a1.6 1.6 0 0 1-3.2.5"/></g>"# };
-static NUMBERS: Icon = Icon { name: "zack-wiki-numbers", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.8 4h7.2M6.8 8h7.2M6.8 12h7.2M2.4 2.8l1-.6v3.6M2.4 9.8a1 1 0 0 1 1.9.4c0 .8-1.9 1.3-1.9 2.4h2"/></g>"# };
-static CHECKS: Icon = Icon { name: "zack-wiki-checks", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m2 4.6 1.3 1.3L6 3.2M2 11l1.3 1.3L6 9.6M8.6 4.4h5.4M8.6 10.8h5.4"/></g>"# };
-static TABLE: Icon = Icon { name: "zack-wiki-table", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.8"/><path d="M2.2 6.4h11.6M2.2 9.8h11.6M8 6.4v6.8"/></g>"# };
-static CODE: Icon = Icon { name: "zack-wiki-code", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5.4 4.4-3.6 3.6 3.6 3.6M10.6 4.4l3.6 3.6-3.6 3.6"/></g>"# };
-static QUOTE: Icon = Icon { name: "zack-wiki-quote", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 3v10M5.6 4.4h7.8M5.6 8h7.8M5.6 11.6h5"/></g>"# };
-static RULE: Icon = Icon { name: "zack-wiki-rule", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h12M5.4 4.4 8 2.4l2.6 2M5.4 11.6 8 13.6l2.6-2"/></g>"# };
-static ATTACH: Icon = Icon { name: "zack-wiki-attach", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m13.6 7.6-5.5 5.5a3.6 3.6 0 0 1-5.1-5.1l5.6-5.6a2.4 2.4 0 0 1 3.4 3.4l-5.6 5.6a1.2 1.2 0 0 1-1.7-1.7l5.1-5.1"/></g>"# };
-static DIAGRAM: Icon = Icon { name: "zack-wiki-diagram", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5.2" height="5.2" rx="1.3"/><rect x="8.8" y="8.8" width="5.2" height="5.2" rx="1.3"/><path d="M4.6 7.2v2.6a1.6 1.6 0 0 0 1.6 1.6h2.6"/></g>"# };
-static WIDGET: Icon = Icon { name: "zack-wiki-widget", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="M1.8 5.6h12.4M6.6 8.2 5 9.8l1.6 1.6M9.4 8.2 11 9.8l-1.6 1.6"/></g>"# };
-static CALLOUT_INFO: Icon = Icon { name: "zack-wiki-info", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.2v3.6M8 4.9h.01"/></g>"# };
-static CALLOUT_WARN: Icon = Icon { name: "zack-wiki-warn", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4 14 13H2zM8 6.4v3M8 11.2h.01"/></g>"# };
-static TOGGLE_ICON: Icon = Icon { name: "zack-wiki-toggle", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 4.4 4.4 3.6L5 11.6z"/></g>"# };
-static GRIP: Icon = Icon { name: "zack-wiki-grip", view: 16.0, body: r#"<g fill="currentColor"><circle cx="5.6" cy="4" r="1.1"/><circle cx="10.4" cy="4" r="1.1"/><circle cx="5.6" cy="8" r="1.1"/><circle cx="10.4" cy="8" r="1.1"/><circle cx="5.6" cy="12" r="1.1"/><circle cx="10.4" cy="12" r="1.1"/></g>"# };
-static COPY_ICON: Icon = Icon { name: "zack-wiki-copy", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.4 1.4 0 0 0 9.2 2.4H3.8A1.4 1.4 0 0 0 2.4 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1.6"/></g>"# };
+static BOLD: Icon = Icon { name: "zack-wiki-bold", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 2.8h3.9a2.5 2.5 0 0 1 0 5H4.6zM4.6 7.8h4.6a2.7 2.7 0 0 1 0 5.4H4.6z"/></g>"# }; // i18n-ignore: SVG artwork
+static ITALIC: Icon = Icon { name: "zack-wiki-italic", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8H7.2M8.8 13.2H4M9.8 2.8 6.2 13.2"/></g>"# }; // i18n-ignore: SVG artwork
+static STRIKE: Icon = Icon { name: "zack-wiki-strike", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 8h11.2M10.6 4.8c0-1.2-1.2-2-2.7-2s-2.6.8-2.6 1.9c0 1 .9 1.6 2.4 2M5.2 11.2c.2 1.2 1.4 2 2.9 2 1.6 0 2.7-.8 2.7-2 0-.6-.3-1.1-.9-1.4"/></g>"# }; // i18n-ignore: SVG artwork
+static HIGHLIGHT: Icon = Icon { name: "zack-wiki-highlight", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9.6 2.4 4 4-6.4 6.4H3.2V8.8zM2.4 13.6h11.2"/></g>"# }; // i18n-ignore: SVG artwork
+static TEXT: Icon = Icon { name: "zack-wiki-text", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2V3h9.6v1.2M8 3v10M6 13h4"/></g>"# }; // i18n-ignore: SVG artwork
+static H1: Icon = Icon { name: "zack-wiki-h1", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.6 7.4l2-1.4v6.6"/></g>"# }; // i18n-ignore: SVG artwork
+static H2: Icon = Icon { name: "zack-wiki-h2", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 7.2a1.6 1.6 0 0 1 3.1.6c0 1.6-3.1 2.6-3.1 4.8h3.2"/></g>"# }; // i18n-ignore: SVG artwork
+static H3: Icon = Icon { name: "zack-wiki-h3", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 3.4v9.2M7.8 3.4v9.2M2.2 8h5.6M10.4 6.6a1.5 1.5 0 0 1 2.9.6c0 .8-.7 1.5-1.6 1.5 1 0 1.8.7 1.8 1.7a1.6 1.6 0 0 1-3.2.5"/></g>"# }; // i18n-ignore: SVG artwork
+static NUMBERS: Icon = Icon { name: "zack-wiki-numbers", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.8 4h7.2M6.8 8h7.2M6.8 12h7.2M2.4 2.8l1-.6v3.6M2.4 9.8a1 1 0 0 1 1.9.4c0 .8-1.9 1.3-1.9 2.4h2"/></g>"# }; // i18n-ignore: SVG artwork
+static CHECKS: Icon = Icon { name: "zack-wiki-checks", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m2 4.6 1.3 1.3L6 3.2M2 11l1.3 1.3L6 9.6M8.6 4.4h5.4M8.6 10.8h5.4"/></g>"# }; // i18n-ignore: SVG artwork
+static TABLE: Icon = Icon { name: "zack-wiki-table", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.8"/><path d="M2.2 6.4h11.6M2.2 9.8h11.6M8 6.4v6.8"/></g>"# }; // i18n-ignore: SVG artwork
+static CODE: Icon = Icon { name: "zack-wiki-code", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5.4 4.4-3.6 3.6 3.6 3.6M10.6 4.4l3.6 3.6-3.6 3.6"/></g>"# }; // i18n-ignore: SVG artwork
+static QUOTE: Icon = Icon { name: "zack-wiki-quote", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 3v10M5.6 4.4h7.8M5.6 8h7.8M5.6 11.6h5"/></g>"# }; // i18n-ignore: SVG artwork
+static RULE: Icon = Icon { name: "zack-wiki-rule", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h12M5.4 4.4 8 2.4l2.6 2M5.4 11.6 8 13.6l2.6-2"/></g>"# }; // i18n-ignore: SVG artwork
+static ATTACH: Icon = Icon { name: "zack-wiki-attach", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m13.6 7.6-5.5 5.5a3.6 3.6 0 0 1-5.1-5.1l5.6-5.6a2.4 2.4 0 0 1 3.4 3.4l-5.6 5.6a1.2 1.2 0 0 1-1.7-1.7l5.1-5.1"/></g>"# }; // i18n-ignore: SVG artwork
+static DIAGRAM: Icon = Icon { name: "zack-wiki-diagram", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5.2" height="5.2" rx="1.3"/><rect x="8.8" y="8.8" width="5.2" height="5.2" rx="1.3"/><path d="M4.6 7.2v2.6a1.6 1.6 0 0 0 1.6 1.6h2.6"/></g>"# }; // i18n-ignore: SVG artwork
+static WIDGET: Icon = Icon { name: "zack-wiki-widget", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="M1.8 5.6h12.4M6.6 8.2 5 9.8l1.6 1.6M9.4 8.2 11 9.8l-1.6 1.6"/></g>"# }; // i18n-ignore: SVG artwork
+static CALLOUT_INFO: Icon = Icon { name: "zack-wiki-info", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.2v3.6M8 4.9h.01"/></g>"# }; // i18n-ignore: SVG artwork
+static CALLOUT_WARN: Icon = Icon { name: "zack-wiki-warn", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4 14 13H2zM8 6.4v3M8 11.2h.01"/></g>"# }; // i18n-ignore: SVG artwork
+static TOGGLE_ICON: Icon = Icon { name: "zack-wiki-toggle", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 4.4 4.4 3.6L5 11.6z"/></g>"# }; // i18n-ignore: SVG artwork
+static GRIP: Icon = Icon { name: "zack-wiki-grip", view: 16.0, body: r#"<g fill="currentColor"><circle cx="5.6" cy="4" r="1.1"/><circle cx="10.4" cy="4" r="1.1"/><circle cx="5.6" cy="8" r="1.1"/><circle cx="10.4" cy="8" r="1.1"/><circle cx="5.6" cy="12" r="1.1"/><circle cx="10.4" cy="12" r="1.1"/></g>"# }; // i18n-ignore: SVG artwork
+static COPY_ICON: Icon = Icon { name: "zack-wiki-copy", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.4 1.4 0 0 0 9.2 2.4H3.8A1.4 1.4 0 0 0 2.4 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1.6"/></g>"# }; // i18n-ignore: SVG artwork
 
-pub const LANGUAGES: &[(&str, &str)] = &[
-    ("", "Klartext"),
-    ("rust", "Rust"),
-    ("ts", "TypeScript"),
-    ("js", "JavaScript"),
-    ("sql", "SQL"),
-    ("bash", "Bash"),
-    ("json", "JSON"),
-    ("yaml", "YAML"),
-    ("html", "HTML"),
-    ("css", "CSS"),
-    ("python", "Python"),
-    ("go", "Go"),
-    ("md", "Markdown"),
-];
+fn languages() -> [(&'static str, &'static str); 13] {
+    [
+    ("", messages::desktop_wiki_editor_plain_text()),
+    ("rust", "Rust"), // i18n-ignore: programming language name
+    ("ts", "TypeScript"), // i18n-ignore: programming language name
+    ("js", "JavaScript"), // i18n-ignore: programming language name
+    ("sql", "SQL"), // i18n-ignore: programming language name
+    ("bash", "Bash"), // i18n-ignore: programming language name
+    ("json", "JSON"), // i18n-ignore: programming language name
+    ("yaml", "YAML"), // i18n-ignore: programming language name
+    ("html", "HTML"), // i18n-ignore: programming language name
+    ("css", "CSS"), // i18n-ignore: programming language name
+    ("python", "Python"), // i18n-ignore: programming language name
+    ("go", "Go"), // i18n-ignore: programming language name
+    ("md", "Markdown"), // i18n-ignore: programming language name
+    ]
+}
 
 pub fn block_icon(block: edit::Block) -> &'static Icon {
     match block {
@@ -100,32 +103,32 @@ fn body_edit(s: &mut State) -> &mut TextEdit {
 fn active_block_short_label(doc: &RichDoc) -> &'static str {
     let line = doc.line_of_offset(doc.edit.range().0);
     if doc.checklist_on_line(line).is_some() {
-        return "Checkliste";
+        return messages::desktop_wiki_editor_checklist();
     }
     match doc.edit.active_block() {
         RichBlock::Heading(1) => "H1",
         RichBlock::Heading(2) => "H2",
         RichBlock::Heading(_) => "H3",
-        RichBlock::Bullet(_) => "Liste",
-        RichBlock::Numbered(_) => "1. Liste",
-        RichBlock::Quote => "Zitat",
-        RichBlock::Code => "Code",
-        _ => "Text",
+        RichBlock::Bullet(_) => messages::desktop_wiki_editor_list(),
+        RichBlock::Numbered(_) => messages::desktop_wiki_editor_numbered_list_short(),
+        RichBlock::Quote => messages::desktop_wiki_editor_quote(),
+        RichBlock::Code => messages::desktop_wiki_editor_code(),
+        _ => messages::desktop_wiki_editor_text(),
     }
 }
 
 fn block_label(block: edit::Block) -> &'static str {
     match block {
-        edit::Block::Text => "Text",
-        edit::Block::Heading(1) => "Überschrift 1",
-        edit::Block::Heading(2) => "Überschrift 2",
-        edit::Block::Heading(_) => "Überschrift 3",
-        edit::Block::Bullets => "Liste",
-        edit::Block::Numbers => "Nummerierte Liste",
-        edit::Block::Checklist => "Checkliste",
-        edit::Block::Quote => "Zitat",
-        edit::Block::Code => "Code-Block",
-        _ => "Block",
+        edit::Block::Text => messages::desktop_wiki_editor_text(),
+        edit::Block::Heading(1) => messages::desktop_wiki_editor_heading_one(),
+        edit::Block::Heading(2) => messages::desktop_wiki_editor_heading_two(),
+        edit::Block::Heading(_) => messages::desktop_wiki_editor_heading_three(),
+        edit::Block::Bullets => messages::desktop_wiki_editor_list(),
+        edit::Block::Numbers => messages::desktop_wiki_editor_numbered_list(),
+        edit::Block::Checklist => messages::desktop_wiki_editor_checklist(),
+        edit::Block::Quote => messages::desktop_wiki_editor_quote(),
+        edit::Block::Code => messages::desktop_wiki_editor_code_block(),
+        _ => messages::desktop_wiki_editor_block(),
     }
 }
 
@@ -211,7 +214,7 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
     };
     let mut field = text_input(edit, DOC_BODY)
         .key(format!("wiki-preview-text-{n}"))
-        .label("Fassung (nur lesen)")
+        .label(messages::desktop_wiki_editor_read_only_version())
         .w_full()
         .color(text_2())
         .rich_style(rich_style)
@@ -348,13 +351,13 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
 
     let mut field = text_input(&doc.edit, DOC_BODY)
         .key("wiki-body")
-        .label("Seiteninhalt")
+        .label(messages::desktop_wiki_editor_page_body())
         .return_inserts_newline(true)
         .w_full()
         .min_h(280.0)
         .color(text_2())
         .caret(strom(), strom().alpha(0.28))
-        .placeholder("Schreib los, oder tippe / für Blöcke", text_3())
+        .placeholder(messages::desktop_wiki_editor_start_writing(), text_3())
         .rich_style(rich_style)
         .code_block_style(code_style)
         .decorations(decorations)
@@ -519,10 +522,10 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
 }
 
 fn code_block_bar(run_idx: usize, lang: &str, code_text: String) -> El {
-    let lang_label = LANGUAGES
-        .iter()
+    let lang_label = languages()
+        .into_iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(lang))
-        .map_or(if lang.is_empty() { "Klartext" } else { lang }, |(_, name)| *name);
+        .map_or(if lang.is_empty() { messages::desktop_wiki_editor_plain_text() } else { lang }, |(_, name)| name);
     row()
         .key(format!("wiki-code-bar-{run_idx}"))
         .w_full()
@@ -537,8 +540,8 @@ fn code_block_bar(run_idx: usize, lang: &str, code_text: String) -> El {
             row()
                 .key(format!("wiki-code-lang-{run_idx}"))
                 .role("button")
-                .label(format!("Sprache: {lang_label}"))
-                .help("Programmiersprache wählen")
+                .label(messages::desktop_wiki_editor_language_name(lang_label))
+                .help(messages::desktop_wiki_editor_choose_language())
                 .h(24.0)
                 .px(8.0)
                 .gap(4.0)
@@ -558,8 +561,8 @@ fn code_block_bar(run_idx: usize, lang: &str, code_text: String) -> El {
             row()
                 .key(format!("wiki-code-copy-{run_idx}"))
                 .role("button")
-                .label("Kopieren")
-                .help("Code kopieren")
+                .label(messages::desktop_wiki_editor_copy())
+                .help(messages::desktop_wiki_editor_copy_code())
                 .h(24.0)
                 .px(8.0)
                 .gap(5.0)
@@ -569,10 +572,10 @@ fn code_block_bar(run_idx: usize, lang: &str, code_text: String) -> El {
                 .hover_fill(fill_2())
                 .on_press_tx(move |s: &mut State, tx| {
                     tx.copy(code_text.clone());
-                    s.notice("Code kopiert", false);
+                    s.notice(messages::desktop_wiki_editor_code_copied(), false);
                 })
                 .child(icon(&COPY_ICON, 12.0, text_2()))
-                .child(label("Kopieren", KEY, text_2())),
+                .child(label(messages::desktop_wiki_editor_copy(), KEY, text_2())),
         )
 }
 
@@ -581,8 +584,8 @@ fn code_block_bar(run_idx: usize, lang: &str, code_text: String) -> El {
 fn embed_delete_btn(eid: u64) -> El {
     el().key(format!("wiki-emb-del-{eid}"))
         .role("button")
-        .label("Block löschen")
-        .help("Block löschen")
+        .label(messages::desktop_wiki_editor_delete_block())
+        .help(messages::desktop_wiki_editor_delete_block())
         .size(24.0, 24.0)
         .center()
         .radius(7.0)
@@ -701,8 +704,8 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 .center_y()
                 .radius(10.0),
         )
-        .child(label("Zeile", KEY, text_3()).px(4.0))
-        .child(tbar_btn(format!("wt-ra-{eid}"), "+ oben", "Zeile darüber einfügen", move |s, tx| {
+        .child(label(messages::desktop_wiki_editor_row(), KEY, text_3()).px(4.0))
+        .child(tbar_btn(format!("wt-ra-{eid}"), messages::desktop_wiki_editor_add_above(), messages::desktop_wiki_editor_add_row_above(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -711,7 +714,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(tbar_btn(format!("wt-rb-{eid}"), "+ unten", "Zeile darunter einfügen", move |s, tx| {
+        .child(tbar_btn(format!("wt-rb-{eid}"), messages::desktop_wiki_editor_add_below(), messages::desktop_wiki_editor_add_row_below(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     let c = rows.first().map_or(1, Vec::len);
@@ -720,7 +723,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(tbar_btn(format!("wt-dr-{eid}"), "löschen", "Zeile löschen", move |s, tx| {
+        .child(tbar_btn(format!("wt-dr-{eid}"), messages::desktop_wiki_editor_delete_lower(), messages::desktop_wiki_editor_delete_row(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     if rows.len() > 1 && ar < rows.len() {
@@ -731,8 +734,8 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             }
         }))
         .child(el().w(1.0).h(18.0).mx(4.0).fill(line_strong()))
-        .child(label("Spalte", KEY, text_3()).px(4.0))
-        .child(tbar_btn(format!("wt-cl-{eid}"), "+ links", "Spalte links einfügen", move |s, tx| {
+        .child(label(messages::desktop_wiki_editor_column(), KEY, text_3()).px(4.0))
+        .child(tbar_btn(format!("wt-cl-{eid}"), messages::desktop_wiki_editor_add_left(), messages::desktop_wiki_editor_add_column_left(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     for r in rows.iter_mut() {
@@ -742,7 +745,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(tbar_btn(format!("wt-cr-{eid}"), "+ rechts", "Spalte rechts einfügen", move |s, tx| {
+        .child(tbar_btn(format!("wt-cr-{eid}"), messages::desktop_wiki_editor_add_right(), messages::desktop_wiki_editor_add_column_right(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     for r in rows.iter_mut() {
@@ -752,7 +755,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 s.wiki_schedule_save(tx);
             }
         }))
-        .child(tbar_btn(format!("wt-dc-{eid}"), "löschen", "Spalte löschen", move |s, tx| {
+        .child(tbar_btn(format!("wt-dc-{eid}"), messages::desktop_wiki_editor_delete_lower(), messages::desktop_wiki_editor_delete_column(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |rows, _| {
                     if rows.first().is_some_and(|r| r.len() > 1) {
@@ -767,14 +770,14 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             }
         }))
         .child(el().w(1.0).h(18.0).mx(4.0).fill(line_strong()))
-        .child(tbar_flag(format!("wt-hd-{eid}"), "Kopfzeile", "Kopfzeile ein oder aus", has_header, move |s, tx| {
+        .child(tbar_flag(format!("wt-hd-{eid}"), messages::desktop_wiki_editor_header_row(), messages::desktop_wiki_editor_toggle_header_row(), has_header, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 p.doc_editor.mutate_table(eid, |_, hdr| *hdr = !*hdr);
                 s.wiki_schedule_save(tx);
             }
         }))
         .child(el().grow(1.0))
-        .child(tbar_icon(format!("wt-del-{eid}"), "Tabelle löschen", move |s, tx| {
+        .child(tbar_icon(format!("wt-del-{eid}"), messages::desktop_wiki_editor_delete_table(), move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 if p.doc_editor.delete_embed(eid) {
                     s.wiki_schedule_save(tx);
@@ -817,7 +820,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             }
             let input = text_input(edit_ref, if is_head { CELL_HEAD } else { CELL_BODY })
                 .key(format!("wiki-cell-{eid}-{r_idx}-{c_idx}"))
-                .label(format!("Zelle {}, {}", r_idx + 1, c_idx + 1))
+                .label(messages::desktop_wiki_editor_table_cell(c_idx + 1, r_idx + 1))
                 .return_inserts_newline(true)
                 .w_full()
                 .color(if is_head { text_1() } else { text_2() })
@@ -892,8 +895,8 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
     let add_col = el()
         .key(format!("wiki-table-add-col-{eid}"))
         .role("button")
-        .label("Spalte hinzufügen")
-        .help("Spalte hinzufügen")
+        .label(messages::desktop_wiki_editor_add_column())
+        .help(messages::desktop_wiki_editor_add_column())
         .w(24.0)
         .h(grid_h)
         .radius(8.0)
@@ -915,8 +918,8 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
     let add_row = row()
         .key(format!("wiki-table-add-row-{eid}"))
         .role("button")
-        .label("Zeile hinzufügen")
-        .help("Zeile hinzufügen")
+        .label(messages::desktop_wiki_editor_add_row())
+        .help(messages::desktop_wiki_editor_add_row())
         .w_full()
         .h(24.0)
         .radius(8.0)
@@ -934,7 +937,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             }
         })
         .child(icon(&icons::PLUS, 11.0, text_3()))
-        .child(label("Zeile", KEY, text_3()));
+        .child(label(messages::desktop_wiki_editor_row(), KEY, text_3()));
 
     wrap = wrap
         .child(row().w_full().gap(6.0).items_stretch().child(grid).child(add_col))
@@ -959,8 +962,8 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
             let img_el = el()
                 .key(format!("wiki-image-{id}"))
                 .role("button")
-                .label(if alt.is_empty() { "Bild öffnen" } else { alt })
-                .help("Öffnen")
+                .label(if alt.is_empty() { messages::desktop_wiki_editor_open_image() } else { alt })
+                .help(messages::desktop_wiki_editor_open())
                 .w(shown_w)
                 .h(shown_h)
                 .radius(12.0)
@@ -972,7 +975,7 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
         Some((id, crate::wiki::Image::Ready(picture))) if picture.error().is_some() => (
             68.0,
             tile(row().key(format!("wiki-image-{id}")).w_full().h(64.0).px(14.0).radius(12.0).center_y())
-                .child(label("Dieses Bildformat zeigt Zack hier nicht an.", META, text_3())),
+                .child(label(messages::desktop_wiki_editor_unsupported_image(), META, text_3())),
         ),
         Some((id, crate::wiki::Image::Failed(msg))) => (
             68.0,
@@ -989,7 +992,7 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
                     .radius(12.0)
                     .center(),
             )
-            .child(label("Bild wird geladen …", META, text_3())),
+            .child(label(messages::desktop_wiki_editor_image_loading(), META, text_3())),
         ),
     };
 
@@ -1019,23 +1022,23 @@ fn render_image(state: &State, page: &Page, eid: u64, alt: &str, src: &str, widt
         .h(26.0)
         .gap(4.0)
         .center_y()
-        .child(label("Bild", KEY, text_3()))
+        .child(label(messages::desktop_wiki_editor_image(), KEY, text_3()))
         .child(el().grow(1.0))
         .child(size_btn("320", Some(320)))
         .child(size_btn("480", Some(480)))
-        .child(size_btn("Voll", None))
+        .child(size_btn(messages::desktop_wiki_editor_full_width(), None))
         .child(embed_delete_btn(eid));
 
     let fallback = TextEdit::new(alt);
     let cap_ref = page.doc_editor.field_edits.get(&(eid, 0)).unwrap_or(&fallback);
     let caption = text_input(cap_ref, META)
         .key(format!("wiki-field-{eid}-0"))
-        .label("Bildunterschrift")
+        .label(messages::desktop_wiki_editor_image_caption())
         .single_line()
         .w_full()
         .h(26.0)
         .color(text_3())
-        .placeholder("Bildunterschrift hinzufügen …", text_3().alpha(0.55))
+        .placeholder(messages::desktop_wiki_editor_image_caption_placeholder(), text_3().alpha(0.55))
         .on_edit(edit_access(move |s: &mut State| match &mut s.wiki.page {
             Some(page) => page.doc_editor.field_edit_mut(eid, 0, true),
             None => &mut s.wiki.spare,
@@ -1063,7 +1066,7 @@ pub fn external_image(src: &str, eid: u64) -> El {
     row()
         .key(format!("wiki-image-external-{eid}"))
         .role("link")
-        .label(&format!("Externes Bild: {src}"))
+        .label(&messages::desktop_wiki_editor_external_image(src))
         .w_full()
         .h(32.0)
         .px(4.0)
@@ -1077,12 +1080,12 @@ pub fn external_image(src: &str, eid: u64) -> El {
             }
         })
         .child(icon(&icons::LINK, 12.0, text_3()))
-        .child(label(&format!("Externes Bild: {src}"), META, text_2()).truncate().grow(1.0).min_w(0.0))
+        .child(label(&messages::desktop_wiki_editor_external_image(src), META, text_2()).truncate().grow(1.0).min_w(0.0))
 }
 
 fn render_file(eid: u64, name: &str, src: &str) -> (f32, El) {
     let id = doc::file_id(src).unwrap_or_default().to_string();
-    let shown = if name.is_empty() { "Datei".to_string() } else { name.to_string() };
+    let shown = if name.is_empty() { messages::desktop_wiki_editor_file().to_string() } else { name.to_string() };
     let (open, save, keep) = (id.clone(), id.clone(), shown.clone());
     let card = tile(
         row()
@@ -1096,8 +1099,8 @@ fn render_file(eid: u64, name: &str, src: &str) -> (f32, El) {
     )
     .child(icon(&icons::LINK, 16.0, text_2()))
     .child(label(&shown, STRONG, text_1()).truncate().grow(1.0).min_w(0.0))
-    .child(ghost(&format!("wiki-file-open-{id}"), "Öffnen", None, move |s: &mut State, tx| s.wiki_open_file(&open, tx)))
-    .child(ghost(&format!("wiki-file-save-{id}"), "Speichern …", None, move |s: &mut State, tx| s.wiki_save_file(&save, &keep, tx)))
+    .child(ghost(&format!("wiki-file-open-{id}"), messages::desktop_wiki_editor_open(), None, move |s: &mut State, tx| s.wiki_open_file(&open, tx)))
+    .child(ghost(&format!("wiki-file-save-{id}"), messages::desktop_wiki_editor_save_file(), None, move |s: &mut State, tx| s.wiki_save_file(&save, &keep, tx)))
     .child(embed_delete_btn(eid));
     (68.0, col().w_full().py(6.0).child(card))
 }
@@ -1117,8 +1120,8 @@ fn render_callout(page: &Page, eid: u64, kind: CalloutKind, body: &str) -> (f32,
     let kind_btn = row()
         .key(format!("wiki-callout-kind-{eid}"))
         .role("button")
-        .label(format!("Typ: {}", kind.label()))
-        .help("Hinweis-Art wechseln")
+        .label(messages::desktop_wiki_editor_callout_kind(kind.label()))
+        .help(messages::desktop_wiki_editor_change_callout_type())
         .h(24.0)
         .px(8.0)
         .gap(6.0)
@@ -1139,12 +1142,12 @@ fn render_callout(page: &Page, eid: u64, kind: CalloutKind, body: &str) -> (f32,
     let ed_ref = page.doc_editor.field_edits.get(&(eid, 0)).unwrap_or(&fallback);
     let body_field = text_input(ed_ref, BODY)
         .key(format!("wiki-field-{eid}-0"))
-        .label("Hinweis-Text")
+        .label(messages::desktop_wiki_editor_callout_text())
         .return_inserts_newline(true)
         .w_full()
         .min_h(body_h)
         .color(text_1())
-        .placeholder("Hinweis schreiben …", text_3())
+        .placeholder(messages::desktop_wiki_editor_callout_placeholder(), text_3())
         .on_edit(edit_access(move |s: &mut State| match &mut s.wiki.page {
             Some(page) => page.doc_editor.field_edit_mut(eid, 0, false),
             None => &mut s.wiki.spare,
@@ -1189,7 +1192,7 @@ fn render_toggle(page: &Page, eid: u64, summary: &str, body: &str, open: bool) -
         .child(
             el().key(format!("wiki-toggle-btn-{eid}"))
                 .role("button")
-                .label(if open { "Einklappen" } else { "Aufklappen" })
+                .label(if open { messages::desktop_wiki_editor_collapse() } else { messages::desktop_wiki_editor_expand() })
                 .size(24.0, 24.0)
                 .center()
                 .radius(6.0)
@@ -1211,12 +1214,12 @@ fn render_toggle(page: &Page, eid: u64, summary: &str, body: &str, open: bool) -
         .child(
             text_input(sum_ref, STRONG)
                 .key(format!("wiki-field-{eid}-0"))
-                .label("Überschrift des klappbaren Abschnitts")
+                .label(messages::desktop_wiki_editor_collapsible_heading())
                 .single_line()
                 .grow(1.0)
                 .min_w(0.0)
                 .color(text_1())
-                .placeholder("Titel …", text_3())
+                .placeholder(messages::desktop_wiki_editor_type_title(), text_3())
                 .on_edit(edit_access(move |s: &mut State| match &mut s.wiki.page {
                     Some(page) => page.doc_editor.field_edit_mut(eid, 0, true),
                     None => &mut s.wiki.spare,
@@ -1239,12 +1242,12 @@ fn render_toggle(page: &Page, eid: u64, summary: &str, body: &str, open: bool) -
             col().w_full().pl(28.0).pb(6.0).child(
                 text_input(body_ref, BODY)
                     .key(format!("wiki-field-{eid}-1"))
-                    .label("Inhalt")
+                    .label(messages::desktop_wiki_editor_content())
                     .return_inserts_newline(true)
                     .w_full()
                     .min_h(body_h)
                     .color(text_2())
-                    .placeholder("Inhalt schreiben …", text_3())
+                    .placeholder(messages::desktop_wiki_editor_write_content(), text_3())
                     .on_edit(edit_access(move |s: &mut State| match &mut s.wiki.page {
                         Some(page) => page.doc_editor.field_edit_mut(eid, 1, false),
                         None => &mut s.wiki.spare,
@@ -1270,9 +1273,9 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
         .gap(6.0)
         .center_y()
         .child(icon(&DIAGRAM, 14.0, text_2()))
-        .child(label("Diagramm", META_STRONG, text_2()))
+        .child(label(messages::desktop_wiki_editor_diagram(), META_STRONG, text_2()))
         .child(el().grow(1.0))
-        .child(mini_btn(format!("wiki-mmd-src-{eid}"), "Quelltext", show_src, false, move |s, tx| {
+        .child(mini_btn(format!("wiki-mmd-src-{eid}"), messages::desktop_wiki_editor_source_code(), show_src, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 if p.doc_editor.editing_source == Some(eid) {
                     p.doc_editor.editing_source = None;
@@ -1283,9 +1286,9 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
                 }
             }
         }))
-        .child(mini_btn(format!("wiki-mmd-copy-{eid}"), "Kopieren", false, false, move |s, tx| {
+        .child(mini_btn(format!("wiki-mmd-copy-{eid}"), messages::desktop_wiki_editor_copy(), false, false, move |s, tx| {
             tx.copy(copy_code.clone());
-            s.notice("Diagramm-Quelltext kopiert", false);
+            s.notice(messages::desktop_wiki_editor_diagram_copied(), false);
         }))
         .child(embed_delete_btn(eid));
 
@@ -1297,7 +1300,7 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
         let editor_box = well(
             text_input(ed_ref, CODE_EDIT)
                 .key(format!("wiki-field-{eid}-0"))
-                .label("Mermaid-Quelltext")
+                .label(messages::desktop_wiki_editor_mermaid_source())
                 .return_inserts_newline(true)
                 .w_full()
                 .min_h(h - 8.0)
@@ -1338,7 +1341,7 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
                             .padding(12.0)
                             .gap(8.0)
                             .radius(10.0)
-                            .child(label(format!("Das Diagramm lässt sich nicht zeichnen: {error}"), META, bernstein()).wrap())
+                            .child(label(messages::desktop_wiki_editor_diagram_error(error), META, bernstein()).wrap())
                             .child(label(code, CODE_EDIT, text_1()).w_full().wrap_anywhere()),
                     ),
                 )
@@ -1371,10 +1374,10 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(label("HTML-Artefakt", STRONG, text_1()))
-                .child(label("Interaktive Vorschau läuft im Browser.", META, text_3()).truncate()),
+                .child(label(messages::desktop_wiki_editor_html_artifact(), STRONG, text_1()))
+                .child(label(messages::desktop_wiki_editor_preview_in_browser(), META, text_3()).truncate()),
         )
-        .child(mini_btn(format!("wiki-art-src-{eid}"), "Quelltext", show_src, false, move |s, tx| {
+        .child(mini_btn(format!("wiki-art-src-{eid}"), messages::desktop_wiki_editor_source_code(), show_src, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 if p.doc_editor.editing_source == Some(eid) {
                     p.doc_editor.editing_source = None;
@@ -1385,7 +1388,7 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
                 }
             }
         }))
-        .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
+        .child(ghost("doc-open-browser", messages::desktop_wiki_editor_open_browser(), Some(&icons::EXTERNAL), State::open_in_browser))
         .child(embed_delete_btn(eid));
 
     let mut card = tile(col().key("wiki-artifact").w_full().padding(12.0).gap(10.0).radius(14.0)).child(top);
@@ -1397,7 +1400,7 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
         card = card.child(well(
             text_input(ed_ref, CODE_EDIT)
                 .key(format!("wiki-field-{eid}-0"))
-                .label("HTML-Quelltext")
+                .label(messages::desktop_wiki_editor_html_source())
                 .return_inserts_newline(true)
                 .w_full()
                 .min_h(h - 8.0)
@@ -1424,15 +1427,15 @@ fn render_artifact(page: &Page, eid: u64, code: &str) -> (f32, El) {
 
 fn render_raw(page: &Page, eid: u64, markdown: &str) -> (f32, El) {
     let show_src = page.doc_editor.editing_source == Some(eid);
-    let preview_line = markdown.lines().next().unwrap_or("Roh-Block").trim();
+    let preview_line = markdown.lines().next().unwrap_or(messages::desktop_wiki_editor_raw_block()).trim();
     let header = row()
         .w_full()
         .h(28.0)
         .gap(8.0)
         .center_y()
         .child(icon(&CODE, 13.0, text_3()))
-        .child(label(format!("Roh-Block · {preview_line}"), KEY, text_3()).truncate().grow(1.0).min_w(0.0))
-        .child(mini_btn(format!("wiki-raw-src-{eid}"), "Quelltext", show_src, false, move |s, tx| {
+        .child(label(messages::desktop_wiki_editor_raw_preview(preview_line), KEY, text_3()).truncate().grow(1.0).min_w(0.0))
+        .child(mini_btn(format!("wiki-raw-src-{eid}"), messages::desktop_wiki_editor_source_code(), show_src, false, move |s, tx| {
             if let Some(p) = &mut s.wiki.page {
                 if p.doc_editor.editing_source == Some(eid) {
                     p.doc_editor.editing_source = None;
@@ -1462,7 +1465,7 @@ fn render_raw(page: &Page, eid: u64, markdown: &str) -> (f32, El) {
         card = card.child(well(
             text_input(ed_ref, CODE_EDIT)
                 .key(format!("wiki-field-{eid}-0"))
-                .label("Roh-Markdown")
+                .label(messages::desktop_wiki_editor_raw_markdown())
                 .return_inserts_newline(true)
                 .w_full()
                 .min_h(h - 6.0)
@@ -1584,8 +1587,8 @@ fn format_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
     let block_btn = row()
         .key("wiki-fmt-block")
         .role("button")
-        .label("Blocktyp umwandeln")
-        .help("Umwandeln in …")
+        .label(messages::desktop_wiki_editor_convert_block())
+        .help(messages::desktop_wiki_editor_convert_to())
         .keeps_text_selection()
         .h(30.0)
         .px(9.0)
@@ -1605,7 +1608,7 @@ fn format_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
         row()
             .key("wiki-format-bar")
             .role("toolbar")
-            .label("Formatleiste")
+            .label(messages::desktop_wiki_editor_format_bar())
             .keeps_text_selection()
             .h(bar_h)
             .px(6.0)
@@ -1616,12 +1619,12 @@ fn format_bar(page: &Page, look: Look, cx: &Cx<State>) -> Option<El> {
     )
     .child(block_btn)
     .child(el().w(1.0).h(18.0).mx(3.0).fill(line()))
-    .child(fmt_btn("bold", "Fett", crate::keys::hint("text.bold"), &BOLD, bold_on, "bold"))
-    .child(fmt_btn("italic", "Kursiv", crate::keys::hint("text.italic"), &ITALIC, italic_on, "italic"))
-    .child(fmt_btn("strike", "Durchgestrichen", crate::keys::hint("text.strike"), &STRIKE, strike_on, "strike"))
-    .child(fmt_btn("code", "Code", crate::keys::hint("text.code"), &CODE, code_on, "code"))
-    .child(fmt_btn("highlight", "Markieren", crate::keys::hint("text.highlight"), &HIGHLIGHT, hi_on, "highlight"))
-    .child(fmt_btn("link", "Link", crate::keys::hint("text.link"), &icons::LINK, link_on, "link"));
+    .child(fmt_btn("bold", messages::desktop_wiki_editor_bold(), crate::keys::hint("text.bold"), &BOLD, bold_on, "bold"))
+    .child(fmt_btn("italic", messages::desktop_wiki_editor_italic(), crate::keys::hint("text.italic"), &ITALIC, italic_on, "italic"))
+    .child(fmt_btn("strike", messages::desktop_wiki_editor_strikethrough(), crate::keys::hint("text.strike"), &STRIKE, strike_on, "strike"))
+    .child(fmt_btn("code", messages::desktop_wiki_editor_code(), crate::keys::hint("text.code"), &CODE, code_on, "code"))
+    .child(fmt_btn("highlight", messages::desktop_wiki_editor_highlight(), crate::keys::hint("text.highlight"), &HIGHLIGHT, hi_on, "highlight"))
+    .child(fmt_btn("link", messages::desktop_wiki_editor_link(), crate::keys::hint("text.link"), &icons::LINK, link_on, "link"));
 
     let mut stack = col().pin(Some(x), Some(y), None, None).gap(6.0).child(pill);
 
@@ -1700,8 +1703,8 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
             .child(
                 el().key("wiki-handle-plus")
                     .role("button")
-                    .label("Block einfügen")
-                    .help("Block einfügen (/)")
+                    .label(messages::desktop_wiki_editor_insert_block())
+                    .help(messages::desktop_wiki_editor_insert_block_hint())
                     .size(22.0, 22.0)
                     .center()
                     .radius(6.0)
@@ -1713,8 +1716,8 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
             .child(
                 el().key("wiki-handle-menu")
                     .role("button")
-                    .label("Block-Aktionen")
-                    .help("Umwandeln, verschieben, duplizieren, löschen")
+                    .label(messages::desktop_wiki_editor_block_actions())
+                    .help(messages::desktop_wiki_editor_block_actions_hint())
                     .size(22.0, 22.0)
                     .center()
                     .radius(6.0)
@@ -1733,7 +1736,7 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
             out.push(
                 el().key("wiki-empty-line-hint")
                     .pin(Some(caret[0] + 6.0), Some(caret[1] + 2.0), None, None)
-                    .child(label("Tippe / für Blöcke", META, text_3().alpha(0.5))),
+                    .child(label(messages::desktop_wiki_editor_slash_hint(), META, text_3().alpha(0.5))),
             );
         }
 
@@ -1743,7 +1746,7 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
                 col()
                     .key("wiki-block-menu")
                     .role("menu")
-                    .label("Block-Aktionen")
+                    .label(messages::desktop_wiki_editor_block_actions())
                     .pin(Some(handle_x), Some(handle_y + 28.0), None, None)
                     .w(210.0)
                     .padding(6.0)
@@ -1751,7 +1754,7 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
                     .radius(12.0),
                 look.blur,
             )
-            .child(block_action("wiki-bm-up", "Nach oben", &icons::ARROW_UP, false, |s, tx| {
+            .child(block_action("wiki-bm-up", messages::desktop_wiki_editor_move_up(), &icons::ARROW_UP, false, |s, tx| {
                 if let Some(p) = &mut s.wiki.page {
                     p.block_menu = None;
                     if p.doc_editor.move_current_block(-1) {
@@ -1759,7 +1762,7 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
                     }
                 }
             }))
-            .child(block_action("wiki-bm-down", "Nach unten", &icons::CHEVRON, false, |s, tx| {
+            .child(block_action("wiki-bm-down", messages::desktop_wiki_editor_move_down(), &icons::CHEVRON, false, |s, tx| {
                 if let Some(p) = &mut s.wiki.page {
                     p.block_menu = None;
                     if p.doc_editor.move_current_block(1) {
@@ -1767,7 +1770,7 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
                     }
                 }
             }))
-            .child(block_action("wiki-bm-dup", "Duplizieren", &COPY_ICON, false, |s, tx| {
+            .child(block_action("wiki-bm-dup", messages::desktop_wiki_editor_duplicate(), &COPY_ICON, false, |s, tx| {
                 if let Some(p) = &mut s.wiki.page {
                     p.block_menu = None;
                     p.doc_editor.duplicate_current_block();
@@ -1775,17 +1778,17 @@ fn gutter_handle(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -
                 }
             }))
             .child(el().w_full().h(1.0).my(4.0).fill(line()))
-            .child(block_action("wiki-bm-h2", "In Überschrift 2", &H2, false, |s, tx| {
+            .child(block_action("wiki-bm-h2", messages::desktop_wiki_editor_convert_heading_two(), &H2, false, |s, tx| {
                 s.wiki_block(edit::Block::Heading(2), tx);
             }))
-            .child(block_action("wiki-bm-list", "In Liste", &icons::ALL, false, |s, tx| {
+            .child(block_action("wiki-bm-list", messages::desktop_wiki_editor_convert_to_list(), &icons::ALL, false, |s, tx| {
                 s.wiki_block(edit::Block::Bullets, tx);
             }))
-            .child(block_action("wiki-bm-chk", "In Checkliste", &CHECKS, false, |s, tx| {
+            .child(block_action("wiki-bm-chk", messages::desktop_wiki_editor_convert_to_checklist(), &CHECKS, false, |s, tx| {
                 s.wiki_block(edit::Block::Checklist, tx);
             }))
             .child(el().w_full().h(1.0).my(4.0).fill(line()))
-            .child(block_action("wiki-bm-del", "Löschen", &icons::TRASH, true, |s, tx| {
+            .child(block_action("wiki-bm-del", messages::desktop_wiki_editor_delete(), &icons::TRASH, true, |s, tx| {
                 if let Some(p) = &mut s.wiki.page {
                     p.block_menu = None;
                     p.doc_editor.delete_current_block();
@@ -1873,7 +1876,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> O
             col()
                 .key("wiki-slash")
                 .role("listbox")
-                .label("Blöcke")
+                .label(messages::desktop_wiki_editor_blocks())
                 .pin(Some(x), Some(y), None, None)
                 .w(296.0)
                 .max_h(380.0)
@@ -1904,8 +1907,8 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
     list = list.child(
         label(
             match picker.trigger {
-                edit::LinkTrigger::Bracket => "Verlinken",
-                edit::LinkTrigger::Mention => "Verlinken",
+                edit::LinkTrigger::Bracket => messages::desktop_wiki_editor_insert_link(),
+                edit::LinkTrigger::Mention => messages::desktop_wiki_editor_insert_link(),
             },
             EYEBROW,
             text_3(),
@@ -1914,7 +1917,7 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
         .pb(4.0),
     );
     if candidates.is_empty() {
-        list = list.child(label("Nichts gefunden. Tippe weiter oder Esc.", META, text_3()).px(8.0).py(6.0));
+        list = list.child(label(messages::desktop_wiki_editor_link_search_empty(), META, text_3()).px(8.0).py(6.0));
     } else {
         for (index, item) in candidates.iter().enumerate() {
             let glyph = match item.kind {
@@ -1951,7 +1954,7 @@ fn link_picker(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_l
             col()
                 .key("wiki-link-picker")
                 .role("listbox")
-                .label("Verlinken")
+                .label(messages::desktop_wiki_editor_insert_link())
                 .pin(Some(x), Some(y), None, None)
                 .w(310.0)
                 .max_h(340.0)
@@ -2000,10 +2003,10 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
             )
             .child(icon(&icons::LINK, 13.0, strom()))
             .child(label(&bar.url.text, KEY, text_2()).truncate().grow(1.0).min_w(0.0))
-            .child(mini_btn("wiki-link-open".into(), "Öffnen", false, false, move |s, tx| {
+            .child(mini_btn("wiki-link-open".into(), messages::desktop_wiki_editor_open(), false, false, move |s, tx| {
                 s.wiki_follow_link(&target, true, None, tx);
             }))
-            .child(mini_btn("wiki-link-edit".into(), "Bearbeiten", false, false, |s, tx| {
+            .child(mini_btn("wiki-link-edit".into(), messages::desktop_wiki_editor_edit(), false, false, |s, tx| {
                 if let Some(p) = &mut s.wiki.page {
                     if let Some(b) = &mut p.link_bar {
                         b.editing = true;
@@ -2013,7 +2016,7 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
                 }
                 tx.focus_when_shown("wiki-link-url", true);
             }))
-            .child(mini_btn("wiki-link-remove".into(), "Entfernen", false, true, |s, tx| {
+            .child(mini_btn("wiki-link-remove".into(), messages::desktop_wiki_editor_remove(), false, true, |s, tx| {
                 s.wiki_remove_link_bar(tx);
             })),
         );
@@ -2035,12 +2038,12 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
             well(row().w_full().h(34.0).px(10.0).center_y().radius(9.0)).child(
                 text_input(&bar.url, META)
                     .key("wiki-link-url")
-                    .label("Link-Adresse oder Seite")
+                    .label(messages::desktop_wiki_editor_link_target())
                     .single_line()
                     .grow(1.0)
                     .min_w(0.0)
                     .color(text_1())
-                    .placeholder("Adresse einfügen oder Seite suchen", text_3())
+                    .placeholder(messages::desktop_wiki_editor_link_target_placeholder(), text_3())
                     .on_edit(|s: &mut State| match s.wiki.page.as_mut().and_then(|p| p.link_bar.as_mut()) {
                         Some(bar) => &mut bar.url,
                         None => &mut s.wiki.spare,
@@ -2065,7 +2068,7 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
             // Pages matching what was typed (as on the web): Enter takes the first.
             let pages = state.wiki.link_pages(&bar.url.text);
             (!pages.is_empty()).then(|| {
-                let mut list = col().key("wiki-link-pages").role("listbox").label("Seiten").w_full().gap(1.0);
+                let mut list = col().key("wiki-link-pages").role("listbox").label(messages::desktop_wiki_editor_pages()).w_full().gap(1.0);
                 for (index, (slug, title)) in pages.into_iter().enumerate() {
                     let target = format!("/wiki/{slug}");
                     let name = title.clone();
@@ -2102,12 +2105,12 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
             well(row().w_full().h(34.0).px(10.0).center_y().radius(9.0)).child(
                 text_input(&bar.text, META)
                     .key("wiki-link-text")
-                    .label("Linktext")
+                    .label(messages::desktop_wiki_editor_link_text())
                     .single_line()
                     .grow(1.0)
                     .min_w(0.0)
                     .color(text_1())
-                    .placeholder("Angezeigter Text", text_3())
+                    .placeholder(messages::desktop_wiki_editor_displayed_text(), text_3())
                     .on_edit(|s: &mut State| match s.wiki.page.as_mut().and_then(|p| p.link_bar.as_mut()) {
                         Some(bar) => &mut bar.text,
                         None => &mut s.wiki.spare,
@@ -2134,16 +2137,16 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
                 .gap(6.0)
                 .center_y()
                 .children(is_existing.then(|| {
-                    mini_btn("wiki-link-rm".into(), "Entfernen", false, true, |s, tx| s.wiki_remove_link_bar(tx))
+                    mini_btn("wiki-link-rm".into(), messages::desktop_wiki_editor_remove(), false, true, |s, tx| s.wiki_remove_link_bar(tx))
                 }))
                 .child(el().grow(1.0))
-                .child(mini_btn("wiki-link-cancel".into(), "Abbrechen", false, false, |s, tx| {
+                .child(mini_btn("wiki-link-cancel".into(), messages::desktop_wiki_editor_cancel(), false, false, |s, tx| {
                     if let Some(p) = &mut s.wiki.page {
                         p.link_bar = None;
                     }
                     tx.focus("wiki-body", true);
                 }))
-                .child(mini_btn("wiki-link-save".into(), "Übernehmen", true, false, |s, tx| {
+                .child(mini_btn("wiki-link-save".into(), messages::desktop_wiki_editor_apply(), true, false, |s, tx| {
                     s.wiki_apply_link_bar(tx);
                 })),
         ),
@@ -2154,7 +2157,7 @@ fn lang_picker(page: &Page, look: Look) -> Option<El> {
     let run_idx = page.lang_picker?;
     let current = page.doc_editor.code_langs.get(run_idx).map(String::as_str).unwrap_or("");
     let mut list = col().gap(1.0);
-    for &(id, caption) in LANGUAGES {
+    for (id, caption) in languages() {
         let active = current.eq_ignore_ascii_case(id);
         let next = id.to_string();
         let mut item = row()
@@ -2185,7 +2188,7 @@ fn lang_picker(page: &Page, look: Look) -> Option<El> {
             col()
                 .key("wiki-lang-menu")
                 .role("listbox")
-                .label("Sprache")
+                .label(messages::settings_language())
                 .w(150.0)
                 .max_h(260.0)
                 .padding(5.0)
