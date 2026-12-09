@@ -11,7 +11,6 @@ import { directory, profile } from "./client.ts";
 import {
   ConfigChanged,
   type ConnectFiles,
-  ledgerEntryPresent,
   readLocal,
 } from "./connect-ledger.ts";
 import { mkdir, mkdtemp, rm, writeFile } from "./home-fs.ts";
