@@ -421,10 +421,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
-    // An agent is stopped on this until the person acts: it goes first.
+    // An agent is stopped on this until the person acts: it goes first. A
+    // harness question counts; only a prompt answered in the terminal does not.
     const waits =
       !expired &&
-      kind !== "prompt" &&
+      !(kind === "prompt" && !row.prompt?.interactive) &&
       !(kind === "handoff" && (row.decision || !handoffMine));
     const base = {
       key,
