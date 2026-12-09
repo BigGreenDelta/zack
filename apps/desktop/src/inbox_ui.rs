@@ -746,39 +746,15 @@ mod tests {
     }
 
     #[test]
-    fn a_harvest_is_one_row_under_notiert_opened_in_place_and_never_counted() {
-        let (mut state, mut tx) = state();
-        let harvests = state.model.harvests();
-        assert_eq!(harvests.len(), 1);
-        assert_eq!(harvests[0].1.len(), 2);
-        assert!(state.model.records().iter().all(|r| r.id != "in-81" && r.id != "in-82"));
-        let waiting = state.model.waiting();
-        // "Durchsehen" shows the drafts where they are, as on the web: not in the pile, not counted.
-        state.inbox_ui.notiert = true;
-        state.review_harvest("transkript-workshop");
-        assert_eq!(state.inbox_ui.harvests, ["transkript-workshop"]);
-        assert_eq!(state.model.waiting(), waiting);
-        assert!(state.model.inbox().iter().all(|c| c.id != "in-81" && c.id != "in-82"));
-        // "Alle übernehmen" puts them on the plan, once they were shown.
-        state.accept_harvest("transkript-workshop", &mut tx);
+    fn drafts_taken_from_one_source_are_one_card_in_the_pile_counted_once() {
+        // From a source, drafts wait for the person (`isRecord`): one burst card, not a
+        // Notiert row and not two cards.
+        let (state, _) = state();
+        let card = state.model.inbox().into_iter().find(|c| c.is_burst()).cloned().unwrap();
+        assert_eq!(card.card, "burst:claude-robin:source:transkript-workshop");
+        assert_eq!(card.row_ids(), ["in-81", "in-82"]);
         assert!(state.model.harvests().is_empty());
-        assert_eq!(state.model.waiting(), waiting);
-    }
-
-    #[test]
-    fn a_harvested_draft_that_names_a_person_waits_in_the_pile() {
-        // The server decides: a harvested draft for a person is a blocker, not a harvest row.
-        let mut state = State::new();
-        let mut mock = Mock::new();
-        crate::mock::inbox::fragen(&mut mock);
-        let mara = mock.data.actors.iter().find(|a| a.handle == "mara").map(|a| a.id.clone());
-        let draft = mock.data.inbox.iter_mut().find(|c| c.id == "in-81").unwrap();
-        let task = draft.task.as_mut().unwrap();
-        task.assignee = Some("mara".into());
-        task.assignee_id = mara;
-        state.model.replace(mock.snapshot().unwrap());
-        assert!(state.model.inbox().iter().any(|c| c.id == "in-81"));
-        assert_eq!(state.model.harvests()[0].1.len(), 1);
+        assert_eq!(state.model.inbox().iter().filter(|c| c.row_ids().iter().any(|id| id == "in-81")).count(), 1);
     }
 
     /// A two-step clarification on top of the pile, as `request.clarify` makes it.
@@ -870,22 +846,6 @@ mod tests {
         assert!(state.panel.is_some());
         state.inbox_check();
         assert!(wiped(&state));
-    }
-
-    #[test]
-    fn a_draft_of_an_opened_harvest_is_kept_or_discarded_on_its_own_row() {
-        let (mut state, mut tx) = state();
-        state.inbox_ui.notiert = true;
-        let tasks = |state: &State| state.model.data.as_ref().unwrap().inbox.iter().filter(|c| c.id == "in-81" || c.id == "in-82").count();
-        // Not opened: the rows are not shown, and nothing acts on them.
-        state.record_action("in-81", true, &mut tx);
-        assert_eq!(tasks(&state), 2);
-        state.review_harvest("transkript-workshop");
-        state.record_action("in-81", true, &mut tx);
-        assert_eq!(tasks(&state), 1);
-        state.record_action("in-82", false, &mut tx);
-        assert_eq!(tasks(&state), 0);
-        assert!(state.model.harvests().is_empty());
     }
 
     #[test]

@@ -316,3 +316,200 @@ pub fn key_card(item: &InboxItem) -> Option<(&requests::KeyReview, &requests::Ke
     let request = item.request.as_deref().filter(|r| !r.expired())?;
     request.key_review()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Api, mock::Mock, requests::Field, state::Screen};
+    use rune::Tx;
+
+    /// Tonight's case on the mock: one agent's 25 and 20 drafts, a second agent's three, a
+    /// single draft, two questions, a key request, the day's digest.
+    fn stapel() -> (State, Tx) {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        state.model.show(Screen::Inbox);
+        state.assume_presented();
+        (state, Tx::default())
+    }
+
+    fn burst(state: &State, size: usize) -> InboxItem {
+        state.model.inbox().into_iter().find(|c| c.is_burst() && c.rows.len() == size).cloned().unwrap()
+    }
+
+    fn on_top(state: &mut State, id: &str) {
+        state.bring_card(id);
+        state.assume_presented();
+        assert_eq!(state.card().unwrap().id, id);
+    }
+
+    #[test]
+    fn fifty_four_rows_are_eight_cards_and_the_count_says_eight() {
+        let (state, _) = stapel();
+        let pile = state.model.inbox();
+        let sizes: Vec<usize> = pile.iter().filter(|c| c.is_burst()).map(|c| c.rows.len()).collect();
+        assert_eq!(sizes.len(), 3, "{sizes:?}");
+        for size in [25, 20, 3] {
+            assert!(sizes.contains(&size), "{sizes:?}");
+        }
+        assert_eq!(pile.len(), 8, "{:?}", pile.iter().map(|c| &c.card).collect::<Vec<_>>());
+        assert_eq!(state.model.waiting(), 8);
+        let first = burst(&state, 25);
+        assert_eq!(burst_title(&first), "25 Entwürfe von @claude-robin");
+        assert_eq!(first.id, first.card);
+        assert!(first.card.starts_with("burst:claude-robin:"));
+    }
+
+    #[test]
+    fn an_assignment_from_ones_own_agent_is_a_record_not_a_card() {
+        let (state, _) = stapel();
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-380"));
+        let noted = state.model.records();
+        let assigned = noted.iter().find(|c| c.id == "in-380").unwrap();
+        assert_eq!(state.keep_of(assigned).unwrap().label, "Gesehen");
+        // So are an ended key grant and a withdrawn question, each with its own button.
+        assert_eq!(state.keep_of(noted.iter().find(|c| c.id == "in-e1").unwrap()).unwrap().label, "Gelesen");
+        assert_eq!(state.keep_of(noted.iter().find(|c| c.id == "in-w1").unwrap()).unwrap().label, "Gesehen");
+    }
+
+    #[test]
+    fn some_of_a_burst_are_taken_in_one_step_undone_in_one_step_and_the_rest_discarded() {
+        let (mut state, mut tx) = stapel();
+        let card = burst(&state, 25);
+        on_top(&mut state, &card.id);
+        let waiting = state.model.waiting();
+        let labels = |state: &State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
+        assert_eq!(labels(&state), ["Alle übernehmen", "Alle verwerfen"]);
+        for row in card.rows.iter().take(3) {
+            state.tick_draft(&card.id, &row.id);
+        }
+        assert_eq!(labels(&state), ["3 übernehmen", "Rest verwerfen", "Auswahl aufheben"]);
+        // Taking three keeps the card, with the same key, where it was.
+        assert!(!state.inbox_option(0, &mut tx));
+        let left = state.card().unwrap().clone();
+        assert_eq!((left.id.as_str(), left.rows.len()), (card.id.as_str(), 22));
+        assert_eq!(state.model.waiting(), waiting);
+        let todo = |state: &State, n: usize| state.model.data.as_ref().unwrap().tasks.iter()
+            .filter(|t| card.rows.iter().take(n).any(|r| r.task.as_ref().is_some_and(|rt| rt.id == t.id)))
+            .all(|t| t.status == crate::api::Status::Todo);
+        assert!(todo(&state, 3));
+        // One undo brings all three back, into the same card.
+        state.undo_last(&mut tx);
+        let back = state.model.inbox().into_iter().find(|c| c.id == card.id).cloned().unwrap();
+        assert_eq!(back.rows.len(), 25);
+        assert!(state.undo.is_none());
+        // Discarding the rest: armed by ←, done by a second ←, one write for all of them.
+        on_top(&mut state, &card.id);
+        for row in card.rows.iter().take(3) {
+            state.tick_draft(&card.id, &row.id);
+        }
+        assert!(!state.inbox_direct(Dir::Left, &mut tx), "the first ← only arms");
+        assert_eq!(state.card().unwrap().rows.len(), 25);
+        assert!(!state.inbox_direct(Dir::Left, &mut tx));
+        assert_eq!(state.card().unwrap().rows.len(), 3);
+        // Then the three are taken: the card leaves the pile, the count drops by one.
+        assert!(state.inbox_direct(Dir::Right, &mut tx));
+        assert!(state.model.inbox().iter().all(|c| c.id != card.id));
+        assert_eq!(state.model.waiting(), waiting - 1);
+    }
+
+    #[test]
+    fn a_new_draft_joins_its_open_burst_without_the_card_moving() {
+        let (mut state, _) = stapel();
+        let card = burst(&state, 20);
+        let order: Vec<String> = state.model.inbox().iter().map(|c| c.id.clone()).collect();
+        // The server lists one more draft of the same go: same card key, one more row.
+        let mut snapshot = state.mock.as_mut().unwrap().snapshot().unwrap();
+        let at = snapshot.inbox.iter().position(|c| c.id == card.id).unwrap();
+        let mut extra = snapshot.inbox[at].rows[0].clone();
+        extra.id = "in-399".into();
+        extra.created_at = Some((chrono::Utc::now() - chrono::TimeDelta::minutes(35)).to_rfc3339());
+        let mut rows = snapshot.inbox[at].rows.clone();
+        rows.push(extra);
+        snapshot.inbox.remove(at);
+        let mut regrouped = crate::api::cards(rows);
+        snapshot.inbox.insert(at, regrouped.remove(0));
+        state.model.replace(snapshot);
+        assert_eq!(state.model.inbox().iter().map(|c| c.id.clone()).collect::<Vec<_>>(), order);
+        assert_eq!(burst(&state, 21).id, card.id);
+    }
+
+    #[test]
+    fn a_key_request_is_approved_in_part_or_declined_with_a_message() {
+        let (mut state, mut tx) = stapel();
+        on_top(&mut state, "in-k1");
+        let card = state.card().unwrap().clone();
+        let (_, key) = key_card(&card).unwrap();
+        // Every name with its collection, and when it applies.
+        let parts: Vec<(&str, Option<&str>)> = key.items.iter().map(|p| (p.bundle.as_str(), p.next.as_ref().map(|n| n.handle.as_str()))).collect();
+        assert_eq!(parts, [("lantern-test", None), ("lantern-webhooks", Some("jonas"))]);
+        let labels = |state: &State| state.card_options(state.card().unwrap()).into_iter().map(|o| o.label).collect::<Vec<_>>();
+        assert_eq!(labels(&state), ["Alle freigeben", "Ablehnen"]);
+        state.tick_key("k1", "LANTERN_WEBHOOK_SECRET");
+        assert_eq!(labels(&state), ["1 von 2 freigeben", "Ablehnen"]);
+        let (choices, fields) = state.request_choices(&card);
+        assert!(matches!(&choices[0].reply, requests::Reply::Keys(keys) if keys == &["LANTERN_TEST_TOKEN".to_string()]));
+        assert_eq!(fields, [Field::Decline]);
+        // Declined with a message instead: the note goes with it.
+        assert!(state.request_field(Some(Field::Decline), &mut tx));
+        state.inbox_ui.decline.replace_text("Bitte erst nächste Woche");
+        state.request_send(Field::Decline, &mut tx);
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+        assert!(state.inbox_ui.decline.text.is_empty());
+        let receipt = state.inbox_ui.receipt.as_ref().unwrap();
+        assert_eq!(receipt.text, "Anfrage von @scout-robin abgelehnt");
+    }
+
+    #[test]
+    fn a_digest_line_is_settled_in_place_and_the_card_leaves_when_all_are() {
+        let (mut state, mut tx) = stapel();
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
+        let lines = digest.digest.clone().unwrap().lines;
+        assert_eq!(digest.digest.as_ref().unwrap().open(), 4);
+        let settle = |state: &mut State, tx: &mut Tx, id: &str| {
+            let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
+            state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, tx);
+        };
+        settle(&mut state, &mut tx, "d-3");
+        let now = state.model.inbox().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
+        assert_eq!(now.digest.as_ref().unwrap().open(), 3);
+        assert!(now.digest.as_ref().unwrap().lines.iter().any(|l| l.id == "d-3" && l.resolved));
+        // The suggestions and the draft are decided on their pages; here they are done.
+        for id in ["d-1", "d-2", "d-4"] {
+            settle(&mut state, &mut tx, id);
+        }
+        assert!(state.model.inbox().iter().all(|c| c.id != digest.id));
+        assert!(state.model.records().iter().any(|c| c.id == digest.id));
+    }
+
+    #[test]
+    fn keys_choose_options_by_number_and_direction_and_move_through_the_pile() {
+        let (mut state, mut tx) = stapel();
+        let order: Vec<String> = state.model.inbox().iter().map(|c| c.id.clone()).collect();
+        // ↓ puts the top card behind the others; ↑ brings the last one back to the front.
+        assert!(state.inbox_move(1));
+        assert_eq!(state.card().unwrap().id, order[1]);
+        assert_eq!(state.model.inbox().last().unwrap().id, order[0]);
+        state.assume_presented();
+        assert!(state.inbox_move(-1));
+        assert_eq!(state.card().unwrap().id, order[0]);
+        // ← on a card without a "no" (the digest only has "Erledigt") skips it.
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).map(|c| c.id.clone()).unwrap();
+        on_top(&mut state, &digest);
+        assert!(state.inbox_direct(Dir::Left, &mut tx));
+        assert_eq!(state.model.inbox().last().unwrap().id, digest);
+        assert_eq!(state.model.waiting(), 8);
+        // 2 on the second question chooses its second option.
+        on_top(&mut state, "in-r6");
+        assert!(state.inbox_option(1, &mut tx));
+        assert!(state.inbox_ui.receipt.as_ref().unwrap().text.contains("An das ganze Team"));
+        // A number past the options does nothing.
+        state.assume_presented();
+        let top = state.card().unwrap().id.clone();
+        assert!(!state.inbox_option(3, &mut tx));
+        assert_eq!(state.card().unwrap().id, top);
+    }
+}

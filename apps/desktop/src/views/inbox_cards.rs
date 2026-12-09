@@ -825,11 +825,18 @@ pub fn records(state: &State, look: Look) -> El {
     let records = state.model.records();
     let mut column = col().key("inbox-records").w_full().gap(10.0).px(16.0);
     let intro = col().grow(1.0).min_w(0.0).gap(4.0)
-        .child(label("Deine Agents haben das für ihre eigene Arbeit notiert.", TITLE, text_1()).wrap())
-        .child(label("Nichts davon wartet auf dich. Was du festschreibst, bleibt als Eintrag im Projekt.", BODY, text_2()).wrap());
+        .child(label("Notiert", TITLE, text_1()))
+        .child(label(
+            "Das haben deine Agents für ihre eigene Arbeit festgehalten, dazu kommen Hinweise. Nichts davon wartet auf dich.",
+            BODY,
+            text_2(),
+        ).wrap());
     let mut top = row().w_full().gap(16.0).center_y().child(intro);
-    if !records.is_empty() {
-        top = top.child(super::primary(state, "records-keep-all", "Alle festschreiben", 168.0, |state, tx| {
+    let single: Vec<_> = records.iter().filter_map(|item| state.keep_of(item)).collect();
+    if !single.is_empty() {
+        // The web's header action: "Alle festschreiben" when every row keeps a draft.
+        let caption = if single.iter().all(|option| option.label == "Festschreiben") { "Alle festschreiben" } else { "Alle abhaken" };
+        top = top.child(super::ghost("records-keep-all", caption, Some(&icons::CHECK), |state, tx| {
             state.keep_all_records(tx)
         }));
     }
@@ -928,7 +935,10 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     }
     let kind = match item.kind {
         InboxKind::Draft => "Notiert",
+        InboxKind::Assigned => "Auf deiner Liste",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::KeyEnded => "Schlüssel",
+        InboxKind::MemoryDigest => "Gedächtnis",
         _ => "Zur Kenntnis",
     };
     meta = meta.child(label(kind, META, text_3()));
@@ -936,19 +946,17 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         meta = meta.child(label(age, META, text_3()));
     }
     text = text.child(meta);
-    let keep_caption = match item.kind {
-        InboxKind::Draft => "Festschreiben",
-        InboxKind::Request => "Gesehen",
-        _ => "Gelesen",
-    };
-    let keep_id = id.clone();
-    let mut actions = row().gap(6.0).center_y()
-        .child(super::ghost(&format!("record-keep-{id}"), keep_caption, Some(&icons::CHECK), move |s, tx| {
+    // The card's own options: its right-hand one, and its left-hand one when it has one.
+    let mut actions = row().gap(6.0).center_y();
+    if let Some(keep) = state.keep_of(item) {
+        let keep_id = id.clone();
+        actions = actions.child(super::ghost(&format!("record-keep-{id}"), &keep.label, Some(&icons::CHECK), move |s, tx| {
             s.record_action(&keep_id, true, tx)
         }));
-    if item.kind == InboxKind::Draft {
+    }
+    if let Some(drop) = state.drop_of(item) {
         let drop_id = id.clone();
-        actions = actions.child(super::round(&format!("record-drop-{id}"), "Verwerfen", &icons::CLOSE, move |s, tx| {
+        actions = actions.child(super::round(&format!("record-drop-{id}"), &drop.label, &icons::CLOSE, move |s, tx| {
             s.record_action(&drop_id, false, tx)
         }));
     }
@@ -1035,6 +1043,48 @@ pub mod scenes {
 
     pub fn notiert(state: &mut State) {
         team(state);
+        state.inbox_ui.notiert = true;
+    }
+
+    /// Tonight's case (`mock::inbox::stapel`): eight cards for 54 rows.
+    pub fn stapel(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::stapel(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    /// The first go of 25 drafts on top, opened, three of them ticked.
+    pub fn burst(state: &mut State) {
+        stapel(state);
+        let Some(card) = state.model.inbox().into_iter().find(|c| c.rows.len() == 25).cloned() else { return };
+        state.bring_card(&card.id);
+        state.toggle_card(&mut Tx::default());
+        for row in card.rows.iter().take(3) {
+            state.tick_draft(&card.id, &row.id);
+        }
+    }
+
+    /// The key request on top: every key with its collection and when it applies.
+    pub fn keys(state: &mut State) {
+        stapel(state);
+        state.bring_card("in-k1");
+    }
+
+    /// The day's wiki digest on top, its lines decided in place.
+    pub fn digest(state: &mut State) {
+        stapel(state);
+        let id = state.model.inbox().into_iter().find(|c| c.kind == crate::api::InboxKind::MemoryDigest).map(|c| c.id.clone());
+        if let Some(id) = id {
+            state.bring_card(&id);
+        }
+    }
+
+    pub fn stapel_notiert(state: &mut State) {
+        stapel(state);
         state.inbox_ui.notiert = true;
     }
 

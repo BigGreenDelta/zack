@@ -70,18 +70,20 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
     }
 }
 
-/// An agent's draft for its own work (nobody named, or another agent of the same person):
-/// records.ts' answer. A draft for a person waits.
+/// An agent's draft for its own work or for another agent of the same person, not taken
+/// from a source: a record (`isRecord` in `ops/records.ts`). Every other draft waits.
 fn own_note(row: &InboxItem, data: &Snapshot) -> bool {
     let Some(task) = &row.task else { return false };
-    let maker = data.actor(None, row.from.as_deref());
-    if !maker.is_some_and(|m| m.agent()) {
+    if task.source_id.is_some() {
         return false;
     }
-    let named = task.assignee_id.is_some() || task.assignee.is_some();
-    match data.actor(task.assignee_id.as_deref(), task.assignee.as_deref()) {
-        None => !named,
-        Some(target) => target.agent() && maker.is_some_and(|m| m.owner_id.is_some() && m.owner_id == target.owner_id),
+    let creator = data.actor(task.creator_id.as_deref(), task.creator.as_deref());
+    let assignee = data.actor(task.assignee_id.as_deref(), task.assignee.as_deref());
+    match (creator, assignee) {
+        (Some(creator), Some(assignee)) if creator.agent() && assignee.agent() => {
+            assignee.id == creator.id || (creator.owner_id.is_some() && assignee.owner_id == creator.owner_id)
+        }
+        _ => false,
     }
 }
 
