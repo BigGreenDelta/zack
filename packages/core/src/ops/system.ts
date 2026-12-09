@@ -110,6 +110,7 @@ import {
 } from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
+import { searchPassages } from "./search-passages.ts";
 import {
   listTasks,
   moveDraft,
@@ -615,7 +616,7 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
 const search = defineOp({
   name: "search",
   summary:
-    "Search tasks, projects, pages, people and timeline entries in enabled areas.",
+    "Search tasks, projects, pages, people, timeline and sources; passages carry source and date.",
   kind: "read",
   positional: ["query"],
   input: z.strictObject({
@@ -638,12 +639,15 @@ const search = defineOp({
         : sql`false`;
     const ideaTitle = searchLike(s.idea.title, query);
     const areas = await readAreas(ctx.db);
-    const memory = await searchMemory(ctx, {
-      query,
-      limit: max,
-      includeArchived,
-      project,
-    });
+    const [memory, passages] = await Promise.all([
+      searchMemory(ctx, { query, limit: max, includeArchived, project }),
+      searchPassages(ctx, {
+        query,
+        project,
+        includeArchived,
+        wiki: areas.wiki,
+      }),
+    ]);
     // Ideas, portfolio and people belong to no project.
     const timelineTitle = searchLike(s.timelineEntry.title, query);
     const [ideas, portfolio, actors, timeline] = await Promise.all([
@@ -805,6 +809,9 @@ const search = defineOp({
       };
     });
     return {
+      // The paragraphs that answer the query, with source and date; the
+      // lists below name the records.
+      passages,
       tasks: memory.tasks,
       projects: memory.projects,
       docs: areas.wiki ? memory.docs : [],
