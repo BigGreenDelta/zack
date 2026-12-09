@@ -136,22 +136,17 @@ const fields = {
     .optional()
     .describe("Money budget in cents, owner only."),
   budgetMonthly: z.boolean().optional().describe("Reset budgets monthly."),
-  note: z.string().max(2000).nullable().optional().describe("Project note."),
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .max(fieldLimits.projectName)
-    .describe("Project name."),
-  tier: z.enum(s.tier.enumValues).describe("Project tier."),
+  note: z.string().max(2000).nullable().optional(),
+  name: z.string().trim().min(1).max(fieldLimits.projectName),
+  tier: z.enum(s.tier.enumValues),
   parent: projectRef.nullable().optional().describe("Parent project slug."),
   focus: z
     .enum(s.side.enumValues)
     .nullable()
     .optional()
     .describe("Current product focus."),
-  color: z.string().max(32).nullable().optional().describe("Display color."),
-  sort: z.number().int().optional().describe("Sort order."),
+  color: z.string().max(32).nullable().optional(),
+  sort: z.number().int().optional(),
 };
 
 const list = defineOp({
@@ -163,7 +158,7 @@ const list = defineOp({
     archivedOnly: z
       .boolean()
       .optional()
-      .describe("Only archived projects, newest archived first."),
+      .describe("Archived only, newest first."),
     dormant: z
       .boolean()
       .optional()
@@ -349,16 +344,12 @@ const create = defineOp({
   input: z.strictObject({
     slug: slug
       .optional()
-      .describe(
-        "Lowercase slug with hyphens. Derived from the name when omitted.",
-      ),
+      .describe("Lowercase, hyphenated. Defaults to the name."),
     ...fields,
     tier: fields.tier
       .optional()
       .describe("Tier (default: parent's, else produkt)."),
-    color: fields.color.describe(
-      "Display color. A top-level project gets a bead no other active one wears when omitted.",
-    ),
+    color: fields.color.describe("Defaults to an unused bead color for roots."),
   }),
   async handler(ctx, { parent, client, slug: given, color, tier, ...rest }) {
     if (
@@ -414,12 +405,8 @@ const update = defineOp({
     name: fields.name.optional(),
     tier: fields.tier.optional(),
     slug: projectRef,
-    before: projectRef
-      .optional()
-      .describe("Place immediately before this sibling."),
-    after: projectRef
-      .optional()
-      .describe("Place immediately after this sibling."),
+    before: projectRef.optional().describe("Place before this sibling slug."),
+    after: projectRef.optional().describe("Place after this sibling slug."),
     newSlug: slug.optional().describe("New project slug."),
   }),
   async handler(
