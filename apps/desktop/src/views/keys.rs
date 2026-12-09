@@ -1,16 +1,16 @@
-//! Schlüssel: the team's key store, as the web's page shows it (`KeysPage`, `KeySheet`,
+//! Keys: the team's key store, as the web's page shows it (`KeysPage`, `KeySheet`,
 //! `AddKeys`, `Reveal`). One group per collection, a row per key; a key opens its sheet
-//! (value, who may use crate::i18n::messages;
-use it, live grants, earlier values, move and delete), a collection its own
-//! (purpose, access, messages::desktop_keys_always_ask()); adding takes a name and a masked value or a pasted
+//! (value, who may use it, live grants, earlier values, move and delete), a collection its own
+//! (purpose, access, always ask); adding takes a name and a masked value or a pasted
 //! `.env` block whose values are never drawn.
 //!
-//! A value appears only where a person asks for it: messages::desktop_keys_reveal() fetches it once (recorded on
+//! A value appears only where a person asks for it: Show fetches it once (recorded on
 //! the server) into a secure field that hides again after 30 seconds, when the window loses
-//! focus, the sheet closes or the screen changes; messages::desktop_keys_copy() sends it straight to a clipboard
+//! focus, the sheet closes or the screen changes; Copy sends it straight to a clipboard
 //! copy that clears itself. Typed values live in secure fields (no undo, copy or accessibility
 //! text, wiped on drop) and move into a [`Secret`] for the one write that sends them.
 use super::*;
+use crate::i18n::messages;
 use crate::{
     Submitted,
     api::{
@@ -600,12 +600,12 @@ impl State {
                 "" => form.fresh.text.trim().to_string(),
                 text => text.to_string(),
             };
-            steps.push((format!("create:{bundle}"), messages::desktop_keys_collection_created(bundle),
+            steps.push((format!("create:{bundle}"), messages::desktop_keys_collection_created(&bundle),
                 KeysEdit::Create { bundle: bundle.clone(), purpose, variables: names(&fresh) }));
         }
         if form.block.is_none() {
             let (name, value) = fresh.into_iter().next().expect("one key");
-            steps.push((format!("set:{bundle}:{name}"), messages::desktop_keys_save_step(name),
+            steps.push((format!("set:{bundle}:{name}"), messages::desktop_keys_save_step(&name),
                 KeysEdit::Set { bundle: bundle.clone(), name, value }));
         } else {
             if !fresh.is_empty() {
@@ -664,8 +664,8 @@ pub fn view(state: &State, _look: Look) -> El {
             let running: usize = bundles.iter().map(|b| b.grants.len()).sum();
             let compact = bundles.len() > COLLAPSE_THRESHOLD;
             if count > 0 {
-                let prefix = if compact { format!("{} · ", messages::desktop_keys_collection_count(bundles.len())) } else { String::new() };
-                lede = messages::desktop_keys_caption_counts(count, match running {
+                let prefix = if compact { format!("{} · ", messages::desktop_keys_collection_count(bundles.len() as i64)) } else { String::new() };
+                lede = messages::desktop_keys_caption_counts(count as i64, match running {
                     0 => String::new(),
                     1 => messages::desktop_keys_grant_running_one().into(),
                     n => messages::desktop_keys_grant_running_many(n),
@@ -718,7 +718,7 @@ pub fn view(state: &State, _look: Look) -> El {
                 if searching && !filtered.is_empty() {
                     let col_word = if filtered.len() == 1 { messages::desktop_keys_collection() } else { messages::desktop_keys_collections() };
                     bar = bar.child(
-                        label(messages::desktop_keys_filtered_counts(col_word, filtered.len(), matched_keys), META, text_3())
+                        label(messages::desktop_keys_filtered_counts(col_word, filtered.len(), matched_keys as i64), META, text_3())
                             .key("keys-search-count")
                             .role("status")
                             .px(4.0),
@@ -773,7 +773,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
     let count_label = if filtered && keys.len() != bundle.keys.len() {
         messages::desktop_keys_key_count_between(bundle.keys.len(), keys.len())
     } else {
-        messages::desktop_keys_key_count(bundle.keys.len())
+        messages::desktop_keys_key_count(bundle.keys.len() as i64)
     };
     let mut toggle = row()
         .key(format!("key-bundle-{}", bundle.name))
@@ -804,7 +804,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         toggle = toggle.child(
             row().gap(6.0).center_y()
                 .child(el().size(6.0, 6.0).radius(3.0).fill(strom()))
-                .child(label(messages::desktop_keys_active_count(live), META, text_2())),
+                .child(label(messages::desktop_keys_active_count(live as i64), META, text_2())),
         );
     }
     toggle = toggle.child(
