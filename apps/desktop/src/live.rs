@@ -106,7 +106,7 @@ impl Worker {
                     if let Some(seen) = &mut seen {
                         for item in &data.inbox {
                             // Records ("Notiert") never notify: nobody waits for them.
-                            if seen.insert(item.id.clone()) && !crate::requests::is_record(item, data) {
+                            if seen.insert(item.id.clone()) && !item.is_record() {
                                 // A request is answered on its card, not in its task's sheet.
                                 let task = item
                                     .task

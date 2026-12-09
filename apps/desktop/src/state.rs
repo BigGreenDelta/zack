@@ -252,8 +252,9 @@ impl Model {
         self.screen.lists_tasks() && !(self.screen == Screen::Alle && self.board)
     }
 
-    /// The pile: blockers only, in the order a person is working in (`pile_order`), cards
-    /// that arrived since behind them in the shared order, skipped cards at the back.
+    /// The pile: the cards the server says wait for this person (`role`), in the order a person
+    /// is working in (`pile_order`), cards that arrived since behind them in the shared order,
+    /// skipped cards at the back. A submitted week is drawn by the time area above the pile.
     pub fn inbox(&self) -> Vec<&InboxItem> {
         let Some(data) = &self.data else {
             return Vec::new();
@@ -261,29 +262,30 @@ impl Model {
         let place = |item: &InboxItem| {
             self.pile_order.iter().position(|id| *id == item.id).unwrap_or(usize::MAX)
         };
+        let pile = |item: &&InboxItem| !item.is_record() && !item.kind.is_time_kind();
         let mut cards: Vec<_> = data
             .inbox
             .iter()
-            .filter(|item| !item.kind.is_time_kind())
-            .filter(|item| !self.skipped.contains(&item.id) && !crate::requests::is_record(item, data))
+            .filter(pile)
+            .filter(|item| !self.skipped.contains(&item.id))
             .collect();
         cards.sort_by(|a, b| {
             place(a).cmp(&place(b)).then_with(|| crate::requests::compare(a, b, data))
         });
-        cards.extend(self.skipped.iter().filter_map(|id| {
-            data.inbox
+        cards.extend(
+            self.skipped
                 .iter()
-                .find(|item| &item.id == id && !item.kind.is_time_kind() && !crate::requests::is_record(item, data))
-        }));
+                .filter_map(|id| data.inbox.iter().filter(pile).find(|item| &item.id == id)),
+        );
         cards
     }
 
     /// Harvests, one row each under Notiert ("N Vorschläge aus der Ernte"): the source and its
-    /// drafts. Records, never in the pile or the count, opened or not.
+    /// noted drafts, as the web's `batch`. Records, never in the pile or the count.
     pub fn harvests(&self) -> Vec<(String, Vec<&InboxItem>)> {
         let Some(data) = &self.data else { return Vec::new() };
         let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
-        for item in data.inbox.iter().filter(|item| crate::requests::is_record(item, data)) {
+        for item in data.inbox.iter().filter(|item| item.is_record()) {
             let Some(source) = crate::requests::harvest(item) else { continue };
             match rows.iter_mut().find(|(s, _)| s == source) {
                 Some((_, items)) => items.push(item),
@@ -293,13 +295,15 @@ impl Model {
         rows
     }
 
-    /// How many cards wait for a person: what the rail, the Dock badge and the header count.
+    /// How many cards wait for the person: what the rail, the Dock badge and the header count.
+    /// The server's answer for every row (`waitingCards` in `inbox-cards.ts`): the cards whose
+    /// role is `blocker`, a submitted week included, exactly what the web, push and `prime` count.
     pub fn waiting(&self) -> usize {
-        self.inbox().len()
+        self.data.as_ref().map_or(0, |data| data.inbox.iter().filter(|item| !item.is_record()).count())
     }
 
-    /// What agents noted for their own work, and what needs nothing from anyone ("Notiert"):
-    /// grouped by sender, then project, oldest first.
+    /// What blocks nobody ("Notiert"): grouped by sender, then project, oldest first. Time
+    /// records are listed by the time area, harvests as one row each.
     pub fn records(&self) -> Vec<&InboxItem> {
         let Some(data) = &self.data else {
             return Vec::new();
@@ -307,7 +311,9 @@ impl Model {
         let mut records: Vec<_> = data
             .inbox
             .iter()
-            .filter(|item| crate::requests::is_record(item, data) && crate::requests::harvest(item).is_none())
+            .filter(|item| {
+                item.is_record() && !item.kind.is_time_kind() && crate::requests::harvest(item).is_none()
+            })
             .collect();
         records.sort_by(|a, b| {
             let group = |item: &InboxItem| {
@@ -368,6 +374,17 @@ impl Model {
                     {
                         task.body.clone_from(&old.body);
                     }
+                }
+            }
+        }
+        // A burst keeps the key it was first seen with while its drafts are taken (the server
+        // anchors a stream on its oldest draft), so it never jumps in the pile.
+        if let Some(previous) = &self.data {
+            for card in snapshot.inbox.iter_mut().filter(|card| card.is_burst()) {
+                if let Some(old) = previous.inbox.iter().find(|old| {
+                    old.is_burst() && old.rows.iter().any(|row| card.rows.iter().any(|new| new.id == row.id))
+                }) {
+                    card.id.clone_from(&old.id);
                 }
             }
         }
@@ -439,11 +456,32 @@ impl Model {
         }
         self.skipped.retain(|other| other != id);
     }
-}
 
-/// Whether "Später" only moves the card to the back (nothing changes on the server).
-pub fn skips(item: &InboxItem) -> bool {
-    !matches!(item.kind, InboxKind::Assigned | InboxKind::Answer) || item.task.is_none()
+    /// A digest line settled in place: it shows as done at once, and the digest leaves the
+    /// pile when no line is open any more (the server says so on the next refresh).
+    pub fn settle_digest_line(&mut self, row: &str, line: &str) {
+        let Some(data) = &mut self.data else { return };
+        if let Some(digest) = data.inbox.iter_mut().find(|item| item.id == row).and_then(|item| item.digest.as_mut()) {
+            if let Some(line) = digest.lines.iter_mut().find(|l| l.id == line) {
+                line.resolved = true;
+            }
+        }
+    }
+
+    /// Some drafts of a burst were decided: they leave the card, which stays with the rest
+    /// (and leaves when none is left).
+    pub fn remove_rows(&mut self, card: &str, rows: &[String]) {
+        let Some(data) = &mut self.data else { return };
+        if let Some(item) = data.inbox.iter_mut().find(|item| item.id == card) {
+            item.rows.retain(|row| !rows.contains(&row.id));
+            if let Some(first) = item.rows.first().cloned() {
+                item.task = first.task;
+                item.from = first.from;
+                return;
+            }
+        }
+        self.remove_card(card);
+    }
 }
 
 pub fn eyebrow(kind: InboxKind) -> &'static str {
@@ -460,46 +498,13 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::TimeReminder => "Timer-Erinnerung",
         InboxKind::TimeRunaway => "Timer läuft zu lange",
         InboxKind::TimeBudget => "Projektbudget",
-        InboxKind::Unknown => "Unbekannt",
+        InboxKind::Unknown => "Hinweis",
         InboxKind::Request => "Anfrage",
+        InboxKind::MemoryDigest => "Gedächtnis",
+        InboxKind::KeyEnded => "Schlüssel",
+        InboxKind::AgentConnected => "Neuer Agent",
+        InboxKind::Notice => "Hinweis",
     }
-}
-
-/// The button text for a card's action, or `None` when the card has no such action.
-pub fn inbox_label(item: &InboxItem, action: &InboxAction) -> Option<&'static str> {
-    use InboxAction::{Accept, Drop, Later, Pass};
-    use InboxKind::*;
-    // A request's answers come from the request itself (`requests::choices`); here only
-    // "Später" is generic.
-    if item.kind == Request {
-        return matches!(action, Later).then_some("Später");
-    }
-    if item.task.is_none() {
-        return matches!(action, Drop).then_some("Gelesen");
-    }
-    Some(match (item.kind, action) {
-        (_, Later) => "Später",
-        (Assigned | Answer, Accept) => "Annehmen",
-        (Assigned | Answer | Draft, Pass(_)) => "Weitergeben …",
-        (Assigned | Answer | Approval, Drop) => "Zurückgeben",
-        (Draft | Approval, Accept) => "Freigeben",
-        (Draft | Suggestion, Drop) => "Verwerfen",
-        (Expiry, Accept) => "Verlängern",
-        (Expiry, Drop) => "Weg damit",
-        (Suggestion, Accept) => "Übernehmen",
-        (Mention, Accept) => "Öffnen",
-        (Mention, Drop) => "Gelesen",
-        (Answer, InboxAction::Answer(index))
-            if item
-                .task
-                .as_ref()
-                .and_then(|task| task.options.as_ref())
-                .is_some_and(|options| *index < options.len()) =>
-        {
-            "Antworten"
-        }
-        _ => return None,
-    })
 }
 
 /// The status a card's action moves its task to, for the optimistic update.
@@ -597,6 +602,7 @@ mod tests {
             week_note: None,
             time_entry_id: None,
             request: None,
+            ..Default::default()
         };
         let mut model = Model::default();
         let mut data = snapshot(vec![]);

@@ -4,8 +4,9 @@
 
 use crate::{
     State, Submitted,
-    api::{Comment, Edit, InboxAction, InboxItem, InboxKind, Task},
-    requests::{self, Choice, Field, Reply, RequestEdit, Secret, Side},
+    api::{Comment, Edit, InboxItem, InboxKind, Task},
+    card::{CardOption, Dir, Run},
+    requests::{self, Choice, Field, Reply, RequestEdit, Secret},
 };
 use rune::{TextEdit, Tx};
 use std::collections::HashMap;
@@ -46,12 +47,20 @@ pub struct InboxUi {
     pub watching: Option<(String, usize)>,
     /// Harvests opened under Notiert ("Durchsehen"), by source.
     pub harvests: Vec<String>,
+    /// The drafts ticked on a burst card, by card id (row ids). None ticked means all.
+    pub ticked: HashMap<String, Vec<String>>,
+    /// The keys unticked on a key request, by request id. Every key starts ticked.
+    pub unticked: HashMap<String, Vec<String>>,
     /// The expanded free-text field of the top card.
     pub field: Option<(String, Field)>,
     pub reply: TextEdit,
     pub change: TextEdit,
     /// Masked, never kept: emptied (and wiped) the moment it is sent or the card changes.
     pub credential: TextEdit,
+    /// The note a declined key request goes back with.
+    pub decline: TextEdit,
+    /// The reason a hand-over the person took over goes back with.
+    pub give_back: TextEdit,
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
 }
@@ -89,6 +98,8 @@ impl InboxUi {
         self.reply.replace_text("");
         self.change.replace_text("");
         self.credential.replace_text("");
+        self.decline.replace_text("");
+        self.give_back.replace_text("");
         self.field.take().is_some()
     }
 
@@ -97,6 +108,8 @@ impl InboxUi {
             Field::Reply => &mut self.reply,
             Field::Change => &mut self.change,
             Field::Credential => &mut self.credential,
+            Field::Decline => &mut self.decline,
+            Field::Return => &mut self.give_back,
         }
     }
 }
@@ -168,28 +181,122 @@ impl State {
         self.answerable().is_some_and(|card| card.id == id && self.inbox_ui.step(card) == step)
     }
 
-    /// A click on answer `index` of question `step` on card `id`, which showed `label`: done
+    /// A click on option `index` of question `step` on card `id`, which showed `label`: done
     /// only when all of that still holds, and at once (a click is deliberate, nothing to arm).
-    pub fn request_press(&mut self, id: &str, step: usize, index: usize, label: &str, tx: &mut Tx) -> bool {
+    pub fn option_press(&mut self, id: &str, step: usize, index: usize, label: &str, tx: &mut Tx) -> bool {
         if !self.on_step(id, step) {
             return false;
         }
         let Some(item) = self.card().cloned() else { return false };
-        let (choices, _) = self.request_choices(&item);
-        match choices.get(index).filter(|choice| choice.label == label).cloned() {
-            Some(choice) => self.run_choice(item, choice, tx),
+        match self.card_options(&item).get(index).filter(|option| option.label == label).cloned() {
+            Some(option) => self.run_option(item, option, tx),
             None => false,
         }
     }
 
-    /// Enter on the pile: a question's recommended answer; on any other card, its details.
+    /// Keys 1 to 4: the top card's option of that number. A key only arms what cannot be taken
+    /// back when that option is meant for a swipe; its number otherwise does it, as on the web.
+    pub fn inbox_option(&mut self, index: usize, tx: &mut Tx) -> bool {
+        let Some(item) = self.answerable().cloned() else { return false };
+        let Some(option) = self.card_options(&item).get(index).cloned() else { return false };
+        self.run_option(item, option, tx)
+    }
+
+    /// → and ← (and the swipes): the top card's option in that direction. What cannot be taken
+    /// back is only armed the first time ("Nochmal"); a second arrow within six seconds does it.
+    /// ← on a card without a "no" puts the card at the back.
+    pub fn inbox_direct(&mut self, dir: Dir, tx: &mut Tx) -> bool {
+        let Some(item) = self.answerable().cloned() else { return false };
+        let options = self.card_options(&item);
+        let Some(index) = options.iter().position(|option| option.swipe == Some(dir)) else {
+            return dir == Dir::Left && self.inbox_skip(&item.id);
+        };
+        let option = options[index].clone();
+        if option.arm && !self.inbox_ui.armed(&item.id, index, tx.clock()) {
+            self.inbox_ui.armed = Some((item.id.clone(), index, tx.clock() + ARMED));
+            tx.wake_at(tx.clock() + ARMED + 0.05);
+            return false;
+        }
+        self.run_option(item, option, tx)
+    }
+
+    /// The card goes to the back of the pile (nothing changes on the server).
+    fn inbox_skip(&mut self, id: &str) -> bool {
+        if self.model.inbox().len() < 2 {
+            return false;
+        }
+        self.model.skip(id);
+        self.inbox_ui.leave_card();
+        true
+    }
+
+    /// ↓ / J: the next card (this one to the back). ↑ / K: the card before (the last one to the
+    /// front); on a clarification, first the question before.
+    pub fn inbox_move(&mut self, delta: isize) -> bool {
+        let Some(item) = self.answerable().cloned() else { return true };
+        if delta > 0 {
+            return self.inbox_skip(&item.id);
+        }
+        if let Some(request) = item.request.as_ref().filter(|_| self.inbox_ui.step(&item) > 0) {
+            if let Some(picked) = self.inbox_ui.picked.get_mut(&request.id) {
+                picked.pop();
+                self.inbox_ui.armed = None;
+                return true;
+            }
+        }
+        let pile = self.model.inbox();
+        let Some(last) = pile.last().filter(|_| pile.len() > 1).map(|card| card.id.clone()) else { return true };
+        self.model.unskip(&last);
+        self.model.pile_order.retain(|id| *id != last);
+        self.model.pile_order.insert(0, last);
+        self.inbox_ui.leave_card();
+        true
+    }
+
+    /// Does what an option says for `item`. Whether the card left the pile.
+    pub fn run_option(&mut self, item: InboxItem, option: CardOption, tx: &mut Tx) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        match option.run {
+            Run::Request(index) => {
+                let (choices, _) = self.request_choices(&item);
+                match choices.get(index).filter(|choice| choice.label == option.label).cloned() {
+                    // A Notiert row is only taken note of: no step, no receipt over the pile.
+                    Some(choice) if item.is_record() => {
+                        let edit = RequestEdit { item, reply: choice.reply };
+                        self.submit(Edit::Request(Box::new(edit)), Submitted::None, tx);
+                        true
+                    }
+                    Some(choice) => self.run_choice(item, choice, tx),
+                    None => false,
+                }
+            }
+            Run::Task(action) => self.act_task(item, action, tx),
+            Run::Clear(action) => {
+                self.submit(Edit::Clear(item, action), Submitted::Inbox, tx);
+                true
+            }
+            Run::Untick => {
+                self.inbox_ui.ticked.remove(&item.id);
+                false
+            }
+            Run::Drafts(approve, rows) => {
+                let all = rows.len() >= item.rows.len();
+                self.inbox_ui.ticked.remove(&item.id);
+                self.inbox_ui.armed = None;
+                self.submit(Edit::Drafts { card: item, approve, rows }, Submitted::Inbox, tx);
+                all
+            }
+        }
+    }
+
+    /// Enter on the pile: a question's recommended answer (→); on any other card, its details.
     /// Always taken: an Enter that moved a clarification on, or that came before the next
     /// question was on screen, ends here and reaches nothing else.
     pub fn inbox_enter(&mut self, tx: &mut Tx) -> bool {
-        if self.answerable().is_none() {
-            return true;
-        }
-        if let Some(item) = self.answerable().filter(|card| card.kind == InboxKind::Request).cloned() {
+        let Some(item) = self.answerable().cloned() else { return true };
+        if item.kind == InboxKind::Request {
             let (choices, _) = self.request_choices(&item);
             if let Some(choice) = choices.into_iter().find(|choice| choice.recommended) {
                 self.run_choice(item, choice, tx);
@@ -197,6 +304,47 @@ impl State {
             }
         }
         self.toggle_card(tx)
+    }
+
+    /// Tick or untick one draft of a burst.
+    pub fn tick_draft(&mut self, card: &str, row: &str) {
+        let ticked = self.inbox_ui.ticked.entry(card.to_string()).or_default();
+        match ticked.iter().position(|id| id == row) {
+            Some(at) => {
+                ticked.remove(at);
+            }
+            None => ticked.push(row.to_string()),
+        }
+        self.inbox_ui.armed = None;
+    }
+
+    /// "Alle auswählen" (every draft) or "Keine".
+    pub fn tick_all(&mut self, card: &str, all: bool) {
+        let rows: Vec<String> = self
+            .model
+            .data
+            .as_ref()
+            .and_then(|data| data.inbox.iter().find(|item| item.id == card))
+            .map(|item| item.rows.iter().map(|row| row.id.clone()).collect())
+            .unwrap_or_default();
+        if all {
+            self.inbox_ui.ticked.insert(card.to_string(), rows);
+        } else {
+            self.inbox_ui.ticked.remove(card);
+        }
+        self.inbox_ui.armed = None;
+    }
+
+    /// Tick or untick one key of a key request.
+    pub fn tick_key(&mut self, request: &str, key: &str) {
+        let off = self.inbox_ui.unticked.entry(request.to_string()).or_default();
+        match off.iter().position(|k| k == key) {
+            Some(at) => {
+                off.remove(at);
+            }
+            None => off.push(key.to_string()),
+        }
+        self.inbox_ui.armed = None;
     }
 
     /// A notification's card on top of the pile, if it still waits there.
@@ -245,37 +393,8 @@ impl State {
 
     /// The top card's answers, when it is a request.
     pub fn request_choices(&self, item: &InboxItem) -> (Vec<Choice>, Vec<Field>) {
-        requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item))
-    }
-
-    /// Choose the top card's answer `index` (keys 1 to 4 or a click on its row). A click does
-    /// it at once; a key arms what cannot be taken back, as the round actions do.
-    pub fn request_choose(&mut self, index: usize, by_key: bool, tx: &mut Tx) -> bool {
-        let Some(item) = self.answerable().cloned().filter(|item| item.kind == InboxKind::Request) else {
-            return false;
-        };
-        let (choices, _) = self.request_choices(&item);
-        let Some(choice) = choices.get(index).cloned() else { return false };
-        if by_key && choice.arm && !self.inbox_ui.armed(&item.id, index, tx.clock()) {
-            self.inbox_ui.armed = Some((item.id.clone(), index, tx.clock() + ARMED));
-            tx.wake_at(tx.clock() + ARMED + 0.05);
-            return false;
-        }
-        self.run_choice(item, choice, tx)
-    }
-
-    /// → or ↓ (and their swipes) on a request card: the choice on that side.
-    pub fn request_side(&mut self, side: Side, armed_first: bool, tx: &mut Tx) -> bool {
-        let Some(item) = self.answerable().cloned().filter(|item| item.kind == InboxKind::Request) else {
-            return false;
-        };
-        let (choices, _) = self.request_choices(&item);
-        let Some(index) = choices.iter().position(|c| c.side == Some(side)) else { return false };
-        if !armed_first {
-            let choice = choices[index].clone();
-            return self.run_choice(item, choice, tx);
-        }
-        self.request_choose(index, true, tx)
+        let off = item.request.as_ref().and_then(|r| self.inbox_ui.unticked.get(&r.id)).map_or(&[][..], Vec::as_slice);
+        requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item), off)
     }
 
     /// Whether the card left the pile (a step of a clarification keeps it).
@@ -317,16 +436,17 @@ impl State {
                 edit.replace_text("");
                 Reply::Credential(Secret::new(value))
             }
-            Field::Reply | Field::Change => {
+            Field::Reply | Field::Change | Field::Decline | Field::Return => {
                 let text = edit.text.trim().to_string();
                 if text.is_empty() {
                     return;
                 }
                 edit.replace_text("");
-                if field == Field::Change {
-                    Reply::Verdict("change", Some(text))
-                } else {
-                    Reply::Text(text)
+                match field {
+                    Field::Change => Reply::Verdict("change", Some(text)),
+                    Field::Decline => Reply::KeysDeclined(Some(text)),
+                    Field::Return => Reply::Return(text),
+                    _ => Reply::Text(text),
                 }
             }
         };
@@ -430,7 +550,8 @@ impl State {
         tx.blur();
     }
 
-    /// "Alle festschreiben": keep every record at once, as one undoable step.
+    /// "Alle festschreiben" / "Alle abhaken": every Notiert row's main option at once, as one
+    /// undoable step. A harvest is gone through first; "alle" never reaches it blind.
     pub fn keep_all_records(&mut self, tx: &mut Tx) {
         let items: Vec<InboxItem> = self.model.records().into_iter().cloned().collect();
         if items.is_empty() || self.pending.is_some() {
@@ -439,8 +560,8 @@ impl State {
         self.submit(Edit::Records(items), Submitted::None, tx);
     }
 
-    /// One record's own action: keep it ("Festschreiben", or "Gelesen"), or discard the draft.
-    /// The same for a draft of a harvest opened with "Durchsehen", as the web's harvest rows.
+    /// One Notiert row's own button: its main option (`keep`) or its "no", as the web's rows.
+    /// The same for a draft of a harvest opened with "Durchsehen".
     pub fn record_action(&mut self, id: &str, keep: bool, tx: &mut Tx) {
         let opened = self
             .model
@@ -451,18 +572,9 @@ impl State {
         let Some(item) = self.model.records().into_iter().chain(opened).find(|item| item.id == id).cloned() else {
             return;
         };
-        if self.pending.is_some() {
-            return;
-        }
-        match (item.kind, keep) {
-            (InboxKind::Draft, true) => self.submit(Edit::Inbox(item, InboxAction::Accept), Submitted::Inbox, tx),
-            (InboxKind::Draft, false) => self.submit(Edit::Inbox(item, InboxAction::Drop), Submitted::Inbox, tx),
-            (InboxKind::Request, _) => self.submit(
-                Edit::Request(Box::new(RequestEdit { item, reply: Reply::Seen })),
-                Submitted::None,
-                tx,
-            ),
-            _ => self.submit(Edit::Inbox(item, InboxAction::Drop), Submitted::Inbox, tx),
+        let option = if keep { self.keep_of(&item) } else { self.drop_of(&item) };
+        if let Some(option) = option.filter(|option| !option.step) {
+            self.run_option(item, option, tx);
         }
     }
 
@@ -533,26 +645,32 @@ mod tests {
     #[test]
     fn a_question_is_next_after_people_and_one_key_answers_it() {
         let (mut state, mut tx) = state();
-        // People come before agents: Mara's card first, then the question that blocks an agent.
-        assert_eq!(state.card().unwrap().from.as_deref(), Some("mara"));
-        let id = state.card().unwrap().id.clone();
-        state.model.skip(&id);
+        // People come before agents: Mara's and Jonas's cards first, then the question that
+        // blocks an agent.
+        let people: Vec<_> = state.model.inbox().iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
+        assert_eq!(people, ["mara", "jonas"]);
+        for _ in 0..2 {
+            let id = state.card().unwrap().id.clone();
+            state.model.skip(&id);
+        }
         let top = state.card().cloned().unwrap();
         assert_eq!(top.kind, InboxKind::Request);
         assert_eq!(top.request.as_ref().unwrap().id, "r1");
         let waiting = state.model.waiting();
         // Not before a frame showed it.
-        assert!(!state.request_choose(1, true, &mut tx));
+        assert!(!state.inbox_option(1, &mut tx));
         state.assume_presented();
-        assert!(state.request_choose(1, true, &mut tx));
+        assert!(state.inbox_option(1, &mut tx));
         assert_eq!(state.model.waiting(), waiting - 1);
         let receipt = state.inbox_ui.receipt.as_ref().unwrap();
         assert!(receipt.text.contains("arbeitet weiter"), "{}", receipt.text);
     }
 
     fn to_question(state: &mut State) {
-        let id = state.card().unwrap().id.clone();
-        state.model.skip(&id);
+        while state.card().is_some_and(|c| c.id != "in-r1") {
+            let id = state.card().unwrap().id.clone();
+            state.model.skip(&id);
+        }
         assert_eq!(state.card().unwrap().id, "in-r1");
         state.assume_presented();
     }
@@ -562,16 +680,16 @@ mod tests {
         let (mut state, mut tx) = state();
         // Mara's card is on top; a press that began on the question (now behind it) or that
         // shows another label does nothing.
-        assert!(!state.request_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
+        assert!(!state.option_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         to_question(&mut state);
-        assert!(!state.request_press("in-r1", 0, 1, "Schmal, eine Spalte", &mut tx));
+        assert!(!state.option_press("in-r1", 0, 1, "Schmal, eine Spalte", &mut tx));
         assert_eq!(state.card().unwrap().id, "in-r1");
         // A field opened on another card sends nothing to this one.
         state.inbox_ui.field = Some(("in-74".into(), Field::Reply));
         state.inbox_ui.reply.replace_text("Falsche Karte");
         state.request_send(Field::Reply, &mut tx);
         assert_eq!(state.card().unwrap().id, "in-r1");
-        assert!(state.request_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
+        assert!(state.option_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         assert_ne!(state.card().unwrap().id, "in-r1");
     }
 
@@ -620,7 +738,7 @@ mod tests {
     fn taking_an_answer_back_drops_its_receipt() {
         let (mut state, mut tx) = state();
         to_question(&mut state);
-        assert!(state.request_choose(1, true, &mut tx));
+        assert!(state.inbox_option(1, &mut tx));
         assert!(state.inbox_ui.receipt.as_ref().is_some_and(|r| !r.sending));
         state.undo_last(&mut tx);
         assert!(state.model.inbox().iter().any(|c| c.id == "in-r1"));
@@ -649,12 +767,16 @@ mod tests {
 
     #[test]
     fn a_harvested_draft_that_names_a_person_waits_in_the_pile() {
-        let (mut state, _) = state();
-        let data = state.model.data.as_mut().unwrap();
-        let draft = data.inbox.iter_mut().find(|c| c.id == "in-81").unwrap();
+        // The server decides: a harvested draft for a person is a blocker, not a harvest row.
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::fragen(&mut mock);
+        let mara = mock.data.actors.iter().find(|a| a.handle == "mara").map(|a| a.id.clone());
+        let draft = mock.data.inbox.iter_mut().find(|c| c.id == "in-81").unwrap();
         let task = draft.task.as_mut().unwrap();
         task.assignee = Some("mara".into());
-        task.assignee_id = data.actors.iter().find(|a| a.handle == "mara").map(|a| a.id.clone());
+        task.assignee_id = mara;
+        state.model.replace(mock.snapshot().unwrap());
         assert!(state.model.inbox().iter().any(|c| c.id == "in-81"));
         assert_eq!(state.model.harvests()[0].1.len(), 1);
     }
@@ -685,9 +807,9 @@ mod tests {
         // Enter, not a number key, not → or a click, not a swipe.
         let nothing_answers = |state: &mut State, tx: &mut Tx| {
             assert!(state.inbox_enter(tx));
-            assert!(!state.request_choose(0, true, tx));
-            assert!(!state.request_side(requests::Side::Right, false, tx));
-            assert!(!state.request_press(&id, 1, 1, "Nein", tx));
+            assert!(!state.inbox_option(0, tx));
+            assert!(!state.inbox_direct(crate::card::Dir::Right, tx));
+            assert!(!state.option_press(&id, 1, 1, "Nein", tx));
             state.drag_begin();
             assert!(!state.drag_release());
             assert!(state.inbox_ui.receipt.is_none() && state.on_card(&id));
@@ -704,13 +826,13 @@ mod tests {
         state.presented(second.clone(), &rune::PresentedOutcome::Presented(None));
         assert!(!state.drag_release());
         // A press drawn for the first step (its key path, its label) does nothing on the second.
-        assert!(!state.request_press(&id, 0, 1, "Breit", &mut tx));
-        assert!(!state.request_press(&id, 0, 1, "Nein", &mut tx));
+        assert!(!state.option_press(&id, 0, 1, "Breit", &mut tx));
+        assert!(!state.option_press(&id, 0, 1, "Nein", &mut tx));
         assert!(state.on_card(&id) && state.inbox_ui.receipt.is_none());
         // A drag begun on the second question, now on screen, may act on release.
         state.drag_begin();
         assert!(state.drag_release());
-        assert!(state.request_press(&id, 1, 1, "Nein", &mut tx));
+        assert!(state.option_press(&id, 1, 1, "Nein", &mut tx));
         assert!(!state.on_card(&id));
         let receipt = state.inbox_ui.receipt.as_ref().unwrap();
         assert!(receipt.text.contains("Nein"), "{}", receipt.text);
@@ -813,7 +935,7 @@ mod tests {
     fn a_successful_undo_drops_its_receipt_whatever_the_refresh_brings() {
         let (mut state, mut tx) = state();
         to_question(&mut state);
-        assert!(state.request_choose(1, true, &mut tx));
+        assert!(state.inbox_option(1, &mut tx));
         let receipt = state.inbox_ui.receipt.clone().unwrap();
         assert!(!receipt.sending && receipt.undo.is_some());
         // The undo went through; no refresh followed (or it failed).
@@ -864,16 +986,16 @@ mod tests {
         }
         state.assume_presented();
         let id = state.card().unwrap().id.clone();
-        assert!(!state.request_side(Side::Right, true, &mut tx), "the first → only arms");
+        assert!(!state.inbox_direct(crate::card::Dir::Right, &mut tx), "the first → only arms");
         assert_eq!(state.card().unwrap().id, id);
-        assert!(state.request_side(Side::Right, true, &mut tx));
+        assert!(state.inbox_direct(crate::card::Dir::Right, &mut tx));
         assert_ne!(state.card().map(|c| c.id.clone()), Some(id));
     }
 }
 
 #[cfg(test)]
 mod pile_tests {
-    use crate::{State, api::{Api, InboxAction}, mock::Mock};
+    use crate::{State, api::Api, mock::Mock};
     use rune::Tx;
 
     #[test]
@@ -888,7 +1010,7 @@ mod pile_tests {
         let mut tx = Tx::default();
         state.assume_presented();
         let top = state.card().unwrap().id.clone();
-        assert!(state.inbox_action(InboxAction::Accept, &mut tx));
+        assert!(state.inbox_direct(crate::card::Dir::Right, &mut tx));
         assert_ne!(state.card().map(|c| c.id.clone()), Some(top.clone()));
         state.undo_last(&mut tx);
         let order: Vec<_> = state.model.inbox().iter().map(|c| c.id.clone()).collect();

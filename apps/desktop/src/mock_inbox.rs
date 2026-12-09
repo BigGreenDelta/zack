@@ -129,6 +129,7 @@ pub fn fragen(mock: &mut Mock) {
         week_actor: None,
         week_note: None,
         time_entry_id: None,
+        ..Default::default()
     };
     let find = |num: u32| tasks.iter().find(|t| t.num == num);
     let mut asked = item("in-r1", InboxKind::Request, None, "claude-robin", ago(12));
