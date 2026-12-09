@@ -683,7 +683,7 @@ async function similarEntries(
 const timelineAdd = defineOp({
   name: "timeline.add",
   mcp: "code-only",
-  summary: "Add an entry to a project timeline.",
+  summary: "Add a meeting, call or other event to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
   input: z.strictObject({
@@ -699,6 +699,14 @@ const timelineAdd = defineOp({
     kind: timelineFields.kind.default("note").describe("Default note."),
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
+    // An agent's decision belongs on its page, once; the timeline would hold
+    // a second copy of it (Codex, S12). A meeting's entry still names its
+    // decisions in the body.
+    if (ctx.actor.kind === "agent" && input.kind === "decision")
+      validation(
+        "kind: A decision goes on its page, not the timeline.",
+        'Use doc.remember {doc: "<slug>", text, source, kind: "decision"}; for the meeting it came from, add that meeting with kind meeting.',
+      );
     // Look before recording: an agent's second entry for the same event on
     // the same day is refused and named; a person sees what looks similar.
     const similar = await similarEntries(ctx, input, new Set(notDuplicateOf));
