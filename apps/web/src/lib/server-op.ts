@@ -31,7 +31,7 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
     if (!identity || identity.actor.disabledAt)
       return {
         ok: false,
-        error: { code: "unauthorized", message: "Bitte anmelden." },
+        error: { code: "unauthorized", message: "Sign in to continue." },
       };
     const { db, bus } = await getRuntime();
     return {

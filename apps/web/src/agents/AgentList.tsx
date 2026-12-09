@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { slugify } from "../projects/data";
@@ -196,6 +197,7 @@ export function AgentList({ requested }: { requested: boolean }) {
 }
 
 function NewAgent({ onDone }: { onDone: () => void }) {
+  const t = useT();
   const me = useMe();
   const actors = useActors();
   const client = useQueryClient();
@@ -212,7 +214,7 @@ function NewAgent({ onDone }: { onDone: () => void }) {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    if (!handlePattern.test(handle)) return setError(handleRule);
+    if (!handlePattern.test(handle)) return setError(t(handleRule));
     if (taken.has(handle))
       return setError("Das Kürzel ist schon vergeben. Nimm ein anderes.");
     setBusy(true);

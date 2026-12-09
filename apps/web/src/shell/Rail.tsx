@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useSignOut } from "../lib/auth-client";
 import { buildLabel } from "../lib/build-info";
 import {
@@ -55,6 +56,7 @@ const itemClass =
   "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 function NavLink({ item, count }: { item: NavItem; count?: number }) {
+  const t = useT();
   const Icon = item.icon;
   const link = (
     <Link
@@ -67,12 +69,12 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
         className="shrink-0 opacity-85 group-data-[status=active]/item:opacity-100"
       />
       <span className="flex-1 truncate rail-collapsed:sr-only">
-        {item.label}
+        {t(item.label)}
       </span>
       {count ? (
         <span className="chrome-face tabular flex h-5 min-w-[22px] items-center justify-center rounded-full px-1.5 text-[12px] font-bold rail-collapsed:absolute rail-collapsed:-top-0.5 rail-collapsed:-right-0.5 rail-collapsed:h-4 rail-collapsed:min-w-4 rail-collapsed:px-1 rail-collapsed:text-[10px]">
           {count}
-          <span className="sr-only"> ungelesen</span>
+          <span className="sr-only"> {t("shell.unread")}</span>
         </span>
       ) : null}
     </Link>
@@ -82,11 +84,11 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
       content={
         item.hint ? (
           <span className="flex flex-col gap-0.5">
-            <span className="font-semibold">{item.label}</span>
-            <span className="font-normal text-text-2">{item.hint}</span>
+            <span className="font-semibold">{t(item.label)}</span>
+            <span className="font-normal text-text-2">{t(item.hint)}</span>
           </span>
         ) : (
-          item.label
+          t(item.label)
         )
       }
       shortcut={item.shortcut}
@@ -104,9 +106,12 @@ function ProjectLink({
   project: Project;
   parent?: Project;
 }) {
+  const t = useT();
   const { hue } = useProjects();
   const focus =
-    project.tier === "produkt" && project.focus === "sales" ? "Sales" : null;
+    project.tier === "produkt" && project.focus === "sales"
+      ? t("labels.sideSales")
+      : null;
   return (
     <Link
       to="/projekte/$slug"
@@ -221,6 +226,7 @@ function ProjectTree() {
 }
 
 function CurrentUser() {
+  const t = useT();
   const me = useMe();
   const signOut = useSignOut();
   const navigate = useNavigate();
@@ -232,11 +238,12 @@ function CurrentUser() {
     queryFn: () => getDesktopRelease(),
     enabled: menuOpen && platform !== null,
   });
+  const language = useLanguage();
   const version = platform ? release?.platforms[platform]?.version : undefined;
   return (
     <Menu
       align="start"
-      label="Konto"
+      label={t("shell.account")}
       onOpenChange={setMenuOpen}
       trigger={
         <button
@@ -253,24 +260,24 @@ function CurrentUser() {
       items={[
         {
           id: "desktop-download",
-          label: desktopDownloadLabel(version),
+          label: desktopDownloadLabel(version, language),
           icon: <IconDownload />,
           onSelect: () => void navigate({ to: "/desktop-app" }),
         },
         {
-          label: "Einstellungen",
+          label: t("shell.settings"),
           icon: <IconSettings />,
           onSelect: openSettings,
         },
         {
-          label: "Tastenkürzel",
+          label: t("shell.shortcuts"),
           icon: <IconKeyboard />,
           shortcut: "help",
           onSelect: () => setHelpOpen(true),
         },
         "separator",
         {
-          label: "Abmelden",
+          label: t("shell.signOut"),
           icon: <IconLogout />,
           onSelect: signOut,
         },
@@ -278,7 +285,7 @@ function CurrentUser() {
         {
           label: `Zack ${buildLabel}`,
           icon: <IconCopy />,
-          onSelect: () => void copyVersion(),
+          onSelect: () => void copyVersion(t),
         },
       ]}
     />
@@ -295,20 +302,21 @@ function CurrentUser() {
  * orb beside the dock). The composer opens at the bottom of the work surface.
  */
 function RailNewTask() {
+  const t = useT();
   const newTask = useNewTask();
   return (
-    <Tooltip content="Neue Aufgabe" shortcut="newTask" side="right">
+    <Tooltip content={t("shell.newTask")} shortcut="newTask" side="right">
       <button
         type="button"
         onClick={newTask}
-        aria-label="Neue Aufgabe"
+        aria-label={t("shell.newTask")}
         className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
       >
         <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
           <IconPlus size={17} strokeWidth={1.8} />
         </span>
         <span className="flex-1 truncate text-[14.5px] font-medium text-white/90 rail-collapsed:sr-only">
-          Neue Aufgabe
+          {t("shell.newTask")}
         </span>
         <Kbd shortcut="newTask" className="rail-collapsed:hidden" />
       </button>
@@ -353,11 +361,12 @@ export function Rail({
   onTimer?: () => void;
 }) {
   const visible = usePlaceVisible();
+  const t = useT();
   const { setPaletteOpen } = useShell();
   const inbox = useInboxCount();
   return (
     <nav
-      aria-label="Hauptnavigation"
+      aria-label={t("shell.mainNavigation")}
       data-rail-expanded={inDrawer ? "" : undefined}
       className={cx(
         "flex flex-col px-3 pb-3",
@@ -370,7 +379,7 @@ export function Rail({
         <div className="flex items-center justify-between px-1.5 pt-3 pb-4 short:pb-2.5 rail-collapsed:flex-col rail-collapsed:gap-3 rail-collapsed:px-0 rail-collapsed:pt-1">
           <Link
             to="/"
-            aria-label="Zack, Heute"
+            aria-label={t("shell.homeLabel")}
             className="rounded-[6px] outline-none focus-visible:outline-solid"
           >
             <Wordmark height={28} className="rail-collapsed:hidden" />
@@ -380,11 +389,11 @@ export function Rail({
               className="hidden rail-collapsed:block"
             />
           </Link>
-          <Tooltip content="Seitenleiste" shortcut="rail" side="right">
+          <Tooltip content={t("shell.sidebar")} shortcut="rail" side="right">
             <button
               type="button"
               onClick={toggleRail}
-              aria-label="Seitenleiste ein- oder ausklappen"
+              aria-label={t("shell.sidebarToggle")}
               className="flex size-8 items-center justify-center rounded-[10px] text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid active:scale-[0.92]"
             >
               <IconSidebar />
@@ -396,11 +405,13 @@ export function Rail({
       <button
         type="button"
         onClick={() => setPaletteOpen(true)}
-        aria-label="Suchen und Befehle"
+        aria-label={t("shell.searchAndCommands")}
         className="well mb-3 flex h-[34px] short:mb-2 short:h-8 w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-[rgb(0_0_12/0.42)] hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
       >
         <IconSearch size={17} className="shrink-0" />
-        <span className="flex-1 rail-collapsed:sr-only">Suchen</span>
+        <span className="flex-1 rail-collapsed:sr-only">
+          {t("shell.search")}
+        </span>
         <Kbd shortcut="palette" className="rail-collapsed:hidden" />
       </button>
 
@@ -415,7 +426,7 @@ export function Rail({
         {navGroups.map((group, index) => (
           <section
             key={group.label ?? group.items[0]?.to}
-            aria-label={group.label}
+            aria-label={group.label && t(group.label)}
             className={cx(
               "flex flex-col",
               group.items.some((item) => item.tree)
@@ -427,7 +438,7 @@ export function Rail({
           >
             {group.label && (
               <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] short:sr-only rail-collapsed:sr-only">
-                {group.label}
+                {t(group.label)}
               </h2>
             )}
             <ul className="flex min-h-0 flex-col rail-collapsed:items-center">

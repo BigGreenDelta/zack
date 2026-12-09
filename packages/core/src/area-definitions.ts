@@ -96,6 +96,7 @@ export const operationNamespaces = {
     "history",
     "inbox",
     "invite",
+    "language",
     "me",
     "person",
     "prime",

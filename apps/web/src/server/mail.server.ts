@@ -1,4 +1,10 @@
-import { type Db, type Mailer, recipientLanguage } from "@zack/core";
+import {
+  type Db,
+  languageHint,
+  languageOfEmail,
+  type Mailer,
+} from "@zack/core";
+import { matchLanguage } from "@zack/i18n";
 import { invitationMail, type Mail, signInMail } from "../mail/render";
 
 const development = process.env.NODE_ENV !== "production";
@@ -50,8 +56,11 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
 export async function sendSignIn(
   db: Db,
   input: { to: string; code: string; url?: string },
+  headers?: Headers,
 ) {
-  const lang = await recipientLanguage(db, input.to);
+  const lang =
+    matchLanguage(languageHint(headers)) ??
+    (await languageOfEmail(db, input.to));
   await deliver(
     input.to,
     await signInMail({ lang, origin: mailOrigin(), ...input }),

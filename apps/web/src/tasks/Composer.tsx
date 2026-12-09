@@ -11,11 +11,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText, op, opKey, opQuery } from "../lib/api";
 import { uploadFile } from "../lib/upload";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
-import { terms } from "../shell/terms";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -54,16 +54,10 @@ import {
   splitPastedText,
 } from "./composer-storage";
 import { DictateButton } from "./Dictate";
-import {
-  dueLabel,
-  priorityLabel,
-  sideLabel,
-  taskId,
-  weightLabel,
-} from "./model";
+import { fieldKey, priorityKey, sideKey, weightKey } from "./labels";
+import { dueLabel, taskId } from "./model";
 import {
   type FieldKind,
-  fieldLabel,
   NONE,
   type PickerOption,
   type PickerValues,
@@ -126,10 +120,13 @@ function OptionList({
   onPick: (option: PickerOption) => void;
   footer?: ReactNode;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-col">
       {!options.length ? (
-        <p className="px-3 py-3 text-meta text-text-2">Nichts gefunden.</p>
+        <p className="px-3 py-3 text-meta text-text-2">
+          {t("capture.nothingFound")}
+        </p>
       ) : (
         <div
           id={id}
@@ -168,7 +165,9 @@ function OptionList({
                 <span className="text-[12px] text-text-2">{option.hint}</span>
               )}
               {option.value === current && (
-                <span className="text-[12px] text-text-2">aktuell</span>
+                <span className="text-[12px] text-text-2">
+                  {t("capture.current")}
+                </span>
               )}
             </div>
           ))}
@@ -190,13 +189,14 @@ const reveal = (element: HTMLElement | null) =>
  * Tab accepts a date chip and Backspace dissolves it.
  */
 export function Composer() {
+  const t = useT();
   const { composer, closeComposer } = useShell();
   const path = useLocation({ select: (location) => location.pathname });
   return (
     <Dialog
       open={!!composer}
       onOpenChange={(open) => !open && closeComposer()}
-      title="Neue Aufgabe"
+      title={t("capture.title")}
       hideTitle
       animated={!composer?.instant}
       placement="dock"
@@ -235,6 +235,8 @@ function ComposerForm({
   };
   onClose: () => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
@@ -486,7 +488,7 @@ function ComposerForm({
   }, [title, fields.dueOn, recurrence, token]);
 
   const parsedDateQuery = useQuery({
-    ...opQuery("time.parse", { text: parseText }),
+    ...opQuery("time.parse", { text: parseText, locale: language }),
     enabled: parseText.length >= 2,
     staleTime: 60_000,
     retry: false,
@@ -516,7 +518,7 @@ function ComposerForm({
     return () => clearTimeout(timer);
   }, [active, query]);
   const duePickerParsed = useQuery({
-    ...opQuery("time.parse", { text: dueSearchText }),
+    ...opQuery("time.parse", { text: dueSearchText, locale: language }),
     enabled: active === "due" && dueSearchText.length > 0,
     staleTime: 60_000,
     retry: false,
@@ -526,7 +528,9 @@ function ComposerForm({
   const allOptions = (() => {
     if (listField === "assignee") {
       return pickerOptions.map((option) =>
-        option.value === NONE ? { ...option, label: "Pinnwand" } : option,
+        option.value === NONE
+          ? { ...option, label: t("capture.pinboard") }
+          : option,
       );
     }
     if (
@@ -666,16 +670,16 @@ function ComposerForm({
   const routineBlocker = !recurrence
     ? null
     : !effective.project
-      ? "Wähle ein Projekt für eine wiederkehrende Routine"
+      ? t("capture.routineNeedsProject")
       : effective.assignee === null ||
           (effective.assignee &&
             actors.byHandle.get(effective.assignee)?.kind === "agent" &&
             effective.weight !== "easy")
-        ? "Eine Routine braucht eine Person"
+        ? t("capture.routineNeedsPerson")
         : (withOptions && answers.some((a) => a.trim())) ||
             effective.priority !== "mid" ||
             later
-          ? "Routinen haben keine Antwortoptionen, Priorität oder Backlog"
+          ? t("capture.routineLimits")
           : null;
   const canCreateRoutine = Boolean(recurrence && !routineBlocker);
 
@@ -732,10 +736,10 @@ function ComposerForm({
     onSuccess: (created, { quiet }) => {
       if (created.kind === "routine") {
         void client.invalidateQueries({ queryKey: opKey("routine.list") });
-        toast(`Routine angelegt · ${created.label}`, {
+        toast(t("capture.routineCreated", { label: created.label }), {
           description: created.routine.title,
           action: {
-            label: "Ansehen",
+            label: t("capture.viewRoutine"),
             onClick: () =>
               void navigate({ to: "/asse", search: { tab: "hebel" } }),
           },
@@ -748,17 +752,24 @@ function ComposerForm({
       const owner = task.assigneeId
         ? actors.byId.get(task.assigneeId)
         : undefined;
-      const where =
+      const params = { taskId: taskId(task.num) };
+      const message =
         task.status === "backlog"
-          ? " im Backlog"
+          ? t("capture.createdBacklog", params)
           : !task.assigneeId
-            ? " auf der Pinnwand"
+            ? t("capture.createdPinboard", params)
             : owner && owner.handle !== me.handle
-              ? ` bei ${owner.kind === "agent" ? owner.handle : owner.name.split(" ")[0]}`
-              : "";
-      toast(`Angelegt · ${taskId(task.num)}${where}`, {
+              ? t("capture.createdAssigned", {
+                  ...params,
+                  name:
+                    owner.kind === "agent"
+                      ? owner.handle
+                      : owner.name.split(" ")[0],
+                })
+              : t("capture.created", params);
+      toast(message, {
         description: task.title,
-        action: { label: "Öffnen", onClick: () => openTask(task.num) },
+        action: { label: t("capture.open"), onClick: () => openTask(task.num) },
       });
     },
   });
@@ -775,12 +786,12 @@ function ComposerForm({
     const final = effective;
     if (recording) return;
     if (!parsed.title && !audio) {
-      setError("Gib zuerst einen Titel ein.");
+      setError(t("capture.missingTitle"));
       setCanRetry(false);
       titleRef.current?.focus();
       return;
     }
-    const tooLong = lengthProblem(parsed.title, body.trim(), me.kind);
+    const tooLong = lengthProblem(parsed.title, body.trim(), me.kind, language);
     if (tooLong) {
       setError(tooLong.message);
       setCanRetry(false);
@@ -792,13 +803,13 @@ function ComposerForm({
     }
     const optionList = answers.map((a) => a.trim()).filter(Boolean);
     if (withOptions && optionList.length === 1) {
-      setError("Mindestens zwei Antwortoptionen, oder keine.");
+      setError(t("capture.answerOptionsRule"));
       setCanRetry(false);
       setDetailsOpen(true);
       return;
     }
     if (withOptions && new Set(optionList).size !== optionList.length) {
-      setError("Antwortoptionen müssen unterschiedlich sein.");
+      setError(t("capture.distinctOptions"));
       setCanRetry(false);
       setDetailsOpen(true);
       return;
@@ -865,7 +876,7 @@ function ComposerForm({
     resend = false,
   ) => {
     if (!beginSend(sent)) {
-      setError("Die letzte Aufgabe wird noch gespeichert. Einen Moment.");
+      setError(t("capture.waitForSave"));
       setCanRetry(false);
       return;
     }
@@ -912,18 +923,16 @@ function ComposerForm({
       endSend(me.handle, false);
       const unreachable =
         !(failure instanceof ApiError) || failure.code === "internal";
-      const reason = unreachable
-        ? "Der Server antwortet gerade nicht."
-        : errorText(failure);
+      const reason = unreachable ? t("capture.noServer") : errorText(failure);
       const message = unreachable
-        ? `Nicht gespeichert: ${reason} Dein Text bleibt hier, versuch es gleich noch mal.`
+        ? t("capture.saveFailed", { reason })
         : reason;
       if (!mounted.current) {
         // Sheet closed meanwhile: put the text back in the draft and say so.
         if (!loadComposerDraft(me.handle))
           saveComposerDraft(me.handle, { ...draftOf(), ...sent });
         return void toast(message, {
-          description: "Dein Entwurf wartet in „Neue Aufgabe“.",
+          description: t("capture.draftWaits"),
         });
       }
       const free = !latest.current.title.trim() && !latest.current.body.trim();
@@ -976,7 +985,7 @@ function ComposerForm({
     setTitle(split.title);
     setBody(split.body);
     setDetailsOpen(true);
-    setPasteNotice("Ab Zeile 2 in Details übernommen.");
+    setPasteNotice(t("capture.pastedDetails"));
     setError(null);
   };
 
@@ -1038,24 +1047,25 @@ function ComposerForm({
     setError(null);
   };
 
+  const dueDate = effective.dueOn
+    ? dueLabel(effective.dueOn, new Date(), language)
+    : null;
   const dueDisplay = (() => {
     if (recurrence) return recurrence.label;
-    if (!effective.dueOn) return null;
-    const base = dueLabel(effective.dueOn);
-    return dueTime ? `${base}, ${dueTime}` : base;
+    return dueDate && dueTime ? `${dueDate}, ${dueTime}` : dueDate;
   })();
 
   const fieldDisplay: Record<ComposerField, ReactNode> = {
     assignee:
       effective.assignee === null
-        ? "Pinnwand"
+        ? t("capture.pinboard")
         : (() => {
             const who = actors.byHandle.get(effective.assignee ?? me.handle);
             return who ? (
               <span className="flex items-center gap-1.5">
                 <Avatar actor={who} size="xs" className="-ml-1" />
                 {who.handle === me.handle
-                  ? "Ich"
+                  ? t("capture.me")
                   : who.kind === "agent"
                     ? who.handle
                     : who.name}
@@ -1083,7 +1093,7 @@ function ComposerForm({
               effective.priority === "high" ? "text-glut" : "text-text-3"
             }
           />
-          {priorityLabel[effective.priority]}
+          {t(priorityKey[effective.priority])}
         </span>
       ),
     side:
@@ -1093,13 +1103,13 @@ function ComposerForm({
             kind={effective.side === "sales" ? "rose" : "gunmetal"}
             className="size-2 rounded-full"
           />
-          {sideLabel[effective.side]}
+          {t(sideKey[effective.side])}
         </span>
       ) : null,
     weight: (
       <span className="flex items-center gap-1.5">
         <WeightGlyph weight={effective.weight} className="text-text-2" />
-        {weightLabel[effective.weight]}
+        {t(weightKey[effective.weight])}
       </span>
     ),
   };
@@ -1123,7 +1133,7 @@ function ComposerForm({
     return (
       <div key={field} className="relative flex shrink-0 items-center">
         <input
-          aria-label={fieldLabel[field]}
+          aria-label={t(fieldKey[field])}
           role="combobox"
           aria-expanded={focused}
           aria-controls={focused ? listId : undefined}
@@ -1185,8 +1195,8 @@ function ComposerForm({
           placeholder={
             focused
               ? field === "due"
-                ? "z. B. morgen, Fr …"
-                : "Suchen …"
+                ? t("capture.dateExample")
+                : t("capture.search")
               : undefined
           }
           className={cx(
@@ -1217,13 +1227,13 @@ function ComposerForm({
             {field === "priority" && effective.priority === "mid" && (
               <IconFlag size={13} className="text-text-3" />
             )}
-            {display ?? fieldLabel[field]}
+            {display ?? t(fieldKey[field])}
           </span>
         )}
         {!focused && field === "due" && dueDisplay && (
           <button
             type="button"
-            aria-label="Datum entfernen"
+            aria-label={t("capture.removeDate")}
             onClick={(event) => {
               event.stopPropagation();
               clearDue();
@@ -1269,13 +1279,13 @@ function ComposerForm({
       <div className="min-h-0 max-sm:overflow-y-auto max-sm:overscroll-contain">
         {restoredBanner && (
           <div className="flex items-center justify-between gap-3 border-b border-line px-6 py-2 text-[12.5px] text-text-2 max-sm:px-5">
-            <span>Ungesendeter Entwurf wiederhergestellt</span>
+            <span>{t("capture.restoredDraft")}</span>
             <button
               type="button"
               onClick={clearDraft}
               className="press rounded-full px-2 py-0.5 font-medium text-text-2 transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
             >
-              Verwerfen
+              {t("capture.discard")}
             </button>
           </div>
         )}
@@ -1287,7 +1297,7 @@ function ComposerForm({
             autoFocus
             data-own-size
             enterKeyHint="done"
-            aria-label="Titel der Aufgabe"
+            aria-label={t("capture.titleLabel")}
             role="combobox"
             aria-expanded={!!token}
             aria-controls={token ? listId : undefined}
@@ -1295,7 +1305,7 @@ function ComposerForm({
               token && options.length ? `${listId}-${highlight}` : undefined
             }
             aria-invalid={!!error || titleTooLong}
-            placeholder="Was steht an?"
+            placeholder={t("capture.titlePlaceholder")}
             value={title}
             onChange={(event) => {
               setTitle(event.target.value);
@@ -1326,7 +1336,7 @@ function ComposerForm({
               </button>
               <button
                 type="button"
-                aria-label="Datumsvorschlag ausblenden"
+                aria-label={t("capture.hideDate")}
                 onClick={() =>
                   setSuppressedDates((prev) =>
                     new Set(prev).add(dateMatch.raw.toLowerCase()),
@@ -1348,9 +1358,14 @@ function ComposerForm({
                   titleTooLong ? "font-semibold text-glut" : "text-text-3",
                 )}
               >
-                Titel: {titleCount}
-                {Number.isFinite(titleLimit) && ` / ${titleLimit}`} Zeichen
-                {titleTooLong && ` (${titleCount - titleLimit} zu viel)`}
+                {Number.isFinite(titleLimit)
+                  ? t("capture.titleCount", {
+                      count: titleCount,
+                      limit: titleLimit,
+                    })
+                  : t("capture.titleCountUncapped", { count: titleCount })}
+                {titleTooLong &&
+                  t("capture.countOver", { count: titleCount - titleLimit })}
               </span>
               {titleCount > LONG_TITLE && (
                 <button
@@ -1358,7 +1373,7 @@ function ComposerForm({
                   onClick={moveOverflowToDetails}
                   className="press rounded-full bg-fill-2 px-2.5 py-0.5 text-[12px] font-medium text-text hover-fine:bg-fill-3 focus-visible:outline-solid"
                 >
-                  Rest in Details
+                  {t("capture.overflowToDetails")}
                 </button>
               )}
             </div>
@@ -1377,8 +1392,10 @@ function ComposerForm({
 
           {routineBlocker && (
             <p className="mt-2 text-[12.5px] text-text-2">
-              {routineBlocker} – sonst einmalig am{" "}
-              {effective.dueOn ? dueLabel(effective.dueOn) : "nächsten Termin"}.
+              {t("capture.routineOnce", {
+                reason: routineBlocker,
+                date: dueDate ?? t("capture.nextDate"),
+              })}
             </p>
           )}
 
@@ -1388,8 +1405,8 @@ function ComposerForm({
                 <Textarea
                   ref={bodyRef}
                   bare
-                  aria-label="Beschreibung"
-                  placeholder="Details, Kontext oder Stichpunkte (optional)"
+                  aria-label={t("capture.descriptionLabel")}
+                  placeholder={t("capture.descriptionPlaceholder")}
                   value={body}
                   onChange={(event) => {
                     setBody(event.target.value);
@@ -1430,8 +1447,12 @@ function ComposerForm({
                       bodyTooLong ? "font-semibold text-glut" : "text-text-3",
                     )}
                   >
-                    Details: {bodyCount} / {bodyLimit} Zeichen
-                    {bodyTooLong && ` (${bodyCount - bodyLimit} zu viel)`}
+                    {t("capture.detailsCount", {
+                      count: bodyCount,
+                      limit: bodyLimit,
+                    })}
+                    {bodyTooLong &&
+                      t("capture.countOver", { count: bodyCount - bodyLimit })}
                   </p>
                 )}
               </div>
@@ -1454,7 +1475,7 @@ function ComposerForm({
                       : submit(false))
                   }
                 >
-                  Erneut versuchen
+                  {t("capture.tryAgain")}
                 </Button>
               )}
             </div>
@@ -1478,13 +1499,13 @@ function ComposerForm({
           >
             {detailsOpen ? (
               <>
-                <span>Weniger</span>
+                <span>{t("capture.less")}</span>
                 <IconChevron size={12} className="-rotate-90" />
               </>
             ) : (
               <>
                 <IconPlus size={12} />
-                <span>Mehr</span>
+                <span>{t("capture.more")}</span>
                 {extraCount > 0 && (
                   <span className="tabular flex size-4 items-center justify-center rounded-full bg-fill-3 text-[11px] font-semibold text-text">
                     {extraCount}
@@ -1502,7 +1523,9 @@ function ComposerForm({
               .filter((f) => f !== "side" || product)
               .map(renderFieldChip)}
             <Tooltip
-              content={`Statt nach Heute in den Backlog. ${terms.backlog}`}
+              content={t("capture.laterHint", {
+                backlog: t("nav.backlogHint"),
+              })}
             >
               <button
                 type="button"
@@ -1516,7 +1539,7 @@ function ComposerForm({
                 )}
               >
                 <IconBacklog size={13} />
-                Für später
+                {t("capture.later")}
               </button>
             </Tooltip>
             <button
@@ -1531,7 +1554,7 @@ function ComposerForm({
               )}
             >
               <IconPlus size={12} />
-              Antwortoptionen
+              {t("capture.answerOptions")}
             </button>
             <button
               type="button"
@@ -1543,7 +1566,7 @@ function ComposerForm({
               className="press flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium whitespace-nowrap text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid disabled:opacity-45 pointer-coarse:h-11"
             >
               <IconTranscript size={13} />
-              Transkript
+              {t("capture.transcript")}
             </button>
           </div>
         )}
@@ -1578,7 +1601,7 @@ function ComposerForm({
               footer={
                 active === "due" ? (
                   <label className="flex items-center gap-2 border-t border-line px-3 py-2 text-meta text-text-2">
-                    Datum wählen
+                    {t("capture.chooseDate")}
                     <input
                       type="date"
                       value={effective.dueOn ?? ""}
@@ -1615,14 +1638,14 @@ function ComposerForm({
                 checked={multiple}
                 onChange={(event) => setMultiple(event.target.checked)}
               />{" "}
-              Mehrfachauswahl
+              {t("capture.multiple")}
             </label>
             {answers.map((answer, index) => (
               <input
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed answer slots
                 key={index}
-                aria-label={`Option ${index + 1}`}
-                placeholder={`Option ${index + 1}`}
+                aria-label={t("capture.option", { number: index + 1 })}
+                placeholder={t("capture.option", { number: index + 1 })}
                 maxLength={fieldLimits.answerOption}
                 value={answer}
                 onChange={(event) => {
@@ -1666,7 +1689,7 @@ function ComposerForm({
 
         {batchCount > 0 && (
           <span className="tabular text-[12.5px] text-text-3">
-            +{batchCount} angelegt
+            {t("capture.batchCreated", { count: batchCount })}
           </span>
         )}
 
@@ -1678,14 +1701,14 @@ function ComposerForm({
           onClick={() => void submit(false)}
         >
           {audio
-            ? "Speichern"
+            ? t("capture.save")
             : canCreateRoutine
-              ? "Routine anlegen"
+              ? t("capture.createRoutine")
               : later
-                ? "In Backlog"
+                ? t("capture.putInBacklog")
                 : effective.assignee === null
-                  ? "Auf Pinnwand"
-                  : "Anlegen"}
+                  ? t("capture.putOnPinboard")
+                  : t("capture.create")}
           <Kbd
             keys={["↵"]}
             className={cx("-mr-1.5 max-sm:hidden", kbdOnChrome)}

@@ -405,8 +405,21 @@ fn setup(state: &mut State) {
     state.model.data = None;
 }
 
+fn empty_workspace(state: &mut State) {
+    use crate::api::{Api, Snapshot};
+    if let Some(mock) = &mut state.mock {
+        let data = &mut mock.data;
+        let mut me = data.me.clone();
+        me.workspace_language = Some("en".into());
+        *data = Snapshot { actors: vec![me.clone()], me, ..Snapshot::default() };
+        let snapshot = mock.snapshot();
+        state.snapshot(snapshot);
+    }
+}
+
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("today", today),
+    ("empty-workspace", empty_workspace),
     ("inbox", inbox_scene),
     ("backlog", backlog),
     ("pinnwand", pinnwand),
@@ -825,12 +838,12 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             .child(theme::wordmark(art, 124.0))
     };
     let top = top.child(el().grow(1.0)).child(round(
-        "rail-toggle", "Seitenleiste einklappen", &icons::SIDEBAR, State::toggle_rail,
+        "rail-toggle", crate::i18n::messages::rail_collapse(), &icons::SIDEBAR, State::toggle_rail,
     ));
     let search = row()
         .key("search")
         .role("button")
-        .label("Suchen")
+        .label(crate::i18n::messages::shell_search())
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -845,7 +858,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(State::open_palette)
         .child(icon(&icons::SEARCH, 15.0, text_3()))
-        .child(label("Suchen", BODY, text_3()).grow(1.0))
+        .child(label(crate::i18n::messages::shell_search(), BODY, text_3()).grow(1.0))
         .child(shortcut_keys());
     let data = state.model.data.as_ref();
     let screen = state.model.screen;
@@ -854,7 +867,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     let new_task = row()
         .key("rail-new-task")
         .role("button")
-        .label("Neue Aufgabe")
+        .label(crate::i18n::messages::shell_new_task())
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -870,7 +883,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
         .on_press_tx(State::open_composer)
         .child(theme::orb(art, 22.0).child(icon(&icons::PLUS, 12.0, on_chrome())))
-        .child(label("Neue Aufgabe", BODY, text_1()).grow(1.0))
+        .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
         .child(keycap("C"));
     let mut nav = col().w_full().gap(2.0).child(new_task);
     for item in Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)) {
@@ -879,10 +892,10 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     }
     nav = nav.child(row().w_full().center_y()
         .child(nav_item(state, Screen::Projects, screen == Screen::Projects, None).grow(1.0).min_w(0.0))
-        .children(data.map(|_| round("rail-new-project", "Neues Projekt", &icons::PLUS, State::new_project_from_rail))));
+        .children(data.map(|_| round("rail-new-project", crate::i18n::messages::shell_new_project(), &icons::PLUS, State::new_project_from_rail))));
     let mut projects = col().w_full().gap(1.0);
     if let Some(data) = data {
-        for (tier, title) in [("firma", "Firma"), ("produkt", "Produkte"), ("beratung", "Beratung")] {
+        for (tier, title) in [("firma", crate::i18n::messages::labels_tier_company()), ("produkt", crate::i18n::messages::labels_tier_products()), ("beratung", crate::i18n::messages::labels_tier_consulting())] {
             let roots: Vec<_> = data
                 .projects
                 .iter()
@@ -937,8 +950,8 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
     .child(more.key("rail-more"))
     .children(state.time_on().then(|| col().key("rail-timer").w_full().px(12.0).pb(6.0).child(time::shell_timer(state))));
     if let Some(user) = data.map(|d| &d.me) {
-        let account = row().key("settings-open").role("button").label("Einstellungen")
-            .help("Einstellungen").focusable(true).press_on_return()
+        let account = row().key("settings-open").role("button").label(crate::i18n::messages::shell_settings())
+            .help(crate::i18n::messages::shell_settings()).focusable(true).press_on_return()
             .grow(1.0).min_w(0.0).gap(8.0).center_y().radius(10.0)
             .hover_fill(fill_1()).focus_ring(2.0, 3.0, strom().alpha(0.7))
             .on_press_tx(State::open_settings)
@@ -953,7 +966,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             footer = if state.auth_busy() {
                 footer.child(label("…", META, text_3()).role("status"))
             } else {
-                footer.child(round("sign-out", "Abmelden", &icons::LOGOUT, |s: &mut State, tx| s.sign_out(tx)))
+                footer.child(round("sign-out", crate::i18n::messages::shell_sign_out(), &icons::LOGOUT, |s: &mut State, tx| s.sign_out(tx)))
             };
         }
         rail = rail.child(footer);
@@ -966,13 +979,13 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
                     .gap(6.0)
                     .child(
                         label(
-                            "Zack konnte den Geräte-Token nicht widerrufen. Widerrufe ihn unter Agents.",
+                            crate::i18n::messages::shell_revoke_failed(),
                             META,
                             text_2(),
                         )
                         .wrap(),
                     )
-                    .child(ghost("sign-out-local", "Nur lokal abmelden", None, |s: &mut State, tx| {
+                    .child(ghost("sign-out-local", crate::i18n::messages::shell_sign_out_locally(), None, |s: &mut State, tx| {
                         s.sign_out_locally(tx)
                     })),
             );

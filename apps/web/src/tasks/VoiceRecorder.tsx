@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { Button, Orb } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
@@ -29,6 +30,7 @@ export function useVoiceRecorder({
   onFile: (file: File | null) => void;
   onActive: (recording: boolean) => void;
 }) {
+  const t = useT();
   const [stage, setStage] = useState<
     "idle" | "requesting" | "recording" | "stopping"
   >("idle");
@@ -97,14 +99,14 @@ export function useVoiceRecorder({
       !navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === "undefined"
     ) {
-      setError("Audioaufnahme ist in diesem Browser nicht verfügbar.");
+      setError(t("capture.recordUnavailable"));
       return;
     }
     const mimeType = recordingTypes.find((type) =>
       MediaRecorder.isTypeSupported(type),
     );
     if (!mimeType) {
-      setError("Dieser Browser unterstützt kein passendes Aufnahmeformat.");
+      setError(t("capture.recordFormat"));
       return;
     }
 
@@ -169,13 +171,13 @@ export function useVoiceRecorder({
         setStage("idle");
         onActive(false);
         if (recorded.size) onFile(recorded);
-        else setError("Die Aufnahme ist leer.");
+        else setError(t("capture.recordEmpty"));
       };
       capture.onerror = () => {
         clean();
         setStage("idle");
         onActive(false);
-        setError("Die Audioaufnahme ist fehlgeschlagen.");
+        setError(t("capture.recordFailed"));
       };
       capture.start(1_000);
       setElapsed(0);
@@ -189,8 +191,8 @@ export function useVoiceRecorder({
       onActive(false);
       setError(
         failure instanceof DOMException && failure.name === "NotAllowedError"
-          ? "Erlaube den Mikrofonzugriff, um aufzunehmen."
-          : "Das Mikrofon konnte nicht geöffnet werden.",
+          ? t("capture.micDenied")
+          : t("capture.micFailed"),
       );
     }
   };
@@ -224,6 +226,7 @@ export function VoiceRow({
   busy: boolean;
   voice: VoiceRecorderState;
 }) {
+  const t = useT();
   const { stage, elapsed, level, preview, error, live, stop } = voice;
   if (!file && stage === "idle" && !error) return null;
 
@@ -234,7 +237,7 @@ export function VoiceRow({
           <AudioPlayer
             glass
             src={preview}
-            label="Vorschau der Sprachnotiz"
+            label={t("capture.voicePreview")}
             className="min-w-0 max-w-none flex-1"
           />
         )}
@@ -245,7 +248,7 @@ export function VoiceRow({
           onClick={() => onFile(null)}
           className="shrink-0"
         >
-          Verwerfen
+          {t("capture.discard")}
         </Button>
       </div>
     );
@@ -267,7 +270,7 @@ export function VoiceRow({
             <Orb
               glass
               size="md"
-              aria-label="Aufnahme stoppen"
+              aria-label={t("capture.stopRecording")}
               aria-pressed={live}
               disabled={busy || stage === "requesting" || stage === "stopping"}
               onClick={stop}
@@ -279,8 +282,8 @@ export function VoiceRow({
           <div className="min-w-0 flex-1 text-meta leading-[18px]">
             <p className="font-semibold text-text">
               {stage === "requesting"
-                ? "Warte auf Mikrofon …"
-                : "Aufnahme läuft"}
+                ? t("capture.waitingForMic")
+                : t("capture.recording")}
             </p>
             {live && (
               <p className="tabular font-mono text-[12.5px] text-text-2">
@@ -293,14 +296,14 @@ export function VoiceRow({
                 min={0}
                 max={1}
                 value={level}
-                aria-label="Mikrofonpegel"
+                aria-label={t("capture.micLevel")}
                 className="sr-only"
               />
             )}
           </div>
           {stage === "recording" && (
             <Button variant="secondary" size="sm" onClick={stop}>
-              Stoppen
+              {t("capture.stop")}
             </Button>
           )}
         </div>
@@ -318,12 +321,13 @@ export function VoiceTrigger({
   busy: boolean;
   voice: VoiceRecorderState;
 }) {
+  const t = useT();
   const phone = usePhone();
   if (voice.active) return null;
   return (
     <button
       type="button"
-      aria-label="Sprachnotiz aufnehmen"
+      aria-label={t("capture.recordVoice")}
       disabled={busy}
       onClick={() => void voice.start()}
       className={cx(
@@ -334,7 +338,7 @@ export function VoiceTrigger({
       )}
     >
       <IconMic size={15} className="shrink-0" />
-      <span>Sprachnotiz</span>
+      <span>{t("capture.voiceNote")}</span>
     </button>
   );
 }

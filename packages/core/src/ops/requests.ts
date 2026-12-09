@@ -95,16 +95,13 @@ import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 type Request = typeof request.$inferSelect;
 
 const questionFields = {
-  activity: line(300, "What you are working on, in plain German."),
-  blocker: line(300, "What stops you, in plain German."),
-  question: line(300, "The one question the person should answer."),
+  activity: line(300, "What you’re doing."),
+  blocker: line(300, "What stops you."),
+  question: line(300, "One question in the recipient’s language."),
   options,
   recommended: line(120, "The option you recommend, copied exactly."),
   reason: line(300, "Why you recommend it."),
-  fallback: line(
-    300,
-    "What you will do yourself if nobody answers by the deadline.",
-  ),
+  fallback: line(300, "What you’ll do if nobody answers."),
 };
 
 const unanswered = and(isNull(request.answeredAt), isNull(request.stoppedAt));
@@ -455,8 +452,7 @@ export async function limitRequests(ctx: OpContext) {
 const ask = defineOp({
   name: "request.ask",
   kind: "write",
-  summary:
-    "Ask your person one Inbox question with options and a recommendation.",
+  summary: "Ask one Inbox question in the recipient’s language.",
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...questionFields,
@@ -1550,7 +1546,7 @@ const handoff = defineOp({
       .max(128)
       .optional()
       .describe("Reuse on retry to return the same handoff."),
-    need: line(300, "What you need, in plain German."),
+    need: line(300, "What you need."),
     why: line(300, "Why it is needed."),
     done: line(300, "What shows that it is done."),
     form: z.enum(["text", "credential"]),

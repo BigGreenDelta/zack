@@ -43,6 +43,7 @@ import { ideaOps } from "./ideas.ts";
 import { fingerprint, remember, replay, requestedKey } from "./idempotency.ts";
 import { invitationOps } from "./invitations.ts";
 import { keyOps } from "./keys.ts";
+import { languageOps } from "./language.ts";
 import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
@@ -77,6 +78,7 @@ export const operations = [
   ...deletePortfolioOps,
   ...connectionOps,
   ...pushOps,
+  ...languageOps,
   ...systemOps((): ManifestEntry[] => manifest),
   ...runOps,
   ...workerOps,

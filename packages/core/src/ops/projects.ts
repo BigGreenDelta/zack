@@ -797,7 +797,7 @@ const docFields = {
     .string()
     .nullable()
     .optional()
-    .describe("Current state for humans, short German."),
+    .describe("Current state in the reader’s language."),
   standSources: z
     .array(z.string().trim().min(1).max(120))
     .max(30)

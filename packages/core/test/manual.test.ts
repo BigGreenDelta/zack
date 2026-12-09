@@ -586,6 +586,7 @@ describe("names for a per-turn hook", () => {
       name: "Nela Flock",
       kind: "person",
       ref: `@${owner.handle}`,
+      recipientLanguage: "en",
     });
     expect(names).toContainEqual({
       name: "Rechnungen schreiben",

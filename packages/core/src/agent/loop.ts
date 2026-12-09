@@ -172,6 +172,7 @@ export function fence(text: string) {
 
 export function composeUserMessage(input: {
   requester: Actor;
+  language?: "en" | "de";
   now: Date;
   tz?: string;
   place?: string;
@@ -190,7 +191,7 @@ export function composeUserMessage(input: {
     minute: "2-digit",
   }).format(input.now);
   const parts = [
-    `<request_context>\nPerson: ${input.requester.name} (@${input.requester.handle}), Rolle ${input.requester.role}\nJetzt: ${day} (${tz})${input.place ? `\nOrt: ${fence(input.place)}` : ""}\n</request_context>`,
+    `<request_context>\nPerson: ${input.requester.name} (@${input.requester.handle}), Rolle ${input.requester.role}\nRecipient language: ${input.language ?? input.requester.language ?? "en"}\nJetzt: ${day} (${tz})${input.place ? `\nOrt: ${fence(input.place)}` : ""}\n</request_context>`,
   ];
   if (input.thread?.trim())
     parts.push(`<thread>\n${fence(input.thread.trim())}\n</thread>`);

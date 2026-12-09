@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useMemo, useState } from "react";
+import { useLanguage } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
@@ -305,6 +306,7 @@ export function HistoryFeed(filters: HistoryFilters) {
   );
   const openTask = useOpenTask();
   const navigate = useNavigate();
+  const language = useLanguage();
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
   const [now] = useState(() => new Date());
 
@@ -358,7 +360,8 @@ export function HistoryFeed(filters: HistoryFilters) {
   };
 
   if (isPending) return <div className="min-h-48" />;
-  if (isError && !data) return <EmptyState>{errorText(error)}</EmptyState>;
+  if (isError && !data)
+    return <EmptyState>{errorText(error, language)}</EmptyState>;
   if (!days.length)
     return (
       <EmptyState hint="Jede Änderung, auch von Agents, landet hier. Fast alles lässt sich zurücknehmen.">

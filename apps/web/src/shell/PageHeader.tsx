@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../i18n";
 import { cx } from "../ui/cx";
 
 /**
@@ -78,10 +79,11 @@ export function PageColumn({
 
 /** One-line page for destinations that are built next. */
 export function PlaceholderPage({ title }: { title: string }) {
+  const t = useT();
   return (
     <PageColumn>
       <PageHeader title={title} />
-      <p className="text-body text-text-2">Diese Ansicht folgt in Kürze.</p>
+      <p className="text-body text-text-2">{t("shell.comingSoon")}</p>
     </PageColumn>
   );
 }

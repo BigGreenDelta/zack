@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { formatWeekday, t as translate } from "@zack/i18n";
 import { Command } from "cmdk";
 import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { useShell } from "../shell/shell-state";
@@ -18,19 +20,22 @@ import {
 import { listHeading, listItem } from "../ui/Menu";
 import { useTaskActions } from "./actions";
 import {
+  fieldKey,
+  priorityKey,
+  sideKey,
+  tierKey,
+  weightHintKey,
+  weightKey,
+} from "./labels";
+import {
   addDays,
   dueLabel,
   isoDate,
   type Priority,
-  priorityLabel,
   type Side,
-  sideLabel,
   type TaskCard,
-  tierLabel,
   tiers,
   type Weight,
-  weightHint,
-  weightLabel,
 } from "./model";
 
 export type FieldKind =
@@ -42,23 +47,18 @@ export type FieldKind =
   | "plan"
   | "due";
 
-export const fieldLabel: Record<FieldKind, string> = {
-  assignee: "Wer",
-  project: "Projekt",
-  side: "Seite",
-  weight: "Gewicht",
-  priority: "Prio",
-  plan: "Einplanen",
-  due: "Fällig",
-};
-const pickerTitle: Record<FieldKind, string> = {
-  assignee: "Zuweisen an",
-  project: "Projekt wählen",
-  side: "Seite wählen",
-  weight: "Gewicht wählen",
-  priority: "Priorität wählen",
-  plan: "Einplanen für",
-  due: "Fällig am",
+// Legacy task views keep their wording until converted.
+export const fieldLabel = Object.fromEntries(
+  Object.entries(fieldKey).map(([field, key]) => [field, translate("de", key)]),
+) as Record<FieldKind, string>;
+const pickerTitle: Record<FieldKind, PlainKey> = {
+  assignee: "capture.assignTo",
+  project: "capture.chooseProject",
+  side: "capture.chooseSide",
+  weight: "capture.chooseWeight",
+  priority: "capture.choosePriority",
+  plan: "capture.planFor",
+  due: "capture.dueOn",
 };
 
 /** Sentinel for "no value"; cmdk needs string values. */
@@ -97,6 +97,8 @@ export function usePickerOptions(
   kind: FieldKind,
   values: PickerValues,
 ): PickerOption[] {
+  const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   const { tree, bySlug, hue } = useProjects();
   const me = useMe();
@@ -105,41 +107,48 @@ export function usePickerOptions(
       case "assignee": {
         const hard = values.weight === "hard";
         return [
-          { value: NONE, label: "Niemand", keywords: ["niemand", "keiner"] },
+          {
+            value: NONE,
+            label: t("capture.nobody"),
+            keywords: ["niemand", "keiner", "nobody", "none"],
+          },
           ...actors.humans.map((a) => ({
             value: a.handle,
-            label: a.handle === me.handle ? `${a.name} (ich)` : a.name,
-            group: "Menschen",
+            label:
+              a.handle === me.handle
+                ? `${a.name} (${t("capture.meShort")})`
+                : a.name,
+            group: t("labels.people"),
             keywords: [a.handle, a.name],
             icon: <Avatar actor={a} size="xs" />,
           })),
           ...actors.agents.map((a) => ({
             value: a.handle,
             label: a.handle,
-            group: "Agents",
+            group: t("labels.agents"),
             keywords: [a.handle, a.name],
             icon: <Avatar actor={a} size="xs" />,
             disabled: hard,
-            hint: hard ? "Schwer: nur Menschen" : undefined,
+            hint: hard ? t("capture.hardHumansOnly") : undefined,
           })),
         ];
       }
       case "project":
         return [
-          { value: NONE, label: "Kein Projekt" },
+          { value: NONE, label: t("capture.noProject") },
           ...tiers.flatMap((tier) =>
             tree(tier).flatMap((project) => [
               {
                 value: project.slug,
                 label: project.name,
-                group: tierLabel[tier],
+                group: t(tierKey[tier]),
                 keywords: [project.slug],
                 icon: <Bead hue={hue(project.slug)} size={9} />,
               },
               ...project.children.map((child) => ({
                 value: child.slug,
                 label: child.name,
-                group: tierLabel[tier],
+                group: t(tierKey[tier]),
                 keywords: [child.slug, project.name],
                 indent: true,
               })),
@@ -152,7 +161,7 @@ export function usePickerOptions(
           : false;
         return (["sales", "produkt"] as const).map((side) => ({
           value: side,
-          label: sideLabel[side],
+          label: t(sideKey[side]),
           icon: (
             <Bead
               hue={
@@ -162,20 +171,20 @@ export function usePickerOptions(
             />
           ),
           disabled: !product,
-          hint: product ? undefined : "Nur bei Produkten",
+          hint: product ? undefined : t("capture.productsOnly"),
         }));
       }
       case "weight":
         return (["big", "hard", "easy"] as const).map((weight) => ({
           value: weight,
-          label: weightLabel[weight],
-          hint: weightHint[weight],
+          label: t(weightKey[weight]),
+          hint: t(weightHintKey[weight]),
           icon: <WeightGlyph weight={weight} className="text-text-2" />,
         }));
       case "priority":
         return (["high", "mid", "low"] as const).map((priority) => ({
           value: priority,
-          label: priorityLabel[priority],
+          label: t(priorityKey[priority]),
           icon: priorityIcon[priority],
         }));
       case "plan":
@@ -186,24 +195,24 @@ export function usePickerOptions(
         const rawDates =
           kind === "plan"
             ? ([
-                ["Heute", now],
-                ["Morgen", addDays(now, 1)],
-                ["Freitag", friday],
-                ["Nächsten Montag", monday],
+                [t("dates.today"), now],
+                [t("dates.tomorrow"), addDays(now, 1)],
+                [formatWeekday(language, friday, "long"), friday],
+                [t("capture.nextMonday"), monday],
               ] as const)
             : ([
-                ["Heute", now],
-                ["Morgen", addDays(now, 1)],
-                ["Freitag", friday],
-                ["Nächsten Montag", monday],
-                ["In zwei Wochen", addDays(now, 14)],
+                [t("dates.today"), now],
+                [t("dates.tomorrow"), addDays(now, 1)],
+                [formatWeekday(language, friday, "long"), friday],
+                [t("capture.nextMonday"), monday],
+                [t("capture.inTwoWeeks"), addDays(now, 14)],
               ] as const);
         const seen = new Set<string>();
         const options = rawDates.flatMap(([label, date]) => {
           const value = isoDate(date);
           if (seen.has(value)) return [];
           seen.add(value);
-          const hint = dueLabel(value, now);
+          const hint = dueLabel(value, now, language);
           return [
             {
               value,
@@ -216,7 +225,8 @@ export function usePickerOptions(
           ...options,
           {
             value: NONE,
-            label: kind === "plan" ? "Kein Tag (Backlog)" : "Kein Datum",
+            label:
+              kind === "plan" ? t("capture.unscheduled") : t("capture.noDate"),
           },
         ];
       }
@@ -230,6 +240,8 @@ export function usePickerOptions(
     bySlug,
     hue,
     me.handle,
+    t,
+    language,
   ]);
 }
 
@@ -263,11 +275,13 @@ export function PickerCommand({
   forward?: boolean;
   className?: string;
 }) {
+  const t = useT();
   const me = useMe();
   const [search, setSearch] = useState("");
+  const language = useLanguage();
   const deferredSearch = useDeferredValue(search.trim());
   const parsedDue = useQuery({
-    ...opQuery("time.parse", { text: deferredSearch }),
+    ...opQuery("time.parse", { text: deferredSearch, locale: language }),
     enabled: kind === "due" && deferredSearch.length > 0,
     staleTime: 60_000,
   }).data?.match;
@@ -295,7 +309,7 @@ export function PickerCommand({
       : forward
         ? options.find(
             (o) =>
-              o.group === "Menschen" &&
+              o.group === t("labels.people") &&
               o.value !== current &&
               o.value !== me.handle,
           )
@@ -303,7 +317,7 @@ export function PickerCommand({
           options.find((o) => o.value === me.handle));
   return (
     <Command
-      label={pickerTitle[kind]}
+      label={t(pickerTitle[kind])}
       loop
       defaultValue={start ? `${start.value} ${start.label}` : undefined}
       className={cx("flex flex-col", className)}
@@ -314,18 +328,21 @@ export function PickerCommand({
         onValueChange={setSearch}
         placeholder={
           kind === "due"
-            ? "Fällig am (z. B. morgen, Fr, in 3 Tagen) …"
-            : `${pickerTitle[kind]} …`
+            ? t("capture.dueExample")
+            : t("capture.pickerSearch", { title: t(pickerTitle[kind]) })
         }
         data-own-size=""
         className="h-[52px] w-full border-b border-line bg-transparent px-[18px] text-[17px] font-medium text-text outline-none placeholder:font-normal placeholder:text-text-3"
       />
       <Command.List className="max-h-[min(360px,50vh)] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5">
         <Command.Empty className="px-3 py-6 text-center text-meta text-text-2">
-          Nichts gefunden.
+          {t("capture.nothingFound")}
         </Command.Empty>
         {parsedOption && (
-          <Command.Group heading="Erkanntes Datum" className={listHeading}>
+          <Command.Group
+            heading={t("capture.parsedDate")}
+            className={listHeading}
+          >
             <Command.Item
               key={`parsed-${parsedOption.value}`}
               value={`${deferredSearch} ${parsedOption.value} ${parsedOption.label}`}
@@ -383,7 +400,7 @@ export function PickerCommand({
       </Command.List>
       {(kind === "due" || kind === "plan") && (
         <label className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-meta text-text-2">
-          Datum
+          {t("capture.date")}
           <input
             type="date"
             defaultValue={
@@ -402,6 +419,7 @@ export function PickerCommand({
 
 /** Applies a picked value to a task through the matching op. */
 export function useApplyField() {
+  const t = useT();
   const actions = useTaskActions();
   return (
     kind: FieldKind,
@@ -418,7 +436,7 @@ export function useApplyField() {
           actions.update(
             task,
             { project: value },
-            { undoLabel: "Projekt geändert" },
+            { undoLabel: t("capture.projectChanged") },
           ),
         );
       case "side":
@@ -426,7 +444,7 @@ export function useApplyField() {
           actions.update(
             task,
             { side: value as Side | null },
-            { undoLabel: "Seite geändert" },
+            { undoLabel: t("capture.sideChanged") },
           ),
         );
       case "weight":
@@ -434,7 +452,7 @@ export function useApplyField() {
           actions.update(
             task,
             { weight: value as Weight },
-            { undoLabel: "Gewicht geändert" },
+            { undoLabel: t("capture.weightChanged") },
           ),
         );
       case "priority":
@@ -442,7 +460,7 @@ export function useApplyField() {
           actions.update(
             task,
             { priority: value as Priority },
-            { undoLabel: "Priorität geändert" },
+            { undoLabel: t("capture.priorityChanged") },
           ),
         );
       case "plan":
@@ -452,7 +470,7 @@ export function useApplyField() {
           actions.update(
             task,
             { dueOn: value },
-            { undoLabel: "Fälligkeit geändert" },
+            { undoLabel: t("capture.dueChanged") },
           ),
         );
     }
@@ -464,6 +482,7 @@ export function useApplyField() {
  * selected task. Not animated, because it is opened by keyboard.
  */
 export function QuickPicker() {
+  const t = useT();
   const { picker, closePicker } = useShell();
   const apply = useApplyField();
   const task = picker?.task;
@@ -471,7 +490,7 @@ export function QuickPicker() {
     <Dialog
       open={!!picker}
       onOpenChange={(open) => !open && closePicker()}
-      title={picker ? pickerTitle[picker.kind] : "Auswahl"}
+      title={picker ? t(pickerTitle[picker.kind]) : t("capture.choose")}
       hideTitle
       animated={false}
       placement="top"
@@ -486,7 +505,7 @@ export function QuickPicker() {
             <span className="truncate">{task.title}</span>
             <button
               type="button"
-              aria-label="Schließen"
+              aria-label={t("common.close")}
               onClick={closePicker}
               className="ml-auto flex size-7 items-center justify-center rounded-full text-text-3 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid"
             >

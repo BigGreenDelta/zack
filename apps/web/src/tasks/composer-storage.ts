@@ -1,4 +1,5 @@
 import { textLimit } from "@zack/core/text-limits";
+import { type Language, translator } from "@zack/i18n";
 import type { Priority, Side, Weight } from "./model";
 
 /**
@@ -16,18 +17,25 @@ export function lengthProblem(
   title: string,
   body: string,
   kind: "human" | "agent",
+  language: Language = "de",
 ): { field: "title" | "body"; message: string } | null {
   const fields = [
-    ["title", title, "Titel"],
-    ["body", body, "Details"],
+    ["title", title, "errors.fieldTitle"],
+    ["body", body, "errors.fieldBody"],
   ] as const;
+  const t = translator(language);
   for (const [field, text, name] of fields) {
     const count = charCount(text);
     const limit = textLimit(field, kind);
     if (count > limit)
       return {
         field,
-        message: `${name} zu lang: ${count}/${limit} Zeichen. Kürze um ${count - limit} Zeichen.`,
+        message: t("errors.tooLongOver", {
+          subject: t("errors.tooLongField", { field: t(name) }),
+          count,
+          limit,
+          over: count - limit,
+        }),
       };
   }
   return null;

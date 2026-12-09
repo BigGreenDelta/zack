@@ -53,6 +53,9 @@ const lastToken = () => sent.at(-1)?.token ?? "";
 
 beforeAll(async () => {
   database = await createTestDb();
+  await database.db
+    .insert(s.workspaceSettings)
+    .values({ defaultLanguage: "de" });
   [owner, member] = await database.db
     .insert(s.actor)
     .values([
@@ -95,7 +98,7 @@ it("invites an address, mails it once and allows it to sign in", async () => {
     email: "new.person@example.test",
     name: "New Person",
     handle: "new-person",
-    // The workspace has people from before the cut-off: German by default.
+    // The migration preserved this workspace’s German default.
     language: "de",
     invitedBy: "owner",
     expired: false,
@@ -338,7 +341,7 @@ it("removes a person who never signed in together with their invitation", async 
   expect(await invited(database.db, "pending@example.test")).toBe(false);
 });
 
-it("picks German for workspaces from before the cut-off and English for new ones", async () => {
+it("uses the workspace default and falls back to English", async () => {
   expect(await recipientLanguage(database.db)).toBe("de");
   const fresh = await createTestDb();
   try {

@@ -13,6 +13,7 @@ import type {
   OpOutput,
 } from "@zack/core";
 import { useEffect } from "react";
+import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
 import { serverOp } from "./server-op";
 
@@ -55,7 +56,7 @@ const transport = createIsomorphicFn()
     if (!response)
       return {
         ok: false,
-        error: { code: "internal", message: "Keine Verbindung zum Server." },
+        error: { code: "internal", message: "No connection to the server." },
       } satisfies Envelope<unknown>;
     const result: Envelope<unknown> | null = await response
       .json()
@@ -65,7 +66,7 @@ const transport = createIsomorphicFn()
         ok: false,
         error: {
           code: "internal",
-          message: "Die Serverantwort konnte nicht gelesen werden.",
+          message: "The server's answer could not be read.",
         },
       } satisfies Envelope<unknown>;
     return result;
@@ -106,13 +107,15 @@ export const opQuery = <N extends OpName>(name: N, input: OpInput<N>) =>
   });
 
 /**
- * German text for an error from `op`, for people. See `translateError`.
+ * Text for an error from `op`, for people, in the language the page was
+ * rendered in (or the one you pass). See `translateError`.
  */
-export function errorText(error: unknown) {
+export function errorText(error: unknown, language = documentLanguage()) {
   if (error instanceof ApiError)
-    return translateError(error.code, error.message, error.hint);
-  if (error instanceof Error) return translateError("internal", error.message);
-  return "Etwas ist schiefgelaufen. Versuch es gleich noch mal.";
+    return translateError(error.code, error.message, error.hint, language);
+  if (error instanceof Error)
+    return translateError("internal", error.message, undefined, language);
+  return translateError("internal", "", undefined, language);
 }
 
 /**

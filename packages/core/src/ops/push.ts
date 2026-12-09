@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { pushSubscription as devices } from "../db/schema.ts";
@@ -137,12 +138,12 @@ const test = defineOp({
         db,
         push,
         ctx.actor.id,
-        {
-          title: "Testbenachrichtigung von Zack",
-          body: "Benachrichtigungen sind auf diesem Gerät aktiv.",
+        (language) => ({
+          title: t(language, "push.testTitle"),
+          body: t(language, "push.testBody"),
           path: "/inbox",
           tag: "zack-push-test",
-        },
+        }),
         id,
       ),
     );

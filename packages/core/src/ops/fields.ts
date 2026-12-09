@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -231,18 +232,18 @@ export function searchLike(column: SQLWrapper, query: string, prefix = false) {
 
 export type Task = typeof s.task.$inferSelect;
 const pushTitles = {
-  assigned: "Neue Aufgabe für dich",
-  draft: "Entwurf zur Freigabe",
-  approval: "Aufgabe zur Freigabe",
-  suggestion: "Vorschlag zur Freigabe",
-  mention: "Du wurdest erwähnt",
-  declined: "Aufgabe zurückgegeben",
-  unblocked: "Blockade gelöst",
-  answered: "Deine Frage wurde beantwortet",
-  experiment_due: "Experiment auswerten",
-  idea_revisit: "Geparkte Idee wieder ansehen",
-  idea_draft: "Ideen-Vorschlag aus Transkript",
-  idea_suggestion: "Änderungsvorschlag zu einer Idee",
+  assigned: "push.assigned",
+  draft: "push.draft",
+  approval: "push.approval",
+  suggestion: "push.suggestion",
+  mention: "push.mention",
+  declined: "push.declined",
+  unblocked: "push.unblocked",
+  answered: "push.answered",
+  experiment_due: "push.experimentDue",
+  idea_revisit: "push.ideaRevisit",
+  idea_draft: "push.ideaDraft",
+  idea_suggestion: "push.ideaSuggestion",
 } as const;
 
 export async function notify(
@@ -282,8 +283,8 @@ export async function notify(
     !(kind === "draft" && (await taskIsRecord(ctx.db, task)))
   ) {
     ctx.afterCommit.push((db) =>
-      sendPush(db, push, actorId, {
-        title: pushTitles[kind],
+      sendPush(db, push, actorId, (language) => ({
+        title: t(language, pushTitles[kind]),
         body: [
           `Z-${task.num} · ${task.title}`,
           ...(kind === "assigned" && task.stand
@@ -292,7 +293,7 @@ export async function notify(
         ].join(" · "),
         path: `/inbox?t=${task.num}`,
         tag: `zack-task-${task.num}`,
-      }),
+      })),
     );
   }
   if (kind === "unblocked" || kind === "answered") return;

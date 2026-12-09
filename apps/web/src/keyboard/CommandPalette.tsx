@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useT } from "../i18n";
 import { ideaId, stageLabel } from "../ideas/model";
 import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
@@ -160,6 +161,7 @@ export function CommandPalette() {
 }
 
 function Palette({ close }: { close: () => void }) {
+  const t = useT();
   const shell = useShell();
   const me = useMe();
   const actors = useActors();
@@ -174,8 +176,8 @@ function Palette({ close }: { close: () => void }) {
   const signOut = useSignOut();
   const openTask = useOpenTask();
   const actions = useTaskActions();
-  const { t } = useSearch({ strict: false });
-  const panelTask = useTask(t).data;
+  const { t: panelNum } = useSearch({ strict: false });
+  const panelTask = useTask(panelNum).data;
   const recents = useRecents(me.handle);
 
   const [query, setQuery] = useState("");
@@ -498,7 +500,7 @@ function Palette({ close }: { close: () => void }) {
         }
       }
 
-      if (t !== task.num) {
+      if (panelNum !== task.num) {
         pushVerb({
           id: "verb:open",
           label: "Details öffnen",
@@ -524,7 +526,7 @@ function Palette({ close }: { close: () => void }) {
           if (item.kind === "page" && item.to === pathname) return false;
           if (item.kind === "project" && item.slug === currentProject?.slug)
             return false;
-          if (item.kind === "task" && item.num === t) return false;
+          if (item.kind === "task" && item.num === panelNum) return false;
           // A switched-off area takes its places out of the palette.
           if (item.kind === "page") return visible(item.to);
           if (item.kind === "doc") return wiki;
@@ -675,7 +677,7 @@ function Palette({ close }: { close: () => void }) {
         id: `dest:${item.to}`,
         groupId: "destinations",
         groupLabel: "Gehe zu",
-        label: item.label,
+        label: t(item.label),
         keywords:
           item.to === "/team"
             ? ["personen", "kollegen", "mitarbeiter", "leute"]
@@ -700,7 +702,7 @@ function Palette({ close }: { close: () => void }) {
         id: `dest:${item.to}`,
         groupId: "destinations",
         groupLabel: "Gehe zu",
-        label: item.label,
+        label: t(item.label),
         keywords: ["bereich", "einschalten"],
         category: "destination",
         icon: <item.icon size={14} />,
@@ -756,7 +758,7 @@ function Palette({ close }: { close: () => void }) {
       id: "action:new-task",
       groupId: "actions",
       groupLabel: "Aktionen",
-      label: "Neue Aufgabe",
+      label: t("shell.newTask"),
       keywords: ["anlegen", "erstellen", "task", "capture"],
       category: "action",
       icon: <IconPlus size={14} />,
@@ -918,7 +920,7 @@ function Palette({ close }: { close: () => void }) {
         id: "account:settings",
         groupId: "account",
         groupLabel: "Konto",
-        label: "Einstellungen",
+        label: t("shell.settings"),
         keywords: ["settings", "profil", "name", "kürzel", "ton", "sound"],
         category: "destination",
         icon: <IconSettings size={14} />,
@@ -928,7 +930,7 @@ function Palette({ close }: { close: () => void }) {
         id: "account:signout",
         groupId: "account",
         groupLabel: "Konto",
-        label: "Abmelden",
+        label: t("shell.signOut"),
         keywords: ["logout"],
         category: "action",
         icon: <IconLogout size={14} />,
@@ -1157,6 +1159,7 @@ function Palette({ close }: { close: () => void }) {
     currentProject,
     task,
     card,
+    panelNum,
     t,
     recents,
     pathname,

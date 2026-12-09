@@ -9,6 +9,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
+import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
@@ -313,7 +314,10 @@ const me = defineOp({
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
+    const workspace = await workspaceLanguage(ctx.db);
     return {
+      workspaceLanguage: workspace,
+      recipientLanguage: resolvedActorLanguage(ctx.actor.language, workspace),
       ...publicActor(
         ctx.actor,
         (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
@@ -343,7 +347,7 @@ const me = defineOp({
 });
 const list = defineOp({
   name: "actor.list",
-  summary: "Find mention handles by name or handle.",
+  summary: "Find handles and recipient languages.",
   kind: "read",
   input: z.strictObject({
     kind: z.enum(s.actorKind.enumValues).optional().describe("Human or agent."),
@@ -377,7 +381,11 @@ const list = defineOp({
       .orderBy(s.actor.handle);
     const actors = await (limit === undefined ? rows : rows.limit(limit));
     const money = (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx));
-    return actors.map((actor) => publicActor(actor, money));
+    const workspace = await workspaceLanguage(ctx.db);
+    return actors.map((actor) => ({
+      ...publicActor(actor, money),
+      recipientLanguage: resolvedActorLanguage(actor.language, workspace),
+    }));
   },
 });
 const update = defineOp({

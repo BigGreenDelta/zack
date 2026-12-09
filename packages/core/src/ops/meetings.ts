@@ -1068,12 +1068,12 @@ const submit = defineOp({
     decisions: extractionResultSchema.shape.meeting
       .unwrap()
       .shape.decisions.describe(
-        "Decisions, German, one line each, with a verbatim quote as evidence.",
+        "Decisions in the reader’s language, with a verbatim quote.",
       ),
     open: z
       .array(z.string().trim().min(1).max(160))
       .max(2)
-      .describe("Open questions, German."),
+      .describe("Open questions in the reader’s language."),
     tasks: extractionResultSchema.shape.tasks
       .default([])
       .describe(
