@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
@@ -16,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-pub const ASSE_META: &str =
-    "Was ihr schon habt: Produkte, Kontakte, Hebel und Erfolge, und wie sie zusammenhängen.";
+pub fn asse_meta() -> &'static str {
+    messages::desktop_asse_meta()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -55,27 +57,27 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Überblick",
-            Self::Produkte => "Produkte",
-            Self::Kontakte => "Kontakte",
-            Self::Hebel => "Hebel",
-            Self::Erfolge => "Erfolge",
+            Self::Overview => messages::nav_group_overview(),
+            Self::Produkte => messages::labels_tier_products(),
+            Self::Kontakte => messages::desktop_asse_contacts(),
+            Self::Hebel => messages::desktop_asse_lever(),
+            Self::Erfolge => messages::desktop_asse_wins(),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
             Self::Overview => {
-                "Fortschritt der Produkte, neue Erfolge, starke Kontakte und laufende Routinen."
+                messages::desktop_asse_overview_description()
             }
             Self::Produkte => {
-                "Produkte und wiederverwendbare Bausteine mit Stand und letzter Messung."
+                messages::desktop_asse_products_hint()
             }
             Self::Kontakte => {
-                "Menschen und Firmen: woher ihr euch kennt und wobei sie helfen können."
+                messages::desktop_asse_contacts_hint()
             }
-            Self::Hebel => "Wege zu Reichweite oder Umsatz, nach Wert und Aufwand.",
-            Self::Erfolge => "Belege, dass etwas funktioniert: Kunden, Zusagen, Zahlen, Lob.",
+            Self::Hebel => messages::desktop_asse_lever_matrix_hint(),
+            Self::Erfolge => messages::desktop_asse_wins_hint(),
         }
     }
 
@@ -90,7 +92,7 @@ impl Tab {
 
     /// The views a person uses every day, as `asseTabs` in apps/web/src/shell/views.ts.
     pub const TABS: [Tab; 3] = [Tab::Overview, Tab::Kontakte, Tab::Erfolge];
-    /// The views behind "Mehr Ansichten", as `asseMoreViews`.
+    /// The views behind messages::desktop_asse_more_views(), as `asseMoreViews`.
     pub const MORE: [Tab; 2] = [Tab::Produkte, Tab::Hebel];
 }
 
@@ -366,7 +368,7 @@ pub struct Asse {
     pub(super) metric_form: Option<MetricForm>,
     pub(super) expanded_metrics: BTreeSet<String>,
 
-    /// The "Mehr Ansichten" menu under the view switch is open.
+    /// The messages::desktop_asse_more_views() menu under the view switch is open.
     pub(super) more_open: bool,
     /// Heute shows the routines instead of the day's tasks (the web's `/?routinen=true`).
     pub heute_routines: bool,
@@ -962,22 +964,22 @@ impl State {
     ) {
         let caption = match &action {
             Action::AssetCreated { kind, .. } => Some(format!("{} angelegt.", category_label(kind))),
-            Action::AssetUpdated(_) => Some("Änderungen gespeichert.".into()),
-            Action::AssetRated => Some("Bewertung gespeichert.".into()),
+            Action::AssetUpdated(_) => Some(messages::desktop_asse_changes_saved().into()),
+            Action::AssetRated => Some(messages::desktop_asse_rating_saved().into()),
             Action::AssetArchived { kind, .. } => Some(format!("{} archiviert.", category_label(kind))),
-            Action::MetricAdded(_) => Some("Zahl eingetragen.".into()),
-            Action::LinkAdded(_) => Some("Verbindung angelegt.".into()),
-            Action::LinkRemoved => Some("Verbindung entfernt.".into()),
-            Action::WinAdded(_) => Some("Erfolg festgehalten.".into()),
+            Action::MetricAdded(_) => Some(messages::desktop_asse_metric_recorded().into()),
+            Action::LinkAdded(_) => Some(messages::desktop_asse_connection_created().into()),
+            Action::LinkRemoved => Some(messages::desktop_asse_connection_removed().into()),
+            Action::WinAdded(_) => Some(messages::desktop_asse_win_saved().into()),
             Action::WinUpdated(_) => None,
-            Action::WinRemoved { .. } => Some("Erfolg entfernt.".into()),
+            Action::WinRemoved { .. } => Some(messages::desktop_asse_win_removed().into()),
             Action::RoutineSaved(_) => None,
             Action::RoutineToggled => None,
             Action::RoutineRan => None,
-            Action::RoutineRemoved { .. } => Some("Routine entfernt.".into()),
+            Action::RoutineRemoved { .. } => Some(messages::desktop_asse_routine_removed().into()),
         };
         if outcome.suggested {
-            self.notice("Als Vorschlag in der Inbox abgelegt.", false);
+            self.notice(messages::desktop_asse_proposal_filed(), false);
         } else if let Some(undo) = outcome.undo.clone() {
             self.record_undo(undo, caption);
         } else if let Some(caption) = caption {
@@ -1133,7 +1135,7 @@ impl State {
         };
         let title = field.title.text.trim().to_string();
         if title.is_empty() {
-            self.asse.inline_error = Some("Bitte gib einen Namen ein.".into());
+            self.asse.inline_error = Some(messages::desktop_asse_name_required().into());
             return;
         }
         let form = field.rev();
@@ -1272,7 +1274,7 @@ pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| category_label(kind));
     let dot = match status {
-        Some("aktiv" | "läuft" | "automatisiert") => bead(strom(), 7.0),
+        Some("aktiv" | "läuft" | "automatisiert") => bead(strom(), 7.0), // i18n-ignore: stored state key
         Some("eingestellt" | "beendet") => el()
             .size(7.0, 7.0)
             .radius(4.0)
@@ -1302,8 +1304,8 @@ pub(super) fn rating_bars(caption: &str, value: u8) -> El {
     let mut bars = row()
         .gap(3.0)
         .center_y()
-        .label(format!("{caption} {value} von 5"))
-        .help(format!("{caption} {value} von 5"));
+        .label(messages::desktop_asse_rating_out_of_five(caption, value))
+        .help(messages::desktop_asse_rating_out_of_five(caption, value));
     for step in 1..=5u8 {
         bars = bars.child(el().size(7.0, 7.0).radius(2.0).fill(if step <= value {
             text_2()
@@ -1409,7 +1411,7 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
     let wide = win_w >= 1060.0;
     let show_capture = matches!(state.asse.tab, Tab::Overview | Tab::Erfolge);
     let header_action = show_capture.then(|| {
-        primary(state, "asse-capture-win", "Erfolg festhalten", 164.0, |s, tx| {
+        primary(state, "asse-capture-win", messages::desktop_asse_record_win(), 164.0, |s, tx| {
             s.open_win_capture(None, None, tx);
         })
     });
@@ -1429,14 +1431,14 @@ pub fn view(state: &State, _look: Look, cx: &Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(header("Asse", Some(ASSE_META.into()), header_action))
+            .child(header(messages::nav_aces(), Some(asse_meta().into()), header_action))
             .child(col().w_full().pb(14.0).child(tabs))
             .child(super::pages::scroller("asse-scroll").gap(18.0).child(content)),
     )
 }
 
 /// The web's `ViewSwitcher`: the everyday views as segments, the rare ones (Produkte, Hebel)
-/// behind one "Mehr Ansichten" segment at the end. When one of those is open, that segment
+/// behind one messages::desktop_asse_more_views() segment at the end. When one of those is open, that segment
 /// shows its name and is lit, so the person always knows where they are.
 fn view_switch(state: &State) -> El {
     let segment = |tab: Tab, active: bool| {
@@ -1454,10 +1456,10 @@ fn view_switch(state: &State) -> El {
     let toggle = |s: &mut State, _: &mut Tx| s.asse.more_open = !s.asse.more_open;
     let more = match Tab::MORE.into_iter().find(|tab| *tab == state.asse.tab) {
         Some(open) => super::projects::selected_button(
-            ghost("asse-tab-more", open.label(), Some(&icons::MORE), toggle).help("Mehr Ansichten"),
+            ghost("asse-tab-more", open.label(), Some(&icons::MORE), toggle).help(messages::desktop_asse_more_views()),
             true,
         ),
-        None => round("asse-tab-more", "Mehr Ansichten", &icons::MORE, toggle),
+        None => round("asse-tab-more", messages::desktop_asse_more_views(), &icons::MORE, toggle),
     };
     tabs = tabs.child(more);
     if state.asse.more_open {
@@ -1487,18 +1489,18 @@ fn overview_view(state: &State, wide: bool) -> El {
             )
             .child(
                 label(
-                    "Der Überblick konnte nicht geladen werden. Lade die Seite neu.",
+                    messages::desktop_asse_overview_failed(),
                     BODY,
                     glut(),
                 )
                 .wrap(),
             )
-            .child(row().child(ghost("asse-overview-retry", "Erneut versuchen", None, |s, _| {
+            .child(row().child(ghost("asse-overview-retry", messages::desktop_asse_retry(), None, |s, _| {
                 s.load_asse_active();
             })));
         }
         None => {
-            return label("Überblick wird geladen …", BODY, text_2())
+            return label(messages::desktop_asse_overview_loading(), BODY, text_2())
                 .key("asse-overview-loading")
                 .role("status");
         }
@@ -1522,9 +1524,9 @@ fn overview_view(state: &State, wide: bool) -> El {
 
     // Section 1: Wins
     let mut wins_sec = col().key("asse-overview-wins").w_full().gap(12.0).child(heading(
-        "Was schon geklappt hat",
+        messages::desktop_asse_wins_heading(),
         lead.map(|_| {
-            text_link("asse-ov-all-wins", "Alle Erfolge", |s, tx| {
+            text_link("asse-ov-all-wins", messages::desktop_asse_all_wins(), |s, tx| {
                 s.show_asse_tab(Tab::Erfolge, tx);
             })
         }),
@@ -1572,10 +1574,10 @@ fn overview_view(state: &State, wide: bool) -> El {
     } else {
         wins_sec = wins_sec.child(empty_tile(
             "asse-ov-wins-empty",
-            "Halte den ersten Erfolg fest, auf den du später zurückblicken willst.",
+            messages::desktop_asse_empty_wins(),
             Some(ghost(
                 "asse-ov-first-win",
-                "Erfolg festhalten",
+                messages::desktop_asse_record_win(),
                 Some(&icons::PLUS),
                 |s, tx| s.open_win_capture(None, None, tx),
             )),
@@ -1588,18 +1590,18 @@ fn overview_view(state: &State, wide: bool) -> El {
         .w_full()
         .gap(12.0)
         .child(heading(
-            "Was wir gebaut haben",
-            Some(text_link("asse-ov-products", "Produkte", |s, tx| {
+            messages::desktop_asse_product_heading(),
+            Some(text_link("asse-ov-products", messages::labels_tier_products(), |s, tx| {
                 s.show_asse_tab(Tab::Produkte, tx);
             })),
         ));
     if data.products.is_empty() {
         prod_sec = prod_sec.child(empty_tile(
             "asse-ov-products-empty",
-            "Hier stehen deine Produkte und wiederverwendbaren Bausteine.",
+            messages::desktop_asse_products_description(),
             Some(text_link(
                 "asse-ov-first-product",
-                "Erstes Produkt anlegen",
+                messages::desktop_asse_first_product(),
                 |s, tx| s.show_asse_tab(Tab::Produkte, tx),
             )),
         ));
@@ -1699,16 +1701,16 @@ fn overview_view(state: &State, wide: bool) -> El {
         .w_full()
         .gap(12.0)
         .child(heading(
-            "Was regelmäßig läuft",
-            Some(text_link("asse-ov-routines", "Routinen", |s, tx| s.show_heute_routines(tx))),
+            messages::desktop_asse_regular_work_heading(),
+            Some(text_link("asse-ov-routines", messages::desktop_asse_routines(), |s, tx| s.show_heute_routines(tx))),
         ));
     if data.routines.is_empty() {
         routines_sec = routines_sec.child(empty_tile(
             "asse-ov-routines-empty",
-            "Plane eine Aufgabe, die regelmäßig wiederkommen soll.",
+            messages::desktop_asse_routine_empty(),
             Some(text_link(
                 "asse-ov-first-routine",
-                "Routine anlegen",
+                messages::desktop_asse_create_routine(),
                 |s, tx| s.show_heute_routines(tx),
             )),
         ));
@@ -1726,18 +1728,18 @@ fn overview_view(state: &State, wide: bool) -> El {
         .w_full()
         .gap(12.0)
         .child(heading(
-            "Auf wen wir zählen",
-            Some(text_link("asse-ov-contacts", "Kontakte", |s, tx| {
+            messages::desktop_asse_people_heading(),
+            Some(text_link("asse-ov-contacts", messages::desktop_asse_contacts(), |s, tx| {
                 s.show_asse_tab(Tab::Kontakte, tx);
             })),
         ));
     if data.contacts.is_empty() {
         contacts_sec = contacts_sec.child(empty_tile(
             "asse-ov-contacts-empty",
-            "Hier stehen die Leute, mit denen du etwas bewegen kannst.",
+            messages::desktop_asse_contacts_description(),
             Some(text_link(
                 "asse-ov-first-contact",
-                "Kontakt eintragen",
+                messages::desktop_asse_record_contact(),
                 |s, tx| s.show_asse_tab(Tab::Kontakte, tx),
             )),
         ));
@@ -1783,7 +1785,7 @@ fn overview_view(state: &State, wide: bool) -> El {
                     .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
                     .child(initial_badge(&contact.title))
                     .child(info)
-                    .child(rating_bars("Sicherheit", contact.confidence)),
+                    .child(rating_bars(messages::desktop_asse_confidence(), contact.confidence)),
             );
         }
         contacts_sec = contacts_sec.child(ledger);
@@ -1829,19 +1831,19 @@ fn overview_view(state: &State, wide: bool) -> El {
 fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     let (title, create_label, empty_copy) = match kind {
         "produkt" => (
-            "Produkte",
-            "Produkt anlegen",
-            "Hier sammelst du Produkte und Bausteine, die du wieder einsetzen kannst.",
+            messages::labels_tier_products(),
+            messages::desktop_asse_create_product(),
+            messages::desktop_asse_products_intro(),
         ),
         "kontakt" => (
-            "Kontakte",
-            "Kontakt anlegen",
-            "Halte fest, wen du kennst und wobei sie dir helfen können.",
+            messages::desktop_asse_contacts(),
+            messages::desktop_asse_create_contact(),
+            messages::desktop_asse_initial_contact(),
         ),
         _ => (
-            "Hebel",
-            "Hebel anlegen",
-            "Sammle Wege zu mehr Reichweite oder Umsatz. Schätze Wert und Aufwand.",
+            messages::desktop_asse_lever(),
+            messages::desktop_asse_create_lever(),
+            messages::desktop_asse_lever_hint(),
         ),
     };
 
@@ -1877,8 +1879,8 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     input(
                         &inline.title,
                         "asse-inline-title",
-                        &format!("Name für den Eintrag {}", category_label(kind)),
-                        &format!("{} benennen …", category_label(kind)),
+                        &messages::desktop_asse_entry_name_for(category_label(kind)),
+                        &messages::desktop_asse_name_kind(category_label(kind)),
                     )
                     .max_len(crate::text_limits::ASSET_TITLE)
                     .grow(1.0)
@@ -1886,13 +1888,13 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     .on_edit(|s: &mut State| &mut s.asse.inline_add.as_mut().unwrap().title)
                     .on_submit(State::submit_inline_asset),
                 )
-                .child(ghost("asse-inline-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("asse-inline-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
                     s.asse.inline_add = None;
                     s.asse.inline_error = None;
                     tx.blur();
                 }))
                 .child(
-                    primary(state, "asse-inline-submit", "Anlegen", 104.0, State::submit_inline_asset)
+                    primary(state, "asse-inline-submit", messages::desktop_asse_create(), 104.0, State::submit_inline_asset)
                         .disabled(state.pending.is_some()),
                 ),
         );
@@ -1913,7 +1915,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     &state.asse.search,
                     "asse-search",
                     &format!("{title} durchsuchen"),
-                    "Suchen …",
+                    messages::desktop_asse_search(),
                 )
                 .max_len(crate::text_limits::ASSET_QUERY)
                 .on_edit(|s: &mut State| &mut s.asse.search),
@@ -1926,7 +1928,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             .as_deref()
             .map(asset_state_label)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Alle Zustände");
+            .unwrap_or(messages::desktop_asse_all_states());
         filters = filters.child(
             ghost(
                 "asse-filter-status",
@@ -1952,13 +1954,13 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 row()
                     .gap(4.0)
                     .child(super::projects::selected_button(
-                        ghost("asse-view-list", "Liste", None, |s, _| {
+                        ghost("asse-view-list", messages::desktop_asse_list(), None, |s, _| {
                             s.asse.matrix = false;
                         }),
                         !state.asse.matrix,
                     ))
                     .child(super::projects::selected_button(
-                        ghost("asse-view-matrix", "Matrix", None, |s, _| {
+                        ghost("asse-view-matrix", messages::desktop_asse_matrix(), None, |s, _| {
                             s.asse.matrix = true;
                         }),
                         state.asse.matrix,
@@ -1966,7 +1968,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             )
             .child(ghost(
                 "asse-open-routinen",
-                "Routinen",
+                messages::desktop_asse_routines(),
                 Some(&icons::CLOCK),
                 |s, tx| s.show_heute_routines(tx),
             ));
@@ -1981,7 +1983,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             return root
                 .child(
                     label(
-                        "Die Liste konnte nicht geladen werden. Lade die Seite neu.",
+                        messages::desktop_asse_list_failed(),
                         BODY,
                         glut(),
                     )
@@ -1989,13 +1991,13 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                     .role("alert")
                     .wrap(),
                 )
-                .child(row().child(ghost("asse-list-retry", "Erneut versuchen", None, |s, _| {
+                .child(row().child(ghost("asse-list-retry", messages::desktop_asse_retry(), None, |s, _| {
                     s.load_asse_list();
                 })));
         }
         None => {
             return root.child(
-                label("Liste wird geladen …", BODY, text_2())
+                label(messages::desktop_asse_list_loading(), BODY, text_2())
                     .key("asse-list-loading")
                     .role("status"),
             );
@@ -2005,7 +2007,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     let filtered = !state.asse.search.text.trim().is_empty() || state.asse.status_filter.is_some();
     if assets.is_empty() {
         let action = if filtered {
-            Some(ghost("asse-filter-reset", "Filter zurücksetzen", None, |s, _| {
+            Some(ghost("asse-filter-reset", messages::desktop_asse_reset_filters(), None, |s, _| {
                 s.asse.search.clear();
                 s.asse.last_search.clear();
                 s.asse.status_filter = None;
@@ -2027,7 +2029,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
         return root.child(empty_tile(
             "asse-list-empty",
             if filtered {
-                "Zu diesen Filtern gibt es keine Einträge."
+                messages::desktop_asse_filtered_empty()
             } else {
                 empty_copy
             },
@@ -2095,9 +2097,9 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
     };
 
     let state_col_label = if kind == "kontakt" {
-        "Zuletzt gesprochen"
+        messages::desktop_asse_last_spoke()
     } else {
-        "Zustand"
+        messages::desktop_asse_state()
     };
     let head = row()
         .w_full()
@@ -2122,19 +2124,19 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             col()
                 .w(rate_w)
                 .items_start()
-                .child(sort_btn(SortCol::Value, "Wert", "asse-sort-value")),
+                .child(sort_btn(SortCol::Value, messages::desktop_asse_value(), "asse-sort-value")),
         )
         .child(
             col()
                 .w(rate_w)
                 .items_start()
-                .child(sort_btn(SortCol::Effort, "Aufwand", "asse-sort-effort")),
+                .child(sort_btn(SortCol::Effort, messages::desktop_asse_effort(), "asse-sort-effort")),
         )
         .child(
             col()
                 .w(rate_w)
                 .items_start()
-                .child(sort_btn(SortCol::Confidence, "Sicherheit", "asse-sort-confidence")),
+                .child(sort_btn(SortCol::Confidence, messages::desktop_asse_confidence(), "asse-sort-confidence")),
         )
         .child(el().w(16.0));
 
@@ -2156,7 +2158,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
             name_col = name_col.child(label(sub, META, text_2()).wrap());
         }
         if asset.agent_written {
-            name_col = name_col.child(agent_mark("Agent"));
+            name_col = name_col.child(agent_mark(messages::labels_weight_easy_hint()));
         }
         let mut lead = row().grow(1.0).min_w(0.0).gap(10.0).center_y();
         if kind == "kontakt" {
@@ -2169,7 +2171,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .last_contact
                 .as_deref()
                 .map(format_day)
-                .unwrap_or_else(|| "Kein Datum".into());
+                .unwrap_or_else(|| messages::desktop_asse_no_date().into());
             label(txt, META, text_2()).truncate()
         } else {
             asset_label(&asset.kind, asset.status.as_deref())
@@ -2197,13 +2199,13 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
                 .child(lead)
                 .child(col().w(state_w).min_w(state_w).child(state_cell))
-                .child(col().w(rate_w).min_w(rate_w).child(rating_bars("Wert", asset.value)))
-                .child(col().w(rate_w).min_w(rate_w).child(rating_bars("Aufwand", asset.effort)))
+                .child(col().w(rate_w).min_w(rate_w).child(rating_bars(messages::desktop_asse_value(), asset.value)))
+                .child(col().w(rate_w).min_w(rate_w).child(rating_bars(messages::desktop_asse_effort(), asset.effort)))
                 .child(
                     col()
                         .w(rate_w)
                         .min_w(rate_w)
-                        .child(rating_bars("Sicherheit", asset.confidence)),
+                        .child(rating_bars(messages::desktop_asse_confidence(), asset.confidence)),
                 )
                 .child(icon(&icons::CHEVRON, 16.0, text_3())),
         );
@@ -2216,7 +2218,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
         .key("asse-matrix")
         .w_full()
         .gap(5.0)
-        .child(label("Wert", META_STRONG, text_2()));
+        .child(label(messages::desktop_asse_value(), META_STRONG, text_2()));
 
     for value in (1u8..=5).rev() {
         let mut line_row = row()
@@ -2256,7 +2258,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                     row()
                         .key(format!("asse-matrix-item-{}", item.id))
                         .role("button")
-                        .label(format!("{} · Wert {value}, Aufwand {effort}", item.title))
+                        .label(messages::desktop_asse_lever_matrix_label(effort, &item.title, value))
                         .focusable(true)
                         .press_on_return()
                         .w_full()
@@ -2289,7 +2291,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                 let mut btn = row()
                     .key(format!("asse-matrix-cell-{value}-{effort}"))
                     .role("button")
-                    .label(format!("{} Hebel anzeigen", entries.len()))
+                    .label(messages::desktop_asse_show_levers(entries.len()))
                     .a11y_selected(selected)
                     .focusable(true)
                     .press_on_return()
@@ -2311,7 +2313,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         s.asse.matrix_cell = if selected { None } else { Some((value, effort)) };
                     })
                     .children(any_auto.then(|| bead(strom(), 7.0)))
-                    .child(label(format!("{} Hebel", entries.len()), META_STRONG, text_1()));
+                    .child(label(messages::desktop_asse_lever_count(entries.len()), META_STRONG, text_1()));
                 if selected {
                     btn = lit(btn);
                 }
@@ -2333,7 +2335,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
     }
     grid = grid
         .child(x_ticks)
-        .child(row().w_full().justify_center().child(label("Aufwand", META_STRONG, text_2())));
+        .child(row().w_full().justify_center().child(label(messages::desktop_asse_effort(), META_STRONG, text_2())));
 
     let mut frame = tile(col().w_full().padding(18.0).gap(12.0).radius(22.0)).child(grid);
 
@@ -2363,7 +2365,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                 .gap(7.0)
                 .center_y()
                 .child(bead(strom(), 7.0))
-                .child(label("Automatisiert", META, text_2())),
+                .child(label(messages::desktop_asse_automated(), META, text_2())),
         );
     }
     frame
@@ -2429,7 +2431,7 @@ pub fn project_assets_view(state: &State, slug: &str) -> Option<El> {
 
 pub fn task_routine_link(task: &Task) -> Option<El> {
     let routine = task.routine.as_ref()?;
-    let caption = format!("Aus Routine {}", routine.title);
+    let caption = messages::desktop_asse_routine_from(&routine.title);
     Some(
         row()
             .key("task-routine-link")
@@ -2494,32 +2496,32 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
     let (title, options): (&str, Vec<(String, Option<String>)>) = match pick {
         AssePick::ListStatus => {
             let kind = state.asse.tab.kind().unwrap_or("produkt");
-            let mut list = vec![("Alle Zustände".into(), None)];
+            let mut list = vec![(messages::desktop_asse_all_states().into(), None)];
             list.extend(
                 states_for_kind(kind)
                     .iter()
                     .map(|s| (asset_state_label(s).into(), Some((*s).into()))),
             );
-            ("Zustand filtern", list)
+            (messages::desktop_asse_filter_state(), list)
         }
         AssePick::WinFilterKind => {
-            let mut list = vec![("Alle Arten".into(), None)];
+            let mut list = vec![(messages::desktop_asse_all_kinds().into(), None)];
             list.extend(
-                asse::WIN_KINDS
+                asse::win_kinds()
                     .iter()
                     .map(|(k, l)| ((*l).into(), Some((*k).into()))),
             );
-            ("Art des Erfolgs", list)
+            (messages::desktop_asse_win_type(), list)
         }
         AssePick::WinFilterOf => {
-            let mut list = vec![("Alle Asse".into(), None)];
+            let mut list = vec![(messages::desktop_asse_all_aces().into(), None)];
             list.extend(
                 map_nodes
                     .iter()
                     .filter(|n| n.kind != "project" && n.kind != "idea")
                     .map(|n| (n.title.clone(), Some(n.id.clone()))),
             );
-            ("Erfolge nach Ass filtern", list)
+            (messages::desktop_asse_filter_wins_by_ace(), list)
         }
         AssePick::AssetStatus => {
             let kind = state
@@ -2531,10 +2533,10 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                 .iter()
                 .map(|s| (asset_state_label(s).into(), Some((*s).into())))
                 .collect();
-            ("Zustand", list)
+            (messages::desktop_asse_state(), list)
         }
         AssePick::AssetProject => {
-            let mut list = vec![("Ohne Projekt".into(), None)];
+            let mut list = vec![(messages::desktop_asse_no_project().into(), None)];
             if let Some(d) = data {
                 list.extend(
                     d.projects
@@ -2542,7 +2544,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                         .map(|p| (p.name.clone(), Some(p.slug.clone()))),
                 );
             }
-            ("Projekt", list)
+            (messages::labels_field_project(), list)
         }
         AssePick::ConnectFrom => {
             let skip = state
@@ -2561,7 +2563,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                     )
                 })
                 .collect();
-            ("Ausgang wählen", list)
+            (messages::desktop_asse_choose_source(), list)
         }
         AssePick::ConnectTo => {
             let skip = state
@@ -2580,27 +2582,27 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                     )
                 })
                 .collect();
-            ("Ziel wählen", list)
+            (messages::desktop_asse_choose_target(), list)
         }
         AssePick::WinKind => {
-            let list = asse::WIN_KINDS
+            let list = asse::win_kinds()
                 .iter()
                 .map(|(k, l)| ((*l).into(), Some((*k).into())))
                 .collect();
-            ("Art", list)
+            (messages::desktop_asse_type(), list)
         }
         AssePick::WinOf => {
-            let mut list = vec![("Ohne Zuordnung".into(), None)];
+            let mut list = vec![(messages::desktop_asse_no_association().into(), None)];
             list.extend(map_nodes.iter().map(|n| {
                 (
                     format!("{} · {}", n.title, asse::node_kind_label(&n.kind)),
                     Some(n.id.clone()),
                 )
             }));
-            ("Gehört zu", list)
+            (messages::desktop_asse_belongs_to(), list)
         }
         AssePick::WinContact => {
-            let mut list = vec![("Ohne Kontakt".into(), None)];
+            let mut list = vec![(messages::desktop_asse_no_contact().into(), None)];
             list.extend(
                 map_nodes
                     .iter()
@@ -2612,7 +2614,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                         )
                     }),
             );
-            ("Von wem?", list)
+            (messages::desktop_asse_by(), list)
         }
         AssePick::RoutineProject => {
             let list = data
@@ -2623,7 +2625,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                         .collect()
                 })
                 .unwrap_or_default();
-            ("Projekt wählen", list)
+            (messages::desktop_asse_choose_project(), list)
         }
         AssePick::RoutineAssignee => {
             let list = data
@@ -2633,7 +2635,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                         .filter(|a| a.disabled_at.is_none())
                         .map(|a| {
                             let label = if a.agent() {
-                                format!("{} · Agent", a.name)
+                                messages::desktop_asse_agent_name(&a.name)
                             } else {
                                 a.name.clone()
                             };
@@ -2642,18 +2644,18 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                         .collect()
                 })
                 .unwrap_or_default();
-            ("Zuständig", list)
+            (messages::desktop_asse_assignee(), list)
         }
         AssePick::RoutineWeight => (
-            "Gewicht",
+            messages::labels_field_weight(),
             vec![
-                ("Einfach".into(), Some("easy".into())),
-                ("Anspruchsvoll".into(), Some("hard".into())),
-                ("Groß".into(), Some("big".into())),
+                (messages::desktop_asse_easy().into(), Some("easy".into())),
+                (messages::desktop_asse_challenging().into(), Some("hard".into())),
+                (messages::labels_weight_big().into(), Some("big".into())),
             ],
         ),
         AssePick::RoutineLever => {
-            let mut list = vec![("Ohne Hebel".into(), None)];
+            let mut list = vec![(messages::desktop_asse_no_lever().into(), None)];
             for lever in &state.asse.levers {
                 list.push((lever.title.clone(), Some(lever.id.clone())));
             }
@@ -2665,7 +2667,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                     ));
                 }
             }
-            ("Hebel", list)
+            (messages::desktop_asse_lever(), list)
         }
     };
 
@@ -2717,7 +2719,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                 .w_full()
                 .center_y()
                 .child(label(title, TITLE, text_1()).grow(1.0).px(6.0))
-                .child(round("asse-pick-close", "Schließen", &icons::CLOSE, |s, _| {
+                .child(round("asse-pick-close", messages::common_close(), &icons::CLOSE, |s, _| {
                     s.asse.pick = None;
                 })),
         )
@@ -2810,7 +2812,7 @@ pub fn scene_error(state: &mut State) {
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.asse.overview = Some(Err(crate::api::ApiError::local(
-        "Zack ist gerade nicht erreichbar.",
+        messages::desktop_asse_unreachable(),
     )));
 }
 

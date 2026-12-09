@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::asse::*;
 use super::*;
 use crate::api::asse::{AsseEdit, Win, format_day, win_kind_label};
@@ -10,12 +11,12 @@ impl State {
         };
         let sentence = form.sentence.text.trim().to_string();
         if sentence.is_empty() {
-            form.error = Some("Bitte schreib einen Satz zum Erfolg.".into());
+            form.error = Some(messages::desktop_asse_win_description_required().into());
             return;
         }
         let at_text = form.at.text.trim().to_string();
         if !at_text.is_empty() && !super::asse_detail::is_iso_date(&at_text) {
-            form.error = Some("Datum bitte im Format JJJJ-MM-TT eingeben.".into());
+            form.error = Some(messages::desktop_asse_iso_date_required().into());
             return;
         }
         let mut payload = json!({
@@ -90,7 +91,7 @@ pub fn win_card(
     push_sep(&mut byline_parts);
     byline_parts.push(label(format_day(&win.at), META, text_3()));
     if win.agent_written {
-        byline_parts.push(agent_mark("Agent"));
+        byline_parts.push(agent_mark(messages::labels_weight_easy_hint()));
     }
 
     let mut card = tile(
@@ -125,7 +126,7 @@ pub fn win_card(
         let toggle = row()
             .key(format!("asse-win-ev-{}", win.id))
             .role("button")
-            .label("Beleg aus dem Transkript")
+            .label(messages::desktop_asse_transcript_evidence())
             .focusable(true)
             .press_on_return()
             .gap(6.0)
@@ -137,7 +138,7 @@ pub fn win_card(
                 }
             })
             .child(icon(&icons::CHEVRON, 12.0, text_2()))
-            .child(label("Beleg aus dem Transkript", META, text_2()));
+            .child(label(messages::desktop_asse_transcript_evidence(), META, text_2()));
         card = card.child(toggle);
         if open {
             card = card.child(label(ev, META, text_2()).w_full().wrap());
@@ -154,9 +155,9 @@ pub fn wall_view(state: &State, wide: bool) -> El {
         .win_kind_filter
         .as_deref()
         .map(win_kind_label)
-        .unwrap_or("Alle Arten");
+        .unwrap_or(messages::desktop_asse_all_kinds());
     let of_caption = node_title(map, state.asse.win_of_filter.as_deref())
-        .unwrap_or_else(|| "Alle Asse".into());
+        .unwrap_or_else(|| messages::desktop_asse_all_aces().into());
 
     let filters = row()
         .w_full()
@@ -184,26 +185,26 @@ pub fn wall_view(state: &State, wide: bool) -> El {
             return root
                 .child(
                     label(
-                        "Die Erfolge konnten nicht geladen werden. Lade die Seite neu.",
+                        messages::desktop_asse_wins_failed(),
                         BODY,
                         glut(),
                     )
                     .role("alert")
                     .wrap(),
                 )
-                .child(row().child(ghost("asse-wins-retry", "Erneut versuchen", None, |s, _| {
+                .child(row().child(ghost("asse-wins-retry", messages::desktop_asse_retry(), None, |s, _| {
                     s.load_asse_wins();
                 })));
         }
         None => {
-            return root.child(label("Erfolge werden geladen …", BODY, text_2()).role("status"));
+            return root.child(label(messages::desktop_asse_wins_loading(), BODY, text_2()).role("status"));
         }
     };
 
     let has_filter = state.asse.win_kind_filter.is_some() || state.asse.win_of_filter.is_some();
     if wins.is_empty() {
         let action = if has_filter {
-            ghost("asse-wins-reset", "Filter zurücksetzen", None, |s, _| {
+            ghost("asse-wins-reset", messages::desktop_asse_reset_filters(), None, |s, _| {
                 s.asse.win_kind_filter = None;
                 s.asse.win_of_filter = None;
                 s.load_asse_wins();
@@ -211,7 +212,7 @@ pub fn wall_view(state: &State, wide: bool) -> El {
         } else {
             ghost(
                 "asse-wins-first",
-                "Erfolg festhalten",
+                messages::desktop_asse_record_win(),
                 Some(&icons::PLUS),
                 |s, tx| s.open_win_capture(None, None, tx),
             )
@@ -219,9 +220,9 @@ pub fn wall_view(state: &State, wide: bool) -> El {
         return root.child(empty_tile(
             "asse-wins-empty",
             if has_filter {
-                "Zu diesen Filtern gibt es keine Erfolge."
+                messages::desktop_asse_wins_filtered_empty()
             } else {
-                "Hier ist Platz für Kunden, Zusagen und Sätze, die du behalten willst."
+                messages::desktop_asse_win_empty_hint()
             },
             Some(action),
         ));
@@ -241,9 +242,9 @@ pub fn wall_view(state: &State, wide: bool) -> El {
                 round(
                     &format!("asse-win-pin-{}", win.id),
                     if pinned {
-                        "Anheftung lösen"
+                        messages::desktop_asse_unpin_win()
                     } else {
-                        "Erfolg anheften"
+                        messages::desktop_asse_pin_win()
                     },
                     &icons::PIN,
                     move |s, tx| {
@@ -258,7 +259,7 @@ pub fn wall_view(state: &State, wide: bool) -> El {
             )
             .child(ghost(
                 &format!("asse-win-edit-{}", win.id),
-                "Bearbeiten",
+                messages::desktop_asse_edit(),
                 None,
                 move |s, tx| s.open_win_capture(Some(edit_win.clone()), None, tx),
             ));
@@ -295,24 +296,24 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
     };
     let map = state.asse.map.as_ref();
     let title = if form.id.is_some() {
-        "Erfolg bearbeiten"
+        messages::desktop_asse_edit_win()
     } else {
-        "Erfolg festhalten"
+        messages::desktop_asse_record_win()
     };
     let of_label = form
         .of
         .as_deref()
-        .map(|id| node_title(map, Some(id)).unwrap_or_else(|| "Bisherige Zuordnung".into()))
-        .unwrap_or_else(|| "Ohne Zuordnung".into());
+        .map(|id| node_title(map, Some(id)).unwrap_or_else(|| messages::desktop_asse_existing_association().into()))
+        .unwrap_or_else(|| messages::desktop_asse_no_association().into());
     let contact_label = form
         .contact_id
         .as_deref()
         .map(|cid| {
             node_title(map, Some(&format!("asset:{cid}")))
                 .or_else(|| form.contact_fallback.clone())
-                .unwrap_or_else(|| "Bisheriger Kontakt".into())
+                .unwrap_or_else(|| messages::desktop_asse_existing_contact().into())
         })
-        .unwrap_or_else(|| "Ohne Kontakt".into());
+        .unwrap_or_else(|| messages::desktop_asse_no_contact().into());
 
     let mut body = col()
         .w_full()
@@ -321,13 +322,13 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Was hat geklappt?", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_win_description(), META_STRONG, text_2()))
                 .child(
                     input(
                         &form.sentence,
                         "asse-win-sentence",
-                        "Was hat geklappt?",
-                        "Ein Satz, der bleibt",
+                        messages::desktop_asse_win_description(),
+                        messages::desktop_asse_description_heading(),
                     )
                     .max_len(crate::text_limits::WIN_SENTENCE)
                     .on_edit(|s: &mut State| &mut s.asse.win_capture.as_mut().unwrap().sentence)
@@ -338,7 +339,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
             row()
                 .key("asse-win-toggle-details")
                 .role("button")
-                .label("Art, Zuordnung und Datum")
+                .label(messages::desktop_asse_win_details())
                 .focusable(true)
                 .press_on_return()
                 .gap(6.0)
@@ -350,7 +351,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                     }
                 })
                 .child(icon(&icons::CHEVRON, 13.0, text_2()))
-                .child(label("Art, Zuordnung und Datum", META_STRONG, text_2())),
+                .child(label(messages::desktop_asse_win_details(), META_STRONG, text_2())),
         );
 
     if form.show_details {
@@ -365,10 +366,10 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                             .w(0.0)
                             .min_w(0.0)
                             .gap(4.0)
-                            .child(label("Art", META_STRONG, text_2()))
+                            .child(label(messages::desktop_asse_type(), META_STRONG, text_2()))
                             .child(select_field(
                                 "asse-win-kind",
-                                "Art",
+                                messages::desktop_asse_type(),
                                 win_kind_label(&form.kind),
                                 AssePick::WinKind,
                             )),
@@ -379,9 +380,9 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                             .w(0.0)
                             .min_w(0.0)
                             .gap(4.0)
-                            .child(label("Datum", META_STRONG, text_2()))
+                            .child(label(messages::desktop_asse_date(), META_STRONG, text_2()))
                             .child(
-                                input(&form.at, "asse-win-date", "Datum", "JJJJ-MM-TT")
+                                input(&form.at, "asse-win-date", messages::desktop_asse_date(), messages::desktop_asse_iso_date())
                                     .max_len(10)
                                     .on_edit(|s: &mut State| {
                                         &mut s.asse.win_capture.as_mut().unwrap().at
@@ -399,10 +400,10 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                             .w(0.0)
                             .min_w(0.0)
                             .gap(4.0)
-                            .child(label("Gehört zu", META_STRONG, text_2()))
+                            .child(label(messages::desktop_asse_belongs_to(), META_STRONG, text_2()))
                             .child(select_field(
                                 "asse-win-of",
-                                "Gehört zu",
+                                messages::desktop_asse_belongs_to(),
                                 &of_label,
                                 AssePick::WinOf,
                             )),
@@ -413,10 +414,10 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                             .w(0.0)
                             .min_w(0.0)
                             .gap(4.0)
-                            .child(label("Von wem?", META_STRONG, text_2()))
+                            .child(label(messages::desktop_asse_by(), META_STRONG, text_2()))
                             .child(select_field(
                                 "asse-win-contact",
-                                "Von wem?",
+                                messages::desktop_asse_by(),
                                 &contact_label,
                                 AssePick::WinContact,
                             )),
@@ -434,7 +435,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
             row()
                 .key("asse-win-remove")
                 .role("button")
-                .label("Entfernen")
+                .label(messages::desktop_asse_remove())
                 .focusable(true)
                 .press_on_return()
                 .h(36.0)
@@ -453,16 +454,16 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                         tx,
                     );
                 })
-                .child(label("Entfernen", META_STRONG, glut())),
+                .child(label(messages::desktop_asse_remove(), META_STRONG, glut())),
         );
     }
     actions = actions
         .child(el().grow(1.0))
-        .child(ghost("asse-win-cancel", "Abbrechen", None, |s, tx| {
+        .child(ghost("asse-win-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
             s.close_win_capture(tx);
         }))
         .child(
-            primary(state, "asse-win-save", "Speichern", 112.0, State::save_win_form)
+            primary(state, "asse-win-save", messages::settings_save(), 112.0, State::save_win_form)
                 .disabled(state.pending.is_some()),
         );
 
@@ -484,7 +485,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .w_full()
                 .center_y()
                 .child(label(title, PANEL, text_1()).grow(1.0))
-                .child(round("asse-win-close", "Schließen", &icons::CLOSE, State::close_win_capture)),
+                .child(round("asse-win-close", messages::common_close(), &icons::CLOSE, State::close_win_capture)),
         )
         .child(body)
         .child(actions),
