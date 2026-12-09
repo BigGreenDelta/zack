@@ -1,3 +1,4 @@
+import type { HookState } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -9,10 +10,11 @@ import {
   RemoteError,
   refreshManifest,
 } from "./client.ts";
-import { detectHarnesses } from "./connect.ts";
+import { detectHarnesses, reportHooks } from "./connect.ts";
 import { inspectConnection } from "./connect-install.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
+import type { Harness } from "./hook-events.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
@@ -27,12 +29,18 @@ export async function doctor() {
   }[] = [];
   let exit = 0;
   let actor: unknown = null;
+  const hooks: Partial<Record<Harness, HookState | undefined>> = {};
   const add = (name: string, detail: string, code = 0, fix?: string) => {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
   try {
-    checks.push(...(await inspectConnection(await detectHarnesses())));
+    for (const { hooks: state, ...row } of await inspectConnection(
+      await detectHarnesses(),
+    )) {
+      checks.push(row);
+      hooks[row.name] = state;
+    }
   } catch {
     checks.push({
       name: "connected harnesses",
@@ -182,6 +190,7 @@ export async function doctor() {
       "token",
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
+    await reportHooks(credentials, actor, hooks);
   } catch (error) {
     const auth =
       error instanceof RemoteError &&

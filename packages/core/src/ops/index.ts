@@ -236,7 +236,8 @@ export async function invokeOpWithEvents(
     if (ctx.readonly && operation.kind !== "read")
       throw new OpError("forbidden", "Only read operations are available.");
   };
-  // Disconnecting itself or declaring what it can do needs no access level.
+  // Disconnecting itself or declaring what it can do (and whether its
+  // hooks run) needs no access level.
   const own = input as Record<string, unknown> | null;
   const aboutItself =
     !!ctx.connectionId &&
@@ -244,7 +245,7 @@ export async function invokeOpWithEvents(
     (name === "connection.revoke" ||
       (name === "connection.update" &&
         Object.keys(own).every(
-          (key) => key === "id" || key === "capabilities",
+          (key) => key === "id" || key === "capabilities" || key === "hooks",
         )));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {
