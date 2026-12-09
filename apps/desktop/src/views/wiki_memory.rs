@@ -7,7 +7,7 @@
 use crate::i18n::messages;
 use super::*;
 use crate::wiki::Page;
-use crate::wiki::memory::{self, Batch, ENTRY_KINDS, Memory, View};
+use crate::wiki::memory::{self, Batch, Memory, View};
 
 // ── Small pieces ─────────────────────────────────────────────────────────────────────────────
 
@@ -653,7 +653,7 @@ pub fn bottom(state: &State, page: &Page) -> El {
 
 fn entry_form(form: &memory::EntryForm) -> El {
     let mut kinds = row().key("wiki-entry-kind").label(messages::desktop_wiki_memory_entry_type()).gap(4.0).flex_wrap();
-    for (index, (_, caption)) in ENTRY_KINDS.iter().enumerate() {
+    for (index, (_, caption)) in memory::entry_kinds().iter().enumerate() {
         let selected = form.kind == index;
         let mut face = row()
             .key(format!("wiki-entry-kind-{index}"))

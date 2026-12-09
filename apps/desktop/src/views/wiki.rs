@@ -1000,7 +1000,7 @@ fn status(page: &Page) -> El {
                         s.wiki_save(tx);
                     }),
             ),
-        Status::Refused(why) => label(why, META, glut()).wrap().max_w(520.0).key("wiki-status"),
+        Status::Refused(why) => label(why.message(), META, glut()).wrap().max_w(520.0).key("wiki-status"),
         Status::Saving | Status::Dirty => label(messages::settings_saving(), META, text_2()).key("wiki-status"),
         Status::Saved => label(messages::desktop_wiki_saved(), META, text_2()).key("wiki-status"),
         Status::Idle | Status::Conflict => el(),

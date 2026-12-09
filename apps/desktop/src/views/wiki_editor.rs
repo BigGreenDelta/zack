@@ -1852,7 +1852,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> O
         let mut entry = row()
             .key(format!("wiki-slash-{index}"))
             .role("option")
-            .label(item.title)
+            .label((item.title)())
             .a11y_selected(index == slash.selected)
             .w_full()
             .h(34.0)
@@ -1863,7 +1863,7 @@ fn slash_menu(page: &Page, look: Look, cx: &Cx<State>, reading_left_x: f32) -> O
             .hover_fill(fill_1())
             .on_press_tx(move |s: &mut State, tx| s.wiki_block(block, tx))
             .child(el().size(24.0, 24.0).radius(7.0).center().fill(fill_2()).child(icon(block_icon(block), 14.0, text_1())))
-            .child(label(item.title, META, text_1()).grow(1.0).truncate().min_w(0.0))
+            .child(label((item.title)(), META, text_1()).grow(1.0).truncate().min_w(0.0))
             .children((!item.hint.is_empty()).then(|| label(item.hint, KEY, text_3())));
         if index == slash.selected {
             entry = lit(entry);

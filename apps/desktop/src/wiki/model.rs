@@ -14,7 +14,7 @@ pub struct DocItem {
     pub title: String,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// The project's slug, `None` for "Allgemein".
+    /// The project's slug, `None` for messages::desktop_wiki_core_general().
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -151,13 +151,13 @@ pub struct Node {
 
 #[derive(Clone, Debug)]
 pub struct Section {
-    /// The project's slug, `None` for "Allgemein".
+    /// The project's slug, `None` for messages::desktop_wiki_core_general().
     pub project: Option<String>,
     pub label: String,
     pub nodes: Vec<Node>,
 }
 
-/// Documents grouped by project ("Allgemein" first, then the projects in their order), each a
+/// Documents grouped by project (messages::desktop_wiki_core_general() first, then the projects in their order), each a
 /// tree in server order. Children of archived or missing parents sit at the top of their group.
 pub fn sections(docs: &[DocItem], projects: &[(String, String)]) -> Vec<Section> {
     fn build(id: &str, docs: &[DocItem], seen: &mut HashSet<String>) -> Vec<Node> {
@@ -195,7 +195,7 @@ pub fn sections(docs: &[DocItem], projects: &[(String, String)]) -> Vec<Section>
     };
     let mut out = Vec::new();
     if let Some(nodes) = take(&None) {
-        out.push(Section { project: None, label: "Allgemein".into(), nodes });
+        out.push(Section { project: None, label: messages::desktop_wiki_core_general().into(), nodes });
     }
     for (slug, name) in projects {
         if let Some(nodes) = take(&Some(slug.clone())) {
@@ -536,7 +536,7 @@ mod tests {
     fn groups_by_project_and_nests_children_orphans_on_top() {
         let docs = [doc("a", None, None, 0), doc("b", Some("a"), None, 0), doc("c", Some("gone"), None, 0), doc("d", None, Some("moorfalter"), 0)];
         let sections = sections(&docs, &[("moorfalter".into(), "Moorfalter".into())]);
-        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Allgemein", "Moorfalter"]);
+        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), [messages::desktop_wiki_core_general(), "Moorfalter"]);
         assert_eq!(sections[0].nodes.iter().map(|n| n.doc.slug.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         let collapsed: HashSet<String> = ["a".to_string()].into();
         let rows = visible_rows(&sections, &collapsed);
