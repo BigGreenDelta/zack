@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
 import { errorText, op, opKey } from "../lib/api";
@@ -7,7 +8,7 @@ import { shellQueries, useMe } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
-import { IconLogout } from "../ui/icons";
+import { IconChevron, IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
 import { PushSettings } from "./PushSettings";
@@ -190,6 +191,30 @@ function SettingsForm({ close }: { close: () => void }) {
       </section>
 
       <PushSettings />
+
+      {me.role === "owner" && (
+        <section aria-labelledby="workspace" className="flex flex-col gap-1">
+          <h3
+            id="workspace"
+            className="pb-1 text-eyebrow font-semibold text-text-3"
+          >
+            Workspace
+          </h3>
+          <Link
+            to="/meetings"
+            onClick={close}
+            className="flex min-h-12 items-center justify-between gap-4 rounded-control text-body"
+          >
+            <span>
+              <span className="block font-medium text-text">Meetings</span>
+              <span className="block text-meta text-text-2">
+                Google Meet und Slack-Huddles verbinden, Regeln.
+              </span>
+            </span>
+            <IconChevron className="shrink-0 text-text-2" />
+          </Link>
+        </section>
+      )}
 
       <div className="flex items-center justify-between border-t border-line pt-4">
         <span className="min-w-0 truncate text-meta text-text-3">
