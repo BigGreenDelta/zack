@@ -9,7 +9,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { useTimeWrite } from "./actions";
-import { dayLabel, decimal, money } from "./model";
+import { dayLabel, decimal, decimalInput, money } from "./model";
 import { useDownload } from "./Report";
 
 /**
@@ -292,6 +292,7 @@ function Rate({
   from: string;
   to: string;
 }) {
+  const language = useLanguage();
   const t = useT();
   const { write, busy } = useTimeWrite();
   const [text, setText] = useState("");
@@ -326,7 +327,7 @@ function Rate({
         id={id}
         inputMode="decimal"
         value={text}
-        placeholder="95,00"
+        placeholder={decimalInput(95, language)}
         onChange={(event) => setText(event.target.value)}
         className="max-w-[120px]"
       />

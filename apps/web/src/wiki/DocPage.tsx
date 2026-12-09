@@ -511,19 +511,19 @@ function DocView({
         const hits = await op("search", { query: q, limit: 5 }).catch(
           () => null,
         );
-        tasks = (hits?.tasks ?? []).map((t) =>
+        tasks = (hits?.tasks ?? []).map((task) =>
           linkItem(
-            `task-${t.num}`,
+            `task-${task.num}`,
             t("webWiki.tasksGroup"),
-            `Z-${t.num} ${t.title}`,
-            `/?t=${t.num}`,
+            `Z-${task.num} ${task.title}`,
+            `/?t=${task.num}`,
             "☐",
           ),
         );
         found = (hits?.projects ?? []).map((p) =>
           linkItem(
             `project-${p.slug}`,
-            t("webWiki.projectsGroup"),
+            t("nav.projects"),
             p.name,
             `/projekte/${p.slug}`,
             "▦",
@@ -535,7 +535,7 @@ function DocView({
           .map((p) =>
             linkItem(
               `project-${p.slug}`,
-              t("webWiki.projectsGroup"),
+              t("nav.projects"),
               p.name,
               `/projekte/${p.slug}`,
               "▦",

@@ -197,10 +197,6 @@ export function useDownload() {
   };
   return { prepare, busy };
 }
-const personName = (person: { name: string; signedIn: boolean }) =>
-  person.signedIn
-    ? person.name
-    : `${person.name} ${t("webTime.notSignedInSuffix")}`;
 type Drill = { row: ReportRow; path: ReportRow[] };
 export function ReportView({ today }: { today: string }) {
   const t = useT();
@@ -310,7 +306,9 @@ export function ReportView({ today }: { today: string }) {
                 ["", t("webTime.allPeople")],
                 ...humans.map((item): [string, string] => [
                   item.handle,
-                  personName(item),
+                  item.signedIn
+                    ? item.name
+                    : `${item.name} ${t("webTime.notSignedInSuffix")}`,
                 ]),
               ]}
             />
