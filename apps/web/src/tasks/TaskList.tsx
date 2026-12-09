@@ -14,10 +14,13 @@ import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask, useShell } from "../shell/shell-state";
 import { EmptyState } from "../ui/EmptyState";
 import type { MenuEntry } from "../ui/Menu";
+import { useMediaQuery } from "../ui/media";
 import { useTaskActions } from "./actions";
 import type { Side, TaskCard } from "./model";
+import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
+import { bindTaskDrag, useDraggingTask } from "./task-drag";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -71,7 +74,9 @@ type Ghost = { task: TaskCard; section: string; index: number };
  * A keyboard-driven task list: J/K or arrows select, Enter opens, and the
  * single-key actions (X S B A P #) act on the selected row with optimistic
  * updates. Long lists are virtualized. Only one list per page should own the
- * keyboard (`keyboard`, default true).
+ * keyboard (`keyboard`, default true); with the task panel open, J/K step to
+ * the next task in the panel. Every row is a drag source (`task-drag`): onto
+ * Heute, Backlog, Pinnwand or a project in the rail, or a target on the page.
  */
 export function TaskList({
   sections,
@@ -83,9 +88,8 @@ export function TaskList({
   footer,
   rowActions,
   rowMenuItem,
-  rowRef,
+  drag = {},
   placeholder,
-  dragNum,
   selectNum,
   onSelectionFocused,
   onMoveSide,
@@ -101,12 +105,14 @@ export function TaskList({
   /** Extra controls per row (see `TaskRow` `actions`). */
   rowActions?: (task: TaskCard) => ReactNode;
   rowMenuItem?: (task: TaskCard) => MenuEntry | undefined;
-  rowRef?: (
-    task: TaskCard,
-    element: HTMLDivElement,
-  ) => (() => void) | undefined;
+  /**
+   * Rows are mouse drag sources unless `false`; touch on a row is swipe and
+   * the long-press menu. `hideSource` leaves a gap where the page shows a
+   * placeholder; a phone-width window drags only when the page has targets
+   * of its own (`phone`), since the rail is not on screen there.
+   */
+  drag?: false | { hideSource?: boolean; phone?: boolean };
   placeholder?: { num: number; height: number };
-  dragNum?: number;
   /** Focus this task, or the remembered selection when null. */
   selectNum?: number | null;
   onSelectionFocused?: (num?: number) => void;
@@ -123,6 +129,10 @@ export function TaskList({
   const [selectedNum, setSelectedNum] = useState<number | null>(null);
   const navigationFocus = useRef<number | undefined>(undefined);
   const lastIndex = useRef(0);
+  const held = useDraggingTask();
+  const phone = useMediaQuery("(width < 48rem)");
+  const rowDrag =
+    drag && me.kind === "human" && (!phone || drag.phone) ? drag : undefined;
 
   const items = useMemo(() => flatten(sections, ghosts), [sections, ghosts]);
   const taskItems = useMemo(
@@ -174,7 +184,7 @@ export function TaskList({
       : selectNum;
   const focusNum =
     requestedNum ?? (keyboard && onMoveSide ? selectedNum : null);
-  const pinned = [dragNum, focusNum]
+  const pinned = [held?.task.num, focusNum]
     .filter((num) => num != null)
     .map((num) =>
       items.findIndex((item) => item.type === "task" && item.task.num === num),
@@ -257,6 +267,18 @@ export function TaskList({
       : next.task.num;
     if (navigationFocus.current !== undefined) reveal(next.task.num);
   };
+  const order = useMemo(
+    () =>
+      taskItems.flatMap((item) => (item.type === "task" ? item.task.num : [])),
+    [taskItems],
+  );
+  usePanelStep(order, {
+    enabled: keyboard,
+    onStep: (num) => {
+      setSelectedNum(num);
+      reveal(num);
+    },
+  });
 
   const onOpen = useCallback(
     (task: TaskCard) => {
@@ -357,12 +379,17 @@ export function TaskList({
     );
 
   const dragRef = (item: Item) =>
-    rowRef &&
+    rowDrag &&
     item.type === "task" &&
     !item.leaving &&
     item.task.num !== placeholder?.num
       ? (element: HTMLDivElement | null) =>
-          element ? rowRef(item.task, element) : undefined
+          element
+            ? bindTaskDrag(element, item.task, {
+                hideSource: rowDrag.hideSource,
+                touch: false,
+              })
+            : undefined
       : undefined;
 
   const render = (item: Item) =>

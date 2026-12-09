@@ -232,7 +232,7 @@ function ProductTaskSides({
   const newestFirst =
     filters.ordnung === "geaendert" ||
     (filters.status === "done" && filters.ordnung !== "faellig");
-  const editable = (task: TaskCard) =>
+  const editable = (task: Pick<TaskCard, "status" | "project">) =>
     me.kind === "human" &&
     task.status !== "trash" &&
     task.project !== null &&
@@ -250,8 +250,9 @@ function ProductTaskSides({
       setSelection(focusRow ? { side: original, num } : undefined);
       toast.error(t("projectTaskSide.moveFailed"));
     });
+    return saving;
   };
-  const drag = useTaskSideDrag(move);
+  const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
   const moving = tasks.find((task) => task.num === drag.preview?.num);
   const placeholder =
     moving && (moving.side ?? "produkt") !== drag.preview?.target
@@ -287,7 +288,7 @@ function ProductTaskSides({
         {sides.map((side) => (
           <button
             key={side}
-            ref={side === "sales" ? drag.salesTab : drag.productTab}
+            ref={side === "sales" ? drag.bind.salesTab : drag.bind.productTab}
             id={`${tabId}-${side}`}
             type="button"
             role="tab"
@@ -349,7 +350,7 @@ function ProductTaskSides({
             <section
               key={side}
               id={`${tabId}-panel-${side}`}
-              ref={side === "sales" ? drag.sales : drag.product}
+              ref={side === "sales" ? drag.bind.sales : drag.bind.product}
               data-project-side={side}
               role={narrow ? "tabpanel" : undefined}
               aria-labelledby={narrow ? `${tabId}-${side}` : undefined}
@@ -412,11 +413,7 @@ function ProductTaskSides({
                   onMoveSide={(task, destination) =>
                     move(task.num, destination, true)
                   }
-                  rowRef={(task, element) =>
-                    editable(task) && !pending
-                      ? drag.bindRow(task, element)
-                      : undefined
-                  }
+                  drag={{ hideSource: true, phone: true }}
                   rowMenuItem={(task) => {
                     if (!editable(task)) return;
                     const destination = otherSide(task.side);
@@ -436,7 +433,6 @@ function ProductTaskSides({
                       },
                     };
                   }}
-                  dragNum={drag.preview?.num}
                   placeholder={previewTask ? placeholder : undefined}
                   empty={
                     <span className="text-text-3">
