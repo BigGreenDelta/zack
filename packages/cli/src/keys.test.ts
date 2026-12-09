@@ -214,6 +214,35 @@ it("writes --file completely with mode 600 or not at all", async () => {
       ),
     ).rejects.toThrow("No grant");
     expect((await readdir(dir)).sort()).toEqual(["key.txt"]);
+    // A whole collection is refused before any value is fetched.
+    const asked: string[] = [];
+    await expect(
+      runKey(
+        async (name) => {
+          asked.push(name);
+          return (
+            name === "key.list"
+              ? [{ collection: "praxis" }]
+              : { values: { A: "1", B: "2" } }
+          ) as never;
+        },
+        ["praxis"],
+        [],
+        join(dir, "praxis.txt"),
+      ),
+    ).rejects.toThrow("Name one as praxis/NAME");
+    expect(asked).toEqual(["key.list"]);
+    // An alias that turned out to hold more than one value writes nothing.
+    await expect(
+      runKey(
+        async (name) =>
+          (name === "key.list" ? [] : { values: { A: "1", B: "2" } }) as never,
+        ["sprache"],
+        [],
+        join(dir, "two.txt"),
+      ),
+    ).rejects.toThrow("--file writes one");
+    expect((await readdir(dir)).sort()).toEqual(["key.txt"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

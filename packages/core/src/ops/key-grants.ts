@@ -2,7 +2,7 @@ import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { actor, agentRun, keyBundle, keyLease } from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
 import type { RunContext } from "./define.ts";
-import { standing } from "./key-bundles.ts";
+import { collectionOf, keyRef, series, standing } from "./key-bundles.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
@@ -37,6 +37,14 @@ export async function activeGrants(ctx: RunContext) {
     .orderBy(desc(keyLease.createdAt));
   return { grants, mode, person };
 }
+/** The refusal for a bare name two granted collections have. */
+export function granted(name: string, collections: string[]) {
+  const all = [...new Set(collections)].sort();
+  return `${name} is granted in ${series(all)}. Name one: ${series(
+    all.map((c) => `${c}/${name}`),
+    "or",
+  )}.`;
+}
 export async function approvedKey(
   ctx: RunContext,
   active: Awaited<ReturnType<typeof activeGrants>>,
@@ -53,7 +61,12 @@ export async function approvedKey(
   );
   if (!hits.length) await explainMissing(ctx, inputName, machine, bundleId);
   if (new Set(hits.map((h) => h.bundle.id)).size > 1)
-    validation("Use a unique service alias.");
+    validation(
+      granted(
+        inputName,
+        hits.map((h) => collectionOf(h.bundle)),
+      ),
+    );
   const { bundle, lease } = hits[0];
   const name = bundle.aliases[inputName] ?? inputName;
   if (
@@ -109,43 +122,49 @@ async function explainMissing(
   const hit = rows.find(({ lease, bundle }) =>
     lease.requested.includes(bundle.aliases[inputName] ?? inputName),
   );
-  const ask = `Request it with key.request ${inputName}, a reason and minutes.`;
+  // With its collection when known: two projects may share the name.
+  const known =
+    hit?.bundle ??
+    (bundleId
+      ? await ctx.db.query.keyBundle.findFirst({
+          where: eq(keyBundle.id, bundleId),
+        })
+      : undefined);
+  const shown = known
+    ? keyRef(known, known.aliases[inputName] ?? inputName)
+    : inputName;
+  const ask = `Request it with key.request ${shown}, a reason and minutes.`;
   if (!hit) {
-    if (ctx.actor.kind === "human" && bundleId) {
-      const bundle = await ctx.db.query.keyBundle.findFirst({
-        where: eq(keyBundle.id, bundleId),
+    if (ctx.actor.kind === "human" && known) {
+      const owner = await ctx.db.query.actor.findFirst({
+        where: eq(actor.id, known.ownerId),
       });
-      const owner =
-        bundle &&
-        (await ctx.db.query.actor.findFirst({
-          where: eq(actor.id, bundle.ownerId),
-        }));
       forbidden(
-        `You have no access to ${inputName}. Ask @${owner?.handle ?? "the owner"} to grant it, or ${ask[0].toLowerCase()}${ask.slice(1)}`,
+        `You have no access to ${shown}. Ask @${owner?.handle ?? "the owner"} to grant it, or ${ask[0].toLowerCase()}${ask.slice(1)}`,
       );
     }
-    conflict(`No grant for ${inputName} yet. ${ask}`);
+    conflict(`No grant for ${shown}. ${ask}`);
   }
   const { lease, bundle } = hit;
   const name = bundle.aliases[inputName] ?? inputName;
-  if (lease.revokedAt) conflict(`The grant for ${name} was ended. ${ask}`);
+  if (lease.revokedAt) conflict(`The grant for ${shown} was ended. ${ask}`);
   if (lease.stage === "person" || lease.stage === "owner")
     conflict(
-      `${name} still waits for approval. Check key.status ${lease.batchId}.`,
+      `${shown} still waits for approval. Check key.status ${lease.batchId}.`,
     );
   if (lease.stage === "refused" || !lease.selected.includes(name))
     conflict(
-      `${name} was refused${lease.context.note ? ` with this note: ${lease.context.note}` : ""}. Tell your person before you ask again.`,
+      `${shown} was refused${lease.context.note ? ` with this note: ${lease.context.note}` : ""}. Tell your person before you ask again.`,
     );
   if (lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now)
-    conflict(`The grant for ${name} expired at ${lease.expiresAt}. ${ask}`);
+    conflict(`The grant for ${shown} expired at ${lease.expiresAt}. ${ask}`);
   if (lease.revision !== bundle.revision)
     conflict(
-      `The grant for ${name} ended because its access or values changed. ${ask}`,
+      `The grant for ${shown} ended because its access or values changed. ${ask}`,
     );
   if (lease.machine && lease.machine !== machine)
     conflict(
-      `${name} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,
+      `${shown} was approved for machine ${lease.machine}. Run it there, or request it again from this machine.`,
     );
-  conflict(`The grant for ${name} is no longer valid. ${ask}`);
+  conflict(`The grant for ${shown} is no longer valid. ${ask}`);
 }

@@ -12,7 +12,9 @@ import { defineOp, type RunContext } from "./define.ts";
 import { recordId, slug } from "./fields.ts";
 import {
   bundleOps,
+  collectionOf,
   isPersonal,
+  keyRef,
   personOf,
   standing,
   visibleBundle,
@@ -30,10 +32,11 @@ const leases = defineOp({
   summary: "List visible requests, decisions, time limits and fetched names.",
   input: z.strictObject({ bundle: slug.optional() }),
   async handler(ctx, i) {
-    return ctx.db
+    const rows = await ctx.db
       .select({
         lease: keyLease,
         bundle: keyBundle.name,
+        owner: keyBundle.ownerId,
         rotationUrl: keyBundle.rotationUrl,
       })
       .from(keyLease)
@@ -52,6 +55,16 @@ const leases = defineOp({
         ),
       )
       .orderBy(desc(keyLease.createdAt));
+    // Each grant with its collection and its keys as collection/NAME.
+    return rows.map(({ owner, ...row }) => {
+      const of = { name: row.bundle, ownerId: owner };
+      return {
+        ...row,
+        collection: collectionOf(of),
+        keys: row.lease.selected.map((n) => keyRef(of, n)),
+        fetched: row.lease.fetched.map((n) => keyRef(of, n)),
+      };
+    });
   },
 });
 const end = defineOp({
@@ -85,7 +98,10 @@ const end = defineOp({
       });
       await rotationReminder(ctx, b, row, ctx.actor.id);
     }
-    return { rotate: row.fetched, rotationUrl: b.rotationUrl };
+    return {
+      rotate: row.fetched.map((n) => keyRef(b, n)),
+      rotationUrl: b.rotationUrl,
+    };
   },
 });
 export async function expireKeyLeases(ctx: RunContext) {

@@ -23,6 +23,76 @@ export const isPersonal = (b: Pick<Bundle, "name" | "ownerId">) =>
 /** A personal bundle is its person's: others see neither it nor its names. */
 export const visibleBundle = (ctx: RunContext, b: Bundle) =>
   !isPersonal(b) || b.ownerId === personOf(ctx.actor);
+/**
+ * One bundle is one collection, usually one project's environment. A name
+ * is unique within its collection, so the same DATABASE_URL can live in
+ * several. A collection appears in references as its name, or as
+ * `personal` for your own personal one.
+ */
+export const collectionOf = (b: Pick<Bundle, "name" | "ownerId">) =>
+  isPersonal(b) ? "personal" : b.name;
+/** The reference that names exactly one key: `praxis/DATABASE_URL`. */
+export const keyRef = (b: Pick<Bundle, "name" | "ownerId">, name: string) =>
+  `${collectionOf(b)}/${name}`;
+/** "a, b and c" (or "a, b or c") for refusals that name collections. */
+export const series = (items: string[], last = "and") =>
+  items.length < 2
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} ${last} ${items.at(-1)}`;
+/** `praxis/DATABASE_URL` → collection and name; `DATABASE_URL` → name only. */
+export function splitRef(ref: string) {
+  const at = ref.indexOf("/");
+  return at < 0
+    ? { collection: undefined, name: ref }
+    : { collection: ref.slice(0, at), name: ref.slice(at + 1) };
+}
+/** A collection reference matches its name, or `personal` for your own. */
+export const isCollection = (b: Bundle, collection: string) =>
+  b.name === collection || (collection === "personal" && isPersonal(b));
+/**
+ * What a reference asks for among the given collections: one key
+ * (`praxis/DATABASE_URL`, a bare `DATABASE_URL`, a service alias) or a
+ * whole collection (`praxis`). A bare name or alias must be unique among
+ * them; otherwise the refusal names every collection that has it.
+ */
+export function resolveRef(catalog: Bundle[], ref: string) {
+  const { collection, name } = splitRef(ref);
+  if (collection !== undefined) {
+    const b = catalog.find((c) => isCollection(c, collection));
+    if (!b)
+      validation(
+        `Collection ${collection} not found. See the collections with key.list.`,
+      );
+    const key = b.variables.includes(name) ? name : b.aliases[name];
+    if (!name || !key) validation(`${collection} has no key ${name}.`);
+    return { bundle: b, names: [key] };
+  }
+  const hits = catalog.filter(
+    (b) =>
+      b.variables.includes(name) ||
+      Object.hasOwn(b.aliases, name) ||
+      isCollection(b, name),
+  );
+  if (hits.length > 1)
+    validation(
+      `${name} is in ${series(hits.map(collectionOf))}. Name one: ${series(
+        hits.map((b) =>
+          isCollection(b, name) ? collectionOf(b) : keyRef(b, name),
+        ),
+        "or",
+      )}.`,
+    );
+  const b = hits[0];
+  if (!b) validation(`Unknown key ${name}. See the collections with key.list.`);
+  return {
+    bundle: b,
+    names: b.variables.includes(name)
+      ? [name]
+      : Object.hasOwn(b.aliases, name)
+        ? [b.aliases[name]]
+        : b.variables,
+  };
+}
 
 export async function bundleByName(
   ctx: RunContext,
@@ -147,7 +217,8 @@ const archive = defineOp({
 const list = defineOp({
   name: "key.list",
   kind: "read",
-  summary: "List bundle metadata, owners and standing access.",
+  summary:
+    "List collections (one per project; personal is yours): keys, owners, standing access.",
   input: z.strictObject({ archived: z.boolean().default(false) }),
   async handler(ctx, { archived }) {
     const rows = await ctx.db
@@ -164,6 +235,7 @@ const list = defineOp({
       people.find((p) => p.id === id)?.handle ?? "removed person";
     return visible.map(({ standing, groups: ids, rules: _rules, ...b }) => ({
       ...b,
+      collection: collectionOf(b),
       personal: isPersonal(b),
       owner: handle(b.ownerId),
       // Who has standing access, in words; agents still ask every time.
@@ -389,7 +461,7 @@ const revoke = defineOp({
           ...leases.flatMap((l) => l.fetched),
           ...reveals.flatMap((r) => r.names),
         ]),
-      ],
+      ].map((n) => keyRef(bundle, n)),
       rotationUrl: bundle.rotationUrl,
     };
   },

@@ -13,10 +13,14 @@ import { defineOp, type RunContext } from "./define.ts";
 import { slug } from "./fields.ts";
 import {
   bundleByName,
+  collectionOf,
+  keyRef,
   personalName,
   personOf,
+  resolveRef,
+  series,
+  splitRef,
   standing,
-  storedVariable,
   variable,
   visibleBundle,
 } from "./key-bundles.ts";
@@ -30,7 +34,21 @@ import { requestText } from "./request-text.ts";
 type Bundle = typeof keyBundle.$inferSelect;
 type Version = typeof keyVersion.$inferSelect;
 const entry = z.strictObject({ name: variable, credential: credentialValue });
-const ref = z.strictObject({ name: variable, bundle: slug.optional() });
+/** NAME, or collection/NAME when several collections have it. */
+const refName = z
+  .string()
+  .regex(
+    /^(?:[a-z0-9][a-z0-9-]{0,79}\/)?[A-Z][A-Z0-9_]{0,79}$/,
+    "Use NAME or collection/NAME, like praxis/DATABASE_URL.",
+  );
+const ref = z.strictObject({ name: refName, bundle: slug.optional() });
+/** The key a reference names: the collection from `collection/NAME` or `bundle`. */
+function target(i: { name: string; bundle?: string }) {
+  const { collection, name } = splitRef(i.name);
+  if (collection && i.bundle && collection !== i.bundle)
+    validation(`Name the collection once: ${collection}/${name}.`);
+  return { name, bundle: collection ?? i.bundle };
+}
 const metadata = ({ name, version, createdAt }: Version) => ({
   name,
   version,
@@ -89,12 +107,15 @@ async function resolve(
   specified?: string,
 ): Promise<Bundle | undefined> {
   if (specified) return bundleByName(ctx, specified);
-  const rows = (await holders(ctx, name)).map((b) => b.name);
+  const rows = await holders(ctx, name);
   if (rows.length > 1)
     validation(
-      `${name} exists in bundles ${rows.join(", ")}. Choose one with bundle.`,
+      `${name} is in ${series(rows.map(collectionOf))}. Name one: ${series(
+        rows.map((b) => keyRef(b, name)),
+        "or",
+      )}.`,
     );
-  return (await holders(ctx, name))[0];
+  return rows[0];
 }
 /** The visible, open bundles that hold a name. */
 async function holders(ctx: RunContext, name: string) {
@@ -148,15 +169,10 @@ async function setValue(
   const own = personalName(person);
   // The personal bundle may not exist yet; it is created below.
   const personal = specified === "personal" || specified === own;
+  // A name is unique within its collection: each project keeps its own
+  // DATABASE_URL. Without a collection, the one that has the name, else
+  // the personal one.
   let bundle = personal ? undefined : await resolve(ctx, item.name, specified);
-  // One name, one place: a second copy elsewhere makes every later get ambiguous.
-  const elsewhere = (await holders(ctx, item.name)).find(
-    (b) => b.id !== bundle?.id && !(personal && b.name === own),
-  );
-  if (specified && elsewhere)
-    conflict(
-      `${item.name} already exists in bundle ${elsewhere.name}. Set it there, or move it with key.move.`,
-    );
   if (!bundle) {
     bundle = await ctx.db.query.keyBundle.findFirst({
       where: eq(keyBundle.name, own),
@@ -201,7 +217,12 @@ const set = defineOp({
     if (ctx.via === "mcp")
       return { delivery: "Use zack keys set NAME with private stdin." };
     if (!i.credential) validation("Supply the value via private stdin.");
-    return setValue(ctx, { name: i.name, credential: i.credential }, i.bundle);
+    const { name, bundle } = target(i);
+    return setValue(
+      ctx,
+      { name: variable.parse(name), credential: i.credential },
+      bundle,
+    );
   },
 });
 const ingest = defineOp({
@@ -232,28 +253,22 @@ const get = defineOp({
   summary: "Look up a key or service by name and return metadata.",
   positional: ["name"],
   input: z.strictObject({
-    name: z.string().min(1).max(80),
+    name: z.string().min(1).max(161),
     bundle: slug.optional(),
   }),
   async handler(ctx, i) {
-    const catalog = i.bundle
-      ? [await bundleByName(ctx, i.bundle)]
-      : await ctx.db
-          .select()
-          .from(keyBundle)
-          .where(isNull(keyBundle.archivedAt));
-    const matches = catalog.filter(
-      (b) =>
-        !b.archivedAt &&
-        visibleBundle(ctx, b) &&
-        (b.variables.includes(i.name) || Object.hasOwn(b.aliases, i.name)),
-    );
-    if (matches.length > 1)
-      validation(
-        `${i.name} exists in bundles ${matches.map((b) => b.name).join(", ")}. Choose one with bundle.`,
-      );
-    const bundle = found(matches[0], `Key ${i.name}`);
-    const name = bundle.aliases[i.name] ?? i.name;
+    const catalog = (
+      i.bundle
+        ? [await bundleByName(ctx, i.bundle)]
+        : await ctx.db
+            .select()
+            .from(keyBundle)
+            .where(isNull(keyBundle.archivedAt))
+    ).filter((b) => !b.archivedAt && visibleBundle(ctx, b));
+    const { bundle, names } = resolveRef(catalog, i.name);
+    if (names.length !== 1)
+      validation(`Name one key: ${collectionOf(bundle)}/NAME.`);
+    const [name] = names;
     const versions = await ctx.db
       .select({ version: keyVersion.version, createdAt: keyVersion.createdAt })
       .from(keyVersion)
@@ -261,6 +276,7 @@ const get = defineOp({
       .orderBy(desc(keyVersion.version));
     return {
       name,
+      ref: keyRef(bundle, name),
       bundle: bundle.name,
       ownerId: bundle.ownerId,
       purpose: bundle.purpose,
@@ -276,7 +292,8 @@ const versions = defineOp({
   summary: "List retained versions and timestamps for a key.",
   positional: ["name"],
   input: ref,
-  async handler(ctx, i) {
+  async handler(ctx, input) {
+    const i = { ...input, ...target(input) };
     const b = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     return (await versionsOf(ctx, b, i.name)).map(metadata);
   },
@@ -288,7 +305,8 @@ const restore = defineOp({
   summary: "Restore a retained version as the latest value.",
   positional: ["name"],
   input: ref.extend({ version: z.number().int().positive() }),
-  async handler(ctx, i) {
+  async handler(ctx, input) {
+    const i = { ...input, ...target(input) };
     const b = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     owner(ctx, b);
     if (b.archivedAt) conflict("Bundle is archived.");
@@ -307,15 +325,18 @@ const move = defineOp({
   summary:
     "Move one key with its retained versions to another bundle you own. Open grants on both bundles end.",
   positional: ["name", "to"],
-  input: ref.extend({ name: storedVariable, to: slug }),
-  async handler(ctx, i) {
+  input: ref.extend({ to: slug }),
+  async handler(ctx, input) {
+    const i = { ...input, ...target(input) };
     const from = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     owner(ctx, from);
     const to = await bundleByName(ctx, i.to, true);
     if (from.id === to.id) return { name: i.name, bundle: to.name, moved: 0 };
     if (from.archivedAt || to.archivedAt) conflict("Bundle is archived.");
     if (to.variables.includes(i.name))
-      conflict(`${to.name} already holds ${i.name}. Erase one copy first.`);
+      conflict(
+        `${collectionOf(to)} already has ${i.name}; a name is unique within its collection. Erase ${keyRef(to, i.name)} first, or move it to another collection.`,
+      );
     if (to.variables.length >= 100) conflict("A bundle holds up to 100 names.");
     const space = await workspace(ctx);
     const versions = await versionsOf(ctx, from, i.name);
@@ -347,7 +368,12 @@ const move = defineOp({
       revision: to.revision + 1,
       variables: [...to.variables, i.name],
     });
-    return { name: i.name, bundle: to.name, moved: versions.length };
+    return {
+      name: i.name,
+      ref: keyRef(to, i.name),
+      bundle: to.name,
+      moved: versions.length,
+    };
   },
 });
 const erase = defineOp({
@@ -357,8 +383,9 @@ const erase = defineOp({
   summary: "Permanently erase all encrypted versions of one named key.",
   positional: ["name"],
   // Owners can erase keys whose variable names are now reserved.
-  input: ref.extend({ name: storedVariable }),
-  async handler(ctx, i) {
+  input: ref,
+  async handler(ctx, input) {
+    const i = { ...input, ...target(input) };
     const b = found(await resolve(ctx, i.name, i.bundle), "Bundle");
     owner(ctx, b);
     const versions = await versionsOf(ctx, b, i.name);
@@ -408,7 +435,8 @@ const reveal = defineOp({
     machine: z.string().max(120).optional(),
   }),
   prepare: countAttempt,
-  async handler(ctx, i) {
+  async handler(ctx, input) {
+    const i = { ...input, ...target(input) };
     if (ctx.via === "mcp")
       return {
         delivery: "Use the explicit reveal action in your private session.",

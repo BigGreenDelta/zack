@@ -15,7 +15,15 @@ import { forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
-import { isPersonal, minutes, standing, visibleBundle } from "./key-bundles.ts";
+import {
+  collectionOf,
+  isPersonal,
+  keyRef,
+  minutes,
+  resolveRef,
+  standing,
+  visibleBundle,
+} from "./key-bundles.ts";
 import { rotationReminder } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
@@ -65,7 +73,9 @@ async function card(
         where: eq(taskTable.id, first.context.taskId),
       })
     : undefined;
-  const keys = items.flatMap((p) => p.lease.selected);
+  const keys = items.flatMap((p) =>
+    p.lease.selected.map((n) => keyRef(p.bundle, n)),
+  );
   const parts: KeyReviewCard["items"] = [];
   for (const { lease, bundle } of items) {
     const owner = found(
@@ -76,7 +86,7 @@ async function card(
     );
     const next = stage === "person" && lease.scope.needsOwner;
     parts.push({
-      bundle: bundle.name,
+      bundle: collectionOf(bundle),
       purpose: bundle.purpose,
       personal: isPersonal(bundle),
       keys: lease.selected,
@@ -86,14 +96,23 @@ async function card(
   }
   const removed =
     stage === "owner"
-      ? items.flatMap(({ lease }) =>
-          lease.requested.filter((k) => !lease.selected.includes(k)),
+      ? items.flatMap(({ lease, bundle }) =>
+          lease.requested
+            .filter((k) => !lease.selected.includes(k))
+            .map((k) => keyRef(bundle, k)),
         )
       : [];
+  // One key by its reference, or how many from which collection.
+  const what =
+    keys.length === 1
+      ? keys[0]
+      : items.length === 1
+        ? `${keys.length} Schlüssel aus ${collectionOf(items[0].bundle)}`
+        : `${keys.length} Schlüssel`;
   const target =
     stage === "person"
-      ? `Dein Agent @${recipient.handle} möchte ${keys.length === 1 ? keys[0] : `${keys.length} Schlüssel`}`
-      : `@${recipient.handle} (Agent von ${person.name}) möchte ${keys.length === 1 ? keys[0] : `${keys.length} Schlüssel`}`;
+      ? `Dein Agent @${recipient.handle} möchte ${what}`
+      : `@${recipient.handle} (Agent von ${person.name}) möchte ${what}`;
   // The exact parameters this card binds, readable in every client.
   const values: Record<string, string | number> = {
     agent: `@${recipient.handle}`,
@@ -247,7 +266,12 @@ export async function applyKeyReview(
   );
   for (const { lease, bundle } of await parts(ctx, review.batch)) {
     if (lease.reviewId !== row.id || lease.stage !== review.stage) continue;
-    const keep = lease.selected.filter((name) => selected.includes(name));
+    // Cards name keys as collection/NAME; cards from before collections
+    // could hold a name only once, so a bare name still matches there.
+    const keep = lease.selected.filter(
+      (name) =>
+        selected.includes(keyRef(bundle, name)) || selected.includes(name),
+    );
     const valid =
       !lease.revokedAt &&
       !bundle.archivedAt &&
@@ -291,23 +315,33 @@ export async function status(ctx: RunContext, batch: string) {
               bundle.archivedAt
             ? "refused"
             : lease.stage;
+    // Each key by its reference, so two collections' DATABASE_URL differ.
+    const refs = (names: string[]) => names.map((n) => keyRef(bundle, n));
     return {
       id: lease.id,
       bundle: bundle.name,
+      collection: collectionOf(bundle),
       owner: bundle.ownerId,
       state,
-      requested: lease.requested,
-      selected: lease.selected,
-      refused:
+      requested: refs(lease.requested),
+      selected: refs(lease.selected),
+      refused: refs(
         state === "withdrawn"
           ? []
           : state === "refused"
             ? lease.requested
             : lease.requested.filter((k) => !lease.selected.includes(k)),
+      ),
+      // `zack keys run` takes the whole collection when the grant covers it.
+      run:
+        lease.selected.length > 1 &&
+        bundle.variables.every((n) => lease.selected.includes(n))
+          ? [collectionOf(bundle)]
+          : refs(lease.selected),
       reviewId: lease.reviewId,
       minutes: lease.minutes,
       expiresAt: lease.expiresAt,
-      fetched: lease.fetched,
+      fetched: refs(lease.fetched),
       note: lease.context.note ?? null,
     };
   });
@@ -315,9 +349,8 @@ export async function status(ctx: RunContext, batch: string) {
   const pending = items
     .filter((i) => i.state === "person" || i.state === "owner")
     .flatMap((i) => i.selected);
-  const approved = items
-    .filter((i) => i.state === "ready")
-    .flatMap((i) => i.selected);
+  const ready = items.filter((i) => i.state === "ready");
+  const approved = ready.flatMap((i) => i.selected);
   const refused = items.flatMap((i) => i.refused);
   const ended = items
     .filter((i) => i.state === "expired" || i.state === "revoked")
@@ -341,7 +374,7 @@ export async function status(ctx: RunContext, batch: string) {
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
       approved.length
-        ? `Next: zack keys run ${approved.join(" ")} -- your-program.`
+        ? `Next: ${nextRun(ready, all)}`
         : pending.length
           ? `Next: wait for the reviewer, then check key.status ${batch} again. No longer needed? request.stop ${batch} with a reason.`
           : withdrawn.length && !refused.length
@@ -352,6 +385,23 @@ export async function status(ctx: RunContext, batch: string) {
       .join(" "),
   };
 }
+/**
+ * The command that uses what was approved. One process gets one value per
+ * name, so collections that share a name (two DATABASE_URL) run apart.
+ */
+function nextRun(
+  ready: { id: string; run: string[] }[],
+  all: { lease: { id: string; selected: string[] } }[],
+) {
+  const names = ready.flatMap(
+    (i) => all.find((a) => a.lease.id === i.id)?.lease.selected ?? [],
+  );
+  const run = (refs: string[]) =>
+    `zack keys run ${refs.join(" ")} -- your-program`;
+  if (new Set(names).size === names.length)
+    return `${run(ready.flatMap((i) => i.run))}.`;
+  return `${ready.map((i) => run(i.run)).join("; ")}. One run per collection: they share a name.`;
+}
 export const orderStatus = defineOp({
   name: "key.status",
   kind: "read",
@@ -360,15 +410,16 @@ export const orderStatus = defineOp({
   input: z.strictObject({ id: recordId }),
   handler: (ctx, { id }) => status(ctx, id),
 });
-const names = z.array(requestLine(80)).min(1).max(64);
+// A reference: NAME, alias, collection or collection/NAME.
+const names = z.array(requestLine(161)).min(1).max(64);
 export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask for one or more service or variable names in one decision. Supply names, reason and minutes (counted from the final approval); check key.status, then inject approved names with zack keys run. Never print a value.",
+    "Ask for keys in one decision: a whole collection (one per project), collection/NAME, or a NAME unique among them. Supply reason and minutes (counted from the final approval); check key.status, then zack keys run. Never print a value.",
   positional: ["name"],
   input: z.strictObject({
-    name: requestLine(80).optional(),
+    name: requestLine(161).optional(),
     names: names.optional(),
     reason: requestLine(160),
     minutes,
@@ -383,38 +434,15 @@ export const ask = defineOp({
       await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
     ).filter((b) => visibleBundle(ctx, b));
     const selected = new Map<Bundle, Set<string>>();
-    for (const name of requested) {
-      const hits = catalog.filter(
-        (b) =>
-          b.variables.includes(name) ||
-          Object.hasOwn(b.aliases, name) ||
-          b.name === name,
-      );
-      if (hits.length !== 1)
-        validation(
-          hits.length
-            ? `${name} exists in ${hits.map((b) => b.name).join(" and ")}; ask for a unique service alias instead.`
-            : `Unknown key name ${name}. See the available names with key.list.`,
-        );
-      const b = hits[0];
+    for (const ref of requested) {
+      const { bundle: b, names } = resolveRef(catalog, ref);
       const set = selected.get(b) ?? new Set<string>();
-      for (const k of b.variables.includes(name)
-        ? [name]
-        : Object.hasOwn(b.aliases, name)
-          ? [b.aliases[name]]
-          : b.variables)
-        set.add(k);
+      for (const k of names) set.add(k);
       selected.set(b, set);
     }
     const flat = [...selected.values()].flatMap((set) => [...set]);
-    if (
-      selected.size > 8 ||
-      flat.length > 64 ||
-      new Set(flat).size !== flat.length
-    )
-      validation(
-        "Choose up to 64 distinct variable names from up to eight bundles.",
-      );
+    if (selected.size > 8 || flat.length > 64)
+      validation("Choose up to 64 keys from up to eight collections.");
     const person = found(
       await ctx.db.query.actor.findFirst({
         where: eq(actor.id, personOf(ctx.actor) ?? ctx.actor.id),
