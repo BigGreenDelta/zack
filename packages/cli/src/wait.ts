@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,6 +18,7 @@ import {
 } from "./client.ts";
 
 import { Usage } from "./commands.ts";
+import { mkdir } from "./home-fs.ts";
 import { streamEvents } from "./local.ts";
 
 /** Start one turn in an explicitly named local session. The executable and flags
