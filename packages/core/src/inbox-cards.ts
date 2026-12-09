@@ -182,6 +182,17 @@ function requestRole(
 }
 
 /**
+ * Whether a line of the daily wiki digest still asks for a click. "More" and
+ * a hint such as tasks that look alike need no answer, so they never make the
+ * digest wait (web, push, Slack and prime count the same way).
+ */
+export function digestLineWaits(line: { kind: string; resolved?: boolean }) {
+  return (
+    !line.resolved && line.kind !== "more" && line.kind !== "task_duplicates"
+  );
+}
+
+/**
  * The role of one row for the person it belongs to. `record` is records.ts'
  * answer for a draft (an agent's own note); `request` the row's request.
  */

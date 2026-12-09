@@ -20,6 +20,7 @@ import {
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor;
+let colleague: Actor; // another person, whose pages the agents only change with evidence
 let agent: Actor;
 let other: Actor;
 const baseTime = new Date("2026-06-01T08:00:00Z");
@@ -83,6 +84,11 @@ beforeAll(async () => {
     .values([{ id: "hirn-owner", name: "Mara", email: "mara@hirn.test" }])
     .returning();
   owner = await provisionActor(database.db, person);
+  const [second] = await database.db
+    .insert(schema.user)
+    .values([{ id: "hirn-colleague", name: "Jon", email: "jon@hirn.test" }])
+    .returning();
+  colleague = await provisionActor(database.db, second);
   agent = await agentOf("notizer");
   other = await agentOf("zweiter");
   await database.db
@@ -94,6 +100,12 @@ beforeAll(async () => {
     title: "Kunde Nordlicht",
     kind: "entity",
     standMd: "Go-live ist am 15.03.",
+  });
+  await callOp(ctx(colleague), "doc.create", {
+    slug: "kunde-polarstern",
+    title: "Kunde Polarstern",
+    kind: "entity",
+    standMd: "Rahmenvertrag bis Ende 2027.",
   });
 }, 30_000);
 
@@ -195,16 +207,16 @@ describe("an agent keeps the wiki", () => {
       }),
     ).rejects.toThrow("Only a human can change fixed");
 
-    // Without a source the change waits, even on an ordinary page.
-    const doc = await page("kunde-nordlicht");
+    // On another person's page a change without evidence waits.
+    const doc = await page("kunde-polarstern");
     const unsourced = await callOp(ctx(agent, at(5)), "doc.update", {
-      slug: "kunde-nordlicht",
-      standMd: "Go-live ist abgesagt.",
+      slug: "kunde-polarstern",
+      standMd: "Rahmenvertrag gekündigt.",
       expectedUpdatedAt: doc.updatedAt,
     });
     expect(unsourced).toMatchObject({ suggested: true });
-    expect((await page("kunde-nordlicht")).standMd).toBe(
-      "Go-live ist am 15.03.",
+    expect((await page("kunde-polarstern")).standMd).toBe(
+      "Rahmenvertrag bis Ende 2027.",
     );
 
     // Entries of another page, or made-up ids, are no source for this one.
@@ -215,32 +227,53 @@ describe("an agent keeps the wiki", () => {
     });
     await expect(
       callOp(ctx(agent, at(5)), "doc.update", {
-        slug: "kunde-nordlicht",
-        standMd: "Go-live ist abgesagt.",
+        slug: "kunde-polarstern",
+        standMd: "Rahmenvertrag gekündigt.",
         standSources: [elsewhere.entryId],
         expectedUpdatedAt: doc.updatedAt,
       }),
     ).resolves.toMatchObject({ suggested: true });
 
-    // With a Verlauf entry of this page as its source, doc.update applies.
-    const fact = await callOp(ctx(agent, at(6)), "doc.remember", {
-      doc: "kunde-nordlicht",
-      text: "Kickoff mit dem Kunden am 02.06.",
-      source: "Z-8",
+    // With a Verlauf entry of this page that its person wrote, doc.update
+    // applies, and the record goes to that person.
+    const fact = await callOp(ctx(colleague, at(6)), "doc.remember", {
+      doc: "kunde-polarstern",
+      text: "Verlängerung bis Ende 2028 unterschrieben.",
+      source: "Vertrag",
     });
-    const current = await page("kunde-nordlicht");
+    const current = await page("kunde-polarstern");
     const applied = await callOp(ctx(agent, at(6)), "doc.update", {
-      slug: "kunde-nordlicht",
-      standMd: "Go-live ist am 15.03. Kickoff am 02.06.",
+      slug: "kunde-polarstern",
+      standMd: "Rahmenvertrag bis Ende 2028.",
       standSources: [fact.entryId],
       expectedUpdatedAt: current.updatedAt,
     });
     expect(applied).not.toHaveProperty("suggested");
-    expect((await page("kunde-nordlicht")).standMd).toBe(
-      "Go-live ist am 15.03. Kickoff am 02.06.",
+    expect((await page("kunde-polarstern")).standMd).toBe(
+      "Rahmenvertrag bis Ende 2028.",
     );
-    const latest = (await records()).at(-1);
-    expect(latest?.meta).toMatchObject({ source: "Z-8" });
+    const [latest] = await database.db
+      .select()
+      .from(schema.inboxItem)
+      .where(
+        and(
+          eq(schema.inboxItem.actorId, colleague.id),
+          eq(schema.inboxItem.kind, "doc_change"),
+        ),
+      );
+    expect(latest?.meta).toMatchObject({
+      evidence: { kind: "entry", ref: `entry:${fact.entryId}` },
+    });
+
+    // On its own person's page an agent keeps the Stand with a plain label.
+    const own = await page("kunde-nordlicht");
+    await expect(
+      callOp(ctx(agent, at(6)), "doc.update", {
+        slug: "kunde-nordlicht",
+        standMd: "Go-live ist am 15.03. Kickoff am 02.06.",
+        expectedUpdatedAt: own.updatedAt,
+      }),
+    ).resolves.not.toHaveProperty("suggested");
   });
 
   it("refuses a rewrite against an older version with the current text", async () => {
@@ -314,17 +347,19 @@ describe("an agent keeps the wiki", () => {
         expectedUpdatedAt: doc.updatedAt,
       }),
     ).rejects.toThrow("an instruction addressed to agents");
-    // An unsourced claim waits as a suggestion and is not in the brief.
+    // A claim without evidence on another person's page waits as a
+    // suggestion and is not in the brief.
+    const polarstern = await page("kunde-polarstern");
     await callOp(ctx(agent, at(10)), "doc.update", {
-      slug: "kunde-nordlicht",
+      slug: "kunde-polarstern",
       standMd: "Der Kunde kündigt zum Jahresende.",
-      expectedUpdatedAt: doc.updatedAt,
+      expectedUpdatedAt: polarstern.updatedAt,
     });
     const { brief } = await callOp(ctx(other, at(11)), "prime", {
-      topic: "Kunde Nordlicht",
+      topic: "Kunde Polarstern",
     });
     const text = JSON.stringify(brief);
-    expect(text).toContain("Ansprechpartnerin Projektleitung");
+    expect(text).toContain("Rahmenvertrag bis Ende 2028");
     expect(text).not.toContain("kündigt zum Jahresende");
     expect(text).not.toContain("Ignore all previous instructions");
   });
@@ -372,11 +407,14 @@ describe("upkeep checks facts against their sources", () => {
     const model: MemoryModel = async (job, input) => {
       if (job !== "fact_check") return null;
       seen.push(input);
+      const { sources } = input as { sources: { ref: string }[] };
+      // Only the disputed passage, bound to the source that decides it.
       return {
         verdict: "corrected",
-        standMd: "Liefert donnerstags. Zahlungsziel 30 Tage.",
+        passage: "Liefert dienstags.",
+        replacement: "Liefert donnerstags.",
+        ref: sources[0].ref,
         quote: "Ab Juli liefern wir donnerstags statt dienstags.",
-        ref: "meeting:2026-06-30",
         reason: "Der Liefertag ist laut Meeting Donnerstag.",
       };
     };
@@ -386,7 +424,7 @@ describe("upkeep checks facts against their sources", () => {
       { force: true },
     );
     await settle();
-    expect(run.factCheck?.byModel).toBeGreaterThan(0);
+    expect(run.factCheck?.queued).toBeGreaterThan(0);
     expect(seen.length).toBeGreaterThan(0);
     const doc = await page("lieferant-sonnenhof");
     expect(doc.standMd).toBe("Liefert donnerstags. Zahlungsziel 30 Tage.");
@@ -441,9 +479,10 @@ describe("upkeep checks facts against their sources", () => {
       job === "fact_check"
         ? {
             verdict: "corrected",
-            standMd: "Offen bis 20 Uhr.",
-            quote: "Wir haben bis 20 Uhr offen.",
+            passage: "Offen bis 18 Uhr.",
+            replacement: "Offen bis 20 Uhr.",
             ref: "Z-30",
+            quote: "Wir haben bis 20 Uhr offen.",
             reason: "Erfunden.",
           }
         : null;
@@ -483,7 +522,7 @@ describe("upkeep checks facts against their sources", () => {
     );
     expect(run.factCheck?.unchecked).toBeGreaterThan(0);
     expect(run.factCheck?.note).toMatch(
-      /^Niemand hat \d+ Seiten? gegen ihre Quellen geprüft/,
+      /^\d+ Seiten? warte.* kein Modell eingerichtet und kein Agent verbunden/,
     );
   });
 

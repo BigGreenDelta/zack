@@ -46,6 +46,7 @@ import {
   today,
 } from "./fields.ts";
 import {
+  agentMayApply,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -56,6 +57,7 @@ import {
   findDuplicateDoc,
   freeDocSlug,
   getMemorySettings,
+  guardAgentPageSlug,
   guardMemoryText,
   type MemoryConfig,
   markDigestLineResolved,
@@ -65,6 +67,7 @@ import {
   requireCurrentPage,
   resolveDocBySlugOrAlias,
   resolveDocSuggestion,
+  resolveEvidence,
   resolvePendingLinks,
   syncDocLinks,
 } from "./memory-core.ts";
@@ -131,6 +134,7 @@ export async function insertMemoryDoc(
   options: { draft?: boolean } = {},
 ) {
   const route = memoryWriteRoute(ctx, null);
+  guardAgentPageSlug(ctx, [values.slug, ...(values.aliases ?? [])]);
   if (route === "draft") await checkAgentDailyLimit(ctx, "page", settings);
   const draft = route === "draft" || !!options.draft;
   const now = stamp(ctx);
@@ -165,8 +169,13 @@ const verlaufFields = {
     .trim()
     .min(1)
     .max(200)
-    .describe("Z-12, meeting:2026-12-08, wiki:slug, a URL."),
-  sourceRef: z.string().trim().max(300).optional(),
+    .describe("Label: Z-12, meeting, URL."),
+  sourceRef: z
+    .string()
+    .trim()
+    .max(300)
+    .optional()
+    .describe("Evidence: Z-12, source:id, comment:id, entry:id."),
   quote: z.string().trim().max(500).optional(),
   saidBy: z.string().trim().max(120).optional(),
 };
@@ -174,7 +183,7 @@ const verlaufFields = {
 const docRemember = defineOp({
   name: "doc.remember",
   summary:
-    "Write back a sourced fact (Verlauf); a new page is a draft, a Stand applies.",
+    "Add a fact (Verlauf); a Stand applies on your person's page or with evidence.",
   kind: "write",
   positional: ["text"],
   input: z.strictObject({
@@ -315,9 +324,16 @@ const docRemember = defineOp({
     )
       changed.agentNotes = patch.agentNotes;
     if (Object.keys(changed).length && outcome !== "draft") {
-      // A remembered fact names its source, so an agent's Stand is applied
-      // unless the page waits for a person.
-      const route = memoryWriteRoute(ctx, target, changed, true);
+      // An agent's Stand applies on its own person's page, or with evidence
+      // someone else can open; a fact still waiting in an import never counts.
+      const evidence =
+        ctx.actor.kind === "agent" && entry.reviewState === "accepted"
+          ? await resolveEvidence(ctx, [input.sourceRef, input.source])
+          : null;
+      const backed =
+        entry.reviewState === "accepted" &&
+        (await agentMayApply(ctx, target, evidence));
+      const route = memoryWriteRoute(ctx, target, changed, backed);
       if (route === "applied") {
         await checkAgentDailyLimit(ctx, "suggestion", settings);
         requireCurrentPage(target, changed, input.expectedUpdatedAt);
@@ -355,6 +371,7 @@ const docRemember = defineOp({
           await syncDocLinks(ctx, target.id);
           await recordAppliedChange(ctx, target, updated, input.source, {
             quote: input.quote,
+            evidence,
           });
         }
         outcome = "verlauf+stand";
@@ -687,28 +704,56 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
         }),
       };
       if (work.job === "fact_check") {
-        await writeFactCheck(
-          run,
-          doc,
-          result as MemoryJobOutput["fact_check"],
-          work.input as MemoryJobInput["fact_check"],
-        ).catch(() => upkeepTask(base, doc, ...work.fallback));
+        // All or nothing: a failure rolls back what the check wrote before
+        // the agent task takes over.
+        const outcome = await tx
+          .transaction((inner) =>
+            writeFactCheck(
+              {
+                ...run,
+                db: inner,
+                audit: new Audit(inner, {
+                  actorId: ai.id,
+                  via: "system",
+                  op: "doc.upkeep",
+                  at,
+                }),
+              },
+              doc,
+              result as MemoryJobOutput["fact_check"],
+              work.input as MemoryJobInput["fact_check"],
+            ),
+          )
+          .catch(() => "failed" as const);
+        if (outcome === "failed") await upkeepTask(base, doc, ...work.fallback);
+        await countFactCheck(tx, berlinDay(ctx.now), outcome);
         return;
       }
+      const proposal = result as MemoryJobOutput[
+        | "stand_refresh"
+        | "merge_proposal"];
       try {
-        await createDocSuggestion(
-          run,
-          doc,
-          {
-            standMd: result.standMd,
-            ...("standSources" in result
-              ? { standSources: result.standSources }
-              : {}),
-          },
-          result.reason,
-          work.duplicate ? { mergeDocId: work.duplicate.id } : {},
-        );
-        await run.audit.flush(`Proposed a Stand for ${doc.slug}.`);
+        await tx.transaction(async (inner) => {
+          const audit = new Audit(inner, {
+            actorId: ai.id,
+            via: "system",
+            op: "doc.upkeep",
+            at,
+          });
+          await createDocSuggestion(
+            { ...run, db: inner, audit },
+            doc,
+            {
+              standMd: proposal.standMd,
+              ...("standSources" in proposal
+                ? { standSources: proposal.standSources }
+                : {}),
+            },
+            proposal.reason,
+            work.duplicate ? { mergeDocId: work.duplicate.id } : {},
+          );
+          await audit.flush(`Proposed a Stand for ${doc.slug}.`);
+        });
       } catch {
         // A refused or over-limit proposal falls back to the agent task.
         await upkeepTask(base, doc, ...work.fallback);
@@ -724,32 +769,67 @@ const normalize = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+type FactOutcome =
+  | "supported"
+  | "corrected"
+  | "proposed"
+  | "flagged"
+  | "discarded"
+  | "failed";
+
+/** Adds one finished check to the night's summary (memory_upkeep_run). */
+async function countFactCheck(db: Db, day: string, outcome: FactOutcome) {
+  const path = `{factCheck,results,${outcome}}`;
+  await db
+    .update(s.memoryUpkeepRun)
+    .set({
+      summary: sql`case when ${s.memoryUpkeepRun.summary} #> '{factCheck,results}' is null then ${s.memoryUpkeepRun.summary} else jsonb_set(${s.memoryUpkeepRun.summary}, ${path}::text[], to_jsonb(coalesce((${s.memoryUpkeepRun.summary} #>> ${path}::text[])::int, 0) + 1)) end`,
+    })
+    .where(eq(s.memoryUpkeepRun.dayBerlin, day));
+}
+
 /**
- * Writes what the source check found. A correction must quote its source
- * word for word (checked here, not trusted): it becomes a Verlauf entry of
- * kind correction with that quote, and the Stand is corrected at once and
- * recorded for the page's owner with one step to take it back; on a page a
- * person approves (fixed, or the page for agents) it is a suggestion
- * instead. A fact no source supports is flagged as a record.
+ * Writes what the source check found; nothing the model wrote is trusted.
+ * A correction replaces exactly one passage of the Stand, and only when the
+ * passage is in the Stand word for word, the quote is in the named source's
+ * own content word for word, the sources are what the model saw, and every
+ * model-written field passes the text guard. It is applied and recorded for
+ * the page's owner (with one step to take it back); on a page a person
+ * approves it waits as a pending correction with a suggestion. Anything that
+ * fails a check is flagged for the owner and changes nothing.
  */
 async function writeFactCheck(
   run: RunContext,
   doc: Doc,
   result: MemoryJobOutput["fact_check"],
   input: MemoryJobInput["fact_check"],
-) {
-  if (result.verdict === "supported") return;
-  const quoted =
-    result.quote &&
-    input.sources.some((source) =>
-      normalize(`${source.text} ${source.quote ?? ""}`).includes(
-        normalize(result.quote ?? ""),
-      ),
-    );
-  const owner = await docEffectiveOwnerId(run, doc);
-  if (result.verdict === "unsupported" || !result.standMd || !quoted) {
+): Promise<FactOutcome> {
+  // The evidence must be what the model read: a newer entry may decide otherwise.
+  if (
+    JSON.stringify(await factSources(run, doc)) !==
+    JSON.stringify(input.sources)
+  )
+    return "discarded";
+  const checked = async () =>
+    run.db
+      .update(s.doc)
+      .set({ factCheckedAt: run.now.toISOString() })
+      .where(eq(s.doc.id, doc.id));
+  if (result.verdict === "supported") {
+    await checked();
+    return "supported";
+  }
+  const guarded = (fields: Record<string, string | null>) => {
+    try {
+      guardMemoryText(run, fields);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const flag = async (reason: string) => {
     await run.audit.insert("inbox_item", {
-      actorId: owner,
+      actorId: await docEffectiveOwnerId(run, doc),
       kind: "doc_change",
       title: `Nicht belegt in „${doc.title}“`,
       meta: {
@@ -759,41 +839,75 @@ async function writeFactCheck(
         agentId: run.actor.id,
         source: "Quellenprüfung",
         fields: [],
-        flag: result.reason,
+        flag: reason,
         eventId: null,
       },
     });
-    await run.audit.flush(`Flagged an unsupported fact on ${doc.slug}.`);
-    return;
-  }
-  const source = result.ref ?? "Quellenprüfung";
+    await run.audit.flush(`Flagged an unchecked fact on ${doc.slug}.`);
+    await checked();
+    return "flagged" as const;
+  };
+  const fallbackReason =
+    "Die Quellenprüfung fand eine Abweichung, die sie nicht belegen konnte. Bitte den Stand selbst prüfen.";
+  const reason = guarded({ reason: result.reason, passage: result.passage })
+    ? result.reason
+    : fallbackReason;
+  if (result.verdict === "unsupported") return flag(reason);
+
+  const source = input.sources.find((item) => item.ref === result.ref);
+  const stand = doc.standMd ?? "";
+  const passage = result.passage ?? "";
+  const at = passage ? stand.indexOf(passage) : -1;
+  const valid =
+    source &&
+    result.quote &&
+    normalize(source.content).includes(normalize(result.quote)) &&
+    at >= 0 &&
+    stand.indexOf(passage, at + 1) < 0 &&
+    result.replacement !== null &&
+    guarded({
+      replacement: result.replacement,
+      quote: result.quote,
+      reason: result.reason,
+      ref: result.ref,
+    });
+  if (!valid || !source || !result.quote || result.replacement === null)
+    return flag(reason);
+  const standMd =
+    stand.slice(0, at) + result.replacement + stand.slice(at + passage.length);
+  const settings = await getMemorySettings(run);
+  checkDocPatch(run, { standMd }, settings, doc);
+  await checkAgentDailyLimit(run, "suggestion", settings);
+  const protectedPage = personApproves(doc);
   const entry = await run.audit.insert("doc_entry", {
     docId: doc.id,
     at: stamp(run),
     kind: "correction",
     text: result.reason,
-    source,
+    source: source.ref,
+    sourceRef: source.ref,
     quote: result.quote,
     actorId: run.actor.id,
+    // A protected page's correction waits for the person with the suggestion.
+    reviewState: protectedPage ? "pending" : "accepted",
   });
   const standSources = [...new Set([...doc.standSources, entry.id])];
-  if (personApproves(doc)) {
+  if (protectedPage) {
     await createDocSuggestion(
       run,
       doc,
-      { standMd: result.standMd, standSources },
-      `Laut ${source}: „${result.quote}“`.slice(0, 300),
+      { standMd, standSources },
+      `Laut ${source.label}: „${result.quote}“`.slice(0, 300),
     );
     await run.audit.flush(`Proposed a correction for ${doc.slug}.`);
-    return;
+    await checked();
+    return "proposed";
   }
-  const settings = await getMemorySettings(run);
-  checkDocPatch(run, { standMd: result.standMd }, settings, doc);
   const now = new Date(
     Math.max(run.now.getTime(), Date.parse(doc.updatedAt) + 1),
   ).toISOString();
   const updated = await run.audit.update("doc", doc, {
-    standMd: result.standMd,
+    standMd,
     standSources,
     standUpdatedAt: now,
     standUpdatedBy: run.actor.id,
@@ -801,11 +915,17 @@ async function writeFactCheck(
     updatedAt: now,
   });
   await versionDoc(run, updated);
-  await recordAppliedChange(run, doc, updated, source, {
+  await recordAppliedChange(run, doc, updated, source.label, {
     quote: result.quote,
-    summary: `Corrected ${doc.slug} from ${source}.`,
+    summary: `Corrected ${doc.slug} from ${source.ref}.`,
+    evidence: { kind: source.kind, ref: source.ref, by: null },
   });
   await run.audit.flush(`Recorded the correction of ${doc.slug}.`);
+  await run.db
+    .update(s.doc)
+    .set({ factCheckedAt: now })
+    .where(eq(s.doc.id, doc.id));
+  return "corrected";
 }
 
 /**
@@ -818,9 +938,14 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
     .select()
     .from(s.docEntry)
     .where(
-      and(eq(s.docEntry.docId, doc.id), eq(s.docEntry.reviewState, "accepted")),
+      and(
+        eq(s.docEntry.docId, doc.id),
+        eq(s.docEntry.reviewState, "accepted"),
+        // The check's own corrections are not evidence for the next check.
+        sql`not exists (select 1 from ${s.actor} where ${s.actor.id} = ${s.docEntry.actorId} and ${aiIdentity})`,
+      ),
     )
-    .orderBy(desc(s.docEntry.at))
+    .orderBy(desc(s.docEntry.at), desc(s.docEntry.id))
     .limit(12);
   const nums = new Set<number>();
   for (const text of [
@@ -854,21 +979,27 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
       ref: `entry:${e.id}`,
       kind: "entry" as const,
       at: e.at,
-      text: `${e.text} (Quelle: ${e.source})`,
-      quote: e.quote,
+      label: e.source,
+      content: [e.text, e.quote].filter(Boolean).join("\n"),
     })),
-    ...tasks.map((t) => ({
-      ref: `Z-${t.num}`,
-      kind: "task" as const,
-      at: t.updatedAt,
-      text: `${t.title} [${t.status}]\n${(t.body ?? "").slice(0, 2000)}`,
-    })),
-    ...meetings.map((m) => ({
-      ref: `source:${m.id}`,
-      kind: "source" as const,
-      at: m.occurredAt,
-      text: `${m.title}\n${m.text.slice(0, 6000)}`,
-    })),
+    ...tasks
+      .sort((a, b) => a.num - b.num)
+      .map((t) => ({
+        ref: `Z-${t.num}`,
+        kind: "task" as const,
+        at: t.updatedAt,
+        label: `Z-${t.num} [${t.status}]`,
+        content: `${t.title}\n${(t.body ?? "").slice(0, 2000)}`,
+      })),
+    ...meetings
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((m) => ({
+        ref: `source:${m.id}`,
+        kind: "source" as const,
+        at: m.occurredAt,
+        label: m.title,
+        content: m.text.slice(0, 6000),
+      })),
   ];
 }
 
@@ -1191,25 +1322,34 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     });
   }
 
-  // 7. Facts against their sources, for pages changed since the last pass
-  // or due for a check: by the server model, else by a connected agent.
+  // 7. Facts against their sources: a page changed since its last check, or
+  // flagged and not checked since, stays due until someone checks it. Pages
+  // waiting on a person or without sources are counted, not capped.
   const agentsConnected = await hasConnectedAgent(ctx);
-  const dueToCheck = pages
-    .filter(
-      (doc) =>
-        doc.standMd &&
-        (now - Date.parse(doc.updatedAt) < days(1) ||
-          staleFlagged.includes(doc.slug)),
-    )
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, upkeepCaps.factChecks);
-  let factChecks = 0;
+  const checkDue = (doc: Doc) =>
+    doc.standMd &&
+    ((now - Date.parse(doc.updatedAt) < days(1) &&
+      (!doc.factCheckedAt || doc.updatedAt > doc.factCheckedAt)) ||
+      staleFlagged.includes(doc.slug) ||
+      (doc.staleFlaggedAt &&
+        (!doc.factCheckedAt || doc.factCheckedAt < doc.staleFlaggedAt)));
+  let factChecksQueued = 0;
   let factChecksHandedOff = 0;
   let factChecksUnchecked = 0;
-  for (const doc of dueToCheck) {
+  let factChecksWithoutSources = 0;
+  for (const doc of pages
+    .filter(checkDue)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
     if (await hasOpenSuggestion(ctx, doc.id)) continue;
     const sources = await factSources(ctx, doc);
-    if (!sources.length) continue;
+    if (!sources.length) {
+      factChecksWithoutSources++;
+      continue;
+    }
+    if (factChecksQueued + factChecksHandedOff >= upkeepCaps.factChecks) {
+      factChecksUnchecked++;
+      continue;
+    }
     const item: ModelWork = {
       job: "fact_check",
       doc,
@@ -1224,11 +1364,11 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       fallback: [
         `upkeep:check:${doc.id}`,
         `Fakten von „${doc.title}“ gegen ihre Quellen prüfen`,
-        `Prüfe den Stand von \`${doc.slug}\` gegen seine Quellen: Verlauf, genannte Aufgaben, Meetings. Was eine Quelle anders sagt, korrigierst du mit \`doc.remember\` (kind correction, source, quote mit dem entscheidenden Satz, standMd, expectedUpdatedAt). Das gilt sofort, und der Seitenbesitzer sieht es. Was keine Quelle belegt, schreibst du als Kommentar an diese Aufgabe.`,
+        `Prüfe den Stand von \`${doc.slug}\` gegen seine Quellen: Verlauf, genannte Aufgaben, Meetings. Was eine Quelle anders sagt, korrigierst du mit \`doc.remember\` (kind correction, source und sourceRef auf die Quelle, quote mit dem entscheidenden Satz, standMd, expectedUpdatedAt). Mit einer Quelle, die jemand anderes geschrieben hat, gilt das sofort und der Seitenbesitzer sieht es; sonst ist es ein Vorschlag. Was keine Quelle belegt, schreibst du als Kommentar an diese Aufgabe.`,
       ],
     };
     if (model) {
-      factChecks++;
+      factChecksQueued++;
       queueModelWork(ctx, item);
     } else if (agentsConnected) {
       if (await upkeepTask(ctx, doc, ...item.fallback)) factChecksHandedOff++;
@@ -1280,12 +1420,22 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     modelJobs,
     upkeepTasks,
     factCheck: {
-      byModel: factChecks,
+      queued: factChecksQueued,
       handedToAgents: factChecksHandedOff,
       unchecked: factChecksUnchecked,
+      withoutSources: factChecksWithoutSources,
       note: factChecksUnchecked
-        ? `Niemand hat ${factChecksUnchecked} ${factChecksUnchecked === 1 ? "Seite" : "Seiten"} gegen ihre Quellen geprüft: kein Modell eingerichtet und kein Agent verbunden.`
+        ? `${factChecksUnchecked} ${factChecksUnchecked === 1 ? "Seite wartet" : "Seiten warten"} auf die Prüfung gegen ihre Quellen: ${model || agentsConnected ? "mehr als eine Nacht schafft" : "kein Modell eingerichtet und kein Agent verbunden"}. Sie bleiben fällig.`
         : null,
+      // Filled in as the queued checks finish (writeFactCheck).
+      results: {
+        supported: 0,
+        corrected: 0,
+        proposed: 0,
+        flagged: 0,
+        discarded: 0,
+        failed: 0,
+      },
     },
     duplicateTasks,
   };

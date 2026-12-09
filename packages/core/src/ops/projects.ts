@@ -47,6 +47,7 @@ import {
 } from "./fields.ts";
 import { insertMemoryDoc, runPlaybook } from "./memory.ts";
 import {
+  agentMayApply,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -54,6 +55,7 @@ import {
   docPlaybookSchema,
   findDuplicateDoc,
   getMemorySettings,
+  guardAgentPageSlug,
   guardMemoryText,
   isDocStale,
   markDigestLineResolved,
@@ -61,6 +63,7 @@ import {
   recordAppliedChange,
   requireCurrentPage,
   resolveDocBySlugOrAlias,
+  resolveEvidence,
   resolvePendingLinks,
   suggestableDocFields,
   syncDocLinks,
@@ -832,9 +835,10 @@ async function version(ctx: RunContext, doc: Doc) {
 /**
  * Every page write in this file goes through here. The memory write policy
  * decides: humans write directly, an agent writes its own draft directly; an
- * agent's change to a published page is applied and recorded when its
- * `standSources` name Verlauf entries of this page, and otherwise becomes a
- * suggestion (or is refused for fields only a human may change).
+ * agent's change to a published page is applied and recorded on its own
+ * person's page, or when its `standSources` are accepted Verlauf entries of
+ * this page that others wrote; otherwise it becomes a suggestion (or is
+ * refused for fields only a human may change).
  */
 async function updateDoc(
   ctx: RunContext,
@@ -860,8 +864,19 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
+  guardAgentPageSlug(ctx, [changes.slug, ...(changes.aliases ?? [])]);
   const sources = await pageEntrySources(ctx, doc, patch.standSources);
-  const route = memoryWriteRoute(ctx, doc, changes, sources.length > 0);
+  // Every cited entry must be one someone else wrote, not just one of them.
+  const cited = await Promise.all(
+    sources.map((id) => resolveEvidence(ctx, [`entry:${id}`])),
+  );
+  const evidence = cited.length && cited.every(Boolean) ? cited[0] : null;
+  const route = memoryWriteRoute(
+    ctx,
+    doc,
+    changes,
+    await agentMayApply(ctx, doc, evidence),
+  );
   if (
     route !== "applied" &&
     expectedUpdatedAt !== undefined &&
@@ -909,14 +924,19 @@ async function updateDoc(
     ]);
   const view = await version(ctx, changed);
   if (route === "applied")
-    await recordAppliedChange(ctx, doc, changed, sources.join("; "));
+    await recordAppliedChange(
+      ctx,
+      doc,
+      changed,
+      sources.length ? `Verlauf (${sources.length})` : "eigene Seite",
+      { evidence },
+    );
   return view;
 }
 
 /**
- * The sources behind a Stand: the `source` of each named Verlauf entry of
- * this page. Empty when any id is not an entry of this page, so a made-up
- * id never counts as a source.
+ * The Verlauf entries behind a Stand: the named ids when every one is an
+ * accepted entry of this page, else none, so a made-up id never counts.
  */
 async function pageEntrySources(
   ctx: RunContext,
@@ -928,7 +948,7 @@ async function pageEntrySources(
   );
   if (!wanted.length || wanted.length !== new Set(ids).size) return [];
   const entries = await ctx.db
-    .select({ source: s.docEntry.source })
+    .select({ id: s.docEntry.id })
     .from(s.docEntry)
     .where(
       and(
@@ -937,9 +957,7 @@ async function pageEntrySources(
         eq(s.docEntry.reviewState, "accepted"),
       ),
     );
-  return entries.length === wanted.length
-    ? [...new Set(entries.map((entry) => entry.source))]
-    : [];
+  return entries.length === wanted.length ? wanted : [];
 }
 const docList = defineOp({
   name: "doc.list",
@@ -1018,7 +1036,7 @@ const docList = defineOp({
 });
 const docGet = defineOp({
   name: "doc.get",
-  summary: "Read a page: Stand, agentNotes, Verlauf, links, suggestions.",
+  summary: "Read a page, its Verlauf and suggestions.",
   kind: "read",
   positional: ["slug"],
   input: z.strictObject({
@@ -1241,7 +1259,7 @@ const docCreate = defineOp({
 });
 const docUpdate = defineOp({
   name: "doc.update",
-  summary: "Update a page (agents: unsourced = suggestion).",
+  summary: "Update a page (agents: no evidence = suggestion).",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
@@ -1363,7 +1381,8 @@ const docEdit = defineOp({
       doc.bodyMd.slice(0, start) +
       replacement +
       doc.bodyMd.slice(start + old.length);
-    return updateDoc(ctx, doc, { bodyMd: nextBody }, reason);
+    // The match was made against the page as it is now.
+    return updateDoc(ctx, doc, { bodyMd: nextBody }, reason, doc.updatedAt);
   },
 });
 /** Pages under one parent (or at the top of one project), in tree order. */
@@ -1450,24 +1469,32 @@ const docMove = defineOp({
         sort = last ? last.sort + 10 : 0;
       }
     }
-    // An agent moves only its own drafts; a published page's place is a person's call.
-    memoryWriteRoute(
-      ctx,
-      doc,
-      Object.fromEntries(
-        Object.entries(placement).filter(
-          ([key, value]) => value !== doc[key as keyof typeof placement],
-        ),
-      ),
-    );
-    // Moving changes no text: no version, and an open editor keeps its base.
-    const changed = await ctx.audit.update("doc", doc, {
+    const target = {
       ...placement,
       sort: order ? order.indexOf(doc) * 10 + 10 : (sort ?? doc.sort),
-    });
-    for (const [index, sibling] of (order ?? []).entries())
-      if (sibling !== doc && sibling.sort !== index * 10 + 10)
-        await ctx.audit.update("doc", sibling, { sort: index * 10 + 10 });
+    };
+    const moves = [
+      { row: doc, values: target },
+      ...(order ?? [])
+        .map((row, index) => ({ row, values: { sort: index * 10 + 10 } }))
+        .filter(({ row, values }) => row !== doc && row.sort !== values.sort),
+    ];
+    // An agent moves only its own drafts; a published page's place, and its
+    // siblings' order, is a person's call.
+    for (const { row, values } of moves)
+      memoryWriteRoute(
+        ctx,
+        row,
+        Object.fromEntries(
+          Object.entries(values).filter(
+            ([key, value]) => value !== row[key as keyof typeof values],
+          ),
+        ),
+      );
+    // Moving changes no text: no version, and an open editor keeps its base.
+    const changed = await ctx.audit.update("doc", doc, target);
+    for (const { row, values } of moves.slice(1))
+      await ctx.audit.update("doc", row, values);
     return docView(ctx, changed);
   },
 });
@@ -1494,7 +1521,7 @@ async function docDescendants(ctx: RunContext, root: Doc) {
 }
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a page (children: subpages too); rejects an agent's draft.",
+  summary: "Archive a page; rejects an agent's draft.",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({
@@ -1527,7 +1554,7 @@ const docArchive = defineOp({
 });
 const docHistory = defineOp({
   name: "doc.history",
-  summary: "List versions of a page.",
+  summary: "A page's versions.",
   kind: "read",
   positional: ["slug"],
   input: z.strictObject({ slug, limit }),

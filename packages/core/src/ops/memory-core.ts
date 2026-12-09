@@ -16,6 +16,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
+import { digestLineWaits } from "../inbox-cards.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
@@ -283,10 +284,11 @@ export function personApproves(doc: Pick<Doc, "fixed" | "slug" | "aliases">) {
 /**
  * Decides how a write lands: humans write directly; an agent's new page is a
  * draft; an agent may edit its own unpublished draft. An agent's change to a
- * published page that names its source is applied at once and recorded for
- * the page's owner, who can take it back in one step (`applied`); a change
- * without a source, and any change to a fixed page or to the page for
- * agents, is a suggestion for the owner. Fields that cannot be suggested
+ * published page is applied at once and recorded for the page's owner, who
+ * can take it back in one step (`applied`), when the caller says it is
+ * backed (agentMayApply: the agent's own person's page, or evidence someone
+ * else can open); otherwise, and on a fixed page or the page for agents, it
+ * is a suggestion for the owner. Fields that cannot be suggested
  * (owner, placement, archive, slug, aliases, review period, fixed) are
  * human-only on published pages, and ownership is human-only everywhere.
  * Every entry point that writes page text calls this.
@@ -295,7 +297,7 @@ export function memoryWriteRoute(
   ctx: OpContext,
   doc: Doc | null,
   patch: Record<string, unknown> = {},
-  sourced = false,
+  backed = false,
 ): MemoryRoute {
   if (ctx.actor.kind !== "agent") return "direct";
   if (patch.ownerId !== undefined)
@@ -310,7 +312,7 @@ export function memoryWriteRoute(
     forbidden(
       `Only a human can change ${humanOnly.join(", ")} of a published page. Ask the page owner, or propose text with doc.update.`,
     );
-  return sourced && !personApproves(doc) ? "applied" : "suggestion";
+  return backed && !personApproves(doc) ? "applied" : "suggestion";
 }
 
 const rewritable = ["title", "standMd", "agentNotes", "bodyMd"] as const;
@@ -353,7 +355,11 @@ export async function recordAppliedChange(
   before: Doc,
   after: Doc,
   source: string,
-  options: { quote?: string | null; summary?: string } = {},
+  options: {
+    quote?: string | null;
+    summary?: string;
+    evidence?: Evidence | null;
+  } = {},
 ) {
   const fields = patchFields.filter(
     (key) =>
@@ -383,6 +389,7 @@ export async function recordAppliedChange(
         ? { before: clip(before.standMd, 400), after: clip(after.standMd, 400) }
         : {}),
       ...(options.quote ? { quote: clip(options.quote, 500) } : {}),
+      evidence: options.evidence ?? null,
     },
   });
 }
@@ -408,15 +415,20 @@ async function agentDailyCount(ctx: OpContext, kind: "page" | "suggestion") {
             ),
           );
   if (kind === "page") return total;
-  // Changes applied at once count against the same cap as suggestions.
+  // Changes applied at once count against the same cap as suggestions,
+  // counted from what was committed to a published page, not from records.
   const [{ applied }] = await ctx.db
     .select({ applied: count() })
-    .from(s.inboxItem)
+    .from(s.event)
     .where(
       and(
-        eq(s.inboxItem.kind, "doc_change"),
-        sql`${s.inboxItem.meta}->>'agentId' = ${ctx.actor.id}`,
-        gte(s.inboxItem.createdAt, since),
+        eq(s.event.actorId, ctx.actor.id),
+        eq(s.event.entity, "doc"),
+        isNull(s.event.revertsId),
+        gte(s.event.at, since),
+        sql`${s.event.before}->>'draft' = 'false'`,
+        sql`${s.event.after}->>'draft' = 'false'`,
+        sql`${s.event.before}->>'updatedAt' is distinct from ${s.event.after}->>'updatedAt'`,
       ),
     );
   return total + applied;
@@ -463,24 +475,152 @@ export async function checkAgentDailyLimit(
   }
 }
 
+/**
+ * The person a page belongs to: its owner, or for a page owned by an agent
+ * that agent's person; without an owner its human creator or the creating
+ * agent's person; else the workspace owner. Never an agent.
+ */
 export async function docEffectiveOwnerId(
   ctx: OpContext,
   doc: Pick<Doc, "ownerId" | "createdBy">,
 ): Promise<string> {
-  if (doc.ownerId) return doc.ownerId;
-  const [creator] = await ctx.db
-    .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
-    .from(s.actor)
-    .where(eq(s.actor.id, doc.createdBy))
-    .limit(1);
-  if (creator?.kind === "human") return creator.id;
-  if (creator?.ownerId) return creator.ownerId;
+  for (const id of [doc.ownerId, doc.createdBy]) {
+    if (!id) continue;
+    const [row] = await ctx.db
+      .select({ id: s.actor.id, kind: s.actor.kind, ownerId: s.actor.ownerId })
+      .from(s.actor)
+      .where(eq(s.actor.id, id))
+      .limit(1);
+    if (row?.kind === "human") return row.id;
+    if (row?.ownerId) return row.ownerId;
+  }
   const [workspaceOwner] = await ctx.db
     .select({ id: s.actor.id })
     .from(s.actor)
     .where(and(eq(s.actor.role, "owner"), eq(s.actor.kind, "human")))
     .limit(1);
   return workspaceOwner?.id ?? doc.createdBy;
+}
+
+/** What an agent cites that someone else can open: who wrote it and where. */
+export type Evidence = {
+  kind: "task" | "comment" | "source" | "entry";
+  ref: string;
+  by: string | null;
+};
+
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Resolves what an agent cites to evidence on the server: a task or comment
+ * someone else wrote (`Z-12`, `comment:<id>`), a stored source or meeting
+ * someone else ingested (`source:<id>`), or an accepted Verlauf entry by
+ * someone else (`entry:<id>`). A free label, the agent's own work and a
+ * pending import entry resolve to nothing. Only what the agent may read.
+ */
+export async function resolveEvidence(
+  ctx: OpContext,
+  refs: (string | null | undefined)[],
+): Promise<Evidence | null> {
+  const vis = memoryVisibility(ctx.actor);
+  const handle = async (id: string | null) => {
+    if (!id) return null;
+    const [row] = await ctx.db
+      .select({ handle: s.actor.handle })
+      .from(s.actor)
+      .where(eq(s.actor.id, id));
+    return row?.handle ?? null;
+  };
+  for (const raw of refs) {
+    const ref = raw?.trim() ?? "";
+    const task = /^Z-(\d{1,9})$/i.exec(ref);
+    const [prefix, id] = ref.split(/:(.*)/s);
+    if (task) {
+      const [row] = await ctx.db
+        .select({ creatorId: s.task.creatorId })
+        .from(s.task)
+        .where(and(eq(s.task.num, Number(task[1])), vis.canSeeTask()));
+      if (row && row.creatorId !== ctx.actor.id)
+        return {
+          kind: "task",
+          ref: `Z-${task[1]}`,
+          by: await handle(row.creatorId),
+        };
+    } else if (id && uuidPattern.test(id)) {
+      if (prefix === "comment") {
+        const [row] = await ctx.db
+          .select({ authorId: s.comment.authorId })
+          .from(s.comment)
+          .innerJoin(s.task, eq(s.task.id, s.comment.taskId))
+          .where(and(eq(s.comment.id, id), vis.canSeeTask()));
+        if (row && row.authorId !== ctx.actor.id)
+          return { kind: "comment", ref, by: await handle(row.authorId) };
+      } else if (prefix === "source" || prefix === "meeting") {
+        const [row] = await ctx.db
+          .select({ createdBy: s.source.createdBy })
+          .from(s.source)
+          .where(eq(s.source.id, id));
+        if (row && row.createdBy !== ctx.actor.id)
+          return {
+            kind: "source",
+            ref: `source:${id}`,
+            by: await handle(row.createdBy),
+          };
+      } else if (prefix === "entry") {
+        const [row] = await ctx.db
+          .select({ actorId: s.docEntry.actorId })
+          .from(s.docEntry)
+          .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
+          .where(
+            and(
+              eq(s.docEntry.id, id),
+              eq(s.docEntry.reviewState, "accepted"),
+              vis.canSeeDoc(),
+            ),
+          );
+        if (row && row.actorId !== ctx.actor.id)
+          return { kind: "entry", ref, by: await handle(row.actorId) };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether an agent's change to this published page applies without a
+ * person: the page belongs to the agent's own person, or the change cites
+ * evidence someone else can open. A fixed page and the page for agents
+ * still wait (memoryWriteRoute).
+ */
+export async function agentMayApply(
+  ctx: OpContext,
+  doc: Pick<Doc, "ownerId" | "createdBy">,
+  evidence: Evidence | null,
+) {
+  if (ctx.actor.kind !== "agent") return false;
+  if (evidence) return true;
+  return Boolean(
+    ctx.actor.ownerId &&
+      (await docEffectiveOwnerId(ctx, doc)) === ctx.actor.ownerId,
+  );
+}
+
+/**
+ * The page for agents keeps its address: no agent creates a page there or
+ * gives a page that slug or alias (the same rule and words as the manual's
+ * own guard).
+ */
+export function guardAgentPageSlug(
+  ctx: OpContext,
+  names: (string | null | undefined)[],
+) {
+  if (ctx.actor.kind !== "agent") return;
+  if (names.some((name) => name?.trim().toLowerCase() === agentManualSlug))
+    forbidden(
+      "Only people keep the team's rules for agents (fuer-agenten).",
+      "Propose a change with doc.update; a person accepts it, or tell your person.",
+    );
 }
 
 export type DocPatch = {
@@ -693,6 +833,22 @@ export async function resolveDocSuggestion(
     }
     await syncDocLinks(ctx, updated.id);
   }
+  // A correction the nightly check filed for a protected page waits with it.
+  for (const entry of await ctx.db
+    .select()
+    .from(s.docEntry)
+    .where(
+      and(
+        eq(s.docEntry.docId, suggestion.docId),
+        eq(s.docEntry.reviewState, "pending"),
+        inArray(s.docEntry.id, suggestion.standSources ?? []),
+      ),
+    ))
+    await ctx.audit.update("doc_entry", entry, {
+      reviewState: apply ? "accepted" : "rejected",
+      reviewedBy: ctx.actor.id,
+      reviewedAt: stamp(ctx),
+    });
   return ctx.audit.update("doc_suggestion", suggestion, {
     resolvedAt: stamp(ctx),
     resolvedBy: ctx.actor.id,
@@ -1865,7 +2021,7 @@ export async function markDigestLineResolved(
       .update(s.memoryDigest)
       .set({ lines })
       .where(eq(s.memoryDigest.id, digest.id));
-    if (lines.every((line) => line.resolved || line.kind === "more"))
+    if (!lines.some(digestLineWaits))
       await ctx.audit.update("inbox_item", inbox, {
         clearedAt: stamp(ctx),
         action: "resolved",
