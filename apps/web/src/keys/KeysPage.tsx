@@ -33,6 +33,7 @@ import {
   overviewQuery,
   until,
 } from "./model";
+import { WaitingKeys } from "./WaitingKeys";
 
 type Open =
   | { kind: "key"; bundle: string; name: string }
@@ -139,6 +140,7 @@ export function KeysPage() {
           )
         }
       />
+      <WaitingKeys />
       {isError && (
         <p role="alert" className="text-body text-text-2">
           {t("webKeys.dieSchluesselKonntenNicht")}
