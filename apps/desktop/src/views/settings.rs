@@ -4,7 +4,7 @@ use crate::{
     i18n::messages,
     api::{
         Edit,
-        agents::{HANDLE_RULE, valid_handle},
+        agents::valid_handle,
         profile::ProfileEdit,
     },
     preferences::{Preferences, Sound},
@@ -80,7 +80,7 @@ impl State {
             return;
         }
         if !valid_handle(handle) {
-            settings.failed(HANDLE_RULE.into());
+            settings.failed(messages::desktop_agents_api_handle_rule().into());
             return;
         }
         settings.error = None;

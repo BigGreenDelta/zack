@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::messages;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -9,18 +10,18 @@ pub struct CapabilityProfile {
     pub allowed: Vec<String>,
 }
 
-pub const AUTONOMY: [(&str, &str); 3] = [
-    ("self", "Alles selbst"),
-    ("safe", "Selbst, außer Geld bewegen und endgültig löschen"),
-    ("approval", "Alles mit Freigabe"),
+pub const AUTONOMY: [(&str, fn() -> &'static str); 3] = [
+    ("self", messages::desktop_agents_api_autonomy_all),
+    ("safe", messages::desktop_agents_api_autonomy_safe),
+    ("approval", messages::desktop_agents_api_autonomy_approval),
 ];
 
-pub const ACTION_KINDS: [(&str, &str); 5] = [
-    ("move-money", "Geld bewegen"),
-    ("send-external", "Extern senden"),
-    ("delete", "Löschen"),
-    ("other", "Sonstige irreversible Schritte"),
-    ("run-task", "Aufgaben per Runner starten"),
+pub const ACTION_KINDS: [(&str, fn() -> &'static str); 5] = [
+    ("move-money", messages::desktop_agents_api_move_money),
+    ("send-external", messages::desktop_agents_api_send_external),
+    ("delete", messages::desktop_agents_api_delete),
+    ("other", messages::desktop_agents_api_other_irreversible),
+    ("run-task", messages::desktop_agents_api_runner_tasks),
 ];
 
 pub fn action_mode<'a>(actor: &'a Actor, preset: &str, action: &str) -> &'a str {
@@ -38,9 +39,6 @@ pub fn action_mode<'a>(actor: &'a Actor, preset: &str, action: &str) -> &'a str 
         })
     }
 }
-
-pub const HANDLE_RULE: &str =
-    "Nur Kleinbuchstaben, Ziffern und Bindestriche, ohne Bindestrich am Anfang.";
 
 pub fn valid_handle(handle: &str) -> bool {
     !handle.is_empty()
@@ -73,16 +71,16 @@ pub const ACCESS_LEVELS: [&str; 3] = ["read", "work", "admin"];
 /// (title, detail, short) per level, worded as on the web's Agents page.
 pub fn access_label(level: &str) -> (&'static str, &'static str, &'static str) {
     match level {
-        "read" => ("Nur lesen", "Sieht Aufgaben, Wiki und Zeiten. Ändert nichts.", "Lesen"),
+        "read" => (messages::desktop_agents_api_read_only(), messages::desktop_agents_api_read_only_detail(), messages::desktop_agents_api_read_short()),
         "admin" => (
-            "Alles, auch Löschen",
-            "Zusätzlich Papierkorb, archivieren, entfernen und Änderungen zurücknehmen.",
-            "Alles",
+            messages::desktop_agents_api_admin(),
+            messages::desktop_agents_api_admin_detail(),
+            messages::desktop_agents_api_admin_short(),
         ),
         _ => (
-            "Mitarbeiten",
-            "Schreibt Entwürfe, Kommentare, Status, Wiki und Zeiten. Löscht nichts.",
-            "Mitarbeiten",
+            messages::desktop_agents_api_work(),
+            messages::desktop_agents_api_work_detail(),
+            messages::desktop_agents_api_work(),
         ),
     }
 }
@@ -117,11 +115,11 @@ pub struct ConnectRequest {
 }
 
 /// The approval page's durations, worded as on the web.
-pub const SPANS: [(Option<u32>, &str); 4] = [
-    (Some(1), "1 Tag"),
-    (Some(30), "30 Tage"),
-    (Some(90), "90 Tage"),
-    (None, "Ohne Ende"),
+pub const SPANS: [(Option<u32>, fn() -> &'static str); 4] = [
+    (Some(1), messages::desktop_agents_api_one_day),
+    (Some(30), messages::desktop_agents_api_thirty_days),
+    (Some(90), messages::desktop_agents_api_ninety_days),
+    (None, messages::desktop_agents_api_no_expiry),
 ];
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -137,12 +135,12 @@ pub enum AgentsReply {
 }
 
 /// Suggestions for what an agent can do from one machine (free text otherwise).
-pub const SUGGESTED_CAPABILITIES: [&str; 5] = [
-    "Shell",
-    "Browser mit deinen Logins",
-    "Computer bedienen",
-    "E-Mails senden",
-    "Code schreiben und testen",
+pub const SUGGESTED_CAPABILITIES: [(&str, fn(crate::i18n::Lang) -> &'static str); 5] = [
+    ("Shell", messages::desktop_agents_api_shell_capability_in), // i18n-ignore: existing suggestion ID
+    ("Browser mit deinen Logins", messages::desktop_agents_api_browser_capability_in), // i18n-ignore: existing suggestion ID
+    ("Computer bedienen", messages::desktop_agents_api_computer_capability_in), // i18n-ignore: existing suggestion ID
+    ("E-Mails senden", messages::desktop_agents_api_email_capability_in), // i18n-ignore: existing suggestion ID
+    ("Code schreiben und testen", messages::desktop_agents_api_coding_capability_in), // i18n-ignore: existing suggestion ID
 ];
 pub const CAPABILITY_ITEMS: usize = 12;
 pub const CAPABILITY_LENGTH: usize = 80;
@@ -179,7 +177,7 @@ fn ordered<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Vec
     impl<'de> serde::de::Visitor<'de> for Entries {
         type Value = Vec<(String, String)>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object of strings")
+            f.write_str("an object of strings") // i18n-ignore: deserialization diagnostic
         }
         fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
             Ok(Vec::new())
@@ -201,11 +199,11 @@ fn ordered<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Vec
 /// The harness names behind `hooks`, as `hookHarnesses` in packages/core/src/access.ts.
 pub fn hook_harness(id: &str) -> &str {
     match id {
-        "claude-code" => "Claude Code",
+        "claude-code" => "Claude Code", // i18n-ignore: harness name
         "codex" => "Codex",
-        "cursor" => "Cursor",
-        "gemini" => "Gemini CLI",
-        "antigravity" => "Antigravity",
+        "cursor" => "Cursor", // i18n-ignore: harness name
+        "gemini" => "Gemini CLI", // i18n-ignore: harness name
+        "antigravity" => "Antigravity", // i18n-ignore: harness name
         other => other,
     }
 }
@@ -213,8 +211,8 @@ pub fn hook_harness(id: &str) -> &str {
 /// What a harness that does not run Zack's hooks yet needs from the person, as on the web.
 pub fn hook_note(state: &str) -> Option<&'static str> {
     match state {
-        "review" => Some("Hooks noch nicht freigegeben. Wähle dort „Trust all and continue“ oder tippe /hooks und drück t."),
-        "unknown" => Some("Ob die Hooks laufen, ließ sich nicht prüfen. Sieh dort unter /hooks nach."),
+        "review" => Some(messages::desktop_agents_api_hooks_review()),
+        "unknown" => Some(messages::desktop_agents_api_hooks_unknown()),
         _ => None,
     }
 }
@@ -452,21 +450,21 @@ impl Http {
                     .header(reqwest::header::ACCEPT_LANGUAGE, language.code())
                     .send()
                     .and_then(reqwest::blocking::Response::error_for_status)
-                    .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))?
+                    .map_err(|_| ApiError::local(messages::desktop_api_unreachable()))?
                     .json()
-                    .map_err(|_| ApiError::local("Der Prompt konnte nicht geladen werden."))?;
+                    .map_err(|_| ApiError::local(messages::desktop_agents_api_load_prompt_failed()))?;
                 let prompt = body
                     .get("data")
                     .and_then(|d| d.get("prompt"))
                     .and_then(Value::as_str)
                     .filter(|_| body["ok"] == true)
-                    .ok_or_else(|| ApiError::local("Der Prompt konnte nicht geladen werden."))?;
+                    .ok_or_else(|| ApiError::local(messages::desktop_agents_api_load_prompt_failed()))?;
                 AgentsData::Prompt(prompt.into())
             }
             AgentsPage::Setup => AgentsData::Setup(
                 public("/setup.md")?
                     .text()
-                    .map_err(|_| ApiError::local("Die Anleitung konnte nicht geladen werden."))?,
+                    .map_err(|_| ApiError::local(messages::desktop_agents_api_load_guide_failed()))?,
             ),
             AgentsPage::Recent => AgentsData::Recent(
                 self.call("history.list", json!({"agentsOnly": true, "limit": 6}))?,
