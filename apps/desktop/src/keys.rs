@@ -76,7 +76,7 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "newTask", keys: &["$mod+n", "$mod+t"], label: "Neue Aufgabe", group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "search", keys: &["[Shift]+/"], label: "Suchen", group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "help", keys: &["[Shift]+?"], label: "Tastenkürzel", group: Group::Allgemein, scope: Scope::Keys },
-    Binding { id: "undo", keys: &["z"], label: "Rückgängig", group: Group::Allgemein, scope: Scope::Keys },
+    Binding { id: "undo", keys: &["$mod+z", "z"], label: "Rückgängig", group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "rail", keys: &["["], label: "Seitenleiste ein/aus", group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "close", keys: &["Escape"], label: "Schließen", group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "time.toggle", keys: &["Shift+T"], label: "Timer starten oder stoppen", group: Group::Allgemein, scope: Scope::Keys },
@@ -439,6 +439,18 @@ mod tests {
         assert!(matches("Shift+ArrowLeft", &KeyEvent { key: Key::Left, mods: shift }));
         assert!(!matches("ArrowLeft", &KeyEvent { key: Key::Left, mods: shift }));
         assert!(!matches("g h", &text("h", none)));
+    }
+
+    #[test]
+    fn application_undo_matches_plain_and_platform_z_outside_editors() {
+        let binding = rows("undo").next().unwrap();
+        assert_eq!(binding.scope, Scope::Keys);
+        let none = Mods::default();
+        for mods in [none, Mods { ctrl: true, ..none }, Mods { cmd: true, ..none }] {
+            assert!(binding.keys.iter().any(|key| matches(key, &text("z", mods))));
+        }
+        let redo = text("z", Mods { ctrl: true, shift: true, ..none });
+        assert!(!binding.keys.iter().any(|key| matches(key, &redo)));
     }
 
     #[test]
