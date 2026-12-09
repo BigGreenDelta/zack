@@ -390,7 +390,7 @@ describe("an agent keeps the wiki", () => {
 });
 
 describe("upkeep checks facts against their sources", () => {
-  it("corrects a planted wrong fact from the source it quotes", async () => {
+  it("proposes the correction of a planted wrong fact from the source it quotes", async () => {
     const day = new Date("2026-07-01T08:00:00Z");
     await callOp(ctx(owner, day), "doc.create", {
       slug: "lieferant-sonnenhof",
@@ -426,17 +426,29 @@ describe("upkeep checks facts against their sources", () => {
     await settle();
     expect(run.factCheck?.queued).toBeGreaterThan(0);
     expect(seen.length).toBeGreaterThan(0);
+    // The server's model never changes a published Stand: it proposes,
+    // as one line of the owner's digest of that night.
+    const before = await page("lieferant-sonnenhof");
+    expect(before.standMd).toBe("Liefert dienstags. Zahlungsziel 30 Tage.");
+    const [digest] = await database.db
+      .select()
+      .from(schema.memoryDigest)
+      .where(
+        and(
+          eq(schema.memoryDigest.actorId, owner.id),
+          eq(schema.memoryDigest.dayBerlin, "2026-07-01"),
+        ),
+      );
+    const line = digest.lines.find((row) => row.ref === "lieferant-sonnenhof");
+    expect(line?.kind).toBe("doc_suggestion");
+    // One click accepts it through the normal suggestion path.
+    await callOp(
+      ctx(owner, new Date("2026-07-02T08:00:00Z")),
+      "suggestion.apply",
+      { id: String(line?.actionId) },
+    );
     const doc = await page("lieferant-sonnenhof");
     expect(doc.standMd).toBe("Liefert donnerstags. Zahlungsziel 30 Tage.");
-    const record = (await records()).find(
-      (row) => row.meta?.doc === "lieferant-sonnenhof",
-    );
-    expect(record?.meta).toMatchObject({
-      agent: "zack-ki",
-      source: "meeting:2026-06-30",
-      quote: "Ab Juli liefern wir donnerstags statt dienstags.",
-      before: "Liefert dienstags. Zahlungsziel 30 Tage.",
-    });
     const [correction] = await database.db
       .select()
       .from(schema.docEntry)
@@ -446,24 +458,15 @@ describe("upkeep checks facts against their sources", () => {
           eq(schema.docEntry.kind, "correction"),
         ),
       );
-    expect(correction.quote).toBe(
-      "Ab Juli liefern wir donnerstags statt dienstags.",
-    );
+    expect(correction).toMatchObject({
+      quote: "Ab Juli liefern wir donnerstags statt dienstags.",
+      source: "meeting:2026-06-30",
+      reviewedBy: owner.id,
+    });
     expect(doc.standSources).toContain(correction.id);
-    // The owner takes the correction back in one step.
-    await callOp(
-      ctx(owner, new Date("2026-07-02T08:00:00Z")),
-      "history.revert",
-      {
-        id: String(record?.meta?.eventId),
-      },
-    );
-    expect((await page("lieferant-sonnenhof")).standMd).toBe(
-      "Liefert dienstags. Zahlungsziel 30 Tage.",
-    );
   });
 
-  it("flags a correction whose quote no source contains instead of applying it", async () => {
+  it("flags a correction whose quote no source contains instead of proposing it", async () => {
     const day = new Date("2026-07-10T08:00:00Z");
     await callOp(ctx(owner, day), "doc.create", {
       slug: "werkstatt",
@@ -495,9 +498,21 @@ describe("upkeep checks facts against their sources", () => {
     );
     await settle();
     expect((await page("werkstatt")).standMd).toBe("Offen bis 18 Uhr.");
-    const flag = (await records()).find((row) => row.meta?.doc === "werkstatt");
-    expect(flag?.title).toBe("Nicht belegt in „Werkstatt“");
-    expect(flag?.meta).toMatchObject({ eventId: null, flag: "Erfunden." });
+    const [digest] = await database.db
+      .select()
+      .from(schema.memoryDigest)
+      .where(
+        and(
+          eq(schema.memoryDigest.actorId, owner.id),
+          eq(schema.memoryDigest.dayBerlin, "2026-07-10"),
+        ),
+      );
+    expect(digest.lines.find((row) => row.ref === "werkstatt")).toMatchObject({
+      kind: "fact_flag",
+      label: expect.stringMatching(
+        /^Nicht belegt in „Werkstatt“: Die Prüfung sah eine Abweichung/,
+      ),
+    });
   });
 
   it("says in one line that nobody checked when there is no model and no agent", async () => {

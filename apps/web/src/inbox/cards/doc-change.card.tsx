@@ -4,12 +4,13 @@ import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
 /**
- * An agent changed a wiki page and named its source: the change is already
- * applied. The page's owner reads who, which page, which source and what
- * changed, and takes it back in one step if it is wrong. A fact the source
- * check found unsupported comes the same way, without a change to take back.
- * It sits in the Notiert list (inbox-cards.ts). All German text of this card
- * is in this file.
+ * An agent changed a wiki page of this person: on its own person's page, or
+ * with evidence someone else wrote. The change is already applied. The
+ * page's person reads who, which page, which source and what changed, and
+ * takes it back in one step if it is wrong. Evidence is only checked for
+ * where it comes from, not for what it says, and the card says so. It sits
+ * in the Notiert list (inbox-cards.ts). All German text of this card is in
+ * this file.
  */
 
 const text = {
@@ -26,7 +27,10 @@ const text = {
   before: "Vorher",
   after: "Jetzt",
   quote: "Laut Quelle",
-  flag: "Nicht belegt",
+  evidence: (ref: string, by: string | null) =>
+    `Beleg: ${ref}${by ? ` von @${by}` : ""}`,
+  unchecked:
+    "Zack hat geprüft, dass es den Beleg gibt und jemand anderes ihn geschrieben hat, nicht ob er die Änderung stützt.",
 };
 
 const fieldName: Record<string, string> = {
@@ -47,7 +51,7 @@ type ChangeMeta = {
   before?: string | null;
   after?: string | null;
   quote?: string;
-  flag?: string;
+  evidence?: { kind: string; ref: string; by: string | null } | null;
 };
 
 function meta(item: InboxItem): ChangeMeta {
@@ -61,12 +65,6 @@ function groupKey(item: InboxItem) {
 function Detail({ change }: { change: ChangeMeta }) {
   return (
     <div className="flex flex-col gap-3 text-[14px] leading-snug">
-      {change.flag && (
-        <p>
-          <span className="text-meta text-text-2">{text.flag}: </span>
-          {change.flag}
-        </p>
-      )}
       {change.before !== undefined && (
         <div>
           <div className="text-meta text-text-2">{text.before}</div>
@@ -86,6 +84,12 @@ function Detail({ change }: { change: ChangeMeta }) {
           <span className="text-meta">{text.quote}: </span>„{change.quote}“
         </blockquote>
       )}
+      {change.evidence && (
+        <p className="text-meta text-text-2">
+          {text.evidence(change.evidence.ref, change.evidence.by)}.{" "}
+          {text.unchecked}
+        </p>
+      )}
     </div>
   );
 }
@@ -99,6 +103,7 @@ function useCards(items: InboxItem[]): Card[] {
       const change = meta(item);
       const body = [
         change.source ? text.source(change.source) : null,
+        change.evidence ? "Beleg nicht inhaltlich geprüft" : null,
         change.fields?.length ? text.fields(change.fields) : null,
       ]
         .filter(Boolean)

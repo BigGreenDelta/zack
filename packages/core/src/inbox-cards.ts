@@ -183,12 +183,15 @@ function requestRole(
 
 /**
  * Whether a line of the daily wiki digest still asks for a click. "More" and
- * a hint such as tasks that look alike need no answer, so they never make the
+ * a hint (tasks that look alike, a statement no source backs) need no answer, so they never make the
  * digest wait (web, push, Slack and prime count the same way).
  */
 export function digestLineWaits(line: { kind: string; resolved?: boolean }) {
   return (
-    !line.resolved && line.kind !== "more" && line.kind !== "task_duplicates"
+    !line.resolved &&
+    line.kind !== "more" &&
+    line.kind !== "task_duplicates" &&
+    line.kind !== "fact_flag"
   );
 }
 

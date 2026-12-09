@@ -17,6 +17,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
+import { aiIdentity } from "./ai-actor.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
@@ -312,7 +313,12 @@ export function memoryWriteRoute(
     forbidden(
       `Only a human can change ${humanOnly.join(", ")} of a published page. Ask the page owner, or propose text with doc.update.`,
     );
-  return backed && !personApproves(doc) ? "applied" : "suggestion";
+  // A playbook's steps are a person's call, like a fixed page.
+  const playbook =
+    doc.kind === "playbook" ||
+    patch.playbook !== undefined ||
+    patch.kind !== undefined;
+  return backed && !personApproves(doc) && !playbook ? "applied" : "suggestion";
 }
 
 const rewritable = ["title", "standMd", "agentNotes", "bodyMd"] as const;
@@ -357,7 +363,6 @@ export async function recordAppliedChange(
   source: string,
   options: {
     quote?: string | null;
-    summary?: string;
     evidence?: Evidence | null;
   } = {},
 ) {
@@ -367,7 +372,7 @@ export async function recordAppliedChange(
       JSON.stringify(after[key] ?? null),
   );
   const event = await ctx.audit.flush(
-    options.summary ?? `@${ctx.actor.handle} changed ${after.slug}.`,
+    `@${ctx.actor.handle} changed ${after.slug}.`,
     undefined,
     { entity: "doc", id: after.id },
   );
@@ -513,76 +518,118 @@ const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Resolves what an agent cites to evidence on the server: a task or comment
- * someone else wrote (`Z-12`, `comment:<id>`), a stored source or meeting
- * someone else ingested (`source:<id>`), or an accepted Verlauf entry by
- * someone else (`entry:<id>`). A free label, the agent's own work and a
- * pending import entry resolve to nothing. Only what the agent may read.
+ * Resolves what an agent cites to evidence on the server: a live task or a
+ * comment on one (`Z-12`, `comment:<id>`), a stored source or meeting
+ * (`source:<id>`), or an accepted Verlauf entry on a live page
+ * (`entry:<id>`), written by someone other than the agent. What Zack wrote
+ * itself (the nightly check, a comment or task taken from a transcript)
+ * counts only through the record it came from, so a record derived from
+ * something this agent supplied is its own work. A free label, a trashed
+ * task, an upkeep task, an archived page and a pending import entry resolve
+ * to nothing. This proves that the evidence exists, is readable and was
+ * written by someone else; not that it is about the page or supports the
+ * change.
  */
 export async function resolveEvidence(
   ctx: OpContext,
   refs: (string | null | undefined)[],
 ): Promise<Evidence | null> {
+  for (const raw of refs) {
+    const found = await resolveRef(ctx, raw?.trim() ?? "", 0);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function resolveRef(
+  ctx: OpContext,
+  ref: string,
+  depth: number,
+): Promise<Evidence | null> {
+  if (depth > 3) return null;
   const vis = memoryVisibility(ctx.actor);
-  const handle = async (id: string | null) => {
-    if (!id) return null;
+  const [ai] = await ctx.db
+    .select({ id: s.actor.id })
+    .from(s.actor)
+    .where(aiIdentity);
+  const author = async (id: string | null) => {
+    if (!id || id === ctx.actor.id) return null;
     const [row] = await ctx.db
       .select({ handle: s.actor.handle })
       .from(s.actor)
       .where(eq(s.actor.id, id));
-    return row?.handle ?? null;
+    return row ? { handle: row.handle } : null;
   };
-  for (const raw of refs) {
-    const ref = raw?.trim() ?? "";
-    const task = /^Z-(\d{1,9})$/i.exec(ref);
-    const [prefix, id] = ref.split(/:(.*)/s);
-    if (task) {
-      const [row] = await ctx.db
-        .select({ creatorId: s.task.creatorId })
-        .from(s.task)
-        .where(and(eq(s.task.num, Number(task[1])), vis.canSeeTask()));
-      if (row && row.creatorId !== ctx.actor.id)
-        return {
-          kind: "task",
-          ref: `Z-${task[1]}`,
-          by: await handle(row.creatorId),
-        };
-    } else if (id && uuidPattern.test(id)) {
-      if (prefix === "comment") {
-        const [row] = await ctx.db
-          .select({ authorId: s.comment.authorId })
-          .from(s.comment)
-          .innerJoin(s.task, eq(s.task.id, s.comment.taskId))
-          .where(and(eq(s.comment.id, id), vis.canSeeTask()));
-        if (row && row.authorId !== ctx.actor.id)
-          return { kind: "comment", ref, by: await handle(row.authorId) };
-      } else if (prefix === "source" || prefix === "meeting") {
-        const [row] = await ctx.db
-          .select({ createdBy: s.source.createdBy })
-          .from(s.source)
-          .where(eq(s.source.id, id));
-        if (row && row.createdBy !== ctx.actor.id)
-          return {
-            kind: "source",
-            ref: `source:${id}`,
-            by: await handle(row.createdBy),
-          };
-      } else if (prefix === "entry") {
-        const [row] = await ctx.db
-          .select({ actorId: s.docEntry.actorId })
-          .from(s.docEntry)
-          .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
-          .where(
-            and(
-              eq(s.docEntry.id, id),
-              eq(s.docEntry.reviewState, "accepted"),
-              vis.canSeeDoc(),
-            ),
-          );
-        if (row && row.actorId !== ctx.actor.id)
-          return { kind: "entry", ref, by: await handle(row.actorId) };
-      }
+  // Zack's own records stand for the source they were made from.
+  const origin = async (sourceId: string | null, kind: Evidence["kind"]) => {
+    const traced = sourceId
+      ? await resolveRef(ctx, `source:${sourceId}`, depth + 1)
+      : null;
+    return traced ? { ...traced, kind, ref } : null;
+  };
+  const liveTask = and(
+    ne(s.task.status, "trash"),
+    isNull(s.task.trashedAt),
+    sql`not (${s.task.tags} @> array['upkeep']::text[])`,
+    vis.canSeeTask(),
+  );
+  const task = /^Z-(\d{1,9})$/i.exec(ref);
+  if (task) {
+    const [row] = await ctx.db
+      .select({ creatorId: s.task.creatorId, sourceId: s.task.sourceId })
+      .from(s.task)
+      .where(and(eq(s.task.num, Number(task[1])), liveTask));
+    if (!row) return null;
+    // A task taken from a transcript belongs to whoever supplied it.
+    if (row.sourceId) return origin(row.sourceId, "task");
+    if (row.creatorId === ai?.id) return null;
+    const by = await author(row.creatorId);
+    return by ? { kind: "task", ref: `Z-${task[1]}`, by: by.handle } : null;
+  }
+  const [prefix, id] = ref.split(/:(.*)/s);
+  if (!id || !uuidPattern.test(id)) return null;
+  if (prefix === "comment") {
+    const [row] = await ctx.db
+      .select({ authorId: s.comment.authorId, sourceId: s.task.sourceId })
+      .from(s.comment)
+      .innerJoin(s.task, eq(s.task.id, s.comment.taskId))
+      .where(and(eq(s.comment.id, id), liveTask));
+    if (!row) return null;
+    if (row.authorId === ai?.id) return origin(row.sourceId, "comment");
+    const by = await author(row.authorId);
+    return by ? { kind: "comment", ref, by: by.handle } : null;
+  }
+  if (prefix === "source" || prefix === "meeting") {
+    const [row] = await ctx.db
+      .select({ createdBy: s.source.createdBy })
+      .from(s.source)
+      .where(and(eq(s.source.id, id), ne(s.source.status, "failed")));
+    if (!row || row.createdBy === ai?.id) return null;
+    const by = await author(row.createdBy);
+    return by ? { kind: "source", ref: `source:${id}`, by: by.handle } : null;
+  }
+  if (prefix === "entry") {
+    const [row] = await ctx.db
+      .select({ actorId: s.docEntry.actorId, sourceRef: s.docEntry.sourceRef })
+      .from(s.docEntry)
+      .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
+      .where(
+        and(
+          eq(s.docEntry.id, id),
+          eq(s.docEntry.reviewState, "accepted"),
+          isNull(s.doc.archivedAt),
+          vis.canSeeDoc(),
+        ),
+      );
+    if (!row) return null;
+    if (row.actorId === ai?.id) {
+      const traced = row.sourceRef
+        ? await resolveRef(ctx, row.sourceRef, depth + 1)
+        : null;
+      return traced ? { ...traced, kind: "entry", ref } : null;
     }
+    const by = await author(row.actorId);
+    return by ? { kind: "entry", ref, by: by.handle } : null;
   }
   return null;
 }
@@ -703,7 +750,11 @@ export async function createDocSuggestion(
   doc: Doc,
   patch: DocPatch,
   reason?: string | null,
-  options: { importId?: string; mergeDocId?: string } = {},
+  options: {
+    importId?: string;
+    mergeDocId?: string;
+    correction?: s.DocCorrection;
+  } = {},
 ) {
   const settings = await getMemorySettings(ctx);
   await checkAgentDailyLimit(ctx, "suggestion", settings);
@@ -730,6 +781,7 @@ export async function createDocSuggestion(
     base,
     reason: reason?.trim() || null,
     importId: options.importId ?? null,
+    correction: options.correction ?? null,
   });
   const [recipient] = await ctx.db
     .select({ handle: s.actor.handle })
@@ -743,7 +795,7 @@ export async function createDocSuggestion(
     message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest. ${
       personApproves(doc)
         ? "A person approves every change to this page."
-        : "A change that names its source applies at once: doc.remember with standMd, or standSources with Verlauf entry IDs of this page."
+        : "A change applies at once on your person's page, or with evidence someone else wrote: doc.remember with sourceRef (Z-12, source:id, comment:id, entry:id), or standSources with their Verlauf entry IDs of this page."
     }`,
   };
 }
@@ -788,6 +840,23 @@ export async function resolveDocSuggestion(
       conflict("A suggestion cannot clear the title.");
     if (fields.includes("bodyMd")) values.bodyMd = suggestion.bodyMd ?? "";
     if (fields.includes("kind") && !suggestion.kind) values.kind = "note";
+    // A correction from the source check enters the Verlauf once a person
+    // accepts it, with its quote, and backs the new Stand.
+    if (suggestion.correction) {
+      const entry = await ctx.audit.insert("doc_entry", {
+        docId: doc.id,
+        at: now,
+        kind: "correction",
+        text: suggestion.correction.reason,
+        source: suggestion.correction.label,
+        sourceRef: suggestion.correction.ref,
+        quote: suggestion.correction.quote,
+        actorId: suggestion.authorId,
+        reviewedBy: ctx.actor.id,
+        reviewedAt: now,
+      });
+      values.standSources = [...new Set([...doc.standSources, entry.id])];
+    }
     const updated = await ctx.audit.update("doc", doc, {
       ...values,
       ...(fields.includes("standMd")
@@ -833,22 +902,6 @@ export async function resolveDocSuggestion(
     }
     await syncDocLinks(ctx, updated.id);
   }
-  // A correction the nightly check filed for a protected page waits with it.
-  for (const entry of await ctx.db
-    .select()
-    .from(s.docEntry)
-    .where(
-      and(
-        eq(s.docEntry.docId, suggestion.docId),
-        eq(s.docEntry.reviewState, "pending"),
-        inArray(s.docEntry.id, suggestion.standSources ?? []),
-      ),
-    ))
-    await ctx.audit.update("doc_entry", entry, {
-      reviewState: apply ? "accepted" : "rejected",
-      reviewedBy: ctx.actor.id,
-      reviewedAt: stamp(ctx),
-    });
   return ctx.audit.update("doc_suggestion", suggestion, {
     resolvedAt: stamp(ctx),
     resolvedBy: ctx.actor.id,
