@@ -28,6 +28,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -59,9 +60,6 @@ import {
 
 type Source = typeof s.source.$inferSelect;
 const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
-const systemHandle = "zack-ki";
-const systemName = "Zack KI";
-const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
 const activeJobs = new Set<string>();
 
 /** The agent turn a source was ingested for: its drafts become that turn's buttons. */
@@ -281,25 +279,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           }
         let aiActor: { id: string } | undefined;
         if (drafts.length || ideaDrafts.length || suggestedWins.size) {
-          [aiActor] = await db
-            .select({ id: s.actor.id })
-            .from(s.actor)
-            .where(aiIdentity)
-            .limit(1);
-          if (!aiActor) {
-            const [existing] = await db
-              .select({ id: s.actor.id })
-              .from(s.actor)
-              .where(eq(s.actor.handle, systemHandle));
-            aiActor = await audit.insert("actor", {
-              handle: existing
-                ? `${systemHandle}-${randomUUID()}`
-                : systemHandle,
-              name: systemName,
-              kind: "agent",
-            });
-          }
-          await audit.flush("KI-Autor eingerichtet.");
+          aiActor = await ensureAiActor(db, audit);
         }
         for (const win of suggestedWins.values()) {
           const project =
@@ -607,6 +587,12 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    extract: z
+      .enum(["server", "agent"])
+      .optional()
+      .describe(
+        "Use 'agent' to store raw source without server LLM and queue a task for a connected agent to file via doc.import.",
+      ),
     // Not z.json(): its recursive $defs do not survive grouping into the
     // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
@@ -614,7 +600,10 @@ const ingest = defineOp({
       .optional()
       .describe("Source metadata."),
   }),
-  async handler(ctx, { project, occurredAt, instruction, meta, ...input }) {
+  async handler(
+    ctx,
+    { project, occurredAt, instruction, extract, meta, ...input },
+  ) {
     const slackJobId =
       ctx.via === "slack" && typeof meta?.slackJobId === "string"
         ? meta.slackJobId
@@ -654,19 +643,54 @@ const ingest = defineOp({
       "timelineSuggestions",
     ])
       delete metadata[key];
+    const agentMode = extract === "agent";
     const source = await ctx.audit.insert("source", {
       ...input,
       projectId,
+      status: agentMode ? "ready" : "processing",
       meta: {
         ...metadata,
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        ...processingMeta(ctx),
+        ...(agentMode ? { awaitingIntake: true } : processingMeta(ctx)),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    if (agentMode) {
+      // Queue a small task for a connected agent to distill this meeting through doc.import.
+      const ownerId =
+        ctx.actor.kind === "agent" && ctx.actor.ownerId
+          ? ctx.actor.ownerId
+          : ctx.actor.id;
+      const [connectedAgent] = await ctx.db
+        .select({ handle: s.actor.handle })
+        .from(s.actor)
+        .where(
+          and(
+            eq(s.actor.kind, "agent"),
+            eq(s.actor.ownerId, ownerId),
+            isNull(s.actor.disabledAt),
+          ),
+        )
+        .limit(1);
+      const task = await createTask(ctx, {
+        title: `Quelle einpflegen: ${input.title}`.slice(0, 100),
+        body: `- Quelle \`${source.id}\` mit \`source.get ${source.id} --text true\` lesen.\n- Verlauf-Einträge, Stand-Vorschläge und Aufgaben-Entwürfe gebündelt über \`doc.import --source-id ${source.id}\` einreichen.`,
+        project,
+        assignee: connectedAgent?.handle ?? null,
+        weight: "easy",
+        tags: ["meeting-intake"],
+        confirmed: true,
+      });
+      return {
+        id: source.id,
+        title: source.title,
+        status: source.status,
+        intakeTask: task.num,
+      };
+    }
     enqueue(ctx, source);
     return { id: source.id, title: source.title, status: source.status };
   },

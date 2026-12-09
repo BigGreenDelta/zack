@@ -40,6 +40,7 @@ import {
   takeDocFocus,
   useWikiActions,
 } from "./actions";
+import { DocMemoryBottom, DocMemoryTop } from "./DocMemory";
 import { useSections } from "./DocTree";
 import {
   parseMarkdown,
@@ -316,11 +317,17 @@ function DocView({
           latestTitle.current = saved.title;
           setTitle(saved.title);
         }
-        base.current = saved;
+        const merged: DocDetail = { ...base.current, ...saved };
+        base.current = merged;
         savedMarkdown.current = markdown;
         savedTitle.current = saved.title;
         blocked.current = false;
-        client.setQueryData(docQuery(saved.slug).queryKey, saved);
+        client.setQueryData<DocDetail>(docQuery(saved.slug).queryKey, (prev) =>
+          prev ? { ...prev, ...saved } : merged,
+        );
+        void client.invalidateQueries({
+          queryKey: docQuery(saved.slug).queryKey,
+        });
         if (saved.slug !== from) {
           settleFresh(from);
           slugRef.current = saved.slug;
@@ -1066,13 +1073,15 @@ function DocView({
             <StaticDoc markdown={preview.bodyMd} />
           </section>
         )}
-        <div className={cx("min-h-[40vh]", preview && "hidden")}>
+        {!preview && <DocMemoryTop doc={doc} />}
+        <div className={cx("min-h-[30vh]", preview && "hidden")}>
           {editor ? (
             <WikiEditor editor={editor} callbacks={callbacks} />
           ) : (
             <StaticDoc markdown={initial.bodyMd} />
           )}
         </div>
+        {!preview && <DocMemoryBottom doc={doc} />}
 
         {!preview && (children.length > 0 || backlinks.length > 0) && (
           <footer className="mt-14 grid gap-8 border-t border-line pt-6">

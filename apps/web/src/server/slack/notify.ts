@@ -578,6 +578,7 @@ const inboxLabel: Record<string, string> = {
   approval: "Freigabe",
   suggestion: "Vorschlag",
   mention: "erwähnt",
+  memory_digest: "Wiki",
 };
 
 export async function today(runtime: Runtime, actor: Actor) {

@@ -27,9 +27,11 @@ import { cents, clientRef, getClient } from "../time/master.ts";
 import { defineOp, idempotencyKey, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
+  actorRef,
   body,
   checkText,
   datetime,
+  getActor,
   getDoc,
   getProject,
   getTask,
@@ -43,6 +45,23 @@ import {
   title,
   workspaceUrl,
 } from "./fields.ts";
+import { insertMemoryDoc, runPlaybook } from "./memory.ts";
+import {
+  checkDocPatch,
+  createDocSuggestion,
+  type DocPatch,
+  docPlaybookSchema,
+  findDuplicateDoc,
+  getMemorySettings,
+  isDocStale,
+  markDigestLineResolved,
+  memoryWriteRoute,
+  resolveDocBySlugOrAlias,
+  resolvePendingLinks,
+  suggestableDocFields,
+  syncDocLinks,
+} from "./memory-core.ts";
+import { memoryVisibility } from "./memory-visibility.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
@@ -123,10 +142,14 @@ const list = defineOp({
       .boolean()
       .optional()
       .describe("Only archived projects, newest archived first."),
+    dormant: z
+      .boolean()
+      .optional()
+      .describe("Include dormant (ruhend) projects."),
     tier: fields.tier.optional(),
     limit,
   }),
-  async handler(ctx, { archived, archivedOnly, tier, limit }) {
+  async handler(ctx, { archived, archivedOnly, dormant, tier, limit }) {
     const rows = await ctx.db
       .select({
         ...getTableColumns(s.project),
@@ -159,6 +182,9 @@ const list = defineOp({
             : archived
               ? undefined
               : isNull(s.project.archivedAt),
+          dormant || archived || archivedOnly
+            ? undefined
+            : isNull(s.project.dormantAt),
           tier ? eq(s.project.tier, tier) : undefined,
         ),
       )
@@ -351,6 +377,7 @@ const create = defineOp({
         color: used ? pickProjectColor(used.map((row) => row.color)) : color,
         parentId,
         clientId,
+        lastActivityAt: stamp(ctx),
       }),
     );
   },
@@ -456,8 +483,9 @@ const update = defineOp({
       parentId,
       focus,
     });
-    if (newSlug && newSlug !== project.slug)
+    if (newSlug && newSlug !== project.slug) {
       await renamePortfolioProject(ctx, project.slug, newSlug);
+    }
     return projectView(ctx, updated);
   },
 });
@@ -467,10 +495,13 @@ export async function setProjectStatus(
   text: string,
 ) {
   checkText(ctx, "status", text);
+  const now = stamp(ctx);
   return ctx.audit.update("project", await getProject(ctx, slug), {
     statusText: text,
-    statusAt: stamp(ctx),
+    statusAt: now,
     statusBy: ctx.actor.id,
+    dormantAt: null,
+    lastActivityAt: now,
   });
 }
 const status = defineOp({
@@ -506,18 +537,27 @@ const archive = defineOp({
 });
 const restore = defineOp({
   name: "project.restore",
-  summary: "Restore an archived project.",
+  summary: "Restore an archived project, or wake a dormant one.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({ slug: projectRef }),
   async handler(ctx, { slug }) {
     const project = await getProject(ctx, slug);
-    return projectView(
-      ctx,
-      project.archivedAt
-        ? await ctx.audit.update("project", project, { archivedAt: null })
-        : project,
-    );
+    const restored =
+      project.archivedAt || project.dormantAt
+        ? await ctx.audit.update("project", project, {
+            archivedAt: null,
+            dormantAt: null,
+          })
+        : project;
+    if (project.dormantAt)
+      await markDigestLineResolved(
+        ctx,
+        "dormant_project",
+        project.slug,
+        "woken",
+      );
+    return projectView(ctx, restored);
   },
 });
 
@@ -548,7 +588,7 @@ export async function addTimeline(
   if (!projectId) validation("A timeline entry needs a project.");
   if (task?.projectId && task.projectId !== projectId)
     conflict("The task belongs to another project.");
-  return ctx.audit.insert("timeline", {
+  const inserted = await ctx.audit.insert("timeline", {
     projectId,
     title: input.title,
     body: input.body,
@@ -559,6 +599,7 @@ export async function addTimeline(
     taskId: task?.id,
     sourceId: source?.id,
   });
+  return inserted;
 }
 const timelineAdd = defineOp({
   name: "timeline.add",
@@ -640,7 +681,35 @@ const timelineRemove = defineOp({
 
 const docFields = {
   title,
+  standMd: z
+    .string()
+    .nullable()
+    .optional()
+    .describe("Current state for humans, short German."),
+  standSources: z
+    .array(z.string().trim().min(1).max(120))
+    .max(30)
+    .optional()
+    .describe("Entry IDs behind the Stand."),
+  agentNotes: z
+    .string()
+    .nullable()
+    .optional()
+    .describe("Technical notes for agents."),
   bodyMd: z.string().optional().describe("Markdown document body."),
+  kind: z.enum(s.docKind.enumValues).optional(),
+  entityType: z
+    .string()
+    .trim()
+    .max(40)
+    .nullable()
+    .optional()
+    .describe("customer, product, process …"),
+  aliases: z
+    .array(z.string().trim().min(1).max(80))
+    .max(20)
+    .optional()
+    .describe("Other names."),
   project: projectRef.nullable().optional(),
   parent: slug.nullable().optional().describe("Parent document slug."),
   sort: z.number().int().optional().describe("Sort order."),
@@ -747,6 +816,8 @@ async function version(ctx: RunContext, doc: Doc) {
   await ctx.audit.insert("doc_version", {
     docId: doc.id,
     title: doc.title,
+    standMd: doc.standMd,
+    agentNotes: doc.agentNotes,
     bodyMd: doc.bodyMd,
     actorId: ctx.actor.id,
     // The page's own time, which only moves forward: versions sort like it.
@@ -754,21 +825,68 @@ async function version(ctx: RunContext, doc: Doc) {
   });
   return docView(ctx, doc);
 }
+/**
+ * Every page write in this file goes through here. The memory write policy
+ * decides: humans write directly, an agent writes its own draft directly,
+ * and an agent's change to a published page becomes a suggestion (or is
+ * refused for fields only a human may change).
+ */
 async function updateDoc(
   ctx: RunContext,
   doc: Doc,
   values: Partial<typeof s.doc.$inferInsert>,
-  writtenText = values.bodyMd,
+  reason?: string,
 ) {
-  checkText(ctx, "doc", writtenText);
-  checkText(ctx, "docTitle", values.title);
+  // An emptied Stand or agent note is no text at all, like a task's body.
+  for (const key of ["standMd", "agentNotes"] as const)
+    if (typeof values[key] === "string" && !values[key].trim())
+      values = { ...values, [key]: null };
+  const changes = Object.fromEntries(
+    Object.entries(values).filter(
+      ([key, value]) =>
+        value !== undefined &&
+        JSON.stringify(value) !==
+          JSON.stringify((doc as Record<string, unknown>)[key] ?? null),
+    ),
+  ) as Partial<typeof s.doc.$inferInsert>;
+  if (!Object.keys(changes).length) return docView(ctx, doc);
+  const settings = await getMemorySettings(ctx);
+  const patch = Object.fromEntries(
+    Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
+  ) as DocPatch;
+  if (memoryWriteRoute(ctx, doc, changes) === "suggestion") {
+    // Only an agent's change becomes a suggestion, so only its reason has a cap.
+    if (reason && Array.from(reason).length > 300)
+      validation(
+        `reason too long: ${Array.from(reason).length}/300 characters.`,
+        "Say in one sentence why the page should change.",
+      );
+    return createDocSuggestion(ctx, doc, patch, reason);
+  }
+  checkDocPatch(ctx, patch, settings, doc);
+  const now = new Date(
+    Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
+  ).toISOString();
   const changed = await ctx.audit.update("doc", doc, {
-    ...values,
+    ...changes,
+    ...(changes.standMd !== undefined
+      ? { standUpdatedAt: now, standUpdatedBy: ctx.actor.id }
+      : {}),
+    ...(changes.agentNotes !== undefined
+      ? { agentNotesUpdatedAt: now, agentNotesUpdatedBy: ctx.actor.id }
+      : {}),
+    ...(ctx.actor.kind === "human" && changes.archivedAt === undefined
+      ? { staleFlaggedAt: null, fadedAt: null }
+      : {}),
     updatedBy: ctx.actor.id,
-    updatedAt: new Date(
-      Math.max(ctx.now.getTime(), Date.parse(doc.updatedAt) + 1),
-    ).toISOString(),
+    updatedAt: now,
   });
+  await syncDocLinks(ctx, changed.id);
+  if (changes.slug || changes.aliases)
+    await resolvePendingLinks(ctx, "doc", changed.id, [
+      changed.slug,
+      ...changed.aliases,
+    ]);
   return version(ctx, changed);
 }
 const docList = defineOp({
@@ -777,21 +895,37 @@ const docList = defineOp({
   kind: "read",
   input: z.strictObject({
     project: projectRef.optional(),
-    archived: z.boolean().optional().describe("Include archived documents."),
+    kind: z.enum(s.docKind.enumValues).optional(),
+    archived: z
+      .boolean()
+      .optional()
+      .describe("Include archived, faded and draft pages."),
     pinned: z.boolean().optional().describe("Only your pins, in pin order."),
     limit,
     offset,
   }),
-  async handler(ctx, { project, archived, pinned, limit, offset }) {
+  async handler(ctx, { project, kind, archived, pinned, limit, offset }) {
+    const vis = memoryVisibility(ctx.actor);
     const parent = project ? await getProject(ctx, project) : undefined;
-    return ctx.db
+    const settings = await getMemorySettings(ctx);
+    const rows = await ctx.db
       .select({
         id: s.doc.id,
         slug: s.doc.slug,
         title: s.doc.title,
+        kind: s.doc.kind,
+        entityType: s.doc.entityType,
+        draft: s.doc.draft,
+        ownerId: s.doc.ownerId,
         parentId: s.doc.parentId,
         project: s.project.slug,
         sort: s.doc.sort,
+        standUpdatedAt: s.doc.standUpdatedAt,
+        verifiedAt: s.doc.verifiedAt,
+        verifyEveryDays: s.doc.verifyEveryDays,
+        staleFlaggedAt: s.doc.staleFlaggedAt,
+        fadedAt: s.doc.fadedAt,
+        createdAt: s.doc.createdAt,
         updatedAt: s.doc.updatedAt,
         editor: s.actor.handle,
         pinnedAt: s.docPin.createdAt,
@@ -806,7 +940,11 @@ const docList = defineOp({
       )
       .where(
         and(
+          vis.canSeeDoc(),
           parent ? eq(s.doc.projectId, parent.id) : undefined,
+          kind ? eq(s.doc.kind, kind) : undefined,
+          archived ? undefined : eq(s.doc.draft, false),
+          archived ? undefined : isNull(s.doc.fadedAt),
           archived ? undefined : isNull(s.doc.archivedAt),
           pinned ? isNotNull(s.docPin.id) : undefined,
         ),
@@ -819,22 +957,199 @@ const docList = defineOp({
       )
       .limit(limit ?? 100)
       .offset(offset ?? 0);
+    return rows.map((row) => ({
+      ...row,
+      stale: isDocStale(row, settings, ctx.now),
+      faded: Boolean(row.fadedAt),
+    }));
   },
 });
 const docGet = defineOp({
   name: "doc.get",
-  summary: "Read a wiki document.",
+  summary: "Read a page: Stand, agentNotes, Verlauf, links, suggestions.",
   kind: "read",
   positional: ["slug"],
-  input: z.strictObject({ slug }),
-  async handler(ctx, { slug }) {
-    const doc = await getDoc(ctx, slug);
-    return docView(ctx, doc);
+  input: z.strictObject({
+    slug,
+    allVerlauf: z.boolean().optional().describe("All Verlauf entries."),
+  }),
+  async handler(ctx, { slug, allVerlauf }) {
+    const vis = memoryVisibility(ctx.actor);
+    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
+    const baseView = await docView(ctx, doc);
+    const settings = await getMemorySettings(ctx);
+    const [
+      ownerRow,
+      verlaufRows,
+      verlaufTotalAgg,
+      outgoingRows,
+      backlinkDocs,
+      linkedTasks,
+      openSuggestions,
+    ] = await Promise.all([
+      doc.ownerId
+        ? ctx.db
+            .select({ handle: s.actor.handle, name: s.actor.name })
+            .from(s.actor)
+            .where(eq(s.actor.id, doc.ownerId))
+            .limit(1)
+        : Promise.resolve([]),
+      ctx.db
+        .select({
+          id: s.docEntry.id,
+          at: s.docEntry.at,
+          kind: s.docEntry.kind,
+          text: s.docEntry.text,
+          source: s.docEntry.source,
+          sourceRef: s.docEntry.sourceRef,
+          quote: s.docEntry.quote,
+          saidBy: s.docEntry.saidBy,
+          status: s.docEntry.status,
+          confidence: s.docEntry.confidence,
+          reviewState: s.docEntry.reviewState,
+          importId: s.docEntry.importId,
+          actor: s.actor.handle,
+          actorKind: s.actor.kind,
+          createdAt: s.docEntry.createdAt,
+        })
+        .from(s.docEntry)
+        .innerJoin(s.actor, eq(s.actor.id, s.docEntry.actorId))
+        .where(
+          and(
+            eq(s.docEntry.docId, doc.id),
+            // Pending import facts wait in the import review; reverted ones are history.
+            eq(s.docEntry.reviewState, "accepted"),
+          ),
+        )
+        .orderBy(desc(s.docEntry.at), desc(s.docEntry.createdAt))
+        .limit(allVerlauf ? 500 : 10),
+      ctx.db
+        .select({ total: count() })
+        .from(s.docEntry)
+        .where(
+          and(
+            eq(s.docEntry.docId, doc.id),
+            // Pending import facts wait in the import review; reverted ones are history.
+            eq(s.docEntry.reviewState, "accepted"),
+          ),
+        ),
+      ctx.db
+        .select({
+          id: s.docLink.id,
+          targetKind: s.docLink.targetKind,
+          rawTarget: s.docLink.rawTarget,
+          label: s.docLink.label,
+          docSlug: s.doc.slug,
+          docTitle: s.doc.title,
+          docFadedAt: s.doc.fadedAt,
+          projectSlug: s.project.slug,
+          projectName: s.project.name,
+          taskNum: s.task.num,
+          taskTitle: s.task.title,
+        })
+        .from(s.docLink)
+        .leftJoin(
+          s.doc,
+          and(eq(s.doc.id, s.docLink.targetDocId), vis.canSeeDoc()),
+        )
+        .leftJoin(
+          s.project,
+          and(eq(s.project.id, s.docLink.targetProjectId), vis.canSeeProject()),
+        )
+        .leftJoin(
+          s.task,
+          and(eq(s.task.id, s.docLink.targetTaskId), vis.canSeeTask()),
+        )
+        .where(eq(s.docLink.fromDocId, doc.id)),
+      ctx.db
+        .select({
+          slug: s.doc.slug,
+          title: s.doc.title,
+          kind: s.doc.kind,
+          label: s.docLink.label,
+        })
+        .from(s.docLink)
+        .innerJoin(s.doc, eq(s.doc.id, s.docLink.fromDocId))
+        .where(
+          and(
+            vis.canSeeDoc(),
+            eq(s.docLink.targetDocId, doc.id),
+            isNull(s.doc.archivedAt),
+            eq(s.doc.draft, false),
+          ),
+        ),
+      doc.kind === "playbook"
+        ? ctx.db
+            .select({
+              num: s.task.num,
+              title: s.task.title,
+              status: s.task.status,
+              project: s.project.slug,
+            })
+            .from(s.task)
+            .leftJoin(s.project, eq(s.project.id, s.task.projectId))
+            .where(and(eq(s.task.playbookDocId, doc.id), vis.canSeeTask()))
+            .orderBy(desc(s.task.createdAt))
+            .limit(30)
+        : Promise.resolve([]),
+      ctx.db
+        .select({
+          id: s.docSuggestion.id,
+          title: s.docSuggestion.title,
+          standMd: s.docSuggestion.standMd,
+          agentNotes: s.docSuggestion.agentNotes,
+          bodyMd: s.docSuggestion.bodyMd,
+          kind: s.docSuggestion.kind,
+          playbook: s.docSuggestion.playbook,
+          reason: s.docSuggestion.reason,
+          author: s.actor.handle,
+          authorKind: s.actor.kind,
+          createdAt: s.docSuggestion.createdAt,
+        })
+        .from(s.docSuggestion)
+        .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
+        .where(
+          and(
+            eq(s.docSuggestion.docId, doc.id),
+            isNull(s.docSuggestion.resolvedAt),
+          ),
+        )
+        .orderBy(desc(s.docSuggestion.createdAt)),
+    ]);
+
+    const totalVerlaufCount = verlaufTotalAgg[0]?.total ?? verlaufRows.length;
+    const olderVerlaufCount = Math.max(
+      0,
+      totalVerlaufCount - verlaufRows.length,
+    );
+
+    return {
+      ...baseView,
+      owner: ownerRow[0]?.handle ?? null,
+      stale: isDocStale(doc, settings, ctx.now),
+      faded: Boolean(doc.fadedAt),
+      verlauf: verlaufRows,
+      totalVerlaufCount,
+      olderVerlaufCount,
+      links: outgoingRows.map((l) => ({
+        targetKind: l.targetKind,
+        rawTarget: l.rawTarget,
+        label: l.label,
+        resolved: Boolean(l.docSlug || l.projectSlug || l.taskNum),
+        faded: Boolean(l.docFadedAt),
+        slug: l.docSlug ?? l.projectSlug ?? null,
+        title: l.docTitle ?? l.projectName ?? l.taskTitle ?? null,
+        taskNum: l.taskNum ?? null,
+      })),
+      backlinks: backlinkDocs,
+      playbookTasks: linkedTasks,
+      suggestions: openSuggestions,
+    };
   },
 });
 const docCreate = defineOp({
   name: "doc.create",
-  summary: "Create a wiki document.",
+  summary: "Create a page (an agent's page is a draft).",
   kind: "write",
   positional: ["slug", "title"],
   input: z.strictObject({
@@ -843,30 +1158,56 @@ const docCreate = defineOp({
     idempotencyKey: idempotencyKey.optional(),
   }),
   async handler(ctx, { project, parent, ...input }) {
-    checkText(ctx, "doc", input.bodyMd);
-    checkText(ctx, "docTitle", input.title);
-    const placement = await docPlacement(ctx, project, parent);
-    return version(
+    const settings = await getMemorySettings(ctx);
+    checkDocPatch(ctx, input, settings);
+    // Humans may keep two pages with the same name on purpose; agents are
+    // pointed at the existing page instead.
+    if (ctx.actor.kind === "agent") {
+      const dup = await findDuplicateDoc(ctx, {
+        title: input.title,
+        standMd: input.standMd,
+      });
+      if (dup) {
+        const hint = `Add a Verlauf entry to "${dup.slug}" with doc.remember instead of creating a duplicate page.`;
+        conflict(
+          `Similar page already exists: "${dup.title}" (slug: ${dup.slug}). ${hint}`,
+          hint,
+        );
+      }
+    }
+    const created = await insertMemoryDoc(
       ctx,
-      await ctx.audit.insert("doc", {
+      {
         ...input,
-        ...placement,
-        createdBy: ctx.actor.id,
-        updatedBy: ctx.actor.id,
-        updatedAt: stamp(ctx),
-      }),
+        aliases: (input.aliases ?? []).map((a) => a.trim().toLowerCase()),
+        ...(await docPlacement(ctx, project, parent)),
+      },
+      settings,
     );
+    return docView(ctx, created);
   },
 });
 const docUpdate = defineOp({
   name: "doc.update",
-  summary: "Update a wiki document and keep a version.",
+  summary: "Update a page (an agent's change is a suggestion).",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
     slug,
     title: title.optional(),
+    standMd: docFields.standMd,
+    standSources: docFields.standSources,
+    agentNotes: docFields.agentNotes,
     bodyMd: docFields.bodyMd,
+    kind: docFields.kind,
+    entityType: docFields.entityType,
+    aliases: docFields.aliases,
+    owner: actorRef.nullable().optional().describe("New page owner handle."),
+    reason: z
+      .string()
+      .trim()
+      .optional()
+      .describe("Why (shown on suggestions)."),
     newSlug: slug.optional().describe("New URL slug."),
     expectedUpdatedAt: z
       .string()
@@ -875,28 +1216,88 @@ const docUpdate = defineOp({
       .optional()
       .describe("Current updatedAt from doc.get."),
   }),
-  async handler(ctx, { slug, newSlug, expectedUpdatedAt, ...values }) {
-    const doc = await getDoc(ctx, slug);
+  async handler(
+    ctx,
+    { slug, newSlug, expectedUpdatedAt, owner: ownerHandle, reason, ...values },
+  ) {
+    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
     if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== doc.updatedAt)
       conflict("The document changed since it was read.");
-    return updateDoc(ctx, doc, {
-      ...values,
-      slug: newSlug,
-    });
+
+    const ownerId =
+      ownerHandle === undefined
+        ? undefined
+        : ownerHandle
+          ? (await getActor(ctx, ownerHandle)).id
+          : null;
+    const nextAliases =
+      newSlug && newSlug !== doc.slug
+        ? [
+            ...new Set([
+              ...(values.aliases ?? doc.aliases ?? []).map((a) =>
+                a.trim().toLowerCase(),
+              ),
+              doc.slug.toLowerCase(),
+            ]),
+          ]
+        : values.aliases?.map((a) => a.trim().toLowerCase());
+
+    // Links resolve to the page id, so a rename never rewrites other pages.
+    return updateDoc(
+      ctx,
+      doc,
+      {
+        ...values,
+        ...(ownerId !== undefined ? { ownerId } : {}),
+        ...(nextAliases !== undefined ? { aliases: nextAliases } : {}),
+        slug: newSlug,
+      },
+      reason,
+    );
+  },
+});
+const docPlaybook = defineOp({
+  name: "doc.playbook",
+  summary:
+    "Set a page's playbook (an agent's change is a suggestion), or run it for a project: one task per step.",
+  kind: "write",
+  mcp: "code-only",
+  positional: ["slug"],
+  input: z
+    .strictObject({
+      slug,
+      playbook: docPlaybookSchema
+        .optional()
+        .describe("Purpose, when to use, prerequisites and steps."),
+      project: projectRef.optional().describe("Run it for this project."),
+      reason: z.string().trim().optional(),
+    })
+    .refine(
+      (input) => input.playbook || input.project,
+      "Pass playbook to set it, project to run it, or both.",
+    ),
+  async handler(ctx, { slug, playbook, project, reason }) {
+    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
+    const page = playbook
+      ? await updateDoc(ctx, doc, { kind: "playbook", playbook }, reason)
+      : undefined;
+    const run = project ? await runPlaybook(ctx, doc.slug, project) : undefined;
+    return { ...(page ? { page } : {}), ...(run ? { run } : {}) };
   },
 });
 const docEdit = defineOp({
   name: "doc.edit",
-  summary: "Replace one exact match in a wiki document.",
+  summary: "Replace one exact match in a page.",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({
     slug,
     old: z.string().min(1).describe("Exact text to replace."),
     new: z.string().describe("Replacement text."),
+    reason: z.string().trim().optional(),
   }),
-  async handler(ctx, { slug, old, new: replacement }) {
-    const doc = await getDoc(ctx, slug);
+  async handler(ctx, { slug, old, new: replacement, reason }) {
+    const doc = found(await resolveDocBySlugOrAlias(ctx, slug), "Document");
     const start = doc.bodyMd.indexOf(old);
     if (start < 0)
       conflict(
@@ -906,17 +1307,11 @@ const docEdit = defineOp({
       conflict(
         "old: Multiple matches. Include surrounding text to make the match unique.",
       );
-    return updateDoc(
-      ctx,
-      doc,
-      {
-        bodyMd:
-          doc.bodyMd.slice(0, start) +
-          replacement +
-          doc.bodyMd.slice(start + old.length),
-      },
-      replacement,
-    );
+    const nextBody =
+      doc.bodyMd.slice(0, start) +
+      replacement +
+      doc.bodyMd.slice(start + old.length);
+    return updateDoc(ctx, doc, { bodyMd: nextBody }, reason);
   },
 });
 /** Pages under one parent (or at the top of one project), in tree order. */
@@ -1003,6 +1398,16 @@ const docMove = defineOp({
         sort = last ? last.sort + 10 : 0;
       }
     }
+    // An agent moves only its own drafts; a published page's place is a person's call.
+    memoryWriteRoute(
+      ctx,
+      doc,
+      Object.fromEntries(
+        Object.entries(placement).filter(
+          ([key, value]) => value !== doc[key as keyof typeof placement],
+        ),
+      ),
+    );
     // Moving changes no text: no version, and an open editor keeps its base.
     const changed = await ctx.audit.update("doc", doc, {
       ...placement,
@@ -1037,7 +1442,8 @@ async function docDescendants(ctx: RunContext, root: Doc) {
 }
 const docArchive = defineOp({
   name: "doc.archive",
-  summary: "Archive a wiki document (children: its subpages too).",
+  summary:
+    "Archive a wiki document (children: its subpages too); this rejects an agent's draft.",
   kind: "destructive",
   positional: ["slug"],
   input: z.strictObject({
@@ -1062,6 +1468,9 @@ const docArchive = defineOp({
       for (const child of await docDescendants(ctx, doc))
         if (!child.archivedAt)
           await ctx.audit.update("doc", child, { archivedAt: at });
+    // Archiving an agent's draft is how a person rejects it.
+    if (doc.draft && ctx.actor.kind === "human")
+      await markDigestLineResolved(ctx, "doc_draft", doc.slug, "rejected");
     return archived;
   },
 });
@@ -1093,7 +1502,7 @@ const docHistory = defineOp({
 });
 const docRestore = defineOp({
   name: "doc.restore",
-  summary: "Restore a wiki version or unarchive a document.",
+  summary: "Restore a version, or unarchive a page.",
   kind: "write",
   positional: ["slug", "version"],
   input: z.strictObject({
@@ -1103,7 +1512,10 @@ const docRestore = defineOp({
   async handler(ctx, { slug, version }) {
     const doc = await getDoc(ctx, slug);
     if (!version) {
-      if (!doc.archivedAt) return docView(ctx, doc);
+      if (!doc.archivedAt)
+        return doc.fadedAt || doc.staleFlaggedAt
+          ? updateDoc(ctx, doc, { fadedAt: null, staleFlaggedAt: null })
+          : docView(ctx, doc);
       // Back under its parent, or to the top of its project when the
       // parent is gone or still archived.
       const parent = doc.parentId
@@ -1114,6 +1526,8 @@ const docRestore = defineOp({
         : undefined;
       const restored = await updateDoc(ctx, doc, {
         archivedAt: null,
+        fadedAt: null,
+        staleFlaggedAt: null,
         ...(doc.parentId && (!parent || parent.archivedAt)
           ? { parentId: null }
           : {}),
@@ -1129,7 +1543,12 @@ const docRestore = defineOp({
       .from(s.docVersion)
       .where(and(eq(s.docVersion.docId, doc.id), eq(s.docVersion.id, version)));
     const saved = found(row, "Document version");
-    return updateDoc(ctx, doc, { title: saved.title, bodyMd: saved.bodyMd });
+    return updateDoc(ctx, doc, {
+      title: saved.title,
+      standMd: saved.standMd,
+      agentNotes: saved.agentNotes,
+      bodyMd: saved.bodyMd,
+    });
   },
 });
 
@@ -1148,6 +1567,7 @@ export const projectOps = [
   docGet,
   docCreate,
   docUpdate,
+  docPlaybook,
   docEdit,
   docMove,
   docArchive,
