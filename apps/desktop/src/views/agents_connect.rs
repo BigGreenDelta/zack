@@ -4,6 +4,7 @@ use crate::{
     Submitted,
     api::{ApiError, Edit, Page, Result, agents::*},
 };
+use crate::i18n::messages;
 use serde_json::json;
 
 const POLL_WAKE: rune::WakeKey = rune::WakeKey::new(36);
@@ -153,7 +154,7 @@ impl State {
                 s.agents.connect.next_poll = clock + 4.0;
                 tx.wake_at_key(POLL_WAKE, s.agents.connect.next_poll);
             } else {
-                s.error = Some("Kopieren nicht möglich. Versuch es noch einmal.".into());
+                s.error = Some(messages::agents_connect_copy_error().into());
             }
         });
     }
@@ -405,9 +406,9 @@ pub fn hero(state: &State) -> El {
     let connect = &state.agents.connect;
     let copied = state.agents.copied.as_ref().is_some_and(|(id, _)| id == "copy-prompt");
     let caption = if copied {
-        "Kopiert"
+        messages::agents_connect_copied()
     } else {
-        "Prompt kopieren"
+        messages::agents_connect_copy()
     };
     let button = theme::chrome_face(state.art.as_ref(), 220.0, 40.0)
         .key("copy-prompt")
@@ -426,17 +427,18 @@ pub fn hero(state: &State) -> El {
             .items_center()
             .gap(8.0)
             .child(label(sentence, META, glut()).wrap().max_w(460.0).role("status"))
-            .child(ghost("agents-sign-in-again", "Neu anmelden", None, |s, tx| s.sign_out(tx)))
+            .child(ghost("agents-sign-in-again", messages::agents_connect_sign_in_again(), None, |s, tx| s.sign_out(tx)))
     });
-    let enter = ghost("enter-code", "Code eingeben", None, |s, tx| s.enter_code(tx))
+    let enter = ghost("enter-code", messages::agents_connect_enter_code(), None, |s, tx| s.enter_code(tx))
         .disabled(connect.consent.is_some());
+    let link = state.origin().map(|origin| format!("{origin}/a"));
     tile(col().w_full().items_center().padding(22.0).gap(12.0).radius(24.0))
         .key("connect-hero")
         .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]))
-        .child(label("Einen Agent verbinden", PANEL, text_1()))
+        .child(label(messages::agents_connect_title(), PANEL, text_1()))
         .child(
             label(
-                "Füge den Prompt bei deinem Agent ein und bestätige ihn im Browser. Er richtet sich nach deinem Klick selbst ein.",
+                messages::agents_connect_instructions(),
                 BODY,
                 text_2(),
             )
@@ -450,11 +452,13 @@ pub fn hero(state: &State) -> El {
                 .items_center()
                 .gap(6.0)
                 .max_w(460.0)
+                .child(line(messages::agents_connect_share_link()))
+                .children(link.map(|link| label(link, MONO, text_1()).key("generic-link")))
                 .child(
                     row()
                         .gap(8.0)
                         .center_y()
-                        .child(label("Dein Agent zeigt dir einen Code?", META, text_2()))
+                        .child(label(messages::agents_connect_code_question(), META, text_2()))
                         .child(enter),
                 ),
         )

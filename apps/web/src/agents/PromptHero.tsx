@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { useEffect, useRef, useState } from "react";
+import { type Language, useLanguage, useT } from "../i18n";
 import { onboardingPrompt } from "../server/http.server";
 import { copyTick } from "../settings/sound";
 import { Button } from "../ui/Button";
@@ -13,25 +14,32 @@ import { toast } from "../ui/Toast";
  * browser), for prompts that get forwarded. Rendered with the page.
  */
 const loadLink = createIsomorphicFn()
-  .server(async () => {
-    const response = onboardingPrompt(new Request("http://localhost/"));
+  .server(async (language: Language) => {
+    const response = onboardingPrompt(
+      new Request("http://localhost/", {
+        headers: { "accept-language": language },
+      }),
+    );
     const result = await response.json();
     return result.data as { link: string; prompt: string };
   })
-  .client(async () => {
-    const response = await fetch("/api/v1/onboarding.prompt");
+  .client(async (language: Language) => {
+    const response = await fetch("/api/v1/onboarding.prompt", {
+      headers: { "accept-language": language },
+    });
     const result = await response.json();
     if (!response.ok || !result?.ok) throw new Error("prompt");
     return result.data as { link: string; prompt: string };
   });
-export const promptQuery = {
-  queryKey: ["onboarding.link"] as const,
-  queryFn: () => loadLink(),
+export const promptQuery = (language: Language) => ({
+  queryKey: ["onboarding.link", language] as const,
+  queryFn: () => loadLink(language),
   staleTime: Number.POSITIVE_INFINITY,
-};
+});
 
 export function PromptHero() {
-  const { data } = useQuery(promptQuery);
+  const t = useT();
+  const { data } = useQuery(promptQuery(useLanguage()));
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -45,7 +53,7 @@ export function PromptHero() {
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), 1600);
     } catch {
-      toast.error("Kopieren nicht möglich. Versuch es noch einmal.");
+      toast.error(t("agentsConnect.copyError"));
     }
   };
 
@@ -59,11 +67,10 @@ export function PromptHero() {
           id="connect"
           className="text-[26px] leading-[31px] font-semibold tracking-[-0.02em] text-text"
         >
-          Einen Agent verbinden
+          {t("agentsConnect.title")}
         </h2>
         <p className="mx-auto max-w-[460px] text-body text-text-2">
-          Füge den Prompt bei deinem Agent ein und bestätige ihn im Browser. Er
-          richtet sich nach deinem Klick selbst ein.
+          {t("agentsConnect.instructions")}
         </p>
       </div>
       <Button
@@ -75,15 +82,18 @@ export function PromptHero() {
         onClick={copy}
         className="relative min-w-[200px]"
       >
-        {copied ? "Kopiert" : "Prompt kopieren"}
+        {t(copied ? "agentsConnect.copied" : "agentsConnect.copy")}
       </Button>
       <p className="relative max-w-[460px] text-meta text-text-2">
-        Dein Agent zeigt dir einen Code?{" "}
+        {t("agentsConnect.shareLink")}{" "}
+        <code className="font-mono text-text select-all">{data?.link}</code>
+        <br />
+        {t("agentsConnect.codeQuestion")}{" "}
         <Link
           to="/verbinden"
           className="-my-3 inline-block rounded-control px-1 py-3 font-medium text-text underline decoration-white/35 underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-strom hover-fine:decoration-white/70"
         >
-          Code eingeben
+          {t("agentsConnect.enterCode")}
         </Link>
       </p>
     </section>

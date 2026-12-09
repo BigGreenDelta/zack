@@ -2,6 +2,19 @@
 import type { Helpers } from "./runtime.ts";
 
 export const en = (h: Helpers) => ({
+  "agentsConnect.codeQuestion": "Did your agent show you a code?",
+  "agentsConnect.copied": "Copied",
+  "agentsConnect.copy": "Copy prompt",
+  "agentsConnect.copyError": "Could not copy the prompt. Try again.",
+  "agentsConnect.enterCode": "Enter code",
+  "agentsConnect.instructions": "Paste the prompt into your agent and approve it in the browser. The agent finishes setup after you click.",
+  "agentsConnect.prompt": (p: { origin: string | number }) => `Connect to Zack (${p.origin}). I’ll approve once in my browser.
+With a Unix shell, run \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --open --wait 0\`.
+If Zack prints an approval link, show it to me immediately in a progress message. Continue in the same turn: run \`~/.local/bin/zack connect --resume\` and repeat while Zack is waiting. If the shell cuts waits short, use \`--resume --wait 0\` with at least five seconds between checks. Zack finishes setup after I click.
+On Windows or without a shell, read ${p.origin}/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.`,
+  "agentsConnect.shareLink": "You can also share the setup link.",
+  "agentsConnect.signInAgain": "Sign in again",
+  "agentsConnect.title": "Connect an agent",
   "areas.asseDescription": "See what the company has built.",
   "areas.asseHides": "The map, Aces and wins are hidden.",
   "areas.asseName": "Aces",
@@ -495,6 +508,19 @@ export const en = (h: Helpers) => ({
 });
 
 export const de = (h: Helpers) => ({
+  "agentsConnect.codeQuestion": "Dein Agent zeigt dir einen Code?",
+  "agentsConnect.copied": "Kopiert",
+  "agentsConnect.copy": "Prompt kopieren",
+  "agentsConnect.copyError": "Kopieren nicht möglich. Versuch es noch einmal.",
+  "agentsConnect.enterCode": "Code eingeben",
+  "agentsConnect.instructions": "Füge den Prompt bei deinem Agent ein und bestätige ihn im Browser. Er richtet sich nach deinem Klick selbst ein.",
+  "agentsConnect.prompt": (p: { origin: string | number }) => `Verbinde dich mit Zack (${p.origin}). Ich bestätige dich einmal im Browser.
+Mit einer Unix-Shell: \`curl -fsS ${p.origin}/install.sh | sh && ~/.local/bin/zack connect --url ${p.origin} --open --wait 0\`.
+Wenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Warte nicht auf eine Chatantwort: Ruf gleich \`~/.local/bin/zack connect --resume\` auf und wiederhole den Aufruf, solange Zack auf die Freigabe wartet. Falls Shell-Aufrufe früh abbrechen, nutz \`--resume --wait 0\` mit mindestens fünf Sekunden zwischen Abfragen. Zack beendet die Einrichtung nach meinem Klick.
+Unter Windows oder ohne Shell: Lies ${p.origin}/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.`,
+  "agentsConnect.shareLink": "Du kannst auch den Einrichtungslink weitergeben.",
+  "agentsConnect.signInAgain": "Neu anmelden",
+  "agentsConnect.title": "Einen Agent verbinden",
   "areas.asseDescription": "Zeigt, was die Firma aufgebaut hat.",
   "areas.asseHides": "Landkarte, Asse und Wins werden ausgeblendet.",
   "areas.asseName": "Asse",

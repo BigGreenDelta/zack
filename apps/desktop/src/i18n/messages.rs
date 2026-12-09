@@ -2,6 +2,27 @@
 // `name()` answers in the current language, `name_in(lang)` in a given one.
 use super::{Lang, int, lang};
 
+pub fn agents_connect_code_question_in(l: Lang) -> &'static str { match l { Lang::En => "Did your agent show you a code?", Lang::De => "Dein Agent zeigt dir einen Code?" } }
+pub fn agents_connect_code_question() -> &'static str { agents_connect_code_question_in(lang()) }
+pub fn agents_connect_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Copied", Lang::De => "Kopiert" } }
+pub fn agents_connect_copied() -> &'static str { agents_connect_copied_in(lang()) }
+pub fn agents_connect_copy_in(l: Lang) -> &'static str { match l { Lang::En => "Copy prompt", Lang::De => "Prompt kopieren" } }
+pub fn agents_connect_copy() -> &'static str { agents_connect_copy_in(lang()) }
+pub fn agents_connect_copy_error_in(l: Lang) -> &'static str { match l { Lang::En => "Could not copy the prompt. Try again.", Lang::De => "Kopieren nicht möglich. Versuch es noch einmal." } }
+pub fn agents_connect_copy_error() -> &'static str { agents_connect_copy_error_in(lang()) }
+pub fn agents_connect_enter_code_in(l: Lang) -> &'static str { match l { Lang::En => "Enter code", Lang::De => "Code eingeben" } }
+pub fn agents_connect_enter_code() -> &'static str { agents_connect_enter_code_in(lang()) }
+pub fn agents_connect_instructions_in(l: Lang) -> &'static str { match l { Lang::En => "Paste the prompt into your agent and approve it in the browser. The agent finishes setup after you click.", Lang::De => "Füge den Prompt bei deinem Agent ein und bestätige ihn im Browser. Er richtet sich nach deinem Klick selbst ein." } }
+pub fn agents_connect_instructions() -> &'static str { agents_connect_instructions_in(lang()) }
+#[allow(unused_variables)]
+pub fn agents_connect_prompt_in<T0: std::fmt::Display>(l: Lang, v_origin: T0) -> String { match l { Lang::En => ["Connect to Zack (".to_string(), v_origin.to_string(), "). I’ll approve once in my browser.\nWith a Unix shell, run `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --open --wait 0`.\nIf Zack prints an approval link, show it to me immediately in a progress message. Continue in the same turn: run `~/.local/bin/zack connect --resume` and repeat while Zack is waiting. If the shell cuts waits short, use `--resume --wait 0` with at least five seconds between checks. Zack finishes setup after I click.\nOn Windows or without a shell, read ".to_string(), v_origin.to_string(), "/setup.md. On my computer, set up the runner too. Never ask me for a password, token or code. Tell me whether you connected. If the link expires, tell me once how to get a new link and stop.".to_string()].concat(), Lang::De => ["Verbinde dich mit Zack (".to_string(), v_origin.to_string(), "). Ich bestätige dich einmal im Browser.\nMit einer Unix-Shell: `curl -fsS ".to_string(), v_origin.to_string(), "/install.sh | sh && ~/.local/bin/zack connect --url ".to_string(), v_origin.to_string(), " --open --wait 0`.\nWenn Zack einen Bestätigungslink ausgibt, zeig ihn mir sofort in einer Fortschrittsnachricht. Warte nicht auf eine Chatantwort: Ruf gleich `~/.local/bin/zack connect --resume` auf und wiederhole den Aufruf, solange Zack auf die Freigabe wartet. Falls Shell-Aufrufe früh abbrechen, nutz `--resume --wait 0` mit mindestens fünf Sekunden zwischen Abfragen. Zack beendet die Einrichtung nach meinem Klick.\nUnter Windows oder ohne Shell: Lies ".to_string(), v_origin.to_string(), "/setup.md. Richte auf meinem Rechner auch den Runner ein. Frag nie nach einem Passwort, Token oder Code. Sag mir am Ende, ob die Verbindung steht. Wenn der Link abläuft, sag mir einmal, wie ich einen neuen bekomme, und hör auf.".to_string()].concat() } }
+pub fn agents_connect_prompt<T0: std::fmt::Display>(v_origin: T0) -> String { agents_connect_prompt_in(lang(), v_origin) }
+pub fn agents_connect_share_link_in(l: Lang) -> &'static str { match l { Lang::En => "You can also share the setup link.", Lang::De => "Du kannst auch den Einrichtungslink weitergeben." } }
+pub fn agents_connect_share_link() -> &'static str { agents_connect_share_link_in(lang()) }
+pub fn agents_connect_sign_in_again_in(l: Lang) -> &'static str { match l { Lang::En => "Sign in again", Lang::De => "Neu anmelden" } }
+pub fn agents_connect_sign_in_again() -> &'static str { agents_connect_sign_in_again_in(lang()) }
+pub fn agents_connect_title_in(l: Lang) -> &'static str { match l { Lang::En => "Connect an agent", Lang::De => "Einen Agent verbinden" } }
+pub fn agents_connect_title() -> &'static str { agents_connect_title_in(lang()) }
 pub fn areas_asse_description_in(l: Lang) -> &'static str { match l { Lang::En => "See what the company has built.", Lang::De => "Zeigt, was die Firma aufgebaut hat." } }
 pub fn areas_asse_description() -> &'static str { areas_asse_description_in(lang()) }
 pub fn areas_asse_hides_in(l: Lang) -> &'static str { match l { Lang::En => "The map, Aces and wins are hidden.", Lang::De => "Landkarte, Asse und Wins werden ausgeblendet." } }

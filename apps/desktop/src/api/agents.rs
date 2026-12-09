@@ -166,7 +166,6 @@ pub struct Connection {
     pub capabilities: Vec<String>,
     #[serde(default = "anyone")]
     pub work_from: String,
-    #[serde(default)]
     /// Per harness whether it runs Zack's hooks: "ready", "review" or "unknown", in the
     /// order the web shows them (the column is `jsonb`, which orders keys by length, then bytes).
     #[serde(default, deserialize_with = "ordered")]
@@ -442,6 +441,7 @@ impl Http {
         let public = |path| {
             self.client
                 .get(format!("{}{path}", self.config.url))
+                .header(reqwest::header::ACCEPT_LANGUAGE, crate::i18n::lang().code())
                 .send()
                 .and_then(reqwest::blocking::Response::error_for_status)
                 .map_err(|_| ApiError::local("Zack ist gerade nicht erreichbar."))
