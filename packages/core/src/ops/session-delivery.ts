@@ -5,11 +5,13 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   gte,
   inArray,
   isNull,
-  lt,
+  lte,
+  ne,
   notExists,
   or,
   sql,
@@ -37,6 +39,8 @@ import { getTask, recordId, taskRef } from "./fields.ts";
 import { authorizedRelease } from "./handoff-consent.ts";
 import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
 import { visibleSessions } from "./sessions.ts";
+
+const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
 
 export const receiveSessionSignals = defineOp({
   name: "session.receive",
@@ -230,6 +234,7 @@ export const receiveSessionSignals = defineOp({
       .select({
         signal: agentSignal,
         previous: sessionSignal.status,
+        previousBatch: sessionSignal.batch,
         keyBatch: keyBatchRef,
         // Existing takeover outcomes predate sender attribution. A request
         // has one final answer, whose signer is recorded in its audit event.
@@ -260,15 +265,13 @@ export const receiveSessionSignals = defineOp({
                   "uncertain",
                 ])
               : undefined,
-            start
-              ? and(
-                  inArray(sessionSignal.status, ["claimed", "handed"]),
-                  lt(
-                    sessionSignal.at,
-                    new Date(+ctx.now - 3600000).toISOString(),
-                  ),
-                )
-              : undefined,
+            and(
+              inArray(
+                sessionSignal.status,
+                start ? ["claimed", "handed"] : ["claimed"],
+              ),
+              lte(sessionSignal.at, claimCutoff(ctx.now)),
+            ),
           ),
         ),
       )
@@ -314,6 +317,7 @@ export const receiveSessionSignals = defineOp({
           gte(sessionWake.at, midnight.toISOString()),
           inArray(sessionWake.mode, ["runner", "stop", "wait"]),
           inArray(sessionWake.status, [
+            "recovered",
             "claimed",
             "handed",
             "failed",
@@ -333,6 +337,7 @@ export const receiveSessionSignals = defineOp({
           gt(sessionWake.at, new Date(+ctx.now - 60000).toISOString()),
           inArray(sessionWake.mode, ["runner", "stop", "wait"]),
           inArray(sessionWake.status, [
+            "recovered",
             "claimed",
             "handed",
             "failed",
@@ -349,7 +354,14 @@ export const receiveSessionSignals = defineOp({
     const batches = new Map<string | null, string>();
     let bytes = 2;
     let reservations = 0;
-    for (const { signal, sender, previous, keyBatch } of pending) {
+    const recovered = new Set<string>();
+    for (const {
+      signal,
+      sender,
+      previous,
+      previousBatch,
+      keyBatch,
+    } of pending) {
       const bound =
         map.get(signal.requestId ?? "") ??
         map.get(keyBatch) ??
@@ -417,6 +429,12 @@ export const receiveSessionSignals = defineOp({
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
       if (reservations >= 16 || bytes + size > 16384) break;
       reservations++;
+      if (
+        previousBatch &&
+        previous &&
+        ["claimed", "handed", "uncertain"].includes(previous)
+      )
+        recovered.add(previousBatch);
       let id = batches.get(reason);
       if (!id) {
         id = randomUUID();
@@ -448,6 +466,12 @@ export const receiveSessionSignals = defineOp({
         bytes += size;
       }
     }
+    // A holder must never confirm or forward an old batch after even one of its cursors moved.
+    if (recovered.size)
+      await ctx.db
+        .update(sessionWake)
+        .set({ status: "recovered" })
+        .where(inArray(sessionWake.id, [...recovered]));
     if (hops)
       await ctx.db
         .update(harnessSession)
@@ -489,6 +513,33 @@ export const recordReceipt = defineOp({
       failed: ["claimed", "handed", "queueing"],
       uncertain: ["claimed", "handed"],
     }[status];
+    const [logged] = await ctx.db
+      .update(sessionWake)
+      .set({ status, reason: reason ?? null })
+      .where(
+        and(
+          eq(sessionWake.id, batch),
+          inArray(sessionWake.status, from),
+          inArray(sessionWake.sessionId, own),
+          or(
+            ne(sessionWake.status, "claimed"),
+            gt(sessionWake.at, claimCutoff(ctx.now)),
+          ),
+          exists(
+            ctx.db
+              .select({ cursor: sessionSignal.cursor })
+              .from(sessionSignal)
+              .where(
+                and(
+                  eq(sessionSignal.batch, batch),
+                  inArray(sessionSignal.status, from),
+                ),
+              ),
+          ),
+        ),
+      )
+      .returning({ mode: sessionWake.mode });
+    if (!logged) return { status, accepted: false };
     await ctx.db
       .update(sessionSignal)
       .set({ status, reason: reason ?? null })
@@ -499,17 +550,6 @@ export const recordReceipt = defineOp({
           inArray(sessionSignal.sessionId, own),
         ),
       );
-    const [logged] = await ctx.db
-      .update(sessionWake)
-      .set({ status, reason: reason ?? null })
-      .where(
-        and(
-          eq(sessionWake.id, batch),
-          inArray(sessionWake.status, from),
-          inArray(sessionWake.sessionId, own),
-        ),
-      )
-      .returning({ mode: sessionWake.mode });
     const owner = ctx.actor.ownerId;
     if (
       logged?.mode === "runner" &&
@@ -544,7 +584,7 @@ export const recordReceipt = defineOp({
           })),
         );
     }
-    return { status, accepted: !!logged };
+    return { status, accepted: true };
   },
 });
 

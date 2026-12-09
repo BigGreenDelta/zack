@@ -166,6 +166,28 @@ async function registeredSession(
   );
 }
 
+async function deliverWaitBatch(
+  credentials: Credentials,
+  batch: string,
+  send: () => void | Promise<void>,
+) {
+  const receipt = async (status: "handed" | "delivered" | "uncertain") =>
+    (await invoke(credentials, "session.receipt", {
+      batch,
+      status,
+    })) as OpOutput<"session.receipt">;
+  if (!(await receipt("handed")).accepted) return false;
+  try {
+    await send();
+    await receipt("delivered");
+  } catch (error) {
+    // A listener can have printed the data before its requested resume failed.
+    await receipt("uncertain").catch(() => undefined);
+    throw error;
+  }
+  return true;
+}
+
 export async function forwardFocusedAnswer(
   credentials: Credentials,
   focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
@@ -198,25 +220,18 @@ export async function forwardFocusedAnswer(
         : followUps?.map((item) => item.cursor),
   })) as OpOutput<"session.receive">;
   if (!batch.id) return;
-  const handed = (await invoke(credentials, "session.receipt", {
-    batch: batch.id,
-    status: "handed",
-  })) as OpOutput<"session.receipt">;
-  if (!handed.accepted) return;
   const complete =
     !followUps ||
     followUps.every((item) =>
       batch.events.some((event) => event.cursor === item.cursor),
     );
-  if (complete) print();
-  else process.stdout.write(JSON.stringify(batch.events) + "\n");
-  await focused.resume?.(
-    { events: batch.events, ...(complete && { result }) },
-    signal,
-  );
-  await invoke(credentials, "session.receipt", {
-    batch: batch.id,
-    status: "delivered",
+  await deliverWaitBatch(credentials, batch.id, async () => {
+    if (complete) print();
+    else process.stdout.write(`${JSON.stringify(batch.events)}\n`);
+    await focused.resume?.(
+      { events: batch.events, ...(complete && { result }) },
+      signal,
+    );
   });
 }
 
@@ -284,17 +299,11 @@ export async function waitForAgent(
       });
       // A bounded claim may represent only a prefix of the polled page.
       const through = events.at(-1)?.cursor ?? batch.cursor;
-      if (events.length) {
-        const handed = (await invoke(credentials, "session.receipt", {
-          batch: claim.id,
-          status: "handed",
-        })) as OpOutput<"session.receipt">;
-        if (!handed.accepted) return false;
-        await print({ ...batch, cursor: through, events });
-        await invoke(credentials, "session.receipt", {
-          batch: claim.id,
-          status: "delivered",
-        });
+      if (events.length && claim.id) {
+        const sent = await deliverWaitBatch(credentials, claim.id, () =>
+          print({ ...batch, cursor: through, events }),
+        );
+        if (!sent) return false;
       }
       await saveJson(path, { cursor: through });
       cursor = through;
