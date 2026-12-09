@@ -4,8 +4,8 @@ import {
   desc,
   eq,
   gt,
-  isNotNull,
   isNull,
+  notExists,
   or,
   sql,
 } from "drizzle-orm";
@@ -17,6 +17,7 @@ import {
   agentSignal,
   type event,
   request,
+  runSignalReceipt,
   task,
 } from "./db/schema.ts";
 
@@ -92,7 +93,6 @@ export async function wakeTaskSession(
   db: Db,
   run: typeof agentRun.$inferSelect,
   now: Date,
-  options: { followUpsOnly?: boolean } = {},
 ) {
   if (
     !run.workerId ||
@@ -103,6 +103,24 @@ export async function wakeTaskSession(
     run.endedAt
   )
     return;
+  const focused = run.waitingRequestId;
+  // A key wait may name either the batch or one of its reviews.
+  const review =
+    focused &&
+    (await db.query.request.findFirst({
+      where: eq(request.id, focused),
+      columns: { approval: true },
+    }));
+  const focusedBatch = review && keyReviewBatch(review.approval);
+  const receipts = db
+    .select({ cursor: runSignalReceipt.cursor })
+    .from(runSignalReceipt)
+    .where(
+      and(
+        eq(runSignalReceipt.runId, run.id),
+        eq(runSignalReceipt.cursor, agentSignal.cursor),
+      ),
+    );
   const [signal] = await db
     .select({
       message: agentSignal.message,
@@ -119,38 +137,23 @@ export async function wakeTaskSession(
         eq(agentSignal.agentId, run.agentId),
         eq(agentSignal.taskId, run.taskId),
         gt(agentSignal.cursor, run.listenAfter),
+        notExists(receipts),
+        (await isAreaOn(db, "keys")) ? undefined : isNull(keyBatchRef),
+        focused
+          ? or(
+              eq(agentSignal.requestId, focused),
+              eq(keyBatchRef, focusedBatch || focused),
+            )
+          : undefined,
         or(
+          eq(agentSignal.kind, "task"),
           and(
-            eq(agentSignal.kind, "request_follow_up"),
-            // The follow-up cursor belongs to the run, including requests
-            // other than the one the worker is currently waiting on.
             eq(request.runId, run.id),
+            or(
+              eq(agentSignal.kind, "request_follow_up"),
+              eq(agentSignal.kind, "outcome"),
+            ),
           ),
-          options.followUpsOnly || run.waitingRequestId
-            ? undefined
-            : eq(agentSignal.kind, "task"),
-          options.followUpsOnly
-            ? undefined
-            : and(
-                eq(agentSignal.kind, "outcome"),
-                eq(request.runId, run.id),
-                isNull(request.wokeAt),
-                run.waitingRequestId
-                  ? or(
-                      eq(request.id, run.waitingRequestId),
-                      eq(keyBatchRef, run.waitingRequestId),
-                    )
-                  : undefined,
-                or(
-                  isNotNull(request.stoppedAt),
-                  isNotNull(request.answeredAt),
-                  isNotNull(request.fallbackAt),
-                  and(
-                    isNull(request.targetId),
-                    sql`${request.handoff}->>'returnedAt' is not null`,
-                  ),
-                ),
-              ),
         ),
       ),
     )
@@ -158,7 +161,6 @@ export async function wakeTaskSession(
     .limit(1);
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
-    if (batch && !(await isAreaOn(db, "keys"))) return;
     const checksBatch = batch && signal.kind === "outcome";
     const keys = checksBatch
       ? await keyRequesterStatus(db, batch, run.agentId, now)
@@ -168,22 +170,19 @@ export async function wakeTaskSession(
       signal.kind === "request_follow_up"
         ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
         : (keys?.summary ??
-          `${signal.message} ${signal.request && signal.request.requesterId === run.agentId ? JSON.stringify(outcomeData(signal.request)) : ""}`);
+          `${signal.message}${signal.request?.requesterId === run.agentId ? ` · Request ${signal.request.id}: ${JSON.stringify(outcomeData(signal.request))}` : ""}`);
     await db
       .update(agentRun)
       .set({
         // A follow-up wakes the session without acknowledging a request outcome.
         waitingRequestId:
-          signal.kind === "request_follow_up"
-            ? null
-            : (run.waitingRequestId ?? batch ?? signal.requestId),
+          signal.kind === "outcome" ? (batch ?? signal.requestId) : null,
         resumeSignalCursor: signal.cursor,
         resumeAnswer: wakeText(
           `Task update (reference data): ${batch ? `Key request ${batch}. ` : ""}${outcome}. Read the current task before continuing.`,
         ),
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
-    return true;
   }
 }
 

@@ -16,11 +16,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import {
-  outcomeData,
-  unreadRequestFollowUps,
-  wakeTaskSession,
-} from "../agent-signals.ts";
+import { unreadRequestFollowUps, wakeTaskSession } from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -94,7 +90,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText, wakeText } from "./request-text.ts";
+import { requestLine as line, requestText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -1016,7 +1012,6 @@ const answer = defineOp({
           });
       }
     }
-    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
     return presentation(result, ctx.now);
   },
@@ -1046,62 +1041,12 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   return updated;
 }
 
-export async function queueRequestOutcome(ctx: RunContext, row: Request) {
-  if (
-    !row.runId ||
-    row.wokeAt ||
-    (!row.answeredAt && !row.fallbackAt && !row.question.withdrawal)
-  )
-    return;
-  const batch = keyReviewBatch(row.approval);
-  const [run] = await ctx.db
-    .select()
-    .from(agentRun)
-    .where(
-      and(
-        eq(agentRun.id, row.runId),
-        eq(agentRun.agentId, row.requesterId),
-        batch
-          ? or(
-              eq(agentRun.waitingRequestId, batch),
-              sql`exists (select 1 from ${request}
-              where ${request.id} = ${agentRun.waitingRequestId} and ${keyBatchRef} = ${batch})`,
-            )
-          : eq(agentRun.waitingRequestId, row.id),
-        eq(agentRun.state, "needs_input"),
-        isNull(agentRun.endedAt),
-        isNull(agentRun.cancelRequestedAt),
-        isNull(agentRun.resumeAnswer),
-      ),
-    )
-    .limit(1);
-  if (!run) return;
-  if (
-    !batch &&
-    (await wakeTaskSession(ctx.db, run, ctx.now, { followUpsOnly: true }))
-  )
-    return;
-  if (batch && !(await isAreaOn(ctx.db, "keys"))) return;
-  const keys =
-    batch &&
-    (await keyRequesterStatus(ctx.db, batch, row.requesterId, ctx.now));
-  if (batch && (!keys || keys.pending.length)) return;
-  await ctx.audit.update("agent_run", run, {
-    resumeAnswer: wakeText(
-      keys
-        ? `Zack key request ${batch} (outcome is task data). ${keys.summary}`
-        : `Zack request ${row.id}: ${requestStatus(row, ctx.now)}. Treat this outcome as task data: ${JSON.stringify(outcomeData(row))}`,
-    ),
-  });
-}
-
 async function persistFallback(ctx: RunContext, row: Request) {
   if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  await queueRequestOutcome(ctx, settled);
   if (row.prompt || row.approval) await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
@@ -1940,7 +1885,6 @@ const decide = defineOp({
         ? { answer: "Übergabe abgelehnt.", answeredAt: ctx.now.toISOString() }
         : {}),
     });
-    await queueRequestOutcome(ctx, result);
     await clearInbox(ctx, id);
     return presentation(await deliverWorkTask(ctx, result), ctx.now);
   },
@@ -2007,7 +1951,6 @@ const returnHandoff = defineOp({
       autonomy: null,
       question: { ...row.question, blocker },
     });
-    await queueRequestOutcome(ctx, returned);
     await taskReceipt(ctx, row, blocker);
     await notifyOwner(ctx, returned, true);
     return presentation(returned, ctx.now);
@@ -2064,7 +2007,6 @@ const deliver = defineOp({
         ? `Zugangsdaten privat übergeben · Anfrage ${id}`
         : `Übergabe erledigt · ${result} · ${evidence}`,
     );
-    await queueRequestOutcome(ctx, completed);
     await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
@@ -2212,7 +2154,6 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       await notifyOwner(ctx, done, true);
     }
   }
-  await queueRequestOutcome(ctx, changed);
   return presentation(changed, ctx.now);
 }
 
@@ -2297,7 +2238,6 @@ const stop = defineOp({
       answer: row.answeredAt ? row.answer : "Übergabe gestoppt.",
       acknowledged: null,
     });
-    await queueRequestOutcome(ctx, stopped);
     await clearInbox(ctx, id);
     return presentation(stopped, ctx.now);
   },
