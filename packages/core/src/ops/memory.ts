@@ -771,16 +771,12 @@ async function countFactCheck(db: Db, day: string, outcome: FactOutcome) {
 const clipLine = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
-const autoMergePrefix = "Noted automatic merge of ";
 const autoMergeDailyCap = 3;
 
-function normalizeMd(text: string | null | undefined) {
-  return (text ?? "")
-    .replace(/\r\n?/g, "\n")
-    .trim()
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n");
-}
+// Only line endings differ between two copies of the same text: spaces,
+// tabs and blank lines can be code or indentation, so they must match.
+const normalizeMd = (text: string | null | undefined) =>
+  (text ?? "").replace(/\r\n?/g, "\n");
 
 async function autoMergesToday(ctx: OpContext) {
   const since = workspaceDayStartUtc(ctx);
@@ -791,7 +787,12 @@ async function autoMergesToday(ctx: OpContext) {
       and(
         eq(s.event.op, "doc.upkeep"),
         gte(s.event.at, since),
-        sql`${s.event.summary} like ${`${autoMergePrefix}%`}`,
+        // A merge leaves its decision entry, sourced upkeep:merge:<slug>.
+        sql`exists (
+          select 1 from jsonb_array_elements(${s.event.changes}) as change
+          where change->>'entity' = 'doc_entry'
+            and change->'after'->>'source' like 'upkeep:merge:%'
+        )`,
       ),
     );
   return total;
@@ -875,9 +876,9 @@ async function tryDeterministicMerge(
       ),
   ]);
   const isEmpty = (d: Doc, entries: { text: string; source: string }[]) =>
-    normalizeMd(d.bodyMd) === "" &&
-    normalizeMd(d.standMd) === "" &&
-    normalizeMd(d.agentNotes) === "" &&
+    !d.bodyMd?.trim() &&
+    !d.standMd?.trim() &&
+    !d.agentNotes?.trim() &&
     d.standSources.length === 0 &&
     entries.length === 0;
   const entryKey = (e: { text: string; source: string }) =>
@@ -974,7 +975,12 @@ async function tryDeterministicMerge(
     primary,
     updated,
     t(lang, "memoryUpkeep.mergeSource", { title: duplicate.title }),
-    { summary: `${autoMergePrefix}${duplicate.slug} into ${primary.slug}.` },
+    {
+      summary: t(lang, "memoryUpkeep.mergeSummary", {
+        slug: duplicate.slug,
+        primary: primary.slug,
+      }),
+    },
   );
   await run.audit.flush(
     `Recorded Notiert note for merge of ${duplicate.slug} into ${primary.slug}.`,
