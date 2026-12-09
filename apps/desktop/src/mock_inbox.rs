@@ -123,6 +123,12 @@ pub fn fragen(mock: &mut Mock) {
         created_at: Some(created),
         also: Vec::new(),
         request: None,
+        title: None,
+        time_week_id: None,
+        week: None,
+        week_actor: None,
+        week_note: None,
+        time_entry_id: None,
     };
     let find = |num: u32| tasks.iter().find(|t| t.num == num);
     let mut asked = item("in-r1", InboxKind::Request, None, "claude-robin", ago(12));

@@ -905,6 +905,12 @@ mod tests {
             created_at: None,
             also: Vec::new(),
             request: None,
+            title: None,
+            time_week_id: None,
+            week: None,
+            week_actor: None,
+            week_note: None,
+            time_entry_id: None,
         }
     }
 
