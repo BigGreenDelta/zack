@@ -44,7 +44,6 @@ import {
   notify,
   offset,
   options,
-  owner,
   projectRef,
   recordId,
   reviewers,
@@ -259,7 +258,8 @@ export async function createTask(
     validation("Multiple choice requires options.");
   const task = await ctx.audit.insert("task", {
     title: input.title,
-    body: input.body,
+    // A body left empty is null, never an empty string that reads as text.
+    body: input.body?.trim() ? input.body : null,
     projectId: project?.id,
     side: taskSide(project, input.side ?? null),
     weight,
@@ -592,8 +592,14 @@ export async function transition(
     (assigneeId === undefined || assigneeId === task.assigneeId)
   )
     return task;
-  if (task.status === "trash" && action !== "restore")
-    conflict("Use task.restore with a reason to restore a trashed task.");
+  if (task.status === "trash" && action !== "restore") {
+    if (ctx.actor.kind !== "human")
+      forbidden(
+        "Only humans can restore trashed tasks.",
+        "Ask your owner to restore this task.",
+      );
+    action = "restore";
+  }
   // An agent closes or discards its own record without a person; it stays
   // marked as never confirmed.
   const closingRecord =
@@ -602,16 +608,21 @@ export async function transition(
     ctx.actor.kind === "agent" &&
     (next === "done" || next === "trash") &&
     (await ownsRecord(ctx, task));
-  if (task.status === "draft" && !action && !closingRecord)
-    conflict(
-      "Use task.approve or task.reject to resolve the draft.",
-      ctx.actor.kind === "agent"
-        ? "A record you noted for your own work you can close with task.status done and a line of proof."
-        : undefined,
-    );
+  if (task.status === "draft" && !action && !closingRecord) {
+    if (ctx.actor.kind !== "human")
+      conflict(
+        "Use task.approve or task.reject to resolve the draft.",
+        "A record you noted for your own work you can close with task.status done and a line of proof.",
+      );
+    // A person moving a draft confirms it (or, into the trash, rejects it).
+    action = next === "trash" ? "reject" : "approve";
+  }
   if (next === "draft") validation("Draft status is set when creating a task.");
-  if (task.status === "review" && next === "done" && action !== "approve")
-    conflict("Use task.approve to finish work in review.");
+  if (task.status === "review" && next === "done" && action !== "approve") {
+    if (ctx.actor.kind !== "human")
+      conflict("Use task.approve to finish work in review.");
+    action = "approve";
+  }
   if (next === "done" && ctx.actor.kind === "agent") {
     const dispatched = await ctx.db.query.event.findFirst({
       columns: { id: true },
@@ -622,7 +633,12 @@ export async function transition(
     });
     if (dispatched) conflict("Dispatched tasks require human approval.");
   }
-  if (next === "done" && task.weight === "big" && action !== "approve")
+  if (
+    next === "done" &&
+    task.weight === "big" &&
+    action !== "approve" &&
+    ctx.actor.kind === "agent"
+  )
     next = "review";
   if (
     task.status === next &&
@@ -977,11 +993,11 @@ const list = defineOp({
   input: listInput,
   handler: listTasks,
 });
-export function requireBigTaskDowngradeOwner(ctx: OpContext) {
-  if (ctx.actor.kind !== "human" || ctx.actor.role !== "owner")
+export function requireBigTaskDowngradeHuman(ctx: OpContext) {
+  if (ctx.actor.kind !== "human")
     forbidden(
-      "Only the workspace owner can lower the weight of a big task.",
-      "Ask the workspace owner to change the weight.",
+      "Only a human can lower the weight of a big task.",
+      "Ask a human to change the weight.",
     );
 }
 
@@ -1003,10 +1019,11 @@ const update = defineOp({
       fields.weight !== undefined &&
       fields.weight !== "big"
     )
-      requireBigTaskDowngradeOwner(ctx);
+      requireBigTaskDowngradeHuman(ctx);
     // Only a human may decide that hard work is easy enough for an agent.
     if (task.weight === "hard" && fields.weight === "easy") human(ctx);
     if (
+      ctx.actor.kind === "agent" &&
       task.status === "done" &&
       fields.weight === "big" &&
       task.weight !== "big"
@@ -1015,6 +1032,8 @@ const update = defineOp({
     let suggestion: typeof s.comment.$inferSelect | null = null;
     // Fields sent unchanged are not part of the edit (or of a suggestion).
     if (title === task.title) title = undefined;
+    // An emptied body is null, never an empty string that reads as text.
+    if (body != null && !body.trim()) body = null;
     if (body === task.body) body = undefined;
     const patch = {
       ...(title === undefined ? {} : { title }),
@@ -1150,7 +1169,7 @@ const setStatus = defineOp({
       );
     if (note) {
       if (!closing) validation("note: Supply proof only when closing a task.");
-      if (/[\r\n\u2028\u2029]/.test(note))
+      if (ctx.actor.kind === "agent" && /[\r\n\u2028\u2029]/.test(note))
         validation("note: Keep the proof on one line.");
       checkText(ctx, "comment", note);
     }
@@ -1278,13 +1297,7 @@ const decline = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id,
-    // The limit applies after trimming, including through MCP's wire validation.
-    reason: z
-      .string()
-      .trim()
-      .pipe(z.string().max(200))
-      .optional()
-      .describe("Reason."),
+    reason: z.string().trim().optional().describe("Optional reason."),
   }),
   async handler(ctx, { id, reason }) {
     const task = await getTask(ctx, id);
@@ -1318,7 +1331,9 @@ const decline = defineOp({
     if (assigneeId === ctx.actor.id)
       conflict("There is nothing to hand back.", "Delete or finish the task.");
     requireStand(ctx, task);
-    const comment = reason ? `Zurückgegeben: ${reason}` : "Zurückgegeben.";
+    const note = reason || undefined;
+    checkText(ctx, "declineReason", note);
+    const comment = note ? `Zurückgegeben: ${note}` : "Zurückgegeben.";
     checkText(ctx, "comment", comment);
     const changed =
       task.status === "doing"
@@ -1477,7 +1492,6 @@ const approve = defineOp({
       return transition(ctx, task, "todo", { action: "approve" });
     if (task.status !== "review")
       conflict("Only a draft or task in review can be approved.");
-    if (task.weight === "big") owner(ctx);
     return transition(ctx, task, "done", { action: "approve" });
   },
 });
@@ -1500,7 +1514,6 @@ const reject = defineOp({
     const task = await getTask(ctx, id);
     if (task.status !== "draft" && task.status !== "review")
       conflict("Only drafts and tasks in review can be rejected.");
-    if (task.status === "review" && task.weight === "big") owner(ctx);
     checkText(ctx, "comment", reason);
     const changed = await transition(
       ctx,
@@ -1538,7 +1551,7 @@ const extend = defineOp({
 });
 const restore = defineOp({
   name: "task.restore",
-  summary: "Restore a trashed task with a reason.",
+  summary: "Restore a trashed task.",
   kind: "write",
   positional: ["id", "reason"],
   input: z.strictObject({
@@ -1546,8 +1559,8 @@ const restore = defineOp({
     reason: z
       .string()
       .trim()
-      .min(1)
-      .describe("Why the task should be restored."),
+      .optional()
+      .describe("Optional note why the task was restored."),
     status: z
       .enum(["todo", "backlog"])
       .optional()
@@ -1562,11 +1575,12 @@ const restore = defineOp({
     const task = await getTask(ctx, id);
     if (task.status !== "trash")
       conflict("Only trashed tasks can be restored.");
-    checkText(ctx, "comment", reason);
+    const note = reason || undefined;
+    if (note) checkText(ctx, "comment", note);
     const changed = await transition(ctx, task, status ?? "backlog", {
       action: "restore",
     });
-    await addComment(ctx, changed, { body: reason });
+    if (note) await addComment(ctx, changed, { body: note });
     return changed;
   },
 });

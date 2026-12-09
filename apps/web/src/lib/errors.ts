@@ -10,6 +10,10 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /Too big: expected string to have <=(\d+) characters/,
+    (m) => `Zu lang: höchstens ${m[1]} Zeichen. Bitte kürzen.`,
+  ],
+  [
     /ist in diesem Workspace ausgeschaltet\./,
     (match) => match.input ?? match[0],
   ],
@@ -88,10 +92,6 @@ const known: Known[] = [
   [
     /^Only trashed tasks can be restored/,
     "Die Aufgabe liegt nicht mehr im Papierkorb.",
-  ],
-  [
-    /^Use task\.restore with a reason/,
-    "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund.",
   ],
   [
     /^Only humans can restore/,
