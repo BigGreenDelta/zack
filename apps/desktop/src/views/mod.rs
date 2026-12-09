@@ -920,12 +920,15 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             }
         }
     }
-    let mut more = col().w_full().px(12.0).pt(6.0).pb(6.0).gap(2.0);
+    let mut more = col()
+        .w_full().min_h(0.0).shrink()
+        .px(12.0).pt(6.0).pb(6.0).gap(2.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
     for item in Screen::MORE.into_iter().filter(|item| *item != Screen::Projects && state.screen_visible(*item)) {
         more = more.child(nav_item(state, item, screen == item, None));
     }
-    // The navigation stays whole; only the project tree between it scrolls, fading where rows
-    // hide, so a short window never cuts an entry in half under the account block.
+    // The project tree scrolls between the nav groups. In a short window the lower group can
+    // also scroll, keeping the timer and account controls within reach.
     let tree = col()
         .key("rail-projects")
         .w_full()
@@ -1045,7 +1048,7 @@ pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
         .gap(6.0)
         .child(label(title, PAGE, text_1()).truncate());
     if let Some(lede) = lede {
-        left = left.child(label(lede, LEDE, text_2()).truncate());
+        left = left.child(label(lede, LEDE, text_2()).w_full().wrap());
     }
     row()
         .w_full()
