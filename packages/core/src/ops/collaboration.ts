@@ -356,13 +356,8 @@ export async function listInbox(
     visibleInboxItems(true),
     visibleInboxAreas(areas),
     // A card about a meeting this person may no longer see is gone.
-    or(
-      isNull(s.meeting.id),
-      meetingVisible(ctx.actor.ownerId ?? viewerId),
-    ),
-    includeAllKinds
-      ? undefined
-      : inArray(s.inboxItem.kind, defaultInboxKinds),
+    or(isNull(s.meeting.id), meetingVisible(ctx.actor.ownerId ?? viewerId)),
+    includeAllKinds ? undefined : inArray(s.inboxItem.kind, defaultInboxKinds),
     cleared ? undefined : isNull(s.inboxItem.clearedAt),
   );
   const queryRows = (
@@ -491,7 +486,10 @@ export async function listInbox(
         ideaCommentAuthor,
         eq(ideaCommentAuthor.id, s.ideaComment.authorId),
       )
-      .leftJoin(s.memoryDigest, eq(s.memoryDigest.id, s.inboxItem.memoryDigestId))
+      .leftJoin(
+        s.memoryDigest,
+        eq(s.memoryDigest.id, s.inboxItem.memoryDigestId),
+      )
       .where(and(baseWhere, roleFilter))
       // What people put on this person's plate comes before agents' items.
       .orderBy(
@@ -527,25 +525,26 @@ export async function listInbox(
           requestHandoff,
           ...row
         } = raw;
-        const request = requestFound
-          ? {
-              question: requestQuestion!,
-              answeredAt: requestAnsweredAt,
-              fallbackAt: requestFallbackAt,
-              stoppedAt: requestStoppedAt,
-              closedAt: requestClosedAt,
-              deadline: requestDeadline!,
-              targetId: requestTargetId,
-              ownerId: requestOwnerId!,
-              reviewerId: requestReviewerId,
-              decision: requestDecision,
-              approval: requestApproval,
-              action: requestAction,
-              clarify: requestClarify,
-              prompt: requestPrompt,
-              handoff: requestHandoff,
-            }
-          : undefined;
+        const request =
+          requestFound && requestQuestion && requestDeadline && requestOwnerId
+            ? {
+                question: requestQuestion,
+                answeredAt: requestAnsweredAt,
+                fallbackAt: requestFallbackAt,
+                stoppedAt: requestStoppedAt,
+                closedAt: requestClosedAt,
+                deadline: requestDeadline,
+                targetId: requestTargetId,
+                ownerId: requestOwnerId,
+                reviewerId: requestReviewerId,
+                decision: requestDecision,
+                approval: requestApproval,
+                action: requestAction,
+                clarify: requestClarify,
+                prompt: requestPrompt,
+                handoff: requestHandoff,
+              }
+            : undefined;
         return {
           ...row,
           portfolioPreview:
@@ -691,11 +690,7 @@ const inboxClear = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId.describe("Inbox item ID."),
-    action: z
-      .string()
-      .max(80)
-      .optional()
-      .describe("Recorded action."),
+    action: z.string().max(80).optional().describe("Recorded action."),
   }),
   async handler(ctx, { id, action }) {
     const [row] = await ctx.db

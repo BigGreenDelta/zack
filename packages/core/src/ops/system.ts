@@ -1628,10 +1628,7 @@ const revert = defineOp({
         .select({ id: s.doc.id, slug: s.doc.slug, aliases: s.doc.aliases })
         .from(s.doc)
         .where(
-          and(
-            inArray(s.doc.id, [...unarchivedDocs]),
-            isNull(s.doc.archivedAt),
-          ),
+          and(inArray(s.doc.id, [...unarchivedDocs]), isNull(s.doc.archivedAt)),
         );
       for (const page of restored) {
         const targets = [page.slug, ...page.aliases];

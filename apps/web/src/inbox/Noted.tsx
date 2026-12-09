@@ -194,10 +194,7 @@ function Row({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {card.detail && (
-          <RowButton
-            onClick={() => setExpanded(!expanded)}
-            expanded={expanded}
-          >
+          <RowButton onClick={() => setExpanded(!expanded)} expanded={expanded}>
             {expanded ? text.fold : text.details}
           </RowButton>
         )}

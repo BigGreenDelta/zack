@@ -842,11 +842,13 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
         reason: "Tests green",
         fallback: "Hold deploy",
         blocker: "Needs human approval",
+        activity: "Waiting for release approval",
       },
       approval: {
         kind: "send-external",
         target: "Production release v4",
         summary: "Deploy to production",
+        reversible: false,
       },
       deadline: futureDeadline,
       createdAt: oldAt,
@@ -902,6 +904,7 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
           reason: "CLI prompt",
           fallback: "Ignore",
           blocker: "Terminal only",
+          activity: "Running CLI step",
         },
         prompt: {
           harness: "claude",
@@ -948,11 +951,13 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
     limit: 15,
   });
   const waiting1 = waitingCards(page1);
-  expect(waiting1.some((card) => card.key === `request:${approvalReq.id}`)).toBe(
-    true,
-  );
   expect(
-    waiting1.some((card) => card.key.startsWith("burst:") && card.rows.length === 25),
+    waiting1.some((card) => card.key === `request:${approvalReq.id}`),
+  ).toBe(true);
+  expect(
+    waiting1.some(
+      (card) => card.key.startsWith("burst:") && card.rows.length === 25,
+    ),
   ).toBe(true);
   expect(page1.at(-1)?.hasMore).toBe(true);
 
@@ -1064,9 +1069,9 @@ it("S8: settling the last waiting line of a mixed digest keeps unread hints and 
   const before = await callOp(context(owner), "inbox.list", {
     includeAllKinds: true,
   });
-  expect(
-    before.find((row) => row.memoryDigestId === digest.id)?.role,
-  ).toBe("blocker");
+  expect(before.find((row) => row.memoryDigestId === digest.id)?.role).toBe(
+    "blocker",
+  );
 
   // Dismiss the only waiting line: inbox item must NOT be cleared because
   // dormant_project (Wake) and lint lines are still unread!
