@@ -182,6 +182,23 @@ pub fn int(lang: Lang, value: i64) -> String {
     out
 }
 
+pub fn short_month(month: u32) -> &'static str {
+    match month {
+        1 => messages::desktop_dates_jan_short(),
+        2 => messages::desktop_dates_feb_short(),
+        3 => messages::desktop_dates_mar_short(),
+        4 => messages::desktop_dates_apr_short(),
+        5 => messages::desktop_dates_may_short(),
+        6 => messages::desktop_dates_jun_short(),
+        7 => messages::desktop_dates_jul_short(),
+        8 => messages::desktop_dates_aug_short(),
+        9 => messages::desktop_dates_sep_short(),
+        10 => messages::desktop_dates_oct_short(),
+        11 => messages::desktop_dates_nov_short(),
+        _ => messages::desktop_dates_dec_short(),
+    }
+}
+
 pub fn month_name(month: u32) -> &'static str {
     match month {
         1 => messages::desktop_dates_january(),

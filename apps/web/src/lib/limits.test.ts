@@ -182,7 +182,7 @@ const desktopPlaces: Place[] = [
   {
     field: "wiki memory note's source",
     file: "views/wiki_memory.rs",
-    anchor: '"wiki-entry-source", "Quelle"',
+    anchor: '"wiki-entry-source"',
     cap: "crate::text_limits::FACT_SOURCE",
     ...rust,
   },
