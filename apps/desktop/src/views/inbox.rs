@@ -226,27 +226,27 @@ fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize) 
         hints = hints.child(shortcut(&format!("1 – {}", options.len()), "Option"));
     }
     if let Some(right) = options.iter().find(|o| o.swipe == Some(Dir::Right)) {
-        hints = hints.child(shortcut("→", &right.label));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 0), &right.label));
     }
     match options.iter().find(|o| o.swipe == Some(Dir::Left)) {
-        Some(left) => hints = hints.child(shortcut("←", &left.label)),
-        None if cards > 1 => hints = hints.child(shortcut("←", "Nach hinten")),
+        Some(left) => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), &left.label)),
+        None if cards > 1 => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), "Nach hinten")),
         None => {}
     }
     if cards > 1 {
-        hints = hints.child(shortcut("↓ ↑", "Nächste"));
+        hints = hints.child(shortcut(&format!("{} {}", crate::keys::hint_at("inbox.move", 0), crate::keys::hint_at("inbox.move", 2)), "Nächste"));
     }
     let open = state.inbox_ui.open.as_deref() == Some(item.id.as_str());
     let recommended = item.kind == InboxKind::Request && state.request_choices(item).0.iter().any(|c| c.recommended);
-    hints = hints.child(shortcut("↵", if recommended { "Empfohlen" } else if open { "Schließen" } else { "Details" }));
+    hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 0), if recommended { "Empfohlen" } else if open { "Schließen" } else { "Details" }));
     if recommended {
-        hints = hints.child(shortcut("D", if open { "Schließen" } else { "Details" }));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 1), if open { "Schließen" } else { "Details" }));
     }
     if let Some(field) = state.request_choices(item).1.first().filter(|_| item.kind == InboxKind::Request) {
-        hints = hints.child(shortcut("R", if *field == requests::Field::Reply { "Antworten" } else { field.caption() }));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 2), if *field == requests::Field::Reply { "Antworten" } else { field.caption() }));
     }
     if !item.is_burst() && (item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some()) {
-        hints = hints.child(shortcut("O", "Öffnen"));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 3), "Öffnen"));
     }
     if state.undo.is_some() {
         hints = hints.child(undo());
@@ -440,7 +440,7 @@ fn undo() -> El {
         .center_y()
         .hover_fill(fill_1())
         .on_press_tx(State::undo_last)
-        .child(shortcut("Z", "Rückgängig"))
+        .child(shortcut(&crate::keys::hint("undo"), "Rückgängig"))
 }
 
 fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {

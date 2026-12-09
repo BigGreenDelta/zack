@@ -6,37 +6,50 @@ pub fn help_scene(state: &mut State) {
 }
 
 pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
-    let modifier = if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl"
+    // Read from the table, grouped and filtered as the web's `HelpOverlay`: a place whose area
+    // is off takes its keys along.
+    let shown = |id: &str| {
+        crate::keys::nav_screen(id).is_none_or(|screen| state.screen_visible(screen))
+            && (id != "time.toggle" || state.time_on())
+            && (!id.starts_with("wiki.") || state.area_on("wiki"))
     };
     let mut groups = col().w_full().gap(10.0);
-    for &(heading, items) in crate::shell::SHORTCUTS {
-        if heading == "Wiki" && !state.area_on("wiki") { continue; }
-        if heading == "Zeit" && !state.time_on() { continue; }
-        let mut group = col()
-            .key(format!("keys-{heading}"))
+    for group in crate::keys::Group::HELP {
+        if group == crate::keys::Group::Wiki && !state.area_on("wiki") { continue; }
+        let mut section_el = col()
+            .key(format!("keys-{}", group.title()))
             .w_full()
             .gap(4.0)
-            .child(section(heading, None));
-        for &(key, meaning) in items {
-            let (key, meaning) = if key == "G V · G W · G M" && !state.area_on("wiki") {
-                ("G V · G M", "Verlauf, Agents")
-            } else {
-                (key, meaning)
-            };
-            group = group.child(
+            .child(section(group.title(), None));
+        for id in crate::keys::ids().into_iter().filter(|id| shown(id)) {
+            let Some(binding) = crate::keys::rows(id).next().filter(|b| b.group == group) else { continue };
+            let mut caps = row().gap(4.0).center_y();
+            for (index, cap) in crate::keys::caps(id).into_iter().enumerate() {
+                if index > 0 { caps = caps.child(label("/", META, text_3())); }
+                caps = caps.child(row().gap(3.0).children(cap.split(' ').map(|part| keycap(part))));
+            }
+            section_el = section_el.child(
                 row()
+                    .key(format!("key-{id}"))
                     .w_full()
                     .gap(12.0)
                     .center_y()
-                    .child(label(meaning, BODY, text_1()).grow(1.0).min_w(0.0).wrap())
-                    .child(keycap(&key.replace("Mod", modifier))),
+                    .child(label(binding.label, BODY, text_1()).grow(1.0).min_w(0.0).wrap())
+                    .child(caps),
             );
         }
-        groups = groups.child(group);
+        groups = groups.child(section_el);
     }
+    let footer = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .flex_wrap()
+        .child(label("Bei Entwürfen:", META, text_2()))
+        .child(keycap(&crate::keys::hint("task.assign")))
+        .child(label("freigeben,", META, text_2()))
+        .child(keycap(&crate::keys::hint("task.done")))
+        .child(label("verwerfen. Kürzel greifen nie, während du tippst.", META, text_2()));
     let sheet = theme::overlay_sheet(
         col()
             .key("keyboard-help")
@@ -75,7 +88,8 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
                 stick_bottom: false,
             })
             .child(groups),
-    );
+    )
+    .child(footer);
     sheets::scrim("help-overlay").child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))

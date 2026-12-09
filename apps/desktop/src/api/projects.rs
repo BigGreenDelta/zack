@@ -25,10 +25,8 @@ pub enum ProjectEdit {
     },
     Details { slug: String, patch: ProjectPatch },
     Archive(String),
-    Restore {
-        id: String,
-        archived_at: String,
-    },
+    /// Brings an archived project back into its area; undo reverts the event it wrote.
+    Restore(String),
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -108,27 +106,8 @@ impl Http {
                 fields["slug"] = json!(slug);
                 return self.admin_audited("project.update", fields);
             }
-            ProjectEdit::Restore { id, archived_at } => {
-                let timestamp = parse_time(&archived_at)
-                    .ok_or_else(|| ApiError::local("Ungültiges Archivdatum."))?;
-                let mut before: Option<String> = None;
-                loop {
-                    let mut query = json!({"entity": "project", "entityId": id, "limit": 100});
-                    if let Some(cursor) = &before { query["before"] = json!(cursor); }
-                    let entries: Vec<HistoryEvent> = self.call("history.list", query)?;
-                    if let Some(archive) = entries.iter().find(|event| {
-                        event.before.is_object()
-                            && event.before["archivedAt"].is_null()
-                            && event.after["archivedAt"].as_str().and_then(parse_time)
-                                == Some(timestamp)
-                    }) {
-                        self.write("history.revert", json!({"id": archive.id}))
-                            .map_err(super::history::revert_error)?;
-                        break;
-                    }
-                    if entries.len() < 100 { return Err(ApiError::local("Kein passender Archiveintrag im Verlauf.")); }
-                    before = entries.last().map(|event| event.id.clone());
-                }
+            ProjectEdit::Restore(slug) => {
+                return self.admin_audited("project.restore", json!({"slug": slug}));
             }
             ProjectEdit::Archive(slug) => {
                 return self.admin_audited("project.archive", json!({"slug": slug}));

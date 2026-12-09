@@ -849,8 +849,7 @@ pub fn switch(state: &State) -> El {
         .center_y()
         .child(pill("inbox-tab-pile", format!("Für dich · {waiting}"), !state.inbox_ui.notiert, false))
         .child(pill("inbox-tab-notiert", format!("Notiert · {noted}"), state.inbox_ui.notiert, true))
-        .child(el().w(6.0))
-        .child(shortcut("N", "wechseln"))
+
 }
 
 /// Where the last answer went, under the pile: "„Breit“ · claude-robin arbeitet weiter".
