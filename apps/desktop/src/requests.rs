@@ -121,6 +121,7 @@ pub struct KeyPart {
 pub struct PriorKeyRelease {
     pub handle: String,
     pub machine: Option<String>,
+    pub installation: bool,
     pub until: String,
     pub names: Vec<String>,
     pub differences: Vec<String>,
@@ -140,6 +141,7 @@ pub struct KeyCard {
     pub reason: String,
     pub minutes: u32,
     pub machine: Option<String>,
+    pub installation: bool,
     pub task: Option<u32>,
     pub items: Vec<KeyPart>,
     pub vouched: Option<Vouched>,
@@ -651,8 +653,17 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     format!("@{} möchte {keys} nutzen.", card.agent.handle)
 }
 
+pub fn key_machine_label(machine: Option<&str>, installation: bool) -> String {
+    use crate::i18n::messages;
+    match machine {
+        Some(machine) if installation => machine.into(),
+        Some(machine) => messages::key_extensions_reported_machine(machine),
+        None => messages::key_extensions_any_machine().into(),
+    }
+}
+
 pub fn key_extension(card: &KeyCard) -> bool {
-    !card.items.is_empty() && card.items.iter().all(|part|
+    card.installation && !card.items.is_empty() && card.items.iter().all(|part|
         part.prior.as_ref().is_some_and(|prior| prior.differences.is_empty()))
 }
 
@@ -661,7 +672,7 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
     let mut lines = Vec::new();
     for part in &card.items {
         let Some(prior) = &part.prior else { continue };
-        let machine = prior.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into());
+        let machine = key_machine_label(prior.machine.as_deref(), prior.installation);
         lines.push(messages::key_extensions_prior(&prior.handle, &part.bundle, machine, until(&prior.until)));
         for difference in &prior.differences {
             let text = match difference.as_str() {
@@ -675,7 +686,7 @@ pub fn key_release_lines(card: &KeyCard, until: impl Fn(&str) -> String) -> Vec<
         }
     }
     if key_extension(card) {
-        let machine = card.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into());
+        let machine = key_machine_label(card.machine.as_deref(), card.installation);
         lines.push(messages::key_extensions_extend_prompt(&card.agent.handle, machine));
     }
     lines
@@ -748,7 +759,7 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
     use crate::i18n::messages;
-    facts.push((messages::key_extensions_machine().into(), card.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into())));
+    facts.push((messages::key_extensions_machine().into(), key_machine_label(card.machine.as_deref(), card.installation)));
     if let Some(task) = card.task {
         facts.push(("Aufgabe".into(), format!("Z-{task}")));
     }
@@ -1426,6 +1437,7 @@ mod tests {
         let review = request.approval.as_mut().unwrap().review.as_mut().unwrap();
         let card = review.card.as_mut().unwrap();
         card.items.truncate(1);
+        card.installation = true;
         card.items[0].prior = Some(PriorKeyRelease {
             handle: "wren-ash".into(),
             machine: Some("amber-box".into()),

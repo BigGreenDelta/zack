@@ -1097,7 +1097,7 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             line.push_str(" · nach Regel, ohne Nachfrage");
         }
         let id = grant.id.clone();
-        let machine = grant.machine.clone().unwrap_or_else(|| messages::key_extensions_any_machine().into());
+        let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
         let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
                 .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
@@ -1121,17 +1121,20 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
 fn extension_choices(state: &State, grant: &Grant) -> El {
     let mut list = col().w_full().gap(4.0);
     for target in state.keys.overview().into_iter().flat_map(|o| &o.extension_targets) {
-        for machine in &target.machines {
-            if target.handle == grant.to.handle && grant.machine.as_ref().is_none_or(|m| m == machine) {
-                continue;
-            }
-            let caption = messages::key_extensions_agent_on_machine(&target.handle, machine);
-            let (id, agent, machine) = (grant.id.clone(), target.handle.clone(), machine.clone());
-            list = list.child(ghost(&format!("key-extend-{id}-{agent}-{machine}"), &caption, None, move |s, tx| {
-                s.keys.extending = None;
-                s.keys_submit(KeysEdit::Extend { id: id.clone(), agent: agent.clone(), machine: machine.clone() }, Action::Write, tx)
-            }).disabled(state.pending.is_some()));
+        let same_installation = if let Some(connection) = &grant.connection_id {
+            connection == &target.id
+        } else {
+            grant.machine.as_ref().is_none_or(|m| m == &target.machine)
+        };
+        if target.handle == grant.to.handle && same_installation {
+            continue;
         }
+        let caption = messages::key_extensions_agent_on_machine(&target.handle, &target.machine);
+        let (id, connection) = (grant.id.clone(), target.id.clone());
+        list = list.child(ghost(&format!("key-extend-{id}-{connection}"), &caption, None, move |s, tx| {
+            s.keys.extending = None;
+            s.keys_submit(KeysEdit::Extend { id: id.clone(), connection: connection.clone() }, Action::Write, tx)
+        }).disabled(state.pending.is_some()));
     }
     list.child(label(messages::key_extensions_unknown_machine(), META, text_3()).wrap())
 }

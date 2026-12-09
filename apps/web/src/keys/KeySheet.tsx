@@ -312,7 +312,11 @@ function Grants({
               <span className="min-w-0 flex-1 text-body text-text">
                 {grantee(grant, me, language)}
                 {" · "}
-                {grant.machine ?? t("keyExtensions.anyMachine")}
+                {grant.machine && !grant.connectionId
+                  ? t("keyExtensions.reportedMachine", {
+                      machine: grant.machine,
+                    })
+                  : (grant.machine ?? t("keyExtensions.anyMachine"))}
                 <span
                   className="block text-meta text-text-3"
                   suppressHydrationWarning
@@ -337,36 +341,36 @@ function Grants({
                     </Button>
                   }
                   items={[
-                    ...targets.flatMap(({ handle, machines }) =>
-                      machines
-                        .filter(
-                          (machine) =>
-                            handle !== grant.to.handle ||
-                            (grant.machine && machine !== grant.machine),
-                        )
-                        .map((machine) => ({
-                          label: t("keyExtensions.agentOnMachine", {
-                            agent: handle,
-                            machine,
-                          }),
-                          onSelect: async () => {
-                            setBusy(grant.id);
-                            try {
-                              await op("key.extend", {
-                                id: grant.id,
-                                agent: handle,
-                                machine,
-                              });
-                              toast(t("keyExtensions.extended"));
-                              void refresh();
-                            } catch (error) {
-                              toast.error(errorText(error));
-                            } finally {
-                              setBusy(null);
-                            }
-                          },
-                        })),
-                    ),
+                    ...targets
+                      .filter(
+                        ({ id, handle, machine }) =>
+                          handle !== grant.to.handle ||
+                          (grant.connectionId
+                            ? id !== grant.connectionId
+                            : !!grant.machine && machine !== grant.machine),
+                      )
+                      .map(({ id: connection, handle, machine }) => ({
+                        id: connection,
+                        label: t("keyExtensions.agentOnMachine", {
+                          agent: handle,
+                          machine,
+                        }),
+                        onSelect: async () => {
+                          setBusy(grant.id);
+                          try {
+                            await op("key.extend", {
+                              id: grant.id,
+                              connection,
+                            });
+                            toast(t("keyExtensions.extended"));
+                            void refresh();
+                          } catch (error) {
+                            toast.error(errorText(error));
+                          } finally {
+                            setBusy(null);
+                          }
+                        },
+                      })),
                     {
                       label: t("keyExtensions.unknownMachine"),
                       disabled: true,

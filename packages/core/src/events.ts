@@ -9,13 +9,13 @@ import {
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { addressAgentChanges } from "./agent-signals.ts";
-
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
+import { redactPriorRelease } from "./ops/key-review-privacy.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -749,6 +749,10 @@ export function publicSnapshot(
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
       : rest;
+  if (entity === "request" && data.approval)
+    data.approval = redactPriorRelease(
+      data.approval as typeof s.request.$inferSelect.approval,
+    );
   if (money) return data;
   const {
     hourlyRateCents: _hourly,

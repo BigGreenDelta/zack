@@ -1,24 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { z } from "zod";
 import {
   actor,
-  agentConnection,
   keyBundle,
   keyLease,
   type PriorKeyRelease,
-  worker,
 } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
-import { recordId, slug } from "./fields.ts";
+import { recordId } from "./fields.ts";
 import { collectionOf, standing } from "./key-bundles.ts";
+import {
+  connectionsFor,
+  liveLeaseDestination,
+  matchesDestination,
+} from "./key-destinations.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
 } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
-import { requestLine } from "./request-text.ts";
 
 type Lease = typeof keyLease.$inferSelect;
 type Actor = typeof actor.$inferSelect;
@@ -29,6 +31,7 @@ export function canExtend(lease: Lease) {
     lease.stage === "ready" &&
     !lease.automatic &&
     !lease.originId &&
+    !lease.reusedId &&
     lease.scope.needsOwner === false &&
     !lease.context.runId &&
     lease.personId !== lease.requesterId
@@ -59,6 +62,7 @@ export async function releasesOf(
           isNull(keyBundle.archivedAt),
           eq(keyLease.revision, keyBundle.revision),
           gt(keyLease.expiresAt, ctx.now.toISOString()),
+          liveLeaseDestination(ctx.db, ctx.now),
           bundleId ? eq(keyLease.bundleId, bundleId) : undefined,
         ),
       )
@@ -70,10 +74,11 @@ export function sameDestination(
   lease: Lease,
   agentId: string,
   machine: string | null,
+  connectionId: string | null,
 ) {
   return (
     lease.requesterId === agentId &&
-    (!lease.machine || lease.machine === machine)
+    matchesDestination(lease, machine, connectionId)
   );
 }
 
@@ -86,13 +91,24 @@ export async function priorRelease(
   personId: string,
   intent: Pick<
     Lease,
-    "bundleId" | "requesterId" | "machine" | "requested" | "minutes" | "context"
+    | "bundleId"
+    | "requesterId"
+    | "machine"
+    | "connectionId"
+    | "requested"
+    | "minutes"
+    | "context"
   >,
 ): Promise<PriorKeyRelease | undefined> {
   const prior = (await releasesOf(ctx, personId, intent.bundleId))
     .filter(
       ({ lease }) =>
-        !sameDestination(lease, intent.requesterId, intent.machine),
+        !sameDestination(
+          lease,
+          intent.requesterId,
+          intent.machine,
+          intent.connectionId,
+        ),
     )
     .map(({ lease, handle }) => {
       const differences: PriorKeyRelease["differences"] = [];
@@ -106,11 +122,12 @@ export async function priorRelease(
         lease.context.taskId !== intent.context.taskId
       )
         differences.push("scope");
-      if (lease.machine && !intent.machine) differences.push("machine");
+      if (!intent.connectionId) differences.push("machine");
       return {
         id: lease.id,
         handle,
         machine: lease.machine,
+        installation: !!lease.connectionId,
         until,
         names: lease.selected,
         differences,
@@ -119,73 +136,49 @@ export async function priorRelease(
   return prior.find((p) => !p.differences.length) ?? prior[0];
 }
 
-/** Hosts explicitly reported by an agent's own connections, workers or requests. */
+/** The registered client label describes the connection; capabilities are editable. */
 export async function extensionTargets(ctx: OpContext) {
   if (ctx.actor.kind !== "human") return [];
-  const agents = await ctx.db
-    .select({ id: actor.id, handle: actor.handle })
-    .from(actor)
-    .where(
-      and(
-        eq(actor.kind, "agent"),
-        eq(actor.ownerId, ctx.actor.id),
-        isNull(actor.disabledAt),
-      ),
-    )
-    .orderBy(actor.handle);
-  const ids = agents.map((a) => a.id);
-  if (!ids.length) return [];
-  const [connections, workers, requests] = await Promise.all([
+  const [agents, connections] = await Promise.all([
     ctx.db
-      .select({
-        agentId: agentConnection.agentId,
-        capabilities: agentConnection.capabilities,
-      })
-      .from(agentConnection)
+      .select({ id: actor.id, handle: actor.handle })
+      .from(actor)
       .where(
         and(
-          eq(agentConnection.ownerId, ctx.actor.id),
-          isNotNull(agentConnection.issuedAt),
-          isNull(agentConnection.revokedAt),
+          eq(actor.kind, "agent"),
+          eq(actor.ownerId, ctx.actor.id),
+          isNull(actor.disabledAt),
         ),
-      ),
-    ctx.db
-      .select({ agentId: worker.agentId, machine: worker.machine })
-      .from(worker)
-      .where(inArray(worker.agentId, ids)),
-    ctx.db
-      .selectDistinct({
-        agentId: keyLease.requesterId,
-        machine: keyLease.machine,
-      })
-      .from(keyLease)
-      .where(
-        and(
-          inArray(keyLease.requesterId, ids),
-          eq(keyLease.personId, ctx.actor.id),
-        ),
-      ),
+      )
+      .orderBy(actor.handle),
+    connectionsFor(ctx.db, ctx.now, ctx.actor.id),
   ]);
-  return agents.map(({ id, handle }) => ({
-    handle,
-    machines: [
-      ...new Set([
-        ...[...workers, ...requests]
-          .filter((r) => r.agentId === id)
-          .map((r) => r.machine),
-        ...connections
-          .filter((c) => c.agentId === id)
-          .flatMap((c) =>
-            c.capabilities.flatMap((capability) => {
-              const machine = /^Shell auf (\S{1,120})$/.exec(capability)?.[1];
-              return machine ? [machine] : [];
-            }),
-          ),
-      ]),
-    ]
-      .filter((machine): machine is string => !!machine)
-      .sort(),
-  }));
+  return agents.flatMap(({ id, handle }) =>
+    connections
+      .filter((connection) => connection.agentId === id)
+      .map((connection) => ({
+        id: connection.id,
+        handle,
+        machine: connection.machine || connection.id,
+      })),
+  );
+}
+
+export function existingExtension(
+  ctx: RunContext,
+  originId: string,
+  requesterId: string,
+  connectionId: string,
+) {
+  return ctx.db.query.keyLease.findFirst({
+    where: and(
+      eq(keyLease.originId, originId),
+      eq(keyLease.requesterId, requesterId),
+      eq(keyLease.connectionId, connectionId),
+      isNull(keyLease.reusedId),
+    ),
+    orderBy: desc(keyLease.createdAt),
+  });
 }
 
 export async function extensionSource(
@@ -193,6 +186,7 @@ export async function extensionSource(
   id: string,
   recipient: Actor,
   machine: string | null,
+  connectionId: string,
 ) {
   if (
     ctx.actor.kind !== "human" ||
@@ -203,6 +197,14 @@ export async function extensionSource(
     forbidden(
       "Only the reviewer may extend this release to their own active agent.",
     );
+  const [destination] = await connectionsFor(
+    ctx.db,
+    ctx.now,
+    ctx.actor.id,
+    connectionId,
+  );
+  if (!destination || destination.agentId !== recipient.id)
+    forbidden("Choose one of your own agent's active installations.");
   const source = (await releasesOf(ctx, ctx.actor.id)).find(
     ({ lease }) => lease.id === id,
   );
@@ -211,10 +213,7 @@ export async function extensionSource(
       "The original release is unavailable or ended. Request fresh approval.",
     );
   const { lease } = source;
-  if (
-    sameDestination(lease, recipient.id, machine) ||
-    (lease.machine && !machine)
-  )
+  if (sameDestination(lease, recipient.id, machine, connectionId))
     forbidden(
       "Choose a different agent or machine and keep a machine-bound release bound.",
     );
@@ -273,42 +272,32 @@ export const extend = defineOp({
   mcp: "code-only",
   kind: "write",
   summary: "As reviewer, extend a release to your agent on a known machine.",
-  positional: ["id", "agent", "machine"],
-  input: z.strictObject({
-    id: recordId,
-    agent: slug,
-    machine: requestLine(120),
-  }),
-  async handler(ctx, { id, agent, machine }) {
+  positional: ["id", "connection"],
+  input: z.strictObject({ id: recordId, connection: recordId }),
+  async handler(ctx, { id, connection }) {
     if (ctx.actor.kind !== "human")
       forbidden("Only the reviewer may extend a release.");
+    const [target] = await connectionsFor(
+      ctx.db,
+      ctx.now,
+      ctx.actor.id,
+      connection,
+    );
+    if (!target) forbidden("Choose an active installation you approved.");
     const recipient = await ctx.db.query.actor.findFirst({
-      where: eq(actor.handle, agent),
+      where: eq(actor.id, target.agentId),
     });
-    if (!recipient || recipient.ownerId !== ctx.actor.id)
-      forbidden("Choose one of your own active agents.");
+    if (!recipient) forbidden("Choose one of your own active agents.");
+    const agent = recipient.handle;
+    const machine = target.machine || connection;
     const { lease, bundle } = await extensionSource(
       ctx,
       id,
       recipient,
       machine,
+      connection,
     );
-    if (
-      !(await extensionTargets(ctx)).some(
-        (t) => t.handle === agent && t.machines.includes(machine),
-      )
-    )
-      forbidden(
-        "That machine is unknown for this agent. Ask it to request the keys from there.",
-      );
-    const existing = await ctx.db.query.keyLease.findFirst({
-      where: and(
-        eq(keyLease.originId, id),
-        eq(keyLease.requesterId, recipient.id),
-        eq(keyLease.machine, machine),
-      ),
-      orderBy: desc(keyLease.createdAt),
-    });
+    const existing = await existingExtension(ctx, id, recipient.id, connection);
     if (existing?.revokedAt)
       conflict("This extension ended. Ask the agent to request it again.");
     const row =
@@ -318,11 +307,17 @@ export const extend = defineOp({
         id: randomUUID(),
         batchId: randomUUID(),
         machine,
+        connectionId: connection,
         bundleId: bundle.id,
         requesterId: recipient.id,
         personId: ctx.actor.id,
         requested: lease.selected,
-        context: lease.context,
+        context: {
+          reason: `Extended by @${ctx.actor.handle} from release ${lease.id}.`,
+          taskId: lease.context.taskId,
+          runId: null,
+          deadline: lease.expiresAt ?? lease.context.deadline,
+        },
         scope: lease.scope,
         revision: lease.revision,
       }));

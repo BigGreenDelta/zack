@@ -120,7 +120,7 @@ export async function keyFacts(
         facts.action ??= text(row.action);
         for (const n of list(row.names)) key(n);
       }
-      if (entity === "key_lease") {
+      if (entity === "key_lease" && !row.reusedId) {
         facts.to ??= text(row.requesterId);
         facts.handle ??= requesters.find(
           (p) => p.id === facts.to && p.kind === "agent",

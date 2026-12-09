@@ -32,10 +32,11 @@ const pushes: string[] = [];
 const jobs: Promise<void>[] = [];
 const bus = new EventBus();
 bus.subscribe((event) => trace.push(event));
-function client(actor: Actor): Call {
+function client(actor: Actor, connectionId?: string): Call {
   const ctx = (): OpContext => ({
     db: database.db,
     actor,
+    connectionId,
     via: "api",
     now,
     bus,
@@ -1176,7 +1177,8 @@ function required<T>(value: T | null | undefined): T {
 it("extends a manual release from an agent's new request and ends both together", async () => {
   const reviewer = client(member);
   const first = client(agent);
-  const second = client(proofAgent);
+  const destination = await installation(proofAgent, "violet-box");
+  const second = client(proofAgent, destination.id);
   const name = "extension-fixture";
   await reviewer("key.create", {
     bundle: name,
@@ -1198,8 +1200,9 @@ it("extends a manual release from an agent's new request and ends both together"
   const fetch = () =>
     second("key.fetch", { names: [name], machine: "violet-box" });
   await expect(fetch()).rejects.toThrow(
-    /approved for machine amber-box.*request it again from here/i,
+    /request it again from here.*pass.*card link/i,
   );
+  await expect(fetch()).rejects.not.toThrow("amber-box");
   const added = await ask(second, "violet-box", 5);
   await expect(fetch()).rejects.toThrow("still waits for approval");
   const id = required(added.items[0].reviewId);
@@ -1219,6 +1222,10 @@ it("extends a manual release from an agent's new request and ends both together"
       },
     ],
   });
+  const requesterCard = await second("request.list", { id });
+  expect(JSON.stringify(requesterCard)).not.toContain("amber-box");
+  const requesterHistory = await second("history.list", {});
+  expect(JSON.stringify(requesterHistory)).not.toContain("amber-box");
   await reviewer("request.answer", { id, verdict: "yes" });
   await reviewer("request.answer", { id, verdict: "yes" });
   expect((await second("key.status", { id: added.id })).items[0]).toMatchObject(
@@ -1230,15 +1237,14 @@ it("extends a manual release from an agent's new request and ends both together"
   await expect(fetch()).resolves.toMatchObject({
     values: { FIXTURE_KEY: "invented-fixture" },
   });
-  expect((await reviewer("key.end", { id: ready.id })).rotate).toEqual([
-    `${name}/FIXTURE_KEY`,
-  ]);
+  const stop = () => first("request.stop", { id: original.id, reason: "Done" });
+  expect(await stop()).toMatchObject({ rotate: [`${name}/FIXTURE_KEY`] });
+  expect(await stop()).toMatchObject({ rotate: [`${name}/FIXTURE_KEY`] });
   await expect(fetch()).rejects.toThrow(noGrant);
   await expect(
     reviewer("key.extend", {
       id: ready.id,
-      agent: proofAgent.handle,
-      machine: "violet-box",
+      connection: destination.id,
     }),
   ).rejects.toThrow("ended");
 });
@@ -1246,7 +1252,9 @@ it("extends a manual release from an agent's new request and ends both together"
 it("keeps the original terms and requires its reviewer for every extension", async () => {
   const reviewer = client(member);
   const a = client(agent);
-  const b = client(proofAgent);
+  const violet = await installation(proofAgent, "violet-box");
+  const rose = await installation(proofAgent, "rose-box");
+  const b = client(proofAgent, violet.id);
   const bundle = "extension-guard";
   const name = `${bundle}/FIXTURE_KEY`;
   await reviewer("key.create", {
@@ -1262,16 +1270,27 @@ it("keeps the original terms and requires its reviewer for every extension", asy
     machine: string,
     minutes: number,
   ) => call("key.request", { name, machine, reason: "Fixture", minutes });
-  const original = await request(a, name, "amber-box", 10);
+  const original = await a("key.request", {
+    name,
+    machine: "amber-box",
+    minutes: 10,
+    reason: "Private fixture reason",
+  });
   await reviewer("request.answer", {
     id: required(original.items[0].reviewId),
     verdict: "yes",
+    reply: "Private fixture review note",
   });
   const { id, expiresAt } = (await a("key.status", { id: original.id }))
     .items[0];
   await reviewer("key.rule", { bundle, maxMinutes: 60 });
 
-  const wider = await request(b, bundle, "rose-box", 20);
+  const wider = await request(
+    client(proofAgent, rose.id),
+    bundle,
+    "rose-box",
+    20,
+  );
   expect(wider.approved).toEqual([]);
   const card = (await reviewer("request.list", {})).requests.find(
     (r) => r.id === wider.items[0].reviewId,
@@ -1294,17 +1313,19 @@ it("keeps the original terms and requires its reviewer for every extension", asy
     code: "forbidden",
   });
 
-  const input = { id, agent: proofAgent.handle, machine: "violet-box" };
+  const input = { id, connection: violet.id };
   const foreign = await client(owner)("agent.create", {
     handle: "other-fixture-agent",
   });
+  const [{ agent: foreignAgent }] = await database.db
+    .select({ agent: schema.actor })
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, foreign.handle));
+  const other = await installation(foreignAgent, "other-box");
   await expect(
-    reviewer("key.extend", { ...input, agent: foreign.handle }),
+    reviewer("key.extend", { ...input, connection: other.id }),
   ).rejects.toMatchObject({ code: "forbidden" });
   await expect(a("key.extend", input)).rejects.toMatchObject({
-    code: "forbidden",
-  });
-  await expect(b("key.extend", input)).rejects.toMatchObject({
     code: "forbidden",
   });
   await expect(
@@ -1319,8 +1340,8 @@ it("keeps the original terms and requires its reviewer for every extension", asy
   });
   await reviewer("key.rule", { bundle, maxMinutes: 0 });
   await expect(
-    reviewer("key.extend", { ...input, machine: "unknown-box" }),
-  ).rejects.toThrow("unknown");
+    reviewer("key.extend", { ...input, connection: randomUUID() }),
+  ).rejects.toThrow("active installation");
   const release = await reviewer("key.extend", input);
   expect(release).toMatchObject({
     originId: id,
@@ -1328,6 +1349,18 @@ it("keeps the original terms and requires its reviewer for every extension", asy
     names: ["FIXTURE_KEY"],
   });
   expect(await reviewer("key.extend", input)).toEqual(release);
+  const extended = await b("key.leases", { bundle });
+  expect(JSON.stringify(extended)).not.toContain("Private fixture");
+  await reviewer("request.answer", decision);
+  expect((await b("key.status", { id: pending.id })).items[0]).toMatchObject({
+    id: release.id,
+    state: "ready",
+  });
+  expect(
+    (await b("key.leases", { bundle })).filter(
+      ({ lease }) => lease.stage === "ready",
+    ),
+  ).toHaveLength(1);
   const history = (await reviewer("history.list", {})).filter(
     (event) => event.keys?.originId === id,
   );
@@ -1342,7 +1375,7 @@ it("keeps the original terms and requires its reviewer for every extension", asy
     },
   });
 
-  const brief = { ...input, machine: "rose-box" };
+  const brief = { ...input, connection: rose.id };
   const briefRelease = await reviewer("key.extend", brief);
   await reviewer("key.end", { id: briefRelease.id });
   await expect(reviewer("key.extend", brief)).rejects.toThrow(
@@ -1367,7 +1400,147 @@ it("keeps the original terms and requires its reviewer for every extension", asy
   await reviewer("key.update", { bundle, purpose: "Updated fixture" });
   await expect(fetch()).rejects.toThrow(noGrant);
   await expect(reviewer("key.extend", input)).rejects.toThrow("ended");
-  await expect(reviewer("request.answer", decision)).rejects.toThrow(
-    "changed or ended",
+});
+
+async function installation(
+  agent: Actor,
+  label: string,
+  replacesConnection?: string,
+) {
+  const clientId = randomUUID();
+  await database.db.insert(schema.oauthClient).values({
+    id: clientId,
+    clientId,
+    name: label,
+    redirectUris: [],
+  });
+  const [connection] = await database.db
+    .insert(schema.agentConnection)
+    .values({
+      clientId,
+      agentId: agent.id,
+      ownerId: required(agent.ownerId),
+      scopes: ["zack:read", "zack:work"],
+      issuedAt: now.toISOString(),
+      replacesConnection,
+      capabilities: ["Shell auf made-up-label"],
+    })
+    .returning();
+  return connection;
+}
+
+it("binds pickup to the authenticated installation across hostname changes and replacements", async () => {
+  const reviewer = client(member);
+  const name = "installation-fixture";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["FIXTURE_KEY"],
+  });
+  await reviewer("key.set", {
+    name: `${name}/FIXTURE_KEY`,
+    credential: "invented-installation",
+  });
+  const original = await installation(agent, "short-box");
+  const other = await installation(agent, "other-box", original.id);
+  const a = client(agent, original.id);
+  const b = client(agent, other.id);
+  const asked = await a("key.request", {
+    name,
+    machine: "short-box",
+    minutes: 10,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  await expect(
+    b("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  await expect(
+    a("key.fetch", { names: [name], machine: "short-box.example.test" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+  const release = (await a("key.status", { id: asked.id })).items[0];
+  await reviewer("key.extend", { id: release.id, connection: other.id });
+  await expect(
+    b("key.fetch", { names: [name], machine: "other-box" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+  await database.db
+    .update(schema.agentConnection)
+    .set({ revokedAt: now.toISOString() })
+    .where(eq(schema.agentConnection.id, original.id));
+  await expect(
+    a("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  await expect(
+    b("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  const target = (await reviewer("key.overview", {})).extensionTargets.find(
+    (t) => t.handle === agent.handle,
   );
+  expect(JSON.stringify(target)).not.toContain("made-up-label");
+  expect(JSON.stringify(target)).not.toContain(original.id);
+
+  const legacy = client(agent);
+  const request = await legacy("key.request", {
+    name,
+    machine: "legacy-box",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(request.items[0].reviewId),
+    verdict: "yes",
+  });
+  await expect(
+    legacy("key.fetch", { names: [name], machine: "legacy-box" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+});
+
+it("freezes an extension card for eight matching collections", async () => {
+  now = new Date(+now + 3 * 3600_000);
+  const reviewer = client(member);
+  const names = Array.from({ length: 8 }, (_, i) => `wide-extension-${i}`);
+  for (const bundle of names)
+    await reviewer("key.create", {
+      bundle,
+      purpose: "Fixture",
+      variables: ["FIXTURE_KEY"],
+    });
+  const a = client(agent, (await installation(agent, "amber-box")).id);
+  const b = client(
+    proofAgent,
+    (await installation(proofAgent, "violet-box")).id,
+  );
+  const asked = await a("key.request", {
+    names,
+    machine: "amber-box",
+    minutes: 10,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const extended = await b("key.request", {
+    names,
+    machine: "violet-box",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  const card = (
+    await reviewer("request.list", { id: required(extended.items[0].reviewId) })
+  ).requests[0];
+  expect(
+    card?.approval?.review?.card?.items.filter(
+      (item) => item.prior?.differences.length === 0,
+    ),
+  ).toHaveLength(8);
 });

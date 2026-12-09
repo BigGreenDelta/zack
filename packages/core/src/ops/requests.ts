@@ -58,6 +58,7 @@ import {
   readyWorker,
   workRequestFor,
 } from "./handoff-work.ts";
+import { redactPriorRelease } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
@@ -149,8 +150,10 @@ async function taskReceipt(ctx: RunContext, row: Request, body: string) {
     });
 }
 
-const presentation = (row: Request, now: Date) => ({
+const presentation = (row: Request, now: Date, viewer?: string) => ({
   ...row,
+  approval:
+    row.ownerId === viewer ? row.approval : redactPriorRelease(row.approval),
   credentialRef:
     row.secretRef && !row.stoppedAt ? `secret://${row.secretRef}` : null,
   status: requestStatus(row, now),
@@ -710,7 +713,11 @@ const list = defineOp({
       requests: rows.slice(0, limit).map(({ row, from, to, task }) => ({
         ...(input.available
           ? availablePresentation(row, ctx)
-          : presentation(row, ctx.now)),
+          : presentation(
+              row,
+              ctx.now,
+              ctx.actor.kind === "human" ? ctx.actor.id : undefined,
+            )),
         from,
         to,
         task:
@@ -1013,7 +1020,7 @@ const answer = defineOp({
       }
     }
     await clearInbox(ctx, id);
-    return presentation(result, ctx.now);
+    return presentation(result, ctx.now, ctx.actor.id);
   },
 });
 

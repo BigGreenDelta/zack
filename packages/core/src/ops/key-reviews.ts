@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import {
@@ -25,7 +26,9 @@ import {
   standing,
   visibleBundle,
 } from "./key-bundles.ts";
+import { connectionsFor, liveLeaseDestination } from "./key-destinations.ts";
 import {
+  existingExtension,
   extensionSource,
   extensionTerms,
   priorRelease,
@@ -46,11 +49,18 @@ type Bundle = typeof keyBundle.$inferSelect;
 type Person = typeof actor.$inferSelect;
 type Part = { lease: Lease; bundle: Bundle };
 const personOf = (p: Person) => (p.kind === "human" ? p.id : p.ownerId);
-async function parts(db: Db, batch: string, requester?: string) {
-  return db
-    .select({ lease: keyLease, bundle: keyBundle })
+const reused = alias(keyLease, "reused_lease");
+async function parts(db: Db, batch: string, now: Date, requester?: string) {
+  const rows = await db
+    .select({
+      lease: keyLease,
+      bundle: keyBundle,
+      reused,
+      destinationLive: sql<boolean>`coalesce(${liveLeaseDestination(db, now)}, false)`,
+    })
     .from(keyLease)
     .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
+    .leftJoin(reused, eq(reused.id, keyLease.reusedId))
     .where(
       and(
         eq(keyLease.batchId, batch),
@@ -58,6 +68,23 @@ async function parts(db: Db, batch: string, requester?: string) {
       ),
     )
     .orderBy(keyBundle.name);
+  return rows.map(({ lease, bundle, reused, destinationLive }) => {
+    const current = reused ?? lease;
+    return {
+      lease: {
+        ...current,
+        batchId: lease.batchId,
+        context: reused
+          ? {
+              ...lease.context,
+              endedByRequester: current.context.endedByRequester,
+            }
+          : lease.context,
+      },
+      bundle,
+      destinationLive,
+    };
+  });
 }
 async function card(
   ctx: RunContext,
@@ -138,15 +165,19 @@ async function card(
     minuten: first.minutes,
     beginn: "ab der letzten Zustimmung",
   };
-  values.maschine = first.machine ?? "jeder Rechner dieses Agenten";
+  values.maschine = first.connectionId
+    ? `${first.machine} · Verbindung ${first.connectionId}`
+    : first.machine
+      ? `${first.machine} (vom Agenten angegeben)`
+      : "jeder Rechner dieses Agenten";
   if (task) values.aufgabe = `Z-${task.num}`;
   if (first.context.runId) values.lauf = first.context.runId;
   for (const [i, part] of parts.entries()) {
     values[`schluessel-${i + 1}`] =
       `${part.bundle}: ${part.keys.join(", ")}${part.next ? `. Geht danach an @${part.next.handle}` : ""}`;
     if (part.prior)
-      values[`freigabe-${i + 1}`] =
-        `@${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · ${part.prior.names.join(", ")} · ${part.prior.until}`;
+      values[`schluessel-${i + 1}`] +=
+        `; schon freigegeben für @${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · ${part.prior.names.join(", ")} · ${part.prior.until}`;
   }
   if (removed.length) values.entfernt = removed.join(", ");
   const approval = freezeApproval({
@@ -164,6 +195,7 @@ async function card(
     reason: first.context.reason,
     minutes: first.minutes,
     machine: first.machine,
+    installation: !!first.connectionId,
     task: task?.num ?? null,
     items: parts,
     vouched: stage === "owner" && first.vouched ? { removed } : null,
@@ -194,7 +226,7 @@ async function card(
   await notifyOwner(ctx, row);
 }
 async function advance(ctx: RunContext, batch: string, recipient: Person) {
-  const all = await parts(ctx.db, batch);
+  const all = await parts(ctx.db, batch, ctx.now);
   for (const { lease } of all) {
     if (lease.stage === "ready" && !lease.revokedAt && !lease.expiresAt)
       await ctx.audit.update("key_lease", lease, {
@@ -237,7 +269,7 @@ export async function withdrawKeyBatch(
   batch: string,
   reason: string,
 ) {
-  for (const { lease, bundle } of await parts(ctx.db, batch)) {
+  for (const { lease, bundle } of await parts(ctx.db, batch, ctx.now)) {
     const expired =
       !!lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now;
     if (lease.revokedAt || lease.stage === "refused" || expired) continue;
@@ -266,9 +298,14 @@ export async function keyBatchOf(ctx: RunContext, id: string) {
 
 export async function endOwnKeyBatch(ctx: RunContext, id: string) {
   const rotate: string[] = [];
-  for (const { lease, bundle } of await parts(ctx.db, id, ctx.actor.id)) {
+  for (const { lease, bundle } of await parts(
+    ctx.db,
+    id,
+    ctx.now,
+    ctx.actor.id,
+  )) {
     if (lease.stage !== "ready") continue;
-    if (!lease.revokedAt && Date.parse(lease.expiresAt ?? "") > +ctx.now)
+    if (lease.revokedAt || Date.parse(lease.expiresAt ?? "") > +ctx.now)
       rotate.push(
         ...(
           await endKeyGrant(ctx, bundle, lease, { endedByRequester: true })
@@ -294,10 +331,11 @@ export async function applyKeyReview(
   );
   const extension =
     !!selected.length &&
-    review.card?.items.every(
+    review.card?.installation &&
+    review.card.items.every(
       (item) => item.prior && !item.prior.differences.length,
     );
-  const pending = (await parts(ctx.db, review.batch)).filter(
+  const pending = (await parts(ctx.db, review.batch, ctx.now)).filter(
     ({ lease }) => lease.reviewId === row.id && lease.stage === review.stage,
   );
   if (extension && pending.length !== review.card?.items.length)
@@ -306,7 +344,7 @@ export async function applyKeyReview(
     validation(
       "Extend the exact set shown on the card, or request a new release.",
     );
-  for (const [index, { lease, bundle }] of pending.entries()) {
+  for (const [index, { lease, bundle, destinationLive }] of pending.entries()) {
     // Cards name keys as collection/NAME; cards from before collections
     // could hold a name only once, so a bare name still matches there.
     const keep = lease.selected.filter(
@@ -315,13 +353,20 @@ export async function applyKeyReview(
     );
     const valid =
       !lease.revokedAt &&
+      destinationLive &&
       !bundle.archivedAt &&
       bundle.revision === lease.revision;
     if (extension) {
       const prior = review.card?.items.find(
         (item) => item.bundle === collectionOf(bundle),
       )?.prior;
-      if (!valid || !prior || lease.scope.needsOwner || lease.context.runId)
+      if (
+        !valid ||
+        !prior ||
+        lease.scope.needsOwner ||
+        lease.context.runId ||
+        !lease.connectionId
+      )
         conflict(
           "The original release changed or ended. Request fresh approval.",
         );
@@ -330,6 +375,7 @@ export async function applyKeyReview(
         prior.id,
         recipient,
         lease.machine,
+        lease.connectionId,
       );
       if (
         source.bundleId !== bundle.id ||
@@ -340,6 +386,20 @@ export async function applyKeyReview(
         conflict(
           "The original release changed or ended. Request fresh approval.",
         );
+      const existing = await existingExtension(
+        ctx,
+        source.id,
+        lease.requesterId,
+        lease.connectionId,
+      );
+      if (existing && !existing.revokedAt) {
+        await ctx.audit.update("key_lease", lease, {
+          ...extensionTerms(source),
+          reusedId: existing.id,
+          reviewId: null,
+        });
+        continue;
+      }
       const added = await ctx.audit.update("key_lease", lease, {
         ...extensionTerms(source),
         reviewId: null,
@@ -366,7 +426,7 @@ export async function applyKeyReview(
   await advance(ctx, review.batch, recipient);
 }
 export async function status(ctx: OpContext, batch: string) {
-  const all = (await parts(ctx.db, batch)).filter(
+  const all = (await parts(ctx.db, batch, ctx.now)).filter(
     ({ lease, bundle }) =>
       lease.requesterId === ctx.actor.id ||
       lease.personId === ctx.actor.id ||
@@ -382,17 +442,22 @@ export async function keyRequesterStatus(
   requester: string,
   now: Date,
 ) {
-  const all = await parts(db, batch, requester);
+  const all = await parts(db, batch, now, requester);
   return all.length ? describeKeyStatus(all, batch, now) : null;
 }
 
-function describeKeyStatus(all: Part[], batch: string, now: Date, origin = "") {
-  const items = all.map(({ lease, bundle }) => {
+function describeKeyStatus(
+  all: (Part & { destinationLive: boolean })[],
+  batch: string,
+  now: Date,
+  origin = "",
+) {
+  const items = all.map(({ lease, bundle, destinationLive }) => {
     const expired =
       Date.parse(lease.expiresAt ?? lease.context.deadline) <= +now;
     const state = lease.context.withdrawn
       ? "withdrawn"
-      : lease.revokedAt
+      : lease.revokedAt || !destinationLive
         ? "revoked"
         : expired
           ? "expired"
@@ -578,6 +643,18 @@ export const ask = defineOp({
         );
       machine = registered.machine;
     }
+    const connectionId = ctx.connectionId ?? null;
+    if (connectionId) {
+      const [installation] = await connectionsFor(
+        ctx.db,
+        ctx.now,
+        person.id,
+        connectionId,
+      );
+      if (!installation || installation.agentId !== ctx.actor.id)
+        forbidden("This installation is no longer connected.");
+      machine ??= installation.machine || installation.id;
+    }
     const batchId = randomUUID();
     for (const [bundle, keys] of selected) {
       const needsOwner =
@@ -595,6 +672,7 @@ export const ask = defineOp({
           bundleId: bundle.id,
           requesterId: ctx.actor.id,
           machine,
+          connectionId,
           requested: [...keys],
           minutes: input.minutes,
           context,
@@ -630,6 +708,7 @@ export const ask = defineOp({
         },
         revision: bundle.revision,
         machine,
+        connectionId,
         minutes: input.minutes,
         personId: person.id,
         automatic,

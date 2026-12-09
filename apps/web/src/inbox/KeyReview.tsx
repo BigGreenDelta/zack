@@ -124,6 +124,17 @@ export function keyTiming(card: Card, ticked?: string[]) {
 }
 
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
+const machineLabel = (
+  t: Translate,
+  machine: string | null,
+  installation?: boolean,
+) =>
+  machine
+    ? installation
+      ? machine
+      : t("keyExtensions.reportedMachine", { machine })
+    : t("keyExtensions.anyMachine");
+
 export function keyFacts(card: Card, t: Translate) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
@@ -144,7 +155,7 @@ export function keyFacts(card: Card, t: Translate) {
     });
   facts.push({
     name: t("keyExtensions.machine"),
-    value: card.machine ?? t("keyExtensions.anyMachine"),
+    value: machineLabel(t, card.machine, card.installation),
   });
   if (card.task !== null)
     facts.push({ name: "Aufgabe", value: `Z-${card.task}` });
@@ -211,17 +222,17 @@ export function keyReviewCard({
     card.agent.kind === "agent" ? `@${card.agent.handle}` : card.person.name;
   const next = card.items.find((i) => i.next)?.next;
   const all = values.length === review.keys.length;
-  const extension = card.items.every(
-    ({ prior }) => prior && !prior.differences.length,
-  );
-  const targetMachine = card.machine ?? t("keyExtensions.anyMachine");
+  const extension =
+    card.installation &&
+    card.items.every(({ prior }) => prior && !prior.differences.length);
+  const targetMachine = machineLabel(t, card.machine, card.installation);
   const priorLines = card.items.flatMap(({ bundle, prior }) =>
     prior
       ? [
           t("keyExtensions.prior", {
             collection: bundle,
             agent: prior.handle,
-            machine: prior.machine ?? t("keyExtensions.anyMachine"),
+            machine: machineLabel(t, prior.machine, prior.installation),
             until: until(prior.until, undefined, language),
           }),
           ...prior.differences.map((difference) => {

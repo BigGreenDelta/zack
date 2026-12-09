@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { actor, type keyBundle, keyLease } from "../db/schema.ts";
 import { configuredPush, sendPush } from "../push.ts";
@@ -17,9 +17,10 @@ export async function endKeyGrant(
     : await ctx.db
         .select()
         .from(keyLease)
-        .where(eq(keyLease.originId, lease.id));
+        .where(and(eq(keyLease.originId, lease.id), isNull(keyLease.reusedId)));
   const names = new Set(lease.fetched);
   for (const row of [lease, ...extensions]) {
+    for (const name of row.fetched) names.add(name);
     if (row.revokedAt) continue;
     await ctx.audit.update("key_lease", row, {
       revokedAt: at,
@@ -31,7 +32,6 @@ export async function endKeyGrant(
           }
         : {}),
     });
-    for (const name of row.fetched) names.add(name);
     if (row.stage === "ready")
       await rotationReminder(
         ctx,
@@ -40,7 +40,7 @@ export async function endKeyGrant(
         contextPatch?.withdrawn ? undefined : ctx.actor.id,
       );
   }
-  return [...names];
+  return [...names].sort();
 }
 
 /**
