@@ -8,7 +8,6 @@ import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { taskIsRecord } from "./records.ts";
-import { canSeeRequestTask } from "./request-access.ts";
 import { rejectCredential } from "./request-text.ts";
 
 export const taskRef = z
@@ -370,6 +369,8 @@ export async function addComment(
     if (!recipient) mentions?.unresolved.push(handle);
     else if (recipient.id !== ctx.actor.id) {
       // A mention signals an agent; one that cannot see the task cannot act on it.
+      // Loaded lazily: request-access reaches back into this module.
+      const { canSeeRequestTask } = await import("./request-access.ts");
       if (
         recipient.kind === "agent" &&
         !(await canSeeRequestTask({ ...ctx, actor: recipient }, task.id))
