@@ -13,6 +13,7 @@ pub(crate) mod graph;
 mod inbox;
 pub(crate) mod inbox_cards;
 mod lists;
+pub(crate) mod task_drag;
 mod markdown;
 mod pages;
 pub(crate) mod history;
@@ -807,8 +808,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
     if let Some(id) = crate::keys::nav_id(screen) {
         item = item.help(crate::keys::hint(id));
     }
-    let _ = state;
-    item
+    task_drag::nav_target(item, state, screen)
 }
 
 use rune::TextStyle;
@@ -1036,6 +1036,7 @@ fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El
     if active {
         item = lit(item.fill(Color::WHITE.alpha(0.06)));
     }
+    let item = task_drag::target(item, state, task_drag::Target::project(project));
     projects::context_menu(item, project)
 }
 
