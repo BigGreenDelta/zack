@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Card } from "./contract";
-import { compareCards, reconcile } from "./order";
+import { compareCards, reconcile, waitingBehind } from "./order";
 
 const card = (
   key: string,
@@ -58,4 +58,60 @@ it("lets new cards join the end and drops removed ones", () => {
     "a",
     "c",
   ]);
+});
+
+const waiting = (key: string, at: string, due: string) =>
+  ({ ...card(key, at, due, "agent"), waiting: `@${key}` }) as Card;
+
+it("puts what an agent waits on first, by deadline, above people and records", () => {
+  expect(
+    keys([
+      card("digest", "2026-12-08T06:00:00Z"),
+      card("colleague", "2026-12-08T07:00:00Z", "2026-12-08"),
+      waiting("keys-late", "2026-12-08T08:00:00Z", "2026-12-09T10:00:00Z"),
+      card(
+        "agent-question",
+        "2026-12-08T05:00:00Z",
+        "2026-12-08T09:00:00Z",
+        "agent",
+      ),
+      waiting("keys-soon", "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z"),
+    ]),
+  ).toEqual([
+    "keys-soon",
+    "keys-late",
+    "colleague",
+    "digest",
+    "agent-question",
+  ]);
+});
+
+it("names a waiting card that arrived behind the pile, and only that", () => {
+  const digest = card("digest", "2026-12-08T06:00:00Z");
+  const colleague = card("colleague", "2026-12-08T07:00:00Z");
+  const keysCard = waiting(
+    "keys",
+    "2026-12-08T09:00:00Z",
+    "2026-12-08T12:00:00Z",
+  );
+  // Sorted from the start: it is on top, nothing to say.
+  expect(waitingBehind(reconcile([], [digest, colleague, keysCard]))).toBe(
+    undefined,
+  );
+  // Arrived while the person works: it joins the end, nothing moves, the line names it.
+  const queue = reconcile(
+    ["digest", "colleague"],
+    [digest, colleague, keysCard],
+  );
+  expect(queue.map((c) => c.key)).toEqual(["digest", "colleague", "keys"]);
+  expect(waitingBehind(queue)?.key).toBe("keys");
+  // Put back by the person: not named again.
+  expect(waitingBehind(queue, new Set(["keys"]))).toBe(undefined);
+  // Two waiting behind: the earlier deadline is named.
+  const sooner = waiting(
+    "sooner",
+    "2026-12-08T10:00:00Z",
+    "2026-12-08T11:00:00Z",
+  );
+  expect(waitingBehind([...queue, sooner])?.key).toBe("sooner");
 });

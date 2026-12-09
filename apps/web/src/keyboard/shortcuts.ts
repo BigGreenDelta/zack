@@ -123,8 +123,9 @@ export const shortcuts = {
     group: "Inbox",
   },
   "inbox.card": {
-    keys: ["Enter", "d", "r", "o"],
-    label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
+    keys: ["Enter", "d", "r", "o", "f"],
+    label:
+      "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O), wer wartet nach vorn (F)",
     group: "Inbox",
   },
 

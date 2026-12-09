@@ -374,7 +374,9 @@ impl State {
         self.inbox_ui.armed = None;
     }
 
-    /// A notification's card on top of the pile, if it still waits there.
+    /// A notification's card on top of the pile, if it still waits there. A request that was
+    /// answered meanwhile says where it went (who, when, through which door), as the web's
+    /// settled card.
     pub fn bring_card(&mut self, id: &str) {
         self.inbox_ui.notiert = false;
         if self.model.inbox().iter().any(|card| card.id == id) {
@@ -382,6 +384,14 @@ impl State {
             self.model.pile_order.insert(0, id.to_string());
             self.model.unskip(id);
             self.inbox_check();
+            return;
+        }
+        let settled = self.model.data.as_ref().and_then(|data| {
+            let item = data.inbox.iter().find(|item| item.id == id)?;
+            requests::settled_line(item.request.as_deref()?)
+        });
+        if let Some(line) = settled {
+            self.notice(line, false);
         }
     }
 
@@ -425,6 +435,26 @@ impl State {
             data.me.autonomy_preset.as_deref() != Some("approval")
         });
         requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item), off, may_grant)
+    }
+
+    /// A key request decided on the Keys page: the same choices (and ticked keys) and the same
+    /// write (`request.answer`) as its Inbox card. The approval is armed there too: the first
+    /// press asks "Nochmal", a second within six seconds does it.
+    pub fn key_page_choice(&mut self, id: &str, index: usize, label: &str, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let (choices, _) = self.request_choices(&item);
+        let Some(choice) = choices.get(index).filter(|choice| choice.label == label).cloned() else { return };
+        if choice.arm && !self.inbox_ui.armed(id, index, tx.clock()) {
+            self.inbox_ui.armed = Some((id.to_string(), index, tx.clock() + ARMED));
+            tx.wake_at(tx.clock() + ARMED + 0.05);
+            return;
+        }
+        self.inbox_ui.armed = None;
+        let edit = RequestEdit { item, reply: choice.reply };
+        self.submit(Edit::Request(Box::new(edit)), Submitted::None, tx);
     }
 
     /// Whether the card left the pile (a step of a clarification keeps it).
@@ -703,11 +733,19 @@ mod tests {
     #[test]
     fn a_question_is_next_after_people_and_one_key_answers_it() {
         let (mut state, mut tx) = state();
-        // People come before agents: Mara's and Jonas's cards first, then the question that
-        // blocks an agent.
-        let people: Vec<_> = state.model.inbox().iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
+        // What an agent waits on comes first (by deadline), then people before agents: the
+        // open requests, then Mara's and Jonas's cards.
+        let me = state.me_id();
+        let pile = state.model.inbox();
+        let idle = pile.iter().position(|c| !requests::waiting(c, &me)).unwrap();
+        assert!(idle > 0 && pile[..idle].iter().all(|c| c.kind == InboxKind::Request));
+        let people: Vec<_> = pile[idle..].iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
         assert_eq!(people, ["mara", "jonas"]);
-        for _ in 0..2 {
+        // Put the question back and show another card; then come round to it again, unshown.
+        state.model.skip("in-r1");
+        state.assume_presented();
+        state.model.skip(&state.card().unwrap().id.clone());
+        while state.card().is_some_and(|c| c.id != "in-r1") {
             let id = state.card().unwrap().id.clone();
             state.model.skip(&id);
         }
@@ -724,6 +762,32 @@ mod tests {
         assert!(receipt.text.contains("arbeitet weiter"), "{}", receipt.text);
     }
 
+    #[test]
+    fn a_waiting_card_that_arrives_behind_the_pile_is_named_and_f_brings_it_forward() {
+        let (mut state, _) = state();
+        // Sorted from the start: every waiting card is already in front, nothing to name.
+        assert!(state.model.waiting_behind().is_none());
+        // The person works in the pile; a question that arrives now joins the end.
+        let data = state.model.data.clone().unwrap();
+        let mut arrived = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        arrived.id = "in-late".into();
+        arrived.card = "request:late".into();
+        let mut request = arrived.request.clone().unwrap();
+        request.id = "late".into();
+        arrived.request = Some(request);
+        let mut next = data.clone();
+        next.inbox.push(arrived);
+        state.model.replace(next);
+        assert_eq!(state.model.inbox().last().unwrap().id, "in-late");
+        assert_eq!(state.model.waiting_behind().map(|c| c.id.as_str()), Some("in-late"));
+        // Put back by the person: not named again.
+        state.model.skip("in-late");
+        assert!(state.model.waiting_behind().is_none());
+        state.model.unskip("in-late");
+        state.bring_card("in-late");
+        assert_eq!(state.card().unwrap().id, "in-late");
+    }
+
     fn to_question(state: &mut State) {
         while state.card().is_some_and(|c| c.id != "in-r1") {
             let id = state.card().unwrap().id.clone();
@@ -736,8 +800,10 @@ mod tests {
     #[test]
     fn a_press_drawn_for_one_card_never_acts_on_the_next() {
         let (mut state, mut tx) = state();
-        // Mara's card is on top; a press that began on the question (now behind it) or that
+        // Another card is on top; a press that began on the question (now behind it) or that
         // shows another label does nothing.
+        state.model.skip("in-r1");
+        assert_ne!(state.card().unwrap().id, "in-r1");
         assert!(!state.option_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         to_question(&mut state);
         assert!(!state.option_press("in-r1", 0, 1, "Schmal, eine Spalte", &mut tx));
@@ -755,6 +821,8 @@ mod tests {
     fn enter_sends_the_recommended_answer_and_opens_other_cards() {
         let (mut state, mut tx) = state();
         // Mara's assignment has no recommended answer: Enter opens it.
+        state.bring_card("in-74");
+        state.assume_presented();
         assert!(state.inbox_enter(&mut tx));
         assert_eq!(state.inbox_ui.open.as_deref(), Some("in-74"));
         state.inbox_ui.leave_card();

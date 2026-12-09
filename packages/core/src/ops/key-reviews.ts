@@ -15,7 +15,7 @@ import {
 import { forbidden, found, validation } from "../errors.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
-import { getTask, recordId, taskRef } from "./fields.ts";
+import { getTask, recordId, taskRef, workspaceUrl } from "./fields.ts";
 import {
   collectionOf,
   isPersonal,
@@ -317,7 +317,7 @@ export async function status(ctx: OpContext, batch: string) {
       (bundle.ownerId === personOf(ctx.actor) && lease.vouched),
   );
   if (!all.length) forbidden("This key request is unavailable.");
-  return describeKeyStatus(all, batch, ctx.now);
+  return describeKeyStatus(all, batch, ctx.now, ctx.origin);
 }
 
 export async function keyRequesterStatus(
@@ -325,12 +325,18 @@ export async function keyRequesterStatus(
   batch: string,
   requester: string,
   now: Date,
+  origin?: string,
 ) {
   const all = await parts(db, batch, requester);
-  return all.length ? describeKeyStatus(all, batch, now) : null;
+  return all.length ? describeKeyStatus(all, batch, now, origin) : null;
 }
 
-function describeKeyStatus(all: Part[], batch: string, now: Date) {
+function describeKeyStatus(
+  all: Part[],
+  batch: string,
+  now: Date,
+  origin?: string,
+) {
   const items = all.map(({ lease, bundle }) => {
     const expired =
       Date.parse(lease.expiresAt ?? lease.context.deadline) <= +now;
@@ -396,8 +402,14 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
   const withdrawn = items
     .filter((i) => i.state === "withdrawn")
     .flatMap((i) => i.requested);
+  // The card a person releases it on, while one waits: the link to pass on.
+  const review = items.find(
+    (i) => (i.state === "person" || i.state === "owner") && i.reviewId,
+  )?.reviewId;
+  const url = review ? workspaceUrl({ origin }, `/inbox?r=${review}`) : null;
   return {
     id: batch,
+    url,
     deadline: all[0].lease.context.deadline,
     items,
     pending,
@@ -413,7 +425,7 @@ function describeKeyStatus(all: Part[], batch: string, now: Date) {
       withdrawn.length ? `Withdrawn: ${withdrawn.join(", ")}.` : "",
       notes.length ? `Note from the reviewer: ${notes.join(" / ")}.` : "",
       pending.length
-        ? `Next: zack request wait ${batch} --until-answered. No longer needed? request.stop ${batch} with a reason.`
+        ? `Next: ${url ? `send the person who releases it this link to their card: ${url} Then ` : ""}zack request wait ${batch} --until-answered. Never ask them to type "done". No longer needed? request.stop ${batch} with a reason.`
         : approved.length
           ? `Next: ${nextRun(ready, all)} When done early: zack request stop ${batch} --reason "Done".`
           : withdrawn.length && !refused.length

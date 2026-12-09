@@ -215,6 +215,30 @@ pub struct Request {
     pub autonomy: Option<String>,
     /// What the agent that did a hand-over showed for it.
     pub evidence: Option<String>,
+    /// Who answered, when and through which door (`ui`, `slack`, `api`, `cli`, `mcp`).
+    pub answered_by: Option<String>,
+    pub answered_at: Option<String>,
+    pub answered_via: Option<String>,
+}
+
+/// Where an answered request went, as the web's settled card says it: "Beantwortet von @mara ·
+/// 09.12.26, 14:03 · in Slack". `None` while nobody answered.
+pub fn settled_line(request: &Request) -> Option<String> {
+    let at = request.answered_at.as_deref()?;
+    let when = crate::api::parse_time(at)
+        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%y, %H:%M").to_string())
+        .unwrap_or_else(|| at.to_string());
+    let door = match request.answered_via.as_deref() {
+        Some("ui") => " · in der Web-App",
+        Some("slack") => " · in Slack",
+        Some("api") => " · über die API oder die Desktop-App",
+        Some("cli") => " · über die CLI",
+        Some("mcp") => " · über MCP",
+        Some("system") => " · von Zack",
+        _ => "",
+    };
+    let who = request.answered_by.as_deref().map(|h| format!(" von @{h}")).unwrap_or_default();
+    Some(format!("Beantwortet{who} · {when}{door}"))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1022,11 +1046,28 @@ pub fn from_agent(item: &InboxItem, data: &Snapshot) -> bool {
     data.actor(None, item.from.as_deref()).map_or(item.from_kind.as_deref() == Some("agent"), |a| a.agent())
 }
 
-/// The one order of the pile, as the web's `inbox/order.ts`: people before agents; then the
-/// earlier deadline; then arrival; then key. The pile holds blockers only, so no kind is special.
+/// Whether an agent is stopped on this card until the person acts (the web's `waiting`): an
+/// open request before its deadline that asks this person something, not a terminal prompt,
+/// not a hand-over someone else decides.
+pub fn waiting(item: &InboxItem, me: &str) -> bool {
+    let Some(request) = &item.request else { return false };
+    request.state == RequestState::Pending
+        && request.question.withdrawal.is_none()
+        && request.stopped_at.is_none()
+        && match request.form() {
+            Form::Prompt => false,
+            Form::Handoff => request.decision.is_none() && request.reviewer_id.as_deref().unwrap_or(&request.owner_id) == me,
+            _ => true,
+        }
+}
+
+/// The one order of the pile, as the web's `inbox/order.ts`: first what an agent waits on, by
+/// deadline; then people before agents; then the earlier deadline; then arrival; then key.
 pub fn compare(a: &InboxItem, b: &InboxItem, data: &Snapshot) -> std::cmp::Ordering {
-    from_agent(a, data)
-        .cmp(&from_agent(b, data))
+    let me = data.me.id.as_str();
+    waiting(b, me)
+        .cmp(&waiting(a, me))
+        .then_with(|| from_agent(a, data).cmp(&from_agent(b, data)))
         .then_with(|| match (due(a), due(b)) {
             (Some(x), Some(y)) => x.cmp(&y),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -1240,6 +1281,48 @@ mod tests {
 
 
     #[test]
+    fn what_an_agent_waits_on_comes_first_by_deadline_and_a_terminal_prompt_does_not() {
+        let data = data();
+        let ask = |id: &str, deadline: &str, extra: serde_json::Value| {
+            let mut card = item(id, InboxKind::Request, "bot", None);
+            card.task = None;
+            let mut value = json!({
+                "id": id, "deadline": deadline, "from": "bot", "ownerId": "me",
+                "question": {"question": "Welche?", "options": ["A", "B"], "recommended": "A"}
+            });
+            for (key, v) in extra.as_object().unwrap() {
+                value[key] = v.clone();
+            }
+            card.request = Some(Box::new(request(value)));
+            card
+        };
+        let mut digest = item("digest", InboxKind::Assigned, "mara", Some("me"));
+        digest.created_at = Some("2026-12-01T00:00:00Z".into());
+        let mut cards = vec![
+            digest,
+            ask("keys-late", "2026-12-04T00:00:00Z", json!({"approval": {"review": {"batch": "b", "stage": "person", "keys": ["praxis/DATABASE_URL"]}}})),
+            ask("prompt", "2026-12-02T00:00:00Z", json!({"prompt": {"harness": "claude", "interactive": false}})),
+            ask("keys-soon", "2026-12-03T00:00:00Z", json!({})),
+            ask("expired", "2026-12-01T00:00:00Z", json!({"state": "fallback"})),
+        ];
+        cards.sort_by(|a, b| compare(a, b, &data));
+        let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["keys-soon", "keys-late", "digest", "expired", "prompt"]);
+    }
+
+    #[test]
+    fn a_settled_request_says_who_answered_when_and_through_which_door() {
+        let answered = request(json!({
+            "id": "r1", "state": "answered", "answeredBy": "mara", "answeredVia": "slack",
+            "answeredAt": "2026-12-09 13:03:00+00"
+        }));
+        let line = settled_line(&answered).unwrap();
+        assert!(line.starts_with("Beantwortet von @mara · 09.12.26, "), "{line}");
+        assert!(line.ends_with(" · in Slack"), "{line}");
+        assert_eq!(settled_line(&request(json!({ "id": "r2" }))), None);
+    }
+
+    #[test]
     fn people_come_before_agents_then_deadline_then_age() {
         let data = data();
         let mut cards = vec![
@@ -1258,7 +1341,8 @@ mod tests {
         cards.push(asked);
         cards.sort_by(|a, b| compare(a, b, &data));
         let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(order, ["person", "question", "agent-old", "their-agent"]);
+        // The open question is one an agent waits on: it comes first.
+        assert_eq!(order, ["question", "person", "agent-old", "their-agent"]);
     }
 
     #[test]

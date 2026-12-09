@@ -29,6 +29,7 @@ import {
   agentRun,
   agentSignal,
   apiToken,
+  event,
   inboxItem,
   request,
   task,
@@ -51,6 +52,7 @@ import {
   selectionList,
   slug,
   taskRef,
+  workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
 import {
@@ -156,6 +158,56 @@ const presentation = (row: Request, now: Date) => ({
   status: requestStatus(row, now),
   state: state(row, now),
 });
+
+/** The person's card for a request: the link to pass on as it is. */
+export const requestCardUrl = (ctx: Pick<OpContext, "origin">, id: string) =>
+  workspaceUrl(ctx, `/inbox?r=${id}`);
+
+/**
+ * What an agent gets back when it asks a person: the request, its card's
+ * link and what to do with it. The person answers on the card; the agent
+ * waits and never answers its own request in their browser.
+ */
+function asked(ctx: OpContext, row: Request) {
+  const url = requestCardUrl(ctx, row.id);
+  return {
+    ...presentation(row, ctx.now),
+    url,
+    next: `Send the person this link to their card: ${url} Then wait with zack request wait ${row.id} --until-answered. Never ask them to type "done" and never answer it in their browser yourself.`,
+  };
+}
+
+/**
+ * Who answered each request, when and through which door (`ui` is the web
+ * app, `slack`, `api`, `cli`, `mcp`): read from the answer's history event,
+ * so the request needs no column of its own.
+ */
+async function answerOrigins(ctx: OpContext, rows: Request[]) {
+  const answered = rows.filter((row) => row.answeredAt);
+  const origins = new Map<string, { by: string | null; via: string }>();
+  if (!answered.length) return origins;
+  const events = await ctx.db
+    .select({ via: event.via, changes: event.changes, by: actor.handle })
+    .from(event)
+    .leftJoin(actor, eq(actor.id, event.actorId))
+    .where(
+      and(
+        eq(event.op, "request.answer"),
+        inArray(event.at, [
+          ...new Set(answered.map((row) => row.answeredAt as string)),
+        ]),
+      ),
+    );
+  for (const row of answered)
+    for (const entry of events)
+      if (
+        entry.changes.some(
+          (change) => change.entity === "request" && change.id === row.id,
+        )
+      )
+        origins.set(row.id, { by: entry.by, via: entry.via });
+  return origins;
+}
 
 async function requestById(ctx: OpContext, id: string, actionable = false) {
   const [row] = await ctx.db
@@ -490,7 +542,7 @@ const ask = defineOp({
       deadline: due,
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return asked(ctx, row);
   },
 });
 
@@ -706,11 +758,22 @@ const list = defineOp({
       )
       .orderBy(desc(request.createdAt), desc(request.id))
       .limit(limit + 1);
+    const page = rows.slice(0, limit);
+    const origins = input.available
+      ? new Map()
+      : await answerOrigins(
+          ctx,
+          page.map(({ row }) => row),
+        );
     return {
-      requests: rows.slice(0, limit).map(({ row, from, to, task }) => ({
+      requests: page.map(({ row, from, to, task }) => ({
         ...(input.available
           ? availablePresentation(row, ctx)
           : presentation(row, ctx.now)),
+        answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
+        answeredVia: (origins.get(row.id)?.via ?? null) as
+          | (typeof event.$inferSelect)["via"]
+          | null,
         from,
         to,
         task:
@@ -1159,7 +1222,7 @@ const wait = defineOp({
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
-      keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
+      keyRequesterStatus(ctx.db, id, ctx.actor.id, now(), ctx.origin);
     const keys = await readKeyRequest();
     if (keys) {
       if (since !== undefined)
@@ -2536,7 +2599,7 @@ async function createHumanPrompt(
     },
   });
   await notifyOwner(ctx, row);
-  return presentation(row, ctx.now);
+  return asked(ctx, row);
 }
 
 const approval = defineOp({
@@ -2608,7 +2671,7 @@ const takeover = defineOp({
           ),
         )
         .limit(1);
-      if (prior[0]) return presentation(prior[0], ctx.now);
+      if (prior[0]) return asked(ctx, prior[0]);
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,

@@ -1,7 +1,10 @@
 import type { OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
+import { useState } from "react";
 import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
+import { useMe } from "../shell/data";
+import { useTaskActions } from "../tasks/actions";
 import { toast } from "../ui/Toast";
 import type { CardOption, Card as InboxCard } from "./contract";
 
@@ -259,5 +262,51 @@ export function keyReviewCard({
         run: (note) => decide({ verdict: "no", reply: note }),
       },
     ],
+  };
+}
+
+/** Whether a request is a key request that waits for this person's decision. */
+export const waitingKeyReview = (row: Request, me: string) =>
+  !!row.approval?.review?.card && row.ownerId === me && row.state === "pending";
+
+/**
+ * The one way to turn an open key request into its card, wherever it is
+ * shown (the Inbox, the Keys page): the boxes start ticked, and the decision
+ * is `request.answer`. Returns `undefined` for any other request.
+ */
+export function useKeyReviewCard() {
+  const me = useMe();
+  const actions = useTaskActions();
+  // Unticked keys per key request; every key starts ticked.
+  const [unticked, setUnticked] = useState<Record<string, string[]>>({});
+  return (
+    row: Request,
+    base: Omit<InboxCard, "title" | "options" | "eyebrow">,
+  ): InboxCard | undefined => {
+    const review = row.approval?.review;
+    if (!review?.card) return undefined;
+    const off = unticked[row.id] ?? [];
+    return keyReviewCard({
+      base,
+      review,
+      card: review.card,
+      me: me.id,
+      values: review.keys.filter((name) => !off.includes(name)),
+      toggle: (name) =>
+        setUnticked((all) => {
+          const now = all[row.id] ?? [];
+          return {
+            ...all,
+            [row.id]: now.includes(name)
+              ? now.filter((n) => n !== name)
+              : [...now, name],
+          };
+        }),
+      answer: (input) =>
+        actions.run({
+          name: "request.answer",
+          input: { id: row.id, ...input },
+        }),
+    });
   };
 }

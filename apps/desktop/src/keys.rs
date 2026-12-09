@@ -144,8 +144,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: "Nächste / vorige Karte", group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
     Binding {
         id: "inbox.card",
-        keys: &["Enter", "d", "r", "o"],
-        label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
+        keys: &["Enter", "d", "r", "o", "f"],
+        label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O), wer wartet nach vorn (F)",
         group: Group::Inbox,
         scope: Scope::On(Screen::Inbox),
     },

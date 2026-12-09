@@ -169,6 +169,9 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
   });
   const first = asked.items[0].reviewId;
   if (!first) throw new Error("Missing first review");
+  // The agent gets the card to pass on, never a request to type "done".
+  expect(asked.url).toBe(`/inbox?r=${first}`);
+  expect(asked.summary).toContain(`link to their card: /inbox?r=${first}`);
   await m("request.answer", { id: first, verdict: "yes" });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
     events: [],

@@ -19,7 +19,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { reconcile } from "./order";
+import { reconcile, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -41,6 +41,8 @@ const text = {
   list: "Liste",
   toList: "Zur Liste",
   armed: "Nochmal, dann geschieht es",
+  waits: (who: string, title: string) => `${who} wartet auf dich: ${title}`,
+  forward: "Nach vorn",
 };
 
 /** Cards drawn: the top one and two hinted behind it. */
@@ -151,6 +153,8 @@ export function Stack({
     queueRef.current = next;
     setOrder(next.map((card) => card.key));
   };
+  /** Cards the person put back this sitting: the waiting line does not name them again. */
+  const skipped = useRef(new Set<string>());
 
   const [leaving, setLeavingState] = useState<{ card: Card; leave: Leave }[]>(
     [],
@@ -205,6 +209,18 @@ export function Stack({
     : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
+  // An agent waits on a card that arrived behind the pile: one quiet line
+  // names it; nothing moves until the person asks (click or F).
+  const behind = waitingBehind(
+    queue.filter((card) => !away.has(card.key)),
+    skipped.current,
+  );
+  const forward = () => {
+    if (!behind) return;
+    keep([behind, ...queueRef.current.filter((c) => c.key !== behind.key)]);
+    setSelectedKey(behind.key);
+    setOpened(null);
+  };
 
   // Detail is per card: a new top card starts closed.
   const [detail, setDetail] = useState<string | null>(null);
@@ -352,6 +368,7 @@ export function Stack({
     const card = current();
     if (!card || queueRef.current.length < 2) return false;
     leave(card, dir, velocity);
+    skipped.current.add(card.key);
     keep([...queueRef.current.filter((c) => c.key !== card.key), card]);
     return true;
   };
@@ -469,6 +486,10 @@ export function Stack({
     }
     if (event.key === "o") {
       card?.open?.();
+      return;
+    }
+    if (event.key === "f") {
+      forward();
       return;
     }
     // Enter, D: details; in the list, open the row.
@@ -597,6 +618,26 @@ export function Stack({
           ))}
         </div>
       </div>
+
+      {behind && (
+        <button
+          type="button"
+          onClick={forward}
+          className="press mb-3 flex min-h-11 w-full items-center gap-2.5 rounded-control px-3 text-left text-meta text-text-2 outline-none hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom"
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-gold"
+          />
+          <span className="min-w-0 flex-1 truncate">
+            {text.waits(behind.waiting ?? "", behind.title)}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 font-medium">
+            <Kbd keys={["F"]} />
+            {text.forward}
+          </span>
+        </button>
+      )}
 
       {inList ? (
         <List

@@ -11,7 +11,7 @@ import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
-import { keyReviewCard } from "../KeyReview";
+import { useKeyReviewCard } from "../KeyReview";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
 import { useSelection } from "../useSelection";
@@ -113,7 +113,20 @@ const text = {
     answer: "Antwort",
     evidence: "Beleg",
     credential: "Zugangsdaten",
+    keys: "Schlüssel",
     close: "Zurück zum Stapel",
+    by: (who: string | null, at: string, door: string) =>
+      `Beantwortet${who ? ` von @${who}` : ""} · ${at}${door ? ` · ${door}` : ""}`,
+    doors: {
+      ui: "in der Web-App",
+      slack: "in Slack",
+      api: "über die API oder die Desktop-App",
+      cli: "über die CLI",
+      mcp: "über MCP",
+      system: "von Zack",
+    } as Record<string, string>,
+    fallback: (at: string, fallback: string) =>
+      `Ohne Antwort bis ${at} · ${fallback}`,
   },
   from: "@",
 };
@@ -158,6 +171,9 @@ function settledLines(row: Request) {
         ? text.settled.stopped
         : "",
     row.verdict ? text.verdicts[row.verdict] : "",
+    row.approval?.review && row.verdict === "yes" && row.selections?.length
+      ? `${text.settled.keys} · ${row.selections.join(", ")}`
+      : "",
     row.question.multiple
       ? row.selections?.join(" · ")
       : row.answer
@@ -170,7 +186,16 @@ function settledLines(row: Request) {
     row.credentialRef
       ? `${text.settled.credential} · ${row.credentialRef}`
       : "",
-    row.answeredAt ? fullDate(row.answeredAt) : "",
+    // Where it went: who answered, when, through which door.
+    row.answeredAt
+      ? text.settled.by(
+          row.answeredBy,
+          fullDate(row.answeredAt),
+          (row.answeredVia && text.settled.doors[row.answeredVia]) ?? "",
+        )
+      : row.state === "fallback"
+        ? text.settled.fallback(fullDate(row.deadline), row.question.fallback)
+        : "",
   ].filter(Boolean);
 }
 
@@ -222,8 +247,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const navigate = useNavigate();
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
-  // Unticked keys per key request; every key starts ticked.
-  const [unticked, setUnticked] = useState<Record<string, string[]>>({});
+  const keyCard = useKeyReviewCard();
 
   const rows = items.filter((item) => item.requestId);
   const open = useQuery({
@@ -374,9 +398,15 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
+    // An agent is stopped on this until the person acts: it goes first.
+    const waits =
+      !expired &&
+      kind !== "prompt" &&
+      !(kind === "handoff" && (row.decision || !handoffMine));
     const base = {
       key,
       type: "request",
+      waiting: waits ? `@${row.from}` : undefined,
       due: row.deadline,
       at: row.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
@@ -398,30 +428,9 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       run: () => answer(row, { reply: label }, label),
     });
 
-    const review = row.approval?.review;
-    if (kind === "approval" && review?.card && !expired) {
-      const off = unticked[row.id] ?? [];
-      cards.push(
-        keyReviewCard({
-          base,
-          review,
-          card: review.card,
-          me: me.id,
-          values: review.keys.filter((name) => !off.includes(name)),
-          toggle: (name) =>
-            setUnticked({
-              ...unticked,
-              [row.id]: off.includes(name)
-                ? off.filter((n) => n !== name)
-                : [...off, name],
-            }),
-          answer: (input) =>
-            actions.run({
-              name: "request.answer",
-              input: { id: row.id, ...input },
-            }),
-        }),
-      );
+    const review = kind === "approval" && !expired && keyCard(row, base);
+    if (review) {
+      cards.push(review);
     } else if (kind === "approval") {
       const payload = row.approval?.payload;
       const facts = payload

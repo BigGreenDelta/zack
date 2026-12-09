@@ -1906,3 +1906,61 @@ it("explains answered, expired and closed requests without changing their outcom
     ).rejects.toThrow(`${status}. Read its outcome`);
   }
 });
+
+it("gives the asking agent the card's full link and how to wait for it", async () => {
+  const asking = {
+    ...ctx(requester, 5000),
+    origin: "https://zack.example.test",
+  };
+  const asked = await callOp(asking, "request.ask", question(5000));
+  const url = `https://zack.example.test/inbox?r=${asked.id}`;
+  expect(asked.url).toBe(url);
+  expect(asked.next).toContain(url);
+  expect(asked.next).toContain(
+    `zack request wait ${asked.id} --until-answered`,
+  );
+  expect(asked.next).toMatch(/never/i);
+  const step = await callOp(asking, "request.takeover", {
+    instruction: "Bitte melde dich im Testportal an.",
+    where: "https://portal.example.test",
+    deadline: at(5001).toISOString(),
+  });
+  expect(step.url).toBe(`https://zack.example.test/inbox?r=${step.id}`);
+  // Without a known origin the link is the path, never a made-up host.
+  const local = await callOp(
+    ctx(requester, 5000),
+    "request.ask",
+    question(5000),
+  );
+  expect(local.url).toBe(`/inbox?r=${local.id}`);
+});
+
+it("says who answered a request, when and through which door", async () => {
+  const asked = await callOp(
+    ctx(requester, 5020),
+    "request.ask",
+    question(5020),
+  );
+  const before = await callOp(ctx(owner, 5020), "request.list", {
+    id: asked.id,
+  });
+  expect(before.requests[0]).toMatchObject({
+    answeredBy: null,
+    answeredVia: null,
+  });
+  await callOp({ ...ctx(owner, 5020.01), via: "cli" }, "request.answer", {
+    id: asked.id,
+    reply: "Erster Weg",
+  });
+  for (const reader of [owner, requester]) {
+    const [row] = (
+      await callOp(ctx(reader, 5020.02), "request.list", { id: asked.id })
+    ).requests;
+    expect(row).toMatchObject({
+      state: "answered",
+      answeredBy: owner.handle,
+      answeredVia: "cli",
+      answeredAt: expect.any(String),
+    });
+  }
+});

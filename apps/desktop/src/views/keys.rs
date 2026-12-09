@@ -755,8 +755,62 @@ pub fn view(state: &State, _look: Look) -> El {
     col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
         .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
             .child(header("Schlüssel", Some(lede), Some(right.child(browser_button()))))
+            .children(waiting(state, &me))
             .children(search_section)
             .child(body))
+}
+
+/// Key requests that wait for this person, on top of the page: the same ticks, the same
+/// release and decline and the same write as their Inbox card. Nothing while nothing waits.
+fn waiting(state: &State, me: &str) -> Option<El> {
+    let data = state.model.data.as_ref()?;
+    let mut items: Vec<_> = data
+        .inbox
+        .iter()
+        .filter(|item| {
+            crate::requests::waiting(item, me)
+                && item.request.as_ref().is_some_and(|r| r.owner_id == me && r.key_review().is_some())
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    items.sort_by(|a, b| crate::requests::compare(a, b, data));
+    let heading = match items.len() {
+        1 => "Eine Schlüssel-Anfrage wartet auf dich".to_string(),
+        n => format!("{n} Schlüssel-Anfragen warten auf dich"),
+    };
+    let mut section = col().key("keys-waiting").w_full().gap(12.0).pb(20.0)
+        .child(label(heading, META_STRONG, text_2()).px(4.0));
+    for item in items {
+        let mut card = tile(col().w_full().padding(20.0).gap(10.0).radius(20.0))
+            .key(format!("keys-waiting-{}", item.id))
+            .child(label(super::inbox_cards::title(item), TITLE, text_1()).wrap());
+        if let Some(why) = super::inbox_cards::why_line(item, Some(data)) {
+            card = card.child(label(why, BODY, text_2()).wrap());
+        }
+        if let Some(ask) = super::inbox_cards::ask_line(state, item) {
+            card = card.child(label(ask, BODY, text_1()).wrap());
+        }
+        card = card.children(super::inbox_cards::key_body(state, item, true));
+        let (choices, _) = state.request_choices(item);
+        let mut actions = row().gap(8.0).center_y();
+        for (index, choice) in choices.into_iter().enumerate() {
+            let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
+            let caption = if armed { "Nochmal zum Bestätigen".to_string() } else { choice.label.clone() };
+            let (id, shown) = (item.id.clone(), choice.label.clone());
+            actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &caption, None, move |s, tx| {
+                s.key_page_choice(&id, index, &shown, tx);
+            }));
+        }
+        let id = item.id.clone();
+        actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), "In der Inbox", None, move |s, tx| {
+            s.show(Screen::Inbox, tx);
+            s.bring_card(&id);
+        }));
+        section = section.child(card.child(actions));
+    }
+    Some(section)
 }
 
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {
