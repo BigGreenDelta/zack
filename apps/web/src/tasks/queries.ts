@@ -78,6 +78,9 @@ export type TaskPatch = Partial<
   selections?: string[] | null;
 };
 
+/** The latest optimistic patch of each task: only it may be rolled back. */
+const patches = new Map<number, number>();
+
 /**
  * Applies a patch to every cached copy of a task: lists drop it when it no
  * longer matches their filter, detail queries are updated in place.
@@ -85,9 +88,6 @@ export type TaskPatch = Partial<
  * latest: its fields, and the rows it removed. After a later patch of the
  * same task it changes nothing and refetches the lists instead.
  */
-/** The latest optimistic patch of each task: only it may be rolled back. */
-const patches = new Map<number, number>();
-
 export function patchTaskCache(
   client: QueryClient,
   num: number,
