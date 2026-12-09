@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { Button } from "../ui/Button";
 import { IconCheck, IconCopy } from "../ui/icons";
@@ -15,6 +16,7 @@ const SHOWN_MS = 30_000;
  * query cache, the URL or a toast.
  */
 export function Reveal({ name, bundle }: { name: string; bundle: string }) {
+  const t = useT();
   const [value, setValue] = useState<string | null>(null);
   const [busy, setBusy] = useState<"reveal" | "copy" | null>(null);
   const [copied, setCopied] = useState(false);
@@ -57,9 +59,9 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      toast(`${name} kopiert.`);
+      toast(t("webKeys.keyCopied", { name }));
     } catch {
-      toast.error("Kopieren ging nicht. Zeig den Wert an und markier ihn.");
+      toast.error(t("webKeys.kopierenGingNichtZeig"));
     }
   };
 
@@ -68,7 +70,11 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
       <div className="flex items-center gap-2 max-sm:flex-wrap">
         <output
           aria-live="polite"
-          aria-label={value === null ? `${name}, verdeckt` : `Wert von ${name}`}
+          aria-label={
+            value === null
+              ? t("webKeys.verdeckt", { name })
+              : t("webKeys.wertVon", { name })
+          }
           className="well flex min-h-11 min-w-0 flex-1 items-center overflow-x-auto rounded-[12px] px-3.5 py-2 font-mono text-[13px] whitespace-nowrap text-text select-all max-sm:basis-full"
         >
           {value === null ? (
@@ -87,20 +93,20 @@ export function Reveal({ name, bundle }: { name: string; bundle: string }) {
               : setValue(null)
           }
         >
-          {value === null ? "Anzeigen" : "Verbergen"}
+          {value === null ? t("webKeys.anzeigen") : t("webKeys.verbergen")}
         </Button>
         <Button
           disabled={busy !== null}
           icon={copied ? <IconCheck /> : <IconCopy />}
           onClick={() => void copy()}
         >
-          {copied ? "Kopiert" : "Kopieren"}
+          {copied ? t("webKeys.kopiert") : t("webKeys.kopieren")}
         </Button>
       </div>
       <p className="text-meta text-text-3">
         {value === null
-          ? "Anzeigen und Kopieren werden im Verlauf vermerkt."
-          : "Verschwindet nach 30 Sekunden wieder."}
+          ? t("webKeys.anzeigenUndKopierenWerden")
+          : t("webKeys.verschwindetNach30Sekunden")}
       </p>
     </div>
   );

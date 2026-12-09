@@ -1,26 +1,35 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { AssetDetailSheet } from "../../asse/AssetDetail";
 import { AssetsList } from "../../asse/AssetsList";
 import { Overview } from "../../asse/Overview";
 import { RoutinesPage } from "../../asse/Routines";
 import { WinWall } from "../../asse/Wins";
+import { useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
-import { asseTabHint, terms } from "../../shell/terms";
 import { areaViews } from "../../shell/views";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
 import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
 const tabLabel = {
-  ueberblick: "Überblick",
-  produkte: "Produkte",
-  kontakte: "Kontakte",
-  hebel: "Hebel",
-  erfolge: "Erfolge",
+  ueberblick: "nav.groupOverview",
+  produkte: "labels.tierProducts",
+  kontakte: "webAsse.kontakte",
+  hebel: "webAsse.hebel",
+  erfolge: "webAsse.erfolge",
 } as const;
+const tabHints = {
+  ueberblick: "webAsse.tabHintUeberblick",
+  produkte: "webAsse.tabHintProdukte",
+  kontakte: "webAsse.tabHintKontakte",
+  hebel: "webAsse.tabHintHebel",
+  erfolge: "webAsse.tabHintErfolge",
+} as const;
+
 type View = keyof typeof tabLabel;
 const views: readonly View[] = [...areaViews.asse.tabs, ...areaViews.asse.more];
 type Tab = View | "routinen";
@@ -34,12 +43,15 @@ export const Route = createFileRoute("/_app/asse")({
     erfolg:
       typeof erfolg === "string" && uuid.test(erfolg) ? erfolg : undefined,
   }),
-  head: () => ({ meta: [{ title: "Asse · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webAsse.asseZack") }],
+  }),
   component: PortfolioPage,
 });
 
 function PortfolioPage() {
-  const { tab = "ueberblick", ass, erfolg, t } = Route.useSearch();
+  const t = useT();
+  const { tab = "ueberblick", ass, erfolg, t: taskNumber } = Route.useSearch();
   const navigate = Route.useNavigate();
   const { data: map } = useQuery(opQuery("asset.map", {}));
   const select = (ass?: string) =>
@@ -59,7 +71,7 @@ function PortfolioPage() {
     <PageColumn wide>
       <div className="asse">
         <PageHeader
-          title="Asse"
+          title={t("nav.aces")}
           actions={
             (tab === "ueberblick" || tab === "erfolge") && (
               <Button
@@ -68,18 +80,19 @@ function PortfolioPage() {
                 className="min-h-10"
                 onClick={capture}
               >
-                Erfolg festhalten
+                {t("webAsse.erfolgFesthalten")}
               </Button>
             )
           }
-          meta={terms.asse}
+          meta={t("webAsse.pageDescription")}
           tabs={
             <ViewSwitcher
               views={areaViews.asse}
-              label="Asse"
+              moreLabel={t("webAsse.moreViews")}
+              label={t("nav.aces")}
               describe={(id) => ({
-                label: tabLabel[id],
-                hint: asseTabHint[id],
+                label: t(tabLabel[id]),
+                hint: t(tabHints[id]),
               })}
               value={active}
               onChange={(id) =>
@@ -110,7 +123,7 @@ function PortfolioPage() {
           {tab === "routinen" && <RoutinesPage openTask={openTask} />}
         </div>
         <AssetDetailSheet
-          id={t ? undefined : ass}
+          id={taskNumber ? undefined : ass}
           close={() => select()}
           open={select}
           map={map}

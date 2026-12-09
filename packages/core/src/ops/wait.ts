@@ -71,6 +71,7 @@ export async function waitForAgentEvents(
         .select({
           cursor: agentSignal.cursor,
           kind: agentSignal.kind,
+          actorId: agentSignal.actorId,
           message: agentSignal.message,
           task: task.num,
           requestId: agentSignal.requestId,
@@ -78,6 +79,7 @@ export async function waitForAgentEvents(
           outcome: {
             id: request.id,
             answer: request.answer,
+            answerText: request.answerText,
             evidence: request.evidence,
             verdict: request.verdict,
             selections: request.selections,

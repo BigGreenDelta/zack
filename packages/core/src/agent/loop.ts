@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
@@ -13,6 +14,7 @@ import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import { languageOfActor } from "../language.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
 import {
   invokeOp,
@@ -1069,7 +1071,15 @@ export async function runAgentTurn(options: {
       // A declined turn is not replayed; the person gets one plain line.
       messages.push({
         role: "assistant",
-        content: [{ type: "text", text: "Dabei kann ich nicht helfen." }],
+        content: [
+          {
+            type: "text",
+            text: t(
+              await languageOfActor(runtime.db, requester),
+              "slackThread.chatRefusal",
+            ),
+          },
+        ],
       });
       await save();
       continue;

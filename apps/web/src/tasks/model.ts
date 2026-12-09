@@ -7,15 +7,7 @@ import {
   type PlainKey,
   t,
 } from "@zack/i18n";
-import {
-  priorityKey,
-  sideKey,
-  statusKey,
-  statusShortKey,
-  tierKey,
-  weightFilterHintKey,
-  weightKey,
-} from "./labels";
+import { sideKey, statusKey } from "./labels";
 
 export type TaskCard = OpOutput<"task.list">[number];
 export type TaskDetail = OpOutput<"task.get">;
@@ -42,26 +34,7 @@ const legacyMap = <K extends string>(keys: Record<K, PlainKey>) =>
   ) as Record<K, string>;
 
 export const statusLabel: Record<Status, string> = legacyMap(statusKey);
-export const statusShortLabel: Record<Status, string> =
-  legacyMap(statusShortKey);
-export const weightLabel: Record<Weight, string> = legacyMap(weightKey);
-export const weightHint: Record<Weight, string> =
-  legacyMap(weightFilterHintKey);
-export const priorityLabel: Record<Priority, string> = legacyMap(priorityKey);
 export const sideLabel: Record<Side, string> = legacyMap(sideKey);
-export const tierLabel: Record<Tier, string> = legacyMap(tierKey);
-/** Legacy German words, for areas that are not converted; see `fieldKey` in labels.ts. */
-export const fieldLabel: Record<
-  "assignee" | "project" | "side" | "weight" | "priority" | "due",
-  string
-> = {
-  assignee: t("de", "labels.fieldAssignee"),
-  project: t("de", "labels.fieldProject"),
-  side: t("de", "labels.fieldSide"),
-  weight: t("de", "labels.fieldWeight"),
-  priority: t("de", "labels.fieldPriority"),
-  due: t("de", "labels.fieldDue"),
-};
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
 export const taskId = (num: number) => `Z-${num}`;

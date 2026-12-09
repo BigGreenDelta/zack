@@ -30,9 +30,11 @@ import { requestBlocker } from "./TaskPanel";
 export function TaskRowMenu({
   task,
   onOpen,
+  extra,
 }: {
   task: TaskCard;
   onOpen: (task: TaskCard) => void;
+  extra?: MenuEntry;
 }) {
   const t = useT();
   const language = useLanguage();
@@ -220,7 +222,7 @@ export function TaskRowMenu({
           icon={<IconMore size={16} />}
         />
       }
-      items={items}
+      items={extra ? [extra, "separator", ...items] : items}
     />
   );
 }

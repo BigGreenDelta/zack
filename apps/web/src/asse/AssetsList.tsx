@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useDeferredValue, useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -22,23 +23,21 @@ import { AgentMark, AssetLabel, Heading, Rating, Select } from "./Parts";
 
 const copy = {
   produkt: {
-    heading: "Produkte",
-    create: "Produkt anlegen",
-    empty:
-      "Hier sammelst du Produkte und Bausteine, die du wieder einsetzen kannst.",
+    heading: "labels.tierProducts",
+    create: "webAsse.produktAnlegen",
+    empty: "webAsse.hierSammelstDuProdukte",
   },
   kontakt: {
-    heading: "Kontakte",
-    create: "Kontakt anlegen",
-    empty: "Halte fest, wen du kennst und wobei sie dir helfen können.",
+    heading: "webAsse.kontakte",
+    create: "webAsse.kontaktAnlegen",
+    empty: "webAsse.halteFestWenDu",
   },
   hebel: {
-    heading: "Hebel",
-    create: "Hebel anlegen",
-    empty:
-      "Sammle Wege zu mehr Reichweite oder Umsatz. Schätze Wert und Aufwand.",
+    heading: "webAsse.hebel",
+    create: "webAsse.hebelAnlegen",
+    empty: "webAsse.sammleWegeZuMehr",
   },
-};
+} as const;
 
 export function AssetsList({
   kind,
@@ -47,6 +46,7 @@ export function AssetsList({
   kind: AssetKind;
   open: (id: string) => void;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<Asset["status"]>(null);
   const [adding, setAdding] = useState(false);
@@ -62,7 +62,7 @@ export function AssetsList({
   });
   const labels = copy[kind];
   return (
-    <section aria-label={labels.heading}>
+    <section aria-label={t(labels.heading)}>
       <Heading
         action={
           !adding && (
@@ -72,12 +72,12 @@ export function AssetsList({
               className="min-h-10"
               onClick={() => setAdding(true)}
             >
-              {labels.create}
+              {t(labels.create)}
             </Button>
           )
         }
       >
-        {labels.heading}
+        {t(labels.heading)}
       </Heading>
       {adding && (
         <InlineAsset kind={kind} close={() => setAdding(false)} open={open} />
@@ -88,25 +88,27 @@ export function AssetsList({
             <IconSearch size={16} />
             <Input
               type="search"
-              aria-label={`${labels.heading} durchsuchen`}
+              aria-label={t("webAsse.searchAssetKind", {
+                kind: t(labels.heading),
+              })}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Suchen …"
+              placeholder={t("webAsse.suchen")}
               maxLength={fieldLimits.assetQuery}
             />
           </div>
           {kind !== "kontakt" && (
             <Select
-              aria-label="Status"
+              aria-label={t("webAsse.status")}
               value={status ?? ""}
               onChange={(event) =>
                 setStatus((event.target.value || null) as Asset["status"])
               }
             >
-              <option value="">Alle Zustände</option>
+              <option value="">{t("webAsse.alleZustaende")}</option>
               {stateByKind[kind].map((state) => (
                 <option key={state} value={state}>
-                  {assetState[state]}
+                  {t(assetState[state])}
                 </option>
               ))}
             </Select>
@@ -115,14 +117,14 @@ export function AssetsList({
         {kind === "hebel" && (
           <div className="asse-lever-tools">
             <fieldset className="segmented">
-              <legend className="sr-only">Ansicht</legend>
+              <legend className="sr-only">{t("webAsse.ansicht")}</legend>
               <button
                 type="button"
                 className="segment"
                 aria-pressed={!matrix}
                 onClick={() => setMatrix(false)}
               >
-                Liste
+                {t("webAsse.liste")}
               </button>
               <button
                 type="button"
@@ -130,11 +132,11 @@ export function AssetsList({
                 aria-pressed={matrix}
                 onClick={() => setMatrix(true)}
               >
-                Matrix
+                {t("webAsse.matrix")}
               </button>
             </fieldset>
             <Link className="asse-text-link" to="/" search={{ routinen: true }}>
-              <IconClock size={16} /> Routinen
+              <IconClock size={16} /> {t("webAsse.routinen")}
             </Link>
           </div>
         )}
@@ -142,8 +144,8 @@ export function AssetsList({
       {!assets && (
         <p className="asse-notice" role={isError ? "alert" : "status"}>
           {isError
-            ? "Die Liste konnte nicht geladen werden. Lade die Seite neu."
-            : "Liste wird geladen …"}
+            ? t("webAsse.dieListeKonnteNicht")
+            : t("webAsse.listeWirdGeladen")}
         </p>
       )}
       {assets?.length === 0 && (
@@ -157,20 +159,18 @@ export function AssetsList({
                   setStatus(null);
                 }}
               >
-                Filter zurücksetzen
+                {t("webAsse.filterZuruecksetzen")}
               </Button>
             ) : (
               !adding && (
                 <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
-                  {labels.create}
+                  {t(labels.create)}
                 </Button>
               )
             )
           }
         >
-          {query || status
-            ? "Zu diesen Filtern gibt es keine Einträge."
-            : labels.empty}
+          {query || status ? t("webAsse.zuDiesenFilternGibt") : t(labels.empty)}
         </EmptyState>
       )}
       {!!assets?.length &&
@@ -192,6 +192,7 @@ function InlineAsset({
   close: () => void;
   open: (id: string) => void;
 }) {
+  const t = useT();
   const { write, busy } = usePortfolioWrite();
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -207,7 +208,7 @@ function InlineAsset({
         const row = await write(
           "asset.create",
           { kind, title },
-          `${category[kind]} angelegt.`,
+          t("webAsse.assetCreated", { kind: t(category[kind]) }),
         );
         if (row) {
           open(row.id);
@@ -218,16 +219,18 @@ function InlineAsset({
       <Input
         ref={field}
         name="title"
-        aria-label={`Name für den Eintrag ${category[kind]}`}
-        placeholder={`${category[kind]} benennen …`}
+        aria-label={t("webAsse.nameFuerDenEintrag", {
+          value: t(category[kind]),
+        })}
+        placeholder={t("webAsse.benennen", { value: t(category[kind]) })}
         required
         maxLength={fieldLimits.assetTitle}
       />
       <Button variant="ghost" onClick={close}>
-        Abbrechen
+        {t("webAsse.abbrechen")}
       </Button>
       <Button variant="primary" type="submit" disabled={busy}>
-        Anlegen
+        {t("webAsse.anlegen")}
       </Button>
     </form>
   );
@@ -242,15 +245,18 @@ function AssetRows({
   kind: AssetKind;
   open: (id: string) => void;
 }) {
-  const column = kind === "kontakt" ? "Zuletzt gesprochen" : "Zustand";
+  const language = useLanguage();
+  const t = useT();
+  const column =
+    kind === "kontakt" ? t("webAsse.zuletztGesprochen") : t("webAsse.zustand");
   return (
     <div className="asse-table" data-kind={kind}>
       <div className="asse-row-head" aria-hidden="true">
-        <span>{category[kind]}</span>
+        <span>{t(category[kind])}</span>
         <span>{column}</span>
-        <span>Wert</span>
-        <span>Aufwand</span>
-        <span>Sicherheit</span>
+        <span>{t("webAsse.wert")}</span>
+        <span>{t("webAsse.aufwand")}</span>
+        <span>{t("webAsse.sicherheit")}</span>
         <span />
       </div>
       {assets.map((asset) => (
@@ -279,22 +285,22 @@ function AssetRows({
           <span className="asse-row-state">
             {kind === "kontakt" ? (
               asset.lastContact ? (
-                formatDay(asset.lastContact)
+                formatDay(asset.lastContact, language)
               ) : (
-                "Kein Datum"
+                t("webAsse.keinDatum")
               )
             ) : (
               <AssetLabel asset={asset} />
             )}
           </span>
           <span className="asse-row-rating">
-            <Rating label="Wert" value={asset.value} />
+            <Rating label={t("webAsse.wert")} value={asset.value} />
           </span>
           <span className="asse-row-rating">
-            <Rating label="Aufwand" value={asset.effort} />
+            <Rating label={t("webAsse.aufwand")} value={asset.effort} />
           </span>
           <span className="asse-row-rating">
-            <Rating label="Sicherheit" value={asset.confidence} />
+            <Rating label={t("webAsse.sicherheit")} value={asset.confidence} />
           </span>
           <IconChevron className="asse-row-chevron" size={16} />
         </button>
@@ -310,12 +316,13 @@ function LeverMatrix({
   assets: Asset[];
   open: (id: string) => void;
 }) {
+  const t = useT();
   const [selected, setSelected] = useState<string>();
   const levels = [1, 2, 3, 4, 5];
   return (
     <div className="asse-matrix-frame glass-tile">
       <div className="asse-matrix">
-        <span className="asse-axis-y">Wert</span>
+        <span className="asse-axis-y">{t("webAsse.wert")}</span>
         {[...levels].reverse().map((value) => (
           <div className="asse-matrix-row" key={value}>
             <span className="asse-tick">{value}</span>
@@ -334,7 +341,15 @@ function LeverMatrix({
                     <button
                       className="asse-cell-item press"
                       type="button"
-                      aria-label={`${entries[0].title} · Wert ${value}, Aufwand ${effort}${entries[0].status === "automatisiert" ? " · Automatisiert" : ""}`}
+                      aria-label={t("webAsse.wertAufwand", {
+                        title: entries[0].title,
+                        value,
+                        effort,
+                        value2:
+                          entries[0].status === "automatisiert"
+                            ? " · Automatisiert"
+                            : "",
+                      })}
                       title={entries[0].title}
                       onClick={() => open(entries[0].id)}
                     >
@@ -342,7 +357,7 @@ function LeverMatrix({
                         <span
                           className="asse-agent-dot"
                           role="img"
-                          aria-label="Automatisiert"
+                          aria-label={t("webAsse.automatisiert")}
                         />
                       )}
                       <span className="asse-cell-name">{entries[0].title}</span>
@@ -366,12 +381,15 @@ function LeverMatrix({
                         <span
                           className="asse-agent-dot"
                           role="img"
-                          aria-label="Enthält automatisierte Hebel"
+                          aria-label={t("webAsse.enthaeltAutomatisierteHebel")}
                         />
                       )}
                       <span>
-                        {entries.length} Hebel
-                        <span className="max-sm:hidden"> anzeigen</span>
+                        {t("webAsse.hebel2", { length: entries.length })}
+                        <span className="max-sm:hidden">
+                          {" "}
+                          {t("webAsse.anzeigen")}
+                        </span>
                       </span>
                     </button>
                   )}
@@ -388,7 +406,7 @@ function LeverMatrix({
             </span>
           ))}
         </div>
-        <span className="asse-axis-x">Aufwand</span>
+        <span className="asse-axis-x">{t("webAsse.aufwand")}</span>
       </div>
       {selected && (
         <div className="asse-matrix-selection">
@@ -404,7 +422,7 @@ function LeverMatrix({
                   <span
                     className="asse-agent-dot"
                     role="img"
-                    aria-label="Automatisiert"
+                    aria-label={t("webAsse.automatisiert")}
                   />
                 )}
                 <span className="truncate">{asset.title}</span>
@@ -426,7 +444,7 @@ function LeverMatrix({
                   <span
                     className="asse-agent-dot"
                     role="img"
-                    aria-label="Automatisiert"
+                    aria-label={t("webAsse.automatisiert")}
                   />
                 )}
               </button>
@@ -436,7 +454,8 @@ function LeverMatrix({
       {assets.some(({ status }) => status === "automatisiert") && (
         <div className="asse-matrix-legend">
           <span>
-            <i className="asse-agent-dot" aria-hidden="true" /> Automatisiert
+            <i className="asse-agent-dot" aria-hidden="true" />{" "}
+            {t("webAsse.automatisiert")}
           </span>
         </div>
       )}

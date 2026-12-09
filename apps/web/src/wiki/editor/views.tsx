@@ -5,6 +5,7 @@ import {
   ReactNodeViewRenderer,
 } from "@tiptap/react";
 import { useRef, useState } from "react";
+import { useT } from "../../i18n";
 import { cx } from "../../ui/cx";
 import { Menu } from "../../ui/Menu";
 import {
@@ -23,6 +24,7 @@ import {
  * Achtung); the body is normal text.
  */
 function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
+  const t = useT();
   const kind = node.attrs.kind as CalloutKind;
   return (
     <NodeViewWrapper
@@ -34,7 +36,7 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
       <span contentEditable={false} className="wiki-callout-mark select-none">
         {editor.isEditable ? (
           <Menu
-            label={`${calloutLabels[kind]}: Art ändern`}
+            label={t("webWiki.artAendern", { value: t(calloutLabels[kind]) })}
             align="start"
             trigger={
               <button type="button" className="wiki-callout-glyph press">
@@ -42,7 +44,7 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
               </button>
             }
             items={CALLOUT_KINDS.map((option) => ({
-              label: calloutLabels[option],
+              label: t(calloutLabels[option]),
               disabled: option === kind,
               onSelect: () => updateAttributes({ kind: option }),
             }))}
@@ -68,6 +70,7 @@ function ImageView({
   selected,
   editor,
 }: NodeViewProps) {
+  const t = useT();
   const frame = useRef<HTMLDivElement>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const width = dragWidth ?? (node.attrs.width as number | null);
@@ -113,7 +116,7 @@ function ImageView({
           rel="noopener noreferrer nofollow"
           contentEditable={false}
         >
-          Externes Bild: {src}
+          {t("webWiki.externesBild2")} {src}
         </a>
       ) : (
         <div
@@ -131,8 +134,8 @@ function ImageView({
           {editable && (
             <button
               type="button"
-              aria-label="Bildbreite ändern (ziehen)"
-              title="Breite ändern"
+              aria-label={t("webWiki.bildbreiteAendernZiehen")}
+              title={t("webWiki.breiteAendern")}
               contentEditable={false}
               onPointerDown={startResize}
               onKeyDown={(event) => {
@@ -154,8 +157,8 @@ function ImageView({
         <input
           className="wiki-caption"
           value={node.attrs.alt ?? ""}
-          placeholder="Bildunterschrift"
-          aria-label="Bildunterschrift"
+          placeholder={t("webWiki.bildunterschrift")}
+          aria-label={t("webWiki.bildunterschrift")}
           onChange={(event) =>
             updateAttributes({ alt: event.target.value || null })
           }

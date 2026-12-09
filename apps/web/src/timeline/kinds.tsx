@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import type { ReactNode, SVGProps } from "react";
+import type { PlainKey } from "../i18n";
 
 export type TimelineEntry = OpOutput<"timeline.list">[number];
 export type Kind = TimelineEntry["kind"];
@@ -17,16 +18,16 @@ export const kinds: Kind[] = [
   "done",
 ];
 
-export const kindLabel: Record<Kind, string> = {
-  meeting: "Meeting",
-  call: "Anruf",
-  mail: "Mail",
-  slack: "Slack",
-  commit: "Commit",
-  milestone: "Meilenstein",
-  decision: "Entscheidung",
-  note: "Notiz",
-  done: "Erledigt",
+export const kindLabel: Record<Kind, PlainKey> = {
+  meeting: "webTimeline.meeting",
+  call: "webTimeline.call",
+  mail: "webTimeline.email",
+  slack: "webTimeline.slack",
+  commit: "webTimeline.commit",
+  milestone: "webTimeline.milestone",
+  decision: "webTimeline.decision",
+  note: "webTimeline.note",
+  done: "labels.statusDone",
 };
 
 /** The level a new entry of this kind usually has. */
@@ -42,16 +43,16 @@ export const defaultLevel: Record<Kind, Level> = {
   done: 3,
 };
 
-export const levelLabel: Record<Level, string> = {
-  1: "Meilensteine",
-  2: "Alles Wichtige",
-  3: "Atomar",
+export const levelLabel: Record<Level, PlainKey> = {
+  1: "webTimeline.milestones",
+  2: "webTimeline.allesWichtige",
+  3: "webTimeline.atomic",
 };
 /** Singular, for the level of one entry. */
-export const levelName: Record<Level, string> = {
-  1: "Meilenstein",
-  2: "Wichtig",
-  3: "Atomar",
+export const levelName: Record<Level, PlainKey> = {
+  1: "webTimeline.milestone",
+  2: "webTimeline.important",
+  3: "webTimeline.atomic",
 };
 
 const paths: Record<Kind, ReactNode> = {

@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -43,12 +44,13 @@ export function AddKeys({
   overview: Overview;
   onSaved: (name: string | null, bundle: string) => void;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Schlüssel hinzufügen"
-      description="Name und Wert. Eine ganze .env-Datei kannst du auch einfügen."
+      title={t("webKeys.schluesselHinzufuegen")}
+      description={t("webKeys.nameUndWertEine")}
     >
       {open && (
         <Form
@@ -70,6 +72,8 @@ function Form({
   overview: Overview;
   onDone: (name: string | null, bundle: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const own = overview.bundles.filter((b) => b.mine && !b.personal);
   const personal = overview.bundles.find((b) => b.mine && b.personal);
@@ -130,7 +134,7 @@ function Form({
     // Always name the collection: the same name may live in several.
     if (target !== NEW) return target || "personal";
     const slug = bundleSlug(fresh.name);
-    if (!slug) throw new Error("Gib der neuen Sammlung einen Namen.");
+    if (!slug) throw new Error(t("webKeys.missingCollectionName"));
     return slug;
   };
   const createBundle = async (slug: string, names: string[]) => {
@@ -159,7 +163,7 @@ function Form({
             credential: pasted.current.get(e.name) ?? "",
           }));
         if (!fresh.length && !replaced.length)
-          throw new Error("Es gibt nichts Neues zu speichern.");
+          throw new Error(t("webKeys.nothingToSave"));
         const names = (list: { name: string }[]) => list.map((e) => e.name);
         await saveSteps(
           [
@@ -167,7 +171,7 @@ function Form({
               ? [
                   {
                     id: `create:${bundle}`,
-                    done: `Sammlung „${bundle}“ angelegt`,
+                    done: t("webKeys.sammlungAngelegt", { bundle }),
                     run: () => createBundle(bundle, names(fresh)),
                   },
                 ]
@@ -176,7 +180,9 @@ function Form({
               ? [
                   {
                     id: `import:${bundle ?? ""}:${names(fresh)}`,
-                    done: `${listNames(names(fresh))} gespeichert`,
+                    done: t("webKeys.savedKeys", {
+                      names: listNames(names(fresh), language),
+                    }),
                     run: () =>
                       op("key.import", { entries: entries(fresh), bundle }),
                   },
@@ -187,7 +193,9 @@ function Form({
               ? [
                   {
                     id: `replace:${names(replaced)}`,
-                    done: `${listNames(names(replaced))} ersetzt`,
+                    done: t("webKeys.replacedKeys", {
+                      names: listNames(names(replaced), language),
+                    }),
                     run: () =>
                       op("key.import", {
                         entries: entries(replaced),
@@ -199,11 +207,17 @@ function Form({
               : []),
           ],
           saved.current,
+          language,
         );
         pasted.current.clear();
         saved.current.clear();
         toast(
-          `${listNames([...fresh, ...replaced].map((e) => e.name))} gespeichert.`,
+          t("webKeys.savedKeysToast", {
+            names: listNames(
+              [...fresh, ...replaced].map((e) => e.name),
+              language,
+            ),
+          }),
         );
         await client.invalidateQueries({ queryKey: ["op"] });
         onDone(null, bundle === "personal" ? (personal?.name ?? "") : bundle);
@@ -211,14 +225,14 @@ function Form({
       }
       const key = normalizeName(name);
       const input = value.current;
-      if (!keyName.test(key))
-        throw new Error(
-          "Der Name braucht Großbuchstaben, Ziffern oder _, zum Beispiel SPEECH_API_KEY.",
-        );
-      if (!input?.value) throw new Error("Füg den Wert ein.");
+      if (!keyName.test(key)) throw new Error(t("webKeys.invalidKeyName"));
+      if (!input?.value) throw new Error(t("webKeys.missingValue"));
       if (holderOf)
         throw new Error(
-          `${key} gibt es schon in ${bundleLabel(holderOf)}. Öffne ihn dort, um den Wert zu wechseln.`,
+          t("webKeys.keyExistsElsewhere", {
+            key,
+            collection: bundleLabel(holderOf, language),
+          }),
         );
       const credential = input.value;
       await saveSteps(
@@ -227,23 +241,24 @@ function Form({
             ? [
                 {
                   id: `create:${bundle}`,
-                  done: `Sammlung „${bundle}“ angelegt`,
+                  done: t("webKeys.sammlungAngelegt", { bundle }),
                   run: () => createBundle(bundle, [key]),
                 },
               ]
             : []),
           {
             id: `set:${bundle ?? ""}:${key}`,
-            done: `${key} gespeichert`,
+            done: t("webKeys.savedKeys", { names: key }),
             // Straight from the masked field to the server, never into React state.
             run: () => op("key.set", { name: key, bundle, credential }),
           },
         ],
         saved.current,
+        language,
       );
       saved.current.clear();
       input.value = "";
-      toast(`${key} gespeichert.`);
+      toast(t("webKeys.savedKeysToast", { names: key }));
       await client.invalidateQueries({ queryKey: ["op"] });
       onDone(key, bundle === "personal" ? (personal?.name ?? "") : bundle);
     } catch (failure) {
@@ -267,10 +282,12 @@ function Form({
         <div className="flex flex-col gap-2">
           <p className="text-body text-text-2">
             {block.entries.length === 0
-              ? "Keine Werte gefunden."
+              ? t("webKeys.keineWerteGefunden")
               : block.entries.length === 1
-                ? "1 Name gefunden. Die Werte bleiben verdeckt."
-                : `${block.entries.length} Namen gefunden. Die Werte bleiben verdeckt.`}
+                ? t("webKeys.text1NameGefundenDie")
+                : t("webKeys.namenGefundenDieWerte", {
+                    length: block.entries.length,
+                  })}
           </p>
           {block.entries.length > 0 && (
             <ul className="well flex max-h-[40vh] flex-col overflow-y-auto rounded-[14px] px-3.5 py-1.5">
@@ -298,10 +315,14 @@ function Form({
                             )
                           }
                         />
-                        gibt es schon in {bundleLabel(at)} · Wert ersetzen
+                        {t("webKeys.gibtEsSchonIn", {
+                          bundleLabel: bundleLabel(at, language),
+                        })}
                       </label>
                     ) : (
-                      <span className="shrink-0 text-meta text-minze">neu</span>
+                      <span className="shrink-0 text-meta text-minze">
+                        {t("webKeys.neu")}
+                      </span>
                     )}
                   </li>
                 );
@@ -310,13 +331,16 @@ function Form({
           )}
           {block.empty.length > 0 && (
             <p className="text-meta text-text-3">
-              Ohne Wert übersprungen: {block.empty.join(", ")}.
+              {t("webKeys.ohneWertUebersprungen", {
+                join: block.empty.join(", "),
+              })}
             </p>
           )}
           {block.invalid.length > 0 && (
             <p className="text-meta text-text-3">
-              Übersprungen: {block.invalid.join(", ")}. Namen bestehen aus
-              Großbuchstaben, Ziffern und _.
+              {t("webKeys.uebersprungenNamenBestehenAus", {
+                join: block.invalid.join(", "),
+              })}
             </p>
           )}
           <Button
@@ -328,7 +352,7 @@ function Form({
               setBlock(null);
             }}
           >
-            Doch nur einen Schlüssel
+            {t("webKeys.dochNurEinenSchluessel")}
           </Button>
         </div>
       ) : (
@@ -338,7 +362,7 @@ function Form({
               htmlFor={`${ids}-name`}
               className="text-meta font-medium text-text-2"
             >
-              Name
+              {t("settings.name")}
             </label>
             <Input
               id={`${ids}-name`}
@@ -359,7 +383,10 @@ function Form({
             />
             {holderOf && (
               <span className="text-meta text-text-3">
-                {normalizeName(name)} gibt es schon in {bundleLabel(holderOf)}.
+                {t("webKeys.gibtEsSchonIn2", {
+                  normalizeName: normalizeName(name),
+                  bundleLabel: bundleLabel(holderOf, language),
+                })}
               </span>
             )}
           </div>
@@ -368,7 +395,7 @@ function Form({
               htmlFor={`${ids}-value`}
               className="text-meta font-medium text-text-2"
             >
-              Wert
+              {t("webKeys.wert")}
             </label>
             <Input
               id={`${ids}-value`}
@@ -377,7 +404,7 @@ function Form({
               autoComplete="new-password"
               spellCheck={false}
               maxLength={fieldLimits.credential}
-              placeholder="Wert einfügen"
+              placeholder={t("webKeys.wertEinfuegen")}
               onPaste={(event) => onPaste(event, "value")}
               onChange={(event) => {
                 setHasValue(!!event.target.value);
@@ -385,31 +412,33 @@ function Form({
               }}
               className="font-mono text-[14px] pointer-coarse:text-base"
             />
-            <span className="text-meta text-text-3">{storedNote}</span>
+            <span className="text-meta text-text-3">{t(storedNote)}</span>
           </div>
         </>
       )}
       <label className="flex flex-col gap-1.5">
-        <span className="text-meta font-medium text-text-2">Wo</span>
+        <span className="text-meta font-medium text-text-2">
+          {t("webKeys.wo")}
+        </span>
         <select
           className={cx(field, "select-field h-11")}
           value={target}
           onChange={(event) => setTarget(event.target.value)}
         >
-          <option value="">Nur für dich</option>
+          <option value="">{t("webKeys.nurFuerDich")}</option>
           {own.map((b) => (
             <option key={b.name} value={b.name}>
-              Sammlung {b.name}
+              {t("webKeys.sammlung")} {b.name}
             </option>
           ))}
-          <option value={NEW}>Neue Sammlung für das Team …</option>
+          <option value={NEW}>{t("webKeys.neueSammlungFuerDas")}</option>
         </select>
         <span className="text-meta text-text-3">
           {target === ""
-            ? "Nur du siehst ihn. Teilen kannst du ihn später."
+            ? t("webKeys.nurDuSiehstIhn")
             : target === NEW
-              ? "Eine Sammlung teilst du mit Personen, Rollen oder Gruppen."
-              : `Nutzen dürfen, wer Zugriff auf ${target} hat.`}
+              ? t("webKeys.eineSammlungTeilstDu")
+              : t("webKeys.nutzenDuerfenWerZugriff", { target })}
         </span>
       </label>
       {target === NEW && (
@@ -417,8 +446,8 @@ function Form({
           <Input
             value={fresh.name}
             maxLength={fieldLimits.slug}
-            placeholder="Name, z. B. Staging"
-            aria-label="Name der neuen Sammlung"
+            placeholder={t("webKeys.nameZBStaging")}
+            aria-label={t("webKeys.nameDerNeuenSammlung")}
             onChange={(event) =>
               setFresh((f) => ({ ...f, name: event.target.value }))
             }
@@ -427,8 +456,8 @@ function Form({
           <Input
             value={fresh.purpose}
             maxLength={fieldLimits.keyPurpose}
-            placeholder="Wofür, z. B. Sprach- und Suchtests"
-            aria-label="Wofür die Sammlung ist"
+            placeholder={t("webKeys.wofuerZBSprach")}
+            aria-label={t("webKeys.wofuerDieSammlungIst")}
             onChange={(event) =>
               setFresh((f) => ({ ...f, purpose: event.target.value }))
             }
@@ -440,12 +469,12 @@ function Form({
       <div className="flex justify-end">
         <Button type="submit" variant="primary" disabled={!ready || busy}>
           {block
-            ? `${
-                block.entries.filter(
+            ? t("webKeys.saveCount", {
+                count: block.entries.filter(
                   (e) => !holder(e.name) || replace.includes(e.name),
-                ).length
-              } speichern`
-            : "Speichern"}
+                ).length,
+              })
+            : t("settings.save")}
         </Button>
       </div>
     </form>

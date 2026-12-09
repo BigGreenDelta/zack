@@ -14,6 +14,7 @@ import {
   EventBus,
   type OpContext,
   provisionActor,
+  recordRequestFollowUp,
   schema,
 } from "../src/index.ts";
 import { personalName } from "../src/ops/key-bundles.ts";
@@ -255,6 +256,27 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
   });
   const first = asked.items[0].reviewId;
   if (!first) throw new Error("Missing first review");
+  const reply = "Which fixture needs this access?";
+  await recordRequestFollowUp(
+    { db: database.db, actor: member, via: "slack", now, bus },
+    first,
+    reply,
+  );
+  const followUp = await b("run.continue", { id: run.id, runner: run.runner });
+  expect(followUp.answer).toContain(reply);
+  expect((await b("key.status", { id: asked.id })).pending).toHaveLength(1);
+  const continuedTurn = {
+    ...turn,
+    turnLeaseId: followUp.turnLeaseId ?? undefined,
+  };
+  await b("run.heartbeat", { ...continuedTurn, launch: true });
+  await b("run.finish", {
+    ...continuedTurn,
+    outcome: "needs_input",
+    externalRef: "key-session",
+    waitingRequestId: asked.id,
+    evidence: "Waiting for key approval.",
+  });
   await m("request.answer", { id: first, verdict: "yes" });
   await expect(
     b("run.continue", { id: run.id, runner: run.runner }),

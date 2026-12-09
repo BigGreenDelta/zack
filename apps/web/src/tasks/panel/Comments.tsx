@@ -89,6 +89,15 @@ export function Suggestions({ task }: { task: TaskDetail }) {
                 {suggestion.patch.body || t("webTasks.clearDescription")}
               </p>
             )}
+            {suggestion.patch?.side && (
+              <p className="mt-1.5 text-meta text-text-2">
+                {t(
+                  suggestion.patch.side === "sales"
+                    ? "projectTaskSide.moveSales"
+                    : "projectTaskSide.moveProduct",
+                )}
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 size="sm"

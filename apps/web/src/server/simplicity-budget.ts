@@ -359,7 +359,7 @@ function pageTabs() {
       file !== "zeit.tsx" ||
       tabs.length !== 1 ||
       compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
-        "{visible.map(({id,label})=>({id,label}))}"
+        "{visible.map(({id,label})=>({id,label:t(label)}))}"
     )
       throw new Error(`Update the simplicity tab sources for ${file}.`);
     if (

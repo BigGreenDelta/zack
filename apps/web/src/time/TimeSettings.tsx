@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { type ComponentProps, useId, useState } from "react";
+import {
+  type Language,
+  type PlainKey,
+  type Translate,
+  useLanguage,
+  useT,
+} from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import type { Actor, Project } from "../tasks/model";
@@ -12,31 +19,30 @@ import { toast } from "../ui/Toast";
 import { useTimeSettings, useTimeWrite } from "./actions";
 import { ProjectBudgetBadge } from "./BudgetWarning";
 import {
-  decimal,
+  decimalInput,
   duration,
   localDate,
   money,
   type TimeSettings as Settings,
+  weekdayLabel,
 } from "./model";
 import { ReminderSettings } from "./Reminders";
 import { ChoiceField } from "./Report";
 import { CapacityBar, Quiet, TimeSection } from "./ui";
 
 type Client = OpOutput<"client.list">[number];
-const roundOptions: [string, string][] = [
-  ["0", "Exakt"],
-  ["6", "6 Minuten"],
-  ["15", "15 Minuten"],
+const roundOptions: [string, PlainKey][] = [
+  ["0", "webTime.exactRounding"],
+  ["6", "webTime.sixMinutes"],
+  ["15", "webTime.fifteenMinutes"],
 ];
-const days = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const euro = (value: number | null | undefined) =>
-  value == null ? "" : (value / 100).toFixed(2).replace(".", ",");
-function asCents(input: string) {
+const weekDays = [0, 1, 2, 3, 4, 5, 6];
+const euro = (value: number | null | undefined, language: Language) =>
+  value == null ? "" : decimalInput(value / 100, language);
+function asCents(input: string, t: Translate) {
   if (!input.trim()) return null;
   if (!/^\d+(?:[,.]\d{1,2})?$/.test(input.trim()))
-    throw new Error(
-      "Gib einen Stundensatz mit höchstens zwei Nachkommastellen ein.",
-    );
+    throw new Error(t("webTime.ratesTwoDecimals"));
   return Math.round(Number(input.replace(",", ".")) * 100);
 }
 function asRounding(value: string): 0 | 6 | 15 {
@@ -68,6 +74,7 @@ function NoteField({
 }
 
 export function TimeSettingsButton() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -76,15 +83,15 @@ export function TimeSettingsButton() {
         square
         variant="ghost"
         className="max-md:!size-11"
-        aria-label="Zeiteinstellungen"
-        title="Zeiteinstellungen"
+        aria-label={t("webTime.zeiteinstellungen")}
+        title={t("webTime.zeiteinstellungen")}
         icon={<IconSettings size={19} />}
         onClick={() => setOpen(true)}
       />
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title="Zeiteinstellungen"
+        title={t("webTime.zeiteinstellungen")}
         className="max-h-[86vh] overflow-y-auto sm:!w-[min(840px,calc(100vw-32px))]"
       >
         {open && <TimeSettings />}
@@ -94,6 +101,8 @@ export function TimeSettingsButton() {
 }
 
 function TimeSettings() {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const { config } = useTimeSettings();
   const { humans } = useActors();
@@ -110,7 +119,7 @@ function TimeSettings() {
   if (!config)
     return (
       <div className="p-5">
-        <Quiet>Einstellungen werden geladen …</Quiet>
+        <Quiet>{t("webTime.einstellungenWerdenGeladen")}</Quiet>
       </div>
     );
   if (!owner)
@@ -118,31 +127,41 @@ function TimeSettings() {
       <div className="space-y-3 p-5 text-body">
         <dl className="grid gap-3 sm:grid-cols-2">
           <div>
-            <dt className="text-meta text-text-3">Kapazität pro Arbeitstag</dt>
+            <dt className="text-meta text-text-3">
+              {t("webTime.kapazitaetProArbeitstag")}
+            </dt>
             <dd className="font-mono">
               {duration(
                 (me.dailyCapacityMinutes ?? config.dailyCapacityMinutes) * 60,
               )}{" "}
-              Std.
+              {t("webTime.std9")}
             </dd>
           </div>
           <div>
-            <dt className="text-meta text-text-3">Arbeitstage</dt>
-            <dd>{config.workdays.map((day) => days[day - 1]).join(", ")}</dd>
+            <dt className="text-meta text-text-3">
+              {t("webTime.arbeitstage")}
+            </dt>
+            <dd>
+              {config.workdays
+                .map((day) => weekdayLabel(day - 1, language))
+                .join(", ")}
+            </dd>
           </div>
           <div>
-            <dt className="text-meta text-text-3">Zeitzone</dt>
+            <dt className="text-meta text-text-3">{t("webTime.zeitzone")}</dt>
             <dd>{config.timezone}</dd>
           </div>
           <div>
-            <dt className="text-meta text-text-3">Pflichtfelder</dt>
+            <dt className="text-meta text-text-3">
+              {t("webTime.pflichtfelder")}
+            </dt>
             <dd>
               {[
-                config.requireProject ? "Projekt" : "",
-                config.requireDescription ? "Beschreibung" : "",
+                config.requireProject ? t("labels.fieldProject") : "",
+                config.requireDescription ? t("errors.fieldTimelineBody") : "",
               ]
                 .filter(Boolean)
-                .join(", ") || "Keine"}
+                .join(", ") || t("webTime.keine")}
             </dd>
           </div>
         </dl>
@@ -151,12 +170,12 @@ function TimeSettings() {
     );
   return (
     <div className="space-y-4 p-5">
-      <TimeSection title="Arbeitsbereich">
+      <TimeSection title={t("webTime.arbeitsbereich")}>
         <Workspace config={config} />
       </TimeSection>
       <ReminderSettings />
       <TimeSection
-        title="Kunden"
+        title={t("webTime.kunden")}
         action={
           <Button
             variant="ghost"
@@ -164,7 +183,7 @@ function TimeSettings() {
             icon={<IconPlus size={14} />}
             onClick={() => setClient("new")}
           >
-            Kunde hinzufügen
+            {t("webTime.kundeHinzufuegen")}
           </Button>
         }
       >
@@ -186,7 +205,9 @@ function TimeSettings() {
                     {row.name}
                   </span>
                   {row.archivedAt && (
-                    <span className="text-[12px] text-text-3">Archiviert</span>
+                    <span className="text-[12px] text-text-3">
+                      {t("webTime.archiviert")}
+                    </span>
                   )}
                 </div>
                 <Button
@@ -194,28 +215,28 @@ function TimeSettings() {
                   variant="ghost"
                   onClick={() => setClient(row)}
                 >
-                  Bearbeiten
+                  {t("webTime.bearbeiten")}
                 </Button>
               </div>
             ))}
-            {!clients.length && <Quiet>Noch keine Kunden.</Quiet>}
+            {!clients.length && <Quiet>{t("webTime.nochKeineKunden")}</Quiet>}
           </div>
         )}
       </TimeSection>
-      <TimeSection title="Stundensätze und Kapazität">
+      <TimeSection title={t("webTime.stundensaetzeUndKapazitaet")}>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <ChoiceField
-              label="Person"
+              label={t("webTime.person")}
               value={person}
               onChange={setPerson}
               options={[
-                ["", "Person wählen"],
+                ["", t("webTime.choosePerson")],
                 ...humans.map((row): [string, string] => [
                   row.handle,
                   row.signedIn
                     ? row.name
-                    : `${row.name} · noch nicht angemeldet`,
+                    : `${row.name} ${t("webTime.notSignedInSuffix")}`,
                 ]),
               ]}
             />
@@ -229,11 +250,11 @@ function TimeSettings() {
           </div>
           <div className="space-y-2">
             <ChoiceField
-              label="Projekt"
+              label={t("labels.fieldProject")}
               value={project}
               onChange={setProject}
               options={[
-                ["", "Projekt wählen"],
+                ["", t("webTime.projektWaehlen")],
                 ...projects.list.map((row): [string, string] => [
                   row.slug,
                   row.name,
@@ -248,7 +269,9 @@ function TimeSettings() {
   );
 }
 function Workspace({ config }: { config: Settings }) {
-  const [rate, setRate] = useState(euro(config.defaultRateCents));
+  const language = useLanguage();
+  const t = useT();
+  const [rate, setRate] = useState(euro(config.defaultRateCents, language));
   const [capacity, setCapacity] = useState(String(config.dailyCapacityMinutes));
   const [workdays, setWorkdays] = useState(config.workdays);
   const [round, setRound] = useState(String(config.roundingMinutes));
@@ -275,7 +298,7 @@ function Workspace({ config }: { config: Settings }) {
               "time.settings_update",
               {
                 currency,
-                defaultRateCents: asCents(rate),
+                defaultRateCents: asCents(rate, t),
                 dailyCapacityMinutes: Number(capacity),
                 workdays,
                 roundingMinutes: asRounding(round),
@@ -286,7 +309,7 @@ function Workspace({ config }: { config: Settings }) {
                 companyName: company.trim() || null,
                 companyAddress: address.trim() || null,
               },
-              "Zeiteinstellungen gespeichert",
+              t("webTime.timeSettingsSaved"),
             );
           } catch (error) {
             setError(errorText(error));
@@ -296,13 +319,13 @@ function Workspace({ config }: { config: Settings }) {
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField
-          label={`Standardstundensatz (${currency})`}
+          label={t("webTime.standardstundensatz", { currency })}
           value={rate}
           inputMode="decimal"
           onChange={(event) => setRate(event.target.value)}
         />
         <TextField
-          label="Währung"
+          label={t("webTime.waehrung")}
           required
           value={currency}
           pattern="[A-Z]{3}"
@@ -310,7 +333,7 @@ function Workspace({ config }: { config: Settings }) {
           onChange={(event) => setCurrency(event.target.value.toUpperCase())}
         />
         <TextField
-          label="Kapazität pro Arbeitstag in Minuten"
+          label={t("webTime.capacityPerWorkdayMinutes")}
           required
           type="number"
           min={0}
@@ -319,32 +342,34 @@ function Workspace({ config }: { config: Settings }) {
           onChange={(event) => setCapacity(event.target.value)}
         />
         <TextField
-          label="Zeiten sperren bis"
+          label={t("webTime.zeitenSperrenBis")}
           type="date"
           value={locked}
           onChange={(event) => setLocked(event.target.value)}
         />
         <ChoiceField
-          label="Rundung"
+          label={t("webTime.rundung")}
           value={round}
           onChange={setRound}
-          options={roundOptions}
+          options={roundOptions.map(([value, key]) => [value, t(key)])}
         />
         <ChoiceField
-          label="Rundungsart"
+          label={t("webTime.rundungsart")}
           value={mode}
           onChange={(value) => setMode(value === "nearest" ? "nearest" : "up")}
           options={[
-            ["up", "Aufrunden"],
-            ["nearest", "Zum nächsten Schritt"],
+            ["up", t("webTime.roundUp")],
+            ["nearest", t("webTime.roundNearest")],
           ]}
         />
       </div>
       <fieldset>
-        <legend className="text-meta text-text-2">Arbeitstage</legend>
+        <legend className="text-meta text-text-2">
+          {t("webTime.arbeitstage")}
+        </legend>
         <div className="flex flex-wrap gap-x-3">
-          {days.map((day, index) => (
-            <label key={day} className="time-toggle">
+          {weekDays.map((index) => (
+            <label key={index} className="time-toggle">
               <input
                 type="checkbox"
                 checked={workdays.includes(index + 1)}
@@ -356,7 +381,7 @@ function Workspace({ config }: { config: Settings }) {
                   )
                 }
               />{" "}
-              {day}
+              {weekdayLabel(index, language)}
             </label>
           ))}
         </div>
@@ -368,7 +393,7 @@ function Workspace({ config }: { config: Settings }) {
             checked={requireProject}
             onChange={(event) => setRequireProject(event.target.checked)}
           />{" "}
-          Projekt erforderlich
+          {t("webTime.projektErforderlich")}
         </label>
         <label className="time-toggle">
           <input
@@ -376,30 +401,31 @@ function Workspace({ config }: { config: Settings }) {
             checked={needDescription}
             onChange={(event) => setNeedDescription(event.target.checked)}
           />{" "}
-          Beschreibung erforderlich
+          {t("webTime.beschreibungErforderlich")}
         </label>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField
-          label="Firma auf dem Leistungsnachweis"
+          label={t("webTime.firmaAufDemLeistungsnachweis")}
           value={company}
           onChange={(event) => setCompany(event.target.value)}
         />
         <NoteField
-          label="Firmenadresse"
+          label={t("webTime.firmenadresse")}
           value={address}
           onChange={(event) => setAddress(event.target.value)}
         />
       </div>
       <FieldMessage>{error}</FieldMessage>
       <Button variant="primary" type="submit" disabled={busy}>
-        Einstellungen speichern
+        {t("webTime.einstellungenSpeichern")}
       </Button>
     </form>
   );
 }
 
 function ClientForm({ client, close }: { client?: Client; close: () => void }) {
+  const t = useT();
   const [name, setName] = useState(client?.name ?? "");
   const [address, setAddress] = useState(client?.address ?? "");
   const [rounding, setRounding] = useState(
@@ -422,9 +448,9 @@ function ClientForm({ client, close }: { client?: Client; close: () => void }) {
             ? write(
                 "client.update",
                 { ...input, client: client.id },
-                "Kunde aktualisiert",
+                t("webTime.clientUpdated"),
               )
-            : write("client.create", input, "Kunde hinzugefügt")
+            : write("client.create", input, t("webTime.clientCreated"))
         )
           .then(close)
           .catch((error) => setError(errorText(error)));
@@ -432,30 +458,30 @@ function ClientForm({ client, close }: { client?: Client; close: () => void }) {
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField
-          label="Name"
+          label={t("settings.name")}
           value={name}
           required
           onChange={(event) => setName(event.target.value)}
         />
         <ChoiceField
-          label="Rundung"
+          label={t("webTime.rundung")}
           value={rounding}
           onChange={setRounding}
-          options={[["", "Arbeitsbereich verwenden"], ...roundOptions]}
+          options={[["", t("webTime.useWorkspace")], ...roundOptions]}
         />
       </div>
       <NoteField
-        label="Rechnungsadresse"
+        label={t("webTime.rechnungsadresse")}
         value={address}
         onChange={(event) => setAddress(event.target.value)}
       />
       <FieldMessage>{error}</FieldMessage>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" variant="primary" disabled={busy}>
-          Kunde speichern
+          {t("webTime.kundeSpeichern")}
         </Button>
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webTime.abbrechen")}
         </Button>
         {client && (
           <Button
@@ -466,14 +492,16 @@ function ClientForm({ client, close }: { client?: Client; close: () => void }) {
                 "client.archive",
                 { client: client.id, archived: !client.archivedAt },
                 client.archivedAt
-                  ? "Kunde wiederhergestellt"
-                  : "Kunde archiviert",
+                  ? t("webTime.clientRestored")
+                  : t("webTime.clientArchived"),
               )
                 .then(close)
                 .catch((error) => setError(errorText(error)));
             }}
           >
-            {client.archivedAt ? "Wiederherstellen" : "Archivieren"}
+            {client.archivedAt
+              ? t("webTime.wiederherstellen")
+              : t("webTime.archivieren")}
           </Button>
         )}
       </div>
@@ -488,8 +516,10 @@ function PersonSettings({
   person: Actor;
   currency: string;
 }) {
-  const [rate, setRate] = useState(euro(person.hourlyRateCents));
-  const [cost, setCost] = useState(euro(person.costRateCents));
+  const language = useLanguage();
+  const t = useT();
+  const [rate, setRate] = useState(euro(person.hourlyRateCents, language));
+  const [cost, setCost] = useState(euro(person.costRateCents, language));
   const [capacity, setCapacity] = useState(
     person.dailyCapacityMinutes?.toString() ?? "",
   );
@@ -505,11 +535,11 @@ function PersonSettings({
               "actor.update",
               {
                 handle: person.handle,
-                hourlyRateCents: asCents(rate),
-                costRateCents: asCents(cost),
+                hourlyRateCents: asCents(rate, t),
+                costRateCents: asCents(cost, t),
                 dailyCapacityMinutes: capacity ? Number(capacity) : null,
               },
-              "Person aktualisiert",
+              t("webTime.personUpdated"),
             );
           } catch (error) {
             toast.error(errorText(error));
@@ -518,20 +548,20 @@ function PersonSettings({
       }}
     >
       <TextField
-        label={`Stundensatz (${currency})`}
+        label={t("webTime.stundensatz", { currency })}
         value={rate}
         inputMode="decimal"
         onChange={(event) => setRate(event.target.value)}
       />
       <TextField
-        label={`Interne Kosten pro Stunde (${currency})`}
+        label={t("webTime.interneKostenProStunde", { currency })}
         value={cost}
         inputMode="decimal"
         onChange={(event) => setCost(event.target.value)}
       />
       <TextField
-        label="Kapazität in Minuten"
-        placeholder="Arbeitsbereich"
+        label={t("webTime.kapazitaetInMinuten")}
+        placeholder={t("webTime.arbeitsbereich")}
         type="number"
         min={0}
         max={1440}
@@ -539,7 +569,7 @@ function PersonSettings({
         onChange={(event) => setCapacity(event.target.value)}
       />
       <Button type="submit" variant="secondary" disabled={busy}>
-        Person speichern
+        {t("webTime.personSpeichern")}
       </Button>
     </form>
   );
@@ -552,6 +582,8 @@ export function ProjectForm({
   project: Project;
   onDone?: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const { config } = useTimeSettings();
   const owner = me.role === "owner";
@@ -559,9 +591,11 @@ export function ProjectForm({
     useQuery(opQuery("client.list", { archived: true })).data ?? [];
   const [client, setClient] = useState(project.clientId ?? "");
   const [billable, setBillable] = useState(project.billable);
-  const [rate, setRate] = useState(euro(project.hourlyRateCents));
+  const [rate, setRate] = useState(euro(project.hourlyRateCents, language));
   const [budget, setBudget] = useState(
-    project.budgetMinutes == null ? "" : decimal(project.budgetMinutes * 60),
+    project.budgetMinutes == null
+      ? ""
+      : decimalInput(project.budgetMinutes / 60, language),
   );
   const [error, setError] = useState("");
   const { write, busy } = useTimeWrite();
@@ -575,17 +609,17 @@ export function ProjectForm({
             setError("");
             const hours = budget.trim().replace(",", ".");
             if (hours && !/^\d+(?:\.\d+)?$/.test(hours))
-              throw new Error("Gib das Budget in Stunden ein.");
+              throw new Error(t("webTime.budgetInHours"));
             await write(
               "project.update",
               {
                 slug: project.slug,
                 client: client || null,
                 billable,
-                hourlyRateCents: owner ? asCents(rate) : undefined,
+                hourlyRateCents: owner ? asCents(rate, t) : undefined,
                 budgetMinutes: hours ? Math.round(Number(hours) * 60) : null,
               },
-              "Projektzeit aktualisiert",
+              t("webTime.projectTimeUpdated"),
             );
             onDone?.();
           } catch (error) {
@@ -595,24 +629,26 @@ export function ProjectForm({
       }}
     >
       <ChoiceField
-        label="Kunde"
+        label={t("webTime.kunde")}
         value={client}
         onChange={setClient}
         options={[
-          ["", "Kein Kunde"],
+          ["", t("webTime.noClient")],
           ...clients.map((row): [string, string] => [row.id, row.name]),
         ]}
       />
       {owner && (
         <TextField
-          label={`Stundensatz (${config?.currency ?? "EUR"})`}
+          label={t("webTime.stundensatz2", {
+            value: config?.currency ?? "EUR",
+          })}
           value={rate}
           inputMode="decimal"
           onChange={(event) => setRate(event.target.value)}
         />
       )}
       <TextField
-        label="Zeitbudget in Stunden"
+        label={t("webTime.zeitbudgetInStunden")}
         value={budget}
         inputMode="decimal"
         onChange={(event) => setBudget(event.target.value)}
@@ -623,17 +659,19 @@ export function ProjectForm({
           checked={billable}
           onChange={(event) => setBillable(event.target.checked)}
         />{" "}
-        Neue Einträge sind abrechenbar
+        {t("webTime.neueEintraegeSindAbrechenbar")}
       </label>
       <FieldMessage>{error}</FieldMessage>
       <Button type="submit" variant="secondary" disabled={busy}>
-        Projekt speichern
+        {t("webTime.projektSpeichern")}
       </Button>
     </form>
   );
 }
 
 export function ProjectTime({ project }: { project: Project }) {
+  const language = useLanguage();
+  const t = useT();
   const { zone } = useTimeSettings();
   const [open, setOpen] = useState(false);
   const time = useQuery(
@@ -648,7 +686,7 @@ export function ProjectTime({ project }: { project: Project }) {
   return (
     <div className="mt-3">
       <TimeSection
-        title="Projektzeit"
+        title={t("webTime.projektzeit")}
         action={
           <Button
             size="sm"
@@ -656,20 +694,22 @@ export function ProjectTime({ project }: { project: Project }) {
             icon={<IconSettings size={14} />}
             onClick={() => setOpen(true)}
           >
-            Zeiteinstellungen
+            {t("webTime.zeiteinstellungen")}
           </Button>
         }
       >
         <div className="flex flex-wrap justify-between gap-2 text-meta">
           <span className="font-mono text-text">
-            {duration(time?.totals.seconds)} Std.
+            {t("webTime.std8", { duration: duration(time?.totals.seconds) })}
             {project.budgetMinutes != null
-              ? ` / ${duration(project.budgetMinutes * 60)} Std.`
+              ? t("webTime.std10", {
+                  duration: duration(project.budgetMinutes * 60),
+                })
               : ""}
           </span>
           {time?.totals.amountCents !== undefined && (
             <span className="font-mono text-text">
-              {money(time.totals.amountCents, time.totals.currency)}
+              {money(time.totals.amountCents, time.totals.currency, language)}
             </span>
           )}
         </div>
@@ -689,7 +729,7 @@ export function ProjectTime({ project }: { project: Project }) {
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title="Zeiteinstellungen des Projekts"
+        title={t("webTime.zeiteinstellungenDesProjekts")}
       >
         {open && (
           <div className="p-5">

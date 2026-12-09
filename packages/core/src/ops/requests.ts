@@ -17,7 +17,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { outcomeData } from "../agent-signals.ts";
+import {
+  outcomeData,
+  unreadRequestFollowUps,
+  wakeTaskSession,
+} from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -28,6 +32,7 @@ import {
 import {
   actor,
   agentRun,
+  agentSignal,
   apiToken,
   inboxItem,
   request,
@@ -856,6 +861,16 @@ const answer = defineOp({
       (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
     )
       forbidden("Only the addressed person can answer this question.");
+    if (
+      !reply &&
+      !credential &&
+      !verdict &&
+      !selections &&
+      ctx.via === "slack" &&
+      ctx.slackAnswerText
+    ) {
+      reply = ctx.slackAnswerText;
+    }
     if (row.handoff?.returnedAt && !row.targetId)
       conflict("This handoff was returned. Reoffer it as a new request.");
     if (tookOverHandoff(ctx, row)) {
@@ -979,6 +994,10 @@ const answer = defineOp({
       selections: keySelection ?? selections,
       fallbackAt: state(row, ctx.now) === "fallback" ? row.deadline : null,
       answer: text,
+      answerText:
+        ctx.via === "slack" && ctx.slackAnswerText !== undefined
+          ? requestText(ctx.slackAnswerText)
+          : undefined,
       answeredAt: ctx.now.toISOString(),
     });
     if (review && keySelection)
@@ -1089,6 +1108,11 @@ export async function queueRequestOutcome(ctx: RunContext, row: Request) {
     )
     .limit(1);
   if (!run) return;
+  if (
+    !batch &&
+    (await wakeTaskSession(ctx.db, run, ctx.now, { followUpsOnly: true }))
+  )
+    return;
   if (batch && !(await isAreaOn(ctx.db, "keys"))) return;
   const keys =
     batch &&
@@ -1115,7 +1139,15 @@ async function persistFallback(ctx: RunContext, row: Request) {
   return settled;
 }
 
-async function settleWaitDeadline(ctx: RunContext, id: string) {
+type RequestWaitRow = ReturnType<typeof presentation> & {
+  followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
+  followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
+};
+
+async function settleWaitDeadline(
+  ctx: RunContext,
+  id: string,
+): Promise<RequestWaitRow> {
   if (ctx.readonly)
     forbidden("Use a writable connection to settle this request deadline.");
   const { result, events } = await writeTransaction(ctx.db, async (db) => {
@@ -1153,6 +1185,53 @@ async function settleWaitDeadline(ctx: RunContext, id: string) {
   return result;
 }
 
+/** Records a question back from the addressed person inside the delivery transaction. */
+export async function recordRequestFollowUp(
+  ctx: OpContext,
+  id: string,
+  question: string,
+) {
+  const row = await requestById(ctx, id, true);
+  if (
+    ctx.actor.kind !== "human" ||
+    (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
+  )
+    forbidden("Only the addressed person can follow up on this request.");
+  if (row.answeredAt) conflict("This request already has an answer.");
+  const text = requestText(
+    z
+      .string()
+      .max(40_000)
+      .refine((value) => !!value.trim())
+      .parse(question),
+  );
+  await ctx.db.insert(agentSignal).values({
+    agentId: row.requesterId,
+    taskId: row.taskId,
+    requestId: row.id,
+    kind: "request_follow_up",
+    actorId: ctx.actor.id,
+    message: text,
+  });
+  const run =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: eq(agentRun.id, row.runId),
+    }));
+  if (run) await wakeTaskSession(ctx.db, run, ctx.now);
+  ctx.deferred?.push(() =>
+    ctx.bus?.publish([
+      {
+        entity: "request",
+        id: row.id,
+        op: "request.follow_up",
+        actorId: ctx.actor.id,
+        audience: [ctx.actor.id, row.requesterId],
+      },
+    ]),
+  );
+}
+
 const wait = defineOp({
   name: "request.wait",
   kind: "read",
@@ -1165,13 +1244,13 @@ const wait = defineOp({
   }),
   async handler(ctx, { id, since, seconds = 12 }) {
     if (!id) return waitForAgentEvents(ctx, since ?? 0, seconds);
-    if (since !== undefined)
-      validation("Choose a request id or an event cursor.");
     const now = () => ctx.clock?.() ?? ctx.now;
     const readKeyRequest = () =>
       keyRequesterStatus(ctx.db, id, ctx.actor.id, now());
     const keys = await readKeyRequest();
     if (keys) {
+      if (since !== undefined)
+        validation("A key batch does not take a follow-up cursor.");
       if (!(await isAreaOn(ctx.db, "keys"))) throw areaDisabled("keys");
       const related = new Set<string>();
       return waitForUpdate(
@@ -1194,21 +1273,41 @@ const wait = defineOp({
       ctx,
       seconds,
       (event) => event.entity === "request" && event.id === id,
-      async () => {
+      async (): Promise<RequestWaitRow> => {
         const row = await requestById(ctx, id);
         if (row.requesterId !== ctx.actor.id)
           forbidden("Only the requester can wait for this answer.");
-        return presentation(row, ctx.clock?.() ?? ctx.now);
+        const current: RequestWaitRow = presentation(row, now());
+        const followUps = await unreadRequestFollowUps(
+          ctx.db,
+          ctx.actor.id,
+          id,
+          since ?? 0,
+        );
+        if (followUps.length) {
+          current.followUp = followUps[0];
+          current.followUps = followUps;
+        }
+        return current;
       },
       (row) =>
-        row.state === "pending" && row.status !== "rejected"
+        row.state === "pending" &&
+        row.status !== "rejected" &&
+        row.status !== "canceled" &&
+        !row.followUp
           ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
           : 0,
     );
     if (result.state === "fallback" && !result.fallbackAt) {
       const settled = await settleWaitDeadline(ctx, id);
       await ctx.revalidate?.();
-      return settled;
+      return {
+        ...settled,
+        ...(result.followUps && {
+          followUp: result.followUp,
+          followUps: result.followUps,
+        }),
+      };
     }
     return result;
   },

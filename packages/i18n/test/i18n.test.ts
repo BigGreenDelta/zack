@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractRust } from "../scripts/extract-rust.ts";
 import { extractWeb } from "../scripts/extract-web.ts";
@@ -32,6 +34,29 @@ describe("the catalogue", () => {
     expect(() => t("en", "login.titel")).not.toThrow();
     // @ts-expect-error a variable that the message does not have does not compile
     t("en", "settings.signedInAs", { nickname: "robin" });
+  });
+
+  it("keeps serverPlaybooks as the sole catalogue for built-in playbook German strings", () => {
+    const dir = resolve(import.meta.dirname, "../messages");
+    const serverPlaybooks = JSON.parse(
+      readFileSync(resolve(dir, "serverPlaybooks.json"), "utf8"),
+    ) as Record<string, { en: string; de: string }>;
+    const playbookGerman = new Set(
+      Object.entries(serverPlaybooks)
+        .filter(([key]) => key !== "serverPlaybooks.defaultExperimentTitle")
+        .map(([, value]) => value.de),
+    );
+    const duplicates: string[] = [];
+    for (const file of readdirSync(dir).sort()) {
+      if (file === "serverPlaybooks.json" || !file.endsWith(".json")) continue;
+      const entries = JSON.parse(
+        readFileSync(resolve(dir, file), "utf8"),
+      ) as Record<string, { en: string; de: string }>;
+      for (const [key, value] of Object.entries(entries)) {
+        if (playbookGerman.has(value.de)) duplicates.push(`${file}:${key}`);
+      }
+    }
+    expect(duplicates).toEqual([]);
   });
 });
 
@@ -80,6 +105,16 @@ describe("message syntax", () => {
       /must start with "demo\."/,
     );
     expect(() => compile({ demo: { "demo.a": {} } })).toThrow(/no text/);
+  });
+
+  it("rejects collisions with Rust's explicit-language function in either key order", () => {
+    const entry = { en: "Title", de: "Titel" };
+    expect(() =>
+      compile({ demo: { "demo.title": entry, "demo.titleIn": entry } }),
+    ).toThrow(/Rust name clashes/);
+    expect(() =>
+      compile({ demo: { "demo.titleIn": entry, "demo.title": entry } }),
+    ).toThrow(/Rust name clashes/);
   });
 
   it("writes the decoded text, not the catalogue's escapes, in both languages", () => {
@@ -237,6 +272,17 @@ toast.error("Das ging schief.");
     expect(
       extractWeb("demo.tsx", source).map((finding) => finding.message),
     ).toEqual(["Hello there"]);
+  });
+
+  it("finds fragments composed in toast and undo messages", () => {
+    const source = [
+      `toast(ok ? t("saved") : \`\${name} gespeichert.\`);`,
+      'offerUndo(t("item") + " entfernt", undo);',
+      `toast(\`\${name} · \${day}\`);`,
+    ].join("\n");
+    expect(
+      extractWeb("demo.tsx", source).map((finding) => finding.message),
+    ).toEqual(["{name} gespeichert.", "{t} entfernt"]);
   });
 
   it("finds Rust strings that are words, not ids or tests", () => {

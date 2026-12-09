@@ -1,4 +1,5 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { resolveLanguage } from "@zack/i18n";
 import { useMemo } from "react";
 import { usePileCount } from "../inbox/registry";
 import { opQuery } from "../lib/api";
@@ -15,6 +16,10 @@ export const shellQueries = {
 
 export function useMe() {
   return useSuspenseQuery(shellQueries.me).data;
+}
+
+export function useWorkspaceLanguage() {
+  return resolveLanguage({ workspace: useMe().workspaceLanguage });
 }
 
 export function useActors() {

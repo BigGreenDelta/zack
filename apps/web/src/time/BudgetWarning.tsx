@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { type Translate, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import type { Project } from "../tasks/model";
@@ -7,18 +8,19 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { useTimeSettings, useTimeWrite } from "./actions";
-import { decimal, money } from "./model";
+import { decimalInput, money } from "./model";
 
-const monthNameFormat = new Intl.DateTimeFormat("de-DE", {
-  month: "long",
-  timeZone: "UTC",
-});
-
-function monthLabel(period: string) {
-  if (period === "total") return "Gesamt";
+function monthLabel(
+  period: string,
+  t: Translate,
+  date: ReturnType<typeof useFormat>["date"],
+) {
+  if (period === "total") return t("webTime.gesamt");
   const parsed = Date.parse(`${period}-01T00:00:00Z`);
   if (!Number.isFinite(parsed)) return period;
-  return `im ${monthNameFormat.format(new Date(parsed))}`;
+  return t("webTime.inMonth", {
+    month: date(parsed, { month: "long", timeZone: "UTC" }),
+  });
 }
 
 function _statusBarColor(status: "ok" | "warn75" | "warn90" | "over100") {
@@ -27,17 +29,18 @@ function _statusBarColor(status: "ok" | "warn75" | "warn90" | "over100") {
   return "bg-strom";
 }
 
-function parseCents(raw: string) {
+function parseCents(raw: string, t: Translate) {
   if (!raw.trim()) return null;
   if (!/^\d+(?:[,.]\d{1,2})?$/.test(raw.trim())) {
-    throw new Error(
-      "Gib einen Betrag mit höchstens zwei Nachkommastellen ein.",
-    );
+    throw new Error(t("webTime.amountTwoDecimals"));
   }
   return Math.round(Number(raw.replace(",", ".")) * 100);
 }
 
 export function ProjectBudgetBadge({ project }: { project: Project }) {
+  const language = useLanguage();
+  const t = useT();
+  const { date } = useFormat();
   const me = useMe();
   const [open, setOpen] = useState(false);
   const query = useQuery(opQuery("time.budgets", { project: project.slug }));
@@ -51,10 +54,15 @@ export function ProjectBudgetBadge({ project }: { project: Project }) {
           {hasBudget && item ? (
             <>
               {item.monthly
-                ? `Monatsbudget (${monthLabel(item.period)})`
-                : "Gesamtbudget"}
+                ? t("webTime.monatsbudget", {
+                    monthLabel: monthLabel(item.period, t, date),
+                  })
+                : t("webTime.gesamtbudget")}
               {item.budgetCents != null && item.usedCents != null
-                ? ` · ${money(item.usedCents, item.currency)} von ${money(item.budgetCents, item.currency)}`
+                ? t("webTime.von2", {
+                    money: money(item.usedCents, item.currency, language),
+                    money2: money(item.budgetCents, item.currency, language),
+                  })
                 : ""}
               {item.hoursPercent != null
                 ? ` · ${Math.round(item.hoursPercent)} %`
@@ -63,19 +71,19 @@ export function ProjectBudgetBadge({ project }: { project: Project }) {
                   : ""}
             </>
           ) : (
-            "Kein Geld- oder Monatsbudget"
+            t("webTime.keinGeldOderMonatsbudget")
           )}
         </span>
         {me.role === "owner" && (
           <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-            Budget bearbeiten
+            {t("webTime.budgetBearbeiten")}
           </Button>
         )}
       </div>
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title={`Budget · ${project.name}`}
+        title={t("webTime.budget", { name: project.name })}
       >
         {open && (
           <BudgetEditor project={project} onDone={() => setOpen(false)} />
@@ -92,15 +100,19 @@ function BudgetEditor({
   project: Project;
   onDone: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const { config } = useTimeSettings();
   const currency = config?.currency ?? "EUR";
   const [hours, setHours] = useState(
-    project.budgetMinutes == null ? "" : decimal(project.budgetMinutes * 60),
+    project.budgetMinutes == null
+      ? ""
+      : decimalInput(project.budgetMinutes / 60, language),
   );
   const [amount, setAmount] = useState(
     project.budgetCents == null
       ? ""
-      : (project.budgetCents / 100).toFixed(2).replace(".", ","),
+      : decimalInput(project.budgetCents / 100, language),
   );
   const [monthly, setMonthly] = useState(project.budgetMonthly);
   const [error, setError] = useState("");
@@ -114,7 +126,7 @@ function BudgetEditor({
     try {
       const cleanHours = hours.trim().replace(",", ".");
       if (cleanHours && !/^\d+(?:\.\d+)?$/.test(cleanHours)) {
-        throw new Error("Gib das Stundenbudget als Zahl ein.");
+        throw new Error(t("webTime.hoursBudgetNumber"));
       }
       await write(
         "project.update",
@@ -123,10 +135,10 @@ function BudgetEditor({
           budgetMinutes: cleanHours
             ? Math.round(Number(cleanHours) * 60)
             : null,
-          budgetCents: parseCents(amount),
+          budgetCents: parseCents(amount, t),
           budgetMonthly: monthly,
         },
-        "Projektbudget gespeichert",
+        t("webTime.projektbudgetGespeichert"),
       );
       onDone();
     } catch (err) {
@@ -137,21 +149,21 @@ function BudgetEditor({
   return (
     <form className="space-y-3 p-5" onSubmit={(event) => void submit(event)}>
       <label htmlFor={idHours} className="time-field">
-        Stundenbudget (Std.)
+        {t("webTime.stundenbudgetStd")}
         <Input
           id={idHours}
           inputMode="decimal"
-          placeholder="z. B. 40"
+          placeholder={t("webTime.budgetHoursExample")}
           value={hours}
           onChange={(event) => setHours(event.target.value)}
         />
       </label>
       <label htmlFor={idAmount} className="time-field">
-        Geldbudget ({currency})
+        {t("webTime.geldbudget", { currency })}
         <Input
           id={idAmount}
           inputMode="decimal"
-          placeholder="z. B. 4000,00"
+          placeholder={t("webTime.budgetAmountExample")}
           value={amount}
           onChange={(event) => setAmount(event.target.value)}
         />
@@ -162,18 +174,18 @@ function BudgetEditor({
           checked={monthly}
           onChange={(event) => setMonthly(event.target.checked)}
         />{" "}
-        Monatlich zurücksetzen (Retainer)
+        {t("webTime.monatlichZuruecksetzenRetainer")}
       </label>
       <p className="text-[12px] text-text-3">
-        Warnungen gehen einmalig bei 75 %, 90 % und 100 % an den Inhaber.
+        {t("webTime.warnungenGehenEinmaligBei")}
       </p>
       <FieldMessage>{error}</FieldMessage>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" variant="primary" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
         <Button type="button" variant="ghost" onClick={onDone}>
-          Abbrechen
+          {t("webTime.abbrechen")}
         </Button>
       </div>
     </form>

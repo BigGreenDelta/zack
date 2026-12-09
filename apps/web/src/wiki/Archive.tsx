@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
@@ -48,6 +49,8 @@ export function useArchived() {
 
 /** "Archiv (n)" at the end of the page tree, opening the list. */
 export function ArchiveLink({ count }: { count: number }) {
+  const language = useLanguage();
+  const t = useT();
   const entries = useArchived();
   const [open, setOpen] = useState(false);
   const { bySlug } = useProjects();
@@ -61,9 +64,9 @@ export function ArchiveLink({ count }: { count: number }) {
         className="press flex h-8 items-center gap-1.5 rounded-full px-2.5 text-meta font-medium text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
       >
         <IconArchive size={14} />
-        Archiv ({count})
+        {t("webWiki.archiv", { count })}
       </button>
-      <Dialog open={open} onOpenChange={setOpen} title="Archiv">
+      <Dialog open={open} onOpenChange={setOpen} title={t("webWiki.archiv2")}>
         <ul className="flex flex-col overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
           {entries.map(({ doc, children }) => (
             <li
@@ -72,17 +75,18 @@ export function ArchiveLink({ count }: { count: number }) {
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[14.5px] font-medium text-text">
-                  {doc.title || "Ohne Titel"}
+                  {doc.title || t("webWiki.ohneTitel")}
                 </span>
                 <span className="block truncate text-[12.5px] text-text-3">
                   {(doc.project && bySlug.get(doc.project)?.name) ||
-                    "Allgemein"}
-                  {children > 0 &&
-                    ` · mit ${children} ${children === 1 ? "Unterseite" : "Unterseiten"}`}
-                  {" · archiviert "}
+                    t("webWiki.allgemein")}
+                  {children > 0 && t("webWiki.mit", { children })}
+                  {t("webWiki.archiviert")}
                   <span suppressHydrationWarning>
                     {timeAgo(
                       new Date(parseTime(doc.archivedAt ?? "")).toISOString(),
+                      undefined,
+                      language,
                     )}
                   </span>
                 </span>
@@ -96,7 +100,9 @@ export function ArchiveLink({ count }: { count: number }) {
                   setBusy(null);
                 }}
               >
-                {busy === doc.slug ? "Stellt her …" : "Wiederherstellen"}
+                {busy === doc.slug
+                  ? t("webWiki.stelltHer")
+                  : t("webWiki.wiederherstellen")}
               </Button>
             </li>
           ))}

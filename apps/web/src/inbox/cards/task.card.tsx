@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { isBurstCard } from "@zack/core/inbox-cards";
 import { useState } from "react";
+import { useT } from "../../i18n";
 import { ideaId } from "../../ideas/model";
 import { inputLimit } from "../../lib/limits";
 import { useActors, useMe } from "../../shell/data";
@@ -177,8 +178,13 @@ function groupKey(item: InboxItem) {
 
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
 
-function bodyOf(item: InboxItem, kind: InboxKind, title: string) {
-  const patch = item.patch as { title?: string; body?: string } | null;
+function bodyOf(
+  item: InboxItem,
+  kind: InboxKind,
+  title: string,
+  t: ReturnType<typeof useT>,
+) {
+  const patch = item.patch;
   const ideaPatch = item.ideaPatch as {
     title?: string;
     summary?: string | null;
@@ -195,7 +201,16 @@ function bodyOf(item: InboxItem, kind: InboxKind, title: string) {
       return item.comment ?? undefined;
     case "suggestion":
       return (
-        [patch?.title ? `Vorher: ${title}` : null, patch?.body]
+        [
+          patch?.title ? `Vorher: ${title}` : null,
+          patch?.body,
+          patch?.side &&
+            t(
+              patch.side === "sales"
+                ? "projectTaskSide.moveSales"
+                : "projectTaskSide.moveProduct",
+            ),
+        ]
           .filter(Boolean)
           .join("\n\n") || undefined
       );
@@ -228,6 +243,7 @@ function bodyOf(item: InboxItem, kind: InboxKind, title: string) {
 }
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
+  const t = useT();
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const navigate = useNavigate();
@@ -688,7 +704,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       own &&
         lead.stand &&
         `Weiter · ${lead.stand.next}\nOffen · ${lead.stand.open}`,
-      bodyOf(lead, kind, title),
+      bodyOf(lead, kind, title, t),
     ]
       .filter(Boolean)
       .join("\n");

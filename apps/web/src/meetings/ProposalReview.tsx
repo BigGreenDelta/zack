@@ -1,5 +1,6 @@
 import type { OpInput, OpOutput } from "@zack/core";
 import { useState } from "react";
+import { useFormat, useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Input, Textarea } from "../ui/Input";
 
@@ -15,27 +16,19 @@ export type MeetingProposal = OpOutput<"meeting.get">["proposals"][number];
 
 const text = {
   kind: {
-    task: "Aufgabe",
-    update: "Notiz zu einer Aufgabe",
-    decision: "Entscheidung",
+    task: "webMeetings.task",
+    update: "webMeetings.notizZuEinerAufgabe",
+    decision: "webMeetings.decision",
   },
-  title: "Titel für das Team",
-  body: "Text für das Team",
-  note: "Notiz für das Team",
-  decision: "Entscheidung, wie das Team sie liest",
-  accept: "Annehmen",
-  discard: "Verwerfen",
-  acceptAll: "Alle annehmen",
-  discardAll: "Alle verwerfen",
-};
-
-const dayOf = (date: string) =>
-  new Date(`${date}T12:00:00Z`).toLocaleDateString("de-DE", {
-    day: "numeric",
-    month: "numeric",
-    year: "numeric",
-    timeZone: "Europe/Berlin",
-  });
+  title: "webMeetings.titelFuerDasTeam",
+  body: "webMeetings.textFuerDasTeam",
+  note: "webMeetings.notizFuerDasTeam",
+  decision: "webMeetings.entscheidungWieDasTeam",
+  accept: "webMeetings.accept",
+  discard: "webMeetings.discard",
+  acceptAll: "webMeetings.alleAnnehmen",
+  discardAll: "webMeetings.alleVerwerfen",
+} as const;
 
 /** What the person typed, kept while the card or page is open. */
 const drafts = new Map<string, { title?: string; body?: string }>();
@@ -90,6 +83,7 @@ function Wording({
   proposal: MeetingProposal;
   disabled?: boolean;
 }) {
+  const t = useT();
   const own = drafts.get(proposal.id);
   const [title, setTitle] = useState(own?.title ?? proposal.proposed.title);
   const [body, setBody] = useState(own?.body ?? shownBody(proposal));
@@ -99,7 +93,9 @@ function Wording({
     <span className="flex flex-col gap-1.5">
       {proposal.kind !== "update" && (
         <Input
-          aria-label={proposal.kind === "task" ? text.title : text.decision}
+          aria-label={
+            proposal.kind === "task" ? t(text.title) : t(text.decision)
+          }
           value={title}
           disabled={disabled}
           onChange={(event) => {
@@ -110,7 +106,7 @@ function Wording({
       )}
       {proposal.kind !== "decision" && (
         <Textarea
-          aria-label={proposal.kind === "task" ? text.body : text.note}
+          aria-label={proposal.kind === "task" ? t(text.body) : t(text.note)}
           value={body}
           disabled={disabled}
           onChange={(event) => {
@@ -136,6 +132,8 @@ export function ProposalReview({
   /** "Alle annehmen" and "Alle verwerfen" under the list (the card has its own). */
   bulk?: boolean;
 }) {
+  const t = useT();
+  const { date } = useFormat();
   return (
     <div className="flex flex-col gap-2">
       <ul className="flex flex-col divide-y divide-line">
@@ -147,16 +145,25 @@ export function ProposalReview({
               : null,
             proposed.assignee ? `@${proposed.assignee}` : null,
             proposed.project,
-            proposed.dueOn ? `bis ${proposed.dueOn}` : null,
+            proposed.dueOn
+              ? t("webMeetings.dueBy", { date: proposed.dueOn })
+              : null,
             // The Verlauf dates the decision to this day.
             "decidedOn" in proposed && proposed.decidedOn
-              ? `entschieden am ${dayOf(proposed.decidedOn)}`
+              ? t("webMeetings.decidedOn", {
+                  date: date(proposed.decidedOn, {
+                    day: "numeric",
+                    month: "numeric",
+                    year: "numeric",
+                    timeZone: "UTC",
+                  }),
+                })
               : null,
           ].filter(Boolean);
           return (
             <li key={proposal.id} className="flex flex-col gap-2 py-3">
               <span className="text-eyebrow font-semibold text-text-3">
-                {text.kind[proposal.kind]}
+                {t(text.kind[proposal.kind])}
                 {details.length ? ` · ${details.join(" · ")}` : ""}
               </span>
               {onDecide ? (
@@ -181,14 +188,14 @@ export function ProposalReview({
                     disabled={busy}
                     onClick={() => onDecide(false, [proposal])}
                   >
-                    {text.discard}
+                    {t(text.discard)}
                   </Button>
                   <Button
                     variant="primary"
                     disabled={busy}
                     onClick={() => onDecide(true, [proposal])}
                   >
-                    {text.accept}
+                    {t(text.accept)}
                   </Button>
                 </span>
               )}
@@ -203,14 +210,14 @@ export function ProposalReview({
             disabled={busy}
             onClick={() => onDecide(false, proposals)}
           >
-            {text.discardAll}
+            {t(text.discardAll)}
           </Button>
           <Button
             variant="primary"
             disabled={busy}
             onClick={() => onDecide(true, proposals)}
           >
-            {text.acceptAll}
+            {t(text.acceptAll)}
           </Button>
         </span>
       )}

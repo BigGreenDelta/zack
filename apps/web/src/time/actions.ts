@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useCallback, useRef, useState } from "react";
+import { type Translate, useT } from "../i18n";
 import { errorText, opKey, opQuery, opWithEvents } from "../lib/api";
 import { toast, undoToast } from "../ui/Toast";
 import { defaultZone } from "./model";
@@ -49,11 +50,11 @@ export type Outcome =
   | { ok: true; data: unknown }
   | { ok: false; reason: string };
 
-async function revert(events: string[], refresh: () => void) {
+async function revert(events: string[], refresh: () => void, t: Translate) {
   try {
     for (const id of [...events].reverse())
       await opWithEvents("history.revert", { id });
-    toast("Rückgängig gemacht.");
+    toast(t("webTime.rueckgaengigGemacht"));
   } catch (error) {
     toast.error(errorText(error));
   } finally {
@@ -62,6 +63,7 @@ async function revert(events: string[], refresh: () => void) {
 }
 
 export function useTimeWrite() {
+  const t = useT();
   const client = useQueryClient();
   const running = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -94,7 +96,7 @@ export function useTimeWrite() {
         }
         const result = await opWithEvents(name, input);
         if (label && result.events.length)
-          undoToast(label, () => void revert(result.events, refresh));
+          undoToast(label, () => void revert(result.events, refresh, t));
         return result.data;
       } catch (error) {
         rollback?.();
@@ -105,7 +107,7 @@ export function useTimeWrite() {
         refresh();
       }
     },
-    [client, refresh],
+    [client, refresh, t],
   );
   /**
    * Several writes as one step: one toast, one undo. Failed steps are
@@ -142,9 +144,10 @@ export function useTimeWrite() {
           typeof label === "function"
             ? label(done, failed.length, outcomes)
             : failed.length
-              ? `${label} · ${failed.length} gesperrt`
+              ? `${t("webTime.batchLocked", { label, count: failed.length })}`
               : label;
-        if (events.length) undoToast(text, () => void revert(events, refresh));
+        if (events.length)
+          undoToast(text, () => void revert(events, refresh, t));
         // Nothing new was written, but the label says what happened instead.
         else if (done && typeof label === "function") toast(text);
         else if (failed[0]) toast.error(failed[0]);
@@ -155,7 +158,7 @@ export function useTimeWrite() {
         refresh();
       }
     },
-    [refresh],
+    [refresh, t],
   );
   return { write, writeAll, busy };
 }

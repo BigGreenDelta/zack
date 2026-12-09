@@ -1,3 +1,4 @@
+import { type Language, translator } from "@zack/i18n";
 import { errorText } from "../lib/api";
 
 /** The steps of one form that went through, by id, with what they did. */
@@ -10,7 +11,11 @@ type Step = { id: string; done: string; run: () => Promise<unknown> };
  * repeating a step that would now conflict (a collection created twice, a
  * name imported twice). A failure says what is saved already.
  */
-export async function saveSteps(steps: Step[], saved: Saved) {
+export async function saveSteps(
+  steps: Step[],
+  saved: Saved,
+  language: Language = "de",
+) {
   for (const step of steps) {
     if (saved.has(step.id)) continue;
     try {
@@ -25,7 +30,10 @@ export async function saveSteps(steps: Step[], saved: Saved) {
         .map((s) => saved.get(s.id));
       throw new Error(
         earlier.length
-          ? `Schon erledigt: ${earlier.join(", ")}. ${reason}`
+          ? translator(language)("webKeys.schonErledigt", {
+              join: earlier.join(", "),
+              reason,
+            })
           : reason,
       );
     }

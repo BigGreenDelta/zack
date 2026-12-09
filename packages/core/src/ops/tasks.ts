@@ -1285,7 +1285,7 @@ export function requireBigTaskDowngradeHuman(ctx: OpContext) {
 
 const update = defineOp({
   name: "task.update",
-  summary: "Edit task details or suggest text changes.",
+  summary: "Edit a task or suggest text or side edits.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({ ...details, title: title.optional(), id }),
@@ -1312,43 +1312,16 @@ const update = defineOp({
     )
       conflict("Reopen the task before changing its weight to big.");
     let suggestion: typeof s.comment.$inferSelect | null = null;
+    const needsReview =
+      ctx.actor.kind === "agent" &&
+      (task.creatorId !== ctx.actor.id || task.status !== "draft");
     // Fields sent unchanged are not part of the edit (or of a suggestion).
     if (title === task.title) title = undefined;
     // An emptied body is null, never an empty string that reads as text.
     if (body != null && !body.trim()) body = null;
     if (body === task.body) body = undefined;
-    const patch = {
-      ...(title === undefined ? {} : { title }),
-      ...(body === undefined ? {} : { body }),
-    };
-    if (
-      Object.keys(patch).length &&
-      ctx.actor.kind === "agent" &&
-      (task.creatorId !== ctx.actor.id || task.status !== "draft")
-    ) {
-      suggestion = await addComment(ctx, task, {
-        body: "Suggested task edit.",
-        kind: "suggestion",
-        patch: {
-          ...patch,
-          base: {
-            ...(title === undefined ? {} : { title: task.title }),
-            ...(body === undefined ? {} : { body: task.body }),
-          },
-        },
-      });
-      await notify(
-        ctx,
-        task,
-        "suggestion",
-        await reviewers(ctx, task),
-        suggestion.id,
-      );
-    }
-    const change: Partial<typeof s.task.$inferInsert> = {
-      ...fields,
-      ...(!suggestion ? patch : {}),
-    };
+    const change: Partial<typeof s.task.$inferInsert> = { ...fields };
+    let suggestedSide: NonNullable<Task["side"]> | undefined;
     if (project !== undefined || side !== undefined) {
       const current =
         project === undefined && task.projectId
@@ -1361,16 +1334,60 @@ const update = defineOp({
           : project
             ? await getProject(ctx, project)
             : null;
-      change.projectId = current?.id ?? null;
-      if (change.projectId !== task.projectId) change.previousRun = null;
-      change.side = taskSide(
+      const projectId = current?.id ?? null;
+      const defaultSide = taskSide(
         current,
-        side === undefined
-          ? current?.tier === "produkt"
-            ? task.side
-            : null
-          : side,
+        current?.tier === "produkt" ? task.side : null,
       );
+      const nextSide =
+        side === undefined ? defaultSide : taskSide(current, side);
+      const baseSide = projectId === task.projectId ? task.side : defaultSide;
+      if (
+        needsReview &&
+        side !== undefined &&
+        nextSide &&
+        nextSide !== baseSide
+      )
+        suggestedSide = nextSide;
+      if (projectId !== task.projectId) {
+        change.projectId = projectId;
+        change.previousRun = null;
+      }
+      const updatedSide = suggestedSide ? baseSide : nextSide;
+      if (updatedSide !== task.side) change.side = updatedSide;
+    }
+    const patch = {
+      ...(title === undefined ? {} : { title }),
+      ...(body === undefined ? {} : { body }),
+      ...(suggestedSide === undefined ? {} : { side: suggestedSide }),
+    };
+    if (needsReview && Object.keys(patch).length) {
+      suggestion = await addComment(ctx, task, {
+        body: "Suggested task edit.",
+        kind: "suggestion",
+        patch: {
+          ...patch,
+          base: {
+            ...(title === undefined ? {} : { title: task.title }),
+            ...(body === undefined ? {} : { body: task.body }),
+            ...(suggestedSide === undefined
+              ? {}
+              : {
+                  side: change.side === undefined ? task.side : change.side,
+                  projectId: change.projectId ?? task.projectId,
+                }),
+          },
+        },
+      });
+      await notify(
+        ctx,
+        task,
+        "suggestion",
+        await reviewers(ctx, task),
+        suggestion.id,
+      );
+    } else {
+      Object.assign(change, patch);
     }
     if (idea !== undefined || experiment !== undefined) {
       const resolved = await resolveTaskIdeaLinks(

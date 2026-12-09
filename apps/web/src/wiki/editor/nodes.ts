@@ -13,6 +13,7 @@ import {
 } from "@tiptap/extension-details";
 import Image from "@tiptap/extension-image";
 import type { DOMOutputSpec } from "@tiptap/pm/model";
+import { type Language, type PlainKey, translator } from "@zack/i18n";
 
 /**
  * Wiki blocks beyond the starter kit, each with the Markdown an agent reads
@@ -28,12 +29,12 @@ export const CALLOUT_KINDS = [
   "caution",
 ] as const;
 export type CalloutKind = (typeof CALLOUT_KINDS)[number];
-export const calloutLabels: Record<CalloutKind, string> = {
-  note: "Hinweis",
-  tip: "Tipp",
-  important: "Wichtig",
-  warning: "Warnung",
-  caution: "Achtung",
+export const calloutLabels: Record<CalloutKind, PlainKey> = {
+  note: "webWiki.hinweis",
+  tip: "webWiki.calloutTip",
+  important: "webWiki.calloutImportant",
+  warning: "webWiki.warnung",
+  caution: "webWiki.calloutCaution",
 };
 /** One glyph per kind; the colour comes from the existing lights (CSS). */
 export const calloutGlyph: Record<CalloutKind, string> = {
@@ -366,7 +367,7 @@ export function attachmentSrc(src: unknown): src is string {
   return typeof src === "string" && /^\/api\/v1\/files\/[\w-]+$/.test(src);
 }
 /** The line shown instead of an image from elsewhere. */
-export function externalImage(src: unknown): DOMOutputSpec {
+export function externalImage(src: unknown, language: Language): DOMOutputSpec {
   const href = String(src ?? "");
   return [
     "a",
@@ -376,7 +377,7 @@ export function externalImage(src: unknown): DOMOutputSpec {
       target: "_blank",
       rel: "noopener noreferrer nofollow",
     },
-    `Externes Bild: ${href}`,
+    translator(language)("webWiki.externesBild", { href }),
   ];
 }
 
@@ -395,7 +396,19 @@ function imageSrc(src: string) {
  * Markdown: `![Bildunterschrift](/api/v1/files/…)`, with a set width
  * `![Bildunterschrift](/api/v1/files/… "=480")`.
  */
-export const WikiImage = Image.extend({
+export const WikiImage = Image.extend<
+  import("@tiptap/extension-image").ImageOptions & { language: Language }
+>({
+  addOptions() {
+    return {
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      ...this.parent?.(),
+      language: "en",
+    };
+  },
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -423,7 +436,7 @@ export const WikiImage = Image.extend({
         },
         attachmentSrc(rest.src)
           ? ["img", mergeAttributes(this.options.HTMLAttributes, rest)]
-          : externalImage(rest.src),
+          : externalImage(rest.src, this.options.language),
       ],
       ...(node.attrs.alt
         ? [["figcaption", { class: "wiki-caption" }, node.attrs.alt]]
