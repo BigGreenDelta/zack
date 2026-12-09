@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { statusLabel, taskId } from "../tasks/model";
@@ -43,6 +44,7 @@ type DetailProps = {
   openTask: (num: number) => void;
 };
 export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
+  const t = useT();
   const query = useQuery({
     ...opQuery("asset.get", { id: id ?? "" }),
     enabled: !!id,
@@ -51,7 +53,7 @@ export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
     <Sheet
       open={!!id}
       onOpenChange={(value) => !value && close()}
-      title="Ass im Detail"
+      title={t("webAsse.assImDetail")}
       scope="modal"
     >
       <div className="asse-sheet">
@@ -67,8 +69,8 @@ export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
             <div className="asse-sheet-bar">
               <span>
                 {query.isError
-                  ? "Das Ass konnte nicht geladen werden. Lade die Seite neu."
-                  : "Ass wird geladen …"}
+                  ? t("webAsse.dasAssKonnteNicht")
+                  : t("webAsse.assWirdGeladen")}
               </span>
               <Close />
             </div>
@@ -79,8 +81,9 @@ export function AssetDetailSheet({ id, close, ...props }: DetailProps) {
 }
 
 function Close() {
+  const t = useT();
   return (
-    <SheetClose aria-label="Schließen" className="asse-close">
+    <SheetClose aria-label={t("common.close")} className="asse-close">
       <IconClose size={18} />
     </SheetClose>
   );
@@ -93,6 +96,8 @@ function Detail({
   map,
   openTask,
 }: Omit<DetailProps, "id"> & { asset: AssetDetail }) {
+  const language = useLanguage();
+  const t = useT();
   const [editing, setEditing] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -102,11 +107,13 @@ function Detail({
       <header className="asse-sheet-bar">
         <AssetLabel asset={asset} />
         {asset.agentWritten && <AgentMark />}
-        {asset.archivedAt && <span className="asse-pill">Archiviert</span>}
+        {asset.archivedAt && (
+          <span className="asse-pill">{t("webAsse.archiviert")}</span>
+        )}
         <div className="ml-auto flex items-center gap-1">
           {!editing && !asset.archivedAt && (
             <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
-              Bearbeiten
+              {t("webAsse.bearbeiten")}
             </Button>
           )}
           <Close />
@@ -126,9 +133,9 @@ function Detail({
             <div className="asse-detail-ratings glass-tile">
               {(
                 [
-                  ["Wert", "value"],
-                  ["Aufwand", "effort"],
-                  ["Sicherheit", "confidence"],
+                  [t("webAsse.wert"), "value"],
+                  [t("webAsse.aufwand"), "effort"],
+                  [t("webAsse.sicherheit"), "confidence"],
                 ] as const
               ).map(([label, key]) => (
                 <div key={key}>
@@ -155,25 +162,25 @@ function Detail({
               <dl className="asse-facts">
                 {asset.relationship && (
                   <div>
-                    <dt>Woher wir uns kennen</dt>
+                    <dt>{t("webAsse.woherWirUnsKennen")}</dt>
                     <dd>{asset.relationship}</dd>
                   </div>
                 )}
                 {asset.useFor && (
                   <div>
-                    <dt>Wofür</dt>
+                    <dt>{t("webAsse.wofuer")}</dt>
                     <dd>{asset.useFor}</dd>
                   </div>
                 )}
                 {asset.lastContact && (
                   <div>
-                    <dt>Zuletzt gesprochen</dt>
-                    <dd>{formatDay(asset.lastContact)}</dd>
+                    <dt>{t("webAsse.zuletztGesprochen")}</dt>
+                    <dd>{formatDay(asset.lastContact, language)}</dd>
                   </div>
                 )}
                 {asset.expectedEffect && (
                   <div>
-                    <dt>Erwarteter Effekt</dt>
+                    <dt>{t("webAsse.erwarteterEffekt")}</dt>
                     <dd>{asset.expectedEffect}</dd>
                   </div>
                 )}
@@ -181,7 +188,7 @@ function Detail({
             )}
             {asset.notes && (
               <section>
-                <Heading>Notizen</Heading>
+                <Heading>{t("errors.fieldIdeaNotes")}</Heading>
                 <div className="asse-notes">
                   <StaticDoc markdown={asset.notes} />
                 </div>
@@ -197,12 +204,12 @@ function Detail({
                       icon={<IconLink size={14} />}
                       onClick={() => setConnecting(true)}
                     >
-                      Verbinden mit …
+                      {t("webAsse.verbindenMit")}
                     </Button>
                   )
                 }
               >
-                Verbindungen
+                {t("webAsse.verbindungen")}
               </Heading>
               {asset.links.length ? (
                 <ConnectionList
@@ -213,7 +220,7 @@ function Detail({
                 />
               ) : (
                 <p className="asse-notice">
-                  Zeig, welche Leute, Produkte oder Projekte zusammengehören.
+                  {t("webAsse.zeigWelcheLeuteProdukte")}
                 </p>
               )}
             </section>
@@ -226,12 +233,12 @@ function Detail({
                       icon={<IconPlus size={14} />}
                       onClick={() => setCapturing(true)}
                     >
-                      Festhalten
+                      {t("webAsse.festhalten")}
                     </Button>
                   )
                 }
               >
-                Erfolge
+                {t("webAsse.erfolge")}
               </Heading>
               {asset.wins.length ? (
                 <div className="asse-routine-stack">
@@ -241,7 +248,7 @@ function Detail({
                 </div>
               ) : (
                 <p className="asse-notice">
-                  Halte einen konkreten Erfolg für dieses Ass fest.
+                  {t("webAsse.halteEinenKonkretenErfolg")}
                 </p>
               )}
             </section>
@@ -257,11 +264,11 @@ function Detail({
                       to="/projekte/$slug"
                       params={{ slug: asset.project.slug }}
                     >
-                      Zum Projekt <IconChevron size={13} />
+                      {t("webAsse.zumProjekt")} <IconChevron size={13} />
                     </Link>
                   }
                 >
-                  Offene Aufgaben
+                  {t("webAsse.offeneAufgaben")}
                 </Heading>
                 {asset.openTasks.length ? (
                   <ul className="asse-open-tasks">
@@ -282,7 +289,9 @@ function Detail({
                   </ul>
                 ) : (
                   <p className="asse-notice">
-                    In {asset.project.name} ist gerade nichts offen.
+                    {t("webAsse.inIstGeradeNichts", {
+                      name: asset.project.name,
+                    })}
                   </p>
                 )}
               </section>
@@ -314,6 +323,7 @@ function AssetForm({
   close: () => void;
   archived: () => void;
 }) {
+  const t = useT();
   const { list: projects } = useProjects();
   const { write, busy } = usePortfolioWrite();
   return (
@@ -352,11 +362,11 @@ function AssetForm({
             ? { expectedEffect: formString(data, "expectedEffect") || null }
             : {}),
         };
-        if (await write("asset.update", input, "Änderungen gespeichert."))
+        if (await write("asset.update", input, t("webAsse.assetSaved")))
           close();
       }}
     >
-      <Field label="Name">
+      <Field label={t("settings.name")}>
         <Input
           required
           name="title"
@@ -364,7 +374,7 @@ function AssetForm({
           maxLength={fieldLimits.assetTitle}
         />
       </Field>
-      <Field label="Kurzbeschreibung">
+      <Field label={t("errors.fieldIdeaSummary")}>
         <Input
           name="summary"
           defaultValue={asset.summary}
@@ -372,20 +382,20 @@ function AssetForm({
         />
       </Field>
       {asset.kind !== "kontakt" && (
-        <Field label="Zustand">
+        <Field label={t("webAsse.zustand")}>
           <Select name="status" defaultValue={asset.status ?? ""} required>
             {stateByKind[asset.kind].map((state) => (
               <option key={state} value={state}>
-                {assetState[state]}
+                {t(assetState[state])}
               </option>
             ))}
           </Select>
         </Field>
       )}
       {asset.kind === "produkt" && (
-        <Field label="Projekt">
+        <Field label={t("labels.fieldProject")}>
           <Select name="project" defaultValue={asset.project?.slug ?? ""}>
-            <option value="">Ohne Projekt</option>
+            <option value="">{t("webAsse.ohneProjekt")}</option>
             {projects.map(({ slug, name }) => (
               <option key={slug} value={slug}>
                 {name}
@@ -396,21 +406,21 @@ function AssetForm({
       )}
       {asset.kind === "kontakt" && (
         <>
-          <Field label="Woher kennt ihr euch?">
+          <Field label={t("webAsse.woherKenntIhrEuch")}>
             <Textarea
               name="relationship"
               defaultValue={asset.relationship ?? ""}
               maxLength={fieldLimits.assetLine}
             />
           </Field>
-          <Field label="Wofür?">
+          <Field label={t("webAsse.wofuer2")}>
             <Textarea
               name="useFor"
               defaultValue={asset.useFor ?? ""}
               maxLength={fieldLimits.assetLine}
             />
           </Field>
-          <Field label="Zuletzt gesprochen">
+          <Field label={t("webAsse.zuletztGesprochen")}>
             <Input
               type="date"
               name="lastContact"
@@ -420,7 +430,7 @@ function AssetForm({
         </>
       )}
       {asset.kind === "hebel" && (
-        <Field label="Erwarteter Effekt">
+        <Field label={t("webAsse.erwarteterEffekt")}>
           <Textarea
             name="expectedEffect"
             defaultValue={asset.expectedEffect ?? ""}
@@ -431,9 +441,9 @@ function AssetForm({
       <div className="asse-form-ratings">
         {(
           [
-            ["Wert", "value"],
-            ["Aufwand", "effort"],
-            ["Sicherheit", "confidence"],
+            [t("webAsse.wert"), "value"],
+            [t("webAsse.aufwand"), "effort"],
+            [t("webAsse.sicherheit"), "confidence"],
           ] as const
         ).map(([label, name]) => (
           <Field key={name} label={label}>
@@ -447,10 +457,10 @@ function AssetForm({
           </Field>
         ))}
       </div>
-      <Field label="Tags, durch Kommas getrennt">
+      <Field label={t("webAsse.tagsDurchKommasGetrennt")}>
         <Input name="tags" defaultValue={asset.tags.join(", ")} />
       </Field>
-      <Field label="Notizen (Markdown)">
+      <Field label={t("webAsse.notizenMarkdown")}>
         <Textarea
           name="notes"
           defaultValue={asset.notes}
@@ -467,19 +477,19 @@ function AssetForm({
               await write(
                 "asset.archive",
                 { id: asset.id },
-                `${category[asset.kind]} archiviert.`,
+                t("webAsse.assetArchived", { kind: t(category[asset.kind]) }),
               )
             )
               archived();
           }}
         >
-          Archivieren
+          {t("webAsse.archivieren")}
         </Button>
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webAsse.abbrechen")}
         </Button>
         <Button variant="primary" type="submit" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
       </div>
     </form>
@@ -487,6 +497,8 @@ function AssetForm({
 }
 
 function Metrics({ asset }: { asset: AssetDetail }) {
+  const language = useLanguage();
+  const t = useT();
   const [adding, setAdding] = useState(false);
   const { busy, write } = usePortfolioWrite();
   const groups = new Map<string, AssetDetail["metrics"]>();
@@ -506,12 +518,12 @@ function Metrics({ asset }: { asset: AssetDetail }) {
               icon={<IconPlus size={14} />}
               onClick={() => setAdding(true)}
             >
-              Zahl eintragen
+              {t("webAsse.zahlEintragen")}
             </Button>
           )
         }
       >
-        Kennzahlen
+        {t("webAsse.kennzahlen")}
       </Heading>
       {adding && (
         <form
@@ -528,19 +540,19 @@ function Metrics({ asset }: { asset: AssetDetail }) {
                   value: Number(data.get("value")),
                   at: formString(data, "date") || undefined,
                 },
-                "Zahl eingetragen.",
+                t("webAsse.readingSaved"),
               )
             )
               setAdding(false);
           }}
         >
-          <Field label="Kennzahl">
+          <Field label={t("webAsse.kennzahl")}>
             <Input
               name="label"
               required
               maxLength={fieldLimits.metricLabel}
               list="asse-metric-labels"
-              placeholder="z. B. Zahlende Kunden"
+              placeholder={t("webAsse.zBZahlendeKunden")}
             />
           </Field>
           <datalist id="asse-metric-labels">
@@ -549,27 +561,25 @@ function Metrics({ asset }: { asset: AssetDetail }) {
             ))}
           </datalist>
           <div className="asse-form-grid">
-            <Field label="Wert">
+            <Field label={t("webAsse.wert")}>
               <Input type="number" step="any" name="value" required />
             </Field>
-            <Field label="Datum">
+            <Field label={t("webAsse.datum")}>
               <Input type="date" name="date" />
             </Field>
           </div>
           <div className="asse-form-actions">
             <Button variant="ghost" onClick={() => setAdding(false)}>
-              Abbrechen
+              {t("webAsse.abbrechen")}
             </Button>
             <Button variant="primary" type="submit" disabled={busy}>
-              Eintragen
+              {t("webAsse.eintragen")}
             </Button>
           </div>
         </form>
       )}
       {!asset.metrics.length && !adding && (
-        <p className="asse-notice">
-          Trag eine Zahl ein, die du im Verlauf sehen willst.
-        </p>
+        <p className="asse-notice">{t("webAsse.tragEineZahlEin")}</p>
       )}
       <div className="asse-routine-stack">
         {[...groups].map(([label, readings]) => (
@@ -577,7 +587,7 @@ function Metrics({ asset }: { asset: AssetDetail }) {
             <summary>
               <span>
                 <small>{label}</small>
-                <strong>{number.format(readings[0].value)}</strong>
+                <strong>{number(readings[0].value, language)}</strong>
               </span>
               <Sparkline
                 values={readings
@@ -589,8 +599,8 @@ function Metrics({ asset }: { asset: AssetDetail }) {
             <ul>
               {readings.map((row) => (
                 <li key={row.id}>
-                  <time dateTime={row.at}>{formatDay(row.at)}</time>
-                  <strong>{number.format(row.value)}</strong>
+                  <time dateTime={row.at}>{formatDay(row.at, language)}</time>
+                  <strong>{number(row.value, language)}</strong>
                   {row.agentWritten && <AgentMark />}
                 </li>
               ))}

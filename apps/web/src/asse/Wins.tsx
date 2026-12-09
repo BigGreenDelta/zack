@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useEffect, useRef, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -29,6 +30,8 @@ export function WinCard({
   belongs?: string;
   children?: React.ReactNode;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
   const quote = win.kind === "lob";
   return (
@@ -41,7 +44,7 @@ export function WinCard({
       <div className="asse-win-kicker">
         <span>
           {win.pinned && <IconPin size={14} />}
-          {winKinds[win.kind]}
+          {t(winKinds[win.kind])}
         </span>
         {children}
       </div>
@@ -56,7 +59,7 @@ export function WinCard({
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "Weniger anzeigen" : "Ganzes Zitat"}
+            {expanded ? t("webAsse.wenigerAnzeigen") : t("webAsse.ganzesZitat")}
           </button>
         </>
       ) : (
@@ -65,12 +68,12 @@ export function WinCard({
       <div className="asse-byline">
         {win.contact && <strong>{win.contact}</strong>}
         {belongs && <span>{belongs}</span>}
-        <time dateTime={win.at}>{formatDay(win.at)}</time>
+        <time dateTime={win.at}>{formatDay(win.at, language)}</time>
         {win.agentWritten && <AgentMark />}
       </div>
       {win.evidence && !hero && (
         <details className="asse-evidence">
-          <summary>Beleg aus dem Transkript</summary>
+          <summary>{t("webAsse.belegAusDemTranskript")}</summary>
           <p>{win.evidence}</p>
         </details>
       )}
@@ -89,11 +92,14 @@ export function WinCapture({
   win?: Win;
   of?: string;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => !value && close()}
-      title={win ? "Erfolg bearbeiten" : "Erfolg festhalten"}
+      title={
+        win ? t("webAsse.erfolgBearbeiten") : t("webAsse.erfolgFesthalten")
+      }
       className="asse-dialog"
       placement="top"
     >
@@ -111,6 +117,7 @@ function WinForm({
   of?: string;
   close: () => void;
 }) {
+  const t = useT();
   const { data: map } = useQuery(opQuery("asset.map", {}));
   const { write, busy } = usePortfolioWrite();
   const [belongs, setBelongs] = useState(win?.of ?? of ?? "");
@@ -136,52 +143,54 @@ function WinForm({
         };
         const result = win
           ? await write("win.update", { id: win.id, ...values })
-          : await write("win.add", values, "Erfolg festgehalten.");
+          : await write("win.add", values, t("webAsse.winRecorded"));
         if (result) close();
       }}
     >
-      <Field label="Was hat geklappt?">
+      <Field label={t("webAsse.wasHatGeklappt")}>
         <Input
           ref={sentenceInput}
           name="sentence"
           required
           maxLength={fieldLimits.winSentence}
-          placeholder="Ein Satz, der bleibt"
+          placeholder={t("webAsse.einSatzDerBleibt")}
           defaultValue={win?.sentence}
         />
       </Field>
       <details open={win ? true : undefined} className="asse-form-details">
-        <summary>Art, Zuordnung und Datum</summary>
+        <summary>{t("webAsse.artZuordnungUndDatum")}</summary>
         <div className="asse-form-grid">
-          <Field label="Art">
+          <Field label={t("webAsse.art")}>
             <Select name="kind" defaultValue={win?.kind ?? "meilenstein"}>
               {Object.entries(winKinds).map(([key, label]) => (
                 <option key={key} value={key}>
-                  {label}
+                  {t(label)}
                 </option>
               ))}
             </Select>
           </Field>
-          <Field label="Datum">
+          <Field label={t("webAsse.datum")}>
             <Input type="date" name="at" defaultValue={win?.at} />
           </Field>
-          <Field label="Gehört zu">
+          <Field label={t("webAsse.gehoertZu")}>
             <Select
               value={belongs}
               onChange={(event) => setBelongs(event.target.value)}
             >
               {belongs && !map?.nodes.some(({ id }) => id === belongs) && (
-                <option value={belongs}>Bisherige Zuordnung</option>
+                <option value={belongs}>
+                  {t("webAsse.bisherigeZuordnung")}
+                </option>
               )}
-              <option value="">Ohne Zuordnung</option>
+              <option value="">{t("webAsse.ohneZuordnung")}</option>
               {map?.nodes.map((node) => (
                 <option key={node.id} value={node.id}>
-                  {node.title} · {nodeKind[node.kind]}
+                  {node.title} · {t(nodeKind[node.kind])}
                 </option>
               ))}
             </Select>
           </Field>
-          <Field label="Von wem?">
+          <Field label={t("webAsse.vonWem")}>
             <Select
               value={contact}
               onChange={(event) => setContact(event.target.value)}
@@ -189,10 +198,10 @@ function WinForm({
               {contact &&
                 !map?.nodes.some(({ id }) => id === `asset:${contact}`) && (
                   <option value={contact}>
-                    {win?.contact ?? "Bisheriger Kontakt"}
+                    {win?.contact ?? t("webAsse.bisherigerKontakt")}
                   </option>
                 )}
-              <option value="">Ohne Kontakt</option>
+              <option value="">{t("webAsse.ohneKontakt")}</option>
               {map?.nodes
                 .filter((node) => node.kind === "kontakt")
                 .map((node) => (
@@ -211,18 +220,24 @@ function WinForm({
             className="mr-auto text-glut"
             disabled={busy}
             onClick={async () => {
-              if (await write("win.remove", { id: win.id }, "Erfolg entfernt."))
+              if (
+                await write(
+                  "win.remove",
+                  { id: win.id },
+                  t("webAsse.winRemoved"),
+                )
+              )
                 close();
             }}
           >
-            Entfernen
+            {t("webAsse.entfernen")}
           </Button>
         )}
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webAsse.abbrechen")}
         </Button>
         <Button variant="primary" type="submit" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
       </div>
     </form>
@@ -238,6 +253,7 @@ export function WinWall({
   map?: Portfolio;
   capture: () => void;
 }) {
+  const t = useT();
   const [kind, setKind] = useState<Win["kind"] | "">("");
   const [of, setOf] = useState("");
   const [edit, setEdit] = useState<Win>();
@@ -251,26 +267,26 @@ export function WinWall({
     if (loaded && focus) focused.current?.scrollIntoView({ block: "center" });
   }, [loaded, focus]);
   return (
-    <section aria-label="Erfolge">
+    <section aria-label={t("webAsse.erfolge")}>
       <div className="asse-filters">
         <Select
-          aria-label="Art des Erfolgs"
+          aria-label={t("webAsse.artDesErfolgs")}
           value={kind}
           onChange={(event) => setKind(event.target.value as Win["kind"] | "")}
         >
-          <option value="">Alle Arten</option>
+          <option value="">{t("webAsse.alleArten")}</option>
           {Object.entries(winKinds).map(([key, label]) => (
             <option key={key} value={key}>
-              {label}
+              {t(label)}
             </option>
           ))}
         </Select>
         <Select
-          aria-label="Erfolge nach Ass filtern"
+          aria-label={t("webAsse.erfolgeNachAssFiltern")}
           value={of}
           onChange={(event) => setOf(event.target.value)}
         >
-          <option value="">Alle Asse</option>
+          <option value="">{t("webAsse.alleAsse")}</option>
           {map?.nodes
             .filter(({ kind }) => kind !== "project" && kind !== "idea")
             .map((node) => (
@@ -282,11 +298,11 @@ export function WinWall({
       </div>
       {isError && (
         <p role="alert" className="asse-notice">
-          Die Erfolge konnten nicht geladen werden. Lade die Seite neu.
+          {t("webAsse.dieErfolgeKonntenNicht")}
         </p>
       )}
       {!wins && !isError && (
-        <p className="asse-notice">Erfolge werden geladen …</p>
+        <p className="asse-notice">{t("webAsse.erfolgeWerdenGeladen")}</p>
       )}
       {wins?.length === 0 && (
         <EmptyState
@@ -299,18 +315,18 @@ export function WinWall({
                   setOf("");
                 }}
               >
-                Filter zurücksetzen
+                {t("webAsse.filterZuruecksetzen")}
               </Button>
             ) : (
               <Button onClick={capture} icon={<IconPlus />}>
-                Erfolg festhalten
+                {t("webAsse.erfolgFesthalten")}
               </Button>
             )
           }
         >
           {kind || of
-            ? "Zu diesen Filtern gibt es keine Erfolge."
-            : "Hier ist Platz für Kunden, Zusagen und Sätze, die du behalten willst."}
+            ? t("webAsse.zuDiesenFilternGibt2")
+            : t("webAsse.hierIstPlatzFuer")}
         </EmptyState>
       )}
       <div className="asse-wall">
@@ -338,7 +354,9 @@ export function WinWall({
                   variant="ghost"
                   icon={<IconPin size={15} />}
                   aria-label={
-                    win.pinned ? "Anheftung lösen" : "Erfolg anheften"
+                    win.pinned
+                      ? t("webAsse.anheftungLoesen")
+                      : t("webAsse.erfolgAnheften")
                   }
                   aria-pressed={win.pinned}
                   disabled={busy}
@@ -350,7 +368,7 @@ export function WinWall({
                   }
                 />
                 <Button size="sm" variant="ghost" onClick={() => setEdit(win)}>
-                  Bearbeiten
+                  {t("webAsse.bearbeiten")}
                 </Button>
               </div>
             </WinCard>

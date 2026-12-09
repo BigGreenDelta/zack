@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { type Language, type Translate, useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { statusLabel, taskId } from "../tasks/model";
+import { weekdayLabel } from "../time/model";
 import { Button } from "../ui/Button";
 import { FieldMessage, Input, Textarea } from "../ui/Input";
 import { IconCheck, IconClock, IconPlay, IconPlus } from "../ui/icons";
@@ -18,20 +20,35 @@ import {
 import { AgentMark, Field, Heading, Select } from "./Parts";
 
 type Run = Routine["recent"][number];
-const weights = { easy: "Einfach", hard: "Anspruchsvoll", big: "Groß" };
+const weights = {
+  easy: "webAsse.easy",
+  hard: "webAsse.hard",
+  big: "labels.weightBig",
+} as const;
 const skipLabel = {
-  reverted: "Rückgängig gemacht",
-  "previous-open": "Übersprungen · Aufgabe noch offen",
-  unavailable: "Übersprungen · Ziel nicht verfügbar",
-};
-function schedule(routine: Routine) {
+  reverted: "webAsse.rueckgaengigGemacht",
+  "previous-open": "webAsse.uebersprungenAufgabeNochOffen",
+  unavailable: "webAsse.uebersprungenZielNichtVerfuegbar",
+} as const;
+function schedule(routine: Routine, t: Translate, language: Language) {
   const days =
     routine.weekdays.length === 7
-      ? "Täglich"
-      : weekdays.filter((_, i) => routine.weekdays.includes(i + 1)).join(", ");
+      ? t("webAsse.taeglich")
+      : routine.weekdays
+          .map((day) => weekdayLabel(day - 1, language))
+          .join(", ");
   const interval =
-    routine.everyWeeks === 1 ? "" : ` · alle ${routine.everyWeeks} Wochen`;
-  return `${routine.weekdays.length === 7 && interval ? "Jeden Tag der Startwoche" : days}${interval} · ${routine.time} Uhr`;
+    routine.everyWeeks === 1
+      ? ""
+      : t("webAsse.routineInterval", { weeks: routine.everyWeeks });
+  return t("webAsse.routineSchedule", {
+    days:
+      routine.weekdays.length === 7 && interval
+        ? t("webAsse.jedenTagDerStartwoche")
+        : days,
+    interval,
+    time: routine.time,
+  });
 }
 
 export function RoutineSummary({
@@ -45,6 +62,8 @@ export function RoutineSummary({
   compact?: boolean;
   children?: React.ReactNode;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const agent = routine.assigneeKind === "agent";
   return (
     <article className="asse-routine glass-tile">
@@ -54,32 +73,41 @@ export function RoutineSummary({
         </span>
         <div>
           <h3>{routine.title}</h3>
-          <p>{schedule(routine)}</p>
+          <p>{schedule(routine, t, language)}</p>
         </div>
         {routine.pausedAt ? (
-          <span className="asse-pill">Pausiert</span>
+          <span className="asse-pill">{t("webAsse.pausiert")}</span>
         ) : (
           agent && <AgentMark>@{routine.assignee}</AgentMark>
         )}
       </div>
       {routine.agentWritten && (
-        <p className="asse-routine-note">Erstellt Entwürfe zur Freigabe.</p>
+        <p className="asse-routine-note">
+          {t("webAsse.erstelltEntwuerfeZurFreigabe")}
+        </p>
       )}
       {!agent && !compact && (
         <p className="asse-routine-note">
-          @{routine.assignee} · {weights[routine.weight]}
+          @{routine.assignee} · {t(weights[routine.weight])}
         </p>
       )}
       <div className="asse-routine-stat">
         {routine.total ? (
           <>
             <strong>
-              {routine.completed} von {routine.total} erledigt
+              {t("webAsse.vonErledigt", {
+                completed: routine.completed,
+                total: routine.total,
+              })}
             </strong>
-            {routine.since && <span>Seit {formatDay(routine.since)}</span>}
+            {routine.since && (
+              <span>
+                {t("webAsse.seit")} {formatDay(routine.since, language)}
+              </span>
+            )}
           </>
         ) : (
-          <span>Wartet auf den ersten Lauf</span>
+          <span>{t("webAsse.wartetAufDenErsten")}</span>
         )}
       </div>
       {!!routine.recent.length && (
@@ -100,6 +128,8 @@ function RunList({
   runs: Run[];
   openTask: (num: number) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   return (
     <ul className="asse-runs">
       {runs.map((run) => (
@@ -113,7 +143,7 @@ function RunList({
           </span>
           <div>
             <time dateTime={run.scheduledOn ?? run.at}>
-              {formatDay(run.scheduledOn ?? run.at)}
+              {formatDay(run.scheduledOn ?? run.at, language)}
             </time>
             {run.task && run.taskStatus ? (
               <button
@@ -124,7 +154,7 @@ function RunList({
                 {taskId(run.task)} · {statusLabel[run.taskStatus]}
               </button>
             ) : (
-              run.skipped && <span>{skipLabel[run.skipped]}</span>
+              run.skipped && <span>{t(skipLabel[run.skipped])}</span>
             )}
             {run.evidence && <p>{run.evidence}</p>}
           </div>
@@ -141,6 +171,7 @@ export function RoutineSection({
   assetId?: string;
   openTask: (num: number) => void;
 }) {
+  const t = useT();
   const [editing, setEditing] = useState<string>();
   const [history, setHistory] = useState<string>();
   const { data: routines, isError } = useQuery(
@@ -159,25 +190,25 @@ export function RoutineSection({
               className="min-h-10"
               onClick={() => setEditing("new")}
             >
-              Neue Routine
+              {t("webAsse.neueRoutine")}
             </Button>
           )
         }
       >
-        Routinen
+        {t("webAsse.routinen")}
       </Heading>
       {editing === "new" && <RoutineForm assetId={assetId} close={close} />}
       {isError && (
         <p role="alert" className="asse-notice">
-          Die Routinen konnten nicht geladen werden. Lade die Seite neu.
+          {t("webAsse.dieRoutinenKonntenNicht")}
         </p>
       )}
       {!routines && !isError && (
-        <p className="asse-notice">Routinen werden geladen …</p>
+        <p className="asse-notice">{t("webAsse.routinenWerdenGeladen")}</p>
       )}
       {!editing && routines?.length === 0 && (
         <p className="asse-notice glass-tile rounded-[18px]">
-          Plane hier eine Aufgabe, die regelmäßig wiederkommen soll.
+          {t("webAsse.planeHierEineAufgabe")}
         </p>
       )}
       <div className={assetId ? "asse-routine-stack" : "asse-routine-grid"}>
@@ -201,7 +232,7 @@ export function RoutineSection({
                     if (result && "task" in result) openTask(result.task);
                   }}
                 >
-                  Jetzt ausführen
+                  {t("webAsse.jetztAusfuehren")}
                 </Button>
                 <Button
                   size="sm"
@@ -214,14 +245,16 @@ export function RoutineSection({
                     )
                   }
                 >
-                  {row.pausedAt ? "Fortsetzen" : "Pausieren"}
+                  {row.pausedAt
+                    ? t("webAsse.fortsetzen")
+                    : t("webAsse.pausieren")}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
                   onClick={() => setEditing(row.id)}
                 >
-                  Bearbeiten
+                  {t("webAsse.bearbeiten")}
                 </Button>
                 {!!row.total && (
                   <Button
@@ -232,7 +265,7 @@ export function RoutineSection({
                       setHistory(history === row.id ? undefined : row.id)
                     }
                   >
-                    Alle Läufe
+                    {t("webAsse.alleLaeufe")}
                   </Button>
                 )}
               </div>
@@ -254,14 +287,15 @@ function RoutineHistory({
   id: string;
   openTask: (num: number) => void;
 }) {
+  const t = useT();
   const { data, isError } = useQuery(opQuery("routine.runs", { id }));
   return data ? (
     <RunList runs={data} openTask={openTask} />
   ) : (
     <p className="asse-notice">
       {isError
-        ? "Die Läufe konnten nicht geladen werden. Lade die Seite neu."
-        : "Läufe werden geladen …"}
+        ? t("webAsse.dieLaeufeKonntenNicht")
+        : t("webAsse.laeufeWerdenGeladen")}
     </p>
   );
 }
@@ -275,6 +309,8 @@ function RoutineForm({
   assetId?: string;
   close: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const { list: projects } = useProjects();
   const { list: actors } = useActors();
   const me = useMe();
@@ -293,7 +329,7 @@ function RoutineForm({
         const data = new FormData(event.currentTarget);
         const chosen = data.getAll("weekdays").map(Number);
         if (!chosen.length) {
-          setError("Wähl mindestens einen Wochentag.");
+          setError(t("webAsse.weekdayRequired"));
           return;
         }
         setError("");
@@ -318,28 +354,28 @@ function RoutineForm({
           close();
       }}
     >
-      <Field label="Aufgabentitel">
+      <Field label={t("webAsse.aufgabentitel")}>
         <Input
           required
           maxLength={inputLimit("title", me.kind)}
           name="title"
           defaultValue={routine?.title}
-          placeholder="Was soll regelmäßig passieren?"
+          placeholder={t("webAsse.wasSollRegelmaessigPassieren")}
         />
       </Field>
-      <Field label="Beschreibung">
+      <Field label={t("errors.fieldTimelineBody")}>
         <Textarea
           name="body"
           maxLength={inputLimit("body", me.kind)}
           defaultValue={routine?.body ?? ""}
-          placeholder="Was gehört dazu?"
+          placeholder={t("webAsse.wasGehoertDazu")}
         />
       </Field>
       <div className="asse-form-grid">
-        <Field label="Projekt">
+        <Field label={t("labels.fieldProject")}>
           <Select required name="project" defaultValue={routine?.project ?? ""}>
             <option value="" disabled>
-              Projekt wählen
+              {t("webAsse.projektWaehlen")}
             </option>
             {projects.map(({ slug, name }) => (
               <option key={slug} value={slug}>
@@ -348,7 +384,7 @@ function RoutineForm({
             ))}
           </Select>
         </Field>
-        <Field label="Zuständig">
+        <Field label={t("webAsse.zustaendig")}>
           <Select
             required
             name="assignee"
@@ -357,24 +393,24 @@ function RoutineForm({
             {actors.map(({ handle, name, kind }) => (
               <option key={handle} value={handle}>
                 {name}
-                {kind === "agent" ? " · Agent" : ""}
+                {kind === "agent" ? t("webAsse.agent") : ""}
               </option>
             ))}
           </Select>
         </Field>
-        <Field label="Gewicht">
+        <Field label={t("labels.fieldWeight")}>
           <Select name="weight" defaultValue={routine?.weight ?? "easy"}>
             {Object.entries(weights).map(([key, label]) => (
               <option key={key} value={key}>
-                {label}
+                {t(label)}
               </option>
             ))}
           </Select>
         </Field>
         {asse && !assetId && (
-          <Field label="Hebel">
+          <Field label={t("webAsse.hebel")}>
             <Select name="assetId" defaultValue={routine?.assetId ?? ""}>
-              <option value="">Ohne Hebel</option>
+              <option value="">{t("webAsse.ohneHebel")}</option>
               {levers?.map(({ id, title }) => (
                 <option key={id} value={id}>
                   {title}
@@ -383,7 +419,7 @@ function RoutineForm({
             </Select>
           </Field>
         )}
-        <Field label="Uhrzeit (Berlin)">
+        <Field label={t("webAsse.uhrzeitBerlin")}>
           <Input
             type="time"
             required
@@ -391,7 +427,7 @@ function RoutineForm({
             defaultValue={routine?.time ?? "09:00"}
           />
         </Field>
-        <Field label="Abstand in Wochen">
+        <Field label={t("webAsse.abstandInWochen")}>
           <Input
             type="number"
             min={1}
@@ -403,7 +439,7 @@ function RoutineForm({
         </Field>
       </div>
       <fieldset className="asse-weekdays">
-        <legend>Wochentage</legend>
+        <legend>{t("webAsse.wochentage")}</legend>
         <div>
           {weekdays.map((day, i) => (
             <label key={day}>
@@ -414,7 +450,7 @@ function RoutineForm({
                 value={i + 1}
                 defaultChecked={routine?.weekdays.includes(i + 1) ?? true}
               />
-              <span>{day}</span>
+              <span>{weekdayLabel(i, language)}</span>
             </label>
           ))}
         </div>
@@ -431,20 +467,20 @@ function RoutineForm({
                 await write(
                   "routine.remove",
                   { id: routine.id },
-                  "Routine entfernt.",
+                  t("webAsse.routineRemoved"),
                 )
               )
                 close();
             }}
           >
-            Entfernen
+            {t("webAsse.entfernen")}
           </Button>
         )}
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webAsse.abbrechen")}
         </Button>
         <Button type="submit" variant="primary" disabled={busy}>
-          Speichern
+          {t("settings.save")}
         </Button>
       </div>
     </form>
