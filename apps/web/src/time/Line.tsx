@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -332,7 +333,7 @@ export function TimeLine({
           aria-label="Zeit erfassen"
           aria-describedby={`${listId}-preview`}
           placeholder={placeholder}
-          maxLength={300}
+          maxLength={fieldLimits.timePhrase}
           enterKeyHint="go"
           autoComplete="off"
           className={cx(

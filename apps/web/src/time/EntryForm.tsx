@@ -1,4 +1,5 @@
 import type { OpInput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useId, useState } from "react";
 import { errorText } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -286,7 +287,7 @@ export function EntryForm({
           value={description}
           placeholder="Was hast du gemacht?"
           required={config?.requireDescription && !running}
-          maxLength={600}
+          maxLength={fieldLimits.timeDescription}
           onChange={(event) => setDescription(event.target.value)}
         />
       </label>

@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { toast } from "../ui/Toast";
@@ -204,7 +205,7 @@ export function keyReviewCard({
         label: "Mit Nachricht ablehnen",
         placeholder: `Nachricht an ${agent}`,
         note: `${agent} liest sie mit der Ablehnung.`,
-        maxLength: 240,
+        maxLength: fieldLimits.requestReply,
         undo: "none",
         run: (note) => decide({ verdict: "no", reply: note }),
       },

@@ -1,4 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useCallback, useEffect } from "react";
 import { HistoryFeed, HistoryFilter } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
@@ -47,7 +48,9 @@ function formatRangeLabel(ab?: string, bis?: string, zeit?: string) {
 export const Route = createFileRoute("/_app/verlauf")({
   validateSearch: (search: Record<string, unknown>): HistorySearch => ({
     suche:
-      typeof search.suche === "string" ? search.suche.slice(0, 160) : undefined,
+      typeof search.suche === "string"
+        ? search.suche.slice(0, fieldLimits.historyQuery)
+        : undefined,
     vorwoche: search.vorwoche === true ? true : undefined,
     ...(typeof search.von === "string" && /^[a-z0-9-]+$/.test(search.von)
       ? { von: search.von }
@@ -116,7 +119,7 @@ function SearchField({
         type="search"
         data-own-size
         aria-label="Verlauf durchsuchen"
-        maxLength={160}
+        maxLength={fieldLimits.historyQuery}
         value={text}
         placeholder="Suchen …"
         onChange={(event) => setText(event.target.value)}

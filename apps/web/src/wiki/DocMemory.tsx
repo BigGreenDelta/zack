@@ -2,7 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { errorText, op, opKey } from "../lib/api";
-import { useActors, useProjects } from "../shell/data";
+import { inputLimit } from "../lib/limits";
+import { useActors, useMe, useProjects } from "../shell/data";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -351,13 +352,12 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             <div className="mt-3 flex flex-col gap-2">
               <Textarea
                 value={standDraft}
-                maxLength={1800}
                 rows={4}
                 placeholder="Kurz und klar für Menschen: Was ist der aktuelle Stand?"
                 onChange={(e) => setStandDraft(e.target.value)}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-text-3">
-                <span>{standDraft.length} / 1800 Zeichen</span>
+                <span>{standDraft.length} Zeichen</span>
                 <div className="flex gap-1.5">
                   <Button
                     size="sm"
@@ -410,14 +410,13 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               <div className="flex flex-col gap-2">
                 <Textarea
                   value={notesDraft}
-                  maxLength={4000}
                   rows={5}
                   className="font-mono text-[13px]"
                   placeholder="IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …"
                   onChange={(e) => setNotesDraft(e.target.value)}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-text-3">
-                  <span>{notesDraft.length} / 4000 Zeichen</span>
+                  <span>{notesDraft.length} Zeichen</span>
                   <div className="flex gap-1.5">
                     <Button
                       size="sm"
@@ -569,6 +568,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 
 export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
   const client = useQueryClient();
+  const me = useMe();
   const [verlauf, setVerlauf] = useState(doc.verlauf);
   const [olderCount, setOlderCount] = useState(doc.olderVerlaufCount);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -676,7 +676,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={2}
-              maxLength={1500}
+              maxLength={inputLimit("fact", me.kind)}
               placeholder="Was hat sich ergeben?"
               required
             />

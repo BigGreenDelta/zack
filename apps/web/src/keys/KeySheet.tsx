@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { errorText, op, opQuery } from "../lib/api";
 import { Toggle } from "../settings/Toggle";
@@ -229,7 +230,7 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
             spellCheck={false}
             aria-label={`Neuer Wert für ${name}`}
             placeholder="Wert einfügen"
-            maxLength={8192}
+            maxLength={fieldLimits.credential}
             onChange={(event) => {
               setFilled(!!event.target.value);
               setError(null);
@@ -753,7 +754,7 @@ function Purpose({ bundle }: { bundle: Bundle }) {
     <div className="flex flex-col">
       <Input
         value={text}
-        maxLength={160}
+        maxLength={fieldLimits.keyPurpose}
         aria-label="Wofür diese Sammlung ist"
         onChange={(event) => {
           setText(event.target.value);

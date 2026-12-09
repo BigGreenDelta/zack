@@ -1,3 +1,4 @@
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -226,7 +227,7 @@ function PlaybookEditor({
     const cleanSteps = steps
       .filter((s) => s.title.trim())
       .map((s) => ({
-        title: s.title.trim().slice(0, 100),
+        title: s.title.trim(),
         body: s.body?.trim() || null,
         weight: s.weight,
         defaultAssignee: s.defaultAssignee,
@@ -483,6 +484,7 @@ function PlaybookEditor({
           >
             <Input
               value={step.title}
+              maxLength={fieldLimits.playbookStepTitle}
               onChange={(e) => updateStep(idx, { title: e.target.value })}
               placeholder="Aufgabentitel"
               className="h-9 text-meta"
