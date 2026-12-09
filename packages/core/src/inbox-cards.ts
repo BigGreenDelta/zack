@@ -101,6 +101,7 @@ export function inboxCardKey(row: InboxRowFacts) {
     return `memory_digest:${row.memoryDigestId}`;
   if (row.kind === "agent_connected") return `agent_connected:${row.id}`;
   if (row.kind === "key_ended") return `key_ended:${row.id}`;
+  if (row.kind === "doc_change") return `doc_change:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
   if (row.portfolioSuggestionId)
     return `portfolio:${row.portfolioSuggestionId}`;
@@ -181,6 +182,20 @@ function requestRole(
 }
 
 /**
+ * Whether a line of the daily wiki digest still asks for a click. "More" and
+ * a hint (tasks that look alike, a statement no source backs) need no answer, so they never make the
+ * digest wait (web, push, Slack and prime count the same way).
+ */
+export function digestLineWaits(line: { kind: string; resolved?: boolean }) {
+  return (
+    !line.resolved &&
+    line.kind !== "more" &&
+    line.kind !== "task_duplicates" &&
+    line.kind !== "fact_flag"
+  );
+}
+
+/**
  * The role of one row for the person it belongs to. `record` is records.ts'
  * answer for a draft (an agent's own note); `request` the row's request.
  */
@@ -193,12 +208,14 @@ export function inboxRowRole(
   if (row.action === "withdrawn") return "record";
   // A new or ended agent connection is told, not asked: it was approved
   // when the prompt was copied or the consent page was confirmed. So is a
-  // key grant that ended: it lists what was fetched, nobody waits.
+  // key grant that ended: it lists what was fetched, nobody waits. So is an
+  // agent's sourced wiki change: applied, with one step to take it back.
   if (
     row.reviewAreas ||
     row.kind === "notice" ||
     row.kind === "agent_connected" ||
-    row.kind === "key_ended"
+    row.kind === "key_ended" ||
+    row.kind === "doc_change"
   )
     return "record";
   // The daily wiki digest waits while a line still asks for a click (a

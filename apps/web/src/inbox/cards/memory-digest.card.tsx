@@ -1,3 +1,4 @@
+import { digestLineWaits } from "@zack/core/inbox-cards";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardType } from "../contract";
 import { DigestBody } from "../InboxDigest";
@@ -32,9 +33,7 @@ function useCards(items: InboxItem[]): Card[] {
   return items
     .filter((item) => groupKey(item))
     .map((item) => {
-      const open = (item.digestLines ?? []).filter(
-        (line) => !line.resolved && line.kind !== "more",
-      ).length;
+      const open = (item.digestLines ?? []).filter(digestLineWaits).length;
       return {
         key: item.card,
         type: "memory_digest",

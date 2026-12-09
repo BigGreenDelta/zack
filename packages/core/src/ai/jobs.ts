@@ -59,6 +59,13 @@ export const aiJobs = {
     effort: "low",
     maxTokens: 3_000,
   },
+  "memory.check": {
+    tier: "balanced",
+    label: "Wiki: Fakten gegen Quellen prüfen",
+    effort: "low",
+    maxTokens: 3_000,
+    why: "Not measured yet. Its correction is applied without a person, so it starts on the tier that writes timeline decisions until an eval shows the fast tier quotes the deciding source as reliably.",
+  },
   "memory.playbook": {
     tier: "fast",
     label: "Wiki: Playbook übernehmen",
