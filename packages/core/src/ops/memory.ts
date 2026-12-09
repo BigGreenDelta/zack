@@ -176,7 +176,7 @@ const verlaufFields = {
     .trim()
     .min(1)
     .max(fieldLimits.factSource)
-    .describe("Z-12, meeting:2026-12-08, a URL."),
+    .describe("notes.md, meeting:2026-12-08, URL."),
   sourceRef: z.string().trim().max(300).optional(),
   quote: z.string().trim().max(500).optional(),
   saidBy: z.string().trim().max(120).optional(),

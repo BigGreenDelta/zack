@@ -683,7 +683,7 @@ async function similarEntries(
 const timelineAdd = defineOp({
   name: "timeline.add",
   mcp: "code-only",
-  summary: "Add an entry to a project timeline.",
+  summary: "Add a meeting, call or other event to a project timeline.",
   kind: "write",
   positional: ["project", "title"],
   input: z.strictObject({
@@ -699,6 +699,19 @@ const timelineAdd = defineOp({
     kind: timelineFields.kind.default("note").describe("Default note."),
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
+    // An agent's decision belongs on its page, once; the timeline would hold
+    // a second copy of it (Codex, S12). A meeting's entry still names its
+    // decisions in the body. Without the wiki there is no page, and the
+    // timeline is where a decision goes.
+    if (
+      ctx.actor.kind === "agent" &&
+      input.kind === "decision" &&
+      (await isAreaOn(ctx.db, "wiki"))
+    )
+      validation(
+        "kind: A decision goes on its page, not the timeline.",
+        'Use doc.remember {doc: "<slug>", text, source, kind: "decision"}; for the meeting it came from, add that meeting with kind meeting.',
+      );
     // Look before recording: an agent's second entry for the same event on
     // the same day is refused and named; a person sees what looks similar.
     const similar = await similarEntries(ctx, input, new Set(notDuplicateOf));
@@ -975,7 +988,15 @@ async function updateDoc(
         `reason too long: ${Array.from(reason).length}/300 characters.`,
         "Say in one sentence why the page should change.",
       );
-    return createDocSuggestion(ctx, doc, patch, reason);
+    const suggestion = await createDocSuggestion(ctx, doc, patch, reason);
+    // An agent rewriting a page's text to record a fact or decision waits
+    // for the owner; said here, it does not record the thing again elsewhere.
+    return patch.bodyMd === undefined && patch.standMd === undefined
+      ? suggestion
+      : {
+          ...suggestion,
+          message: `${suggestion.message} A fact or decision goes on the page now as a Verlauf entry: doc.remember {doc: "${doc.slug}", text, source, kind}. Record it once.`,
+        };
   }
   checkDocPatch(ctx, patch, settings, doc);
   if (route === "applied") {
