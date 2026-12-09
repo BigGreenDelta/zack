@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -314,8 +315,14 @@ export function CardFrame({
 }
 
 function Sub({ card }: { card: Card }) {
+  const t = useT();
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-meta text-text-2">
+      {card.from?.viaAgent && (
+        <span className="truncate">
+          {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
+        </span>
+      )}
       <span className="shrink-0">{timeAgo(card.at)}</span>
       {card.meta?.map((piece, index) => (
         <span

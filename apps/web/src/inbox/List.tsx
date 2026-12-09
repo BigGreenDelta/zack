@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -58,6 +59,7 @@ function Row({
   liRef: (element: HTMLLIElement | null) => void;
   onClick: () => void;
 }) {
+  const t = useT();
   const actors = useActors();
   const me = useMe();
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
@@ -85,7 +87,14 @@ function Row({
             {card.title}
           </span>
           <span className="block truncate text-meta text-text-2">
-            {card.from?.handle ? `${card.from.handle} · ` : ""}
+            {card.from?.handle && (
+              <>
+                {card.from.handle}
+                {card.from.viaAgent &&
+                  ` ${t("taskHandover.viaAgent", { agent: card.from.viaAgent })}`}
+                {" · "}
+              </>
+            )}
             {timeAgo(card.at)}
           </span>
         </span>

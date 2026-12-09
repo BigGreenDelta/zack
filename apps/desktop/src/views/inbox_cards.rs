@@ -43,6 +43,10 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
     if let Some(relation) = sender.relation() {
         sub = sub.child(label(relation, META_STRONG, hex(theme::SCHIMMER[0]).alpha(0.9)).truncate());
     }
+    if let Some(agent) = &item.assignment_agent {
+        let via = crate::i18n::messages::task_handover_via_agent(agent);
+        sub = sub.child(label(&via, META, text_2()).truncate());
+    }
     let project = item
         .task
         .as_ref()
@@ -53,7 +57,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
             data?.project(task)
         });
     if let Some(project) = project {
-        if sender.relation().is_some() {
+        if sender.relation().is_some() || item.assignment_agent.is_some() {
             sub = sub.child(label("·", META, text_3()));
         }
         sub = sub

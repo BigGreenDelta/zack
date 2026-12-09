@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useMemo, useState } from "react";
-import { useLanguage } from "../i18n";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useTaskIndex } from "../projects/data";
 import { clockTime, toDate } from "../projects/time";
@@ -78,6 +78,7 @@ const Entry = memo(function Entry({
   onOpen,
   onRevert,
 }: EntryProps) {
+  const t = useT();
   const actors = useActors();
   const me = useMe();
   const projects = useProjects();
@@ -107,6 +108,12 @@ const Entry = memo(function Entry({
     event.entity !== "agent_run" &&
     event.entity !== "source";
   const via = viaLabel[event.via];
+  const owner = event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
+  const delegation =
+    event.forOwnerId &&
+    (owner
+      ? t("taskHandover.forOwner", { owner })
+      : t("taskHandover.forOwnPerson"));
   const line = (
     <>
       <span className={reverted ? "text-text-2" : "text-text"}>
@@ -119,7 +126,10 @@ const Entry = memo(function Entry({
         {!automatic && !actor && (
           <span className="mr-1 font-medium">{event.actor ?? "Jemand"}</span>
         )}
-        {description.text}
+        {event.forOwnerId && event.op === "task.stand"
+          ? t("taskHandover.updatedStand")
+          : description.text}
+        {delegation && ` · ${delegation}`}
       </span>
       {(description.detail || via || reverted) && (
         <span className="mt-0.5 block line-clamp-2 text-meta text-text-3">
