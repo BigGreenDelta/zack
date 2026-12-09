@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Edit, Page, Status, Task},
-    task_detail::{Run, STAND_FIELDS, TextField, Write},
+    task_detail::{Run, TextField, Write, stand_fields},
 };
 
 fn stand_lines(stand: &crate::api::Stand) -> [&str; 5] {
@@ -45,7 +45,7 @@ pub fn stand(state: &State, panel: &Panel) -> El {
     let mut group = col().key("task-stand").w_full().gap(8.0);
     if let Some(editor) = &panel.extra.stand {
         group = group.child(label(if has_stand { messages::desktop_task_detail_status() } else { messages::desktop_task_detail_record_status() }, STRONG, text_1()));
-        for (index, (key, caption, hint)) in STAND_FIELDS.into_iter().enumerate() {
+        for (index, (key, caption, hint)) in stand_fields().into_iter().enumerate() {
             group = group.child(label(caption, META, text_2())).child(
                 row().w_full().center_y().gap(6.0).child(
                 input(&editor.value[index], &format!("stand-{key}"), caption, hint).grow(1.0).min_w(0.0)
@@ -78,7 +78,7 @@ pub fn stand(state: &State, panel: &Panel) -> El {
         .child(label(if taken { messages::desktop_task_detail_status_accepted() } else { messages::desktop_task_detail_status() }, STRONG, text_1()).grow(1.0))
         .child(ghost("stand-edit", messages::desktop_task_detail_revise(), None, edit_stand)));
     if let Some(stand) = &task.stand {
-        for ((_, caption, _), value) in STAND_FIELDS.into_iter().zip(stand_lines(stand)) {
+        for ((_, caption, _), value) in stand_fields().into_iter().zip(stand_lines(stand)) {
             group = group.child(label(format!("{caption} · {value}"), BODY, text_2()).wrap());
         }
     }
