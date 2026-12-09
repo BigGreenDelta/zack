@@ -4,13 +4,11 @@ import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
 /**
- * An agent changed a wiki page of this person: on its own person's page, or
- * with evidence someone else wrote. The change is already applied. The
- * page's person reads who, which page, which source and what changed, and
- * takes it back in one step if it is wrong. Evidence is only checked for
- * where it comes from, not for what it says, and the card says so. It sits
- * in the Notiert list (inbox-cards.ts). All German text of this card is in
- * this file.
+ * This person's own agent changed one of their wiki pages. The change is
+ * already applied. The person reads which page, which source and what
+ * changed, and takes it back in one step if it is wrong. It sits in the
+ * Notiert list (inbox-cards.ts). All German text of this card is in this
+ * file.
  */
 
 const text = {
@@ -27,16 +25,12 @@ const text = {
   before: "Vorher",
   after: "Jetzt",
   quote: "Laut Quelle",
-  evidence: (ref: string, by: string | null) =>
-    `Beleg: ${ref}${by ? ` von @${by}` : ""}`,
-  unchecked:
-    "Zack hat geprüft, dass es den Beleg gibt und jemand anderes ihn geschrieben hat, nicht ob er die Änderung stützt.",
 };
 
 const fieldName: Record<string, string> = {
   title: "Titel",
   standMd: "Stand",
-  standSources: "Belege",
+  standSources: "Quellen",
   agentNotes: "Notizen für Agenten",
   bodyMd: "Text",
   kind: "Art",
@@ -51,7 +45,6 @@ type ChangeMeta = {
   before?: string | null;
   after?: string | null;
   quote?: string;
-  evidence?: { kind: string; ref: string; by: string | null } | null;
 };
 
 function meta(item: InboxItem): ChangeMeta {
@@ -84,12 +77,6 @@ function Detail({ change }: { change: ChangeMeta }) {
           <span className="text-meta">{text.quote}: </span>„{change.quote}“
         </blockquote>
       )}
-      {change.evidence && (
-        <p className="text-meta text-text-2">
-          {text.evidence(change.evidence.ref, change.evidence.by)}.{" "}
-          {text.unchecked}
-        </p>
-      )}
     </div>
   );
 }
@@ -103,7 +90,6 @@ function useCards(items: InboxItem[]): Card[] {
       const change = meta(item);
       const body = [
         change.source ? text.source(change.source) : null,
-        change.evidence ? "Beleg nicht inhaltlich geprüft" : null,
         change.fields?.length ? text.fields(change.fields) : null,
       ]
         .filter(Boolean)

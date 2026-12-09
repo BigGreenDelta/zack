@@ -18,7 +18,6 @@ import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { digestLineWaits } from "../inbox-cards.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
-import { aiIdentity } from "./ai-actor.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
@@ -287,11 +286,10 @@ export function personApproves(doc: Pick<Doc, "fixed" | "slug" | "aliases">) {
 /**
  * Decides how a write lands: humans write directly; an agent's new page is a
  * draft; an agent may edit its own unpublished draft. An agent's change to a
- * published page is applied at once and recorded for the page's owner, who
- * can take it back in one step (`applied`), when the caller says it is
- * backed (agentMayApply: the agent's own person's page, or evidence someone
- * else can open); otherwise, and on a fixed page or the page for agents, it
- * is a suggestion for the owner. Fields that cannot be suggested
+ * published page of its own person is applied at once and recorded for that
+ * person, who can take it back in one step (`applied`; agentMayApply);
+ * everywhere else, and on a fixed page, a playbook or the page for agents,
+ * it is a suggestion for the owner. Fields that cannot be suggested
  * (owner, placement, archive, slug, aliases, review period, fixed) are
  * human-only on published pages, and ownership is human-only everywhere.
  * Every entry point that writes page text calls this.
@@ -363,10 +361,7 @@ export async function recordAppliedChange(
   before: Doc,
   after: Doc,
   source: string,
-  options: {
-    quote?: string | null;
-    evidence?: Evidence | null;
-  } = {},
+  options: { quote?: string | null } = {},
 ) {
   const fields = patchFields.filter(
     (key) =>
@@ -396,7 +391,6 @@ export async function recordAppliedChange(
         ? { before: clip(before.standMd, 400), after: clip(after.standMd, 400) }
         : {}),
       ...(options.quote ? { quote: clip(options.quote, 500) } : {}),
-      evidence: options.evidence ?? null,
     },
   });
 }
@@ -509,148 +503,18 @@ export async function docEffectiveOwnerId(
   return workspaceOwner?.id ?? doc.createdBy;
 }
 
-/** What an agent cites that someone else can open: who wrote it and where. */
-export type Evidence = {
-  kind: "task" | "comment" | "source" | "entry";
-  ref: string;
-  by: string | null;
-};
-
-const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Resolves what an agent cites to evidence on the server: a live task or a
- * comment on one (`Z-12`, `comment:<id>`), a stored source or meeting
- * (`source:<id>`), or an accepted Verlauf entry on a live page
- * (`entry:<id>`), written by someone other than the agent. What Zack wrote
- * itself (the nightly check, a comment or task taken from a transcript)
- * counts only through the record it came from, so a record derived from
- * something this agent supplied is its own work. A free label, a trashed
- * task, an upkeep task, an archived page and a pending import entry resolve
- * to nothing. This proves that the evidence exists, is readable and was
- * written by someone else; not that it is about the page or supports the
- * change.
- */
-export async function resolveEvidence(
-  ctx: OpContext,
-  refs: (string | null | undefined)[],
-): Promise<Evidence | null> {
-  for (const raw of refs) {
-    const found = await resolveRef(ctx, raw?.trim() ?? "", 0);
-    if (found) return found;
-  }
-  return null;
-}
-
-async function resolveRef(
-  ctx: OpContext,
-  ref: string,
-  depth: number,
-): Promise<Evidence | null> {
-  if (depth > 3) return null;
-  const vis = memoryVisibility(ctx.actor);
-  const [ai] = await ctx.db
-    .select({ id: s.actor.id })
-    .from(s.actor)
-    .where(aiIdentity);
-  const author = async (id: string | null) => {
-    if (!id || id === ctx.actor.id) return null;
-    const [row] = await ctx.db
-      .select({ handle: s.actor.handle })
-      .from(s.actor)
-      .where(eq(s.actor.id, id));
-    return row ? { handle: row.handle } : null;
-  };
-  // Zack's own records stand for the source they were made from.
-  const origin = async (sourceId: string | null, kind: Evidence["kind"]) => {
-    const traced = sourceId
-      ? await resolveRef(ctx, `source:${sourceId}`, depth + 1)
-      : null;
-    return traced ? { ...traced, kind, ref } : null;
-  };
-  const liveTask = and(
-    ne(s.task.status, "trash"),
-    isNull(s.task.trashedAt),
-    sql`not (${s.task.tags} @> array['upkeep']::text[])`,
-    vis.canSeeTask(),
-  );
-  const task = /^Z-(\d{1,9})$/i.exec(ref);
-  if (task) {
-    const [row] = await ctx.db
-      .select({ creatorId: s.task.creatorId, sourceId: s.task.sourceId })
-      .from(s.task)
-      .where(and(eq(s.task.num, Number(task[1])), liveTask));
-    if (!row) return null;
-    // A task taken from a transcript belongs to whoever supplied it.
-    if (row.sourceId) return origin(row.sourceId, "task");
-    if (row.creatorId === ai?.id) return null;
-    const by = await author(row.creatorId);
-    return by ? { kind: "task", ref: `Z-${task[1]}`, by: by.handle } : null;
-  }
-  const [prefix, id] = ref.split(/:(.*)/s);
-  if (!id || !uuidPattern.test(id)) return null;
-  if (prefix === "comment") {
-    const [row] = await ctx.db
-      .select({ authorId: s.comment.authorId, sourceId: s.task.sourceId })
-      .from(s.comment)
-      .innerJoin(s.task, eq(s.task.id, s.comment.taskId))
-      .where(and(eq(s.comment.id, id), liveTask));
-    if (!row) return null;
-    if (row.authorId === ai?.id) return origin(row.sourceId, "comment");
-    const by = await author(row.authorId);
-    return by ? { kind: "comment", ref, by: by.handle } : null;
-  }
-  if (prefix === "source" || prefix === "meeting") {
-    const [row] = await ctx.db
-      .select({ createdBy: s.source.createdBy })
-      .from(s.source)
-      .where(and(eq(s.source.id, id), ne(s.source.status, "failed")));
-    if (!row || row.createdBy === ai?.id) return null;
-    const by = await author(row.createdBy);
-    return by ? { kind: "source", ref: `source:${id}`, by: by.handle } : null;
-  }
-  if (prefix === "entry") {
-    const [row] = await ctx.db
-      .select({ actorId: s.docEntry.actorId, sourceRef: s.docEntry.sourceRef })
-      .from(s.docEntry)
-      .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
-      .where(
-        and(
-          eq(s.docEntry.id, id),
-          eq(s.docEntry.reviewState, "accepted"),
-          isNull(s.doc.archivedAt),
-          vis.canSeeDoc(),
-        ),
-      );
-    if (!row) return null;
-    if (row.actorId === ai?.id) {
-      const traced = row.sourceRef
-        ? await resolveRef(ctx, row.sourceRef, depth + 1)
-        : null;
-      return traced ? { ...traced, kind: "entry", ref } : null;
-    }
-    const by = await author(row.actorId);
-    return by ? { kind: "entry", ref, by: by.handle } : null;
-  }
-  return null;
-}
-
 /**
  * Whether an agent's change to this published page applies without a
- * person: the page belongs to the agent's own person, or the change cites
- * evidence someone else can open. A fixed page and the page for agents
- * still wait (memoryWriteRoute).
+ * person: the page belongs to the agent's own person. A fixed page, a
+ * playbook and the page for agents still wait (memoryWriteRoute).
  */
 export async function agentMayApply(
   ctx: OpContext,
   doc: Pick<Doc, "ownerId" | "createdBy">,
-  evidence: Evidence | null,
 ) {
-  if (ctx.actor.kind !== "agent") return false;
-  if (evidence) return true;
   return Boolean(
-    ctx.actor.ownerId &&
+    ctx.actor.kind === "agent" &&
+      ctx.actor.ownerId &&
       (await docEffectiveOwnerId(ctx, doc)) === ctx.actor.ownerId,
   );
 }
@@ -777,11 +641,7 @@ export async function createDocSuggestion(
     suggested: true as const,
     suggestionId: suggestion.id,
     recipient: recipient?.handle ?? null,
-    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest. ${
-      personApproves(doc)
-        ? "A person approves every change to this page."
-        : "A change applies at once on your person's page, or with evidence someone else wrote: doc.remember with sourceRef (Z-12, source:id, comment:id, entry:id), or standSources with their Verlauf entry IDs of this page."
-    }`,
+    message: `Stored as a suggestion for @${recipient?.handle ?? "owner"}; it shows on the page and in their daily digest.`,
   };
 }
 

@@ -73,7 +73,6 @@ import {
   recordAppliedChange,
   requireCurrentPage,
   resolveDocBySlugOrAlias,
-  resolveEvidence,
   resolvePendingLinks,
   suggestableDocFields,
   syncDocLinks,
@@ -923,8 +922,7 @@ async function version(ctx: RunContext, doc: Doc) {
  * Every page write in this file goes through here. The memory write policy
  * decides: humans write directly, an agent writes its own draft directly; an
  * agent's change to a published page is applied and recorded on its own
- * person's page, or when its `standSources` are accepted Verlauf entries of
- * this page that others wrote; otherwise it becomes a suggestion (or is
+ * person's page; otherwise it becomes a suggestion (or is
  * refused for fields only a human may change).
  */
 async function updateDoc(
@@ -952,17 +950,11 @@ async function updateDoc(
   const patch = Object.fromEntries(
     Object.entries(changes).filter(([key]) => suggestableDocFields.has(key)),
   ) as DocPatch;
-  const sources = await pageEntrySources(ctx, doc, patch.standSources);
-  // Every cited entry must be one someone else wrote, not just one of them.
-  const cited = await Promise.all(
-    sources.map((id) => resolveEvidence(ctx, [`entry:${id}`])),
-  );
-  const evidence = cited.length && cited.every(Boolean) ? cited[0] : null;
   const route = memoryWriteRoute(
     ctx,
     doc,
     changes,
-    await agentMayApply(ctx, doc, evidence),
+    await agentMayApply(ctx, doc),
   );
   if (
     route !== "applied" &&
@@ -1011,41 +1003,10 @@ async function updateDoc(
     ]);
   const view = await version(ctx, changed);
   if (route === "applied")
-    await recordAppliedChange(
-      ctx,
-      doc,
-      changed,
-      sources.length ? `Verlauf (${sources.length})` : "eigene Seite",
-      { evidence },
-    );
+    await recordAppliedChange(ctx, doc, changed, "eigene Seite");
   return view;
 }
 
-/**
- * The Verlauf entries behind a Stand: the named ids when every one is an
- * accepted entry of this page, else none, so a made-up id never counts.
- */
-async function pageEntrySources(
-  ctx: RunContext,
-  doc: Doc,
-  ids: string[] | undefined,
-) {
-  const wanted = [...new Set(ids ?? [])].filter((id) =>
-    /^[0-9a-f-]{36}$/i.test(id),
-  );
-  if (!wanted.length || wanted.length !== new Set(ids).size) return [];
-  const entries = await ctx.db
-    .select({ id: s.docEntry.id })
-    .from(s.docEntry)
-    .where(
-      and(
-        eq(s.docEntry.docId, doc.id),
-        inArray(s.docEntry.id, wanted),
-        eq(s.docEntry.reviewState, "accepted"),
-      ),
-    );
-  return entries.length === wanted.length ? wanted : [];
-}
 const docList = defineOp({
   name: "doc.list",
   summary: "List wiki pages.",
@@ -1347,7 +1308,7 @@ const docCreate = defineOp({
 });
 const docUpdate = defineOp({
   name: "doc.update",
-  summary: "Update a page (agents: no evidence = suggestion).",
+  summary: "Update a page (agents: others' pages = suggestion).",
   kind: "write",
   positional: ["slug"],
   input: z.strictObject({

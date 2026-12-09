@@ -241,7 +241,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 
       {/* Open Suggestions */}
       {doc.suggestions.length > 0 && (
-        <section aria-label="Offene Vorschläge" className="flex flex-col gap-2">
+        <section
+          id="vorschlaege"
+          aria-label="Offene Vorschläge"
+          className="flex scroll-mt-20 flex-col gap-2"
+        >
           {doc.suggestions.map((sug) => {
             const sugAuthor = byHandle.get(sug.author);
             return (

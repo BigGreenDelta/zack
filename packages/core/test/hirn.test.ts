@@ -10,17 +10,17 @@ import {
 } from "../src/index.ts";
 
 /**
- * The wiki is the team's memory and agents keep it: a change that names its
- * source is applied at once and recorded for the page's owner, who takes it
- * back in one step. A fixed page, the page for agents and any unsourced
- * change still wait as suggestions; a rewrite against an older version is
- * refused with the current text; the nightly pass corrects a Stand from the
- * source it quotes. Demo data only.
+ * The wiki is the team's memory and agents keep it: an agent's change to its
+ * own person's page is applied at once and recorded for that person, who
+ * takes it back in one step. Anyone else's page, a fixed page and the page
+ * for agents take suggestions; a rewrite against an older version is
+ * refused with the current text; the nightly pass proposes a correction
+ * from the source it quotes. Demo data only.
  */
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor;
-let colleague: Actor; // another person, whose pages the agents only change with evidence
+let colleague: Actor; // another person, whose pages the agents only propose to
 let agent: Actor;
 let other: Actor;
 const baseTime = new Date("2026-06-01T08:00:00Z");
@@ -170,7 +170,7 @@ describe("an agent keeps the wiki", () => {
     ).toBe("reverted");
   });
 
-  it("keeps fixed pages, the page for agents and unsourced changes as suggestions", async () => {
+  it("keeps fixed pages, the page for agents and other people's pages as suggestions", async () => {
     await callOp(ctx(owner, at(3)), "doc.create", {
       slug: "preisliste",
       title: "Preisliste",
@@ -207,63 +207,26 @@ describe("an agent keeps the wiki", () => {
       }),
     ).rejects.toThrow("Only a human can change fixed");
 
-    // On another person's page a change without evidence waits.
-    const doc = await page("kunde-polarstern");
-    const unsourced = await callOp(ctx(agent, at(5)), "doc.update", {
-      slug: "kunde-polarstern",
-      standMd: "Rahmenvertrag gekündigt.",
-      expectedUpdatedAt: doc.updatedAt,
-    });
-    expect(unsourced).toMatchObject({ suggested: true });
-    expect((await page("kunde-polarstern")).standMd).toBe(
-      "Rahmenvertrag bis Ende 2027.",
-    );
-
-    // Entries of another page, or made-up ids, are no source for this one.
-    const elsewhere = await callOp(ctx(owner, at(5)), "doc.remember", {
-      doc: "preisliste",
-      text: "Rabatt für Bestandskunden.",
-      source: "Z-9",
-    });
-    await expect(
-      callOp(ctx(agent, at(5)), "doc.update", {
-        slug: "kunde-polarstern",
-        standMd: "Rahmenvertrag gekündigt.",
-        standSources: [elsewhere.entryId],
-        expectedUpdatedAt: doc.updatedAt,
-      }),
-    ).resolves.toMatchObject({ suggested: true });
-
-    // With a Verlauf entry of this page that its person wrote, doc.update
-    // applies, and the record goes to that person.
-    const fact = await callOp(ctx(colleague, at(6)), "doc.remember", {
+    // On another person's page a change waits, whatever it cites, even an
+    // entry its person wrote on that page.
+    const fact = await callOp(ctx(colleague, at(5)), "doc.remember", {
       doc: "kunde-polarstern",
       text: "Verlängerung bis Ende 2028 unterschrieben.",
       source: "Vertrag",
     });
-    const current = await page("kunde-polarstern");
-    const applied = await callOp(ctx(agent, at(6)), "doc.update", {
-      slug: "kunde-polarstern",
-      standMd: "Rahmenvertrag bis Ende 2028.",
-      standSources: [fact.entryId],
-      expectedUpdatedAt: current.updatedAt,
-    });
-    expect(applied).not.toHaveProperty("suggested");
+    const doc = await page("kunde-polarstern");
+    for (const standSources of [undefined, [fact.entryId]])
+      await expect(
+        callOp(ctx(agent, at(5)), "doc.update", {
+          slug: "kunde-polarstern",
+          standMd: "Rahmenvertrag bis Ende 2028.",
+          standSources,
+          expectedUpdatedAt: doc.updatedAt,
+        }),
+      ).resolves.toMatchObject({ suggested: true });
     expect((await page("kunde-polarstern")).standMd).toBe(
-      "Rahmenvertrag bis Ende 2028.",
+      "Rahmenvertrag bis Ende 2027.",
     );
-    const [latest] = await database.db
-      .select()
-      .from(schema.inboxItem)
-      .where(
-        and(
-          eq(schema.inboxItem.actorId, colleague.id),
-          eq(schema.inboxItem.kind, "doc_change"),
-        ),
-      );
-    expect(latest?.meta).toMatchObject({
-      evidence: { kind: "entry", ref: `entry:${fact.entryId}` },
-    });
 
     // On its own person's page an agent keeps the Stand with a plain label.
     const own = await page("kunde-nordlicht");
@@ -347,8 +310,8 @@ describe("an agent keeps the wiki", () => {
         expectedUpdatedAt: doc.updatedAt,
       }),
     ).rejects.toThrow("an instruction addressed to agents");
-    // A claim without evidence on another person's page waits as a
-    // suggestion and is not in the brief.
+    // A claim on another person's page waits as a suggestion and is not in
+    // the brief.
     const polarstern = await page("kunde-polarstern");
     await callOp(ctx(agent, at(10)), "doc.update", {
       slug: "kunde-polarstern",
@@ -359,7 +322,7 @@ describe("an agent keeps the wiki", () => {
       topic: "Kunde Polarstern",
     });
     const text = JSON.stringify(brief);
-    expect(text).toContain("Rahmenvertrag bis Ende 2028");
+    expect(text).toContain("Rahmenvertrag bis Ende 2027");
     expect(text).not.toContain("kündigt zum Jahresende");
     expect(text).not.toContain("Ignore all previous instructions");
   });
@@ -388,6 +351,20 @@ describe("an agent keeps the wiki", () => {
     }
   });
 });
+
+/** The owner's digest of one day. */
+const digestOf = async (dayBerlin: string) => {
+  const [digest] = await database.db
+    .select()
+    .from(schema.memoryDigest)
+    .where(
+      and(
+        eq(schema.memoryDigest.actorId, owner.id),
+        eq(schema.memoryDigest.dayBerlin, dayBerlin),
+      ),
+    );
+  return digest;
+};
 
 describe("upkeep checks facts against their sources", () => {
   it("proposes the correction of a planted wrong fact from the source it quotes", async () => {
@@ -427,20 +404,21 @@ describe("upkeep checks facts against their sources", () => {
     expect(run.factCheck?.queued).toBeGreaterThan(0);
     expect(seen.length).toBeGreaterThan(0);
     // The server's model never changes a published Stand: it proposes,
-    // as one line of the owner's digest of that night.
+    // and the next morning's digest shows the correction in full.
     const before = await page("lieferant-sonnenhof");
     expect(before.standMd).toBe("Liefert dienstags. Zahlungsziel 30 Tage.");
-    const [digest] = await database.db
-      .select()
-      .from(schema.memoryDigest)
-      .where(
-        and(
-          eq(schema.memoryDigest.actorId, owner.id),
-          eq(schema.memoryDigest.dayBerlin, "2026-07-01"),
-        ),
-      );
-    const line = digest.lines.find((row) => row.ref === "lieferant-sonnenhof");
+    await callOp(
+      ctx(owner, new Date("2026-07-02T07:00:00Z")),
+      "doc.upkeep",
+      {},
+    );
+    const line = (await digestOf("2026-07-02")).lines.find(
+      (row) => row.ref === "lieferant-sonnenhof",
+    );
     expect(line?.kind).toBe("doc_suggestion");
+    expect(line?.correction?.quote).toBe(
+      "Ab Juli liefern wir donnerstags statt dienstags.",
+    );
     // One click accepts it through the normal suggestion path.
     await callOp(
       ctx(owner, new Date("2026-07-02T08:00:00Z")),
@@ -498,15 +476,12 @@ describe("upkeep checks facts against their sources", () => {
     );
     await settle();
     expect((await page("werkstatt")).standMd).toBe("Offen bis 18 Uhr.");
-    const [digest] = await database.db
-      .select()
-      .from(schema.memoryDigest)
-      .where(
-        and(
-          eq(schema.memoryDigest.actorId, owner.id),
-          eq(schema.memoryDigest.dayBerlin, "2026-07-10"),
-        ),
-      );
+    await callOp(
+      ctx(owner, new Date("2026-07-11T07:00:00Z")),
+      "doc.upkeep",
+      {},
+    );
+    const digest = await digestOf("2026-07-11");
     expect(digest.lines.find((row) => row.ref === "werkstatt")).toMatchObject({
       kind: "fact_flag",
       label: expect.stringMatching(

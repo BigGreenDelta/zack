@@ -154,6 +154,14 @@ export function today(ctx: OpContext, previous = false) {
 
 export const taskNo = (id: string | number) =>
   Number(String(id).replace(/^Z-/i, ""));
+/**
+ * Task numbers named in text (`Z-12`, `z-12`, up to a task number's ten
+ * digits): the one reading of task references in prose.
+ */
+export const taskNumsIn = (text: string) =>
+  [...text.matchAll(/(?<![\p{L}\p{N}_-])z-(\d{1,10})(?!\d)/giu)]
+    .map((match) => Number(match[1]))
+    .filter((num) => num <= 2147483647);
 export const ideaNo = (id: string | number) =>
   Number(String(id).replace(/^I-/i, ""));
 export async function getTask(ctx: OpContext, id: string | number) {

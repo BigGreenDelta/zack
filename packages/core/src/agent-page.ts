@@ -206,14 +206,23 @@ export function guardAgentPage(
     | "create"
     | "archive" = {},
 ) {
-  const names = (of: { slug?: string | null; aliases?: string[] | null }) =>
-    [of.slug, ...(of.aliases ?? [])].map((name) => name?.trim().toLowerCase());
-  const own = new Set(names(doc));
+  const norm = (name?: string | null) => name?.trim().toLowerCase();
+  const aliases = (list?: string[] | null) => (list ?? []).map(norm);
+  // The address is compared with the address alone: an alias a person gave
+  // a draft never lets an agent make it the page's address.
   const claimed =
     change === "create"
-      ? names(doc)
+      ? [norm(doc.slug), ...aliases(doc.aliases)]
       : typeof change === "object"
-        ? names(change).filter((name) => !own.has(name))
+        ? [
+            ...(norm(change.slug) !== norm(doc.slug)
+              ? [norm(change.slug)]
+              : []),
+            ...aliases(change.aliases).filter(
+              (name) =>
+                name !== norm(doc.slug) && !aliases(doc.aliases).includes(name),
+            ),
+          ]
         : [];
   if (
     actor.kind === "agent" &&
