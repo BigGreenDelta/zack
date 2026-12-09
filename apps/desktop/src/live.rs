@@ -37,6 +37,7 @@ pub struct Worker {
     commands: Sender<Request>,
     pub responses: Receiver<Response>,
     active: Arc<AtomicBool>,
+    idea_reads: Sender<Page>,
 }
 
 impl Worker {
@@ -84,6 +85,29 @@ impl Worker {
                     let _ = stream_commands.send(Request::Refresh);
                 }
             });
+        });
+
+        // Idea reads take several requests each; they run here so task opens and writes on
+        // `zack-rest` never wait behind them.
+        let (idea_reads, idea_pages) = mpsc::channel::<Page>();
+        let idea_responses = responses.clone();
+        let idea_waker = waker.clone();
+        let idea_config = config.clone();
+        let _ = rune::task::spawn("zack-ideas", move || {
+            let Ok(mut http) = Http::new(idea_config) else { return };
+            while let Ok(first) = idea_pages.recv() {
+                let mut pages = vec![first];
+                for page in idea_pages.try_iter() {
+                    if !pages.contains(&page) {
+                        pages.push(page);
+                    }
+                }
+                for page in pages {
+                    let result = http.load(&page);
+                    let _ = idea_responses.send(Response::Loaded(page, result));
+                    idea_waker();
+                }
+            }
         });
 
         let work_active = Arc::clone(&active);
@@ -164,10 +188,14 @@ impl Worker {
             commands,
             responses: replies,
             active,
+            idea_reads,
         }
     }
 
     pub fn send(&self, request: Request) -> bool {
+        if let Request::Load(page @ Page::Ideas(_)) = request {
+            return self.idea_reads.send(page).is_ok();
+        }
         self.commands.send(request).is_ok()
     }
 }

@@ -28,3 +28,7 @@ pub const ASSET_LINE: usize = 500;
 pub const ASSET_NOTES: usize = 8000;
 pub const ASSET_QUERY: usize = 200;
 pub const METRIC_LABEL: usize = 60;
+
+/// The two caps `textLimits` sets for a person too: an idea's title and its short pitch.
+pub const IDEA_TITLE: usize = 140;
+pub const IDEA_SHORT: usize = 600;

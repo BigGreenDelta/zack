@@ -294,6 +294,20 @@ fn fields(state: &State, task: &Task) -> El {
         );
     }
     chips = chips.children(super::task_detail::side(state, task));
+    if let Some(idea_num) = task.idea {
+        chips = chips.child(
+            field(
+                &format!("field-idea-{idea_num}"),
+                row()
+                    .gap(7.0)
+                    .center_y()
+                    .child(icon(&icons::BULB, 13.0, strom()))
+                    .child(label(format!("Idee I-{idea_num}"), META_STRONG, text_1())),
+                move |s: &mut State, tx| s.open_idea(idea_num, tx),
+            )
+            .label("Herkunftsidee"),
+        );
+    }
     for tag in task.tags.iter().flatten() {
         chips = chips.child(chip(label(format!("#{tag}"), META, text_2())));
     }

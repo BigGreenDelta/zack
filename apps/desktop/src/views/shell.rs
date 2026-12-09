@@ -11,6 +11,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     let shown = |id: &str| {
         crate::keys::nav_screen(id).is_none_or(|screen| state.screen_visible(screen))
             && (id != "time.toggle" || state.time_on())
+            && (id != "idea.new" || state.ideas_on())
             && (!id.starts_with("wiki.") || state.area_on("wiki"))
     };
     let mut groups = col().w_full().gap(10.0);

@@ -553,6 +553,11 @@ impl State {
     pub fn open_card_task(&mut self, tx: &mut Tx) -> bool {
         // A burst stands for many tasks: each opens from its row in the opened card.
         let Some(item) = self.card().cloned().filter(|item| !item.is_burst()) else { return false };
+        // An idea card opens its idea, as the web's card links to `/ideen/I-n`.
+        if let Some(idea) = &item.idea {
+            self.open_idea(idea.num, tx);
+            return true;
+        }
         let num = item.task.as_ref().map(|t| t.num).or_else(|| item.request.as_ref()?.task);
         match num {
             Some(num) => {

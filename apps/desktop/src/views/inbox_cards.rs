@@ -100,6 +100,10 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
         InboxKind::Suggestion => format!("{who} schlägt eine Änderung vor."),
         InboxKind::Mention => format!("{who} hat dich erwähnt. Nichts wartet auf dich."),
         InboxKind::Request => "Ein Agent hat dich etwas gefragt.".into(),
+        InboxKind::ExperimentDue => "Das Experiment ist fällig.".into(),
+        InboxKind::IdeaRevisit => "Du wolltest diese Idee wieder ansehen.".into(),
+        InboxKind::IdeaDraft => format!("{who} schlägt eine neue Idee vor."),
+        InboxKind::IdeaSuggestion => format!("{who} schlägt eine Änderung an der Idee vor."),
         InboxKind::MemoryDigest => {
             let day = item.digest.as_ref().and_then(|d| d.day.as_deref()).map_or("Heute".to_string(), berlin_day);
             format!("Gedächtnis · {day}")
@@ -157,6 +161,10 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
             InboxKind::Suggestion => "Änderung übernehmen?".into(),
             InboxKind::Mention => "Hat dich erwähnt.".into(),
             InboxKind::Request => "Die Anfrage wird geladen. Antworten geht, sobald sie da ist.".into(),
+            InboxKind::ExperimentDue => "Experiment auswerten".into(),
+            InboxKind::IdeaRevisit => "Wieder ansehen?".into(),
+            InboxKind::IdeaDraft => "Idee auf die Wand übernehmen?".into(),
+            InboxKind::IdeaSuggestion => "Änderung an der Idee übernehmen?".into(),
             InboxKind::MemoryDigest if item.digest.as_ref().is_some_and(|d| d.open() > 0) => {
                 "Übernehmen, freigeben oder bestätigen, direkt in der Karte.".into()
             }
@@ -165,10 +173,42 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     )
 }
 
+/// The lines under an idea card's title, as the web's `bodyOf`.
+fn idea_body(item: &InboxItem, idea: &crate::api::ideas::InboxIdea) -> Option<String> {
+    let join = |parts: Vec<Option<String>>, sep: &str| {
+        let parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.trim().is_empty()).collect();
+        (!parts.is_empty()).then(|| parts.join(sep))
+    };
+    match item.kind {
+        InboxKind::IdeaSuggestion => idea
+            .patch
+            .as_ref()
+            .and_then(|patch| patch.get("summary").and_then(|v| v.as_str()).map(str::to_owned))
+            .or_else(|| idea.comment.clone()),
+        InboxKind::ExperimentDue => join(
+            vec![
+                idea.experiment_title.clone(),
+                idea.experiment_hypothesis.clone(),
+                idea.experiment_threshold.as_ref().map(|t| format!("Schwelle: {t}")),
+            ],
+            "\n",
+        ),
+        InboxKind::IdeaRevisit => join(
+            vec![idea.revisit_trigger.as_ref().map(|t| format!("Auslöser: {t}")), idea.body.clone()],
+            "\n",
+        ),
+        InboxKind::IdeaDraft => join(vec![idea.body.clone(), idea.quote.as_ref().map(|q| format!("„{q}“"))], "\n\n"),
+        _ => idea.body.clone(),
+    }
+}
+
 /// The card's headline: the one thing being decided.
 pub fn title(item: &InboxItem) -> String {
     if item.is_burst() {
         return crate::card::burst_title(item);
+    }
+    if let Some(idea) = &item.idea {
+        return idea.title.clone();
     }
     if let Some(request) = &item.request {
         let q = &request.question;
@@ -448,6 +488,12 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
     }
     if let Some(change) = item.doc_change() {
         return content.child(doc_change_body(&item.id, &change, true));
+    }
+    if let Some(idea) = &item.idea {
+        if let Some(text) = idea_body(item, idea) {
+            content = content.child(label(text, LEDE, text_2()).w_full().wrap());
+        }
+        return content;
     }
     let Some(task) = &item.task else {
         if let Some(comment) = item.comment.as_deref().filter(|c| !c.trim().is_empty()) {

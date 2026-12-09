@@ -16,18 +16,20 @@ pub enum Screen {
     Keys,
     Projects,
     Zeit,
+    Ideen,
     Asse,
 }
 
 impl Screen {
     pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
-    pub const MORE: [Screen; 8] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Asse];
+    pub const MORE: [Screen; 9] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Keys, Screen::Projects, Screen::Ideen, Screen::Asse];
 
     pub fn area(self) -> Option<&'static str> {
         match self {
             Self::Wiki => Some("wiki"),
             Self::Zeit => Some("time"),
             Self::Keys => Some("keys"),
+            Self::Ideen => Some("ideas"),
             Self::Asse => Some("asse"),
             _ => None,
         }
@@ -47,6 +49,7 @@ impl Screen {
             Self::Agents => "Agents",
             Self::Keys => "Schlüssel",
             Self::Projects => "Projekte",
+            Self::Ideen => "Ideen",
             Self::Zeit => "Zeit",
             Self::Asse => "Asse",
         }
@@ -66,6 +69,7 @@ impl Screen {
             Self::Agents => "agents",
             Self::Keys => "schluessel",
             Self::Projects => "projekte",
+            Self::Ideen => "ideen",
             Self::Zeit => "zeit",
             Self::Asse => "asse",
         }
@@ -86,6 +90,7 @@ impl Screen {
             Self::Agents => "/agents",
             Self::Keys => "/schluessel",
             Self::Projects => "/projekte",
+            Self::Ideen => "/ideen",
             Self::Zeit => "/zeit",
             Self::Asse => "/asse",
         }
@@ -516,6 +521,9 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::AgentConnected => "Neuer Agent",
         InboxKind::DocChange => "Wiki",
         InboxKind::Notice => "Hinweis",
+        InboxKind::ExperimentDue => "Experiment",
+        InboxKind::IdeaRevisit => "Geparkte Idee",
+        InboxKind::IdeaDraft | InboxKind::IdeaSuggestion => "Ideen-Vorschlag",
     }
 }
 

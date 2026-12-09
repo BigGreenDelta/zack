@@ -120,6 +120,37 @@ impl State {
             }
             _ => {}
         }
+        // The idea kinds, with the web's options (`task.card.tsx`).
+        if item.idea.is_some() {
+            let idea = |action| Run::Task(action);
+            match item.kind {
+                InboxKind::ExperimentDue => {
+                    return vec![
+                        CardOption::new("Auswerten", idea(Accept)).primary(),
+                        CardOption::new("Erledigt", idea(Drop)).right(),
+                    ];
+                }
+                InboxKind::IdeaRevisit => {
+                    return vec![
+                        CardOption::new("Wieder öffnen", idea(Accept)).primary().right(),
+                        CardOption::new("Weiter parken", idea(Drop)).left(),
+                    ];
+                }
+                InboxKind::IdeaDraft => {
+                    return vec![
+                        CardOption::new("Übernehmen", idea(Accept)).hint("Funke").primary().right(),
+                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                    ];
+                }
+                InboxKind::IdeaSuggestion if item.idea.as_ref().is_some_and(|i| i.comment_id.is_some()) => {
+                    return vec![
+                        CardOption::new("Übernehmen", idea(Accept)).primary().right(),
+                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                    ];
+                }
+                _ => {}
+            }
+        }
         let Some(task) = item.task.as_ref().filter(|_| item.kind != InboxKind::Unknown) else {
             // A row no card type draws: its title and one way to take note of it.
             return vec![CardOption::new("Gesehen", Run::Clear("seen")).right()];
