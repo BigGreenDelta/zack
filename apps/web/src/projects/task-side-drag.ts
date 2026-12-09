@@ -35,7 +35,9 @@ const animation = { duration: 150, easing: "ease-out" };
 export function useTaskSideDrag(move: (num: number, side: Side) => boolean) {
   const scope = useRef<HTMLDivElement>(null);
   const moveRef = useRef(move);
-  moveRef.current = move;
+  useLayoutEffect(() => {
+    moveRef.current = move;
+  }, [move]);
   const drag = useRef<DragRow | null>(null);
   const [preview, setPreview] = useState<Preview>();
   const landing = useRef<{ side?: Side; row: DragRow } | null>(null);
