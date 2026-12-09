@@ -637,30 +637,38 @@ export function TableBar({ editor }: { editor: Editor }) {
           "no-scrollbar max-w-[calc(100vw-24px)] overflow-x-auto",
         )}
       >
-        {label("Zeile")}
-        {button(t("webWiki.zeileDarueberEinfuegen"), "+ oben", () =>
-          c().addRowBefore().run(),
+        {label(t("webWiki.row"))}
+        {button(
+          t("webWiki.zeileDarueberEinfuegen"),
+          t("webWiki.tableAbove"),
+          () => c().addRowBefore().run(),
         )}
-        {button(t("webWiki.zeileDarunterEinfuegen"), "+ unten", () =>
-          c().addRowAfter().run(),
+        {button(
+          t("webWiki.zeileDarunterEinfuegen"),
+          t("webWiki.tableBelow"),
+          () => c().addRowAfter().run(),
         )}
-        {button(t("webWiki.zeileLoeschen"), "löschen", () =>
+        {button(t("webWiki.zeileLoeschen"), t("webWiki.deleteLowercase"), () =>
           c().deleteRow().run(),
         )}
         {divider("rows")}
-        {label("Spalte")}
-        {button(t("webWiki.spalteLinksEinfuegen"), "+ links", () =>
+        {label(t("webWiki.column"))}
+        {button(t("webWiki.spalteLinksEinfuegen"), t("webWiki.tableLeft"), () =>
           c().addColumnBefore().run(),
         )}
-        {button(t("webWiki.spalteRechtsEinfuegen"), "+ rechts", () =>
-          c().addColumnAfter().run(),
+        {button(
+          t("webWiki.spalteRechtsEinfuegen"),
+          t("webWiki.tableRight"),
+          () => c().addColumnAfter().run(),
         )}
-        {button(t("webWiki.spalteLoeschen"), "löschen", () =>
+        {button(t("webWiki.spalteLoeschen"), t("webWiki.deleteLowercase"), () =>
           c().deleteColumn().run(),
         )}
         {divider("columns")}
-        {button(t("webWiki.kopfzeileEinOderAus"), "Kopfzeile", () =>
-          c().toggleHeaderRow().run(),
+        {button(
+          t("webWiki.kopfzeileEinOderAus"),
+          t("webWiki.tableHeader"),
+          () => c().toggleHeaderRow().run(),
         )}
         {button(
           t("webWiki.tabelleLoeschen"),

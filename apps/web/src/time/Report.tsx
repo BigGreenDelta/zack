@@ -443,7 +443,7 @@ function StackedChart({ rows, range }: { rows: ReportRow[]; range: Range }) {
   const labels = [
     ...new Set(
       rows.flatMap((row) =>
-        row.rows.length ? row.rows.map((item) => item.label) : ["Zeit"],
+        row.rows.length ? row.rows.map((item) => item.label) : [t("nav.time")],
       ),
     ),
   ];

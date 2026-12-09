@@ -39,11 +39,11 @@ export function TaskTime({ task }: { task: TaskDetail }) {
 
   const label = mine
     ? tracked
-      ? `${humanDuration(task.time.seconds)} · läuft`
+      ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
       : t("webTime.timerLaeuft")
     : running
       ? tracked
-        ? `${humanDuration(task.time.seconds)} · läuft`
+        ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
         : t("webTime.laeuft2")
       : tracked
         ? humanDuration(task.time.seconds)

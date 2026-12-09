@@ -180,7 +180,9 @@ export function ImportReview() {
                               doc: page.slug,
                               decision: "accept_all",
                             }),
-                          `Alle Einträge für „${page.title}“ übernommen.`,
+                          t("webWiki.pageImportAccepted", {
+                            title: page.title,
+                          }),
                         )
                       }
                     >

@@ -564,7 +564,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                           slug: doc.slug,
                           project: runProject,
                         }),
-                      `Playbook für ${runProject} gestartet.`,
+                      t("webWiki.playbookStarted", { project: runProject }),
                     )
                   }
                 >

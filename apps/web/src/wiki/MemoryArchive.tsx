@@ -122,7 +122,7 @@ export function MemoryArchive() {
                       void run(
                         `wake:${project.slug}`,
                         () => op("project.restore", { slug: project.slug }),
-                        `${project.name} wieder aufgeweckt.`,
+                        t("webWiki.projectWoken", { name: project.name }),
                       )
                     }
                   >
