@@ -695,7 +695,9 @@ const ingest = defineOp({
         id: source.id,
         title: source.title,
         status: source.status,
-        next: `File what it says now, citing source ${source.id}: doc.import with sourceId, or doc.remember. No task for this.`,
+        next: (await isAreaOn(ctx.db, "wiki"))
+          ? `File what it says now, citing source ${source.id}: doc.import with sourceId, or doc.remember. No task for this.`
+          : "File what it says now: the meeting with timeline.add, commitments as tasks. No task for this.",
       };
     if (agentMode) {
       // Queue a small task for a connected agent to distill this meeting through doc.import.

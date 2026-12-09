@@ -701,8 +701,13 @@ const timelineAdd = defineOp({
   async handler(ctx, { notDuplicateOf, ...input }) {
     // An agent's decision belongs on its page, once; the timeline would hold
     // a second copy of it (Codex, S12). A meeting's entry still names its
-    // decisions in the body.
-    if (ctx.actor.kind === "agent" && input.kind === "decision")
+    // decisions in the body. Without the wiki there is no page, and the
+    // timeline is where a decision goes.
+    if (
+      ctx.actor.kind === "agent" &&
+      input.kind === "decision" &&
+      (await isAreaOn(ctx.db, "wiki"))
+    )
       validation(
         "kind: A decision goes on its page, not the timeline.",
         'Use doc.remember {doc: "<slug>", text, source, kind: "decision"}; for the meeting it came from, add that meeting with kind meeting.',
