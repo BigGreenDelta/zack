@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { useMe } from "../shell/data";
@@ -21,13 +22,13 @@ const activeRuns = {
 };
 
 /** How a run ended, and the light that says so: Glut needs you, Bernstein is stuck. */
-const outcome: Record<AgentRun["state"], { label: string; light: string }> = {
-  running: { label: "Lease abgelaufen", light: "bg-text-3" },
-  succeeded: { label: "Zur Freigabe", light: "bg-glut" },
-  blocked: { label: "Blockiert", light: "bg-bernstein" },
-  needs_input: { label: "Wartet auf Antwort", light: "bg-glut" },
-  cancelled: { label: "Abgebrochen", light: "bg-text-3" },
-  lost: { label: "Verbindung verloren", light: "bg-text-3" },
+const outcome: Record<AgentRun["state"], { label: PlainKey; light: string }> = {
+  running: { label: "webTasks.runLeaseExpired", light: "bg-text-3" },
+  succeeded: { label: "webTasks.runSucceeded", light: "bg-glut" },
+  blocked: { label: "webTasks.runBlocked", light: "bg-bernstein" },
+  needs_input: { label: "webTasks.runNeedsInput", light: "bg-glut" },
+  cancelled: { label: "webTasks.runCancelled", light: "bg-text-3" },
+  lost: { label: "webTasks.runLost", light: "bg-text-3" },
 };
 
 const dot = (
@@ -45,12 +46,14 @@ const agentOf = (run: AgentRun) =>
  * the bar.
  */
 function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const client = useQueryClient();
   const cancel = useMutation({
     mutationFn: () => op("run.cancel", { id: run.id }),
     onSuccess: () => client.invalidateQueries({ queryKey: opKey("run.list") }),
-    onError: (error) => toast.error(errorText(error)),
+    onError: (error) => toast.error(errorText(error, language)),
   });
   const canCancel = me.kind === "human" || me.handle === run.handle;
   return (
@@ -58,17 +61,17 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
       {run.cancelRequestedAt ? (
         <span className="min-w-0 break-words text-bernstein">
           {run.executor === "t3" && !run.workerId
-            ? "Abbruch angefordert – in T3 stoppen"
-            : "Abbruch angefragt"}
+            ? t("webTasks.cancelRequestedT3")
+            : t("webTasks.cancelRequested")}
         </span>
       ) : run.state === "needs_input" ? (
-        <span className="text-glut">Wartet auf Antwort</span>
+        <span className="text-glut">{t("webTasks.runNeedsInput")}</span>
       ) : bare ? (
-        "Gestartet"
+        t("webTasks.started")
       ) : (
         <span className="flex items-center gap-2 text-[#cfe0ff]">
           <span className="livebar" aria-hidden="true" />
-          Läuft
+          {t("webTasks.running")}
         </span>
       )}
       {!bare && (
@@ -79,7 +82,7 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
       )}
       {(!bare || run.cancelRequestedAt) && dot}
       <span className="tabular" suppressHydrationWarning>
-        {timeAgo(run.startedAt)}
+        {timeAgo(run.startedAt, undefined, language)}
       </span>
       {canCancel && !run.cancelRequestedAt && (
         <Button
@@ -92,7 +95,7 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
           disabled={cancel.isPending}
           onClick={() => cancel.mutate()}
         >
-          Abbrechen
+          {t("webTasks.cancel")}
         </Button>
       )}
     </div>
@@ -120,21 +123,20 @@ export function RunAcknowledgement({
   task: number;
   uncertain: string | null;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const client = useQueryClient();
   const confirm = useMutation({
     mutationFn: (uncertainRunId: string) =>
       op("run.acknowledge", { task, uncertainRunId }),
     onSuccess: () => client.invalidateQueries({ queryKey: opKey("task.get") }),
-    onError: (error) => toast.error(errorText(error)),
+    onError: (error) => toast.error(errorText(error, language)),
   });
   if (!uncertain) return null;
   return (
     <section className="text-meta text-bernstein">
-      <p>
-        Der vorige Lauf könnte Änderungen hinterlassen haben. Prüfe den letzten
-        Stand.
-      </p>
+      <p>{t("webTasks.uncertainWarning")}</p>
       {me.kind === "human" && (
         <Button
           size="sm"
@@ -142,7 +144,7 @@ export function RunAcknowledgement({
           disabled={confirm.isPending}
           onClick={() => confirm.mutate(uncertain)}
         >
-          Geprüft – weitere Läufe erlauben
+          {t("webTasks.uncertainAcknowledge")}
         </Button>
       )}
     </section>
@@ -154,6 +156,8 @@ export function TaskRunHistory(props: { task: number }) {
 }
 
 function TaskRunHistoryContent({ task }: { task: number }) {
+  const t = useT();
+  const language = useLanguage();
   const { data } = useQuery({
     ...opQuery("run.list", { task }),
     refetchInterval: 30_000,
@@ -162,7 +166,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
   return (
     <section className="flex flex-col gap-1.5" aria-labelledby="runs-heading">
       <h3 id="runs-heading" className="text-meta font-semibold text-text-2">
-        Agent-Läufe
+        {t("webTasks.agentRunsHeading")}
       </h3>
       <ul className="flex flex-col gap-2.5">
         {data.map((run) => (
@@ -182,13 +186,13 @@ function TaskRunHistoryContent({ task }: { task: number }) {
                   )}
                 />
                 <span className="font-medium text-text">
-                  {outcome[run.state].label}
+                  {t(outcome[run.state].label)}
                 </span>
                 {dot}
                 <ActorName actor={agentOf(run)} />
                 {dot}
                 <span className="tabular" suppressHydrationWarning>
-                  {timeAgo(run.startedAt)}
+                  {timeAgo(run.startedAt, undefined, language)}
                 </span>
               </p>
             )}
@@ -208,7 +212,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
                 className="mt-1 inline-block rounded-[4px] text-text underline decoration-white/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
                 href={run.url}
               >
-                Pull Request
+                {t("webTasks.pullRequest")}
               </a>
             )}
           </li>
@@ -219,6 +223,8 @@ function TaskRunHistoryContent({ task }: { task: number }) {
 }
 
 function RunDetails({ run }: { run: AgentRun }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const client = useQueryClient();
   const [opened, setOpened] = useState(false);
@@ -230,7 +236,7 @@ function RunDetails({ run }: { run: AgentRun }) {
   const respond = useMutation({
     mutationFn: (answer: string) => op("run.resume", { id: run.id, answer }),
     onSuccess: () => client.invalidateQueries({ queryKey: opKey("run.list") }),
-    onError: (error) => toast.error(errorText(error)),
+    onError: (error) => toast.error(errorText(error, language)),
   });
   return (
     <>
@@ -243,13 +249,13 @@ function RunDetails({ run }: { run: AgentRun }) {
         >
           <Input
             name="answer"
-            aria-label="Antwort für diese Sitzung"
-            placeholder="Antwort ohne Zugangsdaten"
+            aria-label={t("webTasks.sessionAnswerLabel")}
+            placeholder={t("webTasks.sessionAnswerPlaceholder")}
             maxLength={fieldLimits.runAnswer}
             required
           />
           <Button size="sm" type="submit" disabled={respond.isPending}>
-            Sitzung fortsetzen
+            {t("webTasks.resumeSession")}
           </Button>
         </form>
       )}
@@ -258,10 +264,14 @@ function RunDetails({ run }: { run: AgentRun }) {
           className="mt-1"
           onToggle={(event) => setOpened(event.currentTarget.open)}
         >
-          <summary className="cursor-pointer">Letzte Ausgaben</summary>
+          <summary className="cursor-pointer">
+            {t("webTasks.latestOutput")}
+          </summary>
           <pre className="mt-1 whitespace-pre-wrap break-words">
             {activity.data?.output ??
-              (activity.isError ? errorText(activity.error) : "Lädt …")}
+              (activity.isError
+                ? errorText(activity.error, language)
+                : t("webTasks.loading"))}
           </pre>
         </details>
       )}
@@ -275,6 +285,7 @@ export function TeamRuns() {
 }
 
 function TeamRunsContent() {
+  const t = useT();
   const { data } = useQuery(activeRuns);
   const open = useOpenTask();
   if (!data?.length) return null;
@@ -287,7 +298,7 @@ function TeamRunsContent() {
         id="team-runs-heading"
         className="pb-1 text-eyebrow font-semibold text-text-2"
       >
-        Aktive Agent-Läufe
+        {t("webTasks.activeAgentRuns")}
       </h2>
       <ul className="flex flex-col divide-y divide-line">
         {data.map((run) => (

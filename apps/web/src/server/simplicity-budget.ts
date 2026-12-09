@@ -339,10 +339,18 @@ function pageTabs() {
       (element) => tag(element) === "PageTabs",
     );
     if (file === "backlog.tsx") {
+      const expr = jsxAttribute(tabs[0], "tabs");
+      const list =
+        expr &&
+        ts.isJsxExpression(expr) &&
+        expr.expression &&
+        ts.isArrayLiteralExpression(expr.expression)
+          ? expr.expression.elements
+          : null;
       if (
         tabs.length !== 1 ||
-        compactSource(jsxAttribute(tabs[0], "tabs")?.getText() ?? "") !==
-          '{[{id:"meine",label:"Meine",count:mine.length},{id:"alle",label:"Alle",count:tasks.length},{id:"papierkorb",label:"Papierkorb",count:trashed.length},]}'
+        !list ||
+        JSON.stringify(ids(list)) !== JSON.stringify(pages["backlog.tsx"])
       )
         throw new Error(`Update the simplicity tab sources for ${file}.`);
       continue;

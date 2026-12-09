@@ -29,6 +29,12 @@ describe("task model helpers", () => {
     expect(expiryPhrase(4)).toBe("In 4 Tagen in den Papierkorb");
   });
 
+  it("explains backlog expiry in plain English", () => {
+    expect(expiryPhrase(0, "en")).toBe("Moves to trash today");
+    expect(expiryPhrase(1, "en")).toBe("Moves to trash tomorrow");
+    expect(expiryPhrase(4, "en")).toBe("Moves to trash in 4 days");
+  });
+
   it("picks Friday on Mon–Thu and Monday on Fri–Sun", () => {
     // 2026-12-08 is a Tuesday
     const tuesday = new Date("2026-12-08T12:00:00");
@@ -37,12 +43,22 @@ describe("task model helpers", () => {
       short: "Freitag",
       date: "2026-12-11",
     });
+    expect(nextPlanDay(tuesday, "en")).toEqual({
+      label: "Schedule for Friday",
+      short: "Friday",
+      date: "2026-12-11",
+    });
 
     // 2026-12-11 is a Friday
     const friday = new Date("2026-12-11T12:00:00");
     expect(nextPlanDay(friday)).toEqual({
       label: "Für Montag einplanen",
       short: "Montag",
+      date: "2026-12-14",
+    });
+    expect(nextPlanDay(friday, "en")).toEqual({
+      label: "Schedule for Monday",
+      short: "Monday",
       date: "2026-12-14",
     });
 

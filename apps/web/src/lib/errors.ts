@@ -26,7 +26,7 @@ const known: Known[] = [
   [/^No connection to the server[.!]?$/, "errors.offline"],
   [/^The server's answer could not be read[.!]?$/, "errors.unreadable"],
   [
-    /^(This email address is not allowed|Diese E-Mail-Adresse ist nicht zugelassen)[.!]?$/,
+    /^(This email address is not allowed|Diese E-Mail-Adresse ist nicht zugelassen|Diese Adresse darf sich nicht anmelden)[.!]?$/,
     "errors.loginNotAllowed",
   ],
   [/^Only sign-in codes are available[.!]?$/, "errors.loginCodesOnly"],
@@ -46,7 +46,124 @@ const known: Known[] = [
     /Too big: expected string to have <=(\d+) characters/,
     (m, t) => t("errors.tooLongLimit", { limit: m[1] }),
   ],
+  [
+    /^(Zeit|Ideen|Asse|Wiki|Agent-Ausführung|Slack|Privat|Meetings|Hub|Schlüssel|Profil und Bibliothek) ist in diesem Workspace ausgeschaltet\./,
+    (m, t) => {
+      const areaKey = areaNameByGerman[m[1]];
+      return areaKey
+        ? t("serverErrors.areaDisabledNamed", { area: t(areaKey) })
+        : t("errors.areaDisabled");
+    },
+  ],
   [/ist in diesem Workspace ausgeschaltet\./, "errors.areaDisabled"],
+  // Agent connections & grants (grants.server.ts / ops/connections.ts)
+  [
+    /^Dieser Link ist abgelaufen\. Lass den Agent einen neuen schicken\./,
+    "errors.grantExpired",
+  ],
+  [
+    /^Diese Anfrage gibt es nicht \(mehr\)\. Lass den Agent einen neuen Link schicken\./,
+    "errors.grantGone",
+  ],
+  [/^Diese Anfrage gibt es nicht \(mehr\)\./, "errors.grantMissing"],
+  [/^Diese Anfrage gehört jemand anderem\./, "errors.grantForeign"],
+  [/^Diesen Link hat schon jemand anderes geöffnet\./, "errors.grantTaken"],
+  [/^Diese Anfrage ist ungültig oder abgelaufen\./, "errors.grantInvalid"],
+  [/^Unbekannter Client\./, "errors.grantUnknownClient"],
+  [/^Diese Anfrage bestätigst du im Browser:/, "errors.grantConfirmInBrowser"],
+  // Pinboard & task claim/release (ops/tasks.ts)
+  [
+    /^Nur Menschen können schwere oder große Aufgaben nehmen\./,
+    "errors.pinboardHardBigHumansOnly",
+  ],
+  [
+    /^Du kannst nur deine eigenen Aufgaben an die Pinnwand zurückgeben\./,
+    "errors.pinboardReleaseOwnOnly",
+  ],
+  [
+    /^Diese Aufgabe kann gerade nicht an die Pinnwand zurück\./,
+    "errors.pinboardReleaseBlocked",
+  ],
+  [
+    /^Nur Menschen können große Aufgaben von der Pinnwand nehmen\./,
+    "errors.pinboardBigHumansOnly",
+  ],
+  // Meetings & sources & AI settings (ops/meetings.ts, ops/sources.ts, ops/system.ts, ops/delete-content.ts, ops/ai.ts)
+  [
+    /^Nur wer das Meeting hat, entscheidet darüber\./,
+    "errors.meetingOwnerOnly",
+  ],
+  [
+    /^Google braucht die Schlüsseldatei und die E-Mail eines Workspace-Admins\./,
+    "errors.meetingGoogleNeedsKey",
+  ],
+  [
+    /^Das ist keine Schlüsseldatei eines Dienstkontos/,
+    "errors.meetingGoogleInvalidKey",
+  ],
+  [
+    /^Slack ist auf diesem Server nicht eingerichtet: SLACK_BOT_TOKEN/,
+    "errors.meetingSlackNotConfigured",
+  ],
+  [
+    /^Einige dieser Vorschläge sind schon entschieden\./,
+    "errors.meetingProposalsDecided",
+  ],
+  [
+    /^Ein Meeting wird nicht über den Verlauf rückgängig gemacht\./,
+    "errors.meetingNoHistoryUndo",
+  ],
+  [
+    /^Diese Quelle gehört zu einem Meeting: lösche das Meeting\./,
+    "errors.sourceBelongsToMeeting",
+  ],
+  [
+    /^Du kannst nur eine eigene Audiodatei als Sprachnotiz verwenden\./,
+    "errors.ownRecording",
+  ],
+  [/^Wähle eine Audiodatei im Format WebM, MP4/, "errors.audioFormat"],
+  [/^Dieses Audioformat wird nicht unterstützt\./, "errors.audioFormat"],
+  [
+    /^Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten\./,
+    "errors.sourceRetryOwnerOnly",
+  ],
+  [
+    /^Nur fehlgeschlagene Auswertungen können erneut gestartet werden\./,
+    "errors.sourceRetryFailedOnly",
+  ],
+  [
+    /^Für (\S+) kennt Zack keinen Preis\. Wähle ein Modell aus der Preistabelle, zum Beispiel (\S+)\./,
+    (m, t) => t("errors.aiModelUnknownPrice", { model: m[1], example: m[2] }),
+  ],
+  // Google Meet problems (meetings/google.ts)
+  [
+    /^(?:Google lehnt die Delegation ab|Google rejected delegation)/,
+    "serverErrors.googleDelegation",
+  ],
+  [
+    /^(?:Google kennt den Admin oder den Schlüssel nicht|Google does not recognise the admin or key)/,
+    "serverErrors.googleInvalidGrant",
+  ],
+  [
+    /^(?:Google verweigert den Zugriff|Google denied access)/,
+    "serverErrors.googleForbidden",
+  ],
+  [
+    /^(?:Google drosselt die Abfragen gerade|Google is rate-limiting requests)/,
+    "serverErrors.googleRateLimited",
+  ],
+  [
+    /^(?:Google antwortet mit Fehler|Google responded with error) (\d+)\./,
+    (m, t) => t("serverErrors.googleStatus", { status: m[1] }),
+  ],
+  [
+    /^(?:Google ist gerade nicht erreichbar|Google is unreachable)/,
+    "serverErrors.googleUnreachable",
+  ],
+  [
+    /^(?:Check whether anyone wants it first\?|Erst prüfen, ob es jemand will\?)/,
+    "serverPlaybooks.prototypeDemandWarning",
+  ],
   // Keys: what a person meets on the Schlüssel page and the Inbox card.
   [/^Key changes cannot be undone from history/, "errors.keyUndo"],
   [
@@ -158,6 +275,8 @@ const known: Known[] = [
   [/^Too many bullets/, "errors.tooManyBullets"],
   [/^Too much prose/, "errors.tooMuchProse"],
   [/^Files must be 10 MB or smaller/, "errors.fileTooLarge"],
+  [/^Upload failed[.!]?$/, "errors.uploadFailed"],
+  [/^Nothing left to undo[.!]?$/, "errors.nothingToUndo"],
   [/^Only the workspace owner can/, "errors.ownerOnly"],
   [/^The workspace owner cannot be disabled/, "errors.ownerNotDisabled"],
   [/^A human must perform this operation/, "errors.humansOnly"],
@@ -189,6 +308,20 @@ const known: Known[] = [
     "errors.timeOverlap",
   ],
 ];
+
+const areaNameByGerman: Record<string, PlainKey> = {
+  Zeit: "areas.timeName",
+  Ideen: "areas.ideasName",
+  Asse: "areas.asseName",
+  Wiki: "areas.wikiName",
+  "Agent-Ausführung": "areas.runnerName",
+  Slack: "areas.slackName",
+  Privat: "areas.privatName",
+  Meetings: "areas.meetingsName",
+  Hub: "areas.hubName",
+  Schlüssel: "areas.keysName",
+  "Profil und Bibliothek": "areas.profileName",
+};
 
 const fieldKey: Record<string, PlainKey> = {
   Title: "errors.fieldTitle",

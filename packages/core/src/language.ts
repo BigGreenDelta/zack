@@ -38,6 +38,14 @@ export async function workspaceLanguage(db: Db): Promise<WorkspaceLanguage> {
 }
 
 /**
+ * Concrete language for server-made text persisted to the shared workspace.
+ * Resolves workspace `"auto"` to `"en"` (matching the web's explicit default).
+ */
+export async function resolvedWorkspaceLanguage(db: Db): Promise<Language> {
+  return resolvedActorLanguage(null, await workspaceLanguage(db));
+}
+
+/**
  * The language to word something for a person who is not here (a push
  * notification, an e-mail). Their own choice, else the workspace default;
  * "auto" means their browser decides, which the server cannot see, so English.

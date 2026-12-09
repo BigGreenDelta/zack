@@ -1,17 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
+import { compareText } from "@zack/i18n";
 import { type ReactNode, useMemo, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useActors, useMe, useProjects } from "../shell/data";
 import {
-  type Priority,
-  priorityLabel,
-  statusLabel,
-  tierLabel,
-  tiers,
-  type Weight,
-  weightHint,
-  weightLabel,
-} from "../tasks/model";
+  priorityKey,
+  statusKey,
+  tierKey,
+  weightFilterHintKey,
+  weightKey,
+} from "../tasks/labels";
+import { type Priority, tiers, type Weight } from "../tasks/model";
 import { cx } from "../ui/cx";
 import { IconCheck, IconChevron } from "../ui/icons";
 import { Menu, Popover } from "../ui/Menu";
@@ -19,11 +19,11 @@ import {
   type AlleSearch,
   NOBODY,
   type Origin,
-  originLabel,
+  originKey,
   origins,
   type Sort,
   type StatusFilter,
-  sortLabel,
+  sortKey,
   sorts,
 } from "./filters";
 
@@ -93,6 +93,8 @@ export function FilterBar({
   /** Off where the view sorts itself (table headers). */
   showSort?: boolean;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   const me = useMe();
   const projects = useProjects();
@@ -101,8 +103,8 @@ export function FilterBar({
   const tags = useMemo(() => {
     const found = new Set(all?.flatMap((task) => task.tags) ?? []);
     if (search.tag) found.add(search.tag);
-    return [...found].sort((a, b) => a.localeCompare(b, "de"));
-  }, [all, search.tag]);
+    return [...found].sort((a, b) => compareText(language, a, b));
+  }, [all, language, search.tag]);
 
   const mine = search.wer === me.handle;
   const count =
@@ -131,16 +133,16 @@ export function FilterBar({
         onClick={() => onChange({ wer: mine ? undefined : me.handle })}
         className={cx(chip, mine ? chipOn : chipIdle)}
       >
-        Meine
+        {t("webViews.mine")}
       </button>
 
       {showSort && (
         <Menu
           align="start"
-          label={`Sortieren, jetzt nach ${sortLabel[order]}`}
+          label={t("webViews.sortAria", { order: t(sortKey[order]) })}
           trigger={
             <button type="button" className={cx(chip, chipIdle, "pr-2.5")}>
-              Nach {sortLabel[order]}
+              {t("webViews.sortBy", { order: t(sortKey[order]) })}
               <IconChevron
                 size={12}
                 className="shrink-0 rotate-90 opacity-60"
@@ -148,7 +150,7 @@ export function FilterBar({
             </button>
           }
           items={sorts.map((sort: Sort) => ({
-            label: sortLabel[sort],
+            label: t(sortKey[sort]),
             icon: order === sort ? <IconCheck size={14} /> : undefined,
             onSelect: () =>
               onChange({ ordnung: sort === "prio" ? undefined : sort }),
@@ -166,7 +168,7 @@ export function FilterBar({
             type="button"
             className={cx(chip, count > 0 ? chipOn : chipIdle, "pr-2.5")}
           >
-            Filter
+            {t("webViews.filter")}
             {count > 0 && (
               <span className="tabular rounded-full bg-fill-3 px-1.5 text-[12px]">
                 {count}
@@ -177,7 +179,7 @@ export function FilterBar({
         }
       >
         <div className="flex flex-col gap-3.5">
-          <Field label="Zeigen">
+          <Field label={t("webViews.show")}>
             <select
               className={select}
               value={search.blockiert ? "blockiert" : (search.status ?? "")}
@@ -195,17 +197,19 @@ export function FilterBar({
                 );
               }}
             >
-              <option value="">Alles Offene</option>
-              <option value="blockiert">Blockiert</option>
+              <option value="">{t("webViews.allOpen")}</option>
+              <option value="blockiert">{t("webViews.blocked")}</option>
               {showStatus &&
                 statusOptions.map((status) => (
                   <option key={status} value={status}>
-                    {status === "alle" ? "Auch erledigte" : statusLabel[status]}
+                    {status === "alle"
+                      ? t("webViews.includeDone")
+                      : t(statusKey[status])}
                   </option>
                 ))}
             </select>
           </Field>
-          <Field label="Gemacht von">
+          <Field label={t("webViews.createdBy")}>
             <select
               className={select}
               value={search.urheber ?? ""}
@@ -217,15 +221,15 @@ export function FilterBar({
                 })
               }
             >
-              <option value="">Allen</option>
+              <option value="">{t("webViews.anyone")}</option>
               {origins.map((origin) => (
                 <option key={origin} value={origin}>
-                  {originLabel[origin]}
+                  {t(originKey[origin])}
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="Zuständig">
+          <Field label={t("webViews.assignee")}>
             <select
               className={select}
               value={search.wer ?? ""}
@@ -233,18 +237,18 @@ export function FilterBar({
                 onChange({ wer: event.target.value || undefined })
               }
             >
-              <option value="">Allen</option>
-              <option value={NOBODY}>Niemand</option>
-              <optgroup label="Menschen">
+              <option value="">{t("webViews.anyone")}</option>
+              <option value={NOBODY}>{t("webViews.nobody")}</option>
+              <optgroup label={t("labels.people")}>
                 {actors.humans.map((actor) => (
                   <option key={actor.id} value={actor.handle}>
                     {actor.handle === me.handle
-                      ? `${actor.name} (ich)`
+                      ? t("webViews.meSuffix", { name: actor.name })
                       : actor.name}
                   </option>
                 ))}
               </optgroup>
-              <optgroup label="Agents">
+              <optgroup label={t("labels.agents")}>
                 {actors.agents.map((actor) => (
                   <option key={actor.id} value={actor.handle}>
                     {actor.handle}
@@ -254,7 +258,7 @@ export function FilterBar({
             </select>
           </Field>
           {showProject && (
-            <Field label="Projekt">
+            <Field label={t("labels.fieldProject")}>
               <select
                 className={select}
                 value={
@@ -273,11 +277,11 @@ export function FilterBar({
                   );
                 }}
               >
-                <option value="">Allen</option>
+                <option value="">{t("webViews.anyone")}</option>
                 {tiers.map((tier) => (
-                  <optgroup key={tier} label={tierLabel[tier]}>
+                  <optgroup key={tier} label={t(tierKey[tier])}>
                     <option value={`ebene:${tier}`}>
-                      Alle in {tierLabel[tier]}
+                      {t("webViews.allInTier", { tier: t(tierKey[tier]) })}
                     </option>
                     {projects.tree(tier).flatMap((project) => [
                       <option key={project.slug} value={project.slug}>
@@ -295,7 +299,7 @@ export function FilterBar({
             </Field>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Gewicht">
+            <Field label={t("labels.fieldWeight")}>
               <select
                 className={select}
                 value={search.gewicht ?? ""}
@@ -307,15 +311,15 @@ export function FilterBar({
                   })
                 }
               >
-                <option value="">Alle</option>
+                <option value="">{t("webViews.all")}</option>
                 {(["big", "hard", "easy"] as Weight[]).map((weight) => (
                   <option key={weight} value={weight}>
-                    {weightLabel[weight]} · {weightHint[weight]}
+                    {t(weightKey[weight])} · {t(weightFilterHintKey[weight])}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Priorität">
+            <Field label={t("webViews.priority")}>
               <select
                 className={select}
                 value={search.prio ?? ""}
@@ -327,17 +331,17 @@ export function FilterBar({
                   })
                 }
               >
-                <option value="">Alle</option>
+                <option value="">{t("webViews.all")}</option>
                 {(["high", "mid", "low"] as Priority[]).map((priority) => (
                   <option key={priority} value={priority}>
-                    {priorityLabel[priority]}
+                    {t(priorityKey[priority])}
                   </option>
                 ))}
               </select>
             </Field>
           </div>
           {tags.length > 0 && (
-            <Field label="Tag">
+            <Field label={t("webViews.tag")}>
               <select
                 className={select}
                 value={search.tag ?? ""}
@@ -345,7 +349,7 @@ export function FilterBar({
                   onChange({ tag: event.target.value || undefined })
                 }
               >
-                <option value="">Alle</option>
+                <option value="">{t("webViews.all")}</option>
                 {tags.map((tag) => (
                   <option key={tag} value={tag}>
                     #{tag}
@@ -363,7 +367,7 @@ export function FilterBar({
             }}
             className="press h-9 self-start rounded-full px-3 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid disabled:opacity-40 pointer-coarse:h-11"
           >
-            Zurücksetzen
+            {t("webViews.reset")}
           </button>
         </div>
       </Popover>

@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { type Access, accessLabels, accessLevels } from "@zack/core/access";
+import { type Access, accessLevels } from "@zack/core/access";
 import { fieldLimits } from "@zack/core/text-limits";
+import { t as translate } from "@zack/i18n";
 import { type FormEvent, useEffect, useId, useState } from "react";
-import { useT } from "../i18n";
+import { accessLevelKey } from "../access/copy";
+import { type PlainKey, useLanguage, useT } from "../i18n";
 import { ApiError, errorText, op, opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
 import { timeAgo } from "../tasks/model";
@@ -22,16 +24,22 @@ export const Route = createFileRoute("/verbinden")({
   validateSearch: (search: Record<string, unknown>): Search =>
     typeof search.user_code === "string" ? { user_code: search.user_code } : {},
   headers: () => ({ "Cache-Control": "no-store" }),
-  head: () => ({ meta: [{ title: "Agent verbinden · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webAccess.connectPageTitle"),
+      },
+    ],
+  }),
   component: Verbinden,
 });
 
-const spans = [
-  { days: 1, label: "1 Tag" },
-  { days: 30, label: "30 Tage" },
-  { days: 90, label: "90 Tage" },
-  { days: null, label: "Ohne Ende" },
-] as const;
+const spans: readonly { days: 1 | 30 | 90 | null; label: PlainKey }[] = [
+  { days: 1, label: "webAccess.span1Day" },
+  { days: 30, label: "webAccess.span30Days" },
+  { days: 90, label: "webAccess.span90Days" },
+  { days: null, label: "webAccess.spanForever" },
+];
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -47,6 +55,7 @@ function Shell({ children }: { children: React.ReactNode }) {
 }
 
 function Verbinden() {
+  const t = useT();
   const { user_code: code } = Route.useSearch();
   const [query, setQuery] = useState<string | null>(null);
   // A browser authorization arrives with Better Auth's signed query.
@@ -66,7 +75,7 @@ function Verbinden() {
   if (query === null || me.isPending || signedOut)
     return (
       <Shell>
-        <p className="text-body text-text-2">Einen Moment …</p>
+        <p className="text-body text-text-2">{t("login.busy")}</p>
       </Shell>
     );
   if (!code && !query) return <EnterCode />;
@@ -80,6 +89,7 @@ function Verbinden() {
 
 /** For a link opened elsewhere: type the code the agent showed. */
 function EnterCode() {
+  const t = useT();
   const [value, setValue] = useState("");
   const id = useId();
   const submit = (event: FormEvent) => {
@@ -92,19 +102,20 @@ function EnterCode() {
     <Shell>
       <form onSubmit={submit} className="flex flex-col gap-3">
         <h1 className="text-[24px] leading-[29px] font-semibold tracking-[-0.02em]">
-          Agent verbinden
+          {t("webAccess.connectHeading")}
         </h1>
         <p className="text-body text-text-2">
-          Gib den Code ein, den dein Agent dir geschickt hat.
+          {t("webAccess.connectEnterCode")}
         </p>
         <label htmlFor={id} className="sr-only">
-          Code
+          {t("webAccess.connectCodeLabel")}
         </label>
         <Input
           id={id}
           autoFocus
           autoComplete="one-time-code"
           autoCapitalize="characters"
+          // i18n-ignore: pairing code format example
           placeholder="ABCD-EFGH"
           value={value}
           onChange={(event) => setValue(event.target.value)}
@@ -112,7 +123,7 @@ function EnterCode() {
           className="h-14 rounded-[16px] text-center font-mono text-[22px] tracking-[0.2em]"
         />
         <Button type="submit" variant="primary" size="lg" wide>
-          Weiter
+          {t("webAccess.connectContinue")}
         </Button>
       </form>
     </Shell>
@@ -122,8 +133,9 @@ function EnterCode() {
 type RequestRef = { code: string } | { authorization: string };
 
 function Consent({ request, name }: { request: RequestRef; name: string }) {
-  const signOut = useSignOut();
   const t = useT();
+  const language = useLanguage();
+  const signOut = useSignOut();
   const [wrongAccount, setWrongAccount] = useState(false);
   const info = useQuery({
     ...opQuery("connection.request", request),
@@ -153,21 +165,23 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
     return (
       <Shell>
         <h1 className="text-[24px] leading-[29px] font-semibold">
-          Das klappt so nicht
+          {t("webAccess.connectErrorTitle")}
         </h1>
-        <p className="mt-2 text-body text-text-2">{errorText(info.error)}</p>
+        <p className="mt-2 text-body text-text-2">
+          {errorText(info.error, language)}
+        </p>
         <Link
           to="/agents"
           className="mt-5 text-meta font-semibold text-strom underline-offset-2"
         >
-          Zu den Agents
+          {t("webAccess.connectToAgents")}
         </Link>
       </Shell>
     );
   if (!info.data)
     return (
       <Shell>
-        <p className="text-body text-text-2">Anfrage wird geladen …</p>
+        <p className="text-body text-text-2">{t("webAccess.connectLoading")}</p>
       </Shell>
     );
   const data = info.data;
@@ -175,18 +189,20 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
     return (
       <Shell>
         <h1 className="text-[24px] leading-[29px] font-semibold">
-          {done.approved ? "Verbunden" : "Abgelehnt"}
+          {done.approved
+            ? t("webAccess.connectApprovedTitle")
+            : t("webAccess.connectDeclinedTitle")}
         </h1>
         <p className="mt-2 text-body text-text-2">
           {done.approved
-            ? `Der Agent arbeitet jetzt als @${done.handle}. Du kannst dieses Fenster schließen, er macht von selbst weiter.`
-            : "Der Agent bekommt keinen Zugang. Du kannst dieses Fenster schließen."}
+            ? t("webAccess.connectApprovedBody", { handle: done.handle ?? "" })
+            : t("webAccess.connectDeclinedBody")}
         </p>
         <Link
           to="/agents"
           className="mt-5 text-meta font-semibold text-strom underline-offset-2"
         >
-          Verbindungen ansehen
+          {t("webAccess.connectViewConnections")}
         </Link>
       </Shell>
     );
@@ -194,11 +210,12 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
     return (
       <Shell>
         <h1 className="text-[24px] leading-[29px] font-semibold">
-          Schon entschieden
+          {t("webAccess.connectAlreadyDecidedTitle")}
         </h1>
         <p className="mt-2 text-body text-text-2">
-          Diese Anfrage wurde bereits{" "}
-          {data.status === "approved" ? "bestätigt" : "abgelehnt"}.
+          {data.status === "approved"
+            ? t("webAccess.connectAlreadyApproved")
+            : t("webAccess.connectAlreadyDeclined")}
         </p>
       </Shell>
     );
@@ -227,26 +244,26 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         handle: "agent" in result ? result.agent?.handle : undefined,
       });
     } catch (failure) {
-      setError(errorText(failure));
+      setError(errorText(failure, language));
     } finally {
       setBusy(false);
     }
   };
 
   const claimed = data.verifiedHost
-    ? `geprüft: ${data.verifiedHost}`
-    : "Angabe des Agents, nicht geprüft";
+    ? t("webAccess.connectVerifiedHost", { host: data.verifiedHost })
+    : t("webAccess.connectUnverifiedHost");
   const code = "code" in request ? request.code : null;
   return (
     <Shell>
       <h1 className="text-[24px] leading-[29px] font-semibold tracking-[-0.02em]">
-        Agent verbinden?
+        {t("webAccess.connectQuestion")}
       </h1>
       <p className="mt-2 text-body text-text">
         <span className="font-semibold">
-          {data.clientName ?? "Ein unbenannter Agent"}
+          {data.clientName ?? t("webAccess.connectUnnamedAgent")}
         </span>{" "}
-        möchte mit deinem Zack arbeiten.
+        {t("webAccess.connectWantsAccess")}
       </p>
       {data.replacementAgent && agent === data.replacementAgent && (
         <p className="mt-2 text-meta text-text-2">
@@ -254,26 +271,26 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         </p>
       )}
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta text-text-2">
-        <dt>Absender</dt>
+        <dt>{t("webAccess.connectSender")}</dt>
         <dd className="min-w-0 break-words">{claimed}</dd>
         {data.requestedAt && (
           <>
-            <dt>Angefragt</dt>
+            <dt>{t("webAccess.connectRequested")}</dt>
             <dd suppressHydrationWarning>
-              {timeAgo(data.requestedAt)}
-              {data.ip ? ` · von ${data.ip}` : ""}
+              {timeAgo(data.requestedAt, undefined, language)}
+              {data.ip ? t("webAccess.connectFromIp", { ip: data.ip }) : ""}
             </dd>
           </>
         )}
         {code && (
           <>
-            <dt>Code</dt>
+            <dt>{t("webAccess.connectCodeLabel")}</dt>
             <dd className="font-mono tracking-[0.12em] text-text">
               {code.replace(/^(.{4})(.+)$/, "$1-$2")}
             </dd>
           </>
         )}
-        <dt>Für</dt>
+        <dt>{t("webAccess.connectFor")}</dt>
         <dd className="min-w-0 break-words">
           {name}{" "}
           <button
@@ -297,13 +314,14 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           aria-hidden
           className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
         />
-        Nicht von dir gestartet? Dann <strong>Ablehnen</strong>. Zack fragt nie
-        nach Passwort oder Code im Chat.
+        {t("webAccess.connectWarningPrefix")}{" "}
+        <strong>{t("webAccess.connectDecline")}</strong>
+        {t("webAccess.connectWarningSuffix")}
       </p>
 
       <fieldset className="mt-5 flex flex-col gap-2">
         <legend className="mb-2 text-meta font-semibold text-text">
-          Wer ist das?
+          {t("webAccess.connectWhoIsIt")}
         </legend>
         <label className="flex items-center gap-3 rounded-card bg-fill-1 px-3 py-2.5 has-checked:bg-fill-3">
           <input
@@ -313,12 +331,12 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
             onChange={() => setAgent("")}
             className="accent-[var(--color-strom)]"
           />
-          <span className="text-body">Neuer Agent</span>
+          <span className="text-body">{t("webAccess.connectNewAgent")}</span>
         </label>
         {agent === "" && (
           <div className="pl-1">
             <label htmlFor={nameId} className="sr-only">
-              Name des Agents
+              {t("webAccess.connectAgentNameLabel")}
             </label>
             <Input
               id={nameId}
@@ -350,7 +368,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
 
       <fieldset className="mt-5 flex flex-col gap-2">
         <legend className="mb-2 text-meta font-semibold text-text">
-          Was darf er?
+          {t("webAccess.connectWhatAllowed")}
         </legend>
         {accessLevels.map((level) => (
           <label
@@ -366,10 +384,10 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
             />
             <span className="min-w-0">
               <span className="block text-body">
-                {accessLabels[level].title}
+                {t(accessLevelKey[level].title)}
               </span>
               <span className="block text-meta text-text-2">
-                {accessLabels[level].detail}
+                {t(accessLevelKey[level].detail)}
               </span>
             </span>
           </label>
@@ -378,7 +396,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
 
       <fieldset className="mt-5">
         <legend className="mb-2 text-meta font-semibold text-text">
-          Wie lange?
+          {t("webAccess.connectHowLong")}
         </legend>
         <div className="segmented w-full">
           {spans.map((span) => (
@@ -389,7 +407,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               onClick={() => setDays(span.days)}
               className="segment flex-1 px-2 outline-none focus-visible:outline-solid"
             >
-              {span.label}
+              {t(span.label)}
             </button>
           ))}
         </div>
@@ -402,7 +420,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           disabled={busy}
           onClick={() => void decide("decline")}
         >
-          Ablehnen
+          {t("webAccess.connectDecline")}
         </Button>
         <Button
           variant="primary"
@@ -411,11 +429,11 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
           disabled={busy}
           onClick={() => void decide("approve")}
         >
-          Verbinden
+          {t("webAccess.connectApprove")}
         </Button>
       </div>
       <p className="mt-3 text-center text-[12.5px] text-text-3">
-        Jederzeit änderbar oder trennbar unter Agents.
+        {t("webAccess.connectChangeAnytime")}
       </p>
     </Shell>
   );

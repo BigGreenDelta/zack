@@ -1,3 +1,12 @@
+import {
+  formatClock,
+  formatDayMonth,
+  formatDayMonthYear,
+  formatRelative,
+  type Language,
+  t,
+} from "@zack/i18n";
+
 export const DAY = 86_400_000;
 
 /**
@@ -25,62 +34,66 @@ export function freshness(at: string | Date, now = new Date()): Freshness {
   return "stale";
 }
 
-const relative = new Intl.RelativeTimeFormat("de-DE", { numeric: "auto" });
-
-/** "gerade eben", "vor 5 Minuten", "gestern", "vor 3 Tagen", "vor 2 Monaten". */
-export function ago(at: string | Date, now = new Date()) {
+/** "just now", "5 minutes ago", "yesterday", "3 days ago", "2 months ago". */
+export function ago(
+  at: string | Date,
+  now = new Date(),
+  language: Language = "de",
+) {
   const seconds = (toDate(at).getTime() - now.getTime()) / 1000;
   const minutes = seconds / 60;
   const hours = minutes / 60;
   const days = hours / 24;
-  if (Math.abs(seconds) < 60) return "gerade eben";
+  if (Math.abs(seconds) < 60) return t(language, "dates.justNow");
   if (Math.abs(minutes) < 60)
-    return relative.format(Math.round(minutes), "minute");
-  if (Math.abs(hours) < 24) return relative.format(Math.round(hours), "hour");
-  if (Math.abs(days) < 30) return relative.format(Math.round(days), "day");
+    return formatRelative(language, Math.round(minutes), "minute");
+  if (Math.abs(hours) < 24)
+    return formatRelative(language, Math.round(hours), "hour");
+  if (Math.abs(days) < 30)
+    return formatRelative(language, Math.round(days), "day");
   if (Math.abs(days) < 365)
-    return relative.format(Math.round(days / 30.4), "month");
-  return relative.format(Math.round(days / 365), "year");
+    return formatRelative(language, Math.round(days / 30.4), "month");
+  return formatRelative(language, Math.round(days / 365), "year");
 }
 
-/** A silence as words: "2 Wochen", "3 Monate", "1 Jahr". */
-export function spanLabel(days: number) {
+/** A silence as words: "2 weeks", "3 months", "1 year". */
+export function spanLabel(days: number, language: Language = "de") {
   if (days < 60) {
     const weeks = Math.round(days / 7);
-    return weeks === 1 ? "1 Woche" : `${weeks} Wochen`;
+    return t(language, "webProjects.spanWeeks", { count: weeks });
   }
-  if (days < 365) return `${Math.round(days / 30.4)} Monate`;
-  const years = Math.round(days / 365);
-  return years === 1 ? "1 Jahr" : `${years} Jahre`;
+  if (days < 365)
+    return t(language, "webProjects.spanMonths", {
+      count: Math.round(days / 30.4),
+    });
+  return t(language, "webProjects.spanYears", {
+    count: Math.round(days / 365),
+  });
 }
 
-/** The same span after "seit": "seit 3 Wochen", "seit 4 Monaten", "seit 1 Jahr". */
-export function sinceLabel(days: number) {
-  if (days < 60) return spanLabel(days);
-  if (days < 365) return `${Math.round(days / 30.4)} Monaten`;
-  const years = Math.round(days / 365);
-  return years === 1 ? "1 Jahr" : `${years} Jahren`;
+/** The same span after "since"/"seit". */
+export function sinceLabel(days: number, language: Language = "de") {
+  if (days < 60) return spanLabel(days, language);
+  if (days < 365)
+    return t(language, "webProjects.sinceMonths", {
+      count: Math.round(days / 30.4),
+    });
+  return t(language, "webProjects.sinceYears", {
+    count: Math.round(days / 365),
+  });
 }
 
-const dayMonth = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "short",
-});
-const dayMonthYear = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
-/** "4. Dez." this year, "14. Apr. 2025" otherwise. */
-export function shortDate(at: string | Date, now = new Date()) {
+/** "4 Dec" / "4. Dez." this year, "14 Apr 2025" / "14. Apr. 2025" otherwise. */
+export function shortDate(
+  at: string | Date,
+  now = new Date(),
+  language: Language = "de",
+) {
   const date = toDate(at);
   return date.getFullYear() === now.getFullYear()
-    ? dayMonth.format(date)
-    : dayMonthYear.format(date);
+    ? formatDayMonth(language, date)
+    : formatDayMonthYear(language, date);
 }
 
-const clock = new Intl.DateTimeFormat("de-DE", {
-  hour: "2-digit",
-  minute: "2-digit",
-});
-export const clockTime = (at: string | Date) => clock.format(toDate(at));
+export const clockTime = (at: string | Date, language: Language = "de") =>
+  formatClock(language, toDate(at));

@@ -2,11 +2,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useEffect, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
 import { useInstanceTickets } from "../lib/draft";
 import { shellQueries, useProjects } from "../shell/data";
-import { tierHint } from "../shell/terms";
-import { type Project, type Tier, tierLabel, tiers } from "../tasks/model";
+import { tierHintKey } from "../shell/terms";
+import { tierKey } from "../tasks/labels";
+import { type Project, type Tier, tiers } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import { Kbd } from "../ui/Kbd";
@@ -27,6 +29,7 @@ function Existing({
   project: Project;
   onDone: () => void;
 }) {
+  const t = useT();
   const actions = useProjectActions();
   const navigate = useNavigate();
   return (
@@ -35,16 +38,15 @@ function Existing({
       className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-2 px-1 text-meta text-text-2"
     >
       <span className="min-w-0 flex-1">
-        {project.archivedAt ? (
-          <>
-            „{project.name}“ liegt im Archiv. Zurückgeholt steht es wieder unter{" "}
-            {tierLabel[project.tier]}.
-          </>
-        ) : (
-          <>
-            „{project.name}“ gibt es schon unter {tierLabel[project.tier]}.
-          </>
-        )}
+        {project.archivedAt
+          ? t("webProjects.existsArchived", {
+              name: project.name,
+              tier: t(tierKey[project.tier]),
+            })
+          : t("webProjects.existsActive", {
+              name: project.name,
+              tier: t(tierKey[project.tier]),
+            })}
       </span>
       {project.archivedAt ? (
         <Button
@@ -54,7 +56,7 @@ function Existing({
             void actions.restore(project).catch(() => {});
           }}
         >
-          Wiederherstellen
+          {t("webViews.restore")}
         </Button>
       ) : (
         <Button
@@ -67,7 +69,7 @@ function Existing({
             });
           }}
         >
-          Öffnen
+          {t("webKeyboard.open")}
         </Button>
       )}
     </div>
@@ -93,6 +95,8 @@ export function CreateProject({
   onOpenChange: (open: boolean) => void;
   onCreated: (slug: string) => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const actions = useProjectActions();
   const active = useProjects().list;
   const archived = useQuery(archivedProjectsQuery);
@@ -113,8 +117,8 @@ export function CreateProject({
   }, [open]);
 
   const label = parent
-    ? `Unterprojekt von ${parent.name}`
-    : `Projekt in ${tierLabel[tier]}`;
+    ? t("webProjects.subprojectOf", { name: parent.name })
+    : t("webProjects.projectIn", { tier: t(tierKey[tier]) });
 
   if (!open) return null;
 
@@ -171,7 +175,7 @@ export function CreateProject({
           );
           if (found) return setExisting(found);
         }
-        setError(errorText(failure));
+        setError(errorText(failure, language));
       },
     );
   };
@@ -190,7 +194,11 @@ export function CreateProject({
           disabled={pending}
           aria-label={label}
           aria-invalid={error ? true : undefined}
-          placeholder={parent ? "Name des Unterprojekts" : "Name des Projekts"}
+          placeholder={
+            parent
+              ? t("webProjects.subprojectNamePlaceholder")
+              : t("webProjects.projectNamePlaceholder")
+          }
           maxLength={fieldLimits.projectName}
           onChange={(event) => {
             setName(event.target.value);
@@ -222,17 +230,17 @@ export function CreateProject({
         {onTierChange && (
           <select
             className="select-capsule"
-            aria-label="Kategorie"
+            aria-label={t("webProjects.category")}
             value={tier}
             onChange={(event) => {
-              const next = tiers.find((t) => t === event.target.value);
+              const next = tiers.find((value) => value === event.target.value);
               if (next) onTierChange(next);
             }}
             disabled={pending}
           >
-            {tiers.map((t) => (
-              <option key={t} value={t}>
-                {tierLabel[t]}
+            {tiers.map((value) => (
+              <option key={value} value={value}>
+                {t(tierKey[value])}
               </option>
             ))}
           </select>
@@ -243,7 +251,7 @@ export function CreateProject({
       <div className="mt-1.5 flex items-center justify-end gap-1.5">
         {onTierChange && !error && !existing && (
           <p className="mr-auto min-w-0 truncate px-1 text-meta text-text-3 max-sm:hidden">
-            {tierHint[tier]}
+            {t(tierHintKey[tier])}
           </p>
         )}
         <Button
@@ -253,7 +261,7 @@ export function CreateProject({
           onPointerDown={(event) => event.preventDefault()}
           onClick={close}
         >
-          Abbrechen
+          {t("webUi.cancel")}
         </Button>
         <Button
           size="sm"
@@ -261,7 +269,7 @@ export function CreateProject({
           onPointerDown={(event) => event.preventDefault()}
           onClick={submit}
         >
-          Anlegen
+          {t("capture.create")}
         </Button>
       </div>
       <FieldMessage>{error}</FieldMessage>

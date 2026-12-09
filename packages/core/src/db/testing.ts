@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { areaIds } from "../area-definitions.ts";
 import { initializeAreas } from "../areas.ts";
-import { installBuiltInPlaybooks } from "../ops/playbooks-builtin.ts";
+import { installBuiltInPlaybooks } from "../ops/playbooks-install.ts";
 import type { Db } from "./index.ts";
 import { migrationsFolder } from "./index.ts";
 import * as schema from "./schema.ts";

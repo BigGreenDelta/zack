@@ -99,13 +99,13 @@ const webPlaces: Place[] = [
   {
     field: "project Stand on the project page",
     file: "projects/ProjectHeader.tsx",
-    anchor: 'aria-label="Stand des Projekts"',
+    anchor: 'aria-label={t("webProjects.statusAria")}',
     cap: 'inputLimit("status", me.kind)',
   },
   {
     field: "project Stand in the list",
     file: "projects/Stand.tsx",
-    anchor: 'placeholder="Was läuft gerade? Ein, zwei Sätze."',
+    anchor: 'placeholder={t("webProjects.statusPlaceholderShort")}',
     cap: 'inputLimit("status", me.kind)',
   },
   {

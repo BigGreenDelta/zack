@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../i18n";
 import { Button } from "./Button";
 
 export function MultipleChoice({
@@ -12,11 +13,12 @@ export function MultipleChoice({
   disabled?: boolean;
   onSave: (values: string[]) => void;
 }) {
+  const t = useT();
   const [values, setValues] = useState(initial ?? []);
   return (
     <fieldset disabled={disabled} className="grid gap-1">
       <legend className="text-meta text-text-2">
-        Mehrere Antworten möglich
+        {t("webUi.multipleAnswers")}
       </legend>
       {options.map((option) => (
         <label key={option} className="flex min-h-11 items-center gap-2">
@@ -39,7 +41,7 @@ export function MultipleChoice({
         disabled={!values.length || disabled}
         onClick={() => onSave(values)}
       >
-        Auswahl bestätigen
+        {t("webUi.confirmSelection")}
       </Button>
     </fieldset>
   );

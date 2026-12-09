@@ -1,5 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
@@ -8,8 +10,9 @@ import { ProjectRow } from "../../projects/ProjectRow";
 import { ProjectSettings } from "../../projects/ProjectSettings";
 import { rootProjects, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-import { tierHint } from "../../shell/terms";
-import { type Project, type Tier, tierLabel, tiers } from "../../tasks/model";
+import { tierHintKey } from "../../shell/terms";
+import { tierKey } from "../../tasks/labels";
+import { type Project, type Tier, tiers } from "../../tasks/model";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { IconPlus } from "../../ui/icons";
@@ -20,7 +23,13 @@ export const Route = createFileRoute("/_app/projekte/")({
   // The archive count is in the header; load it with the page so the
   // header does not grow after first paint.
   loader: ({ context }) => context.queryClient.query(archivedProjectsQuery),
-  head: () => ({ meta: [{ title: "Projekte · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webRoutes.projectsPageTitle"),
+      },
+    ],
+  }),
   component: Projects,
 });
 
@@ -39,6 +48,7 @@ function buildTree(list: Project[]) {
 }
 
 function Projects() {
+  const t = useT();
   const { list } = useProjects();
   const actions = useProjectActions();
   const navigate = useNavigate({ from: Route.fullPath });
@@ -120,11 +130,11 @@ function Projects() {
   return (
     <PageColumn>
       <PageHeader
-        title="Projekte"
+        title={t("nav.projects")}
         meta={
           <>
             <span className="tabular">
-              {list.length} {list.length === 1 ? "Projekt" : "Projekte"}
+              {t("webRoutes.projectsCount", { count: list.length })}
             </span>
             {archived > 0 && (
               <>
@@ -141,7 +151,7 @@ function Projects() {
                   }}
                   className="tabular rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
                 >
-                  {archived} im Archiv
+                  {t("webRoutes.projectsInArchive", { count: archived })}
                 </button>
               </>
             )}
@@ -155,7 +165,7 @@ function Projects() {
             shortcut="project.new"
             onClick={() => setCreating("root")}
           >
-            Neues Projekt
+            {t("shell.newProject")}
           </Button>
         }
       />
@@ -182,18 +192,18 @@ function Projects() {
       )}
       {list.length === 0 && creating !== "root" && (
         <EmptyState
-          hint="Ein Projekt sammelt Aufgaben, Zeit und einen Stand, den jeder und jeder Agent lesen kann."
+          hint={t("webRoutes.projectsEmptyHint")}
           action={
             <Button
               variant="primary"
               icon={<IconPlus size={14} />}
               onClick={() => setCreating("root")}
             >
-              Erstes Projekt anlegen
+              {t("webRoutes.projectsCreateFirst")}
             </Button>
           }
         >
-          Noch kein Projekt.
+          {t("webRoutes.projectsEmpty")}
         </EmptyState>
       )}
       <div className="flex flex-col gap-8">
@@ -208,10 +218,10 @@ function Projects() {
               <div className="px-4 pb-1.5">
                 <h2
                   id={`tier-${tier}`}
-                  title={tierHint[tier]}
+                  title={t(tierHintKey[tier])}
                   className="flex items-baseline gap-2 text-eyebrow font-semibold text-text-2"
                 >
-                  {tierLabel[tier]}
+                  {t(tierKey[tier])}
                   <span className="tabular font-normal text-text-3">{all}</span>
                 </h2>
               </div>

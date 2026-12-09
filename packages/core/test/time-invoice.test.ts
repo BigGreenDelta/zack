@@ -49,6 +49,7 @@ beforeAll(async () => {
     { kind: "agent", ownerId: owner.id, handle: "chef-bot", name: "Chef Bot" },
     { kind: "agent", ownerId: mia.id, handle: "mia-bot", name: "Mia Bot" },
   ]);
+  await callOp(ctx(), "language.set", { language: "de", workspace: true });
 }, 30_000);
 
 afterAll(async () => {
