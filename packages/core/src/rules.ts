@@ -60,7 +60,7 @@ export const zackLine =
 export function standingBlock(origin: string) {
   return `## Zack, this team's shared brain
 
-You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from its tasks, decisions, wiki, meetings and contacts.
+You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from its tasks, decisions, wiki, meetings and contacts. You and whoever comes next start each session without memory; what is in Zack carries over.
 
 - Before answering or acting about the team, its projects, customers, people or earlier decisions, look them up with \`zack search "<words>"\`.
 - ${taskRule} Putting things into Zack needs none. If only a person can decide or act, ask them through Zack; keep working.
