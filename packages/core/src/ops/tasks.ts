@@ -1916,17 +1916,3 @@ export const taskOps = [
   tags,
   next,
 ] as const;
-
-/**
- * What an extraction or import kept back because one agent's drafts for a
- * person reached draftLimit: how many, for whom, which, and where they are.
- */
-export function heldBackNote(
-  items: readonly { title: string; for: string }[],
-  where: string,
-) {
-  const people = [...new Set(items.map((item) => item.for))].join(", ");
-  return `${items.length} not filed as drafts: ${people} already has ${draftLimit} open drafts from this agent. They stay here (${where}): ${items
-    .map((item) => item.title.replace(/\s+/gu, " "))
-    .join("; ")}`;
-}
