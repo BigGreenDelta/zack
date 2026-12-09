@@ -100,7 +100,7 @@ pub struct Keys {
     /// The "Zugriff geben" choices are open.
     pub giving: bool,
     pub error: Option<String>,
-    copy: Option<(rune::SecretCopy, f64)>,
+    copy: Option<rune::SecretCopy>,
     copied: Option<f64>,
 }
 
@@ -389,7 +389,7 @@ impl State {
 
     fn keys_copied(&mut self, copy: rune::SecretCopy, tx: &mut Tx) {
         let clock = tx.clock();
-        self.keys.copy = Some((copy, clock + 1.0));
+        self.keys.copy = Some(copy);
         tx.wake_at_key(KEYS_WAKE, clock + 0.06);
     }
 
@@ -465,23 +465,35 @@ impl State {
             self.keys.copied = None;
             changed = true;
         }
-        if let Some((copy, deadline)) = &self.keys.copy {
-            match copy.state() {
-                rune::SecretState::Pending if clock < *deadline => tx.wake_at_key(KEYS_WAKE, clock + 0.06),
-                rune::SecretState::Holding => {
-                    self.keys.copied = Some(clock + 1.6);
-                    self.keys.copy = None;
-                    tx.wake_at_key(KEYS_WAKE, clock + 1.6);
-                    changed = true;
-                }
-                _ => {
-                    self.keys.error = Some("Kopieren ging nicht. Zeig den Wert an und markier ihn.".into());
-                    self.keys.copy = None;
-                    changed = true;
-                }
+        if let Some(copy) = &self.keys.copy {
+            // No cue until the clipboard write has really settled.
+            let state = copy.state();
+            if state == rune::SecretState::Pending {
+                tx.wake_at_key(KEYS_WAKE, clock + 0.06);
+            } else {
+                changed |= self.settle_key_copy(state, clock, tx);
             }
         }
         changed
+    }
+
+    pub fn settle_key_copy(&mut self, state: rune::SecretState, clock: f64, tx: &mut Tx) -> bool {
+        match state {
+            rune::SecretState::Holding => {
+                self.keys.copied = Some(clock + 1.6);
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Copy);
+                tx.wake_at_key(KEYS_WAKE, clock + 1.6);
+                true
+            }
+            _ => {
+                self.keys.error =
+                    Some("Kopieren ging nicht. Zeig den Wert an und markier ihn.".into());
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Error);
+                true
+            }
+        }
     }
 
     /// "Speichern" under "Neuer Wert": the value moves out of the field into the write.

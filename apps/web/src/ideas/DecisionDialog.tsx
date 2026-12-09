@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useT } from "../i18n";
+import { playSound } from "../settings/sound";
 import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -147,6 +148,9 @@ function DecisionForm({
         true,
       );
       close();
+    } catch {
+      // `run` has already said why in a toast.
+      playSound("error");
     } finally {
       setBusy(false);
     }

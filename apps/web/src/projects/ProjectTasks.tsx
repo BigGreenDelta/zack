@@ -7,6 +7,7 @@ import { useId, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { opKey, opQuery } from "../lib/api";
+import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -17,6 +18,7 @@ import {
   type TaskCard,
 } from "../tasks/model";
 import { TaskList, type TaskSection } from "../tasks/TaskList";
+import { useDropByKey } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
 import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -248,10 +250,17 @@ function ProductTaskSides({
       const original = task.side ?? "produkt";
       setActive(original);
       setSelection(focusRow ? { side: original, num } : undefined);
+      playSound("error");
       toast.error(t("projectTaskSide.moveFailed"));
     });
     return saving;
   };
+  // Shift+←/→ and the row menu land like a drop: same lock, refusal and cue.
+  const dropByKey = useDropByKey();
+  const moveByKey = (task: TaskCard, side: Side) =>
+    dropByKey(task, { kind: "side", side }, (held, op) =>
+      op.op === "side" ? move(held.num, op.side, true) : undefined,
+    );
   const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
   const moving = tasks.find((task) => task.num === drag.preview?.num);
   const placeholder =
@@ -410,9 +419,7 @@ function ProductTaskSides({
                       ).current?.focus();
                     setSelection(undefined);
                   }}
-                  onMoveSide={(task, destination) =>
-                    move(task.num, destination, true)
-                  }
+                  onMoveSide={moveByKey}
                   drag={{ hideSource: true, phone: true }}
                   rowMenuItem={(task) => {
                     if (!editable(task)) return;
@@ -428,9 +435,7 @@ function ProductTaskSides({
                           ? "task.moveLeft"
                           : "task.moveRight",
                       disabled: Boolean(pending),
-                      onSelect: () => {
-                        move(task.num, destination, true);
-                      },
+                      onSelect: () => moveByKey(task, destination),
                     };
                   }}
                   placeholder={previewTask ? placeholder : undefined}
