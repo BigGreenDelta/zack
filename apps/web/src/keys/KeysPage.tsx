@@ -3,7 +3,9 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
+import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
+import { useFileTaker } from "../shell/file-places";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -17,7 +19,9 @@ import {
   IconSettings,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
+import { toast } from "../ui/Toast";
 import { AddKeys } from "./AddKeys";
+import { mayHoldKeys } from "./env";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
   accessWords,
@@ -51,6 +55,24 @@ export function KeysPage() {
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
   const [adding, setAdding] = useState(false);
+  // A dropped .env file opens the add dialog as if its text had been pasted.
+  const [dropped, setDropped] = useState<File | null>(null);
+  useFileTaker("page", {
+    hint: {
+      icon: <IconKey size={26} className="text-strom" />,
+      title: t("fileDrop.keysTitle"),
+      detail: t("fileDrop.keysDetail"),
+    },
+    take: ([file]) => {
+      if (!mayHoldKeys(file)) {
+        playSound("error");
+        toast.error(t("fileDrop.noKeysInFile"));
+        return;
+      }
+      setDropped(file);
+      setAdding(true);
+    },
+  });
   const [open, setOpen] = useState<Open>(null);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
@@ -288,7 +310,11 @@ export function KeysPage() {
       {data && (
         <AddKeys
           open={adding}
-          onOpenChange={setAdding}
+          onOpenChange={(next) => {
+            setAdding(next);
+            if (!next) setDropped(null);
+          }}
+          file={dropped}
           overview={data}
           onSaved={(name, bundle) => {
             if (bundle) setExpanded((prev) => new Set(prev).add(bundle));

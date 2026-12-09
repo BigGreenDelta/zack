@@ -33,6 +33,7 @@ import {
 import { toast, undoVisibleToast } from "../ui/Toast";
 import { useAreaOn, usePlaceVisible } from "./areas";
 import { useInboxCount } from "./data";
+import { FileDrops } from "./FileDrops";
 import { allNav, type NavItem } from "./nav";
 import { useNewTask } from "./new-task";
 import { Rail, toggleRail } from "./Rail";
@@ -298,6 +299,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </aside>
           <main
             id="main"
+            data-file-drop="page"
             className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
           >
             {children}
@@ -314,6 +316,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <HelpOverlay />
         <QuickPicker />
         <TranscriptDrop />
+        <FileDrops />
         <SettingsDialog />
       </TimeProvider>
     </ShellProvider>

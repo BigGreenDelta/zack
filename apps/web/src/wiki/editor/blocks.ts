@@ -1,4 +1,5 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
+import type { Node as PmNode } from "@tiptap/pm/model";
 import type { Translate } from "../../i18n";
 
 /** A block type people can turn text into ("Umwandeln in"). */
@@ -94,4 +95,25 @@ export function keyCaps(keys: string, mac: boolean) {
   return keys
     .split("-")
     .map((part) => names[part]?.[mac ? 0 : 1] ?? part.toUpperCase());
+}
+
+/**
+ * Where files dropped at `pos` go: the nearest boundary between the blocks
+ * around it, so a drop on a word never splits its paragraph. The innermost
+ * container that may hold the file's block wins (a list item, a callout),
+ * otherwise the page itself.
+ */
+export function blockBoundary(doc: PmNode, pos: number) {
+  const $pos = doc.resolve(pos);
+  const image = doc.type.schema.nodes.image;
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    const start = $pos.before(depth);
+    const end = $pos.after(depth);
+    const after = pos - start > end - pos;
+    const parent = $pos.node(depth - 1);
+    const index = $pos.index(depth - 1) + (after ? 1 : 0);
+    if (!image || parent.canReplaceWith(index, index, image))
+      return after ? end : start;
+  }
+  return pos;
 }

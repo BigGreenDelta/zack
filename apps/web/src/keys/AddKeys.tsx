@@ -10,6 +10,8 @@ import {
 } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op } from "../lib/api";
+import { playSound } from "../settings/sound";
+import { useFileTaker } from "../shell/file-places";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
@@ -18,6 +20,7 @@ import { toast } from "../ui/Toast";
 import {
   bundleSlug,
   type EnvBlock,
+  envFileText,
   isEnvBlock,
   keyName,
   normalizeName,
@@ -29,18 +32,21 @@ import { type Saved, saveSteps } from "./save";
 const NEW = "\u0000new";
 
 /**
- * Adding keys: a name and a masked value, or a pasted .env block that shows
- * the names it found (never the values). Names that exist already are
- * listed as such and left alone unless their value should be replaced.
+ * Adding keys: a name and a masked value, or a pasted or dropped .env block
+ * that shows the names it found (never the values). Names that exist already
+ * are listed as such and left alone unless their value should be replaced.
  */
 export function AddKeys({
   open,
   onOpenChange,
+  file,
   overview,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** A file dropped on the Keys page, read as if its text had been pasted. */
+  file?: File | null;
   overview: Overview;
   onSaved: (name: string | null, bundle: string) => void;
 }) {
@@ -54,6 +60,7 @@ export function AddKeys({
     >
       {open && (
         <Form
+          file={file ?? null}
           overview={overview}
           onDone={(name, bundle) => {
             onOpenChange(false);
@@ -66,9 +73,11 @@ export function AddKeys({
 }
 
 function Form({
+  file,
   overview,
   onDone,
 }: {
+  file: File | null;
   overview: Overview;
   onDone: (name: string | null, bundle: string) => void;
 }) {
@@ -105,21 +114,15 @@ function Form({
     into?.keys.some((k) => k.name === key) ? into : undefined;
   const holderOf = holder(name);
 
-  const onPaste = (
-    event: ClipboardEvent<HTMLInputElement>,
-    from: "name" | "value",
-  ) => {
-    const text = event.clipboardData.getData("text");
-    const multi = /\n/.test(text.trim());
-    if (!(multi || (from === "name" && isEnvBlock(text)))) return;
+  /** Shows the names of an .env block and keeps its values for the save. */
+  const takeBlock = (text: string) => {
     const parsed = parseEnvBlock(text);
     if (
       !parsed.entries.length &&
       !parsed.invalid.length &&
       !parsed.empty.length
     )
-      return;
-    event.preventDefault();
+      return false;
     pasted.current = new Map(parsed.entries.map((e) => [e.name, e.value]));
     setBlock({
       entries: parsed.entries.map((e) => ({ name: e.name, value: "" })),
@@ -128,7 +131,35 @@ function Form({
     });
     setReplace([]);
     setError(null);
+    return true;
   };
+
+  const onPaste = (
+    event: ClipboardEvent<HTMLInputElement>,
+    from: "name" | "value",
+  ) => {
+    const text = event.clipboardData.getData("text");
+    const multi = /\n/.test(text.trim());
+    if (!(multi || (from === "name" && isEnvBlock(text)))) return;
+    if (takeBlock(text)) event.preventDefault();
+  };
+
+  // A dropped file goes where pasted text goes; its text is never kept.
+  const takeFile = async (dropped: File) => {
+    if (takeBlock(await envFileText(dropped))) playSound("drop");
+    else {
+      playSound("error");
+      setError(t("fileDrop.noKeysInFile"));
+    }
+  };
+  useFileTaker("add-keys", { take: ([dropped]) => void takeFile(dropped) });
+  const taken = useRef<File | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each dropped file is read once
+  useEffect(() => {
+    if (!file || taken.current === file) return;
+    taken.current = file;
+    void takeFile(file);
+  }, [file]);
 
   const bundleName = async () => {
     // Always name the collection: the same name may live in several.
@@ -277,7 +308,11 @@ function Form({
     : !!name.trim() && hasValue;
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4 px-6 pt-4 pb-6">
+    <form
+      onSubmit={submit}
+      data-file-drop="add-keys"
+      className="flex flex-col gap-4 px-6 pt-4 pb-6"
+    >
       {block ? (
         <div className="flex flex-col gap-2">
           <p className="text-body text-text-2">

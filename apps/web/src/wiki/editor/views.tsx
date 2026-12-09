@@ -121,7 +121,11 @@ function ImageView({
       ) : (
         <div
           ref={frame}
-          className={cx("wiki-image-frame", selected && "is-selected")}
+          className={cx(
+            "wiki-image-frame",
+            width !== null && "is-sized",
+            selected && "is-selected",
+          )}
           style={width ? { width } : undefined}
         >
           <img
