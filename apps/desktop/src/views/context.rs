@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
@@ -176,7 +177,7 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
     let popup = col()
         .key("context-menu")
         .role("menu")
-        .label("Kontextmenü")
+        .label(messages::desktop_task_detail_context_menu())
         .absolute(x, y)
         .size(width_menu, height_menu)
         .padding(7.0)
@@ -232,12 +233,12 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
 pub(super) fn link_items(path: String) -> [Item; 2] {
     let copy_path = path.clone();
     [
-        Item::new("Link kopieren", move |state, tx| {
+        Item::new(messages::desktop_task_detail_copy_link(), move |state, tx| {
             if let Some(origin) = state.origin() {
                 tx.copy(format!("{origin}{copy_path}"));
             }
         }),
-        Item::new("Im Browser öffnen", move |state, tx| {
+        Item::new(messages::desktop_task_detail_open_browser(), move |state, tx| {
             if let Some(origin) = state.origin() {
                 state.open_url(&format!("{origin}{path}"), tx);
             }
@@ -249,7 +250,7 @@ pub(super) fn references(id: String, path: String) -> [Item; 3] {
     let [copy, open] = link_items(path);
     [
         copy,
-        Item::new("ID kopieren", move |_, tx| tx.copy(id.clone())),
+        Item::new(messages::desktop_task_detail_copy_id(), move |_, tx| tx.copy(id.clone())),
         open,
     ]
 }
@@ -289,49 +290,49 @@ pub(super) fn task_number(element: El, num: u32) -> El {
 }
 
 pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Item> {
-    let mut items = vec![Item::new("Aufgabe öffnen", move |s, tx| {
+    let mut items = vec![Item::new(messages::desktop_task_detail_open_task(), move |s, tx| {
         s.open_task(num, tx)
     })];
     let mut destructive = None;
     if let Some(task) = task.filter(|_| state.pending.is_none()) {
         match task.status {
             Status::Draft => {
-                items.push(status("Freigeben", task, Status::Todo));
-                destructive = Some(status("Entwurf verwerfen", task, Status::Done).danger());
+                items.push(status(messages::desktop_task_detail_approve(), task, Status::Todo));
+                destructive = Some(status(messages::desktop_task_detail_discard_draft(), task, Status::Done).danger());
             }
             Status::Trash => {
                 let task = task.clone();
-                items.push(Item::new("Zurückholen …", move |s, tx| {
+                items.push(Item::new(messages::desktop_task_detail_restore(), move |s, tx| {
                     s.lists.trash_open = true;
                     s.lists.restore = Some((task.clone(), TextEdit::default()));
                     tx.focus("restore-reason", true);
                 }));
             }
-            Status::Done => items.push(status("Wieder öffnen", task, Status::Todo)),
+            Status::Done => items.push(status(messages::desktop_task_detail_reopen(), task, Status::Todo)),
             _ => {
                 items.push(status(
                     if task.status == Status::Review {
-                        "Freigeben"
+                        messages::desktop_task_detail_approve()
                     } else {
-                        "Erledigen"
+                        messages::desktop_task_detail_complete_task()
                     },
                     task,
                     Status::Done,
                 ));
                 if task.status == Status::Doing {
-                    items.push(status("Pausieren", task, Status::Todo));
+                    items.push(status(messages::desktop_task_detail_pause(), task, Status::Todo));
                 } else if task.status == Status::Backlog {
-                    items.push(status("In Heute holen", task, Status::Todo));
+                    items.push(status(messages::desktop_task_detail_move_to_today(), task, Status::Todo));
                     if task.due_on.is_none() {
-                        items.push(Item::new("Um sieben Tage verlängern", move |s, tx| {
+                        items.push(Item::new(messages::desktop_task_detail_extend_seven_days(), move |s, tx| {
                             if let Some(task) = task_by_number(s, num).cloned() {
                                 s.extend_task(task, tx);
                             }
                         }));
                     }
                 } else {
-                    items.push(status("Starten", task, Status::Doing));
-                    items.push(status("In den Backlog", task, Status::Backlog));
+                    items.push(status(messages::desktop_task_detail_start(), task, Status::Doing));
+                    items.push(status(messages::desktop_task_detail_move_to_backlog(), task, Status::Backlog));
                 }
                 if crate::plan::plannable(task) {
                     let (caption, day) = crate::plan::quick(super::today_date());
@@ -340,15 +341,15 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                         items.push(Item::new(caption, move |s, tx| s.plan_task(planned.clone(), Some(day.clone()), tx)));
                     }
                     let picked = task.clone();
-                    items.push(Item::new("Tag planen …", move |s, _| s.open_plan_picker(picked.clone())));
+                    items.push(Item::new(messages::desktop_task_detail_plan_day_menu(), move |s, _| s.open_plan_picker(picked.clone())));
                 }
                 if task.assignee.is_none() && task.assignee_id.is_none() {
                     let task = task.clone();
-                    items.push(Item::new("Nehme ich", move |s, tx| {
+                    items.push(Item::new(messages::desktop_task_detail_claim(), move |s, tx| {
                         s.submit(Edit::Claim(task.clone()), Submitted::None, tx)
                     }));
                 }
-                destructive = Some(status("In den Papierkorb", task, Status::Trash).danger());
+                destructive = Some(status(messages::desktop_task_detail_move_to_trash(), task, Status::Trash).danger());
             }
         }
     }
