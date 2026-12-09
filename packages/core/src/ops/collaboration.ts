@@ -7,7 +7,12 @@ import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
-import { inboxCardKey, inboxCards, inboxRowRole } from "../inbox-cards.ts";
+import {
+  groupBursts,
+  inboxCardKey,
+  inboxCards,
+  inboxRowRole,
+} from "../inbox-cards.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -247,7 +252,7 @@ export async function listInbox(
 ) {
   // Blocker: someone waits for this person. Record: an agent noted its
   // own work; nobody waits, it is listed after the blockers.
-  const role = inboxRoleSql(s.inboxItem.kind, s.task, creator, assignee);
+  const role = inboxRoleSql(s.inboxItem, s.task, creator, assignee);
   const fromKind = sql<
     "human" | "agent" | null
   >`coalesce(${portfolioAuthor.kind}, ${author.kind}, ${creator.kind}, ${ideaCommentAuthor.kind}, ${ideaCreator.kind})`;
@@ -316,6 +321,10 @@ export async function listInbox(
       createdAt: s.inboxItem.createdAt,
       clearedAt: s.inboxItem.clearedAt,
       action: s.inboxItem.action,
+      // Facts the card's role depends on (inbox-cards.ts); not listed.
+      creatorKind: creator.kind,
+      creatorOwnerId: creator.ownerId,
+      assigneeOwnerId: assignee.ownerId,
       // Blocker: someone waits for this person. Record: an agent noted its
       // own work; nobody waits, it is listed apart and never counted.
       role,
@@ -398,22 +407,31 @@ export async function listInbox(
         ).map((row) => [row.id, row])
       : [],
   );
-  const stamped = listed.map((row) => ({
-    ...row,
-    card: inboxCardKey(row),
-    role: inboxRowRole(
-      { ...row, record: row.role === "record" },
-      row.requestId ? requests.get(row.requestId) : undefined,
-      ctx.actor.id,
-      ctx.now,
-    ),
-  }));
+  const stamped = groupBursts(
+    listed.map((row) => ({
+      ...row,
+      card: inboxCardKey(row),
+      role: inboxRowRole(
+        { ...row, record: row.role === "record" },
+        row.requestId ? requests.get(row.requestId) : undefined,
+        ctx.actor.id,
+        ctx.now,
+      ),
+    })),
+  );
   const roles = new Map(
     inboxCards(stamped).map((card) => [card.key, card.role]),
   );
   // Every row of a card shares the card's role; what waits comes first.
   return stamped
-    .map((row) => ({ ...row, role: roles.get(row.card) ?? row.role }))
+    .map(
+      ({
+        creatorKind: _kind,
+        creatorOwnerId: _owner,
+        assigneeOwnerId: _assignee,
+        ...row
+      }) => ({ ...row, role: roles.get(row.card) ?? row.role }),
+    )
     .sort((a, b) => Number(a.role === "record") - Number(b.role === "record"));
 }
 

@@ -108,16 +108,22 @@ export function recordSql(
 }
 
 /**
- * An Inbox item's role: only the draft card of a record is a record. A
- * mention, question or approval on the same task still waits for a person.
+ * An Inbox item's role (the SQL twin of `inboxRowRole`, for what is decided
+ * before a row is listed, such as Slack's instant notice). Only the draft card
+ * of a record is a record, and the "assigned" row of a task an agent put on
+ * its own person's list (or another agent of that person's). A mention,
+ * question or approval on the same task still waits for a person.
  */
 export function inboxRoleSql(
-  kind: AnyColumn,
+  item: { kind: AnyColumn; commentId: AnyColumn },
   task: { status: AnyColumn; sourceId: AnyColumn },
   creator: ActorColumns,
   assignee: ActorColumns,
 ): SQL<"blocker" | "record"> {
-  return sql<
-    "blocker" | "record"
-  >`case when ${kind} = 'draft' and ${recordSql(task, creator, assignee)} then 'record' else 'blocker' end`;
+  return sql<"blocker" | "record">`case
+    when ${item.kind} = 'draft' and ${recordSql(task, creator, assignee)} then 'record'
+    when ${item.kind} = 'assigned' and ${item.commentId} is null
+      and ${creator.kind} = 'agent' and ${creator.ownerId} is not null
+      and (${creator.ownerId} = ${assignee.id} or ${creator.ownerId} = ${assignee.ownerId}) then 'record'
+    else 'blocker' end`;
 }
