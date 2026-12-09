@@ -32,8 +32,14 @@ pub fn drop_target(element: El) -> El {
         .on_drop_files(|state: &mut State, files, tx| {
             state.capture.hover = false;
             if let Some(path) = files.first() {
-                state.play_user_sound(crate::preferences::Sound::Drop);
-                state.source_file(path, tx);
+                // The cue follows the importer's verdict, not the drop itself.
+                if let Some(accepted) = state.source_file(path, tx) {
+                    state.play_user_sound(if accepted {
+                        crate::preferences::Sound::Drop
+                    } else {
+                        crate::preferences::Sound::Error
+                    });
+                }
             }
         })
         .on_drop_hover(|state: &mut State, hover, _| state.capture.hover = hover)

@@ -66,14 +66,19 @@ function bindStorageListener() {
 function read(): Prefs {
   bindStorageListener();
   if (current) return current;
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(KEY);
-    current = parseStoredPrefs(raw);
-    if (hasLegacyKeys(raw)) {
-      localStorage.setItem(KEY, JSON.stringify(current));
-    }
+    raw = localStorage.getItem(KEY);
   } catch {
-    current = defaults;
+    // Storage unavailable: the defaults apply.
+  }
+  current = parseStoredPrefs(raw);
+  if (hasLegacyKeys(raw)) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(current));
+    } catch {
+      // A failed write must not change what the person hears.
+    }
   }
   return current;
 }

@@ -1422,9 +1422,6 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     let body_el = if state.wiki_editing() {
         wiki_editor::body(state, page, look)
             .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| {
-                if !paths.is_empty() {
-                    s.play_user_sound(crate::preferences::Sound::Drop);
-                }
                 s.wiki_upload_paths(paths, tx);
             })
             .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over)

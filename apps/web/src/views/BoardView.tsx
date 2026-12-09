@@ -156,13 +156,13 @@ export function BoardView({ filter }: ViewProps) {
 
   const selected = tasks.find((task) => task.num === selectedNum) ?? null;
 
-  const move = (task: TaskCard, status: Column, fromDrop = false) => {
+  const move = (task: TaskCard, status: Column) => {
     if (task.status === status) return;
     if (status === "draft") return;
     if (task.status === "draft") {
       if (status === "todo" || status === "doing" || status === "backlog") {
         void actions.approve(task).then((data) => {
-          if (fromDrop && data !== undefined) playSound("drop");
+          if (data !== undefined) playSound("drop");
         });
       }
       return;
@@ -178,7 +178,7 @@ export function BoardView({ filter }: ViewProps) {
         t("webViews.movedTo", { column: t(columnKey[status]) }),
       )
       .then((data) => {
-        if (fromDrop && data !== undefined) playSound("drop");
+        if (data !== undefined) playSound("drop");
       });
   };
   const moveRef = useRef(move);
@@ -196,7 +196,7 @@ export function BoardView({ filter }: ViewProps) {
           const task = tasksRef.current.find((t) => t.num === source.data.num);
           if (task && isColumn(status)) {
             setSelectedNum(task.num);
-            moveRef.current(task, status, true);
+            moveRef.current(task, status);
           }
         },
       }),

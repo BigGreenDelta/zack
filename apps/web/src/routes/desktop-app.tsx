@@ -3,7 +3,7 @@ import { formatDate, type Language, t as translate } from "@zack/i18n";
 import { type ReactNode, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
-import { copyTick } from "../settings/sound";
+import { copyTick, playSound } from "../settings/sound";
 import { Button, ButtonLink } from "../ui/Button";
 import { IconCheck, IconCopy, IconDownload } from "../ui/icons";
 
@@ -113,6 +113,7 @@ function InstallerCommand({
             copyTick();
             setCopied(true);
           } catch {
+            playSound("error");
             setCopied(false);
           }
         }}

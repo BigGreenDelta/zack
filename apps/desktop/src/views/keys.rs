@@ -98,7 +98,7 @@ pub struct Keys {
     /// The "Zugriff geben" choices are open.
     pub giving: bool,
     pub error: Option<String>,
-    copy: Option<(rune::SecretCopy, f64)>,
+    copy: Option<rune::SecretCopy>,
     copied: Option<f64>,
 }
 
@@ -384,7 +384,7 @@ impl State {
 
     fn keys_copied(&mut self, copy: rune::SecretCopy, tx: &mut Tx) {
         let clock = tx.clock();
-        self.keys.copy = Some((copy, clock + 1.0));
+        self.keys.copy = Some(copy);
         tx.wake_at_key(KEYS_WAKE, clock + 0.06);
     }
 
@@ -460,9 +460,10 @@ impl State {
             self.keys.copied = None;
             changed = true;
         }
-        if let Some((copy, deadline)) = &self.keys.copy {
+        if let Some(copy) = &self.keys.copy {
+            // No cue until the clipboard write has really settled.
             let state = copy.state();
-            if state == rune::SecretState::Pending && clock < *deadline {
+            if state == rune::SecretState::Pending {
                 tx.wake_at_key(KEYS_WAKE, clock + 0.06);
             } else {
                 changed |= self.settle_key_copy(state, clock, tx);

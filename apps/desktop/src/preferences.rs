@@ -448,12 +448,16 @@ where
     let Some(player) = open() else {
         return;
     };
-    // Recheck after opening the audio device so a mute, focus loss, or
-    // reduced-motion change during open never starts playback.
-    if !gate.ticket_valid(ticket) {
-        return;
+    // Recheck after opening the audio device, holding the gate lock through
+    // `play()` so a mute, focus loss or reduced-motion change cannot slip in
+    // between the check and the start.
+    {
+        let _guard = gate.wait_mu.lock().unwrap_or_else(|e| e.into_inner());
+        if !gate.ticket_valid(ticket) {
+            return;
+        }
+        player.play();
     }
-    player.play();
     let wait = player.duration() + Duration::from_millis(80);
     if gate.wait_until_done_or_closed(ticket, wait) {
         player.stop();

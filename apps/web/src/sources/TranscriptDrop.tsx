@@ -248,15 +248,19 @@ function TranscriptForm({
     if (file) setTitle(file.title);
   }, [file?.name]);
 
-  const pick = async (chosen: File | undefined) => {
+  const pick = async (chosen: File | undefined, dropped = false) => {
     if (!chosen || busy) return;
     if (audioFormat({ name: chosen.name, mime: chosen.type })) {
+      if (dropped) playSound("drop");
       onAudio(chosen);
       return;
     }
     const picked = await readTranscript(chosen, t);
-    if (typeof picked === "string") setError(picked);
-    else {
+    if (typeof picked === "string") {
+      if (dropped) playSound("error");
+      setError(picked);
+    } else {
+      if (dropped) playSound("drop");
       setError(null);
       onFile(picked);
     }
@@ -359,8 +363,7 @@ function TranscriptForm({
           onDrop={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (event.dataTransfer.files[0]) playSound("drop");
-            void pick(event.dataTransfer.files[0]);
+            void pick(event.dataTransfer.files[0], true);
           }}
           className="press flex h-32 flex-col items-center justify-center gap-1 rounded-[18px] border border-dashed border-white/25 bg-well text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:border-strom hover-fine:bg-[rgb(111_157_255/0.08)] focus-visible:outline-solid"
         >

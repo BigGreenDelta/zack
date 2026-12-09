@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { parseStoredPrefs } from "./prefs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getPrefs, parseStoredPrefs, resetPrefsCache } from "./prefs";
 import {
   createCooldowns,
   pickVariant,
@@ -41,6 +41,26 @@ describe("UI sound preferences", () => {
         JSON.stringify({ completeSound: false, muteCopyTick: false }),
       ),
     ).toEqual({ sounds: true });
+  });
+});
+
+describe("UI sound preference migration", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetPrefsCache();
+  });
+
+  it("keeps a legacy mute when persisting the migration fails", () => {
+    vi.stubGlobal("window", { addEventListener: () => {} });
+    vi.stubGlobal("localStorage", {
+      getItem: () =>
+        JSON.stringify({ completeSound: true, muteCopyTick: true }),
+      setItem: () => {
+        throw new Error("quota");
+      },
+    });
+    resetPrefsCache();
+    expect(getPrefs()).toEqual({ sounds: false });
   });
 });
 

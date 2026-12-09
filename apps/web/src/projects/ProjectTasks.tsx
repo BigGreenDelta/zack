@@ -98,7 +98,7 @@ export function ProjectTasks({
     placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
   });
   const loading = isPending || isPlaceholderData;
-  const moveSide = (task: TaskCard, side: Side, playDrop = false) => {
+  const moveSide = (task: TaskCard, side: Side) => {
     if (pendingRef.current) return;
     const move = { task, side };
     pendingRef.current = move;
@@ -116,7 +116,7 @@ export function ProjectTasks({
         inline: true,
       })
       .then(() => {
-        if (playDrop) playSound("drop");
+        playSound("drop");
         const queryKey = opKey("task.list");
         // Keep the committed side in cached rows if the refresh fails.
         client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
@@ -209,11 +209,7 @@ function ProductTaskSides({
   filtered: boolean;
   loading: boolean;
   pending?: SideMove;
-  moveSide: (
-    task: TaskCard,
-    side: Side,
-    playDrop?: boolean,
-  ) => Promise<void> | undefined;
+  moveSide: (task: TaskCard, side: Side) => Promise<void> | undefined;
 }) {
   const t = useT();
   const me = useMe();
@@ -246,7 +242,7 @@ function ProductTaskSides({
   const move = (num: number, side: Side, focusRow = false) => {
     const task = tasks.find((task) => task.num === num);
     if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
-    const saving = moveSide(task, side, !focusRow);
+    const saving = moveSide(task, side);
     if (!saving) return;
     setActive(side);
     setSelection(focusRow ? { side, num } : undefined);
