@@ -24,7 +24,7 @@ import {
   memoryModelAvailable,
   runMemoryJob,
 } from "../ai/memory.ts";
-import { type Db, writeTransaction } from "../db/index.ts";
+import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
@@ -571,12 +571,6 @@ function berlinHour(now: Date) {
       hour12: false,
     }).format(now),
   );
-}
-
-function rows<T>(result: unknown): T[] {
-  return Array.isArray(result)
-    ? (result as T[])
-    : ((result as { rows?: T[] })?.rows ?? []);
 }
 
 function memoryModel(ctx: OpContext): MemoryModel | null | undefined {
@@ -1251,7 +1245,11 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     )
     .limit(20);
   // Trigram-indexed pairs; a pair someone already merged or kept apart is not proposed again.
-  const nearDuplicates = rows<{ a: string; b: string; similarity: number }>(
+  const nearDuplicates = resultRows<{
+    a: string;
+    b: string;
+    similarity: number;
+  }>(
     await ctx.db.execute(sql`
       select a.id as a, b.id as b, similarity(lower(a.title), lower(b.title))::float as similarity
       from doc a join doc b on lower(a.title) % lower(b.title) and a.id < b.id
@@ -1398,7 +1396,7 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
   // (similar.ts): titles at least 0.6 alike and not told apart by their
   // labels ("Protokoll 3" and "Protokoll 4" are different work).
   await trigramFloor(ctx.db, workThresholds);
-  const duplicateTasks = rows<{
+  const duplicateTasks = resultRows<{
     a: number;
     aTitle: string;
     b: number;

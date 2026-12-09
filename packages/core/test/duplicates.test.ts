@@ -194,16 +194,87 @@ describe("an agent looks before it creates a task", () => {
     expect(different.num).not.toBe(existing.num);
   });
 
+  it("files distinct commitments with the same meeting citation", async () => {
+    const body =
+      "Zusage aus dem Jour fixe Flockenwinkel am 2026-12-09 (Notizen von Nela).";
+    const create = (title: string, assignee = "nela") =>
+      as(takt)("task.create", {
+        title,
+        body,
+        assignee,
+        confirmed: true,
+        project: "flockenwinkel",
+      });
+    await expect(
+      create("Angebot an Flockenwinkel schicken (bis Freitag 11.12.)"),
+    ).resolves.toHaveProperty("num");
+    const call = await create("Nordlicht anrufen");
+    await expect(create("CSV-Export bauen", "takt")).resolves.toHaveProperty(
+      "num",
+    );
+    await expect(create("Nordlicht nochmal anrufen")).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`Z-${call.num}`),
+    });
+  });
+
+  it("separates commitments that cite the same meeting in different sentences", async () => {
+    const create = (title: string, body: string) =>
+      as(takt)("task.create", {
+        title,
+        body,
+        assignee: "nela",
+        confirmed: true,
+        project: "nordlicht",
+      });
+    const offer = await create(
+      "Angebot an Flockenwinkel schicken",
+      "Zusage von Nela im Jour fixe 2026-12-09: Angebot bis Freitag an Flockenwinkel.",
+    );
+    const call = create(
+      "Nordlicht anrufen",
+      "Zusage von Nela im Jour fixe 2026-12-09 (Flockenwinkel). Anlass laut Notizen nicht festgehalten.",
+    );
+    await expect(call).resolves.not.toMatchObject({ num: offer.num });
+    await expect(
+      create(
+        "CSV-Export für die Musterkarten bauen",
+        "Im Jour fixe 2026-12-09 zugesagt: @takt baut den CSV-Export. Ansatz im Repo (export.ts, export.test.ts, musterkarten.json). Zusammenhang mit der DATEV-Format-Prüfung durch Jonas klären.",
+      ),
+    ).resolves.toHaveProperty("num");
+  });
+
+  it("separates the work from a shared multi-sentence block quote", async () => {
+    const quote =
+      "> We discussed the test harness. The fixture has three old sample rows. The synthetic rows are available until Friday.";
+    const project = "nordlicht";
+    const assignee = "nela";
+    const offer = (title: string, work: string) =>
+      as(takt)("task.create", {
+        title,
+        body: `${work}\n${quote}`,
+        project,
+        assignee,
+        confirmed: true,
+      });
+    await expect(
+      offer("Test CSV parsing", "Check quoting on import."),
+    ).resolves.toHaveProperty("num");
+    await expect(
+      offer("Check PDF layout", "Verify page margins."),
+    ).resolves.toHaveProperty("num");
+  });
+
   it("is refused a twin whose body says the same in other words", async () => {
     const existing = await as(nela)("task.create", {
       title: "PDF-Musterkarten",
-      body: "Warum: Flockenwinkel will ab Januar nur noch PDF-Musterkarten.\nWas fehlt: Export der Karten als PDF.\nNächster Schritt: PDF-Vorlage bauen.",
+      body: "Warum: Flockenwinkel will ab Januar nur noch PDF-Musterkarten.\nWas fehlt: Export der Karten als PDF.\nNächster Schritt: PDF-Vorlage bauen.\n> Quelle: Jour fixe vom 9. Dezember.",
       project: "flockenwinkel",
     });
     await expect(
       as(takt)("task.create", {
         title: "Umstellung auf PDF",
-        body: "Warum: Ab Januar will Flockenwinkel die Musterkarten nur als PDF.\nWas fehlt: PDF-Export der Karten.\nNächster Schritt: Vorlage für PDF bauen.",
+        body: "Warum: Ab Januar will Flockenwinkel die Musterkarten nur als PDF.\nWas fehlt: PDF-Export der Karten.\nNächster Schritt: Vorlage für PDF bauen.\n> Quelle: Jour fixe vom 9. Dezember.",
         project: "flockenwinkel",
         assignee: "nela",
         confirmed: true,

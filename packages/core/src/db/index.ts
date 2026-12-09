@@ -14,6 +14,13 @@ export const migrationsFolder = fileURLToPath(
   new URL("./migrations/", import.meta.url),
 );
 
+/** The rows of a raw `execute`, whichever driver answered. */
+export function resultRows<T>(result: unknown): T[] {
+  return Array.isArray(result)
+    ? (result as T[])
+    : ((result as { rows?: T[] })?.rows ?? []);
+}
+
 export function createDb(url: string) {
   const client = postgres(url, { prepare: false, onnotice: () => {} });
   const db = drizzle(client, { schema });
