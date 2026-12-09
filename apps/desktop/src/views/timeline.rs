@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::projects::{self, Action};
 use super::*;
 use crate::{
@@ -10,20 +11,26 @@ use crate::{
 use chrono::{DateTime, Local, TimeZone, Utc};
 use std::collections::BTreeMap;
 
-const LEVELS: [&str; 3] = ["Meilensteine", "Alles Wichtige", "Atomar"];
-const NAMES: [&str; 3] = ["Meilenstein", "Wichtig", "Atomar"];
+fn levels() -> [&'static str; 3] {
+    [messages::desktop_timeline_milestones(), messages::desktop_timeline_important_events(), messages::desktop_timeline_atomic()]
+}
+fn level_names() -> [&'static str; 3] {
+    [messages::desktop_timeline_milestone(), messages::desktop_timeline_important(), messages::desktop_timeline_atomic()]
+}
 
-const KINDS: [(&str, &str, u8, &Icon); 9] = [
-    ("meeting", "Meeting", 2, &icons::TEAM),
-    ("call", "Anruf", 2, &icons::FORWARD),
-    ("mail", "Mail", 3, &icons::INBOX),
-    ("slack", "Slack", 3, &icons::LINK),
-    ("commit", "Commit", 3, &icons::COMMAND),
-    ("milestone", "Meilenstein", 1, &icons::FLAG),
-    ("decision", "Entscheidung", 1, &icons::SPARK),
-    ("note", "Notiz", 2, &icons::WIKI),
-    ("done", "Erledigt", 3, &icons::CHECK),
-];
+fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 9] {
+    [
+    ("meeting", messages::desktop_timeline_meeting(), 2, &icons::TEAM),
+    ("call", messages::desktop_timeline_call(), 2, &icons::FORWARD),
+    ("mail", messages::desktop_timeline_email(), 3, &icons::INBOX),
+    ("slack", messages::desktop_timeline_slack(), 3, &icons::LINK),
+    ("commit", messages::desktop_timeline_commit(), 3, &icons::COMMAND),
+    ("milestone", messages::desktop_timeline_milestone(), 1, &icons::FLAG),
+    ("decision", messages::desktop_timeline_decision(), 1, &icons::SPARK),
+    ("note", messages::desktop_timeline_note(), 2, &icons::WIKI),
+    ("done", messages::labels_status_done(), 3, &icons::CHECK),
+    ]
+}
 
 struct EntryForm {
     title: TextEdit,
@@ -157,10 +164,10 @@ impl State {
         }
         let Some(at) = entry_time(form.date.text.trim()) else {
             self.timeline.error =
-                Some("Wähle ein gültiges Datum, das nicht in der Zukunft liegt.".into());
+                Some(messages::desktop_timeline_date_not_future().into());
             return;
         };
-        let (kind, _, default, _) = KINDS[form.kind];
+        let (kind, _, default, _) = timeline_kinds()[form.kind];
         let level = form.level.unwrap_or(default);
         let entry = NewTimelineEntry {
             title: title.into(),
@@ -203,7 +210,7 @@ fn entry_time(text: &str) -> Option<String> {
 
 fn entry_form(state: &State, form: &EntryForm) -> El {
     let mut kinds = row().w_full().gap(4.0).flex_wrap();
-    for (index, (_, name, _, glyph)) in KINDS.into_iter().enumerate() {
+    for (index, (_, name, _, glyph)) in timeline_kinds().into_iter().enumerate() {
         kinds = kinds.child(projects::selected_button(
             round(
                 &format!("timeline-kind-{index}"),
@@ -222,8 +229,8 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
         .gap(4.0)
         .center_y()
         .flex_wrap()
-        .child(label("Ebene", META, text_2()));
-    for (i, caption) in NAMES.into_iter().enumerate() {
+        .child(label(messages::desktop_timeline_level(), META, text_2()));
+    for (i, caption) in level_names().into_iter().enumerate() {
         let level = i as u8 + 1;
         levels = levels.child(projects::selected_button(
             ghost(
@@ -236,7 +243,7 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
                     }
                 },
             ),
-            level == form.level.unwrap_or(KINDS[form.kind].2),
+            level == form.level.unwrap_or(timeline_kinds()[form.kind].2),
         ));
     }
     tile(
@@ -251,8 +258,8 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
         input(
             &form.title,
             "timeline-title",
-            "Titel des Eintrags",
-            "Was ist passiert?",
+            messages::desktop_timeline_entry_title(),
+            messages::desktop_timeline_entry_prompt(),
         )
         .on_edit(|s: &mut State| &mut s.timeline.form.as_mut().unwrap().title)
         .on_submit(State::timeline_add),
@@ -263,9 +270,9 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(label("Datum", META, text_2()))
+            .child(label(messages::desktop_timeline_date(), META, text_2()))
             .child(
-                input(&form.date, "timeline-date", "Datum", "JJJJ-MM-TT")
+                input(&form.date, "timeline-date", messages::desktop_timeline_date(), messages::desktop_timeline_iso_date_placeholder())
                     .w(145.0)
                     .on_edit(|s: &mut State| &mut s.timeline.form.as_mut().unwrap().date)
                     .on_submit(State::timeline_add),
@@ -284,11 +291,11 @@ fn entry_form(state: &State, form: &EntryForm) -> El {
             .w_full()
             .gap(6.0)
             .justify_end()
-            .child(ghost("timeline-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("timeline-cancel", messages::desktop_timeline_cancel(), None, |s, tx| {
                 s.close_timeline_form(tx);
             }))
             .child(
-                ghost("timeline-add", "Eintragen", None, State::timeline_add)
+                ghost("timeline-add", messages::desktop_timeline_add_entry(), None, State::timeline_add)
                     .disabled(state.pending.is_some() || form.title.text.trim().is_empty()),
             ),
     )
@@ -301,9 +308,9 @@ fn detail(state: &State, data: &Snapshot, entry: &TimelineEntry, kind: &str) -> 
     }
     if let Some(source) = &entry.source_id {
         detail = detail.child(match state.timeline.sources.get(source) {
-            Some(Ok(title)) => label(format!("Quelle {title}"), META, text_2()).wrap(),
+            Some(Ok(title)) => label(messages::desktop_timeline_source_title(title), META, text_2()).wrap(),
             Some(Err(error)) => label(error.one_line(), META, glut()).wrap(),
-            None => label("Quelle wird geladen …", META, text_3()),
+            None => label(messages::desktop_timeline_source_loading(), META, text_3()),
         });
     }
     let date = crate::api::parse_time(&entry.at)
@@ -311,16 +318,16 @@ fn detail(state: &State, data: &Snapshot, entry: &TimelineEntry, kind: &str) -> 
         .unwrap_or_default();
     let mut metadata = format!(
         "{kind} · {} · {date}",
-        NAMES[usize::from(entry.level.clamp(1, 3) - 1)]
+        level_names()[usize::from(entry.level.clamp(1, 3) - 1)]
     );
     if let Some(actor) = data.actor(entry.actor_id.as_deref(), None) {
-        metadata.push_str(&format!(" · von {}", actor.display()));
+        metadata.push_str(&messages::desktop_timeline_author_suffix(actor.display()));
     }
     let mut buttons = row().gap(6.0).flex_wrap();
     if let Some(num) = entry.task {
         buttons = buttons.child(ghost(
             &format!("timeline-task-{num}"),
-            &format!("Z-{num} öffnen"),
+            &messages::desktop_timeline_open_task(num),
             None,
             move |s, tx| s.open_task(num, tx),
         ));
@@ -331,7 +338,7 @@ fn detail(state: &State, data: &Snapshot, entry: &TimelineEntry, kind: &str) -> 
         buttons.child(
             ghost(
                 &format!("timeline-remove-{id}"),
-                "Entfernen",
+                messages::desktop_timeline_remove(),
                 Some(&icons::TRASH),
                 move |s, tx| {
                     s.submit(
@@ -347,11 +354,11 @@ fn detail(state: &State, data: &Snapshot, entry: &TimelineEntry, kind: &str) -> 
 }
 
 fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option<NaiveDate>) -> El {
-    let (_, kind, _, icon_kind) = KINDS
+    let (_, kind, _, icon_kind) = timeline_kinds()
         .iter()
         .copied()
         .find(|(kind, ..)| *kind == entry.kind)
-        .unwrap_or(KINDS[7]);
+        .unwrap_or(timeline_kinds()[7]);
     let expanded = state.timeline.expanded.as_ref() == Some(&entry.id);
     let id = entry.id.clone();
     let source = entry.source_id.clone();
@@ -448,14 +455,14 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
             use super::context::{Item, references};
             let mut items = vec![Item::new(
                 if expanded {
-                    "Details schließen"
+                    messages::desktop_timeline_hide_details()
                 } else {
-                    "Details öffnen"
+                    messages::desktop_timeline_show_details()
                 },
                 expand.clone(),
             )];
             if let Some(num) = task {
-                items.push(Item::new(format!("Z-{num} öffnen"), move |s, tx| {
+                items.push(Item::new(messages::desktop_timeline_open_task(num), move |s, tx| {
                     s.open_task(num, tx)
                 }));
             }
@@ -464,7 +471,7 @@ fn row_entry(state: &State, data: &Snapshot, entry: &TimelineEntry, date: Option
                 let id = id.clone();
                 let title = title.clone();
                 items.push(
-                    Item::new("Entfernen", move |s, tx| {
+                    Item::new(messages::desktop_timeline_remove(), move |s, tx| {
                         s.submit(
                             Edit::RemoveTimeline(id.clone()),
                             Submitted::Project(Action::TimelineRemoved(title.clone())),
@@ -499,10 +506,7 @@ fn gap(newer: DateTime<Utc>, older: DateTime<Utc>, zoom: u8, hidden: usize) -> O
     }
     let mut text = Vec::new();
     if silence {
-        text.push(format!(
-            "{} Tage ohne sichtbaren Eintrag",
-            days.round() as usize
-        ));
+        text.push(messages::desktop_timeline_days_without_entries(days.round() as usize));
     }
     if hidden > 0 {
         text.push(format!("{hidden} ausgeblendet"));
@@ -523,11 +527,11 @@ pub fn view(state: &State, data: &Snapshot) -> El {
     let zoom = state.timeline.zoom;
     let mut bar = row().w_full().gap(5.0).center_y().flex_wrap().child(
         ghost("timeline-minus", "−", None, |s, _| s.timeline_zoom(-1))
-            .label("Timeline gröber")
+            .label(messages::desktop_timeline_zoom_out())
             .help(crate::keys::hint("timeline.zoomOut"))
             .disabled(zoom == 1),
     );
-    for (index, caption) in LEVELS.into_iter().enumerate() {
+    for (index, caption) in levels().into_iter().enumerate() {
         let level = index as u8 + 1;
         bar = bar.child(projects::selected_button(
             ghost(
@@ -542,7 +546,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
     bar = bar
         .child(
             ghost("timeline-plus", "+", None, |s, _| s.timeline_zoom(1))
-                .label("Timeline genauer")
+                .label(messages::desktop_timeline_zoom_in())
                 .help(crate::keys::hint("timeline.zoomIn"))
                 .disabled(zoom == 3),
         )
@@ -550,7 +554,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
         .child(
             ghost(
                 "timeline-new",
-                "Eintrag",
+                messages::desktop_timeline_entry(),
                 Some(&icons::PLUS),
                 State::timeline_open,
             )
@@ -562,10 +566,10 @@ pub fn view(state: &State, data: &Snapshot) -> El {
         body = body.child(entry_form(state, form));
     }
     match &state.timeline.entries {
-        None => body.child(label("Timeline wird geladen …", META, text_2())),
+        None => body.child(label(messages::desktop_timeline_loading(), META, text_2())),
         Some(Err(error)) => body.child(label(error.one_line(), META, glut()).wrap().role("status")),
         Some(Ok(entries)) if entries.is_empty() => {
-            body.child(empty("Noch nichts in der Timeline.", "timeline-empty"))
+            body.child(empty(messages::desktop_timeline_empty(), "timeline-empty"))
         }
         Some(Ok(entries)) => {
             let mut list = col().key("timeline-entries").w_full().child(
@@ -574,7 +578,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
                     .pl(4.0)
                     .gap(11.0)
                     .center_y()
-                    .child(label("Heute", META_STRONG, text_1()).w(66.0))
+                    .child(label(messages::nav_today(), META_STRONG, text_1()).w(66.0))
                     .child(bead(strom(), 9.0)),
             );
             let mut newer = Utc::now();
