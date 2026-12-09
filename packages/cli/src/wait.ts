@@ -367,6 +367,9 @@ export async function waitForAnswer(
                   : row.handoff?.returnedAt
                     ? row.question.blocker
                     : null),
+              ...(row.question.generatedCopy?.answer && {
+                answerCode: row.question.generatedCopy.answer,
+              }),
               answerText: row.answerText,
               ...(row.followUps && {
                 followUp: row.followUp,

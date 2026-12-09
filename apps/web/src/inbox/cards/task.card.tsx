@@ -747,7 +747,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : undefined,
       draft,
       from: handle
-        ? { handle, kind: sender?.kind ?? lead.fromKind ?? null }
+        ? {
+            handle,
+            kind: sender?.kind ?? lead.fromKind ?? null,
+            viaAgent: lead.assignmentAgent,
+          }
         : null,
       title: kind === "suggestion" && patch?.title ? patch.title : title,
       body: body || undefined,

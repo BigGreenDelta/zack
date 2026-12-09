@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
+import { formatTimeBudget, type TimeBudgetData } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { getProject, projectRef, stamp } from "../ops/fields.ts";
 import { configuredPush, sendPush } from "../push.ts";
@@ -31,21 +33,6 @@ function budgetStatus(
   if (max >= 90) return "warn90";
   if (max >= 75) return "warn75";
   return "ok";
-}
-
-function formatBudgetValue(
-  unit: "hours" | "money",
-  value: number,
-  currency: string,
-) {
-  if (unit === "hours") {
-    const hours = (value / 3600).toFixed(1).replace(".", ",");
-    return `${hours} Std.`;
-  }
-  return new Intl.NumberFormat("de-DE", {
-    style: "currency",
-    currency,
-  }).format(value / 100);
 }
 
 export async function projectBudgetUsage(
@@ -211,28 +198,20 @@ export async function checkProjectBudgets(
 
       // Send one Inbox card & one Push for the highest newly crossed threshold.
       const highest = Math.max(...inserted) as BudgetThreshold;
-      const periodLabel =
-        usage.period === "total"
-          ? "Gesamtbudget"
-          : `Monatsbudget ${usage.period}`;
-      const unitLabel = check.unit === "hours" ? "Stunden" : "Budget";
-      const usedText = formatBudgetValue(
-        check.unit,
-        check.used,
-        config.currency,
-      );
-      const limitText = formatBudgetValue(
-        check.unit,
-        check.limit,
-        config.currency,
-      );
-      const title =
-        highest >= 100
-          ? `${project.name}: ${unitLabel} ausgeschöpft (${Math.round(check.percent)} %)`
-          : `${project.name}: ${highest} % vom ${periodLabel} erreicht`;
-      const body = `${usedText} von ${limitText} (${periodLabel})`;
+      const budgetData: TimeBudgetData = {
+        projectName: project.name,
+        unit: check.unit,
+        period: usage.period,
+        threshold: highest,
+        usedValue: check.used,
+        limitValue: check.limit,
+        percent: Math.round(check.percent),
+        currency: config.currency,
+      };
 
       for (const owner of owners) {
+        const ownerLanguage = await languageOfActor(ctx.db, owner.id);
+        const { title } = formatTimeBudget(budgetData, ownerLanguage);
         await ctx.audit.insert("inbox_item", {
           kind: "time_budget",
           actorId: owner.id,
@@ -254,11 +233,14 @@ export async function checkProjectBudgets(
         });
         if (push) {
           ctx.afterCommit.push((db) =>
-            sendPush(db, push, owner.id, {
-              title,
-              body,
-              path: `/projekte/${project.slug}`,
-              tag: `zack-budget-${project.id}-${check.unit}-${usage.period}`,
+            sendPush(db, push, owner.id, (language) => {
+              const copy = formatTimeBudget(budgetData, language);
+              return {
+                title: copy.title,
+                body: copy.body,
+                path: `/projekte/${project.slug}`,
+                tag: `zack-budget-${project.id}-${check.unit}-${usage.period}`,
+              };
             }),
           );
         }

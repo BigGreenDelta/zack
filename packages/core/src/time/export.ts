@@ -1,6 +1,8 @@
+import { type Language, t } from "@zack/i18n";
 import { z } from "zod";
 import { validation } from "../errors.ts";
 import { saveAuditedFile } from "../files.ts";
+import { languageOfActor } from "../language.ts";
 import { defineOp } from "../ops/define.ts";
 import { recordId } from "../ops/fields.ts";
 import { isTimeOwner, settings } from "./access.ts";
@@ -17,6 +19,8 @@ export type Table = {
 };
 export type Sheet = {
   title: string;
+  language?: Language;
+  proof?: boolean;
   header?: string[];
   table: Table;
   signature?: string[];
@@ -38,8 +42,12 @@ const localTime = (at: number, zone: string) =>
     second: "2-digit",
     hourCycle: "h23",
   }).format(at);
-const deDate = (date: string) =>
-  date.slice(0, 10).split("-").reverse().join(".");
+const shortDate = (date: string, language: Language) =>
+  date
+    .slice(0, 10)
+    .split("-")
+    .reverse()
+    .join(language === "de" ? "." : "/");
 
 function csvCell(cell: Cell) {
   let text = typeof cell === "object" ? String(cell.value) : String(cell);
@@ -213,15 +221,21 @@ export const timeExport = defineOp({
         };
       })
       .filter(({ end, start }) => end > start);
+    const language: Language =
+      format === "csv" ? "de" : await languageOfActor(ctx.db, ctx.actor);
     const differs = data.some((row) => row.roundedSeconds !== row.seconds);
     const currency = config.currency;
     const metadata = [
-      `Leistungszeitraum: ${deDate(dayAt(bounds.start, zone))} – ${deDate(dayAt(bounds.end - 1, zone))}`,
+      t(language, "serverErrors.exportPeriod", {
+        from: shortDate(dayAt(bounds.start, zone), language),
+        to: shortDate(dayAt(bounds.end - 1, zone), language),
+      }),
     ];
     let sheet: Sheet;
     if (kind === "detailed") {
       sheet = {
-        title: "Detaillierter Zeitbericht",
+        title: t(language, "serverErrors.exportDetailedTitle"),
+        language,
         header: metadata,
         table: {
           columns: [
@@ -322,32 +336,47 @@ export const timeExport = defineOp({
           : []),
       ];
       sheet = {
-        title: "Zeitübersicht",
+        title: t(language, "serverErrors.exportSummaryTitle"),
+        language,
         header: metadata,
         table: {
           columns: [
-            "Gruppe",
-            "Stunden",
-            "Abrechenbare Stunden",
-            ...(differs ? ["Gerundete Stunden"] : []),
-            "Einträge",
-            ...(money ? [`Betrag (${currency})`, `Kosten (${currency})`] : []),
+            t(language, "serverErrors.exportColGroup"),
+            t(language, "serverErrors.exportColHours"),
+            t(language, "serverErrors.exportColBillableHours"),
+            ...(differs
+              ? [t(language, "serverErrors.exportColRoundedHours")]
+              : []),
+            t(language, "serverErrors.exportColEntries"),
+            ...(money
+              ? [
+                  t(language, "serverErrors.exportColAmount", { currency }),
+                  t(language, "serverErrors.exportColCost", { currency }),
+                ]
+              : []),
           ],
           rows: [
             ...flatten(report.rows),
-            { cells: values("Gesamtsumme", report.totals), strong: true },
+            {
+              cells: values(
+                t(language, "serverErrors.exportGrandTotal"),
+                report.totals,
+              ),
+              strong: true,
+            },
           ],
         },
       };
     } else {
+      const sortLocale = language === "de" ? "de" : "en";
       const sorted = data.sort(
         (a, b) =>
           (a.row.project?.name ?? "").localeCompare(
             b.row.project?.name ?? "",
-            "de",
+            sortLocale,
           ) ||
           (a.row.project?.id ?? "").localeCompare(b.row.project?.id ?? "") ||
-          a.row.person.name.localeCompare(b.row.person.name, "de") ||
+          a.row.person.name.localeCompare(b.row.person.name, sortLocale) ||
           a.row.person.id.localeCompare(b.row.person.id) ||
           a.start - b.start,
       );
@@ -360,13 +389,18 @@ export const timeExport = defineOp({
         ...new Set(data.flatMap(({ row }) => row.project?.name ?? [])),
       ];
       const columns = [
-        "Datum",
-        "Mitarbeiter",
-        "Tätigkeit",
-        ...(showTimes ? ["Von–Bis"] : []),
-        "Stunden",
-        ...(differs ? ["Abgerechnet"] : []),
-        ...(money ? [`Satz (${currency})`, `Betrag (${currency})`] : []),
+        t(language, "serverErrors.exportColDate"),
+        t(language, "serverErrors.exportColPerson"),
+        t(language, "serverErrors.exportColActivity"),
+        ...(showTimes ? [t(language, "serverErrors.exportColFromTo")] : []),
+        t(language, "serverErrors.exportColHours"),
+        ...(differs ? [t(language, "serverErrors.exportColBilled")] : []),
+        ...(money
+          ? [
+              t(language, "serverErrors.exportColRate", { currency }),
+              t(language, "serverErrors.exportColAmount", { currency }),
+            ]
+          : []),
       ];
       const rows: Table["rows"] = [];
       const sums = (label: string, lines: typeof data) => {
@@ -401,23 +435,32 @@ export const timeExport = defineOp({
           group.length &&
           (project !== projectId || row.person.id !== personId)
         ) {
-          sums(`Summe ${group[0].row.person.name}`, group);
+          sums(
+            t(language, "serverErrors.exportPersonSubtotal", {
+              name: group[0].row.person.name,
+            }),
+            group,
+          );
           group = [];
         }
         if (project !== projectId)
           rows.push({
             strong: true,
-            cells: ["", "", row.project?.name ?? "Ohne Projekt"],
+            cells: [
+              "",
+              "",
+              row.project?.name ?? t(language, "serverErrors.exportNoProject"),
+            ],
           });
         projectId = project;
         personId = row.person.id;
         group.push(line);
         const first = dayAt(start, zone);
         const last = dayAt(end, zone);
-        const times = `${localTime(start, zone).slice(0, 5)}–${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${deDate(last)})`}`;
+        const times = `${localTime(start, zone).slice(0, 5)}–${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${shortDate(last, language)})`}`;
         rows.push({
           cells: [
-            deDate(first),
+            shortDate(first, language),
             row.person.name,
             row.entry.description || row.task?.title || "",
             ...(showTimes ? [times] : []),
@@ -434,21 +477,42 @@ export const timeExport = defineOp({
           ],
         });
       }
-      if (group.length) sums(`Summe ${group[0].row.person.name}`, group);
-      sums("Gesamtsumme", sorted);
+      if (group.length)
+        sums(
+          t(language, "serverErrors.exportPersonSubtotal", {
+            name: group[0].row.person.name,
+          }),
+          group,
+        );
+      sums(t(language, "serverErrors.exportGrandTotal"), sorted);
       sheet = {
-        title: "Leistungsnachweis",
+        title: t(language, "serverErrors.exportProofTitle"),
+        language,
+        proof: true,
         header: [
           ...[config.companyName, config.companyAddress].filter(
             (v): v is string => v !== null && v !== "",
           ),
-          ...[...clients.values()].map(
-            ({ name, address }) =>
-              `Auftraggeber: ${name}${address ? `\n${address}` : ""}`,
+          ...[...clients.values()].map(({ name, address }) =>
+            t(language, "serverErrors.exportClient", {
+              client: `${name}${address ? `\n${address}` : ""}`,
+            }),
           ),
           ...metadata,
-          ...(projects.length ? [`Projekte: ${projects.join(", ")}`] : []),
-          ...(printedRef ? [`Rechnungsnummer: ${printedRef}`] : []),
+          ...(projects.length
+            ? [
+                t(language, "serverErrors.exportProjects", {
+                  projects: projects.join(", "),
+                }),
+              ]
+            : []),
+          ...(printedRef
+            ? [
+                t(language, "serverErrors.exportInvoiceRef", {
+                  ref: printedRef,
+                }),
+              ]
+            : []),
         ],
         table: {
           columns,
@@ -464,10 +528,10 @@ export const timeExport = defineOp({
           ],
         },
         signature: [
-          "Die Leistung wurde wie oben beschrieben erbracht.",
-          "Ort, Datum: __________________________",
+          t(language, "serverErrors.exportSignatureNote"),
+          t(language, "serverErrors.exportSignatureDate"),
           "______________________________     ______________________________",
-          "Auftragnehmer                                       Auftraggeber",
+          t(language, "serverErrors.exportSignatureParties"),
         ],
       };
     }

@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { type Language, languages, t } from "@zack/i18n";
 
 const reasons = [
   "webMeetings.aiBudget",
@@ -17,9 +17,24 @@ const reasons = [
   "webMeetings.googleRateLimit",
   "webMeetings.googleUnavailable",
   "webMeetings.analysisFailed",
+  "serverErrors.aiBudget",
+  "serverErrors.aiNoKey",
+  "serverErrors.aiInvalidKey",
+  "serverErrors.aiNoCredit",
+  "serverErrors.aiOutage",
+  "serverErrors.aiNoModel",
+  "serverErrors.aiRefused",
+  "serverErrors.aiInvalidOutput",
+  "serverErrors.aiFailed",
+  "serverErrors.meetingSlackNotConfiguredShort",
+  "serverErrors.googleDelegation",
+  "serverErrors.googleInvalidGrant",
+  "serverErrors.googleForbidden",
+  "serverErrors.googleRateLimited",
+  "serverErrors.googleUnreachable",
 ] as const;
 
-/** Older meetings store the German reason returned by the AI service. */
+/** Localizes server protocol / stored meeting reasons into the viewer's language. */
 export function meetingReason(
   reason: unknown,
   language: Language,
@@ -27,14 +42,17 @@ export function meetingReason(
     | "webMeetings.dieKiIstGerade"
     | "webMeetings.connectionProblem" = "webMeetings.dieKiIstGerade",
 ) {
-  const match = reasons.find((key) => t("de", key) === reason);
+  if (typeof reason !== "string") return t(language, fallback);
+  const match = reasons.find((key) =>
+    languages.some((lang) => t(lang, key) === reason),
+  );
   if (match) return t(language, match);
-  if (language === "de" && typeof reason === "string") return reason;
   const googleStatus =
-    typeof reason === "string"
-      ? /^Google antwortet mit Fehler (\d+)\./.exec(reason)?.[1]
-      : undefined;
-  return googleStatus
-    ? t(language, "webMeetings.googleError", { status: googleStatus })
-    : t(language, fallback);
+    /^(?:Google antwortet mit Fehler|Google responded with error) (\d+)\./.exec(
+      reason,
+    )?.[1];
+  if (googleStatus)
+    return t(language, "webMeetings.googleError", { status: googleStatus });
+  if (language === "de") return reason;
+  return t(language, fallback);
 }

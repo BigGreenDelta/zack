@@ -1,7 +1,9 @@
+import { formatDate, type Language, t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, validation } from "../errors.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, getActor, recordId } from "../ops/fields.ts";
 import { createTask } from "../ops/tasks.ts";
@@ -23,13 +25,13 @@ import {
 import { clientRef, getClient } from "./master.ts";
 import { period } from "./workflow.ts";
 
-const deDate = (day: string) =>
-  new Intl.DateTimeFormat("de-DE", {
+const shortDate = (day: string, language: Language) =>
+  formatDate(language, new Date(day), {
     timeZone: "UTC",
     day: "numeric",
     month: "numeric",
     year: "numeric",
-  }).format(new Date(day));
+  });
 /** One invoice bills at most this many entries, like time.export and time.invoice. */
 const most = 500;
 
@@ -144,7 +146,8 @@ async function invoiceSet(ctx: RunContext, config: Settings, scope: Scope) {
   };
 }
 
-const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
+const range = (from: string, to: string, language: Language) =>
+  `${shortDate(from, language)} – ${shortDate(to, language)}`;
 
 /**
  * The invoice task's title, written by the server for whoever hands off. It
@@ -152,12 +155,24 @@ const range = (from: string, to: string) => `${deDate(from)} – ${deDate(to)}`;
  * client with a long name too: the period goes first, then the name is
  * shortened with a visible ellipsis. The body keeps the full name and period.
  */
-function invoiceTitle(name: string, period: string) {
+function invoiceTitle(name: string, period: string, language: Language) {
   const fits = (text: string) => Array.from(text).length <= 120;
-  if (fits(`Rechnung für ${name} · ${period}`))
-    return `Rechnung für ${name} · ${period}`;
-  if (fits(`Rechnung für ${name}`)) return `Rechnung für ${name}`;
-  return `Rechnung für ${Array.from(name).slice(0, 106).join("").trimEnd()}…`;
+  const full = t(language, "serverErrors.invoiceTitleWithClient", {
+    client: name,
+    period,
+  });
+  if (fits(full)) return full;
+  const withoutPeriod = t(language, "serverErrors.invoiceTitleClientOnly", {
+    client: name,
+  });
+  if (fits(withoutPeriod)) return withoutPeriod;
+  const prefixLen = Array.from(
+    t(language, "serverErrors.invoiceTitleClientOnly", { client: "" }),
+  ).length;
+  const maxName = Math.max(10, 119 - prefixLen);
+  return t(language, "serverErrors.invoiceTitleClientOnly", {
+    client: `${Array.from(name).slice(0, maxName).join("").trimEnd()}…`,
+  });
 }
 
 /**
@@ -261,7 +276,16 @@ const draft = defineOp({
               revision: set.revision,
             },
       },
-      title: `Rechnung${client ? ` für ${client.name}` : ""} · ${range(set.from, set.to)}`,
+      title: await (async () => {
+        const language = await resolvedWorkspaceLanguage(ctx.db);
+        const span = range(set.from, set.to, language);
+        return client
+          ? t(language, "serverErrors.invoiceTitleWithClient", {
+              client: client.name,
+              period: span,
+            })
+          : t(language, "serverErrors.invoiceTitleNoClient", { period: span });
+      })(),
     };
   },
 });
@@ -333,13 +357,21 @@ const handoff = defineOp({
       locked.some((entry) => entry.invoiceClaim || entry.invoicedAt)
     )
       conflict("These entries were just handed off or invoiced. Look again.");
+    const language = await resolvedWorkspaceLanguage(ctx.db);
+    const span = range(set.from, set.to, language);
     const project = set.figures.lines.find((line) => line.project)?.project;
     const task = await createTask(ctx, {
-      title: invoiceTitle(client.name, range(set.from, set.to)),
+      title: invoiceTitle(client.name, span, language),
       body: [
-        `Rechnung für ${client.name} schreiben, Leistungszeitraum ${range(set.from, set.to)}, ${ids.length} ${ids.length === 1 ? "Eintrag" : "Einträge"}. Sie sind für diese Aufgabe reserviert.`,
-        `Adresse, Positionen und Beträge liefert \`time.invoice_draft\` mit \`client\` ${JSON.stringify(client.name)}, den Leistungsnachweis \`time.export\` mit \`export.input\` daraus.`,
-        "Danach die Rechnungsnummer eintragen, wie `afterwards` im Entwurf es zeigt, mit seiner `revision`. Passt etwas nicht, gibt `time.uninvoice` mit `claim` die Einträge wieder frei.",
+        t(language, "serverErrors.invoiceBodyIntro", {
+          client: client.name,
+          period: span,
+          count: ids.length,
+        }),
+        t(language, "serverErrors.invoiceBodyDraft", {
+          clientJson: JSON.stringify(client.name),
+        }),
+        t(language, "serverErrors.invoiceBodyAfter"),
       ].join("\n\n"),
       assignee: agent.handle,
       project: project?.slug,

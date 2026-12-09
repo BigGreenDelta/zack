@@ -11,7 +11,7 @@ export type Effort = "low" | "medium" | "high";
  */
 export type AiJobSpec = {
   tier: AiTier;
-  /** German, for the Agents page and `ai.settings`. */
+  /** English protocol label for `ai.settings`; UIs render from the `job` id via `serverAi.*`. */
   label: string;
   effort: Effort;
   /** Output cap per call. */
@@ -23,83 +23,83 @@ export type AiJobSpec = {
 export const aiJobs = {
   "source.extract": {
     tier: "balanced",
-    label: "Transkripte und Threads zu Entwürfen",
+    label: "Transcripts and threads to drafts",
     effort: "low",
     maxTokens: 8_000,
     why: "Same tasks found as Haiku, but decisions for the timeline: 2-3 of 3 and 3-4 of 6 against 1 of 3 and 1-2 of 6; faster on 90 minutes (13 s against 28-56 s). About 0.04 USD per 30-minute meeting.",
   },
   "source.voice": {
     tier: "fast",
-    label: "Sprachnotizen zu Aufgabentext",
+    label: "Voice memos to task text",
     effort: "low",
     maxTokens: 1_500,
   },
   "agent.chat": {
     tier: "balanced",
-    label: "Slack-Agent",
+    label: "Slack agent",
     effort: "low",
     maxTokens: 4_000,
     why: "Writes on the board over several tool steps. The eval only checks the first tool choice (Haiku and Sonnet both 6 of 6), so the agent stays on Sonnet until a multi-step eval shows Haiku is enough.",
   },
   "agent.authorize": {
     tier: "fast",
-    label: "Slack: was die Nachricht wörtlich erlaubt",
+    label: "Slack: what the message literally allows",
     effort: "low",
     maxTokens: 1_000,
   },
   "memory.stand": {
     tier: "fast",
-    label: "Wiki: Stand einer Seite auffrischen",
+    label: "Wiki: refresh page status",
     effort: "low",
     maxTokens: 3_000,
   },
   "memory.merge": {
     tier: "fast",
-    label: "Wiki: Zusammenlegen vorschlagen",
+    label: "Wiki: suggest merges",
     effort: "low",
     maxTokens: 3_000,
   },
   "memory.check": {
     tier: "balanced",
-    label: "Wiki: Fakten gegen Quellen prüfen",
+    label: "Wiki: check facts against sources",
     effort: "low",
     maxTokens: 3_000,
     why: "Not measured yet. Its correction is applied without a person, so it starts on the tier that writes timeline decisions until an eval shows the fast tier quotes the deciding source as reliably.",
   },
   "memory.playbook": {
     tier: "fast",
-    label: "Wiki: Playbook übernehmen",
+    label: "Wiki: adopt playbook",
     effort: "low",
     maxTokens: 3_000,
   },
   "memory.intake": {
     tier: "fast",
-    label: "Wiki: Altwissen einsortieren",
+    label: "Wiki: file existing knowledge",
     effort: "low",
     maxTokens: 4_000,
   },
   "meeting.summary": {
     tier: "fast",
-    label: "Meetings: Zusammenfassung",
+    label: "Meetings: summary",
     effort: "low",
     maxTokens: 2_000,
   },
   "meeting.extract": {
     tier: "balanced",
-    label: "Meetings: Aufgaben herausziehen",
+    label: "Meetings: extract tasks",
     effort: "low",
     maxTokens: 8_000,
     why: "The same work as source.extract.",
   },
   "meeting.match": {
     tier: "fast",
-    label: "Meetings: mit offenen Aufgaben abgleichen",
+    label: "Meetings: match open tasks",
     effort: "low",
     maxTokens: 2_000,
   },
   "meeting.briefing": {
     tier: "fast",
-    label: "Meetings: Briefing vorab",
+    label: "Meetings: pre-meeting briefing",
     effort: "low",
     maxTokens: 2_000,
   },

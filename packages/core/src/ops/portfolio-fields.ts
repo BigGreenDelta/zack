@@ -1,3 +1,4 @@
+import { type Language, t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { areaDisabled, isAreaOn } from "../areas.ts";
@@ -129,50 +130,54 @@ export function changedText(
   );
 }
 
-const changeLabels: Record<string, string> = {
-  title: "Titel",
-  summary: "Kurzbeschreibung",
-  notes: "Notizen",
-  tags: "Tags",
-  status: "Zustand",
-  project: "Projekt",
-  relationship: "Beziehung",
-  useFor: "Wofür",
-  lastContact: "Zuletzt gesprochen",
-  expectedEffect: "Erwarteter Effekt",
-  value: "Wert",
-  effort: "Aufwand",
-  confidence: "Sicherheit",
-  sentence: "Erfolg",
-  kind: "Art",
-  at: "Datum",
-  contactId: "Kontakt",
-  of: "Zuordnung",
-  pinned: "Angeheftet",
-  body: "Beschreibung",
-  assignee: "Zuständig",
-  weight: "Gewicht",
-  time: "Uhrzeit",
-  weekdays: "Wochentage",
-  everyWeeks: "Abstand in Wochen",
-  assetId: "Hebel",
-};
+const changeLabelKeys = {
+  title: "serverInbox.portfolioFieldTitle",
+  summary: "serverInbox.portfolioFieldSummary",
+  notes: "serverInbox.portfolioFieldNotes",
+  tags: "serverInbox.portfolioFieldTags",
+  status: "serverInbox.portfolioFieldStatus",
+  project: "serverInbox.portfolioFieldProject",
+  relationship: "serverInbox.portfolioFieldRelationship",
+  useFor: "serverInbox.portfolioFieldUseFor",
+  lastContact: "serverInbox.portfolioFieldLastContact",
+  expectedEffect: "serverInbox.portfolioFieldExpectedEffect",
+  value: "serverInbox.portfolioFieldValue",
+  effort: "serverInbox.portfolioFieldEffort",
+  confidence: "serverInbox.portfolioFieldConfidence",
+  sentence: "serverInbox.portfolioFieldSentence",
+  kind: "serverInbox.portfolioFieldKind",
+  at: "serverInbox.portfolioFieldAt",
+  contactId: "serverInbox.portfolioFieldContactId",
+  of: "serverInbox.portfolioFieldOf",
+  pinned: "serverInbox.portfolioFieldPinned",
+  body: "serverInbox.portfolioFieldBody",
+  assignee: "serverInbox.portfolioFieldAssignee",
+  weight: "serverInbox.portfolioFieldWeight",
+  time: "serverInbox.portfolioFieldTime",
+  weekdays: "serverInbox.portfolioFieldWeekdays",
+  everyWeeks: "serverInbox.portfolioFieldEveryWeeks",
+  assetId: "serverInbox.portfolioFieldAssetId",
+} as const;
 
-export function portfolioChangePreview(input: s.Snapshot) {
+export function portfolioChangePreview(
+  input: s.Snapshot,
+  language: Language = "de",
+) {
   return Object.entries(input)
     .filter(([key, value]) => key !== "id" && value !== undefined)
     .map(([key, value]) => {
       const proposed =
         value === true
-          ? "Ja"
+          ? t(language, "serverInbox.portfolioYes")
           : value === false
-            ? "Nein"
+            ? t(language, "serverInbox.portfolioNo")
             : value === null ||
                 value === "" ||
                 (Array.isArray(value) && !value.length)
-              ? "Leeren"
+              ? t(language, "serverInbox.portfolioClear")
               : String(value);
-      return `${changeLabels[key] ?? key}: ${proposed}`;
+      const labelKey = changeLabelKeys[key as keyof typeof changeLabelKeys];
+      return `${labelKey ? t(language, labelKey) : key}: ${proposed}`;
     })
     .join("\n\n");
 }

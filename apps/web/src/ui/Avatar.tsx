@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { useT } from "../i18n";
 import { cx } from "./cx";
 import { IconSpark } from "./icons";
 
@@ -41,13 +42,14 @@ export function Avatar({
   animateRing?: boolean;
   className?: string;
 }) {
+  const t = useT();
   const agent = actor.kind === "agent";
-  const label = agent ? `Agent ${actor.name}` : actor.name;
+  const label = agent ? t("webUi.agentName", { name: actor.name }) : actor.name;
   return (
     <span
       role="img"
       aria-label={label}
-      title={agent ? `${actor.name} (Agent)` : actor.name}
+      title={agent ? t("webUi.agentTitle", { name: actor.name }) : actor.name}
       className={cx(
         "relative inline-flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] text-white select-none",
         sizes[size],

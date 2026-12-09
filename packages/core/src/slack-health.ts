@@ -1,3 +1,4 @@
+import { type Language, t } from "@zack/i18n";
 import { and, desc, sql } from "drizzle-orm";
 import type { Db } from "./db/index.ts";
 import { slackJob } from "./db/schema.ts";
@@ -24,30 +25,23 @@ type SlackHealth = {
     | null;
 };
 
-const advice = {
-  unmapped_user:
-    "Ein Slack-Konto ist keinem aktiven Zack-Mitglied zugeordnet. Die Person sollte sich in Zack mit derselben bestätigten E-Mail-Adresse wie in Slack anmelden.",
-  ai_unavailable:
-    "Zack konnte ohne KI-Konfiguration nicht antworten. Prüfe die KI-Konfiguration auf dem Zack-Server.",
-  processing_failed:
-    "Zack konnte eine Slack-Anfrage nicht verarbeiten. Prüfe die Slack-App-Konfiguration und versuche es erneut.",
-  slack_auth:
-    "Slack hat die Anmeldung der App abgelehnt. Prüfe den Bot-Token und installiere die Slack-App bei Bedarf erneut.",
-  slack_permissions:
-    "Slack hat den Zugriff verweigert. Prüfe die Berechtigungen der App und ob sie zum Kanal hinzugefügt wurde.",
-  slack_unavailable:
-    "Die Slack-API war vorübergehend nicht erreichbar. Prüfe den Slack-Status und versuche es erneut.",
-  slack_api_failed:
-    "Die Slack-API hat eine Aktion abgelehnt. Prüfe die App-Einstellungen in Slack und versuche es erneut.",
-  area_disabled:
-    "Slack ist in Zack ausgeschaltet. Aktiviere Slack unter Bereiche.",
-  events_rate_limited:
-    "Slack hat die Zustellung von Ereignissen gedrosselt. Prüfe das Ereignisvolumen in der Slack-App.",
-  body_too_large:
-    "Eine Slack-Anfrage war zu groß. Versuche es mit einer kürzeren Nachricht oder weniger Anhängen.",
+const adviceKeys = {
+  unmapped_user: "serverErrors.slackUnmappedUser",
+  ai_unavailable: "serverErrors.slackAiUnavailable",
+  processing_failed: "serverErrors.slackProcessingFailed",
+  slack_auth: "serverErrors.slackAuth",
+  slack_permissions: "serverErrors.slackPermissions",
+  slack_unavailable: "serverErrors.slackUnavailable",
+  slack_api_failed: "serverErrors.slackApiFailed",
+  area_disabled: "serverErrors.slackAreaDisabled",
+  events_rate_limited: "serverErrors.slackRateLimited",
+  body_too_large: "serverErrors.slackBodyTooLarge",
 } as const;
 
-export async function readSlackHealth(db: Db): Promise<SlackHealth> {
+export async function readSlackHealth(
+  db: Db,
+  language: Language = "de",
+): Promise<SlackHealth> {
   const configured = !!(
     process.env.SLACK_BOT_TOKEN && process.env.SLACK_SIGNING_SECRET
   );
@@ -86,6 +80,9 @@ export async function readSlackHealth(db: Db): Promise<SlackHealth> {
       .orderBy(desc(problemAt))
       .limit(1),
   ]);
+  const key = problem
+    ? adviceKeys[problem.reason as keyof typeof adviceKeys]
+    : undefined;
   return {
     configured,
     workspace: configured ? team : null,
@@ -99,9 +96,7 @@ export async function readSlackHealth(db: Db): Promise<SlackHealth> {
           reason: problem.reason,
           fields: problem.receipt.fields,
           eventFields: problem.receipt.eventFields,
-          message:
-            advice[problem.reason as keyof typeof advice] ??
-            "Zack hat eine Slack-Anfrage mit unerwarteten Feldern übersprungen. Prüfe die Ereignisse und Einstellungen der Slack-App.",
+          message: t(language, key ?? "serverErrors.slackUnexpected"),
         }
       : null,
   };

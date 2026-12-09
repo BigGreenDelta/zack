@@ -64,13 +64,18 @@ const transport = createIsomorphicFn()
       body: JSON.stringify(input),
     }).catch(() => null);
     if (!response)
-      throw new TransportError("offline", "No connection to the server.");
+      throw new TransportError(
+        "offline",
+        // i18n-ignore: internal transport message, localized in errorText via reason
+        "No connection to the server.",
+      );
     const result: Envelope<unknown> | null = await response
       .json()
       .catch(() => null);
     if (!result || (!response.ok && result.ok))
       throw new TransportError(
         "unreadable",
+        // i18n-ignore: internal transport message, localized in errorText via reason
         "The server's answer could not be read.",
       );
     return result;

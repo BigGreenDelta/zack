@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { TaskDispatch } from "../agents/Workers";
-import { useLanguage } from "../i18n";
+import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
@@ -55,15 +55,18 @@ import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import { DictateButton } from "./Dictate";
 import {
+  fieldKey,
+  priorityKey,
+  sideKey,
+  statusShortKey,
+  weightKey,
+} from "./labels";
+import {
   daysLeft,
   dueLabel,
   expiryPhrase,
-  priorityLabel,
-  sideLabel,
-  statusShortLabel,
   type TaskDetail,
   taskId,
-  weightLabel,
 } from "./model";
 import {
   CommentComposer,
@@ -76,12 +79,7 @@ import { History } from "./panel/History";
 import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
-import {
-  type FieldKind,
-  fieldLabel,
-  PickerCommand,
-  useApplyField,
-} from "./pickers";
+import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
 import { useTask } from "./queries";
 import { VoiceMemo } from "./VoiceMemo";
 
@@ -90,6 +88,7 @@ const TOUCH_CHIP =
 
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
 export function TaskPanel() {
+  const t = useT();
   const search: { t?: number } = useSearch({ strict: false });
   const openTask = useOpenTask();
   const [shown, setShown] = useState(search.t);
@@ -98,7 +97,11 @@ export function TaskPanel() {
     <Sheet
       open={search.t !== undefined}
       onOpenChange={(open) => !open && openTask(undefined)}
-      title={shown ? `Aufgabe ${taskId(shown)}` : "Aufgabe"}
+      title={
+        shown
+          ? t("webTasks.taskTitle", { taskId: taskId(shown) })
+          : t("webTasks.task")
+      }
       onClosed={() => setShown(undefined)}
     >
       {shown !== undefined && <PanelBody key={shown} num={shown} />}
@@ -107,6 +110,7 @@ export function TaskPanel() {
 }
 
 function PanelBody({ num }: { num: number }) {
+  const t = useT();
   const language = useLanguage();
   const { data: task, error } = useTask(num);
   if (!task)
@@ -116,7 +120,7 @@ function PanelBody({ num }: { num: number }) {
         {error && (
           <p className="px-5 py-10 text-center text-body text-text-2">
             {error instanceof ApiError && error.code === "not_found"
-              ? `${taskId(num)} gibt es nicht.`
+              ? t("webTasks.taskNotFound", { taskId: taskId(num) })
               : errorText(error, language)}
           </p>
         )}
@@ -134,6 +138,7 @@ function PanelHeader({
   children?: ReactNode;
   actions?: ReactNode;
 }) {
+  const t = useT();
   return (
     <div className="relative flex min-h-[60px] shrink-0 items-center gap-2 pr-4 pl-4 max-sm:min-h-14 max-sm:pr-3 max-sm:pl-3.5">
       {children ?? (
@@ -148,8 +153,8 @@ function PanelHeader({
             <Button
               variant="ghost"
               square
-              aria-label="Schließen"
-              title="Schließen (Esc)"
+              aria-label={t("common.close")}
+              title={t("webUi.closeEsc")}
               className="-mr-1 max-sm:size-11 pointer-coarse:size-11"
               icon={<IconClose />}
             />
@@ -192,6 +197,8 @@ export function requestBlocker(num: number) {
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
+  const t = useT();
+  const language = useLanguage();
   const me = useMe();
   const actors = useActors();
   const projects = useProjects();
@@ -310,7 +317,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
       className="w-72 overflow-hidden"
       trigger={
         <FieldChip
-          label={fieldLabel[kind]}
+          label={t(fieldKey[kind])}
           value={value}
           icon={icon}
           className={cx(TOUCH_CHIP, className)}
@@ -331,13 +338,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const statusItems: MenuEntry[] = draft
     ? [
         {
-          label: "Freigeben (Offen)",
+          label: t("webTasks.approveOpen"),
           icon: <IconCheck size={14} />,
           shortcut: "task.assign",
           onSelect: () => actions.approve(task),
         },
         {
-          label: "Verwerfen",
+          label: t("webTasks.discard"),
           icon: <IconTrash size={14} />,
           shortcut: "task.done",
           tone: "danger",
@@ -347,7 +354,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     : trash
       ? [
           {
-            label: "Aus Papierkorb holen",
+            label: t("webTasks.restoreFromTrash"),
             icon: <IconUndo size={14} />,
             onSelect: () =>
               void actions.restore(task, "", "backlog").catch(() => {}),
@@ -357,53 +364,55 @@ function PanelContent({ task }: { task: TaskDetail }) {
           ...(task.status === "doing"
             ? [
                 {
-                  label: "Pausieren (Offen)",
+                  label: t("webTasks.pauseOpen"),
                   icon: <IconPause size={14} />,
                   shortcut: "task.start" as const,
-                  onSelect: () => actions.setStatus(task, "todo", "Pausiert"),
+                  onSelect: () =>
+                    actions.setStatus(task, "todo", t("webTasks.paused")),
                 },
               ]
             : [
                 {
-                  label: "In Arbeit (Starten)",
+                  label: t("webTasks.startInProgress"),
                   icon: <IconPlay size={14} />,
                   shortcut: "task.start" as const,
-                  onSelect: () => actions.setStatus(task, "doing", "Gestartet"),
+                  onSelect: () =>
+                    actions.setStatus(task, "doing", t("webTasks.started")),
                 },
                 {
-                  label: "Offen",
+                  label: t("labels.statusTodo"),
                   icon: <StateRing state="open" size={14} />,
                   disabled: task.status === "todo",
                   onSelect: () =>
                     actions.setStatus(
                       task,
                       "todo",
-                      done ? "Wieder geöffnet" : "Auf Offen gesetzt",
+                      done ? t("webTasks.reopened") : t("webTasks.setToOpen"),
                     ),
                 },
               ]),
           ...(task.blocker
             ? [
                 {
-                  label: "Blocker aufheben",
+                  label: t("webTasks.removeBlocker"),
                   icon: <IconCheck size={14} />,
                   onSelect: () => actions.unblock(task),
                 },
                 {
-                  label: "Blocker ändern …",
+                  label: t("webTasks.editBlockerEllipsis"),
                   icon: <IconBlock size={14} />,
                   onSelect: () => setBlocking(true),
                 },
               ]
             : [
                 {
-                  label: "Blockiert …",
+                  label: t("webTasks.blockedEllipsis"),
                   icon: <IconBlock size={14} />,
                   onSelect: () => setBlocking(true),
                 },
               ]),
           {
-            label: "Backlog",
+            label: t("labels.statusBacklog"),
             icon: <IconBacklog size={14} />,
             shortcut: "task.backlog",
             disabled: task.status === "backlog",
@@ -411,14 +420,17 @@ function PanelContent({ task }: { task: TaskDetail }) {
           },
           "separator",
           {
-            label: review && canApprove ? "Freigeben & erledigen" : "Erledigt",
+            label:
+              review && canApprove
+                ? t("webTasks.approveAndDone")
+                : t("labels.statusDone"),
             icon: <StateRing state="done" size={14} />,
             shortcut: "task.done",
             disabled: done || (review && !canApprove),
             onSelect: () => actions.complete(task),
           },
           {
-            label: "In den Papierkorb",
+            label: t("webTasks.toTrash"),
             icon: <IconTrash size={14} />,
             tone: "danger",
             onSelect: () => actions.toTrash(task),
@@ -429,13 +441,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
     ...(!draft && !closed
       ? [
           {
-            label: "Für Tag einplanen …",
+            label: t("webTasks.scheduleForDay"),
             icon: <IconToday size={14} />,
             shortcut: "task.plan" as const,
             onSelect: () => setField("plan"),
           },
           {
-            label: "Fälligkeit ändern …",
+            label: t("webTasks.changeDueDate"),
             icon: <IconCalendar size={14} />,
             onSelect: () => setField("due"),
           },
@@ -444,14 +456,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
     ...(canTime
       ? [
           {
-            label: myTimer ? "Timer stoppen" : "Timer starten",
+            label: myTimer ? t("webTasks.timerStop") : t("webTasks.timerStart"),
             icon: myTimer ? <IconPause size={14} /> : <IconClock size={14} />,
             onSelect: () => {
               if (myTimer) timer?.stop();
               else
                 void timer
                   ?.start({ task: task.num, label: task.title })
-                  .catch((error) => toast.error(errorText(error)));
+                  .catch((error) => toast.error(errorText(error, language)));
             },
           },
         ]
@@ -459,7 +471,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     ...(timer && !draft && !trash
       ? [
           {
-            label: "Zeit nachtragen",
+            label: t("webTasks.logTime"),
             icon: <IconClock size={14} />,
             onSelect: () => timer.openLine(`Z-${task.num} `),
           },
@@ -469,7 +481,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     task.assignee === me.handle
       ? [
           {
-            label: "Zurück an die Pinnwand",
+            label: t("webTasks.backToPinboard"),
             icon: <IconPin size={14} />,
             onSelect: () => actions.release(task),
           },
@@ -478,14 +490,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
     "separator",
     {
       label: task.options?.length
-        ? "Antwortoptionen ändern"
-        : "Antwortoptionen",
+        ? t("webTasks.editAnswerOptions")
+        : t("webTasks.answerOptions"),
       icon: <span className="font-mono text-[11px]">1·2</span>,
       onSelect: () => setEditingOptions(true),
     },
     "separator",
     {
-      label: "In den Papierkorb",
+      label: t("webTasks.toTrash"),
       icon: <IconTrash size={14} />,
       tone: "danger",
       disabled: trash || draft,
@@ -495,7 +507,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
   const statusText =
-    task.blocker && !closed ? "Blockiert" : statusShortLabel[task.status];
+    task.blocker && !closed
+      ? t("webViews.blocked")
+      : t(statusShortKey[task.status]);
 
   return (
     <>
@@ -513,12 +527,12 @@ function PanelContent({ task }: { task: TaskDetail }) {
         num={task.num}
         actions={
           <Menu
-            label="Weitere Aktionen"
+            label={t("webTasks.moreActions")}
             trigger={
               <Button
                 variant="ghost"
                 square
-                aria-label="Weitere Aktionen"
+                aria-label={t("webTasks.moreActions")}
                 className="max-sm:size-11 pointer-coarse:size-11"
                 icon={<IconMore />}
               />
@@ -535,23 +549,23 @@ function PanelContent({ task }: { task: TaskDetail }) {
               disabled={review && !canApprove}
               aria-label={
                 done
-                  ? "Wieder öffnen"
+                  ? t("webTasks.reopen")
                   : review
                     ? canApprove
-                      ? "Freigeben und erledigen"
-                      : "Wartet auf Freigabe"
-                    : "Als erledigt markieren"
+                      ? t("webTasks.approveAndCompleteAria")
+                      : t("labels.statusReview")
+                    : t("webTasks.markDone")
               }
               title={
                 done
-                  ? "Wieder öffnen"
+                  ? t("webTasks.reopen")
                   : review && !canApprove
-                    ? "Große Aufgaben kann nur der Inhaber freigeben"
-                    : "Als erledigt markieren (X)"
+                    ? t("webTasks.ownerOnlyBigHint")
+                    : t("webTasks.markDoneShortcut")
               }
               onClick={() =>
                 done
-                  ? actions.setStatus(task, "todo", "Wieder geöffnet")
+                  ? actions.setStatus(task, "todo", t("webTasks.reopened"))
                   : actions.complete(task)
               }
               className="press -ml-1 grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid disabled:opacity-45 hover-fine:enabled:bg-fill-2 max-sm:size-11 pointer-coarse:size-11"
@@ -562,11 +576,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {/* Real status control with all states one step away. */}
           <Menu
             align="start"
-            label="Status ändern"
+            label={t("webTasks.changeStatus")}
             trigger={
               <button
                 type="button"
-                aria-label={`Status: ${statusText}`}
+                aria-label={t("webTasks.statusAria", { status: statusText })}
                 className={cx(
                   "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
@@ -587,7 +601,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
             <Button
               size="sm"
               variant="ghost"
-              title={task.status === "doing" ? "Pausieren (S)" : "Starten (S)"}
+              title={
+                task.status === "doing"
+                  ? t("webTasks.pauseShortcut")
+                  : t("webTasks.startShortcut")
+              }
               icon={
                 task.status === "doing" ? (
                   <IconPause size={14} />
@@ -598,7 +616,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="max-sm:h-11 pointer-coarse:h-11"
               onClick={() => actions.toggleStart(task)}
             >
-              {task.status === "doing" ? "Pausieren" : "Starten"}
+              {task.status === "doing"
+                ? t("webTasks.pause")
+                : t("webTasks.start")}
             </Button>
           )}
           <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
@@ -623,26 +643,26 @@ function PanelContent({ task }: { task: TaskDetail }) {
               search={{ routinen: true, t: undefined }}
               className="truncate text-meta text-text-2 underline decoration-line-strong underline-offset-4"
             >
-              Aus Routine {task.routine.title}
+              {t("webTasks.fromRoutine", { title: task.routine.title })}
             </Link>
           )}
         </div>
 
         <div className="flex flex-col gap-1.5">
           <InlineText
-            label="Titel"
+            label={t("webTasks.titleLabel")}
             value={task.title}
-            placeholder="Titel"
+            placeholder={t("webTasks.titleLabel")}
             onSave={(title) =>
               actions.update(task, { title }, { inline: true })
             }
             className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
           <InlineText
-            label="Beschreibung"
+            label={t("webTasks.descriptionLabel")}
             multiline
             value={task.body ?? ""}
-            placeholder="Ein, zwei Sätze dazu"
+            placeholder={t("webTasks.descriptionPlaceholder")}
             onSave={(body) =>
               actions.update(task, { body: body || null }, { inline: true })
             }
@@ -664,7 +684,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 await actions.update(
                   task,
                   { options, multiple },
-                  { undoLabel: "Antwortoptionen geändert", inline: true },
+                  {
+                    undoLabel: t("webTasks.answerOptionsChanged"),
+                    inline: true,
+                  },
                 );
               setEditingOptions(false);
             }}
@@ -692,15 +715,22 @@ function PanelContent({ task }: { task: TaskDetail }) {
         {draft && (
           <Banner tone="draft">
             <span className="flex-1">
-              Entwurf
-              {creator && (
-                <>
-                  {" "}
-                  von <ActorName actor={creator} className="text-text" />
-                </>
-              )}
+              {creator
+                ? (() => {
+                    const [before, after] = t("webTasks.draftBy", {
+                      actor: slot,
+                    }).split(slot);
+                    return (
+                      <>
+                        {before}
+                        <ActorName actor={creator} className="text-text" />
+                        {after}
+                      </>
+                    );
+                  })()
+                : t("labels.statusDraft")}
               <span className="block text-meta text-text-2">
-                Zählt erst, wenn ein Mensch freigibt.
+                {t("webTasks.draftHint")}
               </span>
             </span>
             <Button
@@ -710,7 +740,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="max-sm:h-11 pointer-coarse:h-11"
               onClick={() => actions.approve(task)}
             >
-              Freigeben
+              {t("webTasks.approve")}
             </Button>
             <Button
               size="sm"
@@ -718,17 +748,17 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="max-sm:h-11 pointer-coarse:h-11"
               onClick={() => actions.reject(task)}
             >
-              Verwerfen <Kbd shortcut="task.done" />
+              {t("webTasks.discard")} <Kbd shortcut="task.done" />
             </Button>
           </Banner>
         )}
         {review && (
           <Banner tone="gold">
             <span className="flex-1 font-semibold text-[#ffd9cd]">
-              Wartet auf Freigabe
+              {t("labels.statusReview")}
               {!canApprove && approver && (
                 <span className="block text-meta font-normal text-text-2">
-                  Große Aufgaben kann nur {approver.name} freigeben.
+                  {t("webTasks.ownerOnlyBigDetail", { name: approver.name })}
                 </span>
               )}
             </span>
@@ -740,7 +770,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   className="max-sm:h-11 pointer-coarse:h-11"
                   onClick={() => actions.approve(task)}
                 >
-                  Freigeben
+                  {t("webTasks.approve")}
                 </Button>
                 <Button
                   size="sm"
@@ -748,7 +778,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   className="max-sm:h-11 pointer-coarse:h-11"
                   onClick={() => actions.reject(task)}
                 >
-                  Zurückgeben
+                  {t("webTasks.handBack")}
                 </Button>
               </>
             )}
@@ -762,7 +792,9 @@ function PanelContent({ task }: { task: TaskDetail }) {
         {expiring !== null && (
           <Banner tone={expiring <= 1 ? "gold" : "warn"}>
             <span className="min-w-0 flex-1 text-meta">
-              <b className="font-semibold">{expiryPhrase(expiring)}</b>
+              <b className="font-semibold">
+                {expiryPhrase(expiring, language)}
+              </b>
             </span>
             <Button
               size="sm"
@@ -770,7 +802,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="max-sm:h-11 pointer-coarse:h-11"
               onClick={() => void actions.extend(task)}
             >
-              7 Tage behalten
+              {t("webTasks.keepSevenDays")}
             </Button>
           </Banner>
         )}
@@ -786,7 +818,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             <IconBlock size={17} className="mt-[3px] shrink-0 text-bernstein" />
             <span className="min-w-0 flex-1 break-words">
               <b className="block text-[14px] font-semibold text-bernstein">
-                Blockiert
+                {t("webViews.blocked")}
               </b>
               {task.blocker}
             </span>
@@ -796,7 +828,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
               className="max-sm:h-11 pointer-coarse:h-11"
               onClick={() => actions.unblock(task)}
             >
-              Gelöst
+              {t("webTasks.resolved")}
             </Button>
           </Banner>
         )}
@@ -826,8 +858,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   type="button"
                   aria-label={
                     assignee
-                      ? `${fieldLabel.assignee}: ${assignee.kind === "agent" ? assignee.handle : assignee.name}`
-                      : fieldLabel.assignee
+                      ? t("webTasks.assigneeWithValue", {
+                          name:
+                            assignee.kind === "agent"
+                              ? assignee.handle
+                              : assignee.name,
+                        })
+                      : t("labels.fieldAssignee")
                   }
                   className="press inline-flex h-[30px] max-w-full shrink-0 items-center gap-1.5 rounded-full bg-fill-1 pr-3 pl-1.5 text-meta font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.08)] outline-none transition-[background-color,box-shadow,transform] duration-150 ease-out hover-fine:bg-fill-3 focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:h-11 max-sm:pr-4 max-sm:pl-2 max-sm:text-body pointer-coarse:h-11"
                 >
@@ -843,7 +880,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     </span>
                   )}
                   <span className="truncate">
-                    {assignee ? <ActorName actor={assignee} /> : "Noch niemand"}
+                    {assignee ? (
+                      <ActorName actor={assignee} />
+                    ) : (
+                      t("webTasks.noOneYet")
+                    )}
                   </span>
                 </button>
               }
@@ -866,7 +907,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             {showSide &&
               chip(
                 "side",
-                task.side && sideLabel[task.side],
+                task.side && t(sideKey[task.side]),
                 task.side ? (
                   <MetalFill
                     kind={task.side === "sales" ? "rose" : "gunmetal"}
@@ -877,26 +918,34 @@ function PanelContent({ task }: { task: TaskDetail }) {
             {showPlan &&
               chip(
                 "plan",
-                task.plannedOn ? `Geplant · ${dueLabel(task.plannedOn)}` : null,
+                task.plannedOn
+                  ? t("webTasks.plannedDot", {
+                      date: dueLabel(task.plannedOn, undefined, language),
+                    })
+                  : null,
                 <IconToday size={14} />,
                 "bg-strom/14 text-text shadow-[inset_0_0_0_1px_rgb(111_157_255/0.35)]",
               )}
             {showDue &&
               chip(
                 "due",
-                task.dueOn ? `Fällig · ${dueLabel(task.dueOn)}` : null,
+                task.dueOn
+                  ? t("webTasks.dueDot", {
+                      date: dueLabel(task.dueOn, undefined, language),
+                    })
+                  : null,
                 <IconCalendar size={14} />,
               )}
             {showPriority &&
               chip(
                 "priority",
-                priorityLabel[task.priority],
+                t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
                   ? "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
                   : undefined,
               )}
-            {showWeight && chip("weight", weightLabel[task.weight], null)}
+            {showWeight && chip("weight", t(weightKey[task.weight]), null)}
             <EnabledTaskTime task={task} />
             <TaskTags
               task={task}
@@ -923,8 +972,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
               trigger={
                 <button
                   type="button"
-                  aria-label="Hinzufügen"
-                  title="Feld, Tag oder Verknüpfung hinzufügen"
+                  aria-label={t("webTasks.add")}
+                  title={t("webTasks.addFieldHint")}
                   className="press inline-flex size-[30px] shrink-0 items-center justify-center rounded-full bg-fill-1 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-[background-color,color,transform] duration-150 ease-out hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid data-[popup-open]:bg-strom/20 data-[popup-open]:text-text data-[popup-open]:shadow-[inset_0_0_0_1px_rgb(111_157_255/0.6)] max-sm:size-11 pointer-coarse:size-11"
                 >
                   <IconPlus size={14} />
@@ -946,7 +995,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   {!draft && !closed && !showPlan && (
                     <AddMenuItem
                       icon={<IconToday size={14} />}
-                      label="Für Tag einplanen …"
+                      label={t("webTasks.scheduleForDay")}
                       shortcut="task.plan"
                       onClick={() => setField("plan")}
                     />
@@ -954,14 +1003,14 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   {!showDue && (
                     <AddMenuItem
                       icon={<IconCalendar size={14} />}
-                      label="Fälligkeit …"
+                      label={t("webTasks.dueDateEllipsis")}
                       onClick={() => setField("due")}
                     />
                   )}
                   {!showProject && (
                     <AddMenuItem
                       icon={<IconFolder size={14} />}
-                      label="Projekt …"
+                      label={t("webTasks.projectEllipsis")}
                       shortcut="task.project"
                       onClick={() => setField("project")}
                     />
@@ -969,22 +1018,26 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   {project?.tier === "produkt" && !showSide && (
                     <AddMenuItem
                       icon={<IconFolder size={14} />}
-                      label="Seite …"
+                      label={t("webTasks.sideEllipsis")}
                       onClick={() => setField("side")}
                     />
                   )}
                   {!showPriority && (
                     <AddMenuItem
                       icon={<IconFlag size={14} />}
-                      label="Priorität …"
+                      label={t("webTasks.priorityEllipsis")}
                       shortcut="task.priority"
                       onClick={() => setField("priority")}
                     />
                   )}
                   {!showWeight && (
                     <AddMenuItem
-                      icon={<span className="font-mono text-[11px]">G</span>}
-                      label="Gewicht …"
+                      icon={
+                        <span className="font-mono text-[11px]">
+                          {t("webTasks.weightGlyph")}
+                        </span>
+                      }
+                      label={t("webTasks.weightEllipsis")}
                       onClick={() => setField("weight")}
                     />
                   )}
@@ -992,7 +1045,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   {!draft && (
                     <AddMenuItem
                       icon={<IconPlus size={14} />}
-                      label="Tag hinzufügen"
+                      label={t("webTasks.addTag")}
                       onClick={() => {
                         setAddOpen(false);
                         setAddingTag(true);
@@ -1001,7 +1054,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                   )}
                   <AddMenuItem
                     icon={<IconLink size={14} />}
-                    label="Aufgabe verknüpfen"
+                    label={t("webTasks.linkTask")}
                     onClick={() => {
                       setAddOpen(false);
                       setAddingLink(true);
@@ -1015,13 +1068,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
                         {canTime && (
                           <AddMenuItem
                             icon={<IconClock size={14} />}
-                            label="Timer starten"
+                            label={t("webTasks.timerStart")}
                             onClick={() => {
                               setAddOpen(false);
                               void timer
                                 ?.start({ task: task.num, label: task.title })
                                 .catch((error) =>
-                                  toast.error(errorText(error)),
+                                  toast.error(errorText(error, language)),
                                 );
                             }}
                           />
@@ -1029,7 +1082,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                         {timer && !draft && !trash && (
                           <AddMenuItem
                             icon={<IconClock size={14} />}
-                            label="Zeit nachtragen"
+                            label={t("webTasks.logTime")}
                             onClick={() => {
                               setAddOpen(false);
                               timer.openLine(`Z-${task.num} `);
@@ -1044,7 +1097,18 @@ function PanelContent({ task }: { task: TaskDetail }) {
           </div>
           {creator && creator.handle !== assignee?.handle && (
             <p className="text-[12.5px] text-text-3">
-              von <ActorName actor={creator} className="text-text-2" />
+              {(() => {
+                const [before, after] = t("webTasks.byActor", {
+                  actor: slot,
+                }).split(slot);
+                return (
+                  <>
+                    {before}
+                    <ActorName actor={creator} className="text-text-2" />
+                    {after}
+                  </>
+                );
+              })()}
             </p>
           )}
         </div>
@@ -1063,7 +1127,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
       <CommentComposer
         num={task.num}
         placeholder={
-          answeringFreely ? "Deine Antwort, in eigenen Worten" : undefined
+          answeringFreely ? t("webTasks.freeAnswerPlaceholder") : undefined
         }
       />
     </>
@@ -1105,11 +1169,12 @@ function RestoreBanner({
 }: {
   onRestore: (status: "todo" | "backlog") => Promise<unknown>;
 }) {
+  const t = useT();
   const restore = (status: "todo" | "backlog") =>
     void onRestore(status).catch(() => {});
   return (
     <Banner tone="draft">
-      <span className="flex-1">Im Papierkorb</span>
+      <span className="flex-1">{t("webTasks.inTrash")}</span>
       <Button
         size="sm"
         variant="secondary"
@@ -1117,7 +1182,7 @@ function RestoreBanner({
         className="max-sm:h-11 pointer-coarse:h-11"
         onClick={() => restore("backlog")}
       >
-        Zurückholen
+        {t("webViews.restore")}
       </Button>
       <Button
         size="sm"
@@ -1125,7 +1190,7 @@ function RestoreBanner({
         className="max-sm:h-11 pointer-coarse:h-11"
         onClick={() => restore("todo")}
       >
-        In Heute
+        {t("webViews.toToday")}
       </Button>
     </Banner>
   );
@@ -1140,6 +1205,8 @@ function BlockerForm({
   onSave: (text: string) => Promise<void>;
   onCancel: () => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const [text, setText] = useState(initial);
   const textRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1152,7 +1219,7 @@ function BlockerForm({
         try {
           await onSave(text.trim());
         } catch (failure) {
-          setError(errorText(failure));
+          setError(errorText(failure, language));
         }
       }}
     >
@@ -1160,9 +1227,9 @@ function BlockerForm({
         <Input
           autoFocus
           ref={textRef}
-          aria-label="Was blockiert?"
+          aria-label={t("webTasks.whatBlocks")}
           className="pr-12 max-sm:pr-14"
-          placeholder="Was blockiert?"
+          placeholder={t("webTasks.whatBlocks")}
           value={text}
           aria-invalid={!!error}
           onChange={(event) => {
@@ -1195,7 +1262,7 @@ function BlockerForm({
           disabled={!text.trim()}
           className="max-sm:h-11 pointer-coarse:h-11"
         >
-          Blocker setzen
+          {t("webTasks.setBlocker")}
         </Button>
         <Button
           size="sm"
@@ -1203,7 +1270,7 @@ function BlockerForm({
           className="max-sm:h-11 pointer-coarse:h-11"
           onClick={onCancel}
         >
-          Abbrechen
+          {t("webTasks.cancel")}
         </Button>
       </div>
     </form>
@@ -1221,6 +1288,8 @@ function OptionsForm({
   onSave: (options: string[] | null, multiple: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const [multiple, setMultiple] = useState(initialMultiple);
   const [options, setOptions] = useState(() =>
     [...initial, "", "", "", ""].slice(
@@ -1241,25 +1310,27 @@ function OptionsForm({
             !!filled.length && multiple,
           );
         } catch (failure) {
-          setError(errorText(failure));
+          setError(errorText(failure, language));
         }
       }}
     >
-      <h3 className="text-meta font-semibold text-text-2">Antwortoptionen</h3>
+      <h3 className="text-meta font-semibold text-text-2">
+        {t("webTasks.answerOptions")}
+      </h3>
       <label>
         <input
           type="checkbox"
           checked={multiple}
           onChange={(event) => setMultiple(event.target.checked)}
         />{" "}
-        Mehrfachauswahl
+        {t("webTasks.multipleChoice")}
       </label>
       {options.map((option, index) => (
         <Input
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed slots
           key={index}
-          aria-label={`Option ${index + 1}`}
-          placeholder={`Option ${index + 1}`}
+          aria-label={t("webTasks.optionNumber", { number: index + 1 })}
+          placeholder={t("webTasks.optionNumber", { number: index + 1 })}
           value={option}
           maxLength={fieldLimits.answerOption}
           onChange={(event) => {
@@ -1284,9 +1355,7 @@ function OptionsForm({
       ))}
       <FieldMessage>
         {error ??
-          (filled.length === 1
-            ? "Mindestens zwei Optionen, oder keine."
-            : null)}
+          (filled.length === 1 ? t("webTasks.atLeastTwoOptions") : null)}
       </FieldMessage>
       <div className="flex gap-2">
         <Button
@@ -1296,7 +1365,7 @@ function OptionsForm({
           disabled={filled.length === 1}
           className="max-sm:h-11 pointer-coarse:h-11"
         >
-          Speichern
+          {t("webTasks.save")}
         </Button>
         <Button
           size="sm"
@@ -1304,7 +1373,7 @@ function OptionsForm({
           className="max-sm:h-11 pointer-coarse:h-11"
           onClick={onCancel}
         >
-          Abbrechen
+          {t("webTasks.cancel")}
         </Button>
       </div>
     </form>
@@ -1326,6 +1395,7 @@ function Choice({
   canAnswer: boolean;
   onOther: () => void;
 }) {
+  const t = useT();
   const actions = useTaskActions();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -1372,12 +1442,12 @@ function Choice({
     <section aria-labelledby="choice-heading" className="flex flex-col gap-2">
       <h3 id="choice-heading" className="text-meta font-semibold text-text-2">
         {answered
-          ? "Deine Antwort"
+          ? t("webTasks.yourAnswer")
           : canAnswer
             ? askerName
-              ? `${askerName} wartet auf deine Entscheidung`
-              : "Deine Entscheidung"
-            : "Offene Frage"}
+              ? t("webTasks.waitingForDecision", { name: askerName })
+              : t("webTasks.yourDecision")
+            : t("webTasks.openQuestion")}
       </h3>
       <div className="grid gap-2">
         {task.multiple && task.options ? (
@@ -1423,14 +1493,25 @@ function Choice({
             <span className="grid w-[18px] place-items-center">
               <IconPlus size={14} />
             </span>
-            Etwas anderes …
+            {t("webTasks.somethingElse")}
           </button>
         )}
       </div>
       {answered && askerName && asker && asker.id !== me.id && (
         <p role="status" className="text-meta text-text-2">
-          Antwort ist bei <span className="text-text">{askerName}</span>
-          {asker.kind === "agent" && " · arbeitet damit weiter"}
+          {(() => {
+            const [before, after] = t("webTasks.answerSentTo", {
+              name: slot,
+            }).split(slot);
+            return (
+              <>
+                {before}
+                <span className="text-text">{askerName}</span>
+                {after}
+              </>
+            );
+          })()}
+          {asker.kind === "agent" && t("webTasks.agentContinuing")}
         </p>
       )}
     </section>

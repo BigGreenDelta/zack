@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { formatDate, type Language, t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit, type Entity } from "../events.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
@@ -225,22 +227,43 @@ async function ownerOf(
   return first?.id;
 }
 
-function sourceText(meeting: Meeting, sections: string[]) {
-  const date = new Intl.DateTimeFormat("de-DE", {
+function sourceText(
+  meeting: Meeting,
+  sections: string[],
+  language: Language = "de",
+) {
+  const date = formatDate(language, new Date(meeting.startedAt), {
     dateStyle: "medium",
     timeStyle: "short",
     timeZone: process.env.ZACK_TZ ?? "Europe/Berlin",
-  }).format(new Date(meeting.startedAt));
+  });
+  const externalSuffix = t(language, "serverErrors.meetingParticipantExternal");
   const names = meeting.participants
-    .map((person) => `${person.name}${person.external ? " (extern)" : ""}`)
+    .map((person) => `${person.name}${person.external ? externalSuffix : ""}`)
     .join(", ");
-  return [`# ${meeting.title} · ${date}`, `Teilnehmende: ${names}`, ...sections]
+  return [
+    `# ${meeting.title} · ${date}`,
+    t(language, "serverErrors.meetingParticipants", { names }),
+    ...sections,
+  ]
     .join("\n\n")
     .slice(0, 2_000_000);
 }
 
-function section(document: MeetingDocument & { revised?: boolean }) {
-  return `## ${document.kind === "transcript" ? "Transkript" : "Notizen"}${document.revised ? " (überarbeitet)" : ""}\n${document.text.trim()}`;
+function section(
+  document: MeetingDocument & { revised?: boolean },
+  language: Language = "de",
+) {
+  const kind = t(
+    language,
+    document.kind === "transcript"
+      ? "serverErrors.meetingDocTranscript"
+      : "serverErrors.meetingDocNotes",
+  );
+  const revised = document.revised
+    ? t(language, "serverErrors.meetingDocRevised")
+    : "";
+  return `## ${kind}${revised}\n${document.text.trim()}`;
 }
 
 /** Identifies a document's text, so a revision is read and a re-send is not. */
@@ -492,10 +515,11 @@ export async function arriveIn(
       arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
     });
   }
+  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const sections = [
     ...fresh.filter((document) => document.kind === "transcript"),
     ...fresh.filter((document) => document.kind === "notes"),
-  ].map(section);
+  ].map((doc) => section(doc, wsLanguage));
   let source = meeting.sourceId
     ? (
         await ctx.db
@@ -512,7 +536,7 @@ export async function arriveIn(
     source = await ctx.audit.insert("source", {
       kind: "transcript",
       title: meeting.title,
-      text: sourceText(meeting, sections),
+      text: sourceText(meeting, sections, wsLanguage),
       occurredAt: meeting.startedAt,
       projectId: meeting.projectId,
       status: "held",

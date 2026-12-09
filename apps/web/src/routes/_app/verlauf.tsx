@@ -1,8 +1,10 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
+import { formatDayMonth, type Language, t as translate } from "@zack/i18n";
 import { useCallback, useEffect } from "react";
 import { HistoryFeed, HistoryFilter } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
+import { useLanguage, useT } from "../../i18n";
 import { useEchoGuard } from "../../lib/draft";
 import { taskIndexQuery } from "../../projects/data";
 import { useProjects } from "../../shell/data";
@@ -29,20 +31,23 @@ const isDay = (value: unknown): value is string => {
   return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value);
 };
 
-const shortRangeDate = new Intl.DateTimeFormat("de-DE", {
-  day: "numeric",
-  month: "short",
-});
-
-function formatRangeLabel(ab?: string, bis?: string, zeit?: string) {
+function formatRangeLabel(
+  language: Language,
+  ab?: string,
+  bis?: string,
+  zeit?: string,
+) {
   if (zeit) return zeit;
   if (!ab && !bis) return null;
-  if (ab && bis && ab === bis)
-    return shortRangeDate.format(new Date(`${ab}T12:00:00`));
-  if (ab && bis)
-    return `${shortRangeDate.format(new Date(`${ab}T12:00:00`))} – ${shortRangeDate.format(new Date(`${bis}T12:00:00`))}`;
-  if (ab) return `ab ${shortRangeDate.format(new Date(`${ab}T12:00:00`))}`;
-  return `bis ${shortRangeDate.format(new Date(`${bis}T12:00:00`))}`;
+  const fmt = (day: string) =>
+    formatDayMonth(language, new Date(`${day}T12:00:00`));
+  if (ab && bis && ab === bis) return fmt(ab);
+  if (ab && bis) return `${fmt(ab)} – ${fmt(bis)}`;
+  if (ab)
+    return translate(language, "webRoutes.historyRangeFrom", { date: fmt(ab) });
+  return translate(language, "webRoutes.historyRangeUntil", {
+    date: fmt(bis as string),
+  });
 }
 
 export const Route = createFileRoute("/_app/verlauf")({
@@ -86,7 +91,13 @@ export const Route = createFileRoute("/_app/verlauf")({
       queryClient.query(taskIndexQuery).catch(() => null),
     ]);
   },
-  head: () => ({ meta: [{ title: "Verlauf · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webRoutes.historyPageTitle"),
+      },
+    ],
+  }),
   component: Verlauf,
 });
 
@@ -98,6 +109,7 @@ function SearchField({
   value?: string;
   onChange: (next: string | undefined) => void;
 }) {
+  const t = useT();
   // Follows the address bar only for changes that did not start here; the
   // answer to our own search must not overwrite what was typed since.
   const { text, setText, sending } = useEchoGuard(value);
@@ -118,10 +130,10 @@ function SearchField({
       <input
         type="search"
         data-own-size
-        aria-label="Verlauf durchsuchen"
+        aria-label={t("webRoutes.historySearchAria")}
         maxLength={fieldLimits.historyQuery}
         value={text}
-        placeholder="Suchen …"
+        placeholder={t("webRoutes.historySearchPlaceholder")}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") send(text.trim() || undefined);
@@ -133,6 +145,8 @@ function SearchField({
 }
 
 function Verlauf() {
+  const t = useT();
+  const language = useLanguage();
   const {
     von,
     agents = false,
@@ -153,19 +167,16 @@ function Verlauf() {
       }),
     [navigate],
   );
-  const range = formatRangeLabel(ab, bis, zeit);
+  const range = formatRangeLabel(language, ab, bis, zeit);
   const chip =
     "press flex h-[34px] items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-11";
   return (
     <PageColumn>
-      <PageHeader
-        title="Verlauf"
-        meta="Wer hat was geändert. Der Pfeil rechts nimmt es zurück."
-      />
+      <PageHeader title={t("nav.history")} meta={t("webRoutes.historyMeta")} />
       <div className="mb-6 flex flex-wrap items-center gap-2">
         <SearchField value={suche} onChange={setSearch} />
         <select
-          aria-label="Zeitraum"
+          aria-label={t("webRoutes.historyRangeAria")}
           value={vorwoche ? "w" : ""}
           className="select-capsule"
           onChange={(e) => {
@@ -182,11 +193,11 @@ function Verlauf() {
             });
           }}
         >
-          <option value="">Alle Zeit</option>
-          <option value="w">Letzte Woche</option>
+          <option value="">{t("webRoutes.historyRangeAll")}</option>
+          <option value="w">{t("webRoutes.historyRangeLastWeek")}</option>
         </select>
         <select
-          aria-label="Nach Projekt filtern"
+          aria-label={t("webRoutes.historyProjectFilterAria")}
           value={projekt ?? ""}
           className="select-capsule max-w-full"
           onChange={(event) => {
@@ -200,7 +211,7 @@ function Verlauf() {
             });
           }}
         >
-          <option value="">Alle Projekte</option>
+          <option value="">{t("webRoutes.allProjects")}</option>
           {projekt && !list.some((item) => item.slug === projekt) && (
             <option value={projekt}>{projekt}</option>
           )}
