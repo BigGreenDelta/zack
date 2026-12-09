@@ -1250,6 +1250,30 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     await callOp(tick(owner, 46), "request.list", { task: child })
   ).requests.find((r) => r.recoveryRunId === run.id);
   if (!card) throw Error("missing recovery card");
+  // A recovery row from before generated-copy codes existed.
+  await database.db
+    .update(schema.request)
+    .set({
+      question: {
+        ...card.question,
+        generatedCopy: undefined,
+        blocker: "Prüfe zuerst die bisherigen Änderungen.",
+        fallback: "Die Aufgabe wartet auf deine Prüfung.",
+        recommended: "Selbst übernehmen",
+        options: card.question.options.map((option) =>
+          option.startsWith("@") ? option : "Selbst übernehmen",
+        ),
+      },
+    })
+    .where(eq(schema.request.id, card.id));
+  const recovered = await callOp(tick(owner, 46), "request.list", {
+    id: card.id,
+  });
+  expect(recovered.requests[0]?.question).toMatchObject({
+    blocker: "Check the changes so far first.",
+    fallback: "The task is waiting for your review.",
+    recommended: "Take over yourself",
+  });
   await callOp(tick(owner, 46), "agent.profile", {
     agent: other.handle,
     ...profile,

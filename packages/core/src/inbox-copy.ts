@@ -601,6 +601,7 @@ type RequestCopyRow = Pick<
   | "action"
   | "clarify"
   | "decision"
+  | "answeredAt"
   | "stoppedAt"
   | "closedAt"
 >;
@@ -625,7 +626,9 @@ function requestBlockerText(
 function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
   const matches = (
     value: string | null,
-    code: NonNullable<RequestCopy["activity" | "fallback" | "answer"]>,
+    code:
+      | NonNullable<RequestCopy["activity" | "fallback" | "answer"]>
+      | "recoveryBlocker",
   ) =>
     value === t("en", `serverInbox.${code}`) ||
     value === t("de", `serverInbox.${code}`);
@@ -649,8 +652,10 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
   const answerCandidates: NonNullable<RequestCopy["answer"]>[] = [];
   if (row.decision === "denied")
     answerCandidates.push("handoffDenied", "standingApprovalRemoved");
-  if (row.stoppedAt) answerCandidates.push("handoffStopped");
-  if (row.closedAt) answerCandidates.push("requestTaskTrashed");
+  if (row.stoppedAt && row.stoppedAt === row.answeredAt)
+    answerCandidates.push("handoffStopped");
+  if (row.closedAt && row.closedAt === row.answeredAt)
+    answerCandidates.push("requestTaskTrashed");
   if (row.handoff?.returnedAt && row.handoff.form === "credential")
     answerCandidates.push("handoffPrivateChannel");
   const answer = answerCandidates.find((code) => matches(row.answer, code));
@@ -671,13 +676,17 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
             ? t(language, "serverInbox.handoffPrivateChannel")
             : (row.answer ?? "");
         return (
+          (code === "handoffNoAgent" &&
+            row.handoff?.capability === null &&
+            row.question.blocker ===
+              requestBlockerText(code, "de", "null", "")) ||
           row.question.blocker ===
-          requestBlockerText(
-            code,
-            language,
-            row.handoff?.capability ?? "",
-            reason,
-          )
+            requestBlockerText(
+              code,
+              language,
+              row.handoff?.capability ?? "",
+              reason,
+            )
         );
       }),
     );
@@ -690,7 +699,11 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
       fallback && matches(row.question.fallback, fallback)
         ? fallback
         : undefined,
-    blocker: blocker || undefined,
+    blocker:
+      blocker ||
+      (row.recoveryRunId && matches(row.question.blocker, "recoveryBlocker")
+        ? "recoveryBlocker"
+        : undefined),
     answer,
   };
 }
