@@ -344,6 +344,8 @@ impl State {
                 self.history = crate::views::history::History::default();
                 tx.clear_secret_clipboard();
                 self.agents = crate::views::agents::Agents::default();
+                self.keys = crate::views::keys::Keys::default();
+                self.dictate.active = None;
                 self.settings = None;
                 self.projects = crate::views::projects::Projects::default();
                 self.timeline = crate::views::timeline::Timeline::default();
