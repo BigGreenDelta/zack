@@ -388,6 +388,7 @@ describe("upkeep checks facts against their sources", () => {
       // Only the disputed passage, bound to the source that decides it.
       return {
         verdict: "corrected",
+        unsupported: null,
         passage: "Liefert dienstags.",
         replacement: "Liefert donnerstags.",
         ref: sources[0].ref,
@@ -460,6 +461,7 @@ describe("upkeep checks facts against their sources", () => {
       job === "fact_check"
         ? {
             verdict: "corrected",
+            unsupported: null,
             passage: "Offen bis 18 Uhr.",
             replacement: "Offen bis 20 Uhr.",
             ref: "Z-30",
@@ -488,6 +490,56 @@ describe("upkeep checks facts against their sources", () => {
         /^Nicht belegt in „Werkstatt“: Die Prüfung sah eine Abweichung/,
       ),
     });
+  });
+
+  it("keeps a further unbacked statement next to the correction it proposes", async () => {
+    // Found in the run against the real model: the page held a wrong
+    // delivery day and a payment term no source names; one verdict per page
+    // lost the second.
+    const day = new Date("2026-07-20T08:00:00Z");
+    await callOp(ctx(owner, day), "doc.create", {
+      slug: "lieferant-birkenhof",
+      title: "Lieferant Birkenhof",
+      standMd: "Liefert dienstags. Zahlungsziel 30 Tage.",
+    });
+    await callOp(ctx(owner, day), "doc.remember", {
+      doc: "lieferant-birkenhof",
+      text: "Ab August liefert Birkenhof mittwochs statt dienstags.",
+      source: "Call 19.07.",
+    });
+    const model: MemoryModel = async (job, input) =>
+      job === "fact_check"
+        ? {
+            verdict: "corrected",
+            passage: "Liefert dienstags.",
+            replacement: "Liefert mittwochs.",
+            ref: (input as { sources: { ref: string }[] }).sources[0].ref,
+            quote: "Ab August liefert Birkenhof mittwochs statt dienstags.",
+            reason: "Der Liefertag ist jetzt Mittwoch.",
+            unsupported: "Das Zahlungsziel von 30 Tagen nennt keine Quelle.",
+          }
+        : null;
+    await callOp(
+      ctx(owner, new Date("2026-07-20T20:00:00Z"), model),
+      "doc.upkeep",
+      { force: true },
+    );
+    await settle();
+    expect((await page("lieferant-birkenhof")).factFlag).toBe(
+      "Das Zahlungsziel von 30 Tagen nennt keine Quelle.",
+    );
+    await callOp(
+      ctx(owner, new Date("2026-07-21T07:00:00Z")),
+      "doc.upkeep",
+      {},
+    );
+    const lines = (await digestOf("2026-07-21")).lines.filter(
+      (row) => row.ref === "lieferant-birkenhof",
+    );
+    expect(lines.map((row) => row.kind).sort()).toEqual([
+      "doc_suggestion",
+      "fact_flag",
+    ]);
   });
 
   it("says in one line that nobody checked when there is no model and no agent", async () => {
