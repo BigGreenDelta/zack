@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, not, or } from "drizzle-orm";
 import { z } from "zod";
 import {
   actor,
@@ -20,6 +20,13 @@ import {
   storedName,
   visibleBundle,
 } from "./key-bundles.ts";
+import { liveLeaseDestination } from "./key-destinations.ts";
+import {
+  canExtend,
+  extend,
+  extensionTargets,
+  sameDestination,
+} from "./key-extensions.ts";
 import { fetchKeys } from "./key-pickup.ts";
 import { ask, orderStatus } from "./key-reviews.ts";
 import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
@@ -39,6 +46,7 @@ const leases = defineOp({
         bundle: keyBundle.name,
         owner: keyBundle.ownerId,
         rotationUrl: keyBundle.rotationUrl,
+        installationActive: liveLeaseDestination(ctx.db, ctx.now),
       })
       .from(keyLease)
       .innerJoin(keyBundle, eq(keyBundle.id, keyLease.bundleId))
@@ -52,6 +60,7 @@ const leases = defineOp({
               eq(keyBundle.ownerId, ctx.actor.id),
             ),
           ),
+          isNull(keyLease.reusedId),
           i.bundle ? eq(keyBundle.name, storedName(ctx, i.bundle)) : undefined,
         ),
       )
@@ -77,10 +86,18 @@ const end = defineOp({
   positional: ["id"],
   input: z.strictObject({ id: recordId }),
   async handler(ctx, { id }) {
-    const row = found(
+    const selected = found(
       await ctx.db.query.keyLease.findFirst({ where: eq(keyLease.id, id) }),
       "Grant",
     );
+    const row = selected.reusedId
+      ? found(
+          await ctx.db.query.keyLease.findFirst({
+            where: eq(keyLease.id, selected.reusedId),
+          }),
+          "Grant",
+        )
+      : selected;
     const b = found(
       await ctx.db.query.keyBundle.findFirst({
         where: eq(keyBundle.id, row.bundleId),
@@ -92,9 +109,9 @@ const end = defineOp({
       (b.ownerId !== ctx.actor.id && row.personId !== ctx.actor.id)
     )
       forbidden("Only the person or bundle owner may end this grant.");
-    await endKeyGrant(ctx, b, row);
+    const names = await endKeyGrant(ctx, b, row);
     return {
-      rotate: row.fetched.map((n) => keyRef(b, n)),
+      rotate: names.map((n) => keyRef(b, n)),
       rotationUrl: b.rotationUrl,
     };
   },
@@ -105,7 +122,14 @@ export async function expireKeyLeases(ctx: RunContext) {
     .from(keyLease)
     .where(
       and(
-        lte(keyLease.expiresAt, ctx.now.toISOString()),
+        isNull(keyLease.reusedId),
+        or(
+          lte(keyLease.expiresAt, ctx.now.toISOString()),
+          and(
+            eq(keyLease.stage, "ready"),
+            not(liveLeaseDestination(ctx.db, ctx.now)),
+          ),
+        ),
         isNull(keyLease.remindedAt),
       ),
     )
@@ -113,6 +137,9 @@ export async function expireKeyLeases(ctx: RunContext) {
   for (const row of expired) {
     await ctx.audit.update("key_lease", row, {
       remindedAt: ctx.now.toISOString(),
+      ...(row.expiresAt && Date.parse(row.expiresAt) > +ctx.now
+        ? { revokedAt: row.revokedAt ?? ctx.now.toISOString() }
+        : {}),
     });
     if (!row.revokedAt && row.fetched.length) {
       const b = await ctx.db.query.keyBundle.findFirst({
@@ -142,7 +169,7 @@ const overview = defineOp({
         .orderBy(keyBundle.name)
     ).filter((b) => visibleBundle(ctx, b));
     const ids = bundles.map((b) => b.id);
-    const [people, groups, versions, grants] = await Promise.all([
+    const [people, groups, versions, grants, targets] = await Promise.all([
       ctx.db
         .select({
           id: actor.id,
@@ -175,12 +202,15 @@ const overview = defineOp({
               and(
                 inArray(keyLease.bundleId, ids),
                 eq(keyLease.stage, "ready"),
+                isNull(keyLease.reusedId),
+                liveLeaseDestination(ctx.db, ctx.now),
                 isNull(keyLease.revokedAt),
                 gt(keyLease.expiresAt, ctx.now.toISOString()),
               ),
             )
             .orderBy(keyLease.expiresAt)
         : [],
+      extensionTargets(ctx),
     ]);
     const who = (id: string) => {
       const p = people.find((x) => x.id === id);
@@ -191,6 +221,11 @@ const overview = defineOp({
     const self = people.find((p) => p.id === me);
     const humans = people.filter((p) => p.kind === "human" && !p.disabledAt);
     return {
+      extensionTargets: targets.map(({ id, handle, machine }) => ({
+        id,
+        handle,
+        machine: machine || id,
+      })),
       people: humans.map((p) => ({ ...who(p.id), role: p.role })),
       groups: groups.map((g) => ({
         name: g.name,
@@ -240,16 +275,33 @@ const overview = defineOp({
                   g.revision === b.revision &&
                   (mine || g.personId === me || g.requesterId === ctx.actor.id),
               )
-              .map((g) => ({
-                id: g.id,
-                batch: g.batchId,
-                to: who(g.requesterId),
-                person: who(g.personId),
-                names: g.selected,
-                fetched: g.fetched,
-                until: g.expiresAt,
-                automatic: g.automatic,
-              })),
+              .map((g) => {
+                const extendable =
+                  g.personId === ctx.actor.id &&
+                  ctx.actor.kind === "human" &&
+                  canExtend(g);
+                return {
+                  id: g.id,
+                  batch: g.batchId,
+                  to: who(g.requesterId),
+                  person: who(g.personId),
+                  names: g.selected,
+                  fetched: g.fetched,
+                  until: g.expiresAt,
+                  automatic: g.automatic,
+                  machine: g.machine,
+                  connectionId: g.connectionId,
+                  canExtend: extendable,
+                  extensionTargetIds: extendable
+                    ? targets
+                        .filter(
+                          ({ agentId, machine, id }) =>
+                            !sameDestination(g, agentId, machine, id),
+                        )
+                        .map(({ id }) => id)
+                    : [],
+                };
+              }),
           };
         }),
       ),
@@ -263,6 +315,7 @@ export const keyOps = [
   orderStatus,
   fetchKeys,
   end,
+  extend,
   leases,
   overview,
   ...sshOps,

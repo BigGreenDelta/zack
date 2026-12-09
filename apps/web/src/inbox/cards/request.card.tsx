@@ -4,7 +4,7 @@ import type { OpOutput } from "@zack/core";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
-import { useLanguage } from "../../i18n";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -217,6 +217,7 @@ function RequestDetail({
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const me = useMe();
+  const t = useT();
   const language = useLanguage();
   const actors = useActors();
   const actions = useTaskActions();
@@ -408,6 +409,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         keyReviewCard({
           base,
           review,
+          t,
+          language,
           card: review.card,
           me: me.id,
           values: review.keys.filter((name) => !off.includes(name)),
