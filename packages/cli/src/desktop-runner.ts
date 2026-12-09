@@ -59,6 +59,7 @@ async function activeConsole() {
 export async function desktopChecks(
   config: DesktopConfig,
   root: string,
+  signal?: AbortSignal,
 ): Promise<DesktopCheck[]> {
   if (process.platform !== "darwin" || !(await activeConsole()))
     return [{ ok: false, detail: detail.console }];
@@ -67,7 +68,9 @@ export async function desktopChecks(
     config.peekaboo,
     ["permissions", "status", "--bridge-socket", config.bridgeSocket, "--json"],
     homedir(),
-    AbortSignal.timeout(3500),
+    signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(3500)])
+      : AbortSignal.timeout(3500),
   ).catch(() => null);
   const checks = bridge?.stdout
     ? desktopPermissions(bridge.stdout)

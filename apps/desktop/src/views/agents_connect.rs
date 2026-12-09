@@ -1,23 +1,14 @@
-//! Connecting agents as on the web's Agents page and `/verbinden`: the copied
-//! single-use prompt (`connection.pair`), the approval of a code an agent shows
-//! (`connection.request`, `connection.decide`) and the list of connections
-//! (`connection.list`, `.update`, `.revoke`).
+//! Agent approval and connection management on the native Agents page.
 use super::*;
 use crate::{
     Submitted,
     api::{ApiError, Edit, Page, Result, agents::*},
 };
-use chrono::{DateTime, Utc};
+use crate::i18n::messages;
 use serde_json::json;
 
 const POLL_WAKE: rune::WakeKey = rune::WakeKey::new(36);
 const ARM_WAKE: rune::WakeKey = rune::WakeKey::new(37);
-
-/// A copied prompt waiting for its agent.
-pub struct Pairing {
-    pub id: String,
-    pub expires: DateTime<Utc>,
-}
 
 pub enum Stage {
     Entering,
@@ -47,16 +38,16 @@ pub struct Consent {
 #[derive(Default)]
 pub struct Connect {
     pub connections: Option<Result<Vec<Connection>>>,
-    pub paired: Option<Pairing>,
     pub consent: Option<Consent>,
     /// The capability list being edited: connection, chosen items, free text.
     pub capabilities: Option<(String, Vec<String>, TextEdit)>,
     /// A level chosen and not yet saved, per connection: the control shows it and waits.
     pub saving: Option<(String, String)>,
     pub armed_all: Option<f64>,
-    /// Why pairing or approving needs a new sign-in: an older sign-in, or an ended one.
+    /// An older or ended sign-in needs to be renewed before approving an agent.
     pub reauth: Option<&'static str>,
     next_poll: f64,
+    refresh_until: f64,
 }
 
 /// The one sentence for a desktop that signed in before app sessions existed.
@@ -150,61 +141,41 @@ impl State {
         self.load(Page::Agents(AgentsPage::Connections));
     }
 
-    pub fn copy_pairing_prompt(&mut self, tx: &mut Tx) {
-        if self.pending.is_some() {
-            return;
-        }
-        self.agents.connect.reauth = None;
-        self.submit(Edit::Agents(AgentsEdit::Pair), Submitted::Agents(super::agents::Action::Pair), tx);
-    }
-
-    pub(super) fn paired(&mut self, paired: Paired, tx: &mut Tx) {
-        let origin = self.origin().unwrap_or_default();
-        let prompt = paired.prompt.clone().unwrap_or_else(|| pairing_prompt(&origin, &paired.code));
-        tx.copy_then(prompt, |s: &mut State, result, tx| {
+    pub fn copy_connect_prompt(&mut self, tx: &mut Tx) {
+        let Some(prompt) = self.connect_prompt() else { return };
+        tx.copy_then(prompt.to_owned(), |s: &mut State, result, tx| {
             if result.is_ok() {
-                let at = tx.clock() + 1.6;
+                let clock = tx.clock();
+                let at = clock + 1.6;
                 s.agents.copied = Some(("copy-prompt".into(), at));
                 tx.wake_at_key(super::agents::COPY_WAKE, at);
                 s.play_user_sound(crate::preferences::Sound::Copy);
+                s.agents.connect.refresh_until = clock + 600.0;
+                s.agents.connect.next_poll = clock + 4.0;
+                tx.wake_at_key(POLL_WAKE, s.agents.connect.next_poll);
             } else {
-                s.error = Some("Kopieren nicht möglich. Versuch es noch einmal.".into());
+                s.error = Some(messages::agents_connect_copy_error().into());
                 s.play_user_sound(crate::preferences::Sound::Error);
             }
         });
-        let expires = crate::api::parse_time(&paired.expires_at)
-            .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(PAIRING_MINUTES.into()));
-        self.agents.connect.paired = Some(Pairing { id: paired.id, expires });
-        self.agents.connect.next_poll = tx.clock() + 4.0;
-        tx.wake_at_key(POLL_WAKE, self.agents.connect.next_poll);
-        self.load_connections();
     }
 
-    /// The connection a copied prompt made, once its agent is there.
-    fn made(&self) -> Option<&Connection> {
-        let paired = self.agents.connect.paired.as_ref()?;
-        let Some(Ok(rows)) = &self.agents.connect.connections else { return None };
-        rows.iter().find(|row| row.pairing.as_deref() == Some(paired.id.as_str()))
-    }
-
-    /// The live stream refreshes the list on the web; here a light poll covers the wait.
-    pub(super) fn poll_pairing(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let waiting = self
-            .agents
-            .connect
-            .paired
-            .as_ref()
-            .is_some_and(|paired| paired.expires > Utc::now());
-        let armed = self.agents.connect.armed_all.take_if(|at| clock >= *at).is_some();
-        if !waiting || self.made().is_some() || self.model.screen != Screen::Agents {
+    /// Refresh connections while an agent may be finishing setup after a copied prompt.
+    pub(super) fn poll_connections(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let connect = &mut self.agents.connect;
+        let armed = connect.armed_all.take_if(|at| clock >= *at).is_some();
+        if clock >= connect.refresh_until || self.model.screen != Screen::Agents {
             return armed;
         }
-        if clock >= self.agents.connect.next_poll {
-            self.agents.connect.next_poll = clock + 4.0;
+        let due = clock >= connect.next_poll;
+        if due {
+            connect.next_poll = clock + 4.0;
+        }
+        tx.wake_at_key(POLL_WAKE, connect.next_poll);
+        if due {
             self.load_connections();
         }
-        tx.wake_at_key(POLL_WAKE, self.agents.connect.next_poll);
-        true
+        armed
     }
 
     pub fn enter_code(&mut self, tx: &mut Tx) {
@@ -318,14 +289,11 @@ impl State {
     }
 
     /// Shown where the action was: the consent sheet, or the sentence that asks to sign in again.
-    pub(super) fn connect_failed(&mut self, pairing: bool, error: &ApiError) -> bool {
+    pub(super) fn connect_failed(&mut self, error: &ApiError) -> bool {
         if let Some(reauth) = self.reauth_for(error) {
             self.agents.connect.consent = None;
             self.agents.connect.reauth = Some(reauth);
             return true;
-        }
-        if pairing {
-            return false;
         }
         match &mut self.agents.connect.consent {
             Some(consent) => {
@@ -434,20 +402,14 @@ fn line_color() -> Color {
     theme::line()
 }
 
-/// The copy button and what follows the copy: waiting, connected (with "not me") or expired.
+/// The connect panel stays at the top as the list grows.
 pub fn hero(state: &State) -> El {
     let connect = &state.agents.connect;
-    let rows = match &connect.connections {
-        Some(Ok(rows)) => rows.as_slice(),
-        _ => &[],
-    };
     let copied = state.agents.copied.as_ref().is_some_and(|(id, _)| id == "copy-prompt");
     let caption = if copied {
-        "Kopiert"
-    } else if connect.paired.is_some() {
-        "Neuen Prompt kopieren"
+        messages::agents_connect_copied()
     } else {
-        "Prompt kopieren"
+        messages::agents_connect_copy()
     };
     let button = theme::chrome_face(state.art.as_ref(), 220.0, 40.0)
         .key("copy-prompt")
@@ -457,7 +419,8 @@ pub fn hero(state: &State) -> El {
         .press_on_return()
         .focus_ring(2.0, 3.0, strom().alpha(0.8))
         .press_scale(0.965)
-        .on_press_tx(State::copy_pairing_prompt)
+        .disabled(state.connect_prompt().is_none())
+        .on_press_tx(State::copy_connect_prompt)
         .child(label(caption, STRONG, on_chrome()));
     let reauth = connect.reauth.map(|sentence| {
         col()
@@ -465,73 +428,18 @@ pub fn hero(state: &State) -> El {
             .items_center()
             .gap(8.0)
             .child(label(sentence, META, glut()).wrap().max_w(460.0).role("status"))
-            .child(ghost("agents-sign-in-again", "Neu anmelden", None, |s, tx| s.sign_out(tx)))
+            .child(ghost("agents-sign-in-again", messages::agents_connect_sign_in_again(), None, |s, tx| s.sign_out(tx)))
     });
-    let enter = ghost("enter-code", "Code eingeben", None, |s, tx| s.enter_code(tx))
+    let enter = ghost("enter-code", messages::agents_connect_enter_code(), None, |s, tx| s.enter_code(tx))
         .disabled(connect.consent.is_some());
-    // Once something is connected, connecting another is one line.
-    if connect.paired.is_none() && !rows.is_empty() {
-        return tile(col().w_full().padding(14.0).gap(10.0).radius(18.0))
-            .key("connect-hero")
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .center_y()
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(label("Noch einen Agent verbinden", BODY, text_1()).wrap())
-                            .child(label("Prompt kopieren, ihm geben, fertig.", META, text_2()).wrap()),
-                    )
-                    .child(enter)
-                    .child(button),
-            )
-            .children(reauth);
-    }
-    let made = state.made();
-    let waiting = connect.paired.as_ref().is_some_and(|paired| paired.expires > Utc::now());
-    let status = match (made, &connect.paired) {
-        (Some(row), _) => {
-            let row = row.clone();
-            Some(
-                col()
-                    .items_center()
-                    .gap(8.0)
-                    .role("status")
-                    .child(label(
-                        format!(
-                            "{} ist verbunden als @{} · Mitarbeiten",
-                            row.client.as_deref().unwrap_or(&row.agent_name),
-                            row.agent
-                        ),
-                        BODY,
-                        text_1(),
-                    ).wrap())
-                    .child(ghost("not-me", "Nicht ich? Trennen", None, move |s, tx| {
-                        s.agents.connect.paired = None;
-                        s.disconnect(Some(row.id.clone()), format!("@{} ist getrennt.", row.agent), tx);
-                    })),
-            )
-        }
-        (None, Some(_)) if waiting => Some(line(format!(
-            "Gilt {PAIRING_MINUTES} Minuten und für einen Agent. Sobald er sich verbindet, siehst du ihn hier."
-        )).role("status")),
-        (None, Some(_)) => Some(line("Dieser Prompt ist abgelaufen. Kopier einen neuen.").role("status")),
-        _ => None,
-    };
-    let link = match &state.agents.prompt {
-        Some(Ok(_)) => state.origin().map(|origin| format!("{origin}/a")),
-        _ => None,
-    };
+    let link = state.origin().map(|origin| format!("{origin}/a"));
     tile(col().w_full().items_center().padding(22.0).gap(12.0).radius(24.0))
         .key("connect-hero")
         .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1]))
-        .child(label("Einen Agent verbinden", PANEL, text_1()))
+        .child(label(messages::agents_connect_title(), PANEL, text_1()))
         .child(
             label(
-                "Kopier den Prompt und gib ihn deinem Agent. Das Kopieren ist die Freigabe: Er richtet sich selbst ein und fragt dich nichts.",
+                messages::agents_connect_instructions(),
                 BODY,
                 text_2(),
             )
@@ -539,20 +447,19 @@ pub fn hero(state: &State) -> El {
             .wrap(),
         )
         .child(button)
-        .children(status)
         .children(reauth)
         .child(
             col()
                 .items_center()
                 .gap(6.0)
                 .max_w(460.0)
-                .child(line("Für jemand anderen oder zum Weitergeben: der allgemeine Link, dort bestätigst du per Klick."))
+                .child(line(messages::agents_connect_share_link()))
                 .children(link.map(|link| label(link, MONO, text_1()).key("generic-link")))
                 .child(
                     row()
                         .gap(8.0)
                         .center_y()
-                        .child(label("Dein Agent zeigt dir einen Code?", META, text_2()))
+                        .child(label(messages::agents_connect_code_question(), META, text_2()))
                         .child(enter),
                 ),
         )
@@ -659,6 +566,9 @@ pub fn consent(state: &State) -> Option<El> {
             facts = facts.child(line(format!("Code: {shown}")));
             if let Some(data) = &state.model.data {
                 facts = facts.child(line(format!("Für: {}", data.me.name)));
+            }
+            if request.replacement_agent.is_some() && consent.agent == request.replacement_agent {
+                facts = facts.child(line(messages::agents_connect_replaces_connection()));
             }
             let mut who = col()
                 .gap(6.0)
