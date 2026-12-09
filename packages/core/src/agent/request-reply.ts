@@ -4,23 +4,15 @@ import { dataRule } from "../ai/run.ts";
 import type { AgentModel } from "./model.ts";
 
 const classification = z.strictObject({
-  kind: z.enum(["answer", "follow_up", "unrelated"]),
-  selections: z
-    .array(z.string())
-    .max(4)
-    .describe("Exact offered labels, or an empty array."),
+  kind: z.enum(["answer", "follow_up"]),
 });
 const outputFormat = zodOutputFormat(classification);
 
 const instructions = `Classify a person's Slack reply to the request in the supplied data.
 "answer": the reply gives a decision or a concrete instruction that lets the requester proceed.
-"follow_up": a question, comment, or ambiguous reply that does not settle the request.
-"unrelated": the reply is about a different subject.
+"follow_up": a question, comment, unrelated message, or ambiguous reply that does not settle the request.
 Interpret meaning in context. A question mark does not make an instruction a question back.
-A bare number only chooses an option if the question or reply makes that mapping explicit.
-When a reply clearly chooses an offered option, return its exact label in selections.
-For multiple clarification questions return the chosen labels in question order, only if all are clear.
-For a free-text answer return an empty selections array. If uncertain, use follow_up.
+Classify the reply as written. Do not select or translate any options. If uncertain, use follow_up.
 ${dataRule}`;
 
 type ReplyData = {
@@ -35,7 +27,6 @@ type ReplyData = {
 
 const followUp = (): z.output<typeof classification> => ({
   kind: "follow_up",
-  selections: [],
 });
 
 export async function classifyRequestReply(

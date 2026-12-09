@@ -159,10 +159,11 @@ export async function wakeTaskSession(
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
     if (batch && !(await isAreaOn(db, "keys"))) return;
-    const keys = batch
+    const checksBatch = batch && signal.kind === "outcome";
+    const keys = checksBatch
       ? await keyRequesterStatus(db, batch, run.agentId, now)
       : null;
-    if (batch && (!keys || keys.pending.length)) return;
+    if (checksBatch && (!keys || keys.pending.length)) return;
     const outcome =
       signal.kind === "request_follow_up"
         ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`

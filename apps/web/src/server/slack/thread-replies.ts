@@ -94,59 +94,25 @@ export function hasEarlierCardReply(payload: SQLWrapper) {
 const normalize = (value: string) =>
   value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
 
-function containsLabel(reply: string, label: string) {
-  const escaped = normalize(label).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return (
-    !!escaped &&
-    new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(
-      reply,
-    )
-  );
-}
-
-function referencedMark(reply: string, mark: number | string) {
-  return new RegExp(
-    `^(?:#\\s*)?${mark}[.)!]?$|(?:^|[^\\p{L}\\p{N}])(?:option|antwort|auswahl|choice|nummer|number|#)\\s*#?\\s*${mark}(?![\\p{L}\\p{N}]|[.,][0-9])`,
-    "u",
-  ).test(reply);
-}
-
-const recommendationReference =
-  /(?<![\p{L}\p{N}])(?:the recommendation|(?:your|the) (?:suggestion|recommended option|recommendation)|(?:dein(?:e[nr]?)?|die|der) empfehlung|dein(?:en)? vorschlag|den vorschlag|die empfohlene option|as recommended|wie empfohlen)(?![\p{L}\p{N}])/u;
-
-function grounded(
-  text: string,
-  pick: string,
-  question: { options: string[]; recommended?: string },
-  numbered: boolean,
-  referenceText = text,
-) {
-  const index = question.options.indexOf(pick);
-  if (index < 0) return false;
-  const reply = normalize(referenceText);
-  const label = normalize(pick);
-  const sameLabel = question.options.filter(
-    (option) => normalize(option) === label,
-  );
-  const mark = /^[a-z0-9]$/u.test(label)
-    ? label
-    : /^([a-z])[.):]\s/u.exec(label)?.[1];
-  const uniqueMark =
-    mark &&
-    question.options.filter(
-      (option) =>
-        normalize(option) === mark ||
-        new RegExp(`^${mark}[.):]\\s`, "u").test(normalize(option)),
-    ).length === 1;
-  return (
-    (mark === label
-      ? !!uniqueMark && referencedMark(reply, label)
-      : text.trim() === pick ||
-        (sameLabel.length === 1 && containsLabel(normalize(text), pick))) ||
-    (mark !== undefined && uniqueMark && referencedMark(reply, mark)) ||
-    (numbered && referencedMark(reply, index + 1)) ||
-    (pick === question.recommended && recommendationReference.test(reply))
-  );
+/** Legacy task questions take only a whole displayed choice by reply. */
+function legacyChoice(text: string, options: string[], numbered: boolean) {
+  const exact = options.find((option) => option === text.trim());
+  if (exact) return exact;
+  const reply = normalize(text);
+  const matches = options.filter((option, index) => {
+    const label = normalize(option);
+    const letter = /^([a-z])[.):]\s/u.exec(label)?.[1];
+    const number = String(index + 1);
+    return (
+      reply === label ||
+      (letter !== undefined && (reply === letter || reply === `${letter}.`)) ||
+      (numbered &&
+        (reply === number ||
+          reply === `${number}.` ||
+          reply === normalize(`${number}. ${option}`.slice(0, 75))))
+    );
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function replyText(payload: TurnPayload) {
@@ -344,17 +310,11 @@ export async function handleThreadReply(
               if (!task || task.status === "trash") return "slackThread.closed";
               if (task.answer) return "slackThread.answered";
               if (item.clearedAt) return "slackThread.closed";
-              const options = task.options ?? [];
-              const exact = options.find((option) => option === text.trim());
-              const normalized = normalize(text);
-              const matches = options.filter(
-                (option, index) =>
-                  normalize(option) === normalized ||
-                  (card.numberedOptions &&
-                    referencedMark(normalized, index + 1)),
+              const pick = legacyChoice(
+                text,
+                task.options ?? [],
+                card.numberedOptions,
               );
-              const pick =
-                exact ?? (matches.length === 1 ? matches[0] : undefined);
               if (!pick) return "slackThread.buttons";
               await callOp(ctx, "task.answer", {
                 id: task.num,
@@ -384,50 +344,21 @@ export async function handleThreadReply(
           }
           const decision =
             classified?.id === request.id ? classified.decision : undefined;
-          if (decision?.kind === "answer" && text.trim()) {
-            const lines = text.trim().split(/\n/u);
-            const picks = request.clarify
-              ? decision.selections.filter((pick, index) => {
-                  const question = request.clarify?.[index];
-                  return (
-                    !!question &&
-                    grounded(
-                      text,
-                      pick,
-                      question,
-                      card.numberedOptions,
-                      lines.length === request.clarify?.length
-                        ? lines[index]
-                        : "",
-                    )
-                  );
-                })
-              : [...new Set(decision.selections)].filter((pick) =>
-                  grounded(text, pick, request.question, card.numberedOptions),
-                );
-            const valid = request.clarify
-              ? picks.length === request.clarify.length
-              : request.question.multiple
-                ? picks.length > 0
-                : picks.length <= 1;
-            if (valid) {
-              try {
-                await callOp(
-                  { ...ctx, slackAnswerText: text },
-                  "request.answer",
-                  {
-                    id: request.id,
-                    ...(request.clarify || request.question.multiple
-                      ? { selections: picks }
-                      : picks[0]
-                        ? { reply: picks[0] }
-                        : {}),
-                  },
-                );
-                return late ? "slackThread.sentLate" : "slackThread.sent";
-              } catch (error) {
-                if (normalizeOpError(error).code !== "validation") throw error;
-              }
+          if (
+            decision?.kind === "answer" &&
+            text.trim() &&
+            !request.clarify &&
+            !request.question.multiple
+          ) {
+            try {
+              await callOp(
+                { ...ctx, slackAnswerText: text },
+                "request.answer",
+                { id: request.id },
+              );
+              return late ? "slackThread.sentLate" : "slackThread.sent";
+            } catch (error) {
+              if (normalizeOpError(error).code !== "validation") throw error;
             }
           }
           // Unrelated comments and an uncertain or unavailable classifier

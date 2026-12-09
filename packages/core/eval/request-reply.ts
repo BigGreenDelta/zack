@@ -35,11 +35,7 @@ if (!process.env.ANTHROPIC_API_KEY) {
       },
       15_000,
     );
-    if (
-      separate.kind !== "follow_up" ||
-      settle.kind !== "answer" ||
-      settle.selections[0] !== "Use staging"
-    ) {
+    if (separate.kind !== "follow_up" || settle.kind !== "answer") {
       throw new Error("The punctuation contrast was classified incorrectly.");
     }
   } finally {

@@ -1040,7 +1040,7 @@ pub fn slack_thread_buttons_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn slack_thread_buttons() -> &'static str { slack_thread_buttons_in(lang()) }
 pub fn slack_thread_chat_refusal_in(l: Lang) -> &'static str { match l { Lang::En => "Tell me what you want to do in Zack and include the task or wiki page if you have it.", Lang::De => "Sag mir, was du in Zack tun möchtest, und nenne die Aufgabe oder Wiki-Seite, falls du sie kennst." } }
 pub fn slack_thread_chat_refusal() -> &'static str { slack_thread_chat_refusal_in(lang()) }
-pub fn slack_thread_clarify_in(l: Lang) -> &'static str { match l { Lang::En => "Reply with one exact option per question, one per line, or choose in your Zack Inbox.", Lang::De => "Antworte mit genau einer Option pro Frage und Zeile oder wähle im Zack-Eingang." } }
+pub fn slack_thread_clarify_in(l: Lang) -> &'static str { match l { Lang::En => "Choose the answers in Zack, or reply here to send the agent a follow-up.", Lang::De => "Wähle die Antworten in Zack oder antworte hier, um dem Agenten eine Rückfrage zu senden." } }
 pub fn slack_thread_clarify() -> &'static str { slack_thread_clarify_in(lang()) }
 pub fn slack_thread_closed_in(l: Lang) -> &'static str { match l { Lang::En => "This request is closed. Check your Zack Inbox for the current card.", Lang::De => "Diese Anfrage ist geschlossen. Die aktuelle Karte findest du im Zack-Eingang." } }
 pub fn slack_thread_closed() -> &'static str { slack_thread_closed_in(lang()) }
