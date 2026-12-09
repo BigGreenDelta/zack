@@ -303,6 +303,11 @@ const known: Known[] = [
     (m, t) => t("errors.invoiceChanged", { client: m[1] }),
   ],
   [/^These entries changed after you looked at them/, "errors.timeChanged"],
+  // A hint (the server's next step) that the message alone does not name.
+  [
+    /^Choose a start and end at or before the current time/,
+    "errors.timeAfterNow",
+  ],
   [
     /^Time is already tracked in this interval, so the suggestion/,
     "errors.timeOverlap",
@@ -361,7 +366,11 @@ const german = {
     germanWords.test(message) && !englishWords.test(message),
 };
 
-/** Text for any error, by message where it is known, else by code. */
+/**
+ * Text for any error, by message where it is known, then by the server's hint
+ * where that is known, else by code. An unknown hint is English for agents
+ * and is not shown.
+ */
 export function translateError(
   code: ErrorCode,
   message: string,
@@ -391,6 +400,7 @@ export function translateError(
     return message;
   return (
     knownError(message, t) ??
+    (hint ? knownError(hint, t) : undefined) ??
     (language === "de" && german.test(message)
       ? message
       : t(byCode[code] ?? byCode.internal))

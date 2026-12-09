@@ -5,8 +5,37 @@ import { cx } from "../../ui/cx";
 import { FieldMessage, Textarea } from "../../ui/Input";
 
 /**
- * Text edited in place. Saves on blur or Enter (title) / Ctrl+Enter (body),
- * Esc restores the saved text. A server error (e.g. a text limit) stays
+ * What a key does in a field edited in place. Escape leaves the field like a
+ * click elsewhere, so what was typed is saved, never thrown away; a second
+ * Escape then closes the panel. Enter leaves the title, Ctrl/Cmd+Enter the
+ * description.
+ */
+export function inlineKey(
+  event: { key: string; metaKey: boolean; ctrlKey: boolean },
+  multiline: boolean,
+) {
+  if (event.key === "Escape") return "leave";
+  if (event.key === "Enter" && (!multiline || event.metaKey || event.ctrlKey))
+    return "leave";
+  return null;
+}
+
+/** The text to save on leaving, or null when there is nothing to save. */
+export function pendingText(
+  text: string,
+  start: string,
+  value: string,
+  multiline: boolean,
+) {
+  const next = multiline ? text.trim() : text.replace(/\s+/g, " ").trim();
+  if (text === start || next === value.trim()) return null;
+  if (!multiline && !next) return null;
+  return next;
+}
+
+/**
+ * Text edited in place. Saves on leaving the field: blur, Escape, Enter
+ * (title) or Ctrl+Enter (body). A server error (e.g. a text limit) stays
  * inline under the field until the text changes.
  */
 export function InlineText({
@@ -33,12 +62,8 @@ export function InlineText({
     if (!editing) setDraft(value);
   }, [value, editing]);
 
-  const pending = (text: string) => {
-    const next = multiline ? text.trim() : text.replace(/\s+/g, " ").trim();
-    if (text === editStart.current || next === value.trim()) return null;
-    if (!multiline && !next) return null;
-    return next;
-  };
+  const pending = (text: string) =>
+    pendingText(text, editStart.current, value, multiline);
   // Leaving the panel (another task, browser back) unmounts the field
   // without a blur; whatever was typed is saved like on blur.
   const unsaved = useRef<() => void>(() => {});
@@ -65,21 +90,15 @@ export function InlineText({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      editStart.current = draft;
-      setDraft(value);
-      setError(null);
-      setEditing(false);
-      event.currentTarget.blur();
-    }
     if (
-      event.key === "Enter" &&
-      (!multiline || event.metaKey || event.ctrlKey)
-    ) {
-      event.preventDefault();
-      event.currentTarget.blur();
-    }
+      event.nativeEvent.isComposing ||
+      inlineKey(event, multiline) !== "leave"
+    )
+      return;
+    // The first Escape only leaves the field; the panel stays open.
+    if (event.key === "Escape") event.stopPropagation();
+    else event.preventDefault();
+    event.currentTarget.blur();
   };
 
   const id = `${label.replace(/\W/g, "")}-error`;

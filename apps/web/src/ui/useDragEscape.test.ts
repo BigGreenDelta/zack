@@ -1,0 +1,120 @@
+import { describe, expect, it, vi } from "vitest";
+import { watchDragEscape } from "./useDragEscape";
+
+type Fake = {
+  type: string;
+  key?: string;
+  pointerId?: number;
+  defaultPrevented: boolean;
+  stopped: boolean;
+  preventDefault(): void;
+  stopImmediatePropagation(): void;
+};
+/**
+ * No DOM here, and Node's EventTarget does not remove capture listeners the
+ * way browsers do: a small window stand-in that does.
+ */
+class View {
+  private listeners: { type: string; fn: (event: Fake) => void }[] = [];
+  addEventListener(type: string, fn: (event: Fake) => void) {
+    this.listeners.push({ type, fn });
+  }
+  removeEventListener(type: string, fn: (event: Fake) => void) {
+    this.listeners = this.listeners.filter(
+      (entry) => entry.type !== type || entry.fn !== fn,
+    );
+  }
+  dispatchEvent(event: Fake) {
+    for (const entry of [...this.listeners]) {
+      if (entry.type !== event.type || !this.listeners.includes(entry))
+        continue;
+      entry.fn(event);
+      if (event.stopped) break;
+    }
+  }
+}
+const fake = (type: string, extra: Partial<Fake> = {}): Fake => ({
+  type,
+  defaultPrevented: false,
+  stopped: false,
+  preventDefault() {
+    this.defaultPrevented = true;
+  },
+  stopImmediatePropagation() {
+    this.stopped = true;
+  },
+  ...extra,
+});
+
+function setup() {
+  const view = new View();
+  const captured = new Set([7]);
+  const target = {
+    hasPointerCapture: (id: number) => captured.has(id),
+    releasePointerCapture: vi.fn((id: number) => captured.delete(id)),
+  };
+  const cancel = vi.fn();
+  const stop = watchDragEscape(
+    view as unknown as EventTarget,
+    target,
+    7,
+    cancel,
+  );
+  return { view, target, cancel, stop };
+}
+const key = (name: string) => fake("keydown", { key: name });
+const pointer = (type: string, pointerId = 7) => fake(type, { pointerId });
+const click = () => fake("click");
+
+describe("watchDragEscape", () => {
+  it("cancels a running drag on Escape and releases the pointer", () => {
+    const { view, target, cancel } = setup();
+    const other = vi.fn();
+    view.addEventListener("keydown", other);
+    const event = key("Escape");
+    view.dispatchEvent(event);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(target.releasePointerCapture).toHaveBeenCalledWith(7);
+    // Escape does nothing else while it cancels a drag (no panel closes).
+    expect(event.defaultPrevented).toBe(true);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it("keeps the release after Escape from clicking what lies under it", async () => {
+    const { view } = setup();
+    view.dispatchEvent(key("Escape"));
+    view.dispatchEvent(pointer("pointerup"));
+    const swallowed = click();
+    view.dispatchEvent(swallowed);
+    expect(swallowed.defaultPrevented).toBe(true);
+    // Only that one click: the next one is a new gesture.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const next = click();
+    view.dispatchEvent(next);
+    expect(next.defaultPrevented).toBe(false);
+  });
+
+  it("ignores other keys and stops listening once the pointer is released", () => {
+    const { view, cancel } = setup();
+    view.dispatchEvent(key("Enter"));
+    view.dispatchEvent(pointer("pointerup", 9));
+    view.dispatchEvent(pointer("pointerup"));
+    view.dispatchEvent(key("Escape"));
+    expect(cancel).not.toHaveBeenCalled();
+    const after = click();
+    view.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+  });
+
+  it("cancels only once and can be stopped by its owner", () => {
+    const first = setup();
+    first.view.dispatchEvent(key("Escape"));
+    first.view.dispatchEvent(key("Escape"));
+    expect(first.cancel).toHaveBeenCalledOnce();
+
+    const second = setup();
+    second.stop();
+    second.view.dispatchEvent(key("Escape"));
+    expect(second.cancel).not.toHaveBeenCalled();
+  });
+});

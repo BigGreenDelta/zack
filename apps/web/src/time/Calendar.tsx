@@ -9,6 +9,7 @@ import { FieldMessage } from "../ui/Input";
 import { IconClose } from "../ui/icons";
 import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
+import { useDragEscape } from "../ui/useDragEscape";
 import { useTimeSettings, useTimeWrite } from "./actions";
 import {
   type CalendarBlock,
@@ -40,6 +41,22 @@ const toPixels = (milliseconds: number) =>
 const toMs = (pixels: number) => (pixels / pixelPerMinute) * 60000;
 type Mode = "create" | "move" | "start" | "end";
 const hintKey = "zeit.kalender.tipp";
+/**
+ * Time can only be logged up to now: a range is cut off there. A range that
+ * starts after now comes back empty (start not before end).
+ */
+export function untilNow(
+  day: CalendarDay,
+  start: number,
+  end: number,
+  now: number,
+) {
+  const last = Math.min(end, day.end, now);
+  return {
+    start: Math.max(day.start, Math.min(start, last - quarter)),
+    end: last,
+  };
+}
 type Drag = {
   mode: Mode;
   day: CalendarDay;
@@ -102,6 +119,15 @@ export function CalendarView({
   };
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(0);
+  const watchEscape = useDragEscape(cancel);
+  // Set after mount (and each minute) so the server render does not guess the client's clock.
+  const [now, setNow] = useState<number>();
+  useEffect(() => {
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
+  const untilNowText = t("webTime.onlyUntilNow");
   const dates = phone
     ? [day]
     : Array.from({ length: 7 }, (_, index) => plusDays(week, index));
@@ -121,8 +147,16 @@ export function CalendarView({
 
   // A drawn block becomes words in the line: say what it was, press Enter.
   function seed(day: CalendarDay, start: number, end: number) {
+    const range = untilNow(day, start, end, Date.now());
+    if (range.start >= range.end) {
+      toast(untilNowText);
+      return;
+    }
     const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
-    timer?.openLine(rangePrefill(at(start), at(end), language), day.date);
+    timer?.openLine(
+      rangePrefill(at(range.start), at(range.end), language),
+      day.date,
+    );
   }
   function blankClick(date: CalendarDay) {
     const start = Date.parse(
@@ -159,6 +193,7 @@ export function CalendarView({
       y: event.clientY,
       x: event.clientX,
     };
+    watchEscape(event);
   }
   function moving(event: PointerEvent<HTMLElement>) {
     const state = drag.current;
@@ -178,6 +213,7 @@ export function CalendarView({
     draw.hidden = false;
   }
   function interval(state: Drag, x: number, y: number, snap: boolean) {
+    const now = Date.now();
     const relative = (at: number) =>
       toMs(at - state.rect.top) + state.day.start;
     const convert = (at: number) => (snap ? snapCalendar(at) : at);
@@ -190,11 +226,7 @@ export function CalendarView({
         Math.abs(y - state.y) < 4
           ? first + 3600000
           : Math.max(first + quarter, convert(relative(Math.max(y, state.y))));
-      return {
-        day: state.day,
-        start: first,
-        end: Math.min(end, state.day.end),
-      };
+      return { day: state.day, ...untilNow(state.day, first, end, now) };
     }
     const original = state.block?.entry;
     const start = Date.parse(original?.startedAt ?? "");
@@ -211,7 +243,11 @@ export function CalendarView({
             ),
           )
         : 0;
-      const date = days[column] ?? state.day;
+      // A day that has not begun yet takes no time.
+      const date =
+        days[column] && days[column].start < now
+          ? days[column]
+          : (days.filter((day) => day.start < now).at(-1) ?? state.day);
       const timeline = moveCalendar(
         start,
         end,
@@ -221,7 +257,12 @@ export function CalendarView({
         zone,
         snap,
       );
-      return { ...timeline, day: date };
+      const late = Math.max(0, timeline.end - now);
+      return {
+        start: timeline.start - late,
+        end: timeline.end - late,
+        day: date,
+      };
     }
     return {
       day: state.day,
@@ -234,9 +275,12 @@ export function CalendarView({
           : start,
       end:
         state.mode === "end"
-          ? Math.max(
-              start + quarter,
-              Math.min(state.day.end, convert(end + offset)),
+          ? Math.min(
+              now,
+              Math.max(
+                start + quarter,
+                Math.min(state.day.end, convert(end + offset)),
+              ),
             )
           : end,
     };
@@ -302,6 +346,10 @@ export function CalendarView({
     onPointerCancel: cancel,
   };
   const empty = result.data && !result.data.entries.length;
+  // The empty week's hint sits on a slot that can be logged, or not at all.
+  const hintAt = (date: CalendarDay) =>
+    Date.parse(dateTime(`${date.date}T10:00`, zone, { language }));
+  const hintLength = 90 * 60000;
   const ghostDay = dates.includes(today) ? today : dates[0];
   return (
     <div className="space-y-4">
@@ -421,22 +469,20 @@ export function CalendarView({
                       "linear-gradient(to bottom, var(--color-line) 1px, transparent 1px)",
                   }}
                 >
-                  {empty && date.date === ghostDay && (
-                    <div
-                      aria-hidden
-                      className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
-                      style={{
-                        top: toPixels(
-                          Date.parse(
-                            dateTime(`${date.date}T10:00`, zone, { language }),
-                          ) - date.start,
-                        ),
-                        height: toPixels(90 * 60000),
-                      }}
-                    >
-                      {t("webTime.hierZiehenUmZeit")}
-                    </div>
-                  )}
+                  {empty &&
+                    date.date === ghostDay &&
+                    (now === undefined || hintAt(date) + hintLength <= now) && (
+                      <div
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-1 z-10 rounded-control border border-dashed border-line-strong px-1.5 py-1 text-[12px] leading-tight text-text-3"
+                        style={{
+                          top: toPixels(hintAt(date) - date.start),
+                          height: toPixels(hintLength),
+                        }}
+                      >
+                        {t("webTime.hierZiehenUmZeit")}
+                      </div>
+                    )}
                   {days.length > 1 &&
                     date.end - date.start !== 86400000 &&
                     calendarTicks(date, zone)
@@ -478,6 +524,20 @@ export function CalendarView({
                       }
                     }}
                   />
+                  {now !== undefined && now < date.end && (
+                    // After now: shaded, and a press here says why instead of drawing.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={untilNowText}
+                      title={untilNowText}
+                      className="absolute inset-x-0 bottom-0 cursor-not-allowed border-t border-dashed border-line-strong [background-image:repeating-linear-gradient(135deg,var(--color-fill-1)_0_6px,transparent_6px_12px)]"
+                      style={{
+                        top: toPixels(Math.max(now, date.start) - date.start),
+                      }}
+                      onClick={() => toast(untilNowText)}
+                    />
+                  )}
                   {date.blocks.map((block) => {
                     const { entry } = block;
                     const prevDay = block.start > Date.parse(entry.startedAt);
