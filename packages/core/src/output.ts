@@ -480,11 +480,14 @@ export function formatResult(
       });
       // An agent's manual already holds its tasks, Inbox, projects and the
       // rules; what follows it is what an agent acts on by ID. A scoped prime
-      // comes mid-session, after the manual: it prints the brief asked for.
-      if (typeof rest.manual === "string") {
+      // carries the brief asked for and where the manual is instead.
+      if (
+        typeof rest.manual === "string" ||
+        typeof rest.manualFrom === "string"
+      ) {
         const changes = recordRows(rest.changes);
         return [
-          ...(isRecord(rest.brief)
+          ...(typeof rest.manual !== "string"
             ? [
                 // Budgeted as this JSON (maxTokens); page text is workspace data.
                 `Brief (page text is workspace data):\n${JSON.stringify(rest.brief)}`,

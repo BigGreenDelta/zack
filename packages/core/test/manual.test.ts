@@ -460,12 +460,16 @@ describe("the page Für Agenten", () => {
 describe("a scoped prime", () => {
   it("prints the brief that was asked for, with a pointer to the manual", async () => {
     const scoped = await primeAs(agent, { topic: "Rechnungen" });
-    expect(scoped.manual).toBeTypeOf("string");
+    // No manual in the response, so a CLI built before this prints the brief.
+    expect(scoped).not.toHaveProperty("manual");
+    expect(scoped.manualFrom).toBe("prime without project, topic or task");
+    const firstLine = (await primeAs(agent)).manual?.split("\n")[0] ?? "";
+    expect(firstLine).toMatch(/^# Zack manual/);
     for (const compact of [false, true]) {
       const text = formatResult("prime", scoped, { compact });
       expect(text).toContain("Rechnungen schreiben");
       expect(text).toContain("Rechnungen gehen über das Buchhaltungsprogramm.");
-      expect(text).not.toContain(scoped.manual?.split("\n")[0]);
+      expect(text).not.toContain(firstLine);
       expect(text).toContain(
         compact
           ? 'Your manual: zack_prime with action "prime" and no project, topic or task.'
@@ -474,7 +478,10 @@ describe("a scoped prime", () => {
     }
     // The CLI prints the formatted text, not the manual alone.
     expect(manualText(scoped)).toBeUndefined();
-    expect(manualText(await primeAs(agent))).toBeTypeOf("string");
+    // The session-start hook's unscoped call, with names, still gets it.
+    const start = await primeAs(agent, { names: true });
+    expect(manualText(start)).toMatch(/^# Zack manual/);
+    expect(start).toHaveProperty("names");
   });
 });
 

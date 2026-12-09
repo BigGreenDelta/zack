@@ -470,22 +470,27 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                 moreChanges: changes.length > 20,
               }
             : {}),
-          ...(ctx.actor.kind === "agent"
-            ? {
-                manual: await agentManual(
-                  { ...ctx, now, db },
-                  {
-                    areas,
-                    getManifest,
-                    tasks,
-                    waiting: inbox.length,
-                    answers: requests.length,
-                    handoffs: handoffs.length,
-                    projects,
-                  },
-                ),
-              }
-            : {}),
+          // A scoped prime comes mid-session, after the manual: it returns
+          // the brief asked for and where the manual is, so every client,
+          // including one built before this, prints the brief.
+          ...(ctx.actor.kind === "agent" && brief
+            ? { manualFrom: "prime without project, topic or task" }
+            : ctx.actor.kind === "agent"
+              ? {
+                  manual: await agentManual(
+                    { ...ctx, now, db },
+                    {
+                      areas,
+                      getManifest,
+                      tasks,
+                      waiting: inbox.length,
+                      answers: requests.length,
+                      handoffs: handoffs.length,
+                      projects,
+                    },
+                  ),
+                }
+              : {}),
           ...(names ? { names: await knownNames({ ...ctx, db }, areas) } : {}),
           writingRules,
           ...(areas.asse
