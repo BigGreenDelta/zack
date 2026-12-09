@@ -254,7 +254,6 @@ pub(super) fn target(element: El, state: &State, target: Target) -> El {
     let hover_target = target.clone();
     element
         // The innermost matching target consumes the payload even for an inert or refused drop.
-        .accepts_payload(|_: &State, payload| payload.downcast_ref::<Payload>().is_some())
         .on_payload_hover(move |state: &mut State, hover, _| {
             if hover.left() {
                 if state.task_drag.over.as_ref() == Some(&hover_target) {
@@ -408,6 +407,20 @@ mod tests {
         assert_eq!(restored.assignee_id, None);
         assert_eq!(restored.planned_on, None);
         assert!(state.last_undo().is_none());
+    }
+
+    #[test]
+    fn releasing_a_planned_task_clears_the_day_and_undo_restores_it() {
+        let mut mock = crate::mock::Mock::new();
+        let data = mock.snapshot().unwrap();
+        let date = "2026-12-09".to_owned();
+        mock.edit(Edit::Plan(task(&data, 37).clone(), Some(date.clone()))).unwrap();
+        let planned = mock.snapshot().unwrap();
+        let release = mock.edit(Edit::Release(task(&planned, 37).clone())).unwrap();
+        let released = mock.snapshot().unwrap();
+        assert_eq!(task(&released, 37).planned_on, None);
+        mock.edit(Edit::Undo(release.undo.unwrap())).unwrap();
+        assert_eq!(task(&mock.snapshot().unwrap(), 37).planned_on, Some(date));
     }
 
     #[test]

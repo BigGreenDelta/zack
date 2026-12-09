@@ -20,7 +20,7 @@ pub struct Activity {
 }
 
 impl Edit {
-    pub fn undo_caption(&self) -> Option<String> {
+    pub fn undo_caption(&self, by_agent: bool) -> Option<String> {
         let (num, action) = match self {
             Self::Area(_, name, enabled) => {
                 return Some(format!("{name} {}", if *enabled { "eingeschaltet" } else { "ausgeschaltet" }));
@@ -28,10 +28,7 @@ impl Edit {
 
             Self::Status(task, status, _) => (
                 task.num,
-                match status {
-                    Status::Done if task.weight.as_deref() == Some("big") => {
-                        "Zur Freigabe geschickt"
-                    }
+                match task.status_after_change(*status, by_agent) {
                     Status::Done => "Erledigt",
                     Status::Doing => "Gestartet",
                     Status::Backlog => "In den Backlog",
