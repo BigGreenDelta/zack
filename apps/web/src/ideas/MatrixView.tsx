@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
@@ -21,6 +22,7 @@ export function MatrixView({
   ideas: IdeaListItem[];
   onNewIdea: () => void;
 }) {
+  const t = useT();
   const navigate = useNavigate();
   const { run } = useIdeaMutations();
   const [includeDecided, setIncludeDecided] = useState(false);
@@ -44,11 +46,11 @@ export function MatrixView({
       <EmptyState
         action={
           <Button variant="primary" onClick={onNewIdea}>
-            Erste Idee festhalten
+            {t("webIdeas.ersteIdeeFesthalten")}
           </Button>
         }
       >
-        Hier landen bewertete Ideen nach Wert, Aufwand und Sicherheit.
+        {t("webIdeas.hierLandenBewerteteIdeen")}
       </EmptyState>
     );
   }
@@ -57,7 +59,12 @@ export function MatrixView({
     id: String(item.num),
     badge: ideaId(item.num),
     label: item.title,
-    sublabel: `Wert ${item.avgWert} · Aufwand ${item.avgAufwand} · Sicherheit ${item.avgSicherheit ?? "–"} · ${item.evidence.einsatz} Einsatz-Belege`,
+    sublabel: t("webIdeas.wertAufwandSicherheitEinsatz", {
+      avgWert: item.avgWert ?? "",
+      avgAufwand: item.avgAufwand ?? "",
+      value: item.avgSicherheit ?? "–",
+      einsatz: item.evidence.einsatz,
+    }),
     x: item.avgAufwand as number,
     y: item.avgWert as number,
     tone: sicherheitTone(item.avgSicherheit),
@@ -68,8 +75,7 @@ export function MatrixView({
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-meta text-text-2">
-          Ziehe eine Idee auf das Feld, um deine eigene Einschätzung (Wert &
-          Aufwand) zu setzen. Klick öffnet die Idee.
+          {t("webIdeas.zieheEineIdeeAuf")}
         </p>
         <label className="flex cursor-pointer items-center gap-2 text-meta text-text-2">
           <input
@@ -78,19 +84,27 @@ export function MatrixView({
             onChange={(e) => setIncludeDecided(e.target.checked)}
             className="size-4 accent-strom"
           />
-          Entschiedene einblenden
+          {t("webIdeas.entschiedeneEinblenden")}
         </label>
       </div>
 
       <ScatterMatrix
         points={points}
-        xAxis={{ label: "Aufwand", low: "1 · Klein", high: "5 · Groß" }}
-        yAxis={{ label: "Wert", low: "1 · Klein", high: "5 · Hoch" }}
+        xAxis={{
+          label: t("webIdeas.aufwand"),
+          low: "1 · Klein",
+          high: t("webIdeas.bigSize"),
+        }}
+        yAxis={{
+          label: t("webIdeas.wert"),
+          low: "1 · Klein",
+          high: "5 · Hoch",
+        }}
         quadrants={{
-          topLeft: "Hoher Wert · geringer Aufwand",
-          topRight: "Große Wetten",
-          bottomLeft: "Kleine Extras",
-          bottomRight: "Lieber lassen",
+          topLeft: t("webIdeas.quickWins"),
+          topRight: t("webIdeas.bigBets"),
+          bottomLeft: t("webIdeas.smallExtras"),
+          bottomRight: t("webIdeas.avoid"),
           highlight: "topLeft",
         }}
         onMove={(id, aufwand, wert) => {
@@ -111,19 +125,19 @@ export function MatrixView({
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-text-3">
             <span className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-full bg-minze" />
-              Sicherheit hoch (4–5)
+              {t("webIdeas.sicherheitHoch45")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-full bg-strom" />
-              Sicherheit mittel (3)
+              {t("webIdeas.sicherheitMittel3")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-full bg-bernstein" />
-              Sicherheit niedrig (1–2)
+              {t("webIdeas.sicherheitNiedrig12")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-full bg-fill-3 ring-2 ring-white/30" />
-              Mit Einsatz-Beleg
+              {t("webIdeas.mitEinsatzBeleg")}
             </span>
           </div>
         }
@@ -132,7 +146,7 @@ export function MatrixView({
       {unrated.length > 0 && (
         <section className="glass-tile rounded-[18px] p-4">
           <h3 className="mb-2.5 text-meta font-semibold text-text">
-            Noch nicht bewertet ({unrated.length})
+            {t("webIdeas.nochNichtBewertet", { length: unrated.length })}
           </h3>
           <div className="flex flex-wrap gap-2">
             {unrated.map((item) => (
@@ -151,7 +165,7 @@ export function MatrixView({
                   <span className="max-w-[200px] truncate">{item.title}</span>
                 </Link>
                 <Chip className="h-5 px-2 text-[11px]">
-                  {stageLabel[item.stage]}
+                  {t(stageLabel[item.stage])}
                 </Chip>
                 <Button
                   size="sm"
@@ -161,11 +175,11 @@ export function MatrixView({
                     void run(
                       "idea.rate",
                       { id: item.num, wert: 3, aufwand: 3, sicherheit: 2 },
-                      `${ideaId(item.num)} auf die Matrix gelegt`,
+                      t("webIdeas.placedOnMatrix", { idea: ideaId(item.num) }),
                     )
                   }
                 >
-                  Platzieren
+                  {t("webIdeas.platzieren")}
                 </Button>
               </div>
             ))}

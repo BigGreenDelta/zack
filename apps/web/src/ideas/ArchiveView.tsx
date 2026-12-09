@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -25,6 +26,8 @@ export function ArchiveView({
   ideas: IdeaListItem[];
   onNewIdea: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const actors = useActors();
   const [filter, setFilter] = useState<ArchiveFilter>("alle");
@@ -56,7 +59,7 @@ export function ArchiveView({
         ideaId(item.num),
         item.title,
         item.summary,
-        item.decisionReason ? decisionReasonLabel[item.decisionReason] : "",
+        item.decisionReason ? t(decisionReasonLabel[item.decisionReason]) : "",
         item.decisionLearning,
         item.revisitTrigger,
         item.tags.join(" "),
@@ -84,19 +87,18 @@ export function ArchiveView({
           return a.updatedAt.localeCompare(b.updatedAt) * dir;
       }
     });
-  }, [ideas, filter, query, me.handle, sortCol, asc]);
+  }, [ideas, filter, query, me.handle, sortCol, asc, t]);
 
   if (ideas.length === 0) {
     return (
       <EmptyState
         action={
           <Button variant="primary" onClick={onNewIdea}>
-            Erste Idee festhalten
+            {t("webIdeas.ersteIdeeFesthalten")}
           </Button>
         }
       >
-        Hier entsteht das Gedächtnis aller Ideen – inklusive Begründung, warum
-        etwas geparkt oder verworfen wurde.
+        {t("webIdeas.hierEntstehtDasGedaechtnis")}
       </EmptyState>
     );
   }
@@ -117,11 +119,11 @@ export function ArchiveView({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ["alle", "Alle"],
-              ["meine", "Meine"],
-              ["entschieden", "Entschieden"],
-              ["geparkt", "Geparkt"],
-              ["verworfen", "Verworfen"],
+              ["alle", t("nav.all")],
+              ["meine", t("webIdeas.mine")],
+              ["entschieden", t("webIdeas.decided")],
+              ["geparkt", t("webIdeas.parked")],
+              ["verworfen", t("webIdeas.discarded")],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -143,13 +145,13 @@ export function ArchiveView({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Suchen (Titel, Grund, Erkenntnis) …"
+          placeholder={t("webIdeas.suchenTitelGrundErkenntnis")}
           className="h-9 sm:w-[310px]"
         />
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState>Keine Ideen passen zu diesem Filter.</EmptyState>
+        <EmptyState>{t("webIdeas.keineIdeenPassenZu")}</EmptyState>
       ) : (
         <>
           {/* Desktop dense sortable table */}
@@ -163,20 +165,24 @@ export function ArchiveView({
                       onClick={() => toggleSort("num")}
                       className="hover-fine:text-text"
                     >
-                      ID{sortArrow("num")}
+                      {t("webIdeas.id")}
+                      {sortArrow("num")}
                     </button>
                   </th>
-                  <th className="px-3 py-3">Idee & Entscheidungsnotiz</th>
+                  <th className="px-3 py-3">
+                    {t("webIdeas.ideeEntscheidungsnotiz")}
+                  </th>
                   <th className="px-3 py-3">
                     <button
                       type="button"
                       onClick={() => toggleSort("stage")}
                       className="hover-fine:text-text"
                     >
-                      Phase{sortArrow("stage")}
+                      {t("webIdeas.phase")}
+                      {sortArrow("stage")}
                     </button>
                   </th>
-                  <th className="px-3 py-3">Belege</th>
+                  <th className="px-3 py-3">{t("webIdeas.belege")}</th>
                   <th className="px-3 py-3 text-right">
                     <button
                       type="button"
@@ -192,7 +198,8 @@ export function ArchiveView({
                       onClick={() => toggleSort("votes")}
                       className="hover-fine:text-text"
                     >
-                      Stimmen{sortArrow("votes")}
+                      {t("webIdeas.stimmen")}
+                      {sortArrow("votes")}
                     </button>
                   </th>
                   <th className="py-3 pr-4 pl-3 text-right">
@@ -201,7 +208,8 @@ export function ArchiveView({
                       onClick={() => toggleSort("updatedAt")}
                       className="hover-fine:text-text"
                     >
-                      Stand{sortArrow("updatedAt")}
+                      {t("webIdeas.stand")}
+                      {sortArrow("updatedAt")}
                     </button>
                   </th>
                 </tr>
@@ -230,7 +238,7 @@ export function ArchiveView({
                         {item.decisionReason && (
                           <p className="mt-1 text-[12.5px] text-text-2">
                             <span className="font-medium text-text">
-                              {decisionReasonLabel[item.decisionReason]}
+                              {t(decisionReasonLabel[item.decisionReason])}
                             </span>
                             {item.decisionLearning
                               ? ` · ${item.decisionLearning}`
@@ -239,9 +247,9 @@ export function ArchiveView({
                         )}
                         {item.revisitTrigger && (
                           <p className="mt-0.5 text-[12px] text-bernstein">
-                            Wieder ansehen: {item.revisitTrigger}
+                            {t("webIdeas.wiederAnsehen")} {item.revisitTrigger}
                             {item.revisitOn
-                              ? ` (${formatShortDate(item.revisitOn)})`
+                              ? ` (${formatShortDate(item.revisitOn, language)})`
                               : ""}
                           </p>
                         )}
@@ -251,20 +259,26 @@ export function ArchiveView({
                           tone={stageTone(item.stage)}
                           className="h-6 px-2.5 text-[12px]"
                         >
-                          {stageLabel[item.stage]}
+                          {t(stageLabel[item.stage])}
                         </Chip>
                       </td>
                       <td className="px-3 py-3 align-top whitespace-nowrap">
                         {item.evidence.einsatz > 0 ? (
                           <span className="font-medium text-minze">
-                            {item.evidence.einsatz} Einsatz
+                            {t("webIdeas.einsatz", {
+                              einsatz: item.evidence.einsatz,
+                            })}
                           </span>
                         ) : (
-                          <span className="text-text-3">0 Einsatz</span>
+                          <span className="text-text-3">
+                            {t("webIdeas.text0Einsatz")}
+                          </span>
                         )}
                         {item.evidence.meinung > 0 && (
                           <span className="ml-1.5 text-[12px] text-text-3">
-                            · {item.evidence.meinung} Meinung
+                            {t("webIdeas.meinung", {
+                              meinung: item.evidence.meinung,
+                            })}
                           </span>
                         )}
                       </td>
@@ -279,7 +293,10 @@ export function ArchiveView({
                       <td className="py-3 pr-4 pl-3 text-right align-top whitespace-nowrap text-text-3">
                         <div className="flex items-center justify-end gap-2">
                           <span className="text-[12px]">
-                            {formatShortDate(item.decidedAt ?? item.updatedAt)}
+                            {formatShortDate(
+                              item.decidedAt ?? item.updatedAt,
+                              language,
+                            )}
                           </span>
                           {owner && (
                             <Avatar
@@ -314,7 +331,7 @@ export function ArchiveView({
                     tone={stageTone(item.stage)}
                     className="h-5 px-2 text-[11.5px]"
                   >
-                    {stageLabel[item.stage]}
+                    {t(stageLabel[item.stage])}
                   </Chip>
                   <span className="ml-auto tabular font-mono text-[12px] text-text-3">
                     ▲ {item.votes}
@@ -326,14 +343,14 @@ export function ArchiveView({
                 {item.decisionReason && (
                   <p className="text-meta text-text-2">
                     <strong className="font-medium text-text">
-                      {decisionReasonLabel[item.decisionReason]}:
+                      {t(decisionReasonLabel[item.decisionReason])}:
                     </strong>{" "}
                     {item.decisionLearning}
                   </p>
                 )}
                 {item.revisitTrigger && (
                   <p className="text-[12.5px] text-bernstein">
-                    Wieder ansehen: {item.revisitTrigger}
+                    {t("webIdeas.wiederAnsehen")} {item.revisitTrigger}
                   </p>
                 )}
                 <div className="flex items-center gap-3 text-[12px] text-text-3">
@@ -342,13 +359,16 @@ export function ArchiveView({
                       item.evidence.einsatz > 0 ? "text-minze" : undefined
                     }
                   >
-                    {item.evidence.einsatz} Einsatz · {item.evidence.meinung}{" "}
-                    Meinung
+                    {t("webIdeas.einsatz2", { einsatz: item.evidence.einsatz })}{" "}
+                    {item.evidence.meinung} {t("webIdeas.meinung2")}
                   </span>
                   {item.avgWert !== null && (
                     <span className="ml-auto tabular">
-                      Wert {item.avgWert} · Aufwand {item.avgAufwand} ·
-                      Sicherheit {item.avgSicherheit}
+                      {t("webIdeas.wertAufwandSicherheit", {
+                        avgWert: item.avgWert,
+                        avgAufwand: item.avgAufwand ?? "",
+                      })}{" "}
+                      {item.avgSicherheit}
                     </span>
                   )}
                 </div>

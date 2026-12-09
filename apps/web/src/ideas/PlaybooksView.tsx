@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useMe } from "../shell/data";
 import { Button } from "../ui/Button";
@@ -19,7 +20,11 @@ import { useIdeaMutations } from "./queries";
 
 type StepDraft = PlaybookItem["steps"][number];
 
+import { localizePlaybook } from "./built-in-copy";
+
 export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
+  const language = useLanguage();
+  const t = useT();
   const [editing, setEditing] = useState<PlaybookItem | "new" | null>(null);
   const { run } = useIdeaMutations();
 
@@ -28,8 +33,12 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
     const newSlug = `${pb.slug}-kopie-${suffix}`.slice(0, 75);
     const created = await run(
       "playbook.copy",
-      { slug: pb.slug, newSlug, name: `${pb.name} (Kopie)` },
-      `Vorlage „${pb.name}“ kopiert`,
+      {
+        slug: pb.slug,
+        newSlug,
+        name: t("webIdeas.templateCopyName", { name: pb.name }),
+      },
+      t("webIdeas.vorlageKopiert", { name: pb.name }),
     );
     if (created) setEditing(created);
   }
@@ -38,8 +47,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[620px] text-meta text-text-2">
-          Wiederverwendbare Rezepte für Validierungsexperimente. Jeder Schritt
-          wird beim Start automatisch zu einer echten Aufgabe.
+          {t("webIdeas.wiederverwendbareRezepteFuerValidierungsexperimente")}
         </p>
         <Button
           variant="primary"
@@ -47,7 +55,7 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
           icon={<IconPlus size={14} />}
           onClick={() => setEditing("new")}
         >
-          Neue Vorlage
+          {t("webIdeas.neueVorlage")}
         </Button>
       </div>
 
@@ -55,101 +63,109 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
         <EmptyState
           action={
             <Button variant="primary" onClick={() => setEditing("new")}>
-              Erste Vorlage anlegen
+              {t("webIdeas.ersteVorlageAnlegen")}
             </Button>
           }
         >
-          Hier liegen eure wiederverwendbaren Validierungs-Vorlagen.
+          {t("webIdeas.hierLiegenEureWiederverwendbaren")}
         </EmptyState>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {playbooks.map((pb) => (
-            <article
-              key={pb.id}
-              id={`playbook-${pb.slug}`}
-              className="glass-tile flex flex-col gap-2 rounded-[18px] p-4 sm:p-5"
-            >
-              <div className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-title font-semibold text-text">
-                    {pb.name}
-                  </h3>
-                  <p className="mt-0.5 text-meta text-text-3">
-                    {pb.durationLabel}
-                    {!pb.builtIn && " · eigene Vorlage"}
-                  </p>
-                </div>
-                <Menu
-                  label={`Aktionen für ${pb.name}`}
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      square
-                      aria-label={`Aktionen für ${pb.name}`}
-                      icon={<IconMore size={14} />}
-                      className="-mt-1 -mr-2"
-                    />
-                  }
-                  items={[
-                    {
-                      label: "Kopieren",
-                      icon: <IconCopy size={14} />,
-                      onSelect: () => void copyPlaybook(pb),
-                    },
-                    {
-                      label: "Bearbeiten",
-                      icon: <IconPencil size={14} />,
-                      onSelect: () => setEditing(pb),
-                    },
-                  ]}
-                />
-              </div>
-
-              <p className="text-meta text-text-2">{pb.whenToUse}</p>
-
-              <Fold
-                className="mt-auto pt-1"
-                summary={`${pb.steps.length} ${pb.steps.length === 1 ? "Schritt" : "Schritte"}`}
+          {playbooks
+            .map((playbook) => localizePlaybook(playbook, language))
+            .map((pb) => (
+              <article
+                key={pb.id}
+                id={`playbook-${pb.slug}`}
+                className="glass-tile flex flex-col gap-2 rounded-[18px] p-4 sm:p-5"
               >
-                <div className="flex flex-col gap-3 pt-1">
-                  <ol className="flex flex-col gap-1.5 text-meta">
-                    {pb.steps.map((step) => (
-                      <li
-                        key={`${step.dayOffset}-${step.title}`}
-                        className="flex items-baseline gap-2"
-                      >
-                        <span className="w-8 shrink-0 font-mono text-[11.5px] text-text-3">
-                          +{step.dayOffset}T
-                        </span>
-                        <span className="min-w-0 flex-1 break-words text-text">
-                          {step.title}
-                        </span>
-                        <span className="shrink-0 text-[11.5px] text-text-3">
-                          {playbookAssigneeLabel[step.defaultAssignee]}
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                  <div className="rounded-card bg-fill-1 px-3 py-2.5 text-meta">
-                    <p className="text-text">
-                      <span className="text-text-3">Hypothese: </span>
-                      {pb.hypothesisTemplate}
-                    </p>
-                    <p className="mt-1 text-text-2">
-                      <span className="text-text-3">Schwelle: </span>
-                      {pb.defaultThreshold}
+                <div className="flex items-start gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-title font-semibold text-text">
+                      {pb.name}
+                    </h3>
+                    <p className="mt-0.5 text-meta text-text-3">
+                      {pb.durationLabel}
+                      {!pb.builtIn && t("webIdeas.eigeneVorlage")}
                     </p>
                   </div>
-                  {pb.notice && (
-                    <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
-                      {pb.notice}
-                    </p>
-                  )}
+                  <Menu
+                    label={t("webIdeas.aktionenFuer", { name: pb.name })}
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        square
+                        aria-label={t("webIdeas.aktionenFuer", {
+                          name: pb.name,
+                        })}
+                        icon={<IconMore size={14} />}
+                        className="-mt-1 -mr-2"
+                      />
+                    }
+                    items={[
+                      {
+                        label: t("webIdeas.kopieren"),
+                        icon: <IconCopy size={14} />,
+                        onSelect: () => void copyPlaybook(pb),
+                      },
+                      {
+                        label: t("webIdeas.bearbeiten"),
+                        icon: <IconPencil size={14} />,
+                        onSelect: () => setEditing(pb),
+                      },
+                    ]}
+                  />
                 </div>
-              </Fold>
-            </article>
-          ))}
+
+                <p className="text-meta text-text-2">{pb.whenToUse}</p>
+
+                <Fold
+                  className="mt-auto pt-1"
+                  summary={t("webIdeas.schritte2", { length: pb.steps.length })}
+                >
+                  <div className="flex flex-col gap-3 pt-1">
+                    <ol className="flex flex-col gap-1.5 text-meta">
+                      {pb.steps.map((step) => (
+                        <li
+                          key={`${step.dayOffset}-${step.title}`}
+                          className="flex items-baseline gap-2"
+                        >
+                          <span className="w-8 shrink-0 font-mono text-[11.5px] text-text-3">
+                            {t("webIdeas.stepOffset", { days: step.dayOffset })}
+                          </span>
+                          <span className="min-w-0 flex-1 break-words text-text">
+                            {step.title}
+                          </span>
+                          <span className="shrink-0 text-[11.5px] text-text-3">
+                            {t(playbookAssigneeLabel[step.defaultAssignee])}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                    <div className="rounded-card bg-fill-1 px-3 py-2.5 text-meta">
+                      <p className="text-text">
+                        <span className="text-text-3">
+                          {t("webIdeas.hypothese")}{" "}
+                        </span>
+                        {pb.hypothesisTemplate}
+                      </p>
+                      <p className="mt-1 text-text-2">
+                        <span className="text-text-3">
+                          {t("webIdeas.schwelle")}{" "}
+                        </span>
+                        {pb.defaultThreshold}
+                      </p>
+                    </div>
+                    {pb.notice && (
+                      <p className="rounded-card bg-bernstein/10 px-3 py-2 text-[12.5px] text-text-2 shadow-[inset_0_0_0_1px_rgb(255_196_90/0.28)]">
+                        {pb.notice}
+                      </p>
+                    )}
+                  </div>
+                </Fold>
+              </article>
+            ))}
         </div>
       )}
 
@@ -160,8 +176,8 @@ export function PlaybooksView({ playbooks }: { playbooks: PlaybookItem[] }) {
         }}
         title={
           editing === "new"
-            ? "Neue Vorlage anlegen"
-            : `Vorlage bearbeiten: ${editing?.name ?? ""}`
+            ? t("webIdeas.neueVorlageAnlegen")
+            : t("webIdeas.vorlageBearbeiten", { value: editing?.name ?? "" })
         }
         className="sm:w-[min(680px,calc(100vw-32px))]"
       >
@@ -183,12 +199,13 @@ function PlaybookEditor({
   initial: PlaybookItem | null;
   close: () => void;
 }) {
+  const t = useT();
   const me = useMe();
   const [name, setName] = useState(initial?.name ?? "");
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [whenToUse, setWhenToUse] = useState(initial?.whenToUse ?? "");
   const [hypothesisTemplate, setHypothesisTemplate] = useState(
-    initial?.hypothesisTemplate ?? "Mindestens X % von Y tun Z.",
+    initial?.hypothesisTemplate ?? t("webIdeas.mindestensXVonY"),
   );
   const [metric, setMetric] = useState(initial?.metric ?? "");
   const [defaultThreshold, setDefaultThreshold] = useState(
@@ -198,14 +215,14 @@ function PlaybookEditor({
     initial?.typicalDurationDays ?? 7,
   );
   const [durationLabel, setDurationLabel] = useState(
-    initial?.durationLabel ?? "7 Tage",
+    initial?.durationLabel ?? t("webIdeas.defaultTemplateDuration"),
   );
   const [notice, setNotice] = useState(initial?.notice ?? "");
   const [steps, setSteps] = useState<(StepDraft & { _id: string })[]>(() =>
     (
       initial?.steps ?? [
         {
-          title: "Erster Schritt",
+          title: t("webIdeas.ersterSchritt"),
           body: "",
           weight: "easy" as const,
           defaultAssignee: "agent" as const,
@@ -249,11 +266,12 @@ function PlaybookEditor({
             defaultThreshold: defaultThreshold.trim(),
             typicalDurationDays,
             durationLabel:
-              durationLabel.trim() || `${typicalDurationDays} Tage`,
+              durationLabel.trim() ||
+              t("webIdeas.templateDuration", { days: typicalDurationDays }),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },
-          "Vorlage gespeichert",
+          t("webIdeas.vorlageGespeichert"),
         );
       } else {
         const cleanSlug =
@@ -278,11 +296,12 @@ function PlaybookEditor({
             defaultThreshold: defaultThreshold.trim(),
             typicalDurationDays,
             durationLabel:
-              durationLabel.trim() || `${typicalDurationDays} Tage`,
+              durationLabel.trim() ||
+              t("webIdeas.templateDuration", { days: typicalDurationDays }),
             steps: cleanSteps,
             notice: notice.trim() || null,
           },
-          "Vorlage angelegt",
+          t("webIdeas.vorlageAngelegt"),
         );
       }
       close();
@@ -298,7 +317,7 @@ function PlaybookEditor({
       await run(
         "playbook.archive",
         { slug: initial.slug },
-        `Vorlage „${initial.name}“ archiviert`,
+        t("webIdeas.vorlageArchiviert", { name: initial.name }),
         true,
       );
       close();
@@ -318,7 +337,7 @@ function PlaybookEditor({
             htmlFor="pb-name"
             className="text-eyebrow font-medium text-text-3"
           >
-            Name
+            {t("settings.name")}
           </label>
           <Input
             id="pb-name"
@@ -333,13 +352,13 @@ function PlaybookEditor({
               htmlFor="pb-slug"
               className="text-eyebrow font-medium text-text-3"
             >
-              Slug (für CLI)
+              {t("webIdeas.slugFuerCli")}
             </label>
             <Input
               id="pb-slug"
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
-              placeholder="z. b. partner-check"
+              placeholder={t("webIdeas.zBPartnerCheck")}
             />
           </div>
         ) : (
@@ -348,7 +367,7 @@ function PlaybookEditor({
               htmlFor="pb-duration-label"
               className="text-eyebrow font-medium text-text-3"
             >
-              Dauer (Anzeige)
+              {t("webIdeas.dauerAnzeige")}
             </label>
             <Input
               id="pb-duration-label"
@@ -364,7 +383,7 @@ function PlaybookEditor({
           htmlFor="pb-when"
           className="text-eyebrow font-medium text-text-3"
         >
-          Wann sinnvoll?
+          {t("webIdeas.wannSinnvoll")}
         </label>
         <Textarea
           id="pb-when"
@@ -379,7 +398,7 @@ function PlaybookEditor({
           htmlFor="pb-hyp"
           className="text-eyebrow font-medium text-text-3"
         >
-          Hypothesen-Vorlage
+          {t("webIdeas.hypothesenVorlage")}
         </label>
         <Textarea
           id="pb-hyp"
@@ -395,7 +414,7 @@ function PlaybookEditor({
             htmlFor="pb-metric"
             className="text-eyebrow font-medium text-text-3"
           >
-            Messgröße
+            {t("webIdeas.messgroesse2")}
           </label>
           <Input
             id="pb-metric"
@@ -409,7 +428,7 @@ function PlaybookEditor({
             htmlFor="pb-threshold"
             className="text-eyebrow font-medium text-text-3"
           >
-            Standard-Schwelle
+            {t("webIdeas.standardSchwelle")}
           </label>
           <Input
             id="pb-threshold"
@@ -423,7 +442,7 @@ function PlaybookEditor({
             htmlFor="pb-days"
             className="text-eyebrow font-medium text-text-3"
           >
-            Tage
+            {t("webIdeas.tage")}
           </label>
           <Input
             id="pb-days"
@@ -443,20 +462,20 @@ function PlaybookEditor({
           htmlFor="pb-notice"
           className="text-eyebrow font-medium text-text-3"
         >
-          Hinweis (optional, z. B. rechtliche Hinweise)
+          {t("webIdeas.hinweisOptionalZB")}
         </label>
         <Textarea
           id="pb-notice"
           value={notice}
           onChange={(e) => setNotice(e.target.value)}
-          placeholder="Optionaler Hinweis auf der Vorlage"
+          placeholder={t("webIdeas.optionalerHinweisAufDer")}
         />
       </div>
 
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <span className="text-eyebrow font-medium text-text-3">
-            Schritte ({steps.length})
+            {t("webIdeas.schritte", { length: steps.length })}
           </span>
           <Button
             variant="ghost"
@@ -476,7 +495,7 @@ function PlaybookEditor({
               ])
             }
           >
-            Schritt hinzufügen
+            {t("webIdeas.schrittHinzufuegen")}
           </Button>
         </div>
         {steps.map((step, idx) => (
@@ -488,11 +507,11 @@ function PlaybookEditor({
               value={step.title}
               maxLength={inputLimit("title", me.kind)}
               onChange={(e) => updateStep(idx, { title: e.target.value })}
-              placeholder="Aufgabentitel"
+              placeholder={t("webIdeas.aufgabentitel")}
               className="h-9 text-meta"
             />
             <select
-              aria-label="Zuständigkeit"
+              aria-label={t("webIdeas.zustaendigkeit")}
               value={step.defaultAssignee}
               onChange={(e) =>
                 updateStep(idx, {
@@ -502,12 +521,12 @@ function PlaybookEditor({
               }
               className="well select-field h-9 rounded-control px-2.5 text-[12.5px] text-text outline-none"
             >
-              <option value="owner">Verantwortlich</option>
-              <option value="agent">Agent</option>
-              <option value="nobody">Offen</option>
+              <option value="owner">{t("webIdeas.verantwortlich")}</option>
+              <option value="agent">{t("labels.weightEasyHint")}</option>
+              <option value="nobody">{t("labels.statusTodo")}</option>
             </select>
             <select
-              aria-label="Gewicht"
+              aria-label={t("labels.fieldWeight")}
               value={step.weight}
               onChange={(e) =>
                 updateStep(idx, {
@@ -516,15 +535,15 @@ function PlaybookEditor({
               }
               className="well select-field h-9 rounded-control px-2.5 text-[12.5px] text-text outline-none"
             >
-              <option value="easy">Leicht (Agent)</option>
-              <option value="hard">Anspruchsvoll</option>
-              <option value="big">Groß</option>
+              <option value="easy">{t("webIdeas.leichtAgent")}</option>
+              <option value="hard">{t("webIdeas.anspruchsvoll")}</option>
+              <option value="big">{t("labels.weightBig")}</option>
             </select>
             <Input
               type="number"
               min={0}
               max={90}
-              aria-label="Tag-Offset"
+              aria-label={t("webIdeas.tagOffset")}
               value={step.dayOffset}
               onChange={(e) =>
                 updateStep(idx, { dayOffset: Number(e.target.value) || 0 })
@@ -533,7 +552,7 @@ function PlaybookEditor({
             />
             <button
               type="button"
-              aria-label="Schritt entfernen"
+              aria-label={t("webIdeas.schrittEntfernen")}
               onClick={() =>
                 setSteps((prev) => prev.filter((_, i) => i !== idx))
               }
@@ -549,16 +568,16 @@ function PlaybookEditor({
         <div>
           {initial && !initial.builtIn && (
             <Button variant="danger" size="sm" onClick={() => void archive()}>
-              Archivieren
+              {t("webIdeas.archivieren")}
             </Button>
           )}
         </div>
         <div className="flex items-center gap-2">
           <Button variant="ghost" onClick={close}>
-            Abbrechen
+            {t("webIdeas.abbrechen")}
           </Button>
           <Button type="submit" variant="primary" disabled={busy}>
-            Speichern
+            {t("settings.save")}
           </Button>
         </div>
       </div>

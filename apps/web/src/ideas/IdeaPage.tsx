@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe } from "../shell/data";
 import { PageColumn } from "../shell/PageHeader";
@@ -52,32 +53,40 @@ import { StartExperimentDialog } from "./StartExperimentDialog";
 const briefFields = [
   {
     key: "briefForWhom",
-    label: "Für wen?",
-    placeholder: "Konkrete Zielgruppe / Rolle",
+    label: "webIdeas.fuerWen",
+    placeholder: "webIdeas.konkreteZielgruppeRolle",
   },
   {
     key: "briefProblem",
-    label: "Welches Problem?",
-    placeholder: "Wiederkehrender Schmerz im Alltag",
+    label: "webIdeas.welchesProblem",
+    placeholder: "webIdeas.wiederkehrenderSchmerzImAlltag",
   },
   {
     key: "briefToday",
-    label: "Wie lösen sie es heute?",
-    placeholder: "Workaround, Excel, Agentur, Wettbewerber",
+    label: "webIdeas.wieLoesenSieEs",
+    placeholder: "webIdeas.workaroundExcelAgenturWettbewerber",
   },
   {
     key: "briefSolution",
-    label: "Unsere Lösung in einem Satz",
-    placeholder: "Was genau liefern wir?",
+    label: "webIdeas.unsereLoesungInEinem",
+    placeholder: "webIdeas.wasGenauLiefernWir",
   },
   {
     key: "briefWhyNow",
-    label: "Warum wir, warum jetzt?",
-    placeholder: "Unser Vorteil oder aktueller Auslöser",
+    label: "webIdeas.warumWirWarumJetzt",
+    placeholder: "webIdeas.unserVorteilOderAktueller",
   },
 ] as const;
 
+import { localizeIdeaRecommendation } from "./built-in-copy";
+
 export function IdeaPage({ idea }: { idea: IdeaDetail }) {
+  const language = useLanguage();
+  const t = useT();
+  const recommendation = localizeIdeaRecommendation(
+    idea.suggestedNextStep,
+    language,
+  );
   const me = useMe();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -179,7 +188,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     void run(
       "idea.update",
       { id: idea.num, title: cleanTitle, summary: cleanSummary },
-      "Gespeichert",
+      t("webIdeas.saved"),
       true,
     );
   };
@@ -195,7 +204,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         briefSolution: brief.briefSolution.trim() || null,
         briefWhyNow: brief.briefWhyNow.trim() || null,
       },
-      "Steckbrief gespeichert",
+      t("webIdeas.steckbriefGespeichert"),
       true,
     );
   };
@@ -206,7 +215,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     void run(
       "idea.update",
       { id: idea.num, notesMd: clean },
-      "Notizen gespeichert",
+      t("webIdeas.notizenGespeichert"),
       true,
     );
   };
@@ -235,7 +244,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         importance: newImp,
         uncertainty: newUnc,
       },
-      "Annahme hinzugefügt",
+      t("webIdeas.annahmeHinzugefuegt"),
       true,
     );
     setNewStatement("");
@@ -258,7 +267,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         assumption: evAssumption || null,
         experiment: evExperiment || null,
       },
-      `Beleg (${evidenceStrengthLabel[evStrength]}) festgehalten`,
+      t("webIdeas.belegFestgehalten", {
+        value: t(evidenceStrengthLabel[evStrength]),
+      }),
       true,
     );
     setEvText("");
@@ -283,7 +294,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
     .map((a) => ({
       id: a.id,
       label: a.statement,
-      sublabel: `${assumptionKindLabel[a.kind]} · ${assumptionStateLabel[a.state]}`,
+      sublabel: `${t(assumptionKindLabel[a.kind])} · ${t(assumptionStateLabel[a.state])}`,
       x: a.uncertainty === "hoch" ? 2 : 1,
       y: a.importance === "hoch" ? 2 : 1,
       tone: a.isRiskiest
@@ -317,7 +328,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               e.currentTarget.blur();
             }
           }}
-          aria-label="Ideentitel"
+          aria-label={t("errors.fieldIdeaTitle")}
           className="-mb-[3px] w-full pb-[3px] text-page font-semibold text-text [field-sizing:content] max-md:text-[42px] max-md:leading-[46px]"
         />
       </div>
@@ -327,7 +338,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           to="/ideen"
           className="text-meta font-medium text-text-2 transition-colors hover-fine:text-text"
         >
-          ← Ideen
+          {t("webIdeas.ideen")}
         </Link>
         <span className="text-text-3">/</span>
         <span className="font-mono text-meta text-text-2">
@@ -344,7 +355,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   : "default"
           }
         >
-          {stageLabel[idea.stage]}
+          {t(stageLabel[idea.stage])}
         </Chip>
         {idea.creatorKind === "agent" && (
           <Chip className="font-mono text-[12px]">
@@ -359,23 +370,23 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             className="inline-flex items-center gap-1.5 rounded-full bg-minze/12 px-2.5 py-1 text-[12.5px] font-medium text-minze shadow-[inset_0_0_0_1px_rgb(98_230_180/0.3)] hover-fine:bg-minze/20"
           >
             <IconLink size={12} />
-            Projekt: {idea.project.name}
+            {t("webIdeas.projekt")} {idea.project.name}
           </Link>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <select
-            aria-label="Verantwortlich"
+            aria-label={t("webIdeas.verantwortlich")}
             value={idea.owner ?? ""}
             onChange={(e) =>
               void run(
                 "idea.update",
                 { id: idea.num, owner: e.target.value || null },
-                "Verantwortliche Person geändert",
+                t("webIdeas.ownerChanged"),
               )
             }
             className="select-capsule h-8 text-[12.5px]"
           >
-            <option value="">Ohne Owner</option>
+            <option value="">{t("webIdeas.ohneOwner")}</option>
             {actors.humans.map((h) => (
               <option key={h.id} value={h.handle}>
                 {h.name}
@@ -412,8 +423,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           maxLength={inputLimit("ideaShort", me.kind)}
           onChange={(e) => setSummary(e.target.value)}
           onBlur={saveTitleSummary}
-          placeholder="Kurzbeschreibung: Wer hat welches Problem? (1–2 Sätze)"
-          aria-label="Kurzbeschreibung"
+          placeholder={t("webIdeas.kurzbeschreibungWerHatWelches")}
+          aria-label={t("errors.fieldIdeaSummary")}
           className="text-lede text-text-2"
         />
       </div>
@@ -436,14 +447,15 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             <div className="flex flex-col gap-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-title font-semibold text-text">
-                  Entschieden: {stageLabel[idea.stage]}
+                  {t("webIdeas.entschieden")} {t(stageLabel[idea.stage])}
                 </span>
                 {idea.decisionReason && (
-                  <Chip>{decisionReasonLabel[idea.decisionReason]}</Chip>
+                  <Chip>{t(decisionReasonLabel[idea.decisionReason])}</Chip>
                 )}
                 {idea.decidedAt && (
                   <span className="text-meta text-text-3">
-                    am {formatShortDate(idea.decidedAt)}
+                    {t("webIdeas.am")}{" "}
+                    {formatShortDate(idea.decidedAt, language)}
                     {idea.decidedByHandle ? ` · @${idea.decidedByHandle}` : ""}
                   </span>
                 )}
@@ -451,7 +463,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               {idea.decisionFailedAssumption && (
                 <p className="text-meta text-text-2">
                   <strong className="font-medium text-text">
-                    Gescheiterte Annahme / Zahlen:{" "}
+                    {t("webIdeas.gescheiterteAnnahmeZahlen")}{" "}
                   </strong>
                   {idea.decisionFailedAssumption}
                 </p>
@@ -459,16 +471,21 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               {idea.decisionLearning && (
                 <p className="text-body text-text">
                   <strong className="font-medium text-text-2">
-                    Erkenntnis:{" "}
+                    {t("webIdeas.erkenntnis")}{" "}
                   </strong>
                   {idea.decisionLearning}
                 </p>
               )}
               {idea.revisitTrigger && (
                 <p className="text-meta text-bernstein">
-                  Wieder ansehen, wenn: {idea.revisitTrigger}
+                  {t("webIdeas.wiederAnsehenWenn")} {idea.revisitTrigger}
                   {idea.revisitOn
-                    ? ` (Wiedervorlage ${formatShortDate(idea.revisitOn)})`
+                    ? t("webIdeas.wiedervorlage", {
+                        formatShortDate: formatShortDate(
+                          idea.revisitOn,
+                          language,
+                        ),
+                      })
                     : ""}
                 </p>
               )}
@@ -480,7 +497,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   size="sm"
                   onClick={() => setDecisionOpen("bauen")}
                 >
-                  Als Projekt starten
+                  {t("webIdeas.alsProjektStarten")}
                 </Button>
               )}
               <Button
@@ -490,12 +507,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   void run(
                     "idea.reopen",
                     { id: idea.num },
-                    `${ideaId(idea.num)} wieder geöffnet`,
+                    t("webIdeas.reopened", { idea: ideaId(idea.num) }),
                     true,
                   )
                 }
               >
-                Wieder öffnen
+                {t("webIdeas.wiederOeffnen")}
               </Button>
             </div>
           </div>
@@ -512,7 +529,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   void run(
                     "idea.stage",
                     { id: idea.num, stage: st },
-                    `Phase: ${stageLabel[st]}`,
+                    `Phase: ${t(stageLabel[st])}`,
                     true,
                   )
                 }
@@ -523,7 +540,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     : "bg-fill-1 text-text-2 hover-fine:bg-fill-2 hover-fine:text-text",
                 )}
               >
-                {stageLabel[st]}
+                {t(stageLabel[st])}
               </button>
             ))}
           </div>
@@ -533,26 +550,26 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               size="sm"
               onClick={() => setDecisionOpen("bauen")}
             >
-              Als Projekt starten
+              {t("webIdeas.alsProjektStarten")}
             </Button>
             <Menu
-              label="Anders entscheiden"
+              label={t("webIdeas.andersEntscheiden")}
               trigger={
                 <Button
                   variant="ghost"
                   size="sm"
                   square
-                  aria-label="Anders entscheiden"
+                  aria-label={t("webIdeas.andersEntscheiden")}
                   icon={<IconMore size={14} />}
                 />
               }
               items={[
                 {
-                  label: "Parken …",
+                  label: t("webIdeas.parken"),
                   onSelect: () => setDecisionOpen("geparkt"),
                 },
                 {
-                  label: "Verwerfen …",
+                  label: t("webIdeas.verwerfen"),
                   tone: "danger",
                   onSelect: () => setDecisionOpen("verworfen"),
                 },
@@ -576,21 +593,26 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
-                  {riskiest ? "Riskanteste Annahme" : "Nächster Schritt"}
+                  {riskiest
+                    ? t("webIdeas.riskantesteAnnahme")
+                    : t("webIdeas.naechsterSchritt")}
                 </span>
                 {riskiest && (
                   <Chip tone="danger" className="h-5 px-2 text-[11px]">
-                    {assumptionKindLabel[riskiest.kind]}
+                    {t(assumptionKindLabel[riskiest.kind])}
                   </Chip>
                 )}
               </div>
               <p className="mt-1 text-title font-semibold text-text">
-                {riskiest ? riskiest.statement : idea.suggestedNextStep.label}
+                {riskiest ? riskiest.statement : recommendation.label}
               </p>
               <p className="mt-0.5 text-meta text-text-2">
                 {riskiest
-                  ? `Empfohlener Schritt: ${idea.suggestedNextStep.label} — ${idea.suggestedNextStep.reason}`
-                  : idea.suggestedNextStep.reason}
+                  ? t("webIdeas.empfohlenerSchritt", {
+                      label: recommendation.label,
+                      reason: recommendation.reason,
+                    })
+                  : recommendation.reason}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -604,7 +626,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       variant="primary"
                       onClick={() => setConcludingExp(runningExp)}
                     >
-                      Experiment auswerten
+                      {t("webIdeas.experimentAuswerten")}
                     </Button>
                   );
                 }
@@ -619,11 +641,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     }
                   >
                     {idea.suggestedNextStep.playbook
-                      ? idea.suggestedNextStep.label.replace(
-                          /( starten)?$/,
-                          " starten",
-                        )
-                      : "Experiment starten"}
+                      ? language === "de"
+                        ? recommendation.label.replace(
+                            /( starten)?$/,
+                            " starten",
+                          )
+                        : t("webIdeas.experimentStarten")
+                      : t("webIdeas.experimentStarten")}
                   </Button>
                 );
               })()}
@@ -639,13 +663,17 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           {/* Brief (Steckbrief) */}
           <section className="glass-tile rounded-[20px] p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-title font-semibold text-text">Steckbrief</h2>
+              <h2 className="text-title font-semibold text-text">
+                {t("webIdeas.steckbrief")}
+              </h2>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => setBriefOpen((v) => !v)}
               >
-                {briefOpen ? "Einklappen" : "Ausfüllen"}
+                {briefOpen
+                  ? t("webIdeas.einklappen")
+                  : t("webIdeas.ausfuellen")}
               </Button>
             </div>
             {briefOpen ? (
@@ -656,13 +684,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       htmlFor={`idea-${field.key}`}
                       className="text-eyebrow font-medium text-text-3"
                     >
-                      {field.label}
+                      {t(field.label)}
                     </label>
                     <Textarea
                       id={`idea-${field.key}`}
                       value={brief[field.key]}
                       maxLength={inputLimit("ideaShort", me.kind)}
-                      placeholder={field.placeholder}
+                      placeholder={t(field.placeholder)}
                       onChange={(e) =>
                         setBrief((prev) => ({
                           ...prev,
@@ -677,14 +705,16 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               </div>
             ) : (
               <p className="mt-1.5 text-meta text-text-3">
-                Optional: Für wen, welches Problem, heutiger Workaround, Lösung
-                und Warum jetzt.
+                {t("webIdeas.optionalFuerWenWelches")}
               </p>
             )}
           </section>
 
           {/* Assumptions (Annahmen) + reusable ScatterMatrix */}
-          <FoldCard title="Annahmen" count={idea.assumptions.length}>
+          <FoldCard
+            title={t("webIdeas.annahmen")}
+            count={idea.assumptions.length}
+          >
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="segmented h-8">
                 <button
@@ -693,7 +723,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   onClick={() => setAssumptionMode("list")}
                   className="segment px-3 text-[12.5px]"
                 >
-                  Liste
+                  {t("webIdeas.liste")}
                 </button>
                 <button
                   type="button"
@@ -701,7 +731,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   onClick={() => setAssumptionMode("matrix")}
                   className="segment px-3 text-[12.5px]"
                 >
-                  Matrix
+                  {t("webIdeas.matrix")}
                 </button>
               </div>
             </div>
@@ -710,7 +740,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               <div className="mb-4">
                 {assumptionPoints.length === 0 ? (
                   <p className="py-6 text-center text-meta text-text-3">
-                    Keine offenen Annahmen für die Matrix.
+                    {t("webIdeas.keineOffenenAnnahmenFuer")}
                   </p>
                 ) : (
                   <ScatterMatrix
@@ -721,20 +751,20 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     minY={1}
                     maxY={2}
                     xAxis={{
-                      label: "Unsicherheit",
-                      low: "Niedrig",
-                      high: "Hoch",
+                      label: t("webIdeas.unsicherheit"),
+                      low: t("labels.priorityLow"),
+                      high: t("labels.priorityHigh"),
                     }}
                     yAxis={{
-                      label: "Wichtigkeit",
-                      low: "Niedrig",
-                      high: "Hoch",
+                      label: t("webIdeas.wichtigkeit"),
+                      low: t("labels.priorityLow"),
+                      high: t("labels.priorityHigh"),
                     }}
                     quadrants={{
-                      topLeft: "Wichtig · sicher",
-                      topRight: "Riskanteste · zuerst testen",
-                      bottomLeft: "Später",
-                      bottomRight: "Beobachten",
+                      topLeft: t("webIdeas.importantCertain"),
+                      topRight: t("webIdeas.testFirst"),
+                      bottomLeft: t("webIdeas.later"),
+                      bottomRight: t("webIdeas.watch"),
                       highlight: "topRight",
                     }}
                     onMove={(id, x, y) => {
@@ -745,7 +775,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           uncertainty: x >= 2 ? "hoch" : "niedrig",
                           importance: y >= 2 ? "hoch" : "niedrig",
                         },
-                        "Annahme neu eingeordnet",
+                        t("webIdeas.assumptionMoved"),
                       );
                     }}
                   />
@@ -753,8 +783,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               </div>
             ) : idea.assumptions.length === 0 ? (
               <p className="mb-4 text-meta text-text-3">
-                Noch keine Annahmen festgehalten. Was muss wahr sein, damit
-                diese Idee funktioniert?
+                {t("webIdeas.nochKeineAnnahmenFestgehalten")}
               </p>
             ) : (
               <ul className="mb-4 flex flex-col gap-2">
@@ -779,7 +808,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         {a.statement}
                       </p>
                       <select
-                        aria-label="Status der Annahme"
+                        aria-label={t("webIdeas.statusDerAnnahme")}
                         value={a.state}
                         onChange={(e) =>
                           void run("assumption.update", {
@@ -798,28 +827,32 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           ] as const
                         ).map((st) => (
                           <option key={st} value={st}>
-                            {assumptionStateLabel[st]}
+                            {t(assumptionStateLabel[st])}
                           </option>
                         ))}
                       </select>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 pl-1 text-[12px] text-text-3">
-                      <span>{assumptionKindLabel[a.kind]}</span>
-                      <span>· Wichtigkeit {a.importance}</span>
-                      <span>· Unsicherheit {a.uncertainty}</span>
+                      <span>{t(assumptionKindLabel[a.kind])}</span>
+                      <span>
+                        {t("webIdeas.wichtigkeit2")} {a.importance}
+                      </span>
+                      <span>
+                        {t("webIdeas.unsicherheit2")} {a.uncertainty}
+                      </span>
                       {a.isRiskiest && (
                         <Chip tone="danger" className="h-5 px-2 text-[11px]">
-                          Riskanteste
+                          {t("webIdeas.riskanteste")}
                         </Chip>
                       )}
                       <button
                         type="button"
-                        aria-label="Annahme entfernen"
+                        aria-label={t("webIdeas.annahmeEntfernen")}
                         onClick={() =>
                           void run(
                             "assumption.remove",
                             { id: a.id },
-                            "Annahme entfernt",
+                            t("webIdeas.assumptionRemoved"),
                             true,
                           )
                         }
@@ -841,37 +874,43 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               <Input
                 value={newStatement}
                 onChange={(e) => setNewStatement(e.target.value)}
-                placeholder="Neue Annahme: Was muss wahr sein?"
+                placeholder={t("webIdeas.neueAnnahmeWasMuss")}
                 className="h-10 text-meta"
               />
               <div className="flex flex-wrap items-center gap-2">
                 <select
-                  aria-label="Art der Annahme"
+                  aria-label={t("webIdeas.artDerAnnahme")}
                   value={newKind}
                   onChange={(e) => setNewKind(e.target.value as AssumptionKind)}
                   className="select-capsule h-8 text-[12.5px]"
                 >
-                  <option value="wollen">Wollen sie es?</option>
-                  <option value="zahlen">Zahlt es sich aus?</option>
-                  <option value="bauen">Können wir es bauen?</option>
+                  <option value="wollen">{t("webIdeas.wollenSieEs")}</option>
+                  <option value="zahlen">{t("webIdeas.zahltEsSichAus")}</option>
+                  <option value="bauen">
+                    {t("webIdeas.koennenWirEsBauen")}
+                  </option>
                 </select>
                 <select
-                  aria-label="Wichtigkeit"
+                  aria-label={t("webIdeas.wichtigkeit")}
                   value={newImp}
                   onChange={(e) => setNewImp(e.target.value as AssumptionLevel)}
                   className="select-capsule h-8 text-[12.5px]"
                 >
-                  <option value="hoch">Wichtigkeit hoch</option>
-                  <option value="niedrig">Wichtigkeit niedrig</option>
+                  <option value="hoch">{t("webIdeas.wichtigkeitHoch")}</option>
+                  <option value="niedrig">
+                    {t("webIdeas.wichtigkeitNiedrig")}
+                  </option>
                 </select>
                 <select
-                  aria-label="Unsicherheit"
+                  aria-label={t("webIdeas.unsicherheit")}
                   value={newUnc}
                   onChange={(e) => setNewUnc(e.target.value as AssumptionLevel)}
                   className="select-capsule h-8 text-[12.5px]"
                 >
-                  <option value="hoch">Unsicherheit hoch</option>
-                  <option value="niedrig">Unsicherheit niedrig</option>
+                  <option value="hoch">{t("webIdeas.unsicherheitHoch")}</option>
+                  <option value="niedrig">
+                    {t("webIdeas.unsicherheitNiedrig")}
+                  </option>
                 </select>
                 <Button
                   type="submit"
@@ -880,14 +919,17 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   disabled={!newStatement.trim()}
                   className="ml-auto"
                 >
-                  Hinzufügen
+                  {t("webIdeas.hinzufuegen")}
                 </Button>
               </div>
             </form>
           </FoldCard>
 
           {/* Experiments */}
-          <FoldCard title="Experimente" count={idea.experiments.length}>
+          <FoldCard
+            title={t("webIdeas.experimente")}
+            count={idea.experiments.length}
+          >
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <Button
                 variant="secondary"
@@ -895,14 +937,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 icon={<IconPlus size={13} />}
                 onClick={() => setStartExpOpen({ open: true })}
               >
-                Aus Vorlage starten
+                {t("webIdeas.ausVorlageStarten")}
               </Button>
             </div>
 
             {idea.experiments.length === 0 ? (
               <p className="text-meta text-text-3">
-                Noch kein Experiment gelaufen. Starte in zwei Klicks einen Test
-                aus einer Vorlage.
+                {t("webIdeas.nochKeinExperimentGelaufen")}
               </p>
             ) : (
               <div className="flex flex-col gap-3">
@@ -937,7 +978,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                                 tone={exp.isOverdue ? "danger" : "default"}
                                 className="h-5 px-2 text-[11px]"
                               >
-                                {exp.isOverdue ? "Überfällig" : "Läuft"}
+                                {exp.isOverdue
+                                  ? t("webIdeas.ueberfaellig2")
+                                  : t("webIdeas.laeuft")}
                               </Chip>
                             ) : exp.outcome ? (
                               <Chip
@@ -950,14 +993,14 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                                 }
                                 className="h-5 px-2 text-[11px]"
                               >
-                                {outcomeLabel[exp.outcome]}
+                                {t(outcomeLabel[exp.outcome])}
                               </Chip>
                             ) : (
                               <Chip
                                 tone="draft"
                                 className="h-5 px-2 text-[11px]"
                               >
-                                Entwurf
+                                {t("labels.statusDraft")}
                               </Chip>
                             )}
                           </div>
@@ -971,22 +1014,26 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                             size="sm"
                             onClick={() => setConcludingExp(exp)}
                           >
-                            Auswerten
+                            {t("webIdeas.auswerten")}
                           </Button>
                         )}
                       </div>
 
                       <div className="pl-1 text-[12.5px] text-text-3">
-                        <span>Schwelle: {exp.threshold}</span>
+                        <span>
+                          {t("webIdeas.schwelle")} {exp.threshold}
+                        </span>
                         {thresholdChanged && (
                           <span className="ml-2 text-bernstein">
-                            (nach Start geändert · Start: {exp.initialThreshold}
-                            )
+                            {t("webIdeas.nachStartGeaendertStart", {
+                              initialThreshold: exp.initialThreshold ?? "",
+                            })}
                           </span>
                         )}
                         {exp.dueOn && (
                           <span className="ml-2">
-                            · bis {formatShortDate(exp.dueOn)}
+                            {t("webIdeas.bis2")}{" "}
+                            {formatShortDate(exp.dueOn, language)}
                           </span>
                         )}
                       </div>
@@ -994,7 +1041,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       {exp.result && (
                         <div className="rounded-[10px] bg-fill-1 px-3 py-2 text-meta">
                           <p className="font-medium text-text">
-                            Ergebnis: {exp.result}
+                            {t("webIdeas.ergebnis")} {exp.result}
                           </p>
                           {exp.learning && (
                             <p className="mt-0.5 text-text-2">{exp.learning}</p>
@@ -1007,7 +1054,10 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           className="text-meta underline"
                           href="#ideen-aufgaben"
                         >
-                          {exp.tasksDone} von {exp.tasksTotal} Aufgaben erledigt
+                          {t("webIdeas.vonAufgabenErledigt", {
+                            tasksDone: exp.tasksDone,
+                            tasksTotal: exp.tasksTotal,
+                          })}
                         </a>
                       )}
                     </div>
@@ -1018,15 +1068,21 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           </FoldCard>
 
           {/* Evidence (Belege) */}
-          <FoldCard title="Belege" count={idea.evidence.length}>
+          <FoldCard title={t("webIdeas.belege")} count={idea.evidence.length}>
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <Chip
                   tone={idea.evidenceSummary.einsatz > 0 ? "ok" : "default"}
                 >
-                  {idea.evidenceSummary.einsatz} Einsatz
+                  {t("webIdeas.einsatz", {
+                    einsatz: idea.evidenceSummary.einsatz,
+                  })}
                 </Chip>
-                <Chip tone="draft">{idea.evidenceSummary.meinung} Meinung</Chip>
+                <Chip tone="draft">
+                  {t("webIdeas.meinung3", {
+                    meinung: idea.evidenceSummary.meinung,
+                  })}
+                </Chip>
               </div>
               <Button
                 variant="secondary"
@@ -1034,7 +1090,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 icon={<IconPlus size={13} />}
                 onClick={() => setShowEvidenceForm((v) => !v)}
               >
-                Beleg hinzufügen
+                {t("webIdeas.belegHinzufuegen")}
               </Button>
             </div>
 
@@ -1051,7 +1107,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       onClick={() => setEvStrength("einsatz")}
                       className="segment px-3 text-[12.5px]"
                     >
-                      Einsatz (stark)
+                      {t("webIdeas.einsatzStark")}
                     </button>
                     <button
                       type="button"
@@ -1059,23 +1115,25 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       onClick={() => setEvStrength("meinung")}
                       className="segment px-3 text-[12.5px]"
                     >
-                      Meinung (schwach)
+                      {t("webIdeas.meinungSchwach")}
                     </button>
                   </div>
                   <select
-                    aria-label="Urteil"
+                    aria-label={t("webIdeas.urteil")}
                     value={evVerdict}
                     onChange={(e) =>
                       setEvVerdict(e.target.value as EvidenceVerdict)
                     }
                     className="select-capsule h-8 text-[12.5px]"
                   >
-                    <option value="stuetzt">Stützt</option>
-                    <option value="widerspricht">Widerspricht</option>
-                    <option value="neutral">Neutral</option>
+                    <option value="stuetzt">{t("webIdeas.stuetzt")}</option>
+                    <option value="widerspricht">
+                      {t("webIdeas.widerspricht")}
+                    </option>
+                    <option value="neutral">{t("webIdeas.neutral")}</option>
                   </select>
                   <select
-                    aria-label="Art"
+                    aria-label={t("webIdeas.art")}
                     value={evKind}
                     onChange={(e) => setEvKind(e.target.value as EvidenceKind)}
                     className="select-capsule h-8 text-[12.5px]"
@@ -1091,7 +1149,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       ] as const
                     ).map((k) => (
                       <option key={k} value={k}>
-                        {evidenceKindLabel[k]}
+                        {t(evidenceKindLabel[k])}
                       </option>
                     ))}
                   </select>
@@ -1102,8 +1160,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   onChange={(e) => setEvText(e.target.value)}
                   placeholder={
                     evStrength === "einsatz"
-                      ? "Was genau wurde eingesetzt? (Geld, Terminzeit, Intro, echte Daten)"
-                      : "Was wurde gesagt oder beobachtet?"
+                      ? t("webIdeas.wasGenauWurdeEingesetzt")
+                      : t("webIdeas.wasWurdeGesagtOder")
                   }
                   required
                   className="min-h-[60px] text-meta"
@@ -1113,19 +1171,19 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   <Input
                     value={evSource}
                     onChange={(e) => setEvSource(e.target.value)}
-                    placeholder="Von wem? (optional)"
+                    placeholder={t("webIdeas.vonWemOptional")}
                     className="h-9 text-meta"
                   />
                   <Input
                     value={evValue}
                     onChange={(e) => setEvValue(e.target.value)}
-                    placeholder="Zahl / Betrag (optional)"
+                    placeholder={t("webIdeas.zahlBetragOptional")}
                     className="h-9 text-meta"
                   />
                   <Input
                     value={evLink}
                     onChange={(e) => setEvLink(e.target.value)}
-                    placeholder="Link (optional)"
+                    placeholder={t("webIdeas.linkOptional")}
                     className="h-9 text-meta"
                   />
                 </div>
@@ -1134,12 +1192,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                   idea.experiments.length > 0) && (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <select
-                      aria-label="Annahme zuordnen"
+                      aria-label={t("webIdeas.annahmeZuordnen")}
                       value={evAssumption}
                       onChange={(e) => setEvAssumption(e.target.value)}
                       className="well select-field h-9 rounded-control px-3 text-[12.5px] text-text outline-none"
                     >
-                      <option value="">Ohne Annahme</option>
+                      <option value="">{t("webIdeas.ohneAnnahme")}</option>
                       {idea.assumptions.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.statement.slice(0, 60)}
@@ -1147,12 +1205,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                       ))}
                     </select>
                     <select
-                      aria-label="Experiment zuordnen"
+                      aria-label={t("webIdeas.experimentZuordnen")}
                       value={evExperiment}
                       onChange={(e) => setEvExperiment(e.target.value)}
                       className="well select-field h-9 rounded-control px-3 text-[12.5px] text-text outline-none"
                     >
-                      <option value="">Ohne Experiment</option>
+                      <option value="">{t("webIdeas.ohneExperiment")}</option>
                       {idea.experiments.map((exp) => (
                         <option key={exp.id} value={exp.id}>
                           {exp.title}
@@ -1168,10 +1226,10 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     size="sm"
                     onClick={() => setShowEvidenceForm(false)}
                   >
-                    Abbrechen
+                    {t("webIdeas.abbrechen")}
                   </Button>
                   <Button type="submit" variant="primary" size="sm">
-                    Beleg speichern
+                    {t("webIdeas.belegSpeichern")}
                   </Button>
                 </div>
               </form>
@@ -1179,8 +1237,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
             {idea.evidence.length === 0 ? (
               <p className="text-meta text-text-3">
-                Noch keine Belege. Nur echter Einsatz (Geld, Termin, Intro,
-                Daten) zählt stark – höfliches Lob bleibt Meinung.
+                {t("webIdeas.nochKeineBelegeNur")}
               </p>
             ) : (
               <ul className="flex flex-col gap-2.5">
@@ -1202,7 +1259,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           tone={strong ? "ok" : "draft"}
                           className="h-5 px-2 text-[11px]"
                         >
-                          {evidenceStrengthLabel[ev.strength]}
+                          {t(evidenceStrengthLabel[ev.strength])}
                         </Chip>
                         <Chip
                           tone={
@@ -1214,10 +1271,10 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                           }
                           className="h-5 px-2 text-[11px]"
                         >
-                          {evidenceVerdictLabel[ev.verdict]}
+                          {t(evidenceVerdictLabel[ev.verdict])}
                         </Chip>
                         <span className="text-[12px] text-text-3">
-                          {evidenceKindLabel[ev.kind]}
+                          {t(evidenceKindLabel[ev.kind])}
                         </span>
                         {ev.value && (
                           <span className="font-mono text-[12px] font-semibold text-text">
@@ -1231,15 +1288,17 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                               {ev.creator}
                             </span>
                           )}
-                          <span>{formatShortDate(ev.occurredOn)}</span>
+                          <span>
+                            {formatShortDate(ev.occurredOn, language)}
+                          </span>
                           <button
                             type="button"
-                            aria-label="Beleg entfernen"
+                            aria-label={t("webIdeas.belegEntfernen")}
                             onClick={() =>
                               void run(
                                 "evidence.remove",
                                 { id: ev.id },
-                                "Beleg entfernt",
+                                t("webIdeas.evidenceRemoved"),
                                 true,
                               )
                             }
@@ -1262,11 +1321,13 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         ev.assumptionStatement) && (
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-text-3">
                           {ev.sourceLabel && (
-                            <span>Quelle: {ev.sourceLabel}</span>
+                            <span>
+                              {t("webIdeas.quelle")} {ev.sourceLabel}
+                            </span>
                           )}
                           {ev.assumptionStatement && (
                             <span className="truncate">
-                              Annahme: {ev.assumptionStatement}
+                              {t("webIdeas.annahme")} {ev.assumptionStatement}
                             </span>
                           )}
                           {ev.link && (
@@ -1276,7 +1337,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                               rel="noreferrer"
                               className="text-strom hover-fine:underline"
                             >
-                              Link öffnen ↗
+                              {t("webIdeas.linkOeffnen")}
                             </a>
                           )}
                         </div>
@@ -1289,12 +1350,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
           </FoldCard>
 
           {/* Notes + Comments & Suggestions */}
-          <FoldCard title="Notizen & Diskussion">
+          <FoldCard title={t("webIdeas.notizenDiskussion")}>
             <Textarea
               value={notesMd}
               onChange={(e) => setNotesMd(e.target.value)}
               onBlur={saveNotes}
-              placeholder="Markdown-Notizen, Links, offene Fragen …"
+              placeholder={t("webIdeas.markdownNotizenLinksOffene")}
               className="mb-5 min-h-[78px] text-meta"
             />
 
@@ -1334,11 +1395,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                         </span>
                         {isSuggestion && (
                           <Chip tone="draft" className="h-5 px-2 text-[11px]">
-                            Vorschlag
+                            {t("webIdeas.vorschlag")}
                           </Chip>
                         )}
                         <span className="ml-auto text-[11.5px] text-text-3">
-                          {formatShortDate(c.createdAt)}
+                          {formatShortDate(c.createdAt, language)}
                         </span>
                       </div>
                       <p className="whitespace-pre-line text-text-2">
@@ -1353,12 +1414,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                               void run(
                                 "idea.suggestion.apply",
                                 { id: c.id },
-                                "Vorschlag übernommen",
+                                t("webIdeas.proposalAccepted"),
                                 true,
                               )
                             }
                           >
-                            Übernehmen
+                            {t("webIdeas.uebernehmen")}
                           </Button>
                           <Button
                             size="sm"
@@ -1367,11 +1428,11 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                               void run(
                                 "idea.suggestion.dismiss",
                                 { id: c.id },
-                                "Vorschlag verworfen",
+                                t("webIdeas.proposalDismissed"),
                               )
                             }
                           >
-                            Verwerfen
+                            {t("webIdeas.verwerfen2")}
                           </Button>
                         </div>
                       )}
@@ -1385,7 +1446,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               <Input
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Kommentar schreiben …"
+                placeholder={t("webIdeas.kommentarSchreiben")}
                 className="h-10 flex-1 text-meta"
               />
               <Button
@@ -1395,7 +1456,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 className="h-10"
                 disabled={!commentText.trim()}
               >
-                Senden
+                {t("webIdeas.senden")}
               </Button>
             </form>
           </FoldCard>
@@ -1405,7 +1466,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
 
         {/* The verdict in words; the scorecard folded under it */}
         <section className="glass-tile order-1 flex flex-col gap-1 rounded-[20px] p-4 sm:p-5 lg:col-start-2 lg:row-start-1">
-          <h2 className="text-title font-semibold text-text">Urteil</h2>
+          <h2 className="text-title font-semibold text-text">
+            {t("webIdeas.urteil")}
+          </h2>
           <div
             className={cx(
               "mt-1 rounded-card p-3 text-meta",
@@ -1415,12 +1478,14 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             )}
           >
             <p className="font-medium text-text">
-              {verdict(idea.evidenceSummary).headline}
+              {verdict(idea.evidenceSummary, language).headline}
             </p>
-            <p className="mt-0.5">{verdict(idea.evidenceSummary).detail}</p>
+            <p className="mt-0.5">
+              {verdict(idea.evidenceSummary, language).detail}
+            </p>
             {highConfidenceWithoutProof && (
               <p className="mt-1 text-bernstein">
-                Hohe gefühlte Sicherheit, aber noch kein Einsatz-Beleg.
+                {t("webIdeas.hoheGefuehlteSicherheitAber")}
               </p>
             )}
           </div>
@@ -1428,10 +1493,12 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             className="mt-2"
             summary={
               <>
-                Bewerten
+                {t("webIdeas.bewerten")}
                 <span className="text-text-3">
                   {idea.ratings.count}{" "}
-                  {idea.ratings.count === 1 ? "Stimme" : "Stimmen"}
+                  {idea.ratings.count === 1
+                    ? t("webIdeas.stimme")
+                    : t("webIdeas.stimmen")}
                 </span>
               </>
             }
@@ -1439,11 +1506,15 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             <div className="flex flex-col gap-3.5 pt-1">
               {(
                 [
-                  ["wert", "Wert", idea.ratings.averages.wert],
-                  ["aufwand", "Aufwand", idea.ratings.averages.aufwand],
+                  ["wert", t("webIdeas.wert"), idea.ratings.averages.wert],
+                  [
+                    "aufwand",
+                    t("webIdeas.aufwand"),
+                    idea.ratings.averages.aufwand,
+                  ],
                   [
                     "sicherheit",
-                    "Sicherheit",
+                    t("webIdeas.confidence"),
                     idea.ratings.averages.sicherheit,
                   ],
                 ] as const
@@ -1489,7 +1560,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         >
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-title font-semibold text-text">
-              Aufgaben ({idea.tasks.length})
+              {t("webIdeas.aufgaben2", { length: idea.tasks.length })}
             </h2>
             <Button
               variant="secondary"
@@ -1498,17 +1569,16 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                 void run(
                   "idea.promote",
                   { id: idea.num, to: "task" },
-                  `Aufgabe aus ${ideaId(idea.num)} angelegt`,
+                  t("webIdeas.taskCreated", { idea: ideaId(idea.num) }),
                 )
               }
             >
-              Aufgabe daraus machen
+              {t("webIdeas.aufgabeDarausMachen")}
             </Button>
           </div>
           {idea.tasks.length === 0 ? (
             <p className="text-meta text-text-3">
-              Noch keine Aufgaben verknüpft. Experimente legen ihre Schritte
-              automatisch hier an.
+              {t("webIdeas.nochKeineAufgabenVerknuepft")}
             </p>
           ) : (
             <ul className="flex flex-col gap-1.5">
@@ -1542,7 +1612,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
         {idea.sourceQuote && (
           <section className="glass-tile order-4 rounded-[18px] p-4 text-meta lg:col-start-2">
             <p className="mb-1 text-eyebrow font-medium text-text-3">
-              Aus einem Transkript
+              {t("webIdeas.ausEinemTranskript")}
             </p>
             <blockquote className="border-l-2 border-line-strong pl-3 italic text-text-2">
               „{idea.sourceQuote}“

@@ -5,6 +5,7 @@ import {
 } from "@atlaskit/pragmatic-drag-and-drop/element/adapter";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { type PlainKey, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
@@ -19,11 +20,11 @@ import { useIdeaMutations } from "./queries";
 const columns = ["funke", "auswahl", "validierung", "entschieden"] as const;
 type PipelineColumn = (typeof columns)[number];
 
-const columnLabel: Record<PipelineColumn, string> = {
-  funke: "Funke",
-  auswahl: "Auswahl",
-  validierung: "Validierung",
-  entschieden: "Entschieden",
+const columnLabel: Record<PipelineColumn, PlainKey> = {
+  funke: "webIdeas.spark",
+  auswahl: "webIdeas.shortlist",
+  validierung: "webIdeas.validation",
+  entschieden: "webIdeas.decided",
 };
 
 const isColumn = (value: unknown): value is PipelineColumn =>
@@ -42,6 +43,7 @@ export function PipelineView({
   ideas: IdeaListItem[];
   onNewIdea: () => void;
 }) {
+  const t = useT();
   const { run } = useIdeaMutations();
   const navigate = useNavigate();
   const [selectedNum, setSelectedNum] = useState<number | null>(null);
@@ -71,7 +73,10 @@ export function PipelineView({
       void run(
         "idea.reopen",
         { id: item.num, stage: target },
-        `${ideaId(item.num)} wieder geöffnet (${columnLabel[target]})`,
+        t("webIdeas.reopenedAtStage", {
+          idea: ideaId(item.num),
+          stage: t(columnLabel[target]),
+        }),
         true,
       );
       return;
@@ -79,7 +84,7 @@ export function PipelineView({
     void run(
       "idea.stage",
       { id: item.num, stage: target },
-      `${ideaId(item.num)} nach „${columnLabel[target]}“ verschoben`,
+      `${ideaId(item.num)} nach „${t(columnLabel[target])}“ verschoben`,
       true,
     );
   };
@@ -173,12 +178,11 @@ export function PipelineView({
       <EmptyState
         action={
           <Button variant="primary" onClick={onNewIdea}>
-            Erste Idee festhalten
+            {t("webIdeas.ersteIdeeFesthalten")}
           </Button>
         }
       >
-        Hier wandern Ideen von Funke über Auswahl und Validierung bis zur
-        Entscheidung.
+        {t("webIdeas.hierWandernIdeenVon")}
       </EmptyState>
     );
   }
@@ -194,10 +198,11 @@ export function PipelineView({
             className="edge-bernstein absolute top-2.5 bottom-2.5 left-0 w-[3px] rounded-full"
           />
           <span className="pl-1.5">
-            Gerade{" "}
-            <strong className="font-semibold">{validatingCount} Ideen</strong>{" "}
-            gleichzeitig in Validierung – drei zur selben Zeit reichen, damit
-            Experimente sauber ausgewertet werden.
+            {t("webIdeas.gerade")}{" "}
+            <strong className="font-semibold">
+              {t("webIdeas.ideen2", { validatingCount })}
+            </strong>{" "}
+            {t("webIdeas.gleichzeitigInValidierungDrei")}
           </span>
         </div>
       )}
@@ -244,6 +249,7 @@ function PipelineColumnBox({
   onSelect: (num: number) => void;
   onMove: (item: IdeaListItem, target: PipelineColumn) => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
 
@@ -265,7 +271,7 @@ function PipelineColumnBox({
   return (
     <section
       ref={ref}
-      aria-label={columnLabel[column]}
+      aria-label={t(columnLabel[column])}
       className={cx(
         "flex min-h-[58vh] flex-col rounded-[20px] p-1.5 transition-[background-color,box-shadow] duration-150",
         over
@@ -288,7 +294,7 @@ function PipelineColumnBox({
                   : "bg-silber",
           )}
         />
-        {columnLabel[column]}
+        {t(columnLabel[column])}
         <span
           className={cx(
             "tabular font-normal",
@@ -345,6 +351,7 @@ const PipelineCard = memo(function PipelineCard({
     });
   }, [item.num, column]);
 
+  const t = useT();
   const colIndex = columns.indexOf(column);
   const prevCol = colIndex > 0 ? columns[colIndex - 1] : null;
   const nextCol = colIndex < columns.length - 1 ? columns[colIndex + 1] : null;
@@ -393,7 +400,7 @@ const PipelineCard = memo(function PipelineCard({
               }
               className="h-5 px-2 text-[11px]"
             >
-              {stageLabel[item.stage]}
+              {t(stageLabel[item.stage])}
             </Chip>
           )}
           <span className="ml-auto tabular font-mono text-[11.5px] text-text-3">
@@ -414,7 +421,7 @@ const PipelineCard = memo(function PipelineCard({
       <div className="flex min-h-[22px] items-center gap-2 text-[12px] text-text-3">
         {item.evidence.einsatz > 0 && (
           <span className="font-medium text-minze">
-            {item.evidence.einsatz} Einsatz
+            {t("webIdeas.einsatz", { einsatz: item.evidence.einsatz })}
           </span>
         )}
         {item.runningExperiments > 0 && (
@@ -423,15 +430,17 @@ const PipelineCard = memo(function PipelineCard({
               item.overdueExperiments > 0 ? "text-[#ffb7a3]" : "text-strom"
             }
           >
-            {item.runningExperiments} Exp.
+            {t("webIdeas.exp", { runningExperiments: item.runningExperiments })}
           </span>
         )}
         <div className="ml-auto flex items-center gap-1.5">
           {prevCol && (
             <button
               type="button"
-              title={`Nach ${columnLabel[prevCol]}`}
-              aria-label={`Nach ${columnLabel[prevCol]}`}
+              title={t("webIdeas.nach", { value: t(columnLabel[prevCol]) })}
+              aria-label={t("webIdeas.nach", {
+                value: t(columnLabel[prevCol]),
+              })}
               onClick={() => onMove(item, prevCol)}
               className="rounded-full px-1.5 py-0.5 text-[11.5px] text-text-3 opacity-0 transition-opacity group-hover:opacity-100 hover-fine:bg-fill-2 hover-fine:text-text pointer-coarse:opacity-100"
             >
@@ -441,8 +450,10 @@ const PipelineCard = memo(function PipelineCard({
           {nextCol && (
             <button
               type="button"
-              title={`Nach ${columnLabel[nextCol]}`}
-              aria-label={`Nach ${columnLabel[nextCol]}`}
+              title={t("webIdeas.nach", { value: t(columnLabel[nextCol]) })}
+              aria-label={t("webIdeas.nach", {
+                value: t(columnLabel[nextCol]),
+              })}
               onClick={() => onMove(item, nextCol)}
               className="rounded-full px-1.5 py-0.5 text-[11.5px] text-text-3 opacity-0 transition-opacity group-hover:opacity-100 hover-fine:bg-fill-2 hover-fine:text-text pointer-coarse:opacity-100"
             >

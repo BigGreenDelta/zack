@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -21,6 +22,8 @@ export function ExperimentsView({
   experiments: ExperimentItem[];
   onGoWand: () => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const [concluding, setConcluding] = useState<ExperimentItem | null>(null);
   const actors = useActors();
   const me = useMe();
@@ -33,12 +36,11 @@ export function ExperimentsView({
       <EmptyState
         action={
           <Button variant="primary" onClick={onGoWand}>
-            Idee auswählen
+            {t("webIdeas.ideeAuswaehlen")}
           </Button>
         }
       >
-        Hier laufen alle Tests über alle Ideen hinweg. Öffne eine Idee und
-        starte ein Experiment aus einer Vorlage.
+        {t("webIdeas.hierLaufenAlleTests")}
       </EmptyState>
     );
   }
@@ -47,12 +49,11 @@ export function ExperimentsView({
     <div className="flex flex-col gap-7">
       <section className="flex flex-col gap-3">
         <h2 className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
-          Läuft gerade ({running.length})
+          {t("webIdeas.laeuftGerade", { length: running.length })}
         </h2>
         {running.length === 0 ? (
           <p className="glass-tile rounded-card px-4 py-5 text-meta text-text-2">
-            Aktuell läuft kein Experiment. Öffne eine Idee in Auswahl oder
-            Validierung, um einen Test zu starten.
+            {t("webIdeas.aktuellLaeuftKeinExperiment")}
           </p>
         ) : (
           <div className="flex flex-col gap-3">
@@ -115,10 +116,12 @@ export function ExperimentsView({
                           }
                         >
                           {exp.isOverdue
-                            ? `${Math.abs(exp.daysLeft)} ${Math.abs(exp.daysLeft) === 1 ? "Tag" : "Tage"} überfällig`
+                            ? t("webIdeas.ueberfaellig", {
+                                abs: Math.abs(exp.daysLeft),
+                              })
                             : exp.daysLeft === 0
-                              ? "Heute fällig"
-                              : `noch ${exp.daysLeft} ${exp.daysLeft === 1 ? "Tag" : "Tage"}`}
+                              ? t("webIdeas.heuteFaellig")
+                              : t("webIdeas.daysLeft", { days: exp.daysLeft })}
                         </Chip>
                       )}
                       <Button
@@ -126,22 +129,28 @@ export function ExperimentsView({
                         size="sm"
                         onClick={() => setConcluding(exp)}
                       >
-                        Auswerten
+                        {t("webIdeas.auswerten")}
                       </Button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 rounded-card bg-fill-1 px-3.5 py-2.5 text-meta sm:grid-cols-2">
                     <div>
-                      <span className="text-text-3">Messgröße: </span>
+                      <span className="text-text-3">
+                        {t("webIdeas.messgroesse")}{" "}
+                      </span>
                       <span className="text-text">{exp.metric}</span>
                     </div>
                     <div>
-                      <span className="text-text-3">Schwelle: </span>
+                      <span className="text-text-3">
+                        {t("webIdeas.schwelle")}{" "}
+                      </span>
                       <span className="text-text">{exp.threshold}</span>
                       {thresholdChanged && (
                         <span className="ml-1.5 text-[12px] text-bernstein">
-                          (angepasst, Start: {exp.initialThreshold})
+                          {t("webIdeas.angepasstStart", {
+                            initialThreshold: exp.initialThreshold ?? "",
+                          })}
                         </span>
                       )}
                     </div>
@@ -156,12 +165,16 @@ export function ExperimentsView({
                         />
                       </div>
                       <span className="tabular font-mono text-[12px] text-text-3">
-                        {exp.tasksDone}/{exp.tasksTotal} Aufgaben
+                        {t("webIdeas.aufgaben", {
+                          tasksDone: exp.tasksDone,
+                          tasksTotal: exp.tasksTotal,
+                        })}
                       </span>
                     </div>
                     {exp.dueOn && (
                       <span className="text-[12.5px] text-text-3">
-                        bis {formatShortDate(exp.dueOn)}
+                        {t("webIdeas.bis")}{" "}
+                        {formatShortDate(exp.dueOn, language)}
                       </span>
                     )}
                     {owner && (
@@ -187,7 +200,7 @@ export function ExperimentsView({
       {finished.length > 0 && (
         <section className="flex flex-col gap-3">
           <h2 className="text-eyebrow font-semibold tracking-wide text-text-3 uppercase">
-            Kürzlich beendet ({finished.length})
+            {t("webIdeas.kuerzlichBeendet", { length: finished.length })}
           </h2>
           <div className="flex flex-col gap-2.5">
             {finished.map((exp) => (
@@ -218,19 +231,20 @@ export function ExperimentsView({
                       }
                       className="ml-auto h-6"
                     >
-                      {outcomeLabel[exp.outcome]}
+                      {t(outcomeLabel[exp.outcome])}
                     </Chip>
                   )}
                 </div>
                 <p className="text-body font-medium text-text">
-                  Ergebnis: {exp.result}
+                  {t("webIdeas.ergebnis")} {exp.result}
                 </p>
                 {exp.learning && (
                   <p className="text-meta text-text-2">{exp.learning}</p>
                 )}
                 {exp.concludedAt && (
                   <span className="text-[12px] text-text-3">
-                    Beendet am {formatShortDate(exp.concludedAt)}
+                    {t("webIdeas.beendetAm")}{" "}
+                    {formatShortDate(exp.concludedAt, language)}
                   </span>
                 )}
               </article>

@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -60,6 +61,7 @@ function DecisionForm({
   initialDecision: IdeaDecision;
   close: () => void;
 }) {
+  const t = useT();
   const [decision, setDecision] = useState<IdeaDecision>(initialDecision);
   const [reason, setReason] = useState<DecisionReason>(
     initialDecision === "bauen" ? "anderes" : "kein_akutes_problem",
@@ -96,7 +98,7 @@ function DecisionForm({
                 ? { project: existingProject }
                 : { name: projectName.trim() || idea.title, tier: "produkt" }),
             },
-            `${ideaId(idea.num)} als Projekt gestartet`,
+            t("webIdeas.projectStarted", { idea: ideaId(idea.num) }),
           );
           close();
           if (promoted.to === "project") {
@@ -115,7 +117,7 @@ function DecisionForm({
             reason,
             learning: learning.trim() || undefined,
           },
-          `${ideaId(idea.num)} auf Bauen gesetzt`,
+          t("webIdeas.movedToBuild", { idea: ideaId(idea.num) }),
           true,
         );
         close();
@@ -155,9 +157,9 @@ function DecisionForm({
       <div className="segmented w-fit">
         {(
           [
-            ["bauen", "Bauen"],
-            ["geparkt", "Parken"],
-            ["verworfen", "Verwerfen"],
+            ["bauen", t("webIdeas.build")],
+            ["geparkt", t("webIdeas.park")],
+            ["verworfen", t("webIdeas.verwerfen2")],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -185,21 +187,22 @@ function DecisionForm({
               onChange={(e) => setCreateProject(e.target.checked)}
               className="size-4 accent-strom"
             />
-            Direkt ein Projekt anlegen (oder verknüpfen) und offene Aufgaben
-            übernehmen
+            {t("webIdeas.direktEinProjektAnlegen")}
           </label>
           {createProject && (
             <div className="glass-tile flex flex-col gap-3 rounded-card p-3.5">
               <label className="flex flex-col gap-1.5">
                 <span className="text-eyebrow font-medium text-text-3">
-                  Bestehendes Projekt verknüpfen (optional)
+                  {t("webIdeas.bestehendesProjektVerknuepfenOptional")}
                 </span>
                 <select
                   value={existingProject}
                   onChange={(e) => setExistingProject(e.target.value)}
                   className="well select-field h-10 w-full rounded-control px-3 text-meta text-text outline-none"
                 >
-                  <option value="">Neues Produkt-Projekt anlegen</option>
+                  <option value="">
+                    {t("webIdeas.neuesProduktProjektAnlegen")}
+                  </option>
                   {projects.list.map((p) => (
                     <option key={p.id} value={p.slug}>
                       {p.name}
@@ -213,20 +216,22 @@ function DecisionForm({
                     htmlFor="decision-project-name"
                     className="text-eyebrow font-medium text-text-3"
                   >
-                    Projektname
+                    {t("webIdeas.projektname")}
                   </label>
                   <Input
                     id="decision-project-name"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="Name des Projekts"
+                    placeholder={t("webIdeas.nameDesProjekts")}
                   />
                 </div>
               )}
             </div>
           )}
           <label className="flex flex-col gap-1.5">
-            <span className="text-eyebrow font-medium text-text-3">Grund</span>
+            <span className="text-eyebrow font-medium text-text-3">
+              {t("webIdeas.grund")}
+            </span>
             <select
               value={reason}
               onChange={(e) => setReason(e.target.value as DecisionReason)}
@@ -234,7 +239,7 @@ function DecisionForm({
             >
               {decisionReasons.map((r) => (
                 <option key={r} value={r}>
-                  {decisionReasonLabel[r]}
+                  {t(decisionReasonLabel[r])}
                 </option>
               ))}
             </select>
@@ -244,13 +249,13 @@ function DecisionForm({
               htmlFor="decision-build-note"
               className="text-eyebrow font-medium text-text-3"
             >
-              Notiz zur Entscheidung (optional)
+              {t("webIdeas.notizZurEntscheidungOptional")}
             </label>
             <Textarea
               id="decision-build-note"
               value={learning}
               onChange={(e) => setLearning(e.target.value)}
-              placeholder="Welche Belege haben den Ausschlag gegeben?"
+              placeholder={t("webIdeas.welcheBelegeHabenDen")}
               className="min-h-[60px]"
             />
           </div>
@@ -258,11 +263,12 @@ function DecisionForm({
       ) : (
         <div className="flex flex-col gap-3.5">
           <p className="text-meta text-text-2">
-            Das Entscheidungsprotokoll bewahrt euer Wissen, damit tote Ideen
-            nicht in sechs Monaten neu diskutiert werden.
+            {t("webIdeas.dasEntscheidungsprotokollBewahrtEuer")}
           </p>
           <label className="flex flex-col gap-1.5">
-            <span className="text-eyebrow font-medium text-text-3">Grund</span>
+            <span className="text-eyebrow font-medium text-text-3">
+              {t("webIdeas.grund")}
+            </span>
             <select
               value={reason}
               onChange={(e) => setReason(e.target.value as DecisionReason)}
@@ -270,7 +276,7 @@ function DecisionForm({
             >
               {decisionReasons.map((r) => (
                 <option key={r} value={r}>
-                  {decisionReasonLabel[r]}
+                  {t(decisionReasonLabel[r])}
                 </option>
               ))}
             </select>
@@ -280,13 +286,13 @@ function DecisionForm({
               htmlFor="decision-failed"
               className="text-eyebrow font-medium text-text-3"
             >
-              Welche Annahme ist gescheitert + Zahlen (optional)
+              {t("webIdeas.welcheAnnahmeIstGescheitert")}
             </label>
             <Textarea
               id="decision-failed"
               value={failedAssumption}
               onChange={(e) => setFailedAssumption(e.target.value)}
-              placeholder="z. B. 0 von 12 Kanzleien wollten 200 €/Monat zahlen; CTR lag bei 0,8 %."
+              placeholder={t("webIdeas.zB0Von")}
               className="min-h-[60px]"
             />
           </div>
@@ -295,13 +301,13 @@ function DecisionForm({
               htmlFor="decision-learning"
               className="text-eyebrow font-medium text-text-3"
             >
-              Was haben wir gelernt / was lässt sich wiederverwenden? (optional)
+              {t("webIdeas.wasHabenWirGelernt")}
             </label>
             <Textarea
               id="decision-learning"
               value={learning}
               onChange={(e) => setLearning(e.target.value)}
-              placeholder="Kurz und ehrlich in 1–2 Sätzen."
+              placeholder={t("webIdeas.kurzUndEhrlichIn")}
               className="min-h-[64px]"
               aria-invalid={error ? "true" : undefined}
             />
@@ -313,13 +319,13 @@ function DecisionForm({
                   htmlFor="decision-revisit-trigger"
                   className="text-eyebrow font-medium text-text-3"
                 >
-                  Wieder ansehen, wenn … (optional)
+                  {t("webIdeas.wiederAnsehenWennOptional")}
                 </label>
                 <Input
                   id="decision-revisit-trigger"
                   value={revisitTrigger}
                   onChange={(e) => setRevisitTrigger(e.target.value)}
-                  placeholder="z. B. DATEV-API öffentlich ist"
+                  placeholder={t("webIdeas.zBDatevApi")}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -327,7 +333,7 @@ function DecisionForm({
                   htmlFor="decision-revisit-on"
                   className="text-eyebrow font-medium text-text-3"
                 >
-                  Wiedervorlage (optional)
+                  {t("webIdeas.wiedervorlageOptional")}
                 </label>
                 <Input
                   id="decision-revisit-on"
@@ -345,7 +351,7 @@ function DecisionForm({
 
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <Button variant="ghost" onClick={close}>
-          Abbrechen
+          {t("webIdeas.abbrechen")}
         </Button>
         <Button
           type="submit"
@@ -360,11 +366,11 @@ function DecisionForm({
         >
           {decision === "bauen"
             ? createProject
-              ? "Bauen & Projekt starten"
-              : "Auf Bauen setzen"
+              ? t("webIdeas.bauenProjektStarten")
+              : t("webIdeas.aufBauenSetzen")
             : decision === "geparkt"
-              ? "Idee parken"
-              : "Idee verwerfen"}
+              ? t("webIdeas.ideeParken")
+              : t("webIdeas.ideeVerwerfen")}
         </Button>
       </div>
     </form>
