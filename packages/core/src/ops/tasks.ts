@@ -929,10 +929,28 @@ export function onlyAChoice(title: string, body?: string | null) {
  */
 async function similarOpenTasks(
   ctx: RunContext,
-  input: { title: string; body?: string | null; project?: string | null },
+  input: {
+    title: string;
+    body?: string | null;
+    project?: string | null;
+    assignee?: string | null;
+    confirmed?: boolean;
+    status?: string;
+  },
   checked: ReadonlySet<number>,
 ) {
   const project = input.project ? await getProject(ctx, input.project) : null;
+  const who =
+    input.assignee === undefined
+      ? ctx.actor
+      : input.assignee === null
+        ? null
+        : await getActor(ctx, input.assignee);
+  // An agent's own record never stands in for open work or a draft for a
+  // person, as for exact twins (openTwin): it matches only another record.
+  const record =
+    arrival(ctx, undefined, input.confirmed, who, input.status) === "record";
+  const creator = alias(s.actor, "similar_creator");
   const near = nearDuplicateSql(
     { title: s.task.title, body: s.task.body },
     input,
@@ -948,6 +966,7 @@ async function similarOpenTasks(
       score: sql<number>`round((${near.score})::numeric, 2)::float8`,
     })
     .from(s.task)
+    .innerJoin(creator, eq(creator.id, s.task.creatorId))
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
     .where(
@@ -955,6 +974,7 @@ async function similarOpenTasks(
         inArray(s.task.status, ["draft", "backlog", "todo", "doing", "review"]),
         project ? eq(s.task.projectId, project.id) : undefined,
         checked.size ? notInArray(s.task.num, [...checked]) : undefined,
+        record ? undefined : sql`not ${recordSql(s.task, creator, assignee)}`,
         near.match,
       ),
     )

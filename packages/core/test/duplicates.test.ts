@@ -9,7 +9,7 @@ import {
   schema,
 } from "../src/index.ts";
 import { draftLimit } from "../src/ops/tasks.ts";
-import { workThresholds } from "../src/similar.ts";
+import { differentLabels, workThresholds } from "../src/similar.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
 let database: Awaited<ReturnType<typeof createTestDb>>;
@@ -106,6 +106,40 @@ describe("trigram similarity", () => {
 });
 
 describe("an agent looks before it creates a task", () => {
+  it("reads the same date written with and without a leading zero as the same work", async () => {
+    const first = await as(nela)("task.create", {
+      title: "Abnahmeprotokoll für Termin am 09.12.2026",
+      project: "papierstern",
+    });
+    await expect(
+      as(takt)("task.create", {
+        title: "Abnahmeprotokoll für Termin am 9.12.2026",
+        project: "papierstern",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`Z-${first.num} `),
+    });
+    expect(differentLabels("Protokoll 03", "Protokoll 3")).toBe(false);
+    expect(differentLabels("Protokoll 3", "Protokoll 4")).toBe(true);
+  });
+
+  it("does not let its own record stand in for the confirmed task its person asked for", async () => {
+    const note = await as(takt)("task.create", {
+      title: "Druckfreigabe für Papierstern einholen",
+      project: "papierstern",
+    });
+    expect(note.status).toBe("draft");
+    const asked = await as(takt)("task.create", {
+      title: "Druckfreigabe für Papierstern einholen",
+      project: "papierstern",
+      assignee: "nela",
+      confirmed: true,
+    });
+    expect(asked).toMatchObject({ status: "todo" });
+    expect(asked.num).not.toBe(note.num);
+  });
+
   it("is refused a reworded twin, with the existing task, its status and owner named", async () => {
     const existing = await as(nela)("task.create", {
       title: "Musterkarten-Fotos in Papierstern ablegen",
@@ -202,6 +236,26 @@ describe("an agent looks before it creates a task", () => {
 });
 
 describe("an agent looks before it records a timeline entry", () => {
+  it("does not count the entry Zack writes when a task closes", async () => {
+    const task = await as(nela)("task.create", {
+      title: "Abnahme der Nordlicht-Website",
+      project: "nordlicht",
+    });
+    await as(nela)("task.status", {
+      id: task.num,
+      status: "done",
+      note: "Abgenommen im Termin.",
+    });
+    const meeting = await as(takt)("timeline.add", {
+      project: "nordlicht",
+      title: "Abnahme der Nordlicht-Website",
+      kind: "meeting",
+      body: "Kunde hat abgenommen; Rechnung geht am Freitag raus.",
+    });
+    expect(meeting).toMatchObject({ kind: "meeting" });
+    expect(meeting).not.toHaveProperty("similar");
+  });
+
   it("is refused the same event on the same project and day, not on another day", async () => {
     const first = await as(nela)("timeline.add", {
       project: "flockenwinkel",

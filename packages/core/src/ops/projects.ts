@@ -11,6 +11,7 @@ import {
   like,
   lt,
   lte,
+  ne,
   notInArray,
   sql,
 } from "drizzle-orm";
@@ -651,6 +652,9 @@ async function similarEntries(
     .where(
       and(
         eq(s.timelineEntry.projectId, projectId),
+        // Completion entries are written by Zack when a task closes; they
+        // are no event anyone could record twice.
+        ne(s.timelineEntry.kind, "done"),
         gte(s.timelineEntry.at, new Date(start ?? 0).toISOString()),
         lt(s.timelineEntry.at, new Date(end ?? 0).toISOString()),
         checked.size ? notInArray(s.timelineEntry.id, [...checked]) : undefined,

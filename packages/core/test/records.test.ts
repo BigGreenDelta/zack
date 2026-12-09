@@ -331,23 +331,10 @@ describe("one decision for blocker or record", () => {
       title: "Check the invoice export",
       project: "notes",
     });
-    // The same title for a person reads as the same work: named, not
-    // answered with the record.
-    await expect(
-      callOp(context(helper), "task.create", {
-        title: "Check the invoice export",
-        project: "notes",
-        assignee: owner.handle,
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining(`Z-${note.num} `),
-    });
     const forPerson = await callOp(context(helper), "task.create", {
       title: "Check the invoice export",
       project: "notes",
       assignee: owner.handle,
-      notDuplicateOf: [note.num],
     });
     expect(forPerson).not.toHaveProperty("duplicate");
     expect(forPerson.num).not.toBe(note.num);
@@ -396,19 +383,9 @@ describe("one decision for blocker or record", () => {
     const theirs = await callOp(context(stranger), "task.create", {
       title: "Rotate the deploy keys",
     });
-    await expect(
-      callOp(context(helper), "task.create", {
-        title: "Rotate the deploy keys",
-        assignee: stranger.handle,
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining(`Z-${theirs.num} `),
-    });
     const mine = await callOp(context(helper), "task.create", {
       title: "Rotate the deploy keys",
       assignee: stranger.handle,
-      notDuplicateOf: [theirs.num],
     });
     expect(mine).not.toHaveProperty("duplicate");
     expect(mine.num).not.toBe(theirs.num);

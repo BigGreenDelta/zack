@@ -68,15 +68,18 @@ export function nearDuplicateSql(
  * Two titles that both carry labels (numbers or single letters), and not
  * the same ones, name different work however alike their words:
  * "Protokoll 3" and "Protokoll 4", "Variante A" and "Variante B", an
- * invoice for 11/2026 and one for 12/2026.
+ * invoice for 11/2026 and one for 12/2026. A number is compared by value,
+ * so "09.12.2026" and "9.12.2026" carry the same labels.
  */
 export function differentLabels(a: string, b: string) {
   const labels = (text: string) =>
     [
       ...new Set(
-        text
-          .toLowerCase()
-          .match(/(?<![\p{L}\p{N}])(?:\p{N}+|\p{L})(?![\p{L}\p{N}])/gu) ?? [],
+        (
+          text
+            .toLowerCase()
+            .match(/(?<![\p{L}\p{N}])(?:\p{N}+|\p{L})(?![\p{L}\p{N}])/gu) ?? []
+        ).map((label) => label.replace(/^0+(?=\d)/u, "")),
       ),
     ]
       .sort()
