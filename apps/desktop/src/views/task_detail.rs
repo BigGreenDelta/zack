@@ -21,14 +21,13 @@ pub fn editor(panel: &Panel, field: TextField) -> El {
         .filter(|editor| editor.field == field)
     {
         let field_view = if field == TextField::Title {
-            input(&editor.value, field.key(), caption, caption).max_len(120)
+            input(&editor.value, field.key(), caption, caption)
         } else {
             super::compose_fields::multiline(
                 &editor.value,
                 field.key(),
                 "Beschreibung hinzufügen …",
                 120.0,
-                800,
             )
         };
         return col()

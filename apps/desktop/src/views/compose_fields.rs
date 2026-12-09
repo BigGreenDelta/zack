@@ -4,7 +4,9 @@ use crate::{
     composer::{self, Field},
 };
 
-pub fn multiline(value: &TextEdit, key: &str, caption: &str, height: f32, limit: usize) -> El {
+/// A task description. The server never refuses a person's text for its length
+/// (packages/core/src/text-limits.ts), so the field does not cap it either.
+pub fn multiline(value: &TextEdit, key: &str, caption: &str, height: f32) -> El {
     well(
         text_input(value, BODY)
             .key(key)
@@ -16,8 +18,7 @@ pub fn multiline(value: &TextEdit, key: &str, caption: &str, height: f32, limit:
             .px(14.0)
             .py(10.0)
             .radius(12.0)
-            .color(text_1())
-            .max_len(limit),
+            .color(text_1()),
     )
 }
 
@@ -122,7 +123,6 @@ pub fn fields(state: &State) -> El {
                 "composer-body",
                 "Details (optional)",
                 76.0,
-                800,
             )
             .on_edit(|state: &mut State| &mut state.compose.body),
         )
