@@ -9,13 +9,13 @@ import {
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { addressAgentChanges } from "./agent-signals.ts";
-
 import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
+import { redactKeyReview } from "./ops/key-review-privacy.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -265,6 +265,8 @@ export class Audit {
       typeof s.event.$inferInsert,
       "actorId" | "via" | "at" | "op" | "proposed"
     >,
+    /** The signed-in desktop app made this: each change says so. */
+    private app = false,
   ) {}
 
   /**
@@ -273,7 +275,7 @@ export class Audit {
    * the proposal for its owner). Its events join this operation's.
    */
   sibling() {
-    return new Audit(this.db, { ...this.identity });
+    return new Audit(this.db, { ...this.identity }, this.app);
   }
   adopt(other: Audit) {
     this.eventIds.push(...other.eventIds);
@@ -399,6 +401,7 @@ export class Audit {
       before: snapshot(entity, before),
       after: snapshot(entity, after),
       ...(irreversible ? { irreversible } : {}),
+      ...(this.app ? { app: true as const } : {}),
     });
   }
 
@@ -406,6 +409,7 @@ export class Audit {
     summary: string,
     revertsId?: string,
     primary?: { entity: (typeof s.event.$inferSelect)["entity"]; id: string },
+    onlyPrimary = false,
   ) {
     if (!this.changes.length) return;
     const change = primary
@@ -415,7 +419,8 @@ export class Audit {
       : this.changes[0];
     if (!change || change.entity === "doc_version")
       throw new Error("Missing primary audit entity.");
-    if (this.audience === undefined && this.changes.some(meetingRecord))
+    const changes = onlyPrimary ? [change] : this.changes;
+    if (this.audience === undefined && changes.some(meetingRecord))
       throw new Error("A meeting's records need an audience.");
     const audience = this.audience ?? null;
     const [record] = await this.db
@@ -426,7 +431,7 @@ export class Audit {
         entityId: change.id,
         before: change.before,
         after: change.after,
-        changes: this.changes,
+        changes,
         summary,
         revertsId,
         audience,
@@ -437,11 +442,11 @@ export class Audit {
     if (record.entity !== "idea_round_vote") {
       const wake = [
         change,
-        ...this.changes.filter(
+        ...changes.filter(
           (other) => other !== change && other.entity === "request",
         ),
       ];
-      const accessChanged = this.changes.some(
+      const accessChanged = changes.some(
         (item) =>
           (item.entity === "actor" &&
             (!item.after || Boolean(item.after.disabledAt))) ||
@@ -462,8 +467,8 @@ export class Audit {
         });
       }
     }
-    this.changes = [];
-    this.audience = undefined;
+    this.changes = onlyPrimary ? this.changes.filter((c) => c !== change) : [];
+    if (!this.changes.length) this.audience = undefined;
     return record;
   }
 
@@ -740,6 +745,7 @@ export function publicSnapshot(
   value: s.Snapshot | null,
   money = false,
   entity?: string,
+  viewerId?: string,
 ) {
   if (!value) return null;
   const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
@@ -747,6 +753,10 @@ export function publicSnapshot(
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
       : rest;
+  if (entity === "request" && data.approval && data.ownerId !== viewerId)
+    data.approval = redactKeyReview(
+      data.approval as typeof s.request.$inferSelect.approval,
+    );
   if (money) return data;
   const {
     hourlyRateCents: _hourly,

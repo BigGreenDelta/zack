@@ -1338,6 +1338,111 @@ pub fn entry_form_view(state: &State, form: &EntryFormState, which: u8) -> El {
 // EntryLine (`EntryLine` in `Day.tsx`) — used in Day, Calendar, Drill, Finding
 // ---------------------------------------------------------------------------
 
+struct EntryAction {
+    key: &'static str,
+    title: &'static str,
+    icon: Option<&'static Icon>,
+    enabled: bool,
+    run: Box<dyn Fn(&mut State, &mut Tx)>,
+}
+
+fn entry_actions(
+    state: &State,
+    entry: &TimeEntry,
+    editable: bool,
+    inline_editable: bool,
+) -> Vec<EntryAction> {
+    let pin_key = format!(
+        "{}:{}:{}",
+        entry
+            .task
+            .as_ref()
+            .map(|t| t.num.to_string())
+            .unwrap_or_default(),
+        entry
+            .project
+            .as_ref()
+            .map(|p| p.slug.as_str())
+            .unwrap_or(""),
+        entry.description.trim()
+    );
+    let pinned = state.time_is_pinned(&pin_key);
+    let pin_cap = ZeitCapsule {
+        key: pin_key,
+        favourite_id: None,
+        entry_id: Some(entry.id.clone()),
+        task: entry.task.as_ref().map(|t| t.num),
+        project: entry.project.as_ref().map(|p| p.slug.clone()),
+        description: entry.description.clone(),
+        label: entry_label(entry).to_string(),
+        project_name: entry.project.as_ref().map(|p| p.name.clone()),
+        client_name: entry.client.as_ref().map(|c| c.name.clone()),
+        pinned,
+    };
+    let finished = entry.ended_at.is_some();
+    let cont = entry.id.clone();
+    let edit = entry.clone();
+    let split = entry.clone();
+    let copy = entry.clone();
+    let del = entry.id.clone();
+    vec![
+        EntryAction {
+            key: "continue",
+            title: messages::desktop_time_resume(),
+            icon: Some(&icons::PLAY),
+            enabled: finished,
+            run: Box::new(move |s, tx| {
+                s.time.entry_menu = None;
+                s.time_continue_entry(cont.clone(), tx);
+            }),
+        },
+        EntryAction {
+            key: "pin",
+            title: if pinned { messages::desktop_time_unpin() } else { messages::desktop_time_pin() },
+            icon: None,
+            enabled: true,
+            run: Box::new(move |s, tx| {
+                s.time.entry_menu = None;
+                s.time_toggle_pin(pin_cap.clone(), tx);
+            }),
+        },
+        EntryAction {
+            key: "btn-edit",
+            title: messages::desktop_time_edit(),
+            icon: None,
+            enabled: editable,
+            run: Box::new(move |s, tx| {
+                if inline_editable {
+                    s.time_open_inline_edit(edit.clone(), tx)
+                } else {
+                    s.time_open_modal_edit(edit.clone(), tx)
+                }
+            }),
+        },
+        EntryAction {
+            key: "split",
+            title: messages::desktop_time_split(),
+            icon: None,
+            enabled: editable && finished,
+            run: Box::new(move |s, tx| s.time_open_split(split.clone(), tx)),
+        },
+        EntryAction {
+            key: "copy",
+            title: messages::desktop_time_copy_to_another_day(),
+            icon: Some(&icons::COPY),
+            enabled: finished,
+            run: Box::new(move |s, tx| s.time_open_copy_day(copy.clone(), tx)),
+        },
+        EntryAction {
+            key: "delete",
+            title: messages::desktop_time_delete(),
+            icon: Some(&icons::TRASH),
+            enabled: editable,
+            run: Box::new(move |s, tx| s.time_delete_entry(del.clone(), tx)),
+        },
+    ]
+}
+
 pub fn entry_line(
     state: &State,
     entry: &TimeEntry,
@@ -1529,100 +1634,19 @@ pub fn entry_line_on_day(
         item = item.fill(fill_1());
     }
 
+    let menu_entry = entry.clone();
+    item = super::context::with_menu(item, move |s| {
+        entry_actions(s, &menu_entry, editable, inline_editable)
+            .into_iter().filter(|action| action.enabled)
+            .map(|action| super::context::Item::new(action.title, move |s, tx| (action.run)(s,tx)))
+            .collect()
+    });
     if menu_open {
-        let e_cont = entry.id.clone();
-        let e_edit = entry.clone();
-        let e_split = entry.clone();
-        let e_copy = entry.clone();
-        let e_del = entry.id.clone();
-        let pin_key = format!(
-            "{}:{}:{}",
-            entry.task.as_ref().map(|t| t.num.to_string()).unwrap_or_default(),
-            entry.project.as_ref().map(|p| p.slug.as_str()).unwrap_or(""),
-            entry.description.trim()
-        );
-        let pinned = state.time_is_pinned(&pin_key);
-        let pin_cap = ZeitCapsule {
-            key: pin_key,
-            favourite_id: None,
-            entry_id: Some(entry.id.clone()),
-            task: entry.task.as_ref().map(|t| t.num),
-            project: entry.project.as_ref().map(|p| p.slug.clone()),
-            description: entry.description.clone(),
-            label: entry_label(entry).to_string(),
-            project_name: entry.project.as_ref().map(|p| p.name.clone()),
-            client_name: entry.client.as_ref().map(|c| c.name.clone()),
-            pinned,
-        };
-        let finished = entry.ended_at.is_some();
-        let actions = row()
-            .w_full()
-            .flex_wrap()
-            .gap(6.0)
-            .pt(2.0)
-            .child(
-                ghost(
-                    &format!("entry-continue-{}", entry.id),
-                    messages::desktop_time_resume(),
-                    Some(&icons::PLAY),
-                    move |s: &mut State, tx| {
-                        s.time.entry_menu = None;
-                        s.time_continue_entry(e_cont.clone(), tx);
-                    },
-                )
-                .disabled(!finished),
-            )
-            .child(ghost(
-                &format!("entry-pin-{}", entry.id),
-                if pinned { messages::desktop_time_unpin() } else { messages::desktop_time_pin() },
-                None,
-                move |s: &mut State, tx| {
-                    s.time.entry_menu = None;
-                    s.time_toggle_pin(pin_cap.clone(), tx);
-                },
-            ))
-            .child(
-                ghost(
-                    &format!("entry-btn-edit-{}", entry.id),
-                    messages::desktop_time_edit(),
-                    None,
-                    move |s: &mut State, tx| {
-                        if inline_editable {
-                            s.time_open_inline_edit(e_edit.clone(), tx);
-                        } else {
-                            s.time_open_modal_edit(e_edit.clone(), tx);
-                        }
-                    },
-                )
-                .disabled(!editable),
-            )
-            .child(
-                ghost(
-                    &format!("entry-split-{}", entry.id),
-                    messages::desktop_time_split(),
-                    None,
-                    move |s: &mut State, tx| s.time_open_split(e_split.clone(), tx),
-                )
-                .disabled(!editable || !finished),
-            )
-            .child(
-                ghost(
-                    &format!("entry-copy-{}", entry.id),
-                    messages::desktop_time_copy_to_another_day(),
-                    Some(&icons::COPY),
-                    move |s: &mut State, tx| s.time_open_copy_day(e_copy.clone(), tx),
-                )
-                .disabled(!finished),
-            )
-            .child(
-                ghost(
-                    &format!("entry-delete-{}", entry.id),
-                    messages::desktop_time_delete(),
-                    Some(&icons::TRASH),
-                    move |s: &mut State, tx| s.time_delete_entry(e_del.clone(), tx),
-                )
-                .disabled(!editable),
-            );
+        let mut actions = row().w_full().flex_wrap().gap(6.0).pt(2.0);
+        for action in entry_actions(state, entry, editable, inline_editable) {
+            actions = actions.child(ghost(&format!("entry-{}-{}", action.key, entry.id),
+                action.title, action.icon, action.run).disabled(!action.enabled));
+        }
         item = item.child(actions);
     }
 
@@ -1708,6 +1732,7 @@ pub fn view(state: &State, look: Look) -> El {
             .child(tabs)
             .child(
                 super::pages::scroller("zeit-scroll")
+                    .on_layout(|s: &mut State, rect| s.time.page_viewport = rect)
                     .gap(14.0)
                     .child(col().key("zeit-body").w_full().max_w(max_w).gap(14.0).child(body)),
             ),

@@ -158,8 +158,8 @@ pub const KEYS: &[Binding] = &[
     Binding { id: "inbox.move", keys: &["ArrowDown", "j", "ArrowUp", "k"], label: messages::desktop_shortcuts_next_previous_card, group: Group::Inbox, scope: Scope::On(Screen::Inbox) },
     Binding {
         id: "inbox.card",
-        keys: &["Enter", "d", "r", "o"], // i18n-ignore: shortcut notation
-        label: messages::desktop_shortcuts_card_controls,
+        keys: &["Enter", "d", "r", "o", "f"], // i18n-ignore: shortcut notation
+        label: messages::web_keyboard_inbox_card,
         group: Group::Inbox,
         scope: Scope::On(Screen::Inbox),
     },

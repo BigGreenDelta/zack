@@ -44,7 +44,7 @@ impl Worker {
     pub fn start(config: Config, waker: rune::Waker, enabled: Arc<AtomicBool>) -> Self {
         let (commands, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
-        let (notifications, notify_rx) = mpsc::channel::<(String, (String, String), Option<u32>)>();
+        let (notifications, notify_rx) = mpsc::channel::<(String, (String, String), Option<u32>, Option<String>)>();
         let clicks = responses.clone();
         let click_wake = waker.clone();
         let session = config.id.clone();
@@ -52,13 +52,13 @@ impl Worker {
         rune_notify::on_click(move |click| {
             if click.get("session") != Some(session.as_str()) { return; }
             let target = crate::desktop::notification_target(click.get("target"), click.get("task"))
-                .or_card(click.get("card"));
+                .or_card(click.get("card"), click.get("request"));
             let token = click.activation_token().map(str::to_string);
             let _ = clicks.send(Response::OpenNotification(target, token));
             click_wake();
         });
         let _ = rune::task::spawn("zack-notifications", move || {
-            for (id, (title, body), task) in notify_rx {
+            for (id, (title, body), task, request) in notify_rx {
                 if !enabled.load(Ordering::Relaxed) { continue; }
                 let mut notification = rune_notify::Notification::new(id.clone(), title)
                     .body(body)
@@ -66,6 +66,9 @@ impl Worker {
                     .info("card", &id);
                 if let Some(task) = task {
                     notification = notification.info("task", task.to_string());
+                }
+                if let Some(request) = request {
+                    notification = notification.info("request", request);
                 }
                 let _ = rune_notify::post(&notification);
             }
@@ -142,7 +145,8 @@ impl Worker {
                                     .filter(|_| item.kind != crate::api::InboxKind::Request)
                                     .map(|task| task.num);
                                 let text = crate::requests::notification(item, language);
-                                let _ = notifications.send((item.id.clone(), text, task));
+                                let request = item.request.as_ref().map(|r| r.id.clone());
+                                let _ = notifications.send((item.id.clone(), text, task, request));
                             }
                         }
                     } else {

@@ -143,12 +143,13 @@ impl State {
                 let at = clock + 1.6;
                 s.agents.copied = Some(("copy-prompt".into(), at));
                 tx.wake_at_key(super::agents::COPY_WAKE, at);
-                s.play_feedback(crate::preferences::Sound::Copy);
+                s.play_user_sound(crate::preferences::Sound::Copy);
                 s.agents.connect.refresh_until = clock + 600.0;
                 s.agents.connect.next_poll = clock + 4.0;
                 tx.wake_at_key(POLL_WAKE, s.agents.connect.next_poll);
             } else {
                 s.error = Some(messages::agents_connect_copy_error().into());
+                s.play_user_sound(crate::preferences::Sound::Error);
             }
         });
     }

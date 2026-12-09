@@ -106,7 +106,7 @@ fn task_line(state: &State, task: &Task, note: Option<(&str, Color)>) -> El {
     if let Some((note, color)) = note {
         line = line.child(label(note, META, color).truncate());
     }
-    super::context::task(line, task)
+    super::context::task(task_drag::source(line, state, task), task)
 }
 
 fn person_card(state: &State, person: &Actor, look: Look) -> El {
@@ -185,11 +185,13 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             Some(task) => nested.child(task_line(state, task, None)),
             None => nested.child(label(messages::desktop_lists_waiting_for_work(), META, text_2()).pl(34.0)),
         };
+        let nested = task_drag::target(nested, state, task_drag::Target::person(agent));
         card = card.child(super::agents::context_menu(nested, agent));
     }
     let _ = look;
     let id = person.id.clone();
     let live_id = id.clone();
+    let card = task_drag::target(card, state, task_drag::Target::person(person));
     super::context::with_checked_menu(
         card.key(format!("person-{id}")).focusable(true).label(person.display()),
         move |s| s.model.data.as_ref().is_some_and(|data| {

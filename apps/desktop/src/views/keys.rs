@@ -14,10 +14,10 @@ use crate::i18n::messages;
 use crate::{
     Submitted,
     api::{
-        Edit, Loaded, Outcome, Page, Result,
+        Edit, InboxItem, Loaded, Outcome, Page, Result,
         keys::{self, Bundle, Grant, KeysData, KeysEdit, KeysPage, Overview, Subject, Version, Who, list_names},
     },
-    requests::Secret,
+    requests::{Field, Secret},
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -82,6 +82,7 @@ pub struct AddForm {
 pub struct Keys {
     pub overview: Option<Result<Overview>>,
     pub open: Option<Open>,
+    extending: Option<String>,
     pub search: TextEdit,
     /// Collections expanded manually in compact mode (when not searching).
     pub expanded: HashSet<String>,
@@ -98,7 +99,7 @@ pub struct Keys {
     /// The "Zugriff geben" choices are open.
     pub giving: bool,
     pub error: Option<String>,
-    copy: Option<(rune::SecretCopy, f64)>,
+    copy: Option<rune::SecretCopy>,
     copied: Option<f64>,
 }
 
@@ -176,7 +177,7 @@ fn bundle_label(bundle: &Bundle) -> String {
 
 /// "20:39" today, otherwise "10.12., 20:39", in local time. The server writes
 /// `2026-12-09 05:17:55.765+00` as well as RFC 3339.
-fn until(at: &str) -> String {
+pub(super) fn until(at: &str) -> String {
     let Some(at) = crate::api::parse_time(at) else {
         return at.to_string();
     };
@@ -284,6 +285,7 @@ impl State {
     /// Close a sheet and everything on it: a shown value and a typed one are wiped.
     pub fn close_keys_sheet(&mut self) -> bool {
         let open = self.keys.open.take().is_some();
+        self.keys.extending = None;
         self.hide_key_value();
         self.keys.new_value = secure();
         self.keys.erase = false;
@@ -296,6 +298,8 @@ impl State {
     pub fn keys_back(&mut self, tx: &mut Tx) -> bool {
         if self.keys.add.is_some() {
             self.close_add_keys(tx);
+            true
+        } else if self.keys.extending.take().is_some() {
             true
         } else if std::mem::take(&mut self.keys.erase) || std::mem::take(&mut self.keys.giving) {
             true
@@ -384,7 +388,7 @@ impl State {
 
     fn keys_copied(&mut self, copy: rune::SecretCopy, tx: &mut Tx) {
         let clock = tx.clock();
-        self.keys.copy = Some((copy, clock + 1.0));
+        self.keys.copy = Some(copy);
         tx.wake_at_key(KEYS_WAKE, clock + 0.06);
     }
 
@@ -460,23 +464,35 @@ impl State {
             self.keys.copied = None;
             changed = true;
         }
-        if let Some((copy, deadline)) = &self.keys.copy {
-            match copy.state() {
-                rune::SecretState::Pending if clock < *deadline => tx.wake_at_key(KEYS_WAKE, clock + 0.06),
-                rune::SecretState::Holding => {
-                    self.keys.copied = Some(clock + 1.6);
-                    self.keys.copy = None;
-                    tx.wake_at_key(KEYS_WAKE, clock + 1.6);
-                    changed = true;
-                }
-                _ => {
-                    self.keys.error = Some(messages::desktop_keys_copy_failure().into());
-                    self.keys.copy = None;
-                    changed = true;
-                }
+        if let Some(copy) = &self.keys.copy {
+            // No cue until the clipboard write has really settled.
+            let state = copy.state();
+            if state == rune::SecretState::Pending {
+                tx.wake_at_key(KEYS_WAKE, clock + 0.06);
+            } else {
+                changed |= self.settle_key_copy(state, clock, tx);
             }
         }
         changed
+    }
+
+    pub fn settle_key_copy(&mut self, state: rune::SecretState, clock: f64, tx: &mut Tx) -> bool {
+        match state {
+            rune::SecretState::Holding => {
+                self.keys.copied = Some(clock + 1.6);
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Copy);
+                tx.wake_at_key(KEYS_WAKE, clock + 1.6);
+                true
+            }
+            _ => {
+                self.keys.error =
+                    Some(messages::desktop_keys_copy_failure().into());
+                self.keys.copy = None;
+                self.play_user_sound(crate::preferences::Sound::Error);
+                true
+            }
+        }
     }
 
     /// "Speichern" under "Neuer Wert": the value moves out of the field into the write.
@@ -642,8 +658,10 @@ impl State {
 
 pub fn view(state: &State, _look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
+    // Key requests that wait come first, inside the scroll: long ones keep their buttons in reach.
     let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false });
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .children(waiting(state, &me));
     let mut lede = messages::desktop_keys_lede().to_string();
     let mut right = row().gap(8.0).center_y();
     let mut search_section: Option<El> = None;
@@ -757,6 +775,77 @@ pub fn view(state: &State, _look: Look) -> El {
             .child(header(messages::nav_keys(), Some(lede), Some(right.child(browser_button()))))
             .children(search_section)
             .child(body))
+}
+
+/// Key requests that wait for this person, on top of the page: the same ticks, the same
+/// release and decline and the same write as their Inbox card. Nothing while nothing waits.
+fn waiting(state: &State, me: &str) -> Option<El> {
+    let data = state.model.data.as_ref()?;
+    let mut items: Vec<_> = data
+        .inbox
+        .iter()
+        .filter(|item| {
+            crate::requests::waiting(item, me)
+                && item.request.as_ref().is_some_and(|r| r.owner_id == me && r.key_review().is_some())
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    items.sort_by(|a, b| crate::requests::compare(a, b, data));
+    let heading = crate::i18n::messages::web_keys_waiting_for_you(items.len() as i64);
+    let mut section = col().key("keys-waiting").w_full().gap(12.0).pb(20.0)
+        .child(label(heading, META_STRONG, text_2()).px(4.0));
+    for item in items {
+        let mut card = tile(col().w_full().padding(20.0).gap(10.0).radius(20.0))
+            .key(format!("keys-waiting-{}", item.id))
+            .child(label(super::inbox_cards::title(item), TITLE, text_1()).wrap());
+        if let Some(why) = super::inbox_cards::why_line(item, Some(data)) {
+            card = card.child(label(why, BODY, text_2()).wrap());
+        }
+        if let Some(ask) = super::inbox_cards::ask_line(state, item) {
+            card = card.child(label(ask, BODY, text_1()).wrap());
+        }
+        card = card.children(super::inbox_cards::key_body(state, item, true));
+        let (choices, fields) = state.request_choices(item);
+        let mut actions = row().gap(8.0).center_y();
+        for (index, choice) in choices.into_iter().enumerate() {
+            let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
+            let caption = if armed { crate::i18n::messages::inbox_waiting_confirm_again().to_string() } else { choice.label.clone() };
+            let (id, shown) = (item.id.clone(), choice.label.clone());
+            actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &caption, None, move |s, tx| {
+                s.key_page_choice(&id, index, &shown, tx);
+            }));
+        }
+        let id = item.id.clone();
+        actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), crate::i18n::messages::inbox_waiting_to_inbox(), None, move |s, tx| {
+            s.show(Screen::Inbox, tx);
+            s.bring_card(&id);
+        }));
+        card = card.child(actions);
+        if fields.contains(&Field::Decline) {
+            card = card.child(decline_note(state, item));
+        }
+        section = section.child(card);
+    }
+    Some(section)
+}
+
+/// The Inbox card's "Mit Nachricht ablehnen": a quiet button that opens the note, Enter sends.
+fn decline_note(state: &State, item: &InboxItem) -> El {
+    let (id, key) = (item.id.clone(), format!("keys-decline-{}", item.id));
+    if state.inbox_ui.key_note.as_deref() != Some(item.id.as_str()) {
+        let caption = format!("{} …", Field::Decline.caption());
+        return ghost(&format!("{key}-open"), &caption, None, move |s, tx| {
+            s.inbox_ui.key_note = Some(id.clone());
+            s.inbox_ui.key_decline.replace_text("");
+            tx.focus_when_shown(format!("keys-decline-{id}"), true);
+        });
+    }
+    input(&state.inbox_ui.key_decline, &key, Field::Decline.caption(), Field::Decline.hint())
+        .max_len(crate::text_limits::REQUEST_REPLY)
+        .on_edit(|s: &mut State| &mut s.inbox_ui.key_decline)
+        .on_submit(move |s: &mut State, tx| s.key_page_decline(&id, tx))
 }
 
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {
@@ -1092,14 +1181,41 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             until(grant.until.as_deref().unwrap_or_default()),
         );
         let id = grant.id.clone();
-        list = list.child(row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
+        let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
+        let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
-                .child(label(grantee(grant, me), BODY, text_1()).wrap())
+                .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
                 .child(label(line, META, text_3()).wrap()))
+            .children(grant.can_extend.then(|| {
+                let id = grant.id.clone();
+                ghost(&format!("key-extend-{id}"), messages::key_extensions_also_for(), None, move |s, _| {
+                    s.keys.extending = (s.keys.extending.as_deref() != Some(id.as_str())).then(|| id.clone());
+                }).disabled(state.pending.is_some())
+            }))
             .children((bundle.mine || grant.person.id == me).then(|| ghost(&format!("key-end-{}", grant.id), messages::desktop_keys_end(), None,
-                move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some()))));
+                move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some())));
+        list = list.child(release);
+        if grant.can_extend && state.keys.extending.as_deref() == Some(grant.id.as_str()) {
+            list = list.child(extension_choices(state, grant));
+        }
     }
     part(messages::desktop_keys_approvals(), Some(messages::desktop_keys_approval_description().into()), list)
+}
+
+fn extension_choices(state: &State, grant: &Grant) -> El {
+    let mut list = col().w_full().gap(4.0);
+    for target in state.keys.overview().into_iter().flat_map(|o| &o.extension_targets) {
+        if !grant.extension_target_ids.contains(&target.id) {
+            continue;
+        }
+        let caption = messages::key_extensions_agent_on_machine(&target.handle, &target.machine);
+        let (id, connection) = (grant.id.clone(), target.id.clone());
+        list = list.child(ghost(&format!("key-extend-{id}-{connection}"), &caption, None, move |s, tx| {
+            s.keys.extending = None;
+            s.keys_submit(KeysEdit::Extend { id: id.clone(), connection: connection.clone() }, Action::Write, tx)
+        }).disabled(state.pending.is_some()));
+    }
+    list.child(label(messages::key_extensions_unknown_machine(), META, text_3()).wrap())
 }
 
 /// The retained older values; one comes back as the newest version.

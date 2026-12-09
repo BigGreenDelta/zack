@@ -215,7 +215,10 @@ pub fn composer(state: &State, look: Look) -> El {
                 el()
             } else {
                 let caption = if state.voice.attachment.is_some() { messages::settings_save() } else { messages::desktop_palette_create() };
-                primary(state, "create-task", caption, 116.0, |s, tx| s.create(false, tx))
+                primary(state, "create-task", caption, 116.0, |s, tx| {
+                    s.play_user_sound(crate::preferences::Sound::Press);
+                    s.create(false, tx);
+                })
             }),
     );
     sheet = rise(sheet, look, 40.0);

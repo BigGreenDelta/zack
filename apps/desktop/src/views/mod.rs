@@ -13,6 +13,7 @@ pub(crate) mod graph;
 mod inbox;
 pub(crate) mod inbox_cards;
 mod lists;
+pub(crate) mod task_drag;
 mod markdown;
 mod pages;
 pub(crate) mod history;
@@ -79,10 +80,12 @@ impl Look {
             && cx.window_backdrop().is_active()
             && state.focused
             && !reduced_transparency;
+        let reduced = cx.is_reduced_motion();
+        state.sound_engine.set_reduced_motion(reduced);
         Self {
             vibrancy: (crate::glass() && !reduced_transparency) || mica,
             blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
-            reduced: cx.is_reduced_motion(),
+            reduced,
         }
     }
 }
@@ -718,7 +721,10 @@ fn pill(state: &State, look: Look) -> El {
             .press_scale(0.97)
             .motion(rune::tok::motion::SNAPPY)
             .focus_ring(2.0, 3.0, strom().alpha(0.8))
-            .on_press_tx(State::open_composer),
+            .on_press_tx(|state: &mut State, tx: &mut Tx| {
+                state.play_user_sound(crate::preferences::Sound::Press);
+                state.open_composer(tx);
+            }),
         look.blur,
     )
     .child(theme::orb(state.art.as_ref(), 36.0).child(icon(&icons::PLUS, 18.0, on_chrome())))
@@ -805,8 +811,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
     if let Some(id) = crate::keys::nav_id(screen) {
         item = item.help(crate::keys::hint(id));
     }
-    let _ = state;
-    item
+    task_drag::nav_target(item, state, screen)
 }
 
 use rune::TextStyle;
@@ -879,7 +884,10 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .press_scale(0.98)
         .motion(rune::tok::motion::SNAPPY)
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(State::open_composer)
+        .on_press_tx(|state: &mut State, tx: &mut Tx| {
+            state.play_user_sound(crate::preferences::Sound::Press);
+            state.open_composer(tx);
+        })
         .child(theme::orb(art, 22.0).child(icon(&icons::PLUS, 12.0, on_chrome())))
         .child(label(crate::i18n::messages::shell_new_task(), BODY, text_1()).grow(1.0))
         .child(keycap("C"));
@@ -1037,6 +1045,7 @@ fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El
     if active {
         item = lit(item.fill(Color::WHITE.alpha(0.06)));
     }
+    let item = task_drag::target(item, state, task_drag::Target::project(project));
     projects::context_menu(item, project)
 }
 

@@ -134,6 +134,7 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
                 width,
             ));
         }
+        let line = task_drag::source(line, state, task);
         body = body.child(super::context::task(line, task));
     }
     col()
@@ -286,27 +287,7 @@ pub fn trash(state: &State) -> El {
 }
 
 pub fn target(element: El, state: &State, status: Status) -> El {
-    let element = if state.lists.drop_target == Some(status) {
-        element
-            .fill(strom().alpha(0.13))
-            .border(1.0, strom().alpha(0.65))
-    } else {
-        element
-    };
-    element
-        .on_payload_hover(move |state: &mut State, hover, _| {
-            if hover.phase() == rune::PayloadHoverPhase::Leave {
-                if state.lists.drop_target == Some(status) {
-                    state.lists.drop_target = None;
-                }
-            } else {
-                state.lists.drop_target = Some(status);
-            }
-        })
-        .on_payload_drop_as(move |state: &mut State, num: &u32, _, tx| {
-            state.lists.drop_target = None;
-            state.board_move(*num, status, tx);
-        })
+    task_drag::target(element, state, task_drag::Target::Status(status))
 }
 
 pub fn board_done(state: &State) -> El {

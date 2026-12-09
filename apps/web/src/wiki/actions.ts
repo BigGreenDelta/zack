@@ -13,6 +13,7 @@ import {
   opQuery,
   opWithEvents,
 } from "../lib/api";
+import { copyTick, playSound } from "../settings/sound";
 import { useWorkspaceLanguage } from "../shell/data";
 import { toast } from "../ui/Toast";
 import {
@@ -80,8 +81,10 @@ export function pageUrl(slug: string) {
 export async function copyText(text: string, done: string, t: Translate) {
   try {
     await navigator.clipboard.writeText(text);
+    copyTick();
     toast(done);
   } catch {
+    playSound("error");
     toast.error(t("webWiki.kopierenGingNichtMarkiere"));
   }
 }
@@ -197,7 +200,7 @@ export function useWikiActions() {
       toast.error(t("webWiki.dieSeiteLiessSich"));
     };
 
-    const move = async (node: TreeNode, target: Target) => {
+    const move = async (node: TreeNode, target: Target, dropped = false) => {
       if (
         target.kind === "inside" &&
         subtree(node).some((n) => n.id === target.parent.id)
@@ -249,12 +252,14 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
+        if (dropped) playSound("drop");
         offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
           await revertEvents(events);
           await refresh();
         });
       } catch (error) {
         restore();
+        if (dropped) playSound("error");
         toast.error(errorText(error));
       } finally {
         void refresh();

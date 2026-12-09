@@ -137,11 +137,15 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     if let Some((review, card)) = crate::card::key_card(item) {
         let off = state.inbox_ui.unticked.get(&item.request.as_ref()?.id).map_or(&[][..], Vec::as_slice);
         let ticked: Vec<String> = review.keys.iter().filter(|k| !off.contains(k)).cloned().collect();
-        return Some(if ticked.is_empty() {
-            "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.".into()
-        } else {
-            requests::key_timing(card, &ticked)
-        });
+        let mut lines = requests::key_release_lines(card, super::keys::until);
+        if !requests::key_extension(card) {
+            lines.push(if ticked.is_empty() {
+                "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.".into()
+            } else {
+                requests::key_timing(card, &ticked)
+            });
+        }
+        return Some(lines.join("\n"));
     }
     if let Some(request) = &item.request {
         return requests::until(request);
@@ -660,11 +664,12 @@ fn burst_body(state: &State, item: &InboxItem, interactive: bool, open: bool) ->
 /// or a bare name on cards from before collections.
 pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El> {
     let (review, card) = crate::card::key_card(item)?;
+    let extension = requests::key_extension(card);
     let request = item.request.as_ref()?.id.clone();
     let off = state.inbox_ui.unticked.get(&request).map_or(&[][..], Vec::as_slice);
     let mut list = col().key("key-review").w_full().gap(2.0).px(8.0).py(6.0).radius(12.0).fill(shade(0.2)).border(1.0, line());
     for group in requests::key_groups(card, &review.keys) {
-        let when = group.part.map(|part| match &part.next {
+        let when = group.part.filter(|_| !extension).map(|part| match &part.next {
             None => ("gilt sofort".to_string(), strom()),
             Some(next) => (format!("gilt, wenn auch {} zustimmt", next.name), text_2()),
         });
@@ -677,7 +682,9 @@ pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El
         for (value, name) in group.choices {
             let checked = !off.contains(&value);
             let line = row().key(format!("key-row-{value}")).w_full().gap(8.0).center_y();
-            list = list.child(if interactive {
+            list = list.child(if extension {
+                line.child(label(name, BODY, text_1()).px(6.0).h(32.0).center_y())
+            } else if interactive {
                 let request = request.clone();
                 let tick = value.clone();
                 line.child(super::time::checkbox(&format!("key-tick-{value}"), &name, checked, move |s, _| {
@@ -1181,6 +1188,10 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     }
     if let Some(age) = ago(item.created_at.as_deref()) {
         facts.push(age);
+    }
+    // An answered request: who answered, when, through which door.
+    if let Some(line) = item.request.as_deref().and_then(requests::settled_line) {
+        facts.push(line);
     }
     meta = meta.child(label(facts.join(" · "), META, text_3()).key(format!("record-meta-{id}")).min_w(0.0).shrink().truncate());
     text = text.child(meta);

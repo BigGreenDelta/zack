@@ -186,19 +186,23 @@ impl State {
         .filter(messages::desktop_capture_transcript(), TEXT_EXTENSIONS)
         .filter(messages::desktop_capture_audio(), crate::voice::EXTENSIONS);
         tx.open_file(options, |state: &mut Self, result, tx| match result {
-            Ok(Some(path)) => state.source_file(&path, tx),
+            Ok(Some(path)) => {
+                state.source_file(&path, tx);
+            }
             Ok(None) => {}
             Err(_) => state.source_error(messages::desktop_capture_cannot_open_file().into()),
         });
     }
 
-    pub fn source_file(&mut self, path: &Path, tx: &mut Tx) {
+    /// `Some(accepted)` once the importer has judged the file, `None` when it was ignored.
+    pub fn source_file(&mut self, path: &Path, tx: &mut Tx) -> Option<bool> {
         if self.pending.is_some() {
-            return;
+            return None;
         }
         if crate::voice::mime(path).is_some() {
             self.attach_voice(path, tx);
-            return;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            return Some(self.voice.attachment.as_ref().is_some_and(|a| Some(&a.name) == name.as_ref()));
         }
         match read_file(path) {
             Ok((name, text)) => {
@@ -215,8 +219,12 @@ impl State {
                     form.error = None;
                     tx.focus("transcript-title", true);
                 }
+                Some(true)
             }
-            Err(error) => self.source_error(error),
+            Err(error) => {
+                self.source_error(error);
+                Some(false)
+            }
         }
     }
 

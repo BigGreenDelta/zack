@@ -65,6 +65,9 @@ pub struct InboxUi {
     pub decline: TextEdit,
     /// The reason a hand-over the person took over goes back with.
     pub give_back: TextEdit,
+    /// The Keys page's key request whose "Mit Nachricht ablehnen" is open, and its note.
+    pub key_note: Option<String>,
+    pub key_decline: TextEdit,
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
 }
@@ -375,14 +378,43 @@ impl State {
         self.inbox_ui.armed = None;
     }
 
-    /// A notification's card on top of the pile, if it still waits there.
-    pub fn bring_card(&mut self, id: &str) {
+    /// A notification's card on top of the pile, if it still waits there. A request that was
+    /// answered meanwhile says where it went (who, when, through which door), as the web's
+    /// settled card.
+    pub fn bring_card(&mut self, id: &str) -> bool {
         self.inbox_ui.notiert = false;
         if self.model.inbox().iter().any(|card| card.id == id) {
             self.model.pile_order.retain(|other| other != id);
             self.model.pile_order.insert(0, id.to_string());
             self.model.unskip(id);
             self.inbox_check();
+            return true;
+        }
+        let settled = self.model.data.as_ref().and_then(|data| {
+            let item = data.inbox.iter().find(|item| item.id == id)?;
+            requests::settled_line(item.request.as_deref()?)
+        });
+        if let Some(line) = settled {
+            self.notice(line, false);
+            return true;
+        }
+        false
+    }
+
+    /// A notification's card: [`bring_card`](Self::bring_card), and when the card already
+    /// left the snapshot (answered and cleared), its request read by id says how it ended.
+    pub fn open_card(&mut self, id: &str, request: Option<String>) {
+        if !self.bring_card(id) && let Some(request) = request {
+            self.load(crate::api::Page::SettledRequest(request));
+        }
+    }
+
+    /// The request [`open_card`](Self::open_card) read: who answered, when, through which door.
+    pub fn settled_loaded(&mut self, result: crate::api::Result<crate::api::Loaded>) {
+        if let Ok(crate::api::Loaded::Requests(rows, _)) = result
+            && let Some(line) = rows.first().and_then(requests::settled_line)
+        {
+            self.notice(line, false);
         }
     }
 
@@ -426,6 +458,45 @@ impl State {
             data.me.autonomy_preset.as_deref() != Some("approval")
         });
         requests::item_choices(item, &self.me_id(), self.inbox_ui.picked(item), off, may_grant)
+    }
+
+    /// A key request decided on the Keys page: the same choices (and ticked keys) and the same
+    /// write (`request.answer`) as its Inbox card. The approval is armed there too: the first
+    /// press asks "Nochmal", a second within six seconds does it.
+    pub fn key_page_choice(&mut self, id: &str, index: usize, label: &str, tx: &mut Tx) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let (choices, _) = self.request_choices(&item);
+        let Some(choice) = choices.get(index).filter(|choice| choice.label == label).cloned() else { return };
+        if choice.arm && !self.inbox_ui.armed(id, index, tx.clock()) {
+            self.inbox_ui.armed = Some((id.to_string(), index, tx.clock() + ARMED));
+            tx.wake_at(tx.clock() + ARMED + 0.05);
+            return;
+        }
+        self.inbox_ui.armed = None;
+        let edit = RequestEdit { item, reply: choice.reply };
+        // As a key write: the overview reloads, so the release shows under its grants.
+        self.submit(Edit::Request(Box::new(edit)), Submitted::Keys(crate::views::keys::Action::Write), tx);
+    }
+
+    /// "Mit Nachricht ablehnen" on the Keys page: the Inbox card's refusal with a note, the same
+    /// write; the overview reloads as after any answer there.
+    pub fn key_page_decline(&mut self, id: &str, tx: &mut Tx) {
+        if self.pending.is_some() || self.inbox_ui.key_note.as_deref() != Some(id) {
+            return;
+        }
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let text = self.inbox_ui.key_decline.text.trim().to_string();
+        if text.is_empty() || !self.request_choices(&item).1.contains(&Field::Decline) {
+            return;
+        }
+        self.inbox_ui.key_decline.replace_text("");
+        self.inbox_ui.key_note = None;
+        tx.blur();
+        let edit = RequestEdit { item, reply: Reply::KeysDeclined(Some(text)) };
+        self.submit(Edit::Request(Box::new(edit)), Submitted::Keys(crate::views::keys::Action::Write), tx);
     }
 
     /// Whether the card left the pile (a step of a clarification keeps it).
@@ -704,11 +775,19 @@ mod tests {
     #[test]
     fn a_question_is_next_after_people_and_one_key_answers_it() {
         let (mut state, mut tx) = state();
-        // People come before agents: Mara's and Jonas's cards first, then the question that
-        // blocks an agent.
-        let people: Vec<_> = state.model.inbox().iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
+        // What an agent waits on comes first (by deadline), then people before agents: the
+        // open requests, then Mara's and Jonas's cards.
+        let me = state.me_id();
+        let pile = state.model.inbox();
+        let idle = pile.iter().position(|c| !requests::waiting(c, &me)).unwrap();
+        assert!(idle > 0 && pile[..idle].iter().all(|c| c.kind == InboxKind::Request));
+        let people: Vec<_> = pile[idle..].iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
         assert_eq!(people, ["mara", "jonas"]);
-        for _ in 0..2 {
+        // Put the question back and show another card; then come round to it again, unshown.
+        state.model.skip("in-r1");
+        state.assume_presented();
+        state.model.skip(&state.card().unwrap().id.clone());
+        while state.card().is_some_and(|c| c.id != "in-r1") {
             let id = state.card().unwrap().id.clone();
             state.model.skip(&id);
         }
@@ -725,6 +804,107 @@ mod tests {
         assert!(receipt.text.contains("arbeitet weiter"), "{}", receipt.text);
     }
 
+    #[test]
+    fn a_waiting_card_that_arrives_behind_the_pile_is_named_and_f_brings_it_forward() {
+        let (mut state, _) = state();
+        // Sorted from the start: every waiting card is already in front, nothing to name.
+        assert!(state.model.waiting_behind().is_none());
+        // The person works in the pile; a question that arrives now joins the end.
+        let data = state.model.data.clone().unwrap();
+        let mut arrived = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        arrived.id = "in-late".into();
+        arrived.card = "request:late".into();
+        let mut request = arrived.request.clone().unwrap();
+        request.id = "late".into();
+        arrived.request = Some(request);
+        let mut next = data.clone();
+        next.inbox.push(arrived);
+        state.model.replace(next);
+        assert_eq!(state.model.inbox().last().unwrap().id, "in-late");
+        assert_eq!(state.model.waiting_behind().map(|c| c.id.as_str()), Some("in-late"));
+        // Put back by the person: not named again.
+        state.model.skip("in-late");
+        assert!(state.model.waiting_behind().is_none());
+        state.model.unskip("in-late");
+        state.bring_card("in-late");
+        assert_eq!(state.card().unwrap().id, "in-late");
+    }
+
+    #[test]
+    fn answering_on_the_keys_page_reloads_its_overview() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.keys.overview = None;
+        let item = state.model.data.as_ref().unwrap().inbox.iter().find(|i| i.id == "in-k1").cloned().unwrap();
+        let (choices, _) = state.request_choices(&item);
+        let label = choices[0].label.clone();
+        // Armed by the first press, sent by the second.
+        state.key_page_choice("in-k1", 0, &label, &mut tx);
+        state.key_page_choice("in-k1", 0, &label, &mut tx);
+        // The release shows under its collection's grants, not only gone from waiting.
+        assert!(state.keys.overview.is_some());
+    }
+
+    #[test]
+    fn a_notification_for_a_card_that_left_the_pile_says_who_answered_it() {
+        let (mut state, _) = state();
+        // Answered and cleared: no longer in the snapshot, only on the server.
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, serde_json::json!({
+            "id": "r-gone", "state": "answered", "answeredBy": "mara", "answeredVia": "slack",
+            "answeredAt": "2026-12-09 13:03:00+00",
+        })));
+        state.open_card("in-gone", Some("r-gone".into()));
+        let (notice, _) = state.activity.notice.clone().expect("a notice");
+        assert!(notice.contains("@mara") && notice.contains("Slack"), "{notice}");
+    }
+
+    #[test]
+    fn a_key_request_on_the_keys_page_can_be_declined_with_a_note() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::stapel(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        let mut tx = Tx::default();
+        state.keys.overview = None;
+        state.inbox_ui.key_note = Some("in-k1".into());
+        state.inbox_ui.key_decline.replace_text("Bitte erst nächste Woche");
+        state.key_page_decline("in-k1", &mut tx);
+        assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
+        assert!(state.inbox_ui.key_decline.text.is_empty() && state.inbox_ui.key_note.is_none());
+        assert!(state.keys.overview.is_some());
+    }
+
+    #[test]
+    fn a_late_request_with_an_earlier_deadline_is_named_when_everything_already_waits() {
+        let (mut state, _) = state();
+        let me = state.me_id();
+        let mut data = state.model.data.clone().unwrap();
+        data.inbox.retain(|card| card.is_record() || requests::waiting(card, &me));
+        state.model.replace(data.clone());
+        assert!(state.model.waiting_behind().is_none());
+        // The person brings a later card forward: no card arrived late, so the line stays quiet.
+        let order: Vec<String> = state.model.inbox().iter().rev().map(|c| c.id.clone()).collect();
+        state.model.pile_order = order.clone();
+        assert!(state.model.waiting_behind().is_none(), "{order:?}");
+        // Every card waits; a request due sooner than all of them arrives and joins the end.
+        let mut urgent = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        urgent.id = "in-urgent".into();
+        urgent.card = "request:urgent".into();
+        let mut request = urgent.request.clone().unwrap();
+        request.id = "urgent".into();
+        request.deadline = "2000-01-01T00:00:00Z".into();
+        urgent.request = Some(request);
+        data.inbox.push(urgent);
+        state.model.replace(data);
+        assert_eq!(state.model.inbox().last().unwrap().id, "in-urgent");
+        assert_eq!(state.model.waiting_behind().map(|c| c.id.as_str()), Some("in-urgent"));
+    }
+
     fn to_question(state: &mut State) {
         while state.card().is_some_and(|c| c.id != "in-r1") {
             let id = state.card().unwrap().id.clone();
@@ -737,8 +917,10 @@ mod tests {
     #[test]
     fn a_press_drawn_for_one_card_never_acts_on_the_next() {
         let (mut state, mut tx) = state();
-        // Mara's card is on top; a press that began on the question (now behind it) or that
+        // Another card is on top; a press that began on the question (now behind it) or that
         // shows another label does nothing.
+        state.model.skip("in-r1");
+        assert_ne!(state.card().unwrap().id, "in-r1");
         assert!(!state.option_press("in-r1", 0, 1, "Breit mit Seitenleiste", &mut tx));
         to_question(&mut state);
         assert!(!state.option_press("in-r1", 0, 1, "Schmal, eine Spalte", &mut tx));
@@ -756,6 +938,8 @@ mod tests {
     fn enter_sends_the_recommended_answer_and_opens_other_cards() {
         let (mut state, mut tx) = state();
         // Mara's assignment has no recommended answer: Enter opens it.
+        state.bring_card("in-74");
+        state.assume_presented();
         assert!(state.inbox_enter(&mut tx));
         assert_eq!(state.inbox_ui.open.as_deref(), Some("in-74"));
         state.inbox_ui.leave_card();
@@ -966,7 +1150,7 @@ mod tests {
     fn a_notification_brings_its_card_to_the_top() {
         let (mut state, mut tx) = state();
         state.inbox_ui.notiert = true;
-        state.go_to(crate::desktop::notification_target(None, None).or_card(Some("in-r3")), &mut tx);
+        state.go_to(crate::desktop::notification_target(None, None).or_card(Some("in-r3"), None), &mut tx);
         assert!(!state.inbox_ui.notiert);
         assert_eq!(state.card().unwrap().id, "in-r3");
     }

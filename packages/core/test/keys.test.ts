@@ -32,11 +32,16 @@ const pushes: string[] = [];
 const jobs: Promise<void>[] = [];
 const bus = new EventBus();
 bus.subscribe((event) => trace.push(event));
-function client(actor: Actor): Call {
+function client(
+  actor: Actor,
+  connectionId?: string,
+  via: OpContext["via"] = connectionId ? "cli" : "api",
+): Call {
   const ctx = (): OpContext => ({
     db: database.db,
     actor,
-    via: "api",
+    connectionId,
+    via,
     now,
     bus,
     background: (job) => jobs.push(job),
@@ -170,6 +175,13 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
   });
   const first = asked.items[0].reviewId;
   if (!first) throw new Error("Missing first review");
+  // The agent gets the card to pass on, never a request to type "done".
+  expect(asked.url).toBe(`/inbox?r=${first}`);
+  expect(asked.summary).toContain(`link to their card: /inbox?r=${first}`);
+  // The same next step, structured and in the summary, with the full rule.
+  expect(asked.next).toContain(`/inbox?r=${first}`);
+  expect(asked.next).toContain("never answer it in their browser yourself");
+  expect(asked.summary).toContain(asked.next);
   await m("request.answer", { id: first, verdict: "yes" });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
     events: [],
@@ -932,6 +944,15 @@ it("vouches once when the agent's person owns one part and limits a second owner
   const first = order.items[0].reviewId;
   if (!first) throw new Error("Missing first card");
   await m("request.answer", { id: first, verdict: "yes" });
+  // The settled card: one key released, the other on to its owner.
+  expect(
+    (await m("request.list", { id: first })).requests[0].keyOutcome,
+  ).toEqual({
+    released: ["member-service/PERSONAL_SERVICE"],
+    waiting: [
+      { handle: third.handle, keys: ["shared-service/SHARED_SERVICE"] },
+    ],
+  });
   const part = await t("key.status", { id: order.id });
   expect(part.items.map((i) => i.requested)).toEqual([
     ["shared-service/SHARED_SERVICE"],
@@ -963,6 +984,82 @@ it("vouches once when the agent's person owns one part and limits a second owner
   await expect(
     b("key.fetch", { names: ["SHARED_SERVICE"], machine: "bench" }),
   ).rejects.toThrow(noGrant);
+});
+
+it("names every owner card that waits in the agent's next step", async () => {
+  now = new Date(+now + 3600000);
+  const m = client(member),
+    b = client(agent);
+  for (const id of ["owner6", "owner7"]) {
+    const [user] = await database.db
+      .insert(schema.user)
+      .values({ id, name: id, email: `${id}@example.test` })
+      .returning();
+    const call = client(await provisionActor(database.db, user));
+    await call("key.create", {
+      bundle: `${id}-service`,
+      purpose: "Builds",
+      variables: [`${id.toUpperCase()}_SERVICE`],
+    });
+    await call("key.set", {
+      name: `${id.toUpperCase()}_SERVICE`,
+      credential: `demo-${id}`,
+    });
+  }
+  const order = await b("key.request", {
+    names: ["OWNER6_SERVICE", "OWNER7_SERVICE"],
+    reason: "Build",
+    minutes: 1,
+    machine: "bench",
+  });
+  // The agent's person agrees first; then both owners decide, each on a card.
+  await m("request.answer", {
+    id: required(order.items[0].reviewId),
+    verdict: "yes",
+  });
+  const status = await b("key.status", { id: order.id });
+  const links = [...new Set(status.items.map((i) => i.reviewId))].map(
+    (id) => `/inbox?r=${id}`,
+  );
+  expect(links).toHaveLength(2);
+  for (const link of links) expect(status.next).toContain(link);
+});
+
+it("tells the settled card only the keys the answer released", async () => {
+  now = new Date(+now + 3600000);
+  const m = client(member),
+    b = client(agent);
+  await m("key.create", {
+    bundle: "outcome-service",
+    purpose: "Builds",
+    variables: ["OUTCOME_A", "OUTCOME_B"],
+  });
+  await m("key.set", { name: "OUTCOME_A", credential: "demo-a" });
+  await m("key.set", { name: "OUTCOME_B", credential: "demo-b" });
+  const ask = async (name: string) =>
+    required(
+      (
+        await b("key.request", {
+          names: [name],
+          reason: "Build",
+          minutes: 1,
+          machine: "bench",
+        })
+      ).items[0].reviewId,
+    );
+  const settled = async (id: string) =>
+    (await m("request.list", { id })).requests[0].keyOutcome;
+  const fine = await ask("OUTCOME_A");
+  await m("request.answer", { id: fine, verdict: "yes" });
+  expect(await settled(fine)).toEqual({
+    released: ["outcome-service/OUTCOME_A"],
+    waiting: [],
+  });
+  // The collection changed before the yes: the server refused the release.
+  const stale = await ask("OUTCOME_B");
+  await m("key.update", { bundle: "outcome-service", purpose: "Other builds" });
+  await m("request.answer", { id: stale, verdict: "yes" });
+  expect(await settled(stale)).toEqual({ released: [], waiting: [] });
 });
 
 it("shows a key screen its access and grants, keeps names unique per collection and personal bundles private", async () => {
@@ -1167,4 +1264,893 @@ it("tells the approving person what was fetched and lets an agent withdraw a pen
   await expect(
     b("request.stop", { id: pending.id, reason: "Again" }),
   ).rejects.toThrow("withdrawn");
+});
+
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error("Missing test fixture");
+  return value;
+}
+
+it("extends a manual release from an agent's new request and ends both together", async () => {
+  const reviewer = client(member);
+  const first = client(agent);
+  const destination = await installation(proofAgent, "violet-box");
+  const second = client(proofAgent, destination.id);
+  const name = "extension-fixture";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["FIXTURE_KEY"],
+  });
+  await reviewer("key.set", {
+    name: `${name}/FIXTURE_KEY`,
+    credential: "invented-fixture",
+  });
+  const ask = (call: Call, machine: string, minutes: number) =>
+    call("key.request", { name, machine, reason: "Fixture", minutes });
+  const original = await ask(first, "amber-box", 10);
+  await reviewer("request.answer", {
+    id: required(original.items[0].reviewId),
+    verdict: "yes",
+  });
+  const ready = (await first("key.status", { id: original.id })).items[0];
+  const fetch = () =>
+    second("key.fetch", { names: [name], machine: "violet-box" });
+  await expect(fetch()).rejects.toThrow(
+    /request it again from here.*pass.*card link/i,
+  );
+  await expect(fetch()).rejects.not.toThrow("amber-box");
+  const added = await ask(second, "violet-box", 5);
+  await expect(fetch()).rejects.toThrow("still waits for approval");
+  const id = required(added.items[0].reviewId);
+  const card = (await reviewer("request.list", {})).requests.find(
+    (r) => r.id === id,
+  );
+  expect(card?.approval?.review?.card).toMatchObject({
+    machine: "violet-box",
+    items: [
+      {
+        prior: {
+          id: ready.id,
+          machine: "amber-box",
+          until: ready.expiresAt,
+          differences: [],
+        },
+      },
+    ],
+  });
+  const requesterCard = await second("request.list", { id });
+  expect(JSON.stringify(requesterCard)).not.toContain("amber-box");
+  const requesterHistory = await second("history.list", {});
+  expect(JSON.stringify(requesterHistory)).not.toContain("amber-box");
+  await reviewer("request.answer", { id, verdict: "yes" });
+  await reviewer("request.answer", { id, verdict: "yes" });
+  expect((await second("key.status", { id: added.id })).items[0]).toMatchObject(
+    {
+      state: "ready",
+      expiresAt: ready.expiresAt,
+    },
+  );
+  await expect(fetch()).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-fixture" },
+  });
+  const stop = () => first("request.stop", { id: original.id, reason: "Done" });
+  expect(await stop()).toMatchObject({ rotate: [`${name}/FIXTURE_KEY`] });
+  expect(await stop()).toMatchObject({ rotate: [`${name}/FIXTURE_KEY`] });
+  await expect(fetch()).rejects.toThrow(noGrant);
+  await expect(
+    reviewer("key.extend", {
+      id: ready.id,
+      connection: destination.id,
+    }),
+  ).rejects.toThrow("ended");
+});
+
+it("keeps the original terms and requires its reviewer for every extension", async () => {
+  const reviewer = client(member);
+  const a = client(agent);
+  const violet = await installation(proofAgent, "violet-box");
+  const rose = await installation(proofAgent, "rose-box");
+  const b = client(proofAgent, violet.id);
+  const bundle = "extension-guard";
+  const name = `${bundle}/FIXTURE_KEY`;
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["FIXTURE_KEY", "OTHER_KEY"],
+    lowRisk: true,
+  });
+  await reviewer("key.set", { name, credential: "invented-first" });
+  const request = (
+    call: Call,
+    name: string,
+    machine: string,
+    minutes: number,
+  ) => call("key.request", { name, machine, reason: "Fixture", minutes });
+  const original = await a("key.request", {
+    name,
+    machine: "amber-box",
+    minutes: 10,
+    reason: "Private fixture reason",
+  });
+  await reviewer("request.answer", {
+    id: required(original.items[0].reviewId),
+    verdict: "yes",
+    reply: "Private fixture review note",
+  });
+  const { id, expiresAt } = (await a("key.status", { id: original.id }))
+    .items[0];
+  await reviewer("key.rule", { bundle, maxMinutes: 60 });
+
+  const wider = await request(
+    client(proofAgent, rose.id),
+    bundle,
+    "rose-box",
+    20,
+  );
+  expect(wider.approved).toEqual([]);
+  const card = (await reviewer("request.list", {})).requests.find(
+    (r) => r.id === wider.items[0].reviewId,
+  );
+  expect(card?.approval?.review?.card?.items[0].prior?.differences).toEqual([
+    "names",
+    "time",
+  ]);
+  const pending = await request(b, name, "violet-box", 5);
+  expect(pending.approved).toEqual([]);
+  expect(pending.items[0].card).toBe(`/inbox?r=${pending.items[0].reviewId}`);
+  const decision = {
+    id: required(pending.items[0].reviewId),
+    verdict: "yes" as const,
+  };
+  await expect(client(owner)("request.answer", decision)).rejects.toMatchObject(
+    { code: "forbidden" },
+  );
+  await expect(b("request.answer", decision)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+
+  const input = { id, connection: violet.id };
+  const foreign = await client(owner)("agent.create", {
+    handle: "other-fixture-agent",
+  });
+  const [{ agent: foreignAgent }] = await database.db
+    .select({ agent: schema.actor })
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, foreign.handle));
+  const other = await installation(foreignAgent, "other-box");
+  await expect(
+    reviewer("key.extend", { ...input, connection: other.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(a("key.extend", input)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(
+    callOp(
+      { db: database.db, actor: member, readonly: true, via: "api", now },
+      "key.extend",
+      input,
+    ),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(client(owner)("key.extend", input)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await reviewer("key.rule", { bundle, maxMinutes: 0 });
+  await expect(
+    reviewer("key.extend", { ...input, connection: randomUUID() }),
+  ).rejects.toThrow("active installation");
+  const release = await reviewer("key.extend", input);
+  expect(release).toMatchObject({
+    originId: id,
+    expiresAt,
+    names: ["FIXTURE_KEY"],
+  });
+  expect(await reviewer("key.extend", input)).toEqual(release);
+  const extended = await b("key.leases", { bundle });
+  expect(JSON.stringify(extended)).not.toContain("Private fixture");
+  await reviewer("request.answer", decision);
+  expect((await b("key.status", { id: pending.id })).items[0]).toMatchObject({
+    id: release.id,
+    state: "ready",
+  });
+  expect(
+    (await b("key.leases", { bundle })).filter(
+      ({ lease }) => lease.stage === "ready",
+    ),
+  ).toHaveLength(1);
+  const history = (await reviewer("history.list", {})).filter(
+    (event) => event.keys?.originId === id,
+  );
+  expect(history).toHaveLength(1);
+  expect(history[0]).toMatchObject({
+    actorId: member.id,
+    via: "api",
+    keys: {
+      action: "extend",
+      handle: proofAgent.handle,
+      machine: "violet-box",
+    },
+  });
+
+  const brief = { ...input, connection: rose.id };
+  const briefRelease = await reviewer("key.extend", brief);
+  await reviewer("key.end", { id: briefRelease.id });
+  await expect(reviewer("key.extend", brief)).rejects.toThrow(
+    "This extension ended",
+  );
+  const fetch = () => b("key.fetch", { names: [name], machine: "violet-box" });
+  await expect(fetch()).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-first" },
+  });
+  await expect(
+    callOp(
+      {
+        db: database.db,
+        actor: member,
+        via: "api",
+        now: new Date(Date.parse(required(expiresAt)) + 1),
+      },
+      "key.extend",
+      input,
+    ),
+  ).rejects.toThrow("ended");
+  await reviewer("key.update", { bundle, purpose: "Updated fixture" });
+  await expect(fetch()).rejects.toThrow(noGrant);
+  await expect(reviewer("key.extend", input)).rejects.toThrow("ended");
+});
+
+async function installation(
+  agent: Actor,
+  label: string,
+  replacesConnection?: string,
+  options: { softwareId?: string; scopes?: string[] } = {},
+) {
+  const clientId = randomUUID();
+  await database.db.insert(schema.oauthClient).values({
+    id: clientId,
+    clientId,
+    name: label,
+    softwareId: options.softwareId ?? "zack-cli",
+    redirectUris: [],
+  });
+  const [connection] = await database.db
+    .insert(schema.agentConnection)
+    .values({
+      clientId,
+      agentId: agent.id,
+      ownerId: required(agent.ownerId),
+      scopes: options.scopes ?? ["zack:read", "zack:work"],
+      issuedAt: now.toISOString(),
+      replacesConnection,
+      capabilities: ["Shell auf made-up-label"],
+    })
+    .returning();
+  return connection;
+}
+
+it("binds pickup to the authenticated installation across hostname changes and replacements", async () => {
+  const reviewer = client(member);
+  const name = "installation-fixture";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["FIXTURE_KEY"],
+  });
+  await reviewer("key.set", {
+    name: `${name}/FIXTURE_KEY`,
+    credential: "invented-installation",
+  });
+  const original = await installation(agent, "short-box");
+  const other = await installation(agent, "other-box", original.id);
+  const a = client(agent, original.id);
+  const b = client(agent, other.id);
+  const asked = await a("key.request", {
+    name,
+    machine: "short-box",
+    minutes: 10,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  await expect(
+    b("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  await expect(
+    a("key.fetch", { names: [name], machine: "short-box.example.test" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+  const release = (await a("key.status", { id: asked.id })).items[0];
+  await reviewer("key.extend", { id: release.id, connection: other.id });
+  await expect(
+    b("key.fetch", { names: [name], machine: "other-box" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+  await database.db
+    .update(schema.agentConnection)
+    .set({ revokedAt: now.toISOString() })
+    .where(eq(schema.agentConnection.id, original.id));
+  await expect(
+    a("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  await expect(
+    b("key.fetch", { names: [name], machine: "short-box" }),
+  ).rejects.toThrow(noGrant);
+  const target = (await reviewer("key.overview", {})).extensionTargets.find(
+    (t) => t.handle === agent.handle,
+  );
+  expect(JSON.stringify(target)).not.toContain("made-up-label");
+  expect(JSON.stringify(target)).not.toContain(original.id);
+
+  const legacy = client(agent);
+  const request = await legacy("key.request", {
+    name,
+    machine: "legacy-box",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(request.items[0].reviewId),
+    verdict: "yes",
+  });
+  await expect(
+    legacy("key.fetch", { names: [name], machine: "legacy-box" }),
+  ).resolves.toMatchObject({
+    values: { FIXTURE_KEY: "invented-installation" },
+  });
+});
+
+it("freezes an extension card for eight matching collections", async () => {
+  now = new Date(+now + 3 * 3600_000);
+  const reviewer = client(member);
+  const names = Array.from({ length: 8 }, (_, i) => `wide-extension-${i}`);
+  for (const [index, bundle] of names.entries())
+    await reviewer("key.create", {
+      bundle,
+      purpose: "Fixture",
+      variables:
+        index === 0
+          ? Array.from(
+              { length: 56 },
+              (_, n) => `KEY_${"A".repeat(73)}${String(n).padStart(3, "0")}`,
+            )
+          : ["FIXTURE_KEY"],
+    });
+  const a = client(agent, (await installation(agent, "amber-box")).id);
+  const b = client(
+    proofAgent,
+    (await installation(proofAgent, "violet-box")).id,
+  );
+  const asked = await a("key.request", {
+    names,
+    machine: "amber-box",
+    minutes: 10,
+    reason: "Fixture",
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const extended = await b("key.request", {
+    names,
+    machine: "violet-box",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  const card = (
+    await reviewer("request.list", { id: required(extended.items[0].reviewId) })
+  ).requests[0];
+  expect(
+    card?.approval?.review?.card?.items.filter(
+      (item) => item.prior?.differences.length === 0,
+    ),
+  ).toHaveLength(8);
+  // Extended over all eight: the settled card names every released key.
+  await reviewer("request.answer", { id: card.id, verdict: "yes" });
+  const settled = (await reviewer("request.list", { id: card.id })).requests[0];
+  const released = card.approval?.review?.card?.items.flatMap((item) =>
+    item.keys.map((key) => `${item.bundle}/${key}`),
+  );
+  expect(released).toHaveLength(56 + 7);
+  expect(settled.keyOutcome?.released.toSorted()).toEqual(released?.toSorted());
+});
+
+it("shows the registered label on a connected CLI request", async () => {
+  const reviewer = client(member);
+  const target = await installation(agent, "Zack CLI auf cedar-box");
+  await reviewer("key.create", {
+    bundle: "registered-label",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const a = client(agent, target.id);
+  const asked = await a("key.request", {
+    name: "registered-label",
+    machine: "CEDAR-BOX.example.test",
+    minutes: 5,
+    reason: "Fixture",
+  });
+  const id = required(asked.items[0].reviewId);
+  const [row] = (await reviewer("request.list", { id })).requests;
+  expect(row.approval?.review?.card).toMatchObject({
+    machine: "Zack CLI auf cedar-box",
+    installation: true,
+  });
+  await reviewer("request.answer", { id, verdict: "yes" });
+  expect(
+    (await a("key.leases", { bundle: "registered-label" }))[0].lease.machine,
+  ).toBe("Zack CLI auf cedar-box");
+});
+
+it("hides the frozen key review from a requester even without a prior release", async () => {
+  const reviewer = client(member);
+  const a = client(agent);
+  await reviewer("key.create", {
+    bundle: "ordinary-review",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "ordinary-review",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  const id = required(asked.items[0].reviewId);
+  const [personCard] = (await reviewer("request.list", { id })).requests;
+  const [requesterCard] = (await a("request.list", { id })).requests;
+  expect(personCard.approval?.payload).toBeDefined();
+  expect(requesterCard.approval?.payload).toBeUndefined();
+  expect(requesterCard.approval?.fingerprint).toBe("");
+  expect(requesterCard.approval?.review?.batch).toBe(asked.id);
+  expect((await a("key.status", { id: asked.id })).items[0].card).toBe(
+    `/inbox?r=${id}`,
+  );
+});
+
+it("redacts frozen key approvals in the requester's history", async () => {
+  const a = client(agent);
+  const reviewer = client(member);
+  await reviewer("key.create", {
+    bundle: "review-history",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "review-history",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  const id = required(asked.items[0].reviewId);
+  await reviewer("request.answer", { id, verdict: "yes" });
+  const history = (call: Call) =>
+    call("history.list", { entity: "request", entityId: id });
+  const [review] = await history(reviewer);
+  const [event] = await history(a);
+  expect(event?.after).toHaveProperty("approval.review.batch", asked.id);
+  expect(event?.after).not.toHaveProperty("approval.payload");
+  expect(review?.after).toHaveProperty("approval.payload");
+});
+
+it("lets only the collection owner see a vouched batch outside the requester's identity", async () => {
+  const reviewer = client(member);
+  const a = client(agent);
+  await reviewer("key.create", {
+    bundle: "private-status",
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: "private-status",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+    reply: "Reviewer-only test note",
+  });
+  await expect(
+    client(proofAgent)("key.status", { id: asked.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect((await reviewer("key.status", { id: asked.id })).approved).toEqual([
+    "private-status/KEY",
+  ]);
+});
+
+it("binds a named MCP request to its only matching CLI installation", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Demo MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const cli = await installation(agent, "Zack CLI auf copper-box");
+  const other = await installation(agent, "Zack CLI auf indigo-box");
+  const name = "mcp-to-cli";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  await reviewer("key.set", {
+    name: `${name}/KEY`,
+    credential: "invented-mcp",
+  });
+  const request = async (via: OpContext["via"], machine?: string) => {
+    const asked = await client(
+      agent,
+      mcp.id,
+      via,
+    )("key.request", { name, machine, reason: "Fixture", minutes: 5 });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    await reviewer("request.answer", { id, verdict: "yes" });
+    return required(row.approval?.review?.card);
+  };
+  const pickUp = (id: string, machine: string) =>
+    client(agent, id)("key.fetch", { names: [name], machine });
+  expect(await request("mcp", "copper-box")).toMatchObject({
+    machine: "Zack CLI auf copper-box",
+    installation: true,
+  });
+  await expect(pickUp(cli.id, "copper-box")).resolves.toMatchObject({
+    values: { KEY: "invented-mcp" },
+  });
+  await expect(
+    client(agent, cli.id, "api")("key.fetch", { names: [name] }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-mcp" } });
+  await expect(pickUp(other.id, "copper-box")).rejects.toThrow(noGrant);
+  expect(await request("api", "indigo-box")).toMatchObject({
+    machine: "Zack CLI auf indigo-box",
+    installation: true,
+  });
+  await expect(pickUp(other.id, "unrelated-box")).resolves.toMatchObject({
+    values: { KEY: "invented-mcp" },
+  });
+});
+
+it("labels an ambiguous MCP machine as reported and leaves an omitted machine unbound", async () => {
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Demo MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  await installation(agent, "Zack CLI auf flint-box");
+  const cli = await installation(agent, "Zack CLI auf flint-box · fixture");
+  async function ask(name: string, machine?: string) {
+    await reviewer("key.create", {
+      bundle: name,
+      purpose: "Fixture",
+      variables: ["KEY"],
+    });
+    await reviewer("key.set", {
+      name: `${name}/KEY`,
+      credential: "invented-legacy",
+    });
+    const asked = await client(
+      agent,
+      mcp.id,
+      "mcp",
+    )("key.request", { name, machine, reason: "Fixture", minutes: 5 });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    await reviewer("request.answer", { id, verdict: "yes" });
+    return row.approval?.review?.card;
+  }
+  expect(await ask("ambiguous-mcp", "flint-box")).toMatchObject({
+    machine: "flint-box",
+    installation: false,
+  });
+  await expect(
+    client(agent, cli.id)("key.fetch", {
+      names: ["ambiguous-mcp"],
+      machine: "flint-box",
+    }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-legacy" } });
+  expect(await ask("unmatched-mcp", "unlisted-box")).toMatchObject({
+    machine: "unlisted-box",
+    installation: false,
+  });
+  expect(await ask("any-mcp")).toMatchObject({
+    machine: null,
+    installation: false,
+  });
+  await expect(
+    client(agent, cli.id)("key.fetch", {
+      names: ["any-mcp"],
+      machine: "elsewhere",
+    }),
+  ).resolves.toMatchObject({ values: { KEY: "invented-legacy" } });
+});
+
+it("omits read-only installations from extension targets and rejects a direct extension", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const a = client(agent);
+  const target = await installation(proofAgent, "read-only-box", undefined, {
+    scopes: ["zack:read"],
+  });
+  const name = "read-only-extension";
+  await reviewer("key.create", {
+    bundle: name,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", { name, reason: "Fixture", minutes: 5 });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const overview = await reviewer("key.overview", {});
+  expect
+    .soft(overview.extensionTargets.flatMap(({ id }) => id))
+    .not.toContain(target.id);
+  await expect(
+    reviewer("key.extend", { id: asked.items[0].id, connection: target.id }),
+  ).rejects.toThrow(/write access/i);
+});
+
+it.each([
+  {
+    bundle: "writable-installation",
+    label: "Zack CLI auf fern-box",
+    machine: "fern-box",
+    readOnly: true,
+  },
+  {
+    bundle: "normalized-installation",
+    label: "Zack CLI auf Pine-Box.example.test · fixture @ a1b2c3",
+    machine: "  PINE-BOX.example.test  ",
+    readOnly: false,
+  },
+])(
+  "resolves $bundle to the writable registered installation",
+  async ({ bundle, label, machine, readOnly }) => {
+    const reviewer = client(member);
+    const mcp = await installation(agent, "Demo MCP", undefined, {
+      softwareId: "demo-mcp",
+    });
+    const cli = await installation(agent, label);
+    if (readOnly)
+      await installation(agent, label, undefined, { scopes: ["zack:read"] });
+    await reviewer("key.create", {
+      bundle,
+      purpose: "Fixture",
+      variables: ["KEY"],
+    });
+    await reviewer("key.set", {
+      name: `${bundle}/KEY`,
+      credential: "invented-match",
+    });
+    const asked = await client(
+      agent,
+      mcp.id,
+      "mcp",
+    )("key.request", {
+      name: bundle,
+      machine,
+      reason: "Fixture",
+      minutes: 5,
+    });
+    const id = required(asked.items[0].reviewId);
+    const [row] = (await reviewer("request.list", { id })).requests;
+    expect(row.approval?.review?.card).toMatchObject({
+      machine: label,
+      installation: true,
+    });
+    expect(
+      (await reviewer("key.overview", {})).extensionTargets,
+    ).toContainEqual({
+      id: cli.id,
+      handle: agent.handle,
+      machine: label,
+    });
+    await reviewer("request.answer", { id, verdict: "yes" });
+    await expect(
+      client(agent, cli.id)("key.fetch", { names: [bundle] }),
+    ).resolves.toMatchObject({
+      values: { KEY: "invented-match" },
+    });
+  },
+);
+
+it("requires the exact hostname for an automatic fallback release", async () => {
+  const reviewer = client(member);
+  const mcp = await installation(proofAgent, "Alder MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const a = client(proofAgent, mcp.id, "mcp");
+  const pickup = client(proofAgent, mcp.id, "api");
+  const bundle = "exact-fallback";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+    lowRisk: true,
+  });
+  await reviewer("key.set", {
+    name: `${bundle}/KEY`,
+    credential: "invented-exact",
+  });
+  await reviewer("key.rule", { bundle, maxMinutes: 5 });
+  const asked = await a("key.request", {
+    name: bundle,
+    machine: "alder-box",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  expect(asked.approved).toEqual([`${bundle}/KEY`]);
+  expect(asked.items[0].reviewId).toBeNull();
+  const fetch = (machine: string) =>
+    pickup("key.fetch", { names: [bundle], machine });
+  await expect.soft(fetch("ALDER-BOX")).rejects.toThrow(noGrant);
+  await expect.soft(fetch("alder-box.example.test")).rejects.toThrow(noGrant);
+  await expect(fetch("alder-box")).resolves.toMatchObject({
+    values: { KEY: "invented-exact" },
+  });
+});
+
+it("resolves full hostnames exactly and short aliases only when unique", async () => {
+  now = new Date(+now + 3600000);
+  const reviewer = client(member);
+  const mcp = await installation(agent, "Runner MCP", undefined, {
+    softwareId: "demo-mcp",
+  });
+  const a = client(agent, mcp.id, "mcp");
+  const bundle = "fqdn-resolution";
+  const prod = "Zack CLI auf runner.prod.example";
+  const dev = "Zack CLI auf runner.dev.example";
+  const legacy = await installation(agent, "Zack CLI auf runner");
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const card = async (machine: string) => {
+    const asked = await a("key.request", {
+      name: bundle,
+      machine,
+      reason: "Fixture",
+      minutes: 5,
+    });
+    const [row] = (
+      await reviewer("request.list", { id: required(asked.items[0].reviewId) })
+    ).requests;
+    return row.approval?.review?.card;
+  };
+  expect.soft(await card("runner.dev.example")).toMatchObject({
+    machine: "runner.dev.example",
+    installation: false,
+  });
+  await database.db
+    .update(schema.agentConnection)
+    .set({ revokedAt: now.toISOString() })
+    .where(eq(schema.agentConnection.id, legacy.id));
+  await installation(agent, prod);
+  expect.soft(await card("runner.dev.example")).toMatchObject({
+    machine: "runner.dev.example",
+    installation: false,
+  });
+  expect
+    .soft(await card("runner"))
+    .toMatchObject({ machine: prod, installation: true });
+
+  expect.soft(await card("  RUNNER.PROD.EXAMPLE  ")).toMatchObject({
+    machine: prod,
+    installation: true,
+  });
+
+  await installation(agent, dev);
+  expect
+    .soft(await card("runner"))
+    .toMatchObject({ machine: "runner", installation: false });
+  expect(await card("  RUNNER.DEV.EXAMPLE  ")).toMatchObject({
+    machine: dev,
+    installation: true,
+  });
+});
+
+it("offers distinct full hostname targets and refuses the release's own destination", async () => {
+  const reviewer = client(member);
+  const a = client(proofAgent);
+  const dev = await installation(proofAgent, "Zack CLI auf Runner.Dev.Example");
+  const prod = await installation(
+    proofAgent,
+    "Zack CLI auf runner.prod.example",
+  );
+  const bundle = "fqdn-extension";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const asked = await a("key.request", {
+    name: bundle,
+    machine: "runner.dev.example",
+    reason: "Fixture",
+    minutes: 5,
+  });
+  await reviewer("request.answer", {
+    id: required(asked.items[0].reviewId),
+    verdict: "yes",
+  });
+  const { id } = asked.items[0];
+  const overview = await reviewer("key.overview", {});
+  const grant = overview.bundles.find((b) => b.name === bundle)?.grants[0];
+  expect
+    .soft(grant)
+    .toMatchObject({ extensionTargetIds: expect.arrayContaining([prod.id]) });
+  expect.soft(grant?.extensionTargetIds ?? []).not.toContain(dev.id);
+  await expect
+    .soft(reviewer("key.extend", { id, connection: dev.id }))
+    .rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    reviewer("key.extend", { id, connection: prod.id }),
+  ).resolves.toMatchObject({
+    originId: id,
+    machine: "Zack CLI auf runner.prod.example",
+  });
+});
+
+it("prefers named destinations and keeps only compatible CLI requests on the caller", async () => {
+  const reviewer = client(member);
+  const created = await reviewer("agent.create", {
+    handle: "destination-fixture",
+  });
+  const [requester] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, created.handle));
+  const bundle = "destination-precedence";
+  await reviewer("key.create", {
+    bundle,
+    purpose: "Fixture",
+    variables: ["KEY"],
+  });
+  const prod = "Zack CLI auf prod-box";
+  const dev = "Zack CLI auf dev-box";
+  const runner = "Zack CLI auf runner";
+  const mcp = "Fixture MCP";
+  const cases = [
+    { labels: [prod, dev], machine: "dev-box", expected: 1 },
+    { labels: [prod], machine: "dev-box", expected: null },
+    { labels: [runner], machine: "runner.prod.example", expected: 0 },
+    { labels: ["FixtureConsole @ a1b2c3"], machine: "dev-box", expected: 0 },
+    { labels: [mcp, runner], machine: "runner.dev.example", expected: null },
+    { labels: [mcp, runner], machine: "runner", expected: 1 },
+    {
+      labels: [mcp, runner, "Zack CLI auf runner · second"],
+      machine: "runner",
+      expected: null,
+    },
+  ];
+  for (const { labels, machine, expected } of cases) {
+    now = new Date(+now + 3600000);
+    const connections = [];
+    for (const label of labels)
+      connections.push(
+        await installation(requester, label, undefined, {
+          softwareId: label === mcp ? "fixture-mcp" : "zack-cli",
+        }),
+      );
+    const asked = await client(
+      requester,
+      connections[0].id,
+      labels[0] === mcp ? "mcp" : "cli",
+    )("key.request", { name: bundle, machine, reason: "Fixture", minutes: 5 });
+    const batch = (await reviewer("key.leases", { bundle })).find(
+      ({ lease }) => lease.batchId === asked.id,
+    );
+    expect
+      .soft(batch?.lease, `${labels[0]} requested ${machine}`)
+      .toMatchObject({
+        machine: expected === null ? machine : labels[expected],
+        connectionId: expected === null ? null : connections[expected].id,
+      });
+    await database.db
+      .update(schema.agentConnection)
+      .set({ revokedAt: now.toISOString() })
+      .where(eq(schema.agentConnection.agentId, requester.id));
+  }
 });

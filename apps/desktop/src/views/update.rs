@@ -37,9 +37,16 @@ pub fn version_line(state: &State) -> El {
         .radius(8.0)
         .hover_fill(fill_1())
         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            tx.copy(copy.clone());
-            s.notice(messages::settings_version_copied(), false);
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            tx.copy_then(copy.clone(), |s: &mut State, result, _| {
+                if result.is_ok() {
+                    s.play_user_sound(crate::preferences::Sound::Copy);
+                    s.notice(messages::settings_version_copied(), false);
+                } else {
+                    s.play_user_sound(crate::preferences::Sound::Error);
+                    s.error = Some(messages::desktop_app_clipboard_failed().into());
+                }
+            });
         })
         .child(label(&text, META, text_3()))
 }

@@ -3,8 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
+import { formatDate, type Language, type Translate } from "@zack/i18n";
 import { useState } from "react";
-import { useLanguage } from "../../i18n";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
@@ -13,7 +14,7 @@ import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
-import { keyReviewCard } from "../KeyReview";
+import { useKeyReviewCard } from "../KeyReview";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
 import { useSelection } from "../useSelection";
@@ -151,7 +152,48 @@ function promptLines(row: Request) {
   ];
 }
 
-function settledLines(row: Request) {
+/** A released key request: the keys the answer granted, and those that went on to their collection's owner. */
+function keyLines(row: Request, t: Translate) {
+  if (!row.keyOutcome) return [];
+  const { released, waiting } = row.keyOutcome;
+  return [
+    released.length
+      ? t("inboxWaiting.keys", { keys: released.join(", ") })
+      : "",
+    ...waiting.map(({ handle, keys }) =>
+      t("inboxWaiting.keysWaiting", { handle, keys: keys.join(", ") }),
+    ),
+  ];
+}
+
+/** Who answered, when and through which door, in the viewer's language. */
+function answeredLine(row: Request, t: Translate, language: Language) {
+  const at = (value: string) =>
+    formatDate(language, value, {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone: "Europe/Berlin",
+    });
+  if (row.answeredAt) {
+    const when = row.answeredBy
+      ? t("inboxWaiting.answeredBy", {
+          who: row.answeredBy,
+          at: at(row.answeredAt),
+        })
+      : t("inboxWaiting.answered", { at: at(row.answeredAt) });
+    return row.answeredVia
+      ? `${when} · ${t("inboxWaiting.door", { door: row.answeredVia })}`
+      : when;
+  }
+  return row.state === "fallback"
+    ? t("inboxWaiting.noAnswer", {
+        at: at(row.deadline),
+        fallback: row.question.fallback,
+      })
+    : "";
+}
+
+function settledLines(row: Request, t: Translate, language: Language) {
   return [
     row.closedAt ? text.settled.closed : "",
     row.question.withdrawal
@@ -160,6 +202,7 @@ function settledLines(row: Request) {
         ? text.settled.stopped
         : "",
     row.verdict ? text.verdicts[row.verdict] : "",
+    ...keyLines(row, t),
     row.question.multiple
       ? row.selections?.join(" · ")
       : row.answer
@@ -172,7 +215,7 @@ function settledLines(row: Request) {
     row.credentialRef
       ? `${text.settled.credential} · ${row.credentialRef}`
       : "",
-    row.answeredAt ? fullDate(row.answeredAt) : "",
+    answeredLine(row, t, language),
   ].filter(Boolean);
 }
 
@@ -217,6 +260,7 @@ function RequestDetail({
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const me = useMe();
+  const t = useT();
   const language = useLanguage();
   const actors = useActors();
   const actions = useTaskActions();
@@ -225,8 +269,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const navigate = useNavigate();
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
-  // Unticked keys per key request; every key starts ticked.
-  const [unticked, setUnticked] = useState<Record<string, string[]>>({});
+  const keyCard = useKeyReviewCard();
 
   const rows = items.filter((item) => item.requestId);
   const open = useQuery({
@@ -377,9 +420,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
+    // An agent is stopped on this until the person acts: it goes first. A
+    // harness question counts; only a prompt answered in the terminal does not.
+    const waits =
+      !expired &&
+      !(kind === "prompt" && !row.prompt?.interactive) &&
+      !(kind === "handoff" && (row.decision || !handoffMine));
     const base = {
       key,
       type: "request",
+      waiting: waits ? `@${row.from}` : undefined,
       due: row.deadline,
       at: row.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
@@ -401,30 +451,9 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       run: () => answer(row, { reply: label }, label),
     });
 
-    const review = row.approval?.review;
-    if (kind === "approval" && review?.card && !expired) {
-      const off = unticked[row.id] ?? [];
-      cards.push(
-        keyReviewCard({
-          base,
-          review,
-          card: review.card,
-          me: me.id,
-          values: review.keys.filter((name) => !off.includes(name)),
-          toggle: (name) =>
-            setUnticked({
-              ...unticked,
-              [row.id]: off.includes(name)
-                ? off.filter((n) => n !== name)
-                : [...off, name],
-            }),
-          answer: (input) =>
-            actions.run({
-              name: "request.answer",
-              input: { id: row.id, ...input },
-            }),
-        }),
-      );
+    const review = kind === "approval" && !expired && keyCard(row, base);
+    if (review) {
+      cards.push(review);
     } else if (kind === "approval") {
       const payload = row.approval?.payload;
       const facts = payload
@@ -736,7 +765,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       title: settled.question.withdrawal
         ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
         : settled.question.question,
-      body: settledLines(settled).join("\n") || undefined,
+      body: settledLines(settled, t, language).join("\n") || undefined,
       options: [
         {
           label: text.settled.close,

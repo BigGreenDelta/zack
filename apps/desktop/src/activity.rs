@@ -21,18 +21,15 @@ pub struct Activity {
 }
 
 impl Edit {
-    pub fn undo_caption(&self) -> Option<String> {
+    pub fn undo_caption(&self, by_agent: bool) -> Option<String> {
         let (num, action) = match self {
             Self::Area(_, name, enabled) => {
-                return Some(format!("{name} {}", if *enabled { "eingeschaltet" } else { "ausgeschaltet" }));
+                return Some(if *enabled { messages::settings_area_on(name) } else { messages::settings_area_off(name) });
             }
 
             Self::Status(task, status, _) => (
                 task.num,
-                match status {
-                    Status::Done if task.weight.as_deref() == Some("big") => {
-                        messages::desktop_activity_sent_for_approval()
-                    }
+                match task.status_after_change(*status, by_agent) {
                     Status::Done => messages::labels_status_done(),
                     Status::Doing => messages::desktop_activity_started(),
                     Status::Backlog => messages::desktop_activity_moved_to_backlog(),
