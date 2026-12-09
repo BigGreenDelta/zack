@@ -12,6 +12,7 @@ import {
 } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { providerName, Section, Tile, when } from "../../meetings/parts";
+import { meetingReason } from "../../meetings/reasons";
 import { setupSteps } from "../../meetings/setup";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
@@ -63,7 +64,12 @@ const stateLabel: Partial<Record<string, PlainKey>> = {
 
 /** The one sentence about a platform: what is wrong, or when the last meeting came. */
 function sentence(platform: Platform, t: Translate, language: Language) {
-  if (platform.problem) return platform.problem;
+  if (platform.problem)
+    return meetingReason(
+      platform.problem,
+      language,
+      "webMeetings.connectionProblem",
+    );
   if (!platform.connected) return t("webMeetings.nichtVerbunden");
   if (!platform.lastMeetingAt) return t("webMeetings.verbundenNochKeinMeeting");
   return t("webMeetings.verbundenZuletztAngekommenMeetings", {
@@ -438,6 +444,7 @@ function Rules({ status, owner }: { status: Status; owner: boolean }) {
 }
 
 function Model({ status }: { status: Status }) {
+  const language = useLanguage();
   const t = useT();
   const { model } = status;
   return (
@@ -453,7 +460,9 @@ function Model({ status }: { status: Status }) {
             model.problem ? "text-bernstein" : "text-text",
           )}
         >
-          {model.problem ?? t("webMeetings.bereitMeetingsWerdenAutomatisch")}
+          {model.problem
+            ? meetingReason(model.problem, language)
+            : t("webMeetings.bereitMeetingsWerdenAutomatisch")}
         </p>
         <p className="text-meta text-text-2">
           {t("webMeetings.aufgabe")}{" "}

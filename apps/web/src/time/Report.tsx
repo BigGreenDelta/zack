@@ -550,7 +550,8 @@ function ReportTable({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const showMoney = report.totals.amountCents !== undefined;
   const billed = report.totals.roundedSeconds !== report.totals.seconds;
-  const hours = showMoney ? decimal : duration;
+  const hours = (seconds: number) =>
+    showMoney ? decimal(seconds, language) : duration(seconds);
   const cells = (row: typeof report.totals) => (
     <>
       <td>{hours(row.seconds)}</td>
