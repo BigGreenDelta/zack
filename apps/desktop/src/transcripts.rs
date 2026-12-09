@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     State, Submitted,
     api::{Edit, Page},
@@ -130,20 +131,20 @@ pub struct Watch {
 impl Source {
     pub fn status_label(&self) -> &str {
         match self.status.as_str() {
-            "processing" => "Wird ausgewertet",
-            "ready" => "Fertig",
-            "untranscribed" => "Transkription nicht eingerichtet",
-            _ => "Fehlgeschlagen",
+            "processing" => messages::desktop_capture_analysis_in_progress(),
+            "ready" => messages::settings_areas_done(),
+            "untranscribed" => messages::desktop_capture_transcription_not_set_up_short(),
+            _ => messages::desktop_capture_failed(),
         }
     }
 
     pub fn reason(&self, owner: bool) -> &str {
         match self.error.as_deref() {
             Some(error) if !owner && error.contains("ANTHROPIC_API_KEY") => {
-                "KI ist noch nicht eingerichtet."
+                messages::desktop_capture_missing_ai()
             }
             Some(error) => error,
-            None => "Auswertung fehlgeschlagen.",
+            None => messages::desktop_capture_analysis_failed(),
         }
     }
 
@@ -152,10 +153,9 @@ impl Source {
             return self.reason(false).into();
         }
         match self.drafts.pending {
-            1 => "1 Entwurf in deiner Inbox".into(),
-            n if n > 1 => format!("{n} Entwürfe in deiner Inbox"),
-            _ if self.drafts.total > 0 => "Transkript ausgewertet.".into(),
-            _ => "Keine neuen Aufgaben gefunden. Das Treffen steht in der Timeline.".into(),
+            n if n > 0 => messages::desktop_capture_inbox_draft_count(n as i64),
+            _ if self.drafts.total > 0 => messages::desktop_capture_analysed().into(),
+            _ => messages::desktop_capture_no_tasks_from_meeting().into(),
         }
     }
 }
@@ -174,15 +174,15 @@ impl State {
 
     pub fn choose_source_file(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Transkript oder Audio wählen".into(),
+            title: messages::desktop_capture_choose_transcript_or_audio().into(),
             ..Default::default()
         }
-        .filter("Transkript", TEXT_EXTENSIONS)
-        .filter("Audio", crate::voice::EXTENSIONS);
+        .filter(messages::desktop_capture_transcript(), TEXT_EXTENSIONS)
+        .filter(messages::desktop_capture_audio(), crate::voice::EXTENSIONS);
         tx.open_file(options, |state: &mut Self, result, tx| match result {
             Ok(Some(path)) => state.source_file(&path, tx),
             Ok(None) => {}
-            Err(_) => state.source_error("Die Datei konnte nicht geöffnet werden.".into()),
+            Err(_) => state.source_error(messages::desktop_capture_cannot_open_file().into()),
         });
     }
 
@@ -227,7 +227,7 @@ impl State {
         };
         // With Meetings on, a transcript is a meeting: one intake, one card, the person's own.
         let as_meeting = form.payload().map(|payload| crate::api::meetings::MeetingEdit::Add {
-            title: payload["title"].as_str().unwrap_or("Transkript").to_string(),
+            title: payload["title"].as_str().unwrap_or(messages::desktop_capture_transcript()).to_string(),
             text: payload["text"].as_str().unwrap_or_default().to_string(),
             started_at: payload.get("occurredAt").and_then(|at| at.as_str()).map(String::from),
             project: payload.get("project").and_then(|p| p.as_str()).map(String::from),
@@ -345,16 +345,16 @@ impl Form {
     fn payload(&self) -> Result<Value, &'static str> {
         let text = self.text.text.trim();
         if text.is_empty() {
-            return Err("Gib ein Transkript ein.");
+            return Err(messages::desktop_capture_empty_transcript());
         }
         if text.encode_utf16().count() > LIMIT {
-            return Err("Der Text ist zu groß (höchstens 2 Millionen Zeichen).");
+            return Err(messages::desktop_capture_transcript_text_too_large());
         }
         let title = self.title.text.trim();
         let fallback = self
             .file
             .as_deref()
-            .map_or_else(|| "Transkript".into(), title_from_file);
+            .map_or_else(|| messages::desktop_capture_transcript().into(), title_from_file);
         let mut payload = json!({
             "kind": "transcript",
             "title": if title.is_empty() { &fallback } else { title },
@@ -370,7 +370,7 @@ impl Form {
                 .ok()
                 .and_then(|date| date.and_hms_opt(12, 0, 0))
                 .and_then(|noon| Local.from_local_datetime(&noon).earliest())
-                .ok_or("Gib ein gültiges Datum ein (JJJJ-MM-TT).")?;
+                .ok_or(messages::desktop_capture_invalid_meeting_date())?;
             payload["occurredAt"] = json!(at.with_timezone(&Utc));
         }
         let instruction = self.instruction.text.trim();
@@ -393,14 +393,14 @@ fn read_file(path: &Path) -> Result<(String, String), String> {
         .to_string_lossy()
         .to_ascii_lowercase();
     if !TEXT_EXTENSIONS.contains(&extension.as_str()) {
-        return Err("Nur .txt, .md, .vtt oder .srt lassen sich als Transkript verarbeiten.".into());
+        return Err(messages::desktop_capture_unsupported_transcript().into());
     }
     const MAX_BYTES: usize = LIMIT * 4;
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes))
-        .map_err(|_| "Die Datei konnte nicht geöffnet werden.")?;
-    let too_large = "Die Datei ist zu groß (höchstens 2 Millionen Zeichen).";
+        .map_err(|_| messages::desktop_capture_cannot_open_file())?;
+    let too_large = messages::desktop_capture_transcript_file_too_large();
     if bytes.len() > MAX_BYTES {
         return Err(too_large.into());
     }
@@ -412,7 +412,7 @@ fn read_file(path: &Path) -> Result<(String, String), String> {
         raw.trim().into()
     };
     if text.is_empty() {
-        return Err("Die Datei ist leer.".into());
+        return Err(messages::desktop_capture_empty_file().into());
     }
     if text.encode_utf16().count() > LIMIT {
         return Err(too_large.into());
@@ -433,7 +433,7 @@ fn title_from_file(name: &str) -> String {
     }
     // source.ingest takes a title of any length: a long file name stays whole.
     let clean = clean.trim();
-    if clean.is_empty() { "Transkript".into() } else { clean.into() }
+    if clean.is_empty() { messages::desktop_capture_transcript().into() } else { clean.into() }
 }
 
 fn plain_subtitles(text: &str) -> String {
@@ -445,7 +445,7 @@ fn plain_subtitles(text: &str) -> String {
             skip = false;
             continue;
         }
-        if ["WEBVTT", "NOTE", "STYLE", "REGION"].iter().any(|prefix| {
+        if ["WEBVTT", "NOTE", "STYLE", "REGION"].iter().any(|prefix| { // i18n-ignore: WebVTT syntax
             line.strip_prefix(prefix).is_some_and(|tail| {
                 tail.chars()
                     .next()

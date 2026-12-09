@@ -207,7 +207,7 @@ impl State {
                                     Spot::ComposeBody => "composer-body".into(),
                                     Spot::Comment => "comment-input".into(),
                                     Spot::Inline(field) => field.key().into(),
-                                    Spot::Stand(index, _) => format!("stand-{}", crate::task_detail::STAND_FIELDS[index].0),
+                                    Spot::Stand(index, _) => format!("stand-{}", crate::task_detail::stand_fields()[index].0),
                                     Spot::Card(field) => field.key().into(),
                                 };
                                 tx.focus(key, true);

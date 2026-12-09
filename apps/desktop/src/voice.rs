@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     State, Submitted,
     api::{self, Edit, Loaded, NewTask, Page},
@@ -140,7 +141,7 @@ impl State {
         self.open_composer(tx);
         match path.metadata() {
             Ok(info) if info.is_file() && info.len() > MAX_FILE => {
-                self.voice.error = Some("Dateien dürfen höchstens 10 MB groß sein.".into());
+                self.voice.error = Some(messages::desktop_voice_file_too_large().into());
             }
             Ok(info) if info.is_file() && info.len() > 0 && File::open(path).is_ok() => {
                 self.discard_voice();
@@ -160,7 +161,7 @@ impl State {
             }
             _ => {
                 self.voice.error =
-                    Some("Die Datei ist leer oder konnte nicht geöffnet werden.".into())
+                    Some(messages::desktop_voice_empty_or_unreadable().into())
             }
         }
     }
@@ -205,7 +206,7 @@ impl State {
                 meter: None,
             });
         } else {
-            self.voice.error = Some("Das Mikrofon konnte nicht geöffnet werden.".into());
+            self.voice.error = Some(messages::desktop_voice_mic_open_failed().into());
         }
     }
 
@@ -292,7 +293,7 @@ impl State {
                 submitted,
             });
         } else {
-            self.voice.error = Some("Hochladen fehlgeschlagen.".into());
+            self.voice.error = Some(messages::desktop_voice_upload_failed().into());
         }
     }
 
@@ -342,7 +343,7 @@ impl State {
     pub fn poll_voice(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         while let Some(event) = self.voice.recording.as_ref().and_then(|rec| {
-            receive(&rec.updates, "Die Audioaufnahme ist fehlgeschlagen.")
+            receive(&rec.updates, messages::desktop_voice_recording_failed())
                 .map(|reply| reply.unwrap_or_else(|error| RecordEvent::Done(Err(error))))
         }) {
             changed = true;
@@ -363,7 +364,7 @@ impl State {
         }
         if self.pending.is_none() {
             let uploaded = self.voice.upload.as_ref().and_then(|upload| {
-                receive(&upload.result, "Hochladen fehlgeschlagen.").map(Result::flatten)
+                receive(&upload.result, messages::desktop_voice_upload_failed()).map(Result::flatten)
             });
             if let Some(result) = uploaded {
                 let Some(mut upload) = self.voice.upload.take() else {
@@ -497,7 +498,7 @@ pub(crate) fn dictate(
     if demo {
         return Ok(crate::dictate::DEMO_TEXT.into());
     }
-    let config = config.ok_or("Zack ist gerade nicht erreichbar.")?;
+    let config = config.ok_or(messages::desktop_api_unreachable())?;
     let file = upload(config, &recording.path, "Diktat.wav".into(), recording.mime)?;
     api::Http::waiting(config.clone(), Duration::from_secs(90))
         .and_then(|http| http.transcribe(&file))
@@ -512,8 +513,8 @@ fn record(stop: &AtomicU8, demo: bool, meter: impl Fn(usize, f32)) -> Result<Att
         AudioInputStream::open(config).map(|stream| (stream, None))
     }
     .map_err(|error| match error {
-        AudioInputError::PermissionDenied(_) => "Erlaube den Mikrofonzugriff, um aufzunehmen.",
-        _ => "Das Mikrofon konnte nicht geöffnet werden.",
+        AudioInputError::PermissionDenied(_) => messages::desktop_voice_mic_permission_required(),
+        _ => messages::desktop_voice_mic_open_failed(),
     })?;
     let started = Instant::now();
     let mut samples = Vec::new();
@@ -537,7 +538,7 @@ fn record(stop: &AtomicU8, demo: bool, meter: impl Fn(usize, f32)) -> Result<Att
             break;
         }
         if matches!(stream.state(), AudioInputState::DeviceLost(_)) {
-            return Err("Die Audioaufnahme ist fehlgeschlagen.".into());
+            return Err(messages::desktop_voice_recording_failed().into());
         }
         meter(
             elapsed.as_secs() as usize,
@@ -547,14 +548,14 @@ fn record(stop: &AtomicU8, demo: bool, meter: impl Fn(usize, f32)) -> Result<Att
     }
     stream.stop();
     if stop.load(Ordering::Relaxed) == 2 || samples.is_empty() {
-        return Err("Die Aufnahme ist leer.".into());
+        return Err(messages::desktop_voice_empty_recording().into());
     }
     samples.truncate(RATE * SECONDS);
     let mut temp = tempfile::Builder::new()
         .suffix(".wav")
         .tempfile()
-        .map_err(|_| "Die Audioaufnahme ist fehlgeschlagen.")?;
-    write_wav(&samples, temp.as_file_mut()).map_err(|_| "Die Audioaufnahme ist fehlgeschlagen.")?;
+        .map_err(|_| messages::desktop_voice_recording_failed())?;
+    write_wav(&samples, temp.as_file_mut()).map_err(|_| messages::desktop_voice_recording_failed())?;
     Ok(Attachment {
         id: Default::default(),
         name: RECORDING_NAME.into(),
@@ -585,9 +586,9 @@ fn write_wav(samples: &[f32], mut out: impl Write) -> std::io::Result<()> {
     let gain = kernel.iter().sum::<f32>();
     let ratio = RATE / WAV_RATE;
     let bytes = (samples.len().div_ceil(ratio) * 2) as u32;
-    out.write_all(b"RIFF")?;
+    out.write_all(b"RIFF")?; // i18n-ignore: WAV file signature
     out.write_all(&(36 + bytes).to_le_bytes())?;
-    out.write_all(b"WAVEfmt ")?;
+    out.write_all(b"WAVEfmt ")?; // i18n-ignore: WAV file signature
     out.write_all(&16_u32.to_le_bytes())?;
     out.write_all(&1_u16.to_le_bytes())?;
     out.write_all(&1_u16.to_le_bytes())?;
@@ -617,7 +618,7 @@ fn transfer_client() -> Result<Client, String> {
     api::client_builder()
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|_| "Zack ist gerade nicht erreichbar.".into())
+        .map_err(|_| messages::desktop_api_unreachable().into())
 }
 
 fn upload(config: &Config, path: &Path, name: String, mime: &str) -> Result<String, String> {
@@ -630,13 +631,13 @@ fn upload(config: &Config, path: &Path, name: String, mime: &str) -> Result<Stri
         data: Option<Uploaded>,
         error: Option<api::ApiError>,
     }
-    let failure = || "Hochladen fehlgeschlagen.".to_string();
+    let failure = || messages::desktop_voice_upload_failed().to_string();
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
         .map_err(|_| failure())?;
     if bytes.len() as u64 > MAX_FILE {
-        return Err("Dateien dürfen höchstens 10 MB groß sein.".into());
+        return Err(messages::desktop_voice_file_too_large().into());
     }
     let part = multipart::Part::bytes(bytes)
         .file_name(name)
@@ -656,7 +657,7 @@ fn upload(config: &Config, path: &Path, name: String, mime: &str) -> Result<Stri
 }
 
 fn download(config: &Config, id: &str) -> Result<NamedTempFile, String> {
-    let failure = || "Nicht abspielbar".to_string();
+    let failure = || messages::desktop_voice_unplayable().to_string();
     let response = transfer_client()?
         .get(format!("{}/api/v1/files/{id}?play=1", config.url))
         .bearer_auth(&config.token)
@@ -703,7 +704,7 @@ mod tests {
         }
         let low = encode(900.0);
         let high = encode(12_000.0);
-        assert_eq!(&low[..4], b"RIFF");
+        assert_eq!(&low[..4], b"RIFF"); // i18n-ignore: WAV file signature
         assert_eq!(&low[22..28], &[1, 0, 128, 62, 0, 0]);
         assert_eq!(low.len(), 44 + 1600 * 2);
         let peak = |wav: &[u8]| {
