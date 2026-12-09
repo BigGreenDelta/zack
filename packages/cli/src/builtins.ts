@@ -3,7 +3,7 @@ import type { ManifestEntry } from "@zack/core/contract";
 export const builtins = {
   connect: {
     usage:
-      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--begin | --resume <code> | --new] [--no-runner] | connect --remove",
+      "connect [--url <origin>] [--start Z-12|I-3|next] [--can <text>]... [--access read|work|admin] [--name <text>] [--wait <s>] [--begin | --resume <code> | --finish <code> | --new] [--no-runner] | connect --remove",
     summary:
       "Connect this agent after one browser approval, then install its standing instructions, hooks, skill and MCP.",
     example: "zack connect --url https://zack.example.com",
@@ -22,7 +22,7 @@ export const builtins = {
   },
   login: {
     usage:
-      "login [--url <origin>] [--access read|work|admin] [--wait <s>] [--begin | --resume <code> | --new] | login --url <origin> --token",
+      "login [--url <origin>] [--access read|work|admin] [--wait <s>] [--begin | --resume <code> | --finish <code> | --new] | login --url <origin> --token",
     summary:
       "Sign in with one browser approval, or save a zk_ token privately with --token.",
     example: "zack login --url https://zack.example.com",

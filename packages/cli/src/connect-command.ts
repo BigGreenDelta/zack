@@ -26,7 +26,7 @@ const clock = (iso: string) =>
  * `zack login` signs in; `zack connect` also sets up the CLI, skill and MCP
  * server for every harness found and ends with `prime`. Without a terminal
  * the first run prints the approval link and exits with code 10; the next
- * run waits for the approval.
+ * run waits for approval and prints the command to finish setup.
  */
 export async function connectCommand(
   command: "login" | "connect",
@@ -72,14 +72,17 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
   if (
     result.state === "expired" ||
     result.state === "declined" ||
-    result.state === "superseded"
+    result.state === "superseded" ||
+    result.state === "interrupted"
   ) {
     const message =
       result.state === "expired"
         ? "The Zack approval link expired or is no longer available. Paste the setup prompt again for a new link."
         : result.state === "superseded"
           ? "This Zack approval does not match the request saved in this profile. Use the link from a fresh setup, or choose another profile for a parallel connection."
-          : "The Zack connection was declined.";
+          : result.state === "interrupted"
+            ? "Zack did not receive the approval response. To get a fresh approval link, ask the agent to start again with --new --wait 0."
+            : "The Zack connection was declined.";
     console.log(
       json
         ? JSON.stringify({
@@ -94,7 +97,9 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
     return;
   }
   if (result.state === "pending") {
-    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${flags.runner ? "" : " --no-runner"}`;
+    const wait =
+      flags.resume && flags.wait !== undefined ? ` --wait ${flags.wait}` : "";
+    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --resume ${result.code}${wait}${flags.runner ? "" : " --no-runner"}`;
     const message = flags.resume
       ? "Still waiting for Zack approval."
       : `Approve the connection in Zack: ${result.link}`;
@@ -109,12 +114,28 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
       );
     else if (flags.resume)
       console.log(
-        `${message} Run \`${followup}\` again until connected or the link expires.`,
+        `${message} ${flags.wait === 0 ? "After five seconds, run" : "Run"} \`${followup}\` again until approval or expiry.`,
       );
     else
       console.log(`${message}
 Valid until ${clock(result.expiresAt)}.
 Show the link in a progress message now, then run \`${followup}\` immediately. Continue in the same turn; browser approval is the only action your human needs to take.`);
+    process.exitCode = 10;
+    return;
+  }
+  if (result.state === "approved") {
+    const followup = `zack --profile ${profile()} ${command} --url "${result.origin}" --finish ${result.code}${flags.runner ? "" : " --no-runner"}`;
+    const message = "Zack saved the browser approval.";
+    console.log(
+      json
+        ? JSON.stringify({
+            ok: true,
+            data: result,
+            summary: message,
+            next: [followup],
+          })
+        : `${message} Run \`${followup}\` now to finish setup in this turn. If that command is interrupted, run it again.`,
+    );
     process.exitCode = 10;
     return;
   }
@@ -196,7 +217,9 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     ),
     report.bridge.ok
       ? `Check: zack mcp answers with ${report.bridge.tools} tools.`
-      : `Check FAILED: zack mcp · ${report.bridge.detail}`,
+      : report.bridge.timedOut
+        ? "Check deferred: run zack doctor to verify the MCP bridge."
+        : `Check FAILED: zack mcp · ${report.bridge.detail}`,
     `Runner: ${report.runner.state} · ${report.runner.detail}${
       report.runner.state === "skipped" || report.runner.state === "failed"
         ? " Leave it: set up no runner or service by hand and file no task for it; say so in your reply, and your human can run zack runner install later."
@@ -231,7 +254,10 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     ...(review ? ["", `Tell your human: ${review}`] : []),
   ];
   console.log(lines.join("\n"));
-  if (!report.bridge.ok || report.mcp.some(({ state }) => state === "failed"))
+  if (
+    (!report.bridge.ok && !report.bridge.timedOut) ||
+    report.mcp.some(({ state }) => state === "failed")
+  )
     process.exitCode = 1;
 }
 

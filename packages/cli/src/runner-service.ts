@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { invoke, profile, readJson, saveJson } from "./client.ts";
+import {
+  getCredentials,
+  invoke,
+  profile,
+  readJson,
+  saveJson,
+} from "./client.ts";
 import { Usage } from "./commands.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
@@ -299,7 +305,7 @@ async function remove() {
   await rm(receiptPath(), { force: true });
 }
 
-export async function manageRunner(action: string) {
+export async function manageRunner(action: string, savedOrigin?: string) {
   if (action === "desktop-stop" || action === "desktop-resume") {
     const path = desktopPausedPath(workerHome());
     if (action === "desktop-stop") {
@@ -318,16 +324,20 @@ export async function manageRunner(action: string) {
   if (action !== "install")
     throw new Usage("Use zack runner install, remove, status or start.");
   if (
-    process.env.ZACK_TOKEN ||
-    process.env.ZACK_TOKEN_FILE ||
-    process.env.ZACK_URL
+    !savedOrigin &&
+    (process.env.ZACK_TOKEN ||
+      process.env.ZACK_TOKEN_FILE ||
+      process.env.ZACK_URL)
   )
     throw new Usage(
       "Run zack login as the agent and unset ZACK_URL, ZACK_TOKEN and ZACK_TOKEN_FILE before installing a user service.",
     );
-  const credentials = await workerCredentials();
+  const credentials = savedOrigin
+    ? await getCredentials(undefined, null)
+    : await workerCredentials();
   if (
     !credentials ||
+    (savedOrigin && credentials.url !== savedOrigin) ||
     ((await invoke(credentials, "me", {})) as { kind: string }).kind !== "agent"
   )
     throw new Usage(
