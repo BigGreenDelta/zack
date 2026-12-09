@@ -1097,11 +1097,13 @@ const historyList = defineOp({
           visibleRecordFields(areas, row.entity, before),
           money,
           row.entity,
+          ctx.actor.id,
         ),
         after: publicSnapshot(
           visibleRecordFields(areas, row.entity, after),
           money,
           row.entity,
+          ctx.actor.id,
         ),
       };
     });
