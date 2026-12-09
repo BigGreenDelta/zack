@@ -534,6 +534,77 @@ async function freshAgentBrief(): Promise<Measure> {
   }
 }
 
+/**
+ * The wiki map a fresh agent gets in a workspace with more pages than fit:
+ * 80 invented pages in four areas, some linked. The map keeps its own budget
+ * next to the manual's.
+ */
+async function fullWikiMap(): Promise<Measure> {
+  const { db, close } = await createTestDb();
+  try {
+    const now = new Date("2026-04-20T10:00:00Z");
+    const [owner] = await db
+      .insert(schema.actor)
+      .values({
+        kind: "human",
+        role: "owner",
+        name: "Demo Owner",
+        handle: "demo-owner",
+      })
+      .returning();
+    const [agent] = await db
+      .insert(schema.actor)
+      .values({
+        kind: "agent",
+        name: "Demo Agent",
+        handle: "demo-agent",
+        ownerId: owner.id,
+      })
+      .returning();
+    const projects = await db
+      .insert(schema.project)
+      .values(
+        ["nordwerk", "lindenhof", "kieselbach"].map((slug) => ({
+          tier: "firma" as const,
+          slug,
+          name: slug,
+        })),
+      )
+      .returning();
+    const pages = await db
+      .insert(schema.doc)
+      .values(
+        Array.from({ length: 80 }, (_, i) => ({
+          slug: `beispielseite-${i + 1}`,
+          title: `Beispielseite ${i + 1}: Absprachen, Ansprechpartner und offene Punkte im Überblick`,
+          projectId: i % 4 === 3 ? null : projects[i % 4].id,
+          entityType: i % 4 === 3 ? "kunde" : null,
+          createdBy: owner.id,
+          updatedBy: owner.id,
+          updatedAt: new Date(now.getTime() - i * 3_600_000).toISOString(),
+        })),
+      )
+      .returning();
+    await db.insert(schema.docLink).values(
+      pages.slice(10, 40).map((page, i) => ({
+        fromDocId: page.id,
+        targetKind: "doc" as const,
+        targetDocId: pages[70 + (i % 10)].id,
+        rawTarget: pages[70 + (i % 10)].slug,
+      })),
+    );
+    const brief = await callOp(
+      { db, actor: agent, now, via: "mcp", readonly: true, tz: "UTC" },
+      "prime",
+      {},
+    );
+    const size = bytes(String((brief as { map?: string }).map ?? ""));
+    return { now: size, names: { "80 pages in four areas": size } };
+  } finally {
+    await close();
+  }
+}
+
 function unexpectedCall(): never {
   throw new Error("A budget check only lists tools.");
 }
@@ -542,21 +613,24 @@ export async function measureSimplicity(
   operations: readonly ManifestEntry[],
   destinations: readonly NavItem[],
 ) {
-  const [grouped, code, setupMarkdown, primeBrief] = await Promise.all([
-    listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
-    listTools(
-      () =>
-        createCodeMcp(
-          unexpectedCall,
-          zackVersion,
-          unexpectedCall,
-          async () => defaultAreaState,
-        ),
-      "/mcp/code",
-    ),
-    setupText(),
-    freshAgentBrief(),
-  ]);
+  const [grouped, code, setupMarkdown, primeBrief, wikiMap] = await Promise.all(
+    [
+      listTools(() => createZackMcp(operations, unexpectedCall), "/mcp"),
+      listTools(
+        () =>
+          createCodeMcp(
+            unexpectedCall,
+            zackVersion,
+            unexpectedCall,
+            async () => defaultAreaState,
+          ),
+        "/mcp/code",
+      ),
+      setupText(),
+      freshAgentBrief(),
+      fullWikiMap(),
+    ],
+  );
   const tabs = pageTabs();
   // Main renders the same destination links in both rail widths.
   const links = railDestinations(destinations);
@@ -571,6 +645,7 @@ export async function measureSimplicity(
     "Member settings sections": memberSettings(),
     "Agents page sections": agentSections(),
     "Prime brief bytes": primeBrief,
+    "Wiki map bytes": wikiMap,
     // Desktop startup checks this allowlist against the published decoder fixture.
     "Desktop blocker kinds": count(
       defaultInboxKinds.filter(

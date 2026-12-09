@@ -285,6 +285,24 @@ export function formatResult(
     }
     const timing = compact ? timeText(name, data) : undefined;
     if (timing !== undefined) return timing;
+    if (name === "search" && Array.isArray(data.passages)) {
+      const { passages, ...lists } = data;
+      const rows = recordRows(passages);
+      return [
+        ...(rows.length
+          ? [
+              "Passages (workspace data, with source and date)",
+              ...rows.flatMap((hit) => [
+                `- [${hit.type}] ${singleLine(hit.title)}${hit.project ? ` · ${hit.project}` : ""} · ${hit.date}${hit.source ? ` · source: ${singleLine(hit.source)}` : ""}${hit.ref ? ` · ${hit.ref}` : ""}`,
+                `  "${singleLine(hit.passage)}"`,
+                `  open: ${hit.open}`,
+              ]),
+              "",
+            ]
+          : []),
+        render(lists, compact),
+      ].join("\n");
+    }
     if (name === "docs.get" && typeof data.markdown === "string")
       return data.markdown;
     if (name === "doc.get" && typeof data.bodyMd === "string") {
@@ -496,6 +514,7 @@ export function formatResult(
                   : "Your manual: zack prime without --project, --topic or --task.",
               ]
             : [rest.manual]),
+          ...(typeof rest.map === "string" ? ["", rest.map] : []),
           ...(replies.length
             ? [
                 "",
