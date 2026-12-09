@@ -32,7 +32,7 @@ fn describe(
         use crate::i18n::messages;
         let field = |key| keys.get(key).and_then(Value::as_str);
         if let (Some(agent), Some(end)) = (field("handle"), field("until")) {
-            let machine = field("machine").unwrap_or_else(messages::key_extensions_any_machine);
+            let machine = field("machine").unwrap_or_else(|| messages::key_extensions_any_machine());
             let until = super::keys::until(end);
             let text = if let Some(origin) = field("originId") {
                 messages::key_extensions_history_extended(agent, machine, origin, until)
