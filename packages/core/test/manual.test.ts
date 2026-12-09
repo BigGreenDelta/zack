@@ -2,7 +2,10 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commandTree, parseInput } from "../../cli/src/commands.ts";
 import { keysHelp } from "../../cli/src/keys.ts";
-import { manualText } from "../../cli/src/standing-block.ts";
+import {
+  standingBlock as cliStandingBlock,
+  manualText,
+} from "../../cli/src/standing-block.ts";
 import { focusedWaitCommand } from "../../cli/src/wait.ts";
 import { agentPageChars, agentPageSlug } from "../src/agent-page.ts";
 import { areaIds } from "../src/area-definitions.ts";
@@ -20,6 +23,7 @@ import { recipientLanguage } from "../src/language.ts";
 import { manualBytes, renderManual } from "../src/manual.ts";
 import { operations } from "../src/ops/index.ts";
 import { formatResult } from "../src/output.ts";
+import { standingBlock, taskRule } from "../src/rules.ts";
 import { groupedAddress } from "../src/tools.ts";
 
 const start = new Date("2026-12-09T08:30:00Z");
@@ -309,6 +313,16 @@ describe("the manual", () => {
     expect(brief).not.toHaveProperty("habits");
     expect(brief.writingRules).toBeDefined();
     expect(await primeAs(owner)).not.toHaveProperty("manual");
+  });
+
+  it("says when work has a task and how it ends, in the same words as the standing block", async () => {
+    const { manual } = await primeAs(agent);
+    expect(manual).toContain(taskRule);
+    // The standing block, in both copies, says the same.
+    expect(
+      cliStandingBlock({ url: "https://z.test", handle: "takt" }),
+    ).toContain(taskRule);
+    expect(standingBlock("https://z.test")).toContain(taskRule);
   });
 });
 

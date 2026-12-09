@@ -28,6 +28,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
@@ -1784,6 +1785,33 @@ function matchKey(text: string) {
     .trim();
 }
 
+/**
+ * An import item's doc that names no page makes a new one, unless pages on
+ * that subject exist (longer slugs, or the project of that slug): then the
+ * batch is refused with those pages, as doc.create refuses a near-duplicate.
+ */
+async function noSubjectTwin(ctx: RunContext, slug: string) {
+  const vis = memoryVisibility(ctx.actor);
+  const pages = await ctx.db
+    .select({ slug: s.doc.slug, title: s.doc.title })
+    .from(s.doc)
+    .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
+    .where(
+      and(
+        vis.canSeeDoc(),
+        isNull(s.doc.archivedAt),
+        or(sql`${s.doc.slug} like ${`${slug}-%`}`, eq(s.project.slug, slug)),
+      ),
+    )
+    .orderBy(s.doc.slug)
+    .limit(5);
+  if (pages.length)
+    conflict(
+      `doc "${slug}" names no page, but pages on that subject exist: ${pages.map((p) => `${p.slug} ("${p.title}")`).join(", ")}. Nothing imported.`,
+      "Use the fitting slug as doc; a new page only with title and no doc.",
+    );
+}
+
 class ImportPreview extends Error {
   constructor(readonly result: unknown) {
     super("Import preview");
@@ -1850,6 +1878,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
         [doc] = await ctx.db.select().from(s.doc).where(eq(s.doc.id, dup.id));
     }
     if (doc?.archivedAt) doc = null;
+    if (!doc && spec.doc) await noSubjectTwin(ctx, spec.doc);
     if (doc) {
       if (doc.importId !== batch.id) matched.add(doc.id);
     } else {
@@ -2048,7 +2077,10 @@ const docImport = defineOp({
       !batch.standSuggestions.length &&
       !batch.tasks.length
     )
-      validation("Supply items, standSuggestions or tasks.");
+      validation(
+        "Supply items, standSuggestions or tasks.",
+        `Example: ${docImportExample()}`,
+      );
     if (input.dryRun) {
       try {
         await ctx.db.transaction(async (db) => {

@@ -8,6 +8,7 @@ import { visibleRecordFields } from "../db/record-areas.ts";
 import { remainingTime } from "../deadline.ts";
 import { OpError, operationHint } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { docImportExample } from "../rules.ts";
 import { serverKey } from "../sealed.ts";
 import { absenceOps } from "../time/absences.ts";
 import { audit, overview } from "../time/audit.ts";
@@ -153,7 +154,11 @@ export function normalizeOpError(error: unknown, name?: string): OpError {
     return new OpError(
       "validation",
       `${issue.path.join(".") || "Input"}: ${issue.message}`,
-      name ? operationHint(name) : "Check the operation's input schema.",
+      name === "doc.import"
+        ? `Each item needs doc or title, text, source and confidence: ${docImportExample()}`
+        : name
+          ? operationHint(name)
+          : "Check the operation's input schema.",
     );
   }
   const cause =

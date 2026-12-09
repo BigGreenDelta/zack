@@ -1,4 +1,5 @@
 import { formatResult } from "@zack/core/output";
+import { docImportExample } from "@zack/core/rules";
 import { profile } from "./client.ts";
 import {
   type connectFlags,
@@ -205,25 +206,7 @@ Never ask your human for a password, API key or code.`);
     "Undo with zack connect --remove. Use ZACK_HOOKS=off to silence hooks in one shell.",
     "",
     "--- Bring over what you already know ---",
-    ...(report.memory.length
-      ? [
-          ...report.memory.map(
-            ({ path, bytes, date }) =>
-              `  ${JSON.stringify(path)} · ${bytes} bytes · ${date}`,
-          ),
-          "Read the relevant notes outside Zack's standing block. Bring over each fact, decision and working preference a teammate would need, item by item: a private remark or a secret in the same file stays here and does not hold back the rest.",
-          report.memoryOps.includes("doc.import")
-            ? "Use zack doc import --input with one batch of items. Include each page title, fact, source path and confidence."
-            : report.memoryOps.includes("doc.remember")
-              ? "Use zack doc remember for each item on its existing page."
-              : ["search", "doc.get", "doc.update"].every((op) =>
-                    report.memoryOps.includes(op),
-                  )
-                ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
-                : "Use the available wiki operations for the pages where the facts belong.",
-          "Machine-specific details stay here too. Tell your person in one line what you brought over and what you left, and why.",
-        ]
-      : ["No local memory files found."]),
+    ...bringOver(report.memory, report.memoryOps),
     "",
     "--- zack prime ---",
     manualText(report.prime) ?? formatResult("prime", report.prime),
@@ -232,4 +215,30 @@ Never ask your human for a password, API key or code.`);
   console.log(lines.join("\n"));
   if (!report.bridge.ok || report.mcp.some(({ state }) => state === "failed"))
     process.exitCode = 1;
+}
+
+/** What the connect output says about local notes: which, and how they come over. */
+export function bringOver(
+  memory: { path: string; bytes: number; date: string }[],
+  memoryOps: string[],
+) {
+  return memory.length
+    ? [
+        ...memory.map(
+          ({ path, bytes, date }) =>
+            `  ${JSON.stringify(path)} · ${bytes} bytes · ${date}`,
+        ),
+        "Read the relevant notes outside Zack's standing block. Bring over each fact, decision and working preference a teammate would need, item by item. A working preference of your person (how they want answers, how they work) is for their other agents too: it comes over. What stays here: private remarks, secrets and machine details; they do not hold back the rest.",
+        memoryOps.includes("doc.import")
+          ? `Search for each item's existing page, then send all items in one batch, one fact or preference per item: ${docImportExample()}`
+          : memoryOps.includes("doc.remember")
+            ? "Use zack doc remember for each item on its existing page."
+            : ["search", "doc.get", "doc.update"].every((op) =>
+                  memoryOps.includes(op),
+                )
+              ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
+              : "Use the available wiki operations for the pages where the facts belong.",
+        "Tell your person in one line what you brought over and what you left, and why.",
+      ]
+    : ["No local memory files found."];
 }
