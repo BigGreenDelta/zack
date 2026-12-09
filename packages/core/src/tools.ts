@@ -40,6 +40,7 @@ const groups = {
   request: "Questions to people, hand-overs between agents, and their answers.",
   key: "Request one or several keys by service or variable name, reason and minutes. Use zack keys run locally.",
   routine: "Recurring tasks and run evidence",
+  meeting: "Meetings, their proposals and search",
 };
 
 export function groupedAddress(name: string) {

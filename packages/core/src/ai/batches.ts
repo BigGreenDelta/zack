@@ -45,6 +45,13 @@ export async function extractBatches(
     string,
     NonNullable<ExtractionResult["projectStatuses"]>[number]
   >();
+  // Meeting summary: decisions from every part (later ones win the limit),
+  // open questions from the last part that had any (earlier ones may have
+  // been settled later), the project most parts named.
+  const decisions: { text: string; evidence: string }[] = [];
+  let open: string[] = [];
+  const projects = new Map<string, number>();
+  let meeting = false;
   for (let start = 0; start < text.length; ) {
     let end = Math.min(start + chunkSize, text.length);
     if (end < text.length) {
@@ -85,6 +92,24 @@ export async function extractBatches(
       if (!hasEvidence(normalized, status.evidence)) continue;
       statuses.set(status.project, status);
     }
+    if (result.meeting) {
+      meeting = true;
+      for (const decision of result.meeting.decisions) {
+        if (!hasEvidence(normalized, decision.evidence)) continue;
+        const key = normalizeEvidence(decision.text);
+        const index = decisions.findIndex(
+          (item) => normalizeEvidence(item.text) === key,
+        );
+        if (index >= 0) decisions.splice(index, 1);
+        decisions.push(decision);
+      }
+      if (result.meeting.open.length) open = result.meeting.open;
+      if (result.meeting.project)
+        projects.set(
+          result.meeting.project,
+          (projects.get(result.meeting.project) ?? 0) + 1,
+        );
+    }
     if (end === text.length) break;
     start = safeBoundary(text, end - overlap);
   }
@@ -108,5 +133,16 @@ export async function extractBatches(
     timeline: [...timeline.values()],
     wins: [...wins.values()].slice(0, 5),
     projectStatuses: [...statuses.values()],
+    ...(meeting
+      ? {
+          meeting: {
+            ...(projects.size
+              ? { project: [...projects].sort((a, b) => b[1] - a[1])[0][0] }
+              : {}),
+            decisions: decisions.slice(-3),
+            open: open.slice(0, 2),
+          },
+        }
+      : {}),
   };
 }

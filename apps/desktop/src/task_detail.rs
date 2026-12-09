@@ -53,6 +53,12 @@ pub struct Extra {
     pub history: Option<api::Result<Vec<HistoryEvent>>>,
     pub runs: Option<api::Result<Vec<Run>>>,
     pub detail_error: Option<String>,
+    /// The run whose retained output is open, and that output once loaded.
+    pub run_output: Option<(String, Option<api::Result<String>>)>,
+    /// The answer being typed for a run that waits for one.
+    pub run_answer: Option<(String, TextEdit)>,
+    /// The machine and harness choice for "Soll es ein Agent lösen?".
+    pub picking: bool,
 }
 
 pub struct Editor<T> {
@@ -146,6 +152,12 @@ pub enum Write {
     },
     CancelRun(String),
     Revert(String),
+    /// `worker.assign`: the default, or a chosen machine and harness.
+    Assign { task: u32, selection: Option<Value> },
+    /// `run.resume` with the person's answer.
+    Resume { id: String, answer: String },
+    /// `run.acknowledge`: the person checked what an uncertain run left.
+    Acknowledge { task: u32, run: String },
 }
 
 impl Write {
@@ -165,6 +177,17 @@ impl Write {
                 json!({ "id": task, "to": other, "kind": kind }),
             ),
             Self::CancelRun(id) => ("run.cancel", json!({ "id": id })),
+            Self::Assign { task, selection } => (
+                "worker.assign",
+                match selection {
+                    Some(selection) => json!({ "task": task, "selection": selection }),
+                    None => json!({ "task": task }),
+                },
+            ),
+            Self::Resume { id, answer } => ("run.resume", json!({ "id": id, "answer": answer })),
+            Self::Acknowledge { task, run } => {
+                ("run.acknowledge", json!({ "task": task, "uncertainRunId": run }))
+            }
             Self::Revert(id) => ("history.revert", json!({ "id": id })),
         }
     }
@@ -184,6 +207,14 @@ pub struct Run {
     pub cancel_requested_at: Option<String>,
     pub evidence: Option<String>,
     pub url: Option<String>,
+    #[serde(default)]
+    pub awaiting_answer: bool,
+    #[serde(default)]
+    pub has_output: bool,
+    #[serde(default)]
+    pub final_message: Option<String>,
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 impl State {
@@ -345,6 +376,14 @@ impl State {
                 self.next_runs = clock + 30.0;
                 self.run_target = Some(task);
                 self.load(Page::Runs(task));
+                if task.is_some() {
+                    // The dispatch in the panel needs the machines and the default.
+                    self.load(Page::Agents(api::agents::AgentsPage::Workers));
+                    self.load(Page::Agents(api::agents::AgentsPage::Defaults));
+                    if let Some(id) = self.panel.as_ref().and_then(|p| p.extra.run_output.as_ref()).map(|(id, _)| id.clone()) {
+                        self.load(Page::Agents(api::agents::AgentsPage::RunOutput(id)));
+                    }
+                }
                 changed = true;
             }
             tx.wake_at_key(RUN_WAKE, self.next_runs);

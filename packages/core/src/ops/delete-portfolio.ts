@@ -4,6 +4,11 @@ import { readAreas } from "../areas.ts";
 import { recordIsVisible, requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { found } from "../errors.ts";
+import {
+  canSeeMeeting,
+  inMeetingHistory,
+  meetingEvents,
+} from "../meetings/visibility.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
 import { human, owner, recordId } from "./fields.ts";
@@ -212,6 +217,63 @@ export async function planProjectReferences(
     target && `project:${target.slug}`,
   );
   await removePendingSuggestions(ctx, plan, deps.suggestions);
+  // Meetings stay; their filing follows the move or is cleared, each in its
+  // owner's history with its source. Only meetings the caller may see are
+  // named (by ID); the rest move unseen, and series are never named.
+  const projectIds = [...slugs.keys()];
+  const [meetings, series] = await Promise.all([
+    ctx.db.query.meeting.findMany({
+      where: inArray(s.meeting.projectId, projectIds),
+    }),
+    ctx.db.query.meetingSeries.findMany({
+      where: inArray(s.meetingSeries.projectId, projectIds),
+    }),
+  ]);
+  const move = async (meeting: (typeof meetings)[number]) =>
+    inMeetingHistory(
+      ctx.audit,
+      meetingEvents(meeting),
+      "Meeting mit dem Projekt verschoben.",
+      async (audit) => {
+        await audit.update("meeting", meeting, {
+          projectId: target?.id ?? null,
+        });
+        const source = meeting.sourceId
+          ? await ctx.db.query.source.findFirst({
+              where: eq(s.source.id, meeting.sourceId),
+            })
+          : undefined;
+        if (source)
+          await audit.update("source", source, {
+            projectId: target?.id ?? null,
+          });
+      },
+    );
+  const viewer = ctx.actor.ownerId ?? ctx.actor.id;
+  const seen = meetings.filter((meeting) => canSeeMeeting(viewer, meeting));
+  const unseen = meetings.filter((meeting) => !seen.includes(meeting));
+  plan.add(
+    "moved",
+    target ? "meetings" : "meetings unfiled",
+    seen.map(({ id }) => id),
+    async () => {
+      for (const meeting of seen) await move(meeting);
+    },
+  );
+  if (unseen.length || series.length)
+    plan.quietly(async () => {
+      for (const meeting of unseen) await move(meeting);
+      for (const row of series)
+        await inMeetingHistory(
+          ctx.audit,
+          [row.ownerId],
+          "Meeting-Reihe mit dem Projekt verschoben.",
+          (audit) =>
+            audit.update("meeting_series", row, {
+              projectId: target?.id ?? null,
+            }),
+        );
+    });
   if (target) {
     plan.add(
       "moved",
@@ -269,6 +331,36 @@ export async function planSourceReferences(
       ),
     }),
   ]);
+  const meetings = await ctx.db.query.meeting.findMany({
+    where: inArray(s.meeting.sourceId, sourceIds),
+  });
+  const detach = async (meeting: (typeof meetings)[number]) => {
+    const current = await ctx.db.query.meeting.findFirst({
+      where: eq(s.meeting.id, meeting.id),
+    });
+    if (current)
+      await inMeetingHistory(
+        ctx.audit,
+        meetingEvents(current),
+        "Meeting von der Quelle gelöst.",
+        (audit) => audit.update("meeting", current, { sourceId: null }),
+      );
+  };
+  const viewer = ctx.actor.ownerId ?? ctx.actor.id;
+  const seen = meetings.filter((meeting) => canSeeMeeting(viewer, meeting));
+  plan.add(
+    "moved",
+    "meetings detached from source",
+    seen.map(({ id }) => id),
+    async () => {
+      for (const meeting of seen) await detach(meeting);
+    },
+  );
+  const unseen = meetings.filter((meeting) => !seen.includes(meeting));
+  if (unseen.length)
+    plan.quietly(async () => {
+      for (const meeting of unseen) await detach(meeting);
+    });
   plan.add(
     "moved",
     "ideas detached from source",

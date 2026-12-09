@@ -179,6 +179,9 @@ describe("the manual", () => {
       if (!on.includes("time"))
         expect(manual).not.toMatch(/zack time\b(?!line)/);
       if (!on.includes("ideas")) expect(manual).not.toContain("zack idea");
+      // No platform brings this person's meetings here: they are filed.
+      expect(manual).not.toContain("arrive by themselves");
+      expect(manual).toContain("A meeting gives one timeline entry");
     }
     // The core of the manual is checked, not skipped.
     for (const name of [
@@ -333,6 +336,46 @@ describe("the page Für Agenten", () => {
         ),
       );
     expect(pins).toHaveLength(1);
+  });
+
+  it("says a meeting arrives by itself only when this person's meetings do", async () => {
+    const filed = "A meeting gives one timeline entry";
+    const arrives =
+      "Your person's recorded Google Meets arrive by themselves for them to accept: file nothing from them. Any other meeting gives one timeline entry";
+    await setAreas(["wiki", "runner", "meetings"]);
+    try {
+      // Area on, nothing connected.
+      expect((await primeAs(agent)).manual).toContain(filed);
+      // Connected, but none of this person's meetings came through it.
+      await database.db.insert(schema.meetingConnection).values({
+        provider: "google",
+        config: {},
+        createdBy: owner.id,
+      });
+      expect((await primeAs(agent)).manual).toContain(filed);
+      // One of theirs arrived with text.
+      await database.db.insert(schema.meeting).values({
+        provider: "google",
+        externalId: "manual-1",
+        title: "Jour fixe",
+        startedAt: "2026-12-08T09:00:00Z",
+        endedAt: "2026-12-08T10:00:00Z",
+        participants: [],
+        ownerId: owner.id,
+        state: "ready",
+      });
+      const { manual = "" } = await primeAs(agent);
+      expect(manual).toContain(arrives);
+      expect(manual).not.toContain(filed);
+      expect(Buffer.byteLength(manual)).toBeLessThanOrEqual(manualBytes);
+      // Area off: the old rule, whatever is connected.
+      await setAreas(["wiki", "runner"]);
+      expect((await primeAs(agent)).manual).toContain(filed);
+    } finally {
+      await database.db.delete(schema.meeting);
+      await database.db.delete(schema.meetingConnection);
+      await setAreas(["wiki", "runner"]);
+    }
   });
 
   it("reaches every agent's next manual as the team's rules, with linked pages and who changed it", async () => {

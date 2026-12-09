@@ -107,6 +107,10 @@ const entityLabel: Record<string, string> = {
   routine: "eine Routine",
   routine_run: "einen Routinendurchlauf",
   invitation: "eine Einladung",
+  meeting: "ein Meeting",
+  meeting_proposal: "einen Meeting-Vorschlag",
+  meeting_series: "eine Meeting-Reihe",
+  meeting_connection: "eine Meeting-Verbindung",
 };
 
 function changedKeys(before: Snapshot | null, after: Snapshot | null) {
@@ -173,6 +177,24 @@ export function describe(event: HistoryEvent, lookup: Lookup): Description {
       );
     case "task.status":
       return task(`hat ${ref} ${statusVerb[str(after?.status)] ?? "geändert"}`);
+    // What the owner accepted from a meeting: the task, note or decision,
+    // never the meeting (its own records are its owner's).
+    case "meeting.accept":
+      if (event.entity === "task")
+        return task(`hat ${ref} aus einem Meeting angelegt`);
+      if (event.entity === "meeting_proposal")
+        return { text: "hat Vorschläge aus einem Meeting angenommen" };
+      return { text: "hat etwas aus einem Meeting übernommen" };
+    case "meeting.file":
+      return row.sharedAt
+        ? {
+            text: "hat ein Meeting mit dem Team geteilt",
+            detail: str(row.title),
+          }
+        : {
+            text: "hat ein Meeting einem Projekt zugeordnet",
+            detail: str(row.title),
+          };
     case "task.claim":
       return task(`hat ${ref} übernommen`);
     case "sweep": {

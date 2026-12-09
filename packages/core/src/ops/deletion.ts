@@ -89,6 +89,11 @@ export class Deletion {
     if (apply) this.steps.push(apply);
   }
 
+  /** A step the preview and the result do not mention (someone's private meeting). */
+  quietly(apply: () => Promise<unknown>) {
+    this.steps.push(apply);
+  }
+
   include(effect: Effect, group: Blocker) {
     if (group.count) this.result[effect].push(group);
   }

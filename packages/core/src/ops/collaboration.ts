@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { areaReviewAction } from "../area-definitions.ts";
@@ -14,6 +14,7 @@ import {
   inboxCards,
   inboxRowRole,
 } from "../inbox-cards.ts";
+import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -71,9 +72,10 @@ const commentList = defineOp({
   async handler(ctx, { id, author, limit }) {
     const task = await getTask(ctx, id);
     const person = author ? await getActor(ctx, author, false) : undefined;
-    return ctx.db
+    const rows = await ctx.db
       .select({
         ...commentFields,
+        fromMeeting: s.comment.fromMeeting,
         author: s.actor.handle,
         authorName: s.actor.name,
         authorRemovedAt: s.actor.removedAt,
@@ -89,6 +91,11 @@ const commentList = defineOp({
       )
       .orderBy(desc(s.comment.createdAt))
       .limit(limit ?? 100);
+    // A note accepted from a meeting is what people said: reference data.
+    return rows.map(
+      ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
+        fromMeeting ? { ...row, reference: meetingReference } : row,
+    );
   },
 });
 const commentFields = {
@@ -323,6 +330,10 @@ export async function listInbox(
       comment: s.comment.body,
       patch: s.comment.patch,
       ideaId: s.inboxItem.ideaId,
+      meetingId: s.inboxItem.meetingId,
+      meetingState: s.meeting.state,
+      // The open proposals: what the owner's card decides.
+      meetingProposals: sql<number>`(select count(*)::int from ${s.meetingProposal} mp where mp."meeting_id" = ${s.meeting.id} and mp."state" = 'open')`,
       idea: s.idea.num,
       ideaStage: s.idea.stage,
       ideaQuote: s.idea.sourceQuote,
@@ -368,6 +379,7 @@ export async function listInbox(
     .leftJoin(s.project, eq(s.project.id, s.task.projectId))
     .leftJoin(s.comment, eq(s.comment.id, s.inboxItem.commentId))
     .leftJoin(author, eq(author.id, s.comment.authorId))
+    .leftJoin(s.meeting, eq(s.meeting.id, s.inboxItem.meetingId))
     .leftJoin(s.idea, eq(s.idea.id, s.inboxItem.ideaId))
     .leftJoin(ideaCreator, eq(ideaCreator.id, s.idea.creatorId))
     .leftJoin(s.experiment, eq(s.experiment.id, s.inboxItem.experimentId))
@@ -385,6 +397,11 @@ export async function listInbox(
           : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
         visibleInboxItems(true),
         visibleInboxAreas(await readAreas(ctx.db)),
+        // A card about a meeting this person may no longer see is gone.
+        or(
+          isNull(s.meeting.id),
+          meetingVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
         includeAllKinds
           ? undefined
           : inArray(s.inboxItem.kind, defaultInboxKinds),

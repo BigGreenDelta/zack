@@ -28,6 +28,9 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { startMeeting } from "../meetings/arrive.ts";
+import { extractMeeting, loadMeeting } from "../meetings/process.ts";
+import { sourceVisible } from "../meetings/visibility.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
@@ -87,7 +90,7 @@ function metaString(source: Source, key: string) {
   return typeof value === "string" ? value : undefined;
 }
 
-async function catalog(db: Db, now: Date) {
+export async function catalog(db: Db, now: Date) {
   const [tasks, projects, actors] = await Promise.all([
     db
       .select({ num: s.task.num, title: s.task.title, status: s.task.status })
@@ -158,6 +161,15 @@ async function processSource(ctx: OpContext, source: Source) {
 }
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
+  // Meetings use the same worker with their own rules for what is created.
+  const meeting = await loadMeeting(ctx.db, source);
+  if (meeting) {
+    // Switched off meanwhile: no model call. The meeting waits again and
+    // the scheduler resumes it once the area is back on.
+    if (!(await isAreaOn(ctx.db, "meetings")))
+      return pauseMeeting(ctx, source, attempt);
+    return extractMeeting(ctx, source, attempt);
+  }
   async function finish(
     result?: ExtractionResult,
     error?: string,
@@ -583,11 +595,12 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   }
 }
 
-function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
+/** Queues a source for extraction after the caller's transaction commits. */
+export function enqueue(ctx: RunContext, source: Source, actor = ctx.actor) {
   ctx.afterCommit.push((db) => processSource({ ...ctx, db, actor }, source));
 }
 
-function processingMeta(ctx: OpContext) {
+export function processingMeta(ctx: OpContext) {
   return { processingAttempt: randomUUID(), processingStartedAt: stamp(ctx) };
 }
 
@@ -665,6 +678,8 @@ const ingest = defineOp({
     )
       delete metadata.agent;
     for (const key of [
+      // Reserved: only a meeting's own pipeline links a source to it.
+      "meetingId",
       "duplicates",
       "furtherMentions",
       "alreadyThere",
@@ -804,6 +819,37 @@ const voice = defineOp({
     return task;
   },
 });
+async function pauseMeeting(ctx: OpContext, source: Source, attempt?: string) {
+  await writeTransaction(ctx.db, async (db) => {
+    const [current] = await db
+      .select()
+      .from(s.source)
+      .where(eq(s.source.id, source.id))
+      .for("update");
+    if (
+      current?.status !== "processing" ||
+      metaString(current, "processingAttempt") !== attempt
+    )
+      return;
+    const meta = { ...current.meta };
+    delete meta.processingAttempt;
+    delete meta.processingStartedAt;
+    await db
+      .update(s.source)
+      .set({ status: "held", meta })
+      .where(eq(s.source.id, current.id));
+    await db
+      .update(s.meeting)
+      .set({ state: "waiting" })
+      .where(
+        and(
+          eq(s.meeting.sourceId, current.id),
+          eq(s.meeting.state, "processing"),
+        ),
+      );
+  });
+}
+
 const retry = defineOp({
   name: "source.retry",
   summary: "Retry a failed source extraction.",
@@ -814,8 +860,21 @@ const retry = defineOp({
     const [row] = await ctx.db
       .select()
       .from(s.source)
-      .where(eq(s.source.id, id));
+      .where(
+        and(
+          eq(s.source.id, id),
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
+      );
     const previous = found(row, "Quelle");
+    // A meeting's source restarts through the meeting, under its rules.
+    const meeting = await loadMeeting(ctx.db, previous);
+    if (meeting) {
+      if (meeting.state !== "agent" || meeting.meta.deletedAt)
+        conflict("Dieses Meeting wartet nicht auf eine neue Auswertung.");
+      await startMeeting(ctx, meeting);
+      return { id: previous.id, title: previous.title, status: "processing" };
+    }
     if (previous.createdBy !== ctx.actor.id && ctx.actor.role !== "owner")
       forbidden(
         "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",
@@ -873,16 +932,19 @@ const draftCounts = {
 };
 const sourceTasks = eq(s.task.sourceId, s.source.id);
 
+const listedStatuses = s.sourceStatus.enumValues.filter(
+  (status) => status !== "held",
+) as [Status, ...Status[]];
+type Status = (typeof s.sourceStatus.enumValues)[number];
+
 const list = defineOp({
   name: "source.list",
   summary: "List previously ingested sources.",
   kind: "read",
   input: z.strictObject({
     project: projectRef.optional(),
-    status: z
-      .enum(s.sourceStatus.enumValues)
-      .optional()
-      .describe("Processing status."),
+    // "processing" also finds a meeting's source held for a later document.
+    status: z.enum(listedStatuses).optional().describe("Processing status."),
     limit,
   }),
   async handler(ctx, { project, status, limit }) {
@@ -904,7 +966,12 @@ const list = defineOp({
       .where(
         and(
           parent ? eq(s.source.projectId, parent.id) : undefined,
-          status ? eq(s.source.status, status) : undefined,
+          status === "processing"
+            ? inArray(s.source.status, ["processing", "held"])
+            : status
+              ? eq(s.source.status, status)
+              : undefined,
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       )
       .groupBy(s.source.id, s.project.slug)
@@ -931,7 +998,12 @@ const get = defineOp({
       })
       .from(s.source)
       .leftJoin(s.task, sourceTasks)
-      .where(eq(s.source.id, id))
+      .where(
+        and(
+          eq(s.source.id, id),
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
+      )
       .groupBy(s.source.id);
     return found(row, "Source");
   },

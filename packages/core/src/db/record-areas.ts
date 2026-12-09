@@ -111,6 +111,7 @@ export function visibleInboxRecord(
           and not (${visibleSuggestion}))`
       : undefined,
     areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
+    areas.meetings ? undefined : isNull(field("meetingId")),
     areas.wiki ? undefined : sql`${field("kind")}::text <> 'doc_change'`,
     areas.runner && areas.keys
       ? undefined

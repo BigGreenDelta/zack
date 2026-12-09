@@ -77,6 +77,14 @@ export type { Language } from "./language.ts";
 export { languages, recipientLanguage } from "./language.ts";
 export type { InvitationMail, Mailer } from "./mail.ts";
 export { registerMailer } from "./mail.ts";
+export type { MeetingArrival, MeetingEnv } from "./meetings/arrive.ts";
+export { receiveMeeting } from "./meetings/arrive.ts";
+export {
+  type GoogleApi,
+  registerGoogleApi,
+} from "./meetings/google.ts";
+export { rehearsalExtractor } from "./meetings/rehearsal.ts";
+export { meetingTick } from "./meetings/tick.ts";
 export {
   grantDigest,
   type PairingResult,
@@ -108,8 +116,11 @@ export {
 } from "./ops/invitations.ts";
 export {
   actorForUser,
+  appSessionDays,
   authenticateToken,
+  authenticateTokenRecord,
   loginRemoved,
+  mintAppSession,
   provisionActor,
 } from "./ops/people.ts";
 export { inboxRoleSql, taskIsRecord } from "./ops/records.ts";
