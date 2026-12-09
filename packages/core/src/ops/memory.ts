@@ -53,7 +53,6 @@ import {
 } from "./fields.ts";
 import {
   agentMayApply,
-  berlinDayStartUtc,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -77,9 +76,11 @@ import {
   resolvePendingLinks,
   sharedWorkspaceLanguage,
   syncDocLinks,
+  workspaceDay,
+  workspaceDayStartUtc,
+  workspaceHour,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
-import { berlinDay } from "./routine-schedule.ts";
 import {
   AlreadyThere,
   alreadyThereNote,
@@ -568,16 +569,6 @@ export const upkeepCaps = {
 };
 const digestMaxLines = 15;
 
-function berlinHour(now: Date) {
-  return Number(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/Berlin",
-      hour: "2-digit",
-      hour12: false,
-    }).format(now),
-  );
-}
-
 function memoryModel(ctx: OpContext): MemoryModel | null | undefined {
   return ctx.memoryModel;
 }
@@ -664,7 +655,7 @@ type ModelWork = {
  * queued source check ends in exactly one counted outcome.
  */
 function queueModelWork(ctx: RunContext, work: ModelWork) {
-  const day = berlinDay(ctx.now);
+  const day = workspaceDay(ctx);
   ctx.afterCommit.push(async (db: Db) => {
     // A provider or schema failure is a result too: "failed".
     const result = await runMemoryJob(
@@ -786,7 +777,7 @@ function normalizeMd(text: string | null | undefined) {
 }
 
 async function autoMergesToday(ctx: OpContext) {
-  const since = berlinDayStartUtc(ctx.now);
+  const since = workspaceDayStartUtc(ctx);
   const [{ total }] = await ctx.db
     .select({ total: count() })
     .from(s.event)
@@ -1269,8 +1260,8 @@ export async function runMemoryUpkeep(
   options: { scheduled?: boolean; force?: boolean } = {},
 ) {
   const settings = await getMemorySettings(ctx);
-  const day = berlinDay(ctx.now);
-  const hour = berlinHour(ctx.now);
+  const day = workspaceDay(ctx);
+  const hour = workspaceHour(ctx);
   const [prior] = await ctx.db
     .select()
     .from(s.memoryUpkeepRun)
@@ -1787,7 +1778,7 @@ async function deliverDigests(
   settings: MemoryConfig,
   summary: UpkeepSummary | null,
 ) {
-  const day = berlinDay(ctx.now);
+  const day = workspaceDay(ctx);
   const humans = await ctx.db
     .select()
     .from(s.actor)

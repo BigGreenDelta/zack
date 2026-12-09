@@ -133,7 +133,8 @@ describe("an agent keeps the wiki", () => {
 
     // A record for the owner: who, which page, which source, what changed.
     const [record] = await records();
-    expect(record.title).toBe("@notizer hat „Kunde Nordlicht“ geändert");
+    // Stored text is in the workspace's language (English unless set).
+    expect(record.title).toBe("@notizer updated “Kunde Nordlicht”");
     expect(record.meta).toMatchObject({
       doc: "kunde-nordlicht",
       agent: "notizer",

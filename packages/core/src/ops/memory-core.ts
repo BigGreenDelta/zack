@@ -20,10 +20,10 @@ import type { Audit } from "../events.ts";
 import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
+import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
-import { berlinDay } from "./routine-schedule.ts";
 
 type Doc = typeof s.doc.$inferSelect;
 
@@ -406,9 +406,9 @@ export async function recordAppliedChange(
   });
 }
 
-/** Pages or suggestions this agent has created since midnight in Berlin. */
+/** Pages or suggestions this agent has created since the workspace's midnight. */
 async function agentDailyCount(ctx: OpContext, kind: "page" | "suggestion") {
-  const since = berlinDayStartUtc(ctx.now);
+  const since = workspaceDayStartUtc(ctx);
   const [{ total }] =
     kind === "page"
       ? await ctx.db
@@ -1113,19 +1113,16 @@ export async function findDuplicateDoc(
   return row ?? null;
 }
 
-export function berlinDayStartUtc(now: Date): string {
-  const day = berlinDay(now);
-  const guess = new Date(`${day}T00:00:00Z`);
-  const hour = Number(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/Berlin",
-      hour: "2-digit",
-      hour12: false,
-    }).format(guess),
-  );
-  const offsetHours = hour > 12 ? hour - 24 : hour;
-  return new Date(guess.getTime() - offsetHours * 3_600_000).toISOString();
-}
+/** Today in the workspace's time zone (`ctx.tz`, else `ZACK_TZ`), as YYYY-MM-DD. */
+export const workspaceDay = (ctx: OpContext) => dayAt(ctx.now, timezone(ctx));
+
+/** The hour (0–23) on the workspace's clock. */
+export const workspaceHour = (ctx: OpContext) =>
+  Number(localDateTime(ctx.now, timezone(ctx)).slice(11, 13));
+
+/** The instant today began in the workspace's time zone, as ISO UTC. */
+export const workspaceDayStartUtc = (ctx: OpContext) =>
+  new Date(midnight(workspaceDay(ctx), timezone(ctx))).toISOString();
 
 // ---- Freshness ----
 
