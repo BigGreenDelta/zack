@@ -41,7 +41,7 @@ export const shortcuts = {
   },
   search: { keys: ["[Shift]+/"], label: "shell.search", group: "general" },
   help: { keys: ["[Shift]+?"], label: "shell.shortcuts", group: "general" },
-  undo: { keys: ["z"], label: "webUi.undo", group: "general" },
+  undo: { keys: ["$mod+z", "z"], label: "webUi.undo", group: "general" },
   rail: { keys: ["["], label: "webKeyboard.railShort", group: "general" },
   close: {
     keys: ["Escape"],
@@ -81,6 +81,7 @@ export const shortcuts = {
     group: "list",
     repeat: true,
   },
+  "list.copy": { keys: ["$mod+c"], label: "webWiki.kopieren", group: "list" },
   "list.open": { keys: ["Enter"], label: "webKeyboard.open", group: "list" },
   "list.left": {
     keys: ["ArrowLeft"],
