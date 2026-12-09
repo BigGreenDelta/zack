@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { useMemo } from "react";
 import { offerUndo, revertEvents } from "../history/undo";
+import { type Translate, useT } from "../i18n";
 import {
   ApiError,
   errorText,
@@ -22,7 +23,7 @@ export const backlinksQuery = (slug: string) =>
   opQuery("doc.backlinks", { slug });
 
 /** The title a new page starts with; typing replaces it. */
-export const NEW_TITLE = "Neue Seite";
+export const newTitleKey = "webWiki.neueSeite";
 
 /** Where a dragged or keyboard-moved page should land. */
 export type Target =
@@ -71,14 +72,12 @@ export function pageUrl(slug: string) {
   return `${window.location.origin}/wiki/${slug}`;
 }
 
-export async function copyText(text: string, done: string) {
+export async function copyText(text: string, done: string, t: Translate) {
   try {
     await navigator.clipboard.writeText(text);
     toast(done);
   } catch {
-    toast.error(
-      "Kopieren ging nicht. Markiere den Text und kopiere ihn selbst.",
-    );
+    toast.error(t("webWiki.kopierenGingNichtMarkiere"));
   }
 }
 
@@ -101,6 +100,8 @@ export function downloadMarkdown(
 
 /** Every write on the wiki tree, with optimistic list updates and undo. */
 export function useWikiActions() {
+  const t = useT();
+  const newTitle = t(newTitleKey);
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMemo(() => {
@@ -117,7 +118,7 @@ export function useWikiActions() {
      * `open: false` it only creates it (a link to it is written first).
      */
     const create = async ({
-      title = NEW_TITLE,
+      title = newTitle,
       parent,
       project,
       open = true,
@@ -163,10 +164,10 @@ export function useWikiActions() {
           });
           await refresh();
           if (!open) return doc;
-          if (title === NEW_TITLE) fresh.add(doc.slug);
+          if (title === newTitle) fresh.add(doc.slug);
           pendingFocus = {
             slug: doc.slug,
-            target: title === NEW_TITLE ? "title" : "body",
+            target: title === newTitle ? "title" : "body",
           };
           await navigate({ to: "/wiki/$slug", params: { slug: doc.slug } });
           return doc;
@@ -175,7 +176,9 @@ export function useWikiActions() {
           if (
             error instanceof ApiError &&
             error.code === "conflict" &&
+            // i18n-ignore: protocol error prefixes used for conflict retries
             (error.message.startsWith("Wiki slug") ||
+              // i18n-ignore: generic legacy protocol error prefix
               error.message.startsWith("A record already uses"))
           ) {
             taken.add(slug);
@@ -185,7 +188,7 @@ export function useWikiActions() {
           return;
         }
       }
-      toast.error("Die Seite ließ sich nicht anlegen. Versuch es noch einmal.");
+      toast.error(t("webWiki.dieSeiteLiessSich"));
     };
 
     const move = async (node: TreeNode, target: Target) => {
@@ -240,7 +243,7 @@ export function useWikiActions() {
       });
       try {
         const { events } = await opWithEvents("doc.move", input);
-        offerUndo(`„${node.title}“ verschoben`, async () => {
+        offerUndo(t("webWiki.pageMoved", { title: node.title }), async () => {
           await revertEvents(events);
           await refresh();
         });
@@ -270,8 +273,11 @@ export function useWikiActions() {
         await op("doc.archive", { slug: node.slug, children: true });
         offerUndo(
           docs.length > 1
-            ? `„${node.title}“ und ${docs.length - 1} Unterseiten archiviert`
-            : `„${node.title}“ archiviert`,
+            ? t("webWiki.treeArchived", {
+                title: node.title,
+                count: docs.length - 1,
+              })
+            : t("webWiki.pageArchived", { title: node.title }),
           async () => {
             await op("doc.restore", { slug: node.slug });
             await refresh();
@@ -289,7 +295,7 @@ export function useWikiActions() {
     const restorePage = async (slug: string) => {
       try {
         await op("doc.restore", { slug });
-        toast("Wiederhergestellt");
+        toast(t("webWiki.wiederhergestellt"));
       } catch (error) {
         toast.error(errorText(error));
       } finally {
@@ -316,7 +322,11 @@ export function useWikiActions() {
         });
       try {
         await op("doc.pin", { slug: doc.slug, pinned });
-        toast(pinned ? `„${doc.title}“ angeheftet` : `„${doc.title}“ gelöst`);
+        toast(
+          pinned
+            ? t("webWiki.pagePinned", { title: doc.title })
+            : t("webWiki.pageUnpinned", { title: doc.title }),
+        );
       } catch (error) {
         restore();
         toast.error(errorText(error));
@@ -329,5 +339,5 @@ export function useWikiActions() {
     };
 
     return { create, move, archive, restorePage, setPinned, refresh };
-  }, [client, navigate]);
+  }, [client, navigate, newTitle, t]);
 }

@@ -1,6 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { formatDate } from "@zack/i18n";
 import { type FormEvent, useEffect, useState } from "react";
+import { type Language, type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { inputLimit } from "../lib/limits";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -13,31 +15,33 @@ import { toast } from "../ui/Toast";
 import { docQuery } from "./actions";
 import { type DocDetail, editedAt } from "./model";
 
-const entryKindLabel: Record<string, string> = {
-  note: "Notiz",
-  decision: "Entscheidung",
-  learning: "Erkenntnis",
-  correction: "Korrektur",
+const entryKindLabel: Record<string, PlainKey> = {
+  note: "webWiki.notiz",
+  decision: "webWiki.entscheidung",
+  learning: "webWiki.erkenntnis",
+  correction: "webWiki.korrektur",
 };
 
-const docKindLabel: Record<string, string> = {
-  note: "Notiz",
-  entity: "Wissensseite",
-  playbook: "Playbook",
+const docKindLabel: Record<string, PlainKey> = {
+  note: "webWiki.notiz",
+  entity: "webWiki.knowledgePage",
+  playbook: "webWiki.playbook",
 };
 
-function shortDate(value: string | null | undefined) {
+function shortDate(value: string | null | undefined, language: Language) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  return new Intl.DateTimeFormat("de-DE", {
+  return formatDate(language, d, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
-  }).format(d);
+  });
 }
 
 export function DocMemoryTop({ doc }: { doc: DocDetail }) {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const navigate = useNavigate();
   const { byHandle } = useActors();
@@ -95,7 +99,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           slug: doc.slug,
           standMd: standDraft.trim() ? standDraft.trim() : null,
         }),
-      "Stand gespeichert.",
+      t("webWiki.standGespeichert"),
       () => setEditingStand(false),
     );
   };
@@ -108,7 +112,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           slug: doc.slug,
           agentNotes: notesDraft.trim() ? notesDraft.trim() : null,
         }),
-      "Agenten-Notizen gespeichert.",
+      t("webWiki.agentenNotizenGespeichert"),
       () => setEditingNotes(false),
     );
   };
@@ -127,43 +131,45 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
     <div className="mb-6 flex flex-col gap-3">
       {/* Metadata pills */}
       <div className="flex flex-wrap items-center gap-2 text-meta">
-        <Chip>{docKindLabel[doc.kind] ?? doc.kind}</Chip>
+        <Chip>
+          {docKindLabel[doc.kind] ? t(docKindLabel[doc.kind]) : doc.kind}
+        </Chip>
         {doc.entityType && <Chip>{doc.entityType}</Chip>}
-        {doc.draft && <Chip tone="draft">Entwurf</Chip>}
-        {doc.faded && <Chip tone="warn">Ausgeblendet</Chip>}
-        {!doc.faded && doc.stale && <Chip tone="warn">Prüfen</Chip>}
+        {doc.draft && <Chip tone="draft">{t("labels.statusDraft")}</Chip>}
+        {doc.faded && <Chip tone="warn">{t("webWiki.ausgeblendet")}</Chip>}
+        {!doc.faded && doc.stale && (
+          <Chip tone="warn">{t("webWiki.pruefen")}</Chip>
+        )}
         {doc.verifiedAt && !doc.stale && !doc.faded && (
           <Chip tone="ok" icon={<IconCheck size={12} />}>
-            Geprüft am {shortDate(doc.verifiedAt)}
+            {t("webWiki.geprueftAm")} {shortDate(doc.verifiedAt, language)}
           </Chip>
         )}
         {doc.aliases.length > 0 && (
           <span className="text-[12.5px] text-text-3">
-            Alias: {doc.aliases.join(", ")}
+            {t("webWiki.alias")} {doc.aliases.join(", ")}
           </span>
         )}
-        {doc.fixed && <Chip>Fest: Agenten schlagen nur vor</Chip>}
+        {doc.fixed && <Chip>{t("webWiki.festAgentenSchlagenNur")}</Chip>}
         {!doc.draft && (
           <button
             type="button"
             disabled={busy !== null}
             title={
               doc.fixed
-                ? "Agenten ändern die Seite wieder selbst, mit Quelle."
-                : "Agenten schlagen Änderungen nur noch vor."
+                ? t("webWiki.agentenAendernDieSeite")
+                : t("webWiki.agentenSchlagenAenderungenNur")
             }
             className="ml-auto rounded-full px-2 py-1 text-[12.5px] text-text-3 hover-fine:bg-fill-2 hover-fine:text-text"
             onClick={() =>
               void runAction(
                 "fixed",
                 () => op("doc.update", { slug: doc.slug, fixed: !doc.fixed }),
-                doc.fixed
-                  ? "Agenten ändern die Seite wieder mit Quelle."
-                  : "Seite festgehalten: Agenten schlagen nur noch vor.",
+                doc.fixed ? t("webWiki.pageUnlocked") : t("webWiki.pageLocked"),
               )
             }
           >
-            {doc.fixed ? "Lösen" : "Festhalten"}
+            {doc.fixed ? t("webWiki.loesen") : t("webWiki.festhalten")}
           </button>
         )}
       </div>
@@ -175,8 +181,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] border border-dashed border-white/35 bg-fill-1 px-4 py-3 text-meta"
         >
           <span className="min-w-0 flex-1 text-text">
-            Entwurf — erscheint erst nach deiner Freigabe in Briefings und der
-            Suche.
+            {t("webWiki.entwurfErscheintErstNach")}
           </span>
           <span className="flex gap-1.5">
             <Button
@@ -187,11 +192,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 void runAction(
                   "approve",
                   () => op("doc.verify", { slug: doc.slug }),
-                  "Seite freigegeben.",
+                  t("webWiki.pageApproved"),
                 )
               }
             >
-              Freigeben
+              {t("webWiki.freigeben")}
             </Button>
             <Button
               size="sm"
@@ -201,12 +206,12 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 void runAction(
                   "reject",
                   () => op("doc.archive", { slug: doc.slug }),
-                  "Entwurf verworfen.",
+                  t("webWiki.draftDiscarded"),
                   () => void navigate({ to: "/wiki" }),
                 )
               }
             >
-              Verwerfen
+              {t("webWiki.verwerfen")}
             </Button>
           </span>
         </div>
@@ -220,8 +225,8 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
         >
           <span className="min-w-0 flex-1 text-text">
             {doc.faded
-              ? "Diese Seite ist ausgeblendet und fehlt in Standard-Briefings. Nichts wurde gelöscht."
-              : "Stimmt dieser Stand noch? Die Prüfzeit ist abgelaufen."}
+              ? t("webWiki.dieseSeiteIstAusgeblendet")
+              : t("webWiki.stimmtDieserStandNoch")}
           </span>
           <Button
             size="sm"
@@ -231,11 +236,15 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               void runAction(
                 "verify",
                 () => op("doc.verify", { slug: doc.slug }),
-                doc.faded ? "Wieder eingeblendet." : "Stand bestätigt.",
+                doc.faded
+                  ? t("webWiki.pageShown")
+                  : t("webWiki.summaryConfirmed"),
               )
             }
           >
-            {doc.faded ? "Wieder einblenden" : "Stimmt noch"}
+            {doc.faded
+              ? t("webWiki.wiederEinblenden")
+              : t("webWiki.stimmtNoch")}
           </Button>
         </div>
       )}
@@ -244,7 +253,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       {doc.suggestions.length > 0 && (
         <section
           id="vorschlaege"
-          aria-label="Offene Vorschläge"
+          aria-label={t("webWiki.offeneVorschlaege")}
           className="flex scroll-mt-20 flex-col gap-2"
         >
           {doc.suggestions.map((sug) => {
@@ -257,8 +266,12 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <span className="font-semibold text-text">
-                      Vorschlag von{" "}
-                      {sugAuthor ? <ActorName actor={sugAuthor} /> : "Agent"}
+                      {t("webWiki.vorschlagVon")}{" "}
+                      {sugAuthor ? (
+                        <ActorName actor={sugAuthor} />
+                      ) : (
+                        t("labels.weightEasyHint")
+                      )}
                     </span>
                     {sug.reason && (
                       <span className="text-text-2"> · {sug.reason}</span>
@@ -273,11 +286,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                         void runAction(
                           `apply:${sug.id}`,
                           () => op("suggestion.apply", { id: sug.id }),
-                          "Vorschlag übernommen.",
+                          t("webWiki.suggestionAccepted"),
                         )
                       }
                     >
-                      Übernehmen
+                      {t("webWiki.uebernehmen")}
                     </Button>
                     <Button
                       size="sm"
@@ -287,18 +300,18 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                         void runAction(
                           `dismiss:${sug.id}`,
                           () => op("suggestion.dismiss", { id: sug.id }),
-                          "Vorschlag verworfen.",
+                          t("webWiki.suggestionDiscarded"),
                         )
                       }
                     >
-                      Verwerfen
+                      {t("webWiki.verwerfen")}
                     </Button>
                   </div>
                 </div>
                 {sug.standMd && (
                   <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 text-[13.5px] whitespace-pre-wrap text-text">
                     <span className="mb-1 block text-[11.5px] font-semibold text-text-3">
-                      Vorgeschlagener Stand
+                      {t("webWiki.vorgeschlagenerStand")}
                     </span>
                     {sug.standMd}
                   </div>
@@ -306,7 +319,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 {sug.agentNotes && (
                   <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 font-mono text-[12.5px] whitespace-pre-wrap text-text-2">
                     <span className="mb-1 block font-sans text-[11.5px] font-semibold text-text-3">
-                      Vorgeschlagene Agenten-Notizen
+                      {t("webWiki.vorgeschlageneAgentenNotizen")}
                     </span>
                     {sug.agentNotes}
                   </div>
@@ -314,10 +327,10 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                 {sug.playbook && (
                   <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 text-[13px] text-text-2">
                     <span className="font-semibold text-text">
-                      Playbook-Vorschlag:
+                      {t("webWiki.playbookVorschlag")}
                     </span>{" "}
                     {sug.playbook.purpose} ({sug.playbook.steps.length}{" "}
-                    Schritte)
+                    {t("webWiki.schritte")}
                   </div>
                 )}
               </div>
@@ -329,21 +342,26 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       {/* Human face: Stand */}
       {(showStructured || editingStand) && (
         <section
-          aria-label="Aktueller Stand"
+          aria-label={t("webWiki.aktuellerStand")}
           className="glass-tile rounded-[18px] border border-line p-4 sm:p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-eyebrow font-semibold text-text-2">Stand</h2>
+              <h2 className="text-eyebrow font-semibold text-text-2">
+                {t("webWiki.stand")}
+              </h2>
               {doc.standUpdatedAt && (
                 <span className="text-[12.5px] text-text-3">
-                  aktualisiert {shortDate(doc.standUpdatedAt)}
+                  {t("webWiki.aktualisiert")}{" "}
+                  {shortDate(doc.standUpdatedAt, language)}
                 </span>
               )}
               {standSources.length > 0 && (
                 <span className="text-[12.5px] text-text-3">
                   · {standSources.length}{" "}
-                  {standSources.length === 1 ? "Quelle" : "Quellen"}
+                  {standSources.length === 1
+                    ? t("webWiki.quelle")
+                    : t("webWiki.quellen")}
                 </span>
               )}
             </div>
@@ -357,11 +375,11 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     void runAction(
                       "verify-inline",
                       () => op("doc.verify", { slug: doc.slug }),
-                      "Stand bestätigt.",
+                      t("webWiki.summaryConfirmed"),
                     )
                   }
                 >
-                  Stimmt noch
+                  {t("webWiki.stimmtNoch")}
                 </Button>
               )}
               {!editingStand && (
@@ -370,7 +388,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   variant="ghost"
                   onClick={() => setEditingStand(true)}
                 >
-                  Bearbeiten
+                  {t("webWiki.bearbeiten")}
                 </Button>
               )}
             </div>
@@ -381,11 +399,13 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               <Textarea
                 value={standDraft}
                 rows={4}
-                placeholder="Kurz und klar für Menschen: Was ist der aktuelle Stand?"
+                placeholder={t("webWiki.kurzUndKlarFuer")}
                 onChange={(e) => setStandDraft(e.target.value)}
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-text-3">
-                <span>{standDraft.length} Zeichen</span>
+                <span>
+                  {t("webWiki.zeichen", { length: standDraft.length })}
+                </span>
                 <div className="flex gap-1.5">
                   <Button
                     size="sm"
@@ -395,7 +415,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                       setEditingStand(false);
                     }}
                   >
-                    Abbrechen
+                    {t("webWiki.abbrechen")}
                   </Button>
                   <Button
                     size="sm"
@@ -403,7 +423,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     disabled={busy !== null}
                     onClick={() => void saveStand()}
                   >
-                    Speichern
+                    {t("settings.save")}
                   </Button>
                 </div>
               </div>
@@ -414,7 +434,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             </p>
           ) : (
             <p className="mt-2 text-meta text-text-3">
-              Noch kein kurzer Stand hinterlegt.
+              {t("webWiki.nochKeinKurzerStand")}
             </p>
           )}
         </section>
@@ -425,13 +445,18 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
         <details className="rounded-[16px] border border-line bg-fill-1 px-4 py-3 text-meta">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-text-2 select-none">
             <span>
-              Agenten-Notizen{" "}
+              {t("webWiki.agentenNotizen")}{" "}
               <span className="font-normal text-text-3">
-                (technischer Kontext ·{" "}
-                {doc.agentNotes ? `${doc.agentNotes.length} Zeichen` : "leer"})
+                {t("webWiki.technischerKontext")}{" "}
+                {doc.agentNotes
+                  ? t("webWiki.zeichen", { length: doc.agentNotes.length })
+                  : "leer"}
+                )
               </span>
             </span>
-            <span className="text-[12px] text-text-3">Aufklappen</span>
+            <span className="text-[12px] text-text-3">
+              {t("webWiki.aufklappen")}
+            </span>
           </summary>
           <div className="mt-3 border-t border-line pt-3">
             {editingNotes ? (
@@ -440,11 +465,13 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   value={notesDraft}
                   rows={5}
                   className="font-mono text-[13px]"
-                  placeholder="IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …"
+                  placeholder={t("webWiki.idsPfadeBefehleFallstricke")}
                   onChange={(e) => setNotesDraft(e.target.value)}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-text-3">
-                  <span>{notesDraft.length} Zeichen</span>
+                  <span>
+                    {t("webWiki.zeichen", { length: notesDraft.length })}
+                  </span>
                   <div className="flex gap-1.5">
                     <Button
                       size="sm"
@@ -454,7 +481,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                         setEditingNotes(false);
                       }}
                     >
-                      Abbrechen
+                      {t("webWiki.abbrechen")}
                     </Button>
                     <Button
                       size="sm"
@@ -462,7 +489,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                       disabled={busy !== null}
                       onClick={() => void saveNotes()}
                     >
-                      Speichern
+                      {t("settings.save")}
                     </Button>
                   </div>
                 </div>
@@ -475,7 +502,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   </pre>
                 ) : (
                   <p className="text-text-3">
-                    Noch keine technischen Hinweise für Agents hinterlegt.
+                    {t("webWiki.nochKeineTechnischenHinweise")}
                   </p>
                 )}
                 <div className="flex justify-end">
@@ -484,7 +511,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     variant="ghost"
                     onClick={() => setEditingNotes(true)}
                   >
-                    Bearbeiten
+                    {t("webWiki.bearbeiten")}
                   </Button>
                 </div>
               </div>
@@ -496,25 +523,25 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       {/* Playbook structure */}
       {doc.kind === "playbook" && doc.playbook && (
         <section
-          aria-label="Playbook"
+          aria-label={t("webWiki.playbook")}
           className="glass-tile rounded-[18px] border border-line p-4 sm:p-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="text-eyebrow font-semibold text-text-2">
-                Playbook · Ablauf
+                {t("webWiki.playbookAblauf")}
               </h2>
               <p className="mt-1 text-[15px] font-medium text-text">
                 {doc.playbook.purpose}
               </p>
               <p className="mt-0.5 text-meta text-text-2">
-                Wann: {doc.playbook.whenToUse}
+                {t("webWiki.wann")} {doc.playbook.whenToUse}
               </p>
             </div>
             {projects.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <select
-                  aria-label="Zielprojekt für Playbook"
+                  aria-label={t("webWiki.zielprojektFuerPlaybook")}
                   value={runProject}
                   onChange={(e) => setRunProject(e.target.value)}
                   className="h-9 rounded-[10px] border border-line bg-fill-2 px-2.5 text-meta text-text outline-none focus-visible:outline-solid"
@@ -541,7 +568,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     )
                   }
                 >
-                  Playbook starten
+                  {t("webWiki.playbookStarten")}
                 </Button>
               </div>
             )}
@@ -550,7 +577,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
           {doc.playbook.requires.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
               <span className="text-[12.5px] text-text-3">
-                Voraussetzungen:
+                {t("webWiki.voraussetzungen")}
               </span>
               {doc.playbook.requires.map((req) => (
                 <Chip key={req}>{req}</Chip>
@@ -574,12 +601,13 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                     </span>
                     {step.requiresApproval && (
                       <Chip tone="gold" className="h-[22px] text-[11.5px]">
-                        Braucht Freigabe
+                        {t("webWiki.brauchtFreigabe")}
                       </Chip>
                     )}
                     {step.dayOffset != null && (
                       <span className="text-[12px] text-text-3">
-                        Tag +{step.dayOffset}
+                        {t("webWiki.tag")}
+                        {step.dayOffset}
                       </span>
                     )}
                   </div>
@@ -599,6 +627,8 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
 }
 
 export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const me = useMe();
   const [verlauf, setVerlauf] = useState(doc.verlauf);
@@ -644,7 +674,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
       setText("");
       setSource("");
       setAdding(false);
-      toast("Im Verlauf festgehalten.");
+      toast(t("webWiki.imVerlaufFestgehalten"));
       void client.invalidateQueries({ queryKey: docQuery(doc.slug).queryKey });
     } catch (error) {
       toast.error(errorText(error));
@@ -656,10 +686,10 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
   return (
     <div className="mt-10 flex flex-col gap-6 border-t border-line pt-6">
       {/* Verlauf */}
-      <section aria-label="Verlauf">
+      <section aria-label={t("nav.history")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-eyebrow font-semibold text-text-2">
-            Verlauf ({verlauf.length + olderCount})
+            {t("webWiki.verlauf2", { value: verlauf.length + olderCount })}
           </h2>
           <Button
             size="sm"
@@ -667,7 +697,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
             icon={<IconPlus size={14} />}
             onClick={() => setAdding((v) => !v)}
           >
-            Eintrag hinzufügen
+            {t("webWiki.eintragHinzufuegen")}
           </Button>
         </div>
 
@@ -678,7 +708,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
           >
             <div className="flex flex-wrap gap-2">
               <select
-                aria-label="Art des Eintrags"
+                aria-label={t("webWiki.artDesEintrags")}
                 value={kind}
                 onChange={(e) =>
                   setKind(
@@ -691,15 +721,15 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                 }
                 className="h-9 rounded-[10px] border border-line bg-fill-2 px-2.5 text-meta text-text"
               >
-                <option value="note">Notiz</option>
-                <option value="decision">Entscheidung</option>
-                <option value="learning">Erkenntnis</option>
-                <option value="correction">Korrektur</option>
+                <option value="note">{t("webWiki.notiz")}</option>
+                <option value="decision">{t("webWiki.entscheidung")}</option>
+                <option value="learning">{t("webWiki.erkenntnis")}</option>
+                <option value="correction">{t("webWiki.korrektur")}</option>
               </select>
               <Input
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                placeholder="Quelle (z. B. Meeting 08.12., Mail von …)"
+                placeholder={t("webWiki.quelleZBMeeting")}
                 className="min-w-[200px] flex-1"
                 required
               />
@@ -709,7 +739,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
               onChange={(e) => setText(e.target.value)}
               rows={2}
               maxLength={inputLimit("fact", me.kind)}
-              placeholder="Was hat sich ergeben?"
+              placeholder={t("webWiki.wasHatSichErgeben")}
               required
             />
             <div className="flex justify-end gap-1.5">
@@ -718,7 +748,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                 variant="ghost"
                 onClick={() => setAdding(false)}
               >
-                Abbrechen
+                {t("webWiki.abbrechen")}
               </Button>
               <Button
                 size="sm"
@@ -726,7 +756,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                 variant="primary"
                 disabled={submitting || !text.trim() || !source.trim()}
               >
-                Speichern
+                {t("settings.save")}
               </Button>
             </div>
           </form>
@@ -734,7 +764,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
 
         {verlauf.length === 0 ? (
           <p className="mt-2 text-meta text-text-3">
-            Noch keine Verlaufseinträge.
+            {t("webWiki.nochKeineVerlaufseintraege")}
           </p>
         ) : (
           <ol className="mt-3 space-y-2.5">
@@ -746,17 +776,21 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                 <div className="flex flex-wrap items-center gap-2 text-[12px] text-text-3">
                   <time
                     dateTime={entry.at}
-                    title={editedAt(entry.at)}
+                    title={editedAt(entry.at, language)}
                     suppressHydrationWarning
                   >
-                    {shortDate(entry.at)}
+                    {shortDate(entry.at, language)}
                   </time>
                   <span>·</span>
                   <span className="font-medium text-text-2">
-                    {entryKindLabel[entry.kind] ?? entry.kind}
+                    {entryKindLabel[entry.kind]
+                      ? t(entryKindLabel[entry.kind])
+                      : entry.kind}
                   </span>
                   <span>·</span>
-                  <span>Quelle: {entry.source}</span>
+                  <span>
+                    {t("webWiki.quelle2")} {entry.source}
+                  </span>
                   {entry.saidBy && <span>· {entry.saidBy}</span>}
                   {entry.status && (
                     <Chip className="h-[20px] px-2 text-[11px]">
@@ -784,8 +818,8 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
               onClick={() => void loadAllVerlauf()}
             >
               {loadingOlder
-                ? "Lädt …"
-                : `${olderCount} ältere ${olderCount === 1 ? "Eintrag" : "Einträge"} anzeigen`}
+                ? t("webWiki.laedt")
+                : t("webWiki.aeltereAnzeigen", { olderCount })}
             </Button>
           </div>
         )}
@@ -794,16 +828,16 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
       {/* Links & Backlinks */}
       {(doc.links.length > 0 || doc.backlinks.length > 0) && (
         <section
-          aria-label="Verknüpfungen und Backlinks"
+          aria-label={t("webWiki.verknuepfungenUndBacklinks")}
           className="grid gap-4 sm:grid-cols-2"
         >
           <div>
             <h2 className="text-eyebrow font-semibold text-text-2">
-              Verknüpfungen ({doc.links.length})
+              {t("webWiki.verknuepfungen", { length: doc.links.length })}
             </h2>
             {doc.links.length === 0 ? (
               <p className="mt-1.5 text-meta text-text-3">
-                Keine ausgehenden Links.
+                {t("webWiki.keineAusgehendenLinks")}
               </p>
             ) : (
               <ul className="mt-2 flex flex-wrap gap-1.5">
@@ -820,7 +854,7 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
                         {link.label || link.title || link.slug}
                         {link.faded && (
                           <span className="ml-1.5 text-[11px] text-text-3">
-                            (verblasst)
+                            {t("webWiki.verblasst")}
                           </span>
                         )}
                       </Link>
@@ -845,11 +879,11 @@ export function DocMemoryBottom({ doc }: { doc: DocDetail }) {
 
           <div>
             <h2 className="text-eyebrow font-semibold text-text-2">
-              Backlinks ({doc.backlinks.length})
+              {t("webWiki.backlinks", { length: doc.backlinks.length })}
             </h2>
             {doc.backlinks.length === 0 ? (
               <p className="mt-1.5 text-meta text-text-3">
-                Noch keine Verweise von anderen Seiten.
+                {t("webWiki.nochKeineVerweiseVon")}
               </p>
             ) : (
               <ul className="mt-2 flex flex-wrap gap-1.5">

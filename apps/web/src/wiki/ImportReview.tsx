@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
@@ -11,6 +12,8 @@ import { IconCheck } from "../ui/icons";
 import { toast } from "../ui/Toast";
 
 export function ImportReview() {
+  const language = useLanguage();
+  const t = useT();
   const client = useQueryClient();
   const { data: batches = [], isLoading } = useQuery(
     opQuery("doc.import_list", { limit: 20 }),
@@ -46,15 +49,17 @@ export function ImportReview() {
   };
 
   if (isLoading) {
-    return <p className="text-meta text-text-2">Lädt Import-Läufe …</p>;
+    return (
+      <p className="text-meta text-text-2">{t("webWiki.laedtImportLaeufe")}</p>
+    );
   }
 
   if (!activeBatch) {
     return (
       <EmptyState>
-        Noch keine Wissens-Importe offen. Über{" "}
-        <code className="font-mono">doc.import</code> eingereichte Fakten und
-        Meetings erscheinen hier seitenweise zur Prüfung.
+        {t("webWiki.nochKeineWissensImporte")}{" "}
+        <code className="font-mono">{t("webWiki.docImport")}</code>{" "}
+        {t("webWiki.eingereichteFaktenUndMeetings")}
       </EmptyState>
     );
   }
@@ -73,7 +78,10 @@ export function ImportReview() {
                 variant={active ? "primary" : "ghost"}
                 onClick={() => setSelectedId(batch.id)}
               >
-                {batch.label} ({batch.pendingTotal} offen)
+                {t("webWiki.offen", {
+                  label: batch.label,
+                  pendingTotal: batch.pendingTotal,
+                })}
               </Button>
             );
           })}
@@ -89,14 +97,23 @@ export function ImportReview() {
                 {activeBatch.label}
               </h2>
               <Chip tone={activeBatch.pendingTotal > 0 ? "gold" : "ok"}>
-                {activeBatch.pendingTotal} offen
+                {t("webWiki.offen2", {
+                  pendingTotal: activeBatch.pendingTotal,
+                })}
               </Chip>
             </div>
             <p className="mt-1 text-meta text-text-2">
-              Von @{activeBatch.actor} · {timeAgo(activeBatch.createdAt)} ·{" "}
-              {activeBatch.stats.filed} einsortiert ·{" "}
-              {activeBatch.stats.droppedDuplicates} Duplikate übersprungen ·{" "}
-              {activeBatch.stats.lowConfidence} unsicher im Beiboot
+              {t("webWiki.von2", {
+                actor: activeBatch.actor,
+                timeAgo: timeAgo(activeBatch.createdAt, undefined, language),
+              })}{" "}
+              {t("webWiki.einsortiert", { filed: activeBatch.stats.filed })}{" "}
+              {t("webWiki.duplikateUebersprungen", {
+                droppedDuplicates: activeBatch.stats.droppedDuplicates,
+              })}{" "}
+              {t("webWiki.unsicherImBeiboot", {
+                lowConfidence: activeBatch.stats.lowConfidence,
+              })}
             </p>
           </div>
           <Button
@@ -107,11 +124,11 @@ export function ImportReview() {
               void run(
                 `revert:${activeBatch.id}`,
                 () => op("history.revert", { id: activeBatch.eventId ?? "" }),
-                "Ganzen Import rückgängig gemacht.",
+                t("webWiki.importUndone"),
               )
             }
           >
-            Ganzen Import rückgängig machen
+            {t("webWiki.ganzenImportRueckgaengigMachen")}
           </Button>
         </div>
       </section>
@@ -137,9 +154,14 @@ export function ImportReview() {
                   >
                     {page.title}
                   </Link>
-                  {page.draft && <Chip tone="draft">Neuer Entwurf</Chip>}
+                  {page.draft && (
+                    <Chip tone="draft">{t("webWiki.neuerEntwurf")}</Chip>
+                  )}
                   <Chip>
-                    {pendingEntries.length} / {page.entries.length} offen
+                    {t("webWiki.offen3", {
+                      length: pendingEntries.length,
+                      length2: page.entries.length,
+                    })}
                   </Chip>
                 </div>
 
@@ -162,7 +184,7 @@ export function ImportReview() {
                         )
                       }
                     >
-                      Alle für diese Seite übernehmen
+                      {t("webWiki.alleFuerDieseSeite")}
                     </Button>
                     <Button
                       size="sm"
@@ -181,7 +203,7 @@ export function ImportReview() {
                         )
                       }
                     >
-                      Alle verwerfen
+                      {t("webWiki.alleVerwerfen")}
                     </Button>
                   </div>
                 )}
@@ -195,7 +217,8 @@ export function ImportReview() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-text">
-                      Stand-Vorschlag {sug.reason ? `· ${sug.reason}` : ""}
+                      {t("webWiki.standVorschlag")}{" "}
+                      {sug.reason ? `· ${sug.reason}` : ""}
                     </span>
                     <div className="flex gap-1.5">
                       <Button
@@ -206,11 +229,11 @@ export function ImportReview() {
                           void run(
                             `sug-apply:${sug.id}`,
                             () => op("suggestion.apply", { id: sug.id }),
-                            "Stand-Vorschlag übernommen.",
+                            t("webWiki.summarySuggestionAccepted"),
                           )
                         }
                       >
-                        Übernehmen
+                        {t("webWiki.uebernehmen")}
                       </Button>
                       <Button
                         size="sm"
@@ -220,11 +243,11 @@ export function ImportReview() {
                           void run(
                             `sug-dismiss:${sug.id}`,
                             () => op("suggestion.dismiss", { id: sug.id }),
-                            "Stand-Vorschlag verworfen.",
+                            t("webWiki.summarySuggestionDiscarded"),
                           )
                         }
                       >
-                        Verwerfen
+                        {t("webWiki.verwerfen")}
                       </Button>
                     </div>
                   </div>
@@ -245,11 +268,13 @@ export function ImportReview() {
                       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2 text-[12px] text-text-3">
-                            <span>Quelle: {entry.source}</span>
+                            <span>
+                              {t("webWiki.quelle2")} {entry.source}
+                            </span>
                             {entry.saidBy && <span>· {entry.saidBy}</span>}
                             {entry.confidence != null && (
                               <span>
-                                · Sicherheit{" "}
+                                {t("webWiki.sicherheit")}{" "}
                                 {Math.round(entry.confidence * 100)} %
                               </span>
                             )}
@@ -283,18 +308,18 @@ export function ImportReview() {
                                           entryId: entry.id,
                                           text: editingEntry.text.trim(),
                                         }),
-                                      "Bearbeitet und übernommen.",
+                                      t("webWiki.editedAndAccepted"),
                                     ).then(() => setEditingEntry(null))
                                   }
                                 >
-                                  Speichern & übernehmen
+                                  {t("webWiki.speichernUebernehmen")}
                                 </Button>
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   onClick={() => setEditingEntry(null)}
                                 >
-                                  Abbrechen
+                                  {t("webWiki.abbrechen")}
                                 </Button>
                               </div>
                             </div>
@@ -328,11 +353,11 @@ export function ImportReview() {
                                         decision: "accept",
                                         entryId: entry.id,
                                       }),
-                                    "Übernommen.",
+                                    t("webWiki.acceptedToast"),
                                   )
                                 }
                               >
-                                Übernehmen
+                                {t("webWiki.uebernehmen")}
                               </Button>
                               <Button
                                 size="sm"
@@ -346,7 +371,7 @@ export function ImportReview() {
                                   })
                                 }
                               >
-                                Bearbeiten
+                                {t("webWiki.bearbeiten")}
                               </Button>
                               <Button
                                 size="sm"
@@ -362,11 +387,11 @@ export function ImportReview() {
                                         decision: "reject",
                                         entryId: entry.id,
                                       }),
-                                    "Verworfen.",
+                                    t("webWiki.discardedToast"),
                                   )
                                 }
                               >
-                                Verwerfen
+                                {t("webWiki.verwerfen")}
                               </Button>
                             </div>
                           )
@@ -375,10 +400,10 @@ export function ImportReview() {
                             {entry.reviewState === "accepted" ? (
                               <>
                                 <IconCheck size={14} className="text-minze" />
-                                Übernommen
+                                {t("webWiki.uebernommen")}
                               </>
                             ) : (
-                              "Verworfen"
+                              t("webWiki.verworfen")
                             )}
                           </span>
                         )}
@@ -396,20 +421,24 @@ export function ImportReview() {
       {activeBatch.tasks.length > 0 && (
         <section className="glass-tile rounded-[16px] border border-line p-4">
           <h3 className="text-eyebrow font-semibold text-text-2">
-            Vorgeschlagene Aufgaben ({activeBatch.tasks.length})
+            {t("webWiki.vorgeschlageneAufgaben", {
+              length: activeBatch.tasks.length,
+            })}
           </h3>
           <ul className="mt-2 divide-y divide-line">
-            {activeBatch.tasks.map((t) => (
+            {activeBatch.tasks.map((task) => (
               <li
-                key={t.num}
+                key={task.num}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-meta"
               >
                 <span className="text-text">
-                  <span className="font-mono text-text-3">Z-{t.num}</span>{" "}
-                  {t.title}
+                  <span className="font-mono text-text-3">Z-{task.num}</span>{" "}
+                  {task.title}
                 </span>
-                <Chip tone={t.status === "draft" ? "draft" : "ok"}>
-                  {t.status === "draft" ? "Entwurf" : t.status}
+                <Chip tone={task.status === "draft" ? "draft" : "ok"}>
+                  {task.status === "draft"
+                    ? t("labels.statusDraft")
+                    : task.status}
                 </Chip>
               </li>
             ))}
@@ -421,8 +450,9 @@ export function ImportReview() {
       {activeBatch.sidecar.length > 0 && (
         <details className="rounded-[16px] border border-line bg-fill-1 px-4 py-3 text-meta">
           <summary className="cursor-pointer font-medium text-text-2">
-            Beiboot für unsichere Treffer ({activeBatch.sidecar.length}) — nicht
-            automatisch einsortiert
+            {t("webWiki.beibootFuerUnsichereTreffer", {
+              length: activeBatch.sidecar.length,
+            })}
           </summary>
           <ul className="mt-3 space-y-2 border-t border-line pt-3">
             {activeBatch.sidecar.slice(0, 30).map((item) => (
@@ -431,7 +461,7 @@ export function ImportReview() {
                 className="text-text-2"
               >
                 <span className="font-medium text-text">
-                  {item.title || item.doc || "Ohne Seite"}
+                  {item.title || item.doc || t("webWiki.ohneSeite")}
                 </span>{" "}
                 ({Math.round(item.confidence * 100)} % · {item.source}):{" "}
                 {item.text}

@@ -1,4 +1,6 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
+import { useT } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { docQuery, docsQuery } from "../../wiki/actions";
 import { DocPage } from "../../wiki/DocPage";
@@ -17,27 +19,37 @@ export const Route = createFileRoute("/_app/wiki/$slug")({
     ]);
     return { title: doc.title };
   },
-  head: ({ loaderData }) => ({
-    meta: [{ title: `${loaderData?.title ?? "Wiki"} · Zack` }],
+  head: ({ loaderData, match }) => ({
+    meta: [
+      {
+        title: translate(match.context.language, "webWiki.zack", {
+          value: loaderData?.title ?? "Wiki",
+        }),
+      },
+    ],
   }),
-  notFoundComponent: () => (
+  notFoundComponent: WikiPageNotFound,
+  component: WikiDocument,
+});
+
+function WikiPageNotFound() {
+  const t = useT();
+  return (
     <WikiLayout>
       {() => (
         <div className="mx-auto flex max-w-[680px] flex-col items-start gap-3 px-8 pt-24 text-body text-text-2">
-          Diese Seite gibt es nicht (mehr). Vielleicht wurde sie archiviert oder
-          umbenannt.
+          {t("webWiki.dieseSeiteGibtEs")}
           <a
             href="/wiki"
             className="press rounded-full bg-fill-2 px-4 py-2 text-meta font-medium text-text outline-none hover-fine:bg-fill-3 focus-visible:outline-solid"
           >
-            Zur Wiki-Startseite
+            {t("webWiki.zurWikiStartseite")}
           </a>
         </div>
       )}
     </WikiLayout>
-  ),
-  component: WikiDocument,
-});
+  );
+}
 
 function WikiDocument() {
   const { slug } = Route.useParams();

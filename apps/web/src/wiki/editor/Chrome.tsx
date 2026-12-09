@@ -4,6 +4,7 @@ import { useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../../i18n";
 import { useMac } from "../../keyboard/registry";
 import { cx } from "../../ui/cx";
 import { IconClose, IconLink, IconPlus, IconTrash } from "../../ui/icons";
@@ -97,11 +98,12 @@ function MarkTools({
   marks: Marks;
   onLink: () => void;
 }) {
+  const t = useT();
   const run = (command: (e: Editor) => void) => () => command(editor);
   return (
     <>
       <Tool
-        label="Fett"
+        label={t("webWiki.fett")}
         keys="Mod-b"
         pressed={marks.bold}
         onClick={run((e) => e.chain().focus().toggleBold().run())}
@@ -109,7 +111,7 @@ function MarkTools({
         <span className="font-semibold">B</span>
       </Tool>
       <Tool
-        label="Kursiv"
+        label={t("webWiki.kursiv")}
         keys="Mod-i"
         pressed={marks.italic}
         onClick={run((e) => e.chain().focus().toggleItalic().run())}
@@ -117,7 +119,7 @@ function MarkTools({
         <span className="italic">I</span>
       </Tool>
       <Tool
-        label="Durchgestrichen"
+        label={t("webWiki.durchgestrichen")}
         keys="Mod-Shift-s"
         pressed={marks.strike}
         onClick={run((e) => e.chain().focus().toggleStrike().run())}
@@ -125,7 +127,7 @@ function MarkTools({
         <span className="line-through">S</span>
       </Tool>
       <Tool
-        label="Code"
+        label={t("webWiki.code")}
         keys="Mod-e"
         pressed={marks.code}
         onClick={run((e) => e.chain().focus().toggleCode().run())}
@@ -133,14 +135,19 @@ function MarkTools({
         <span className="font-mono text-[12.5px]">{"</>"}</span>
       </Tool>
       <Tool
-        label="Markieren"
+        label={t("webWiki.markieren")}
         keys="Mod-Shift-h"
         pressed={marks.highlight}
         onClick={run((e) => e.chain().focus().toggleHighlight().run())}
       >
         <span className="rounded-[3px] bg-bernstein/30 px-1 text-text">A</span>
       </Tool>
-      <Tool label="Link" keys="Mod-k" pressed={marks.link} onClick={onLink}>
+      <Tool
+        label={t("webWiki.link")}
+        keys="Mod-k"
+        pressed={marks.link}
+        onClick={onLink}
+      >
         <IconLink size={15} />
       </Tool>
     </>
@@ -157,18 +164,19 @@ function TurnInto({
   open: boolean;
   onToggle: () => void;
 }) {
+  const t = useT();
   const current = blockTypes.find((type) => type.id === block) ?? blockTypes[0];
   return (
-    <Tooltip content="Umwandeln in">
+    <Tooltip content={t("webWiki.umwandelnIn")}>
       <button
         type="button"
-        aria-label={`Umwandeln in (jetzt: ${current.label})`}
+        aria-label={t("webWiki.umwandelnInJetzt", { label: current.label(t) })}
         aria-expanded={open}
         onMouseDown={keepSelection}
         onClick={onToggle}
         className={cx(tool, "gap-1 px-2.5")}
       >
-        <span className="max-w-[120px] truncate">{current.label}</span>
+        <span className="max-w-[120px] truncate">{current.label(t)}</span>
         <span aria-hidden="true" className="text-[10px] text-text-3">
           ▾
         </span>
@@ -187,11 +195,12 @@ function BlockRow({
   block: string;
   onDone: () => void;
 }) {
+  const t = useT();
   const mac = useMac();
   return (
     <div
       role="toolbar"
-      aria-label="Umwandeln in"
+      aria-label={t("webWiki.umwandelnIn")}
       className={cx(
         bar,
         "no-scrollbar max-w-[calc(100vw-24px)] overflow-x-auto",
@@ -202,14 +211,14 @@ function BlockRow({
           key={type.id}
           content={
             <>
-              {type.label}
+              {type.label(t)}
               {type.keys && <Kbd keys={keyCaps(type.keys, mac)} />}
             </>
           }
         >
           <button
             type="button"
-            aria-label={type.label}
+            aria-label={type.label(t)}
             aria-pressed={type.id === block}
             onMouseDown={keepSelection}
             onClick={() => {
@@ -244,6 +253,7 @@ export function SelectionToolbar({
   onLink: () => void;
   hidden: boolean;
 }) {
+  const t = useT();
   const marks = useMarks(editor);
   const [types, setTypes] = useState(false);
   // Hidden menus leave the page: start fresh (no tooltip left behind).
@@ -281,7 +291,11 @@ export function SelectionToolbar({
             onDone={() => setTypes(false)}
           />
         )}
-        <div role="toolbar" aria-label="Formatleiste" className={bar}>
+        <div
+          role="toolbar"
+          aria-label={t("webWiki.formatleiste")}
+          className={bar}
+        >
           <TurnInto
             block={marks.block}
             open={types}
@@ -312,6 +326,7 @@ export function LinkEditor({
   open: boolean;
   onClose: () => void;
 }) {
+  const t = useT();
   const { docs } = useSections();
   const [value, setValue] = useState("");
   const [selected, setSelected] = useState(0);
@@ -411,15 +426,15 @@ export function LinkEditor({
                 setSelected((i) => Math.max(0, i - 1));
               }
             }}
-            placeholder="Adresse einfügen oder Seite suchen"
-            aria-label="Link-Adresse oder Seite"
+            placeholder={t("webWiki.adresseEinfuegenOderSeite")}
+            aria-label={t("webWiki.linkAdresseOderSeite")}
             className="well h-9 min-w-0 flex-1 rounded-[10px] px-3 text-meta text-text outline-none placeholder:text-text-3 pointer-coarse:h-11 pointer-coarse:text-base"
           />
           {existing && (
-            <Tooltip content="Link entfernen">
+            <Tooltip content={t("webWiki.linkEntfernen")}>
               <button
                 type="button"
-                aria-label="Link entfernen"
+                aria-label={t("webWiki.linkEntfernen")}
                 onClick={() => {
                   editor
                     .chain()
@@ -439,7 +454,7 @@ export function LinkEditor({
         {pages.length > 0 && (
           <div
             role="listbox"
-            aria-label="Seiten"
+            aria-label={t("webWiki.seiten")}
             className="flex flex-col gap-px"
           >
             {pages.map((page, index) => (
@@ -459,7 +474,7 @@ export function LinkEditor({
           </div>
         )}
         <p className="px-1 text-[11.5px] text-text-3">
-          Enter verlinkt · Esc schließt
+          {t("webWiki.enterVerlinktEscSchliesst")}
         </p>
       </div>
     </BubbleMenu>
@@ -478,6 +493,7 @@ export function LinkBar({
   onEdit: () => void;
   onOpen: (href: string) => void;
 }) {
+  const t = useT();
   const href = useEditorState({
     editor,
     selector: ({ editor: e }) =>
@@ -512,7 +528,7 @@ export function LinkBar({
             onClick={() => onOpen(href)}
             className={cx(tool, "px-2.5")}
           >
-            Öffnen
+            {t("webWiki.oeffnen")}
           </button>
         )}
         <button
@@ -521,7 +537,7 @@ export function LinkBar({
           onClick={onEdit}
           className={cx(tool, "px-2.5")}
         >
-          Bearbeiten
+          {t("webWiki.bearbeiten")}
         </button>
         <button
           type="button"
@@ -531,7 +547,7 @@ export function LinkBar({
           }
           className={cx(tool, "px-2.5")}
         >
-          Entfernen
+          {t("webWiki.entfernen")}
         </button>
       </div>
     </BubbleMenu>
@@ -544,6 +560,7 @@ export function LinkBar({
  * stays readable.
  */
 export function TableBar({ editor }: { editor: Editor }) {
+  const t = useT();
   const c = () => editor.chain().focus();
   const [round, setRound] = useState(0);
   const button = (
@@ -614,35 +631,39 @@ export function TableBar({ editor }: { editor: Editor }) {
       <div
         key={round}
         role="toolbar"
-        aria-label="Tabelle"
+        aria-label={t("webWiki.tabelle")}
         className={cx(
           bar,
           "no-scrollbar max-w-[calc(100vw-24px)] overflow-x-auto",
         )}
       >
         {label("Zeile")}
-        {button("Zeile darüber einfügen", "+ oben", () =>
+        {button(t("webWiki.zeileDarueberEinfuegen"), "+ oben", () =>
           c().addRowBefore().run(),
         )}
-        {button("Zeile darunter einfügen", "+ unten", () =>
+        {button(t("webWiki.zeileDarunterEinfuegen"), "+ unten", () =>
           c().addRowAfter().run(),
         )}
-        {button("Zeile löschen", "löschen", () => c().deleteRow().run())}
+        {button(t("webWiki.zeileLoeschen"), "löschen", () =>
+          c().deleteRow().run(),
+        )}
         {divider("rows")}
         {label("Spalte")}
-        {button("Spalte links einfügen", "+ links", () =>
+        {button(t("webWiki.spalteLinksEinfuegen"), "+ links", () =>
           c().addColumnBefore().run(),
         )}
-        {button("Spalte rechts einfügen", "+ rechts", () =>
+        {button(t("webWiki.spalteRechtsEinfuegen"), "+ rechts", () =>
           c().addColumnAfter().run(),
         )}
-        {button("Spalte löschen", "löschen", () => c().deleteColumn().run())}
+        {button(t("webWiki.spalteLoeschen"), "löschen", () =>
+          c().deleteColumn().run(),
+        )}
         {divider("columns")}
-        {button("Kopfzeile ein oder aus", "Kopfzeile", () =>
+        {button(t("webWiki.kopfzeileEinOderAus"), "Kopfzeile", () =>
           c().toggleHeaderRow().run(),
         )}
         {button(
-          "Tabelle löschen",
+          t("webWiki.tabelleLoeschen"),
           <IconTrash size={14} />,
           () => c().deleteTable().run(),
           true,
@@ -665,6 +686,7 @@ export function PhoneBar({
   visible: boolean;
   onLink: () => void;
 }) {
+  const t = useT();
   const marks = useMarks(editor);
   const [types, setTypes] = useState(false);
   if (!visible) return null;
@@ -673,7 +695,7 @@ export function PhoneBar({
   return createPortal(
     <div
       role="toolbar"
-      aria-label="Formatleiste"
+      aria-label={t("webWiki.formatleiste")}
       className="fixed inset-x-2 bottom-[max(calc(var(--keyboard)+8px),var(--dock))] z-40 flex flex-col gap-1 md:hidden"
     >
       {types && (
@@ -690,7 +712,7 @@ export function PhoneBar({
               }}
               className={cx(tool, "shrink-0 px-2.5 whitespace-nowrap")}
             >
-              {type.label}
+              {type.label(t)}
             </button>
           ))}
         </div>
@@ -698,7 +720,7 @@ export function PhoneBar({
       <div className={cx(bar, "no-scrollbar overflow-x-auto")}>
         <button
           type="button"
-          aria-label="Block einfügen"
+          aria-label={t("webWiki.blockEinfuegen")}
           onMouseDown={keepSelection}
           onClick={() => c().insertContent("/").run()}
           className={cx(tool, "shrink-0")}
@@ -708,17 +730,17 @@ export function PhoneBar({
         <button
           type="button"
           aria-expanded={types}
-          aria-label="Umwandeln in"
+          aria-label={t("webWiki.umwandelnIn")}
           onMouseDown={keepSelection}
           onClick={() => setTypes(!types)}
           className={cx(tool, "shrink-0 px-2.5")}
         >
-          Aa
+          {t("webWiki.aa")}
         </button>
         <MarkTools editor={editor} marks={marks} onLink={onLink} />
         <button
           type="button"
-          aria-label="Liste"
+          aria-label={t("webWiki.liste")}
           onMouseDown={keepSelection}
           onClick={() => c().toggleBulletList().run()}
           className={cx(tool, "shrink-0")}
@@ -727,7 +749,7 @@ export function PhoneBar({
         </button>
         <button
           type="button"
-          aria-label="Checkliste"
+          aria-label={t("webWiki.checkliste")}
           onMouseDown={keepSelection}
           onClick={() => c().toggleTaskList().run()}
           className={cx(tool, "shrink-0")}
@@ -736,7 +758,7 @@ export function PhoneBar({
         </button>
         <button
           type="button"
-          aria-label="Einrücken"
+          aria-label={t("webWiki.einruecken")}
           onMouseDown={keepSelection}
           onClick={() =>
             c()
@@ -751,7 +773,7 @@ export function PhoneBar({
         </button>
         <button
           type="button"
-          aria-label="Ausrücken"
+          aria-label={t("webWiki.ausruecken")}
           onMouseDown={keepSelection}
           onClick={() =>
             c()
@@ -766,7 +788,7 @@ export function PhoneBar({
         </button>
         <button
           type="button"
-          aria-label="Tastatur ausblenden"
+          aria-label={t("webWiki.tastaturAusblenden")}
           onMouseDown={keepSelection}
           onClick={() => editor.commands.blur()}
           className={cx(tool, "ml-auto shrink-0")}

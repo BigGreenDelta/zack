@@ -13,6 +13,7 @@ import {
 } from "@tiptap/react";
 import { renderToReactElement } from "@tiptap/static-renderer/pm/react";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLanguage, useT } from "../../i18n";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
 import {
@@ -43,10 +44,11 @@ export function useHydrated() {
  * render; the editor replaces it with the same markup right after hydration.
  */
 export function StaticDoc({ markdown }: { markdown: string }) {
+  const language = useLanguage();
   const content = useMemo(
     () =>
       renderToReactElement({
-        extensions: documentExtensions(),
+        extensions: documentExtensions({}, language),
         content: parseMarkdown(markdown),
         options: {
           nodeMapping: {
@@ -67,7 +69,7 @@ export function StaticDoc({ markdown }: { markdown: string }) {
           },
         },
       }),
-    [markdown],
+    [markdown, language],
   );
   return (
     <div className="tiptap ProseMirror wiki-prose" aria-busy="true">
@@ -186,6 +188,8 @@ type Callbacks = {
 export function useWikiEditor(
   options: Omit<Callbacks, "openLink" | "navigate"> & { markdown: string },
 ) {
+  const t = useT();
+  const language = useLanguage();
   const hydrated = useHydrated();
   const router = useRouter();
   const callbacks = useRef<Callbacks>({
@@ -202,22 +206,26 @@ export function useWikiEditor(
       shouldRerenderOnTransaction: false,
       content: parseMarkdown(options.markdown),
       extensions: [
-        ...documentExtensions({
-          codeBlock: WikiCodeBlock.extend({
-            addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
-          }),
-          ...viewExtensions,
-        }),
+        ...documentExtensions(
+          {
+            codeBlock: WikiCodeBlock.extend({
+              addNodeView: () => ReactNodeViewRenderer(CodeBlockView),
+            }),
+            ...viewExtensions,
+          },
+          language,
+        ),
         Placeholder.configure({
           includeChildren: true,
           placeholder: ({ editor: e, node }) => {
             if (node.type.name === "heading")
-              return `Überschrift ${node.attrs.level}`;
-            if (node.type.name === "detailsSummary") return "Titel";
+              return t("webWiki.ueberschrift", { level: node.attrs.level });
+            if (node.type.name === "detailsSummary")
+              return t("errors.fieldTitle");
             if (node.type.name !== "paragraph") return "";
             return e.isEmpty
-              ? "Schreib los, oder tippe / für Blöcke"
-              : "Tippe / für Blöcke";
+              ? t("webWiki.schreibLosOderTippe")
+              : t("webWiki.tippeFuerBloecke");
           },
         }),
         FileHandler.configure({
@@ -230,11 +238,14 @@ export function useWikiEditor(
               callbacks.current.onUploads(d),
             ),
         }),
-        SlashCommand({
-          upload: (e) => pickFiles(e, (d) => callbacks.current.onUploads(d)),
-          newSubpage: (e) => callbacks.current.onNewSubpage(e),
-        }),
-        LinkPicker((query) => callbacks.current.lookup(query)),
+        SlashCommand(
+          {
+            upload: (e) => pickFiles(e, (d) => callbacks.current.onUploads(d)),
+            newSubpage: (e) => callbacks.current.onNewSubpage(e),
+          },
+          t,
+        ),
+        LinkPicker((query) => callbacks.current.lookup(query), t),
         PersonMarks(() => callbacks.current.people()),
         Extension.create({
           name: "wikiKeys",
@@ -253,7 +264,7 @@ export function useWikiEditor(
       editorProps: {
         attributes: {
           class: "wiki-prose",
-          "aria-label": "Text der Seite",
+          "aria-label": t("webWiki.textDerSeite"),
           "aria-multiline": "true",
           role: "textbox",
           "data-file-drop": "editor",
