@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
+import type { Language, Translate } from "../i18n";
 import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { toast } from "../ui/Toast";
@@ -123,7 +124,18 @@ export function keyTiming(card: Card, ticked?: string[]) {
 }
 
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
-export function keyFacts(card: Card) {
+const machineLabel = (
+  t: Translate,
+  machine: string | null,
+  installation?: boolean,
+) =>
+  machine
+    ? installation
+      ? t("keyExtensions.verifiedInstallation", { machine })
+      : t("keyExtensions.reportedMachine", { machine })
+    : t("keyExtensions.anyMachine");
+
+export function keyFacts(card: Card, t: Translate) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
     facts.push({
@@ -141,7 +153,10 @@ export function keyFacts(card: Card) {
         : `Sammlung ${item.bundle}`,
       value: `${listNames(item.keys)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
     });
-  if (card.machine) facts.push({ name: "Rechner", value: card.machine });
+  facts.push({
+    name: t("keyExtensions.machine"),
+    value: machineLabel(t, card.machine, card.installation),
+  });
   if (card.task !== null)
     facts.push({ name: "Aufgabe", value: `Z-${card.task}` });
   return facts;
@@ -186,10 +201,14 @@ export function keyReviewCard({
   values,
   toggle,
   answer,
+  t,
+  language,
 }: {
   base: Omit<InboxCard, "title" | "options" | "eyebrow">;
   review: Review;
   card: Card;
+  t: Translate;
+  language: Language;
   me: string;
   values: string[];
   toggle: (name: string) => void;
@@ -203,23 +222,73 @@ export function keyReviewCard({
     card.agent.kind === "agent" ? `@${card.agent.handle}` : card.person.name;
   const next = card.items.find((i) => i.next)?.next;
   const all = values.length === review.keys.length;
+  const extension =
+    card.installation &&
+    card.items.every(({ prior }) => prior && !prior.differences.length);
+  const targetMachine = machineLabel(t, card.machine, card.installation);
+  const priorLines = card.items.flatMap(({ bundle, prior }) =>
+    prior
+      ? [
+          t("keyExtensions.prior", {
+            collection: bundle,
+            agent: prior.handle,
+            machine: machineLabel(t, prior.machine, prior.installation),
+            until: until(prior.until, undefined, language),
+          }),
+          ...prior.differences.map((difference) => {
+            switch (difference) {
+              case "names":
+                return t("keyExtensions.namesDiffer", {
+                  names: listNames(prior.names, language),
+                });
+              case "time":
+                return t("keyExtensions.timeDiffers");
+              case "scope":
+                return t("keyExtensions.scopeDiffers");
+              case "machine":
+                return t("keyExtensions.machineDiffers");
+              default:
+                return "";
+            }
+          }),
+        ]
+      : [],
+  );
+  const timing = extension
+    ? t("keyExtensions.extendPrompt", {
+        agent: card.agent.handle,
+        machine: targetMachine,
+      })
+    : values.length
+      ? keyTiming(card, values)
+      : "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.";
   const decide = async (input: Parameters<typeof answer>[0]) => {
     await answer(input);
     toast(await outcome(review.batch, agent, next?.name));
   };
   const approve: CardOption = {
-    label: all
-      ? review.keys.length === 1
-        ? "Freigeben"
-        : "Alle freigeben"
-      : `${values.length} von ${review.keys.length} freigeben`,
-    hint: next ? `danach ${next.name}` : minutesText(card.minutes),
+    label: extension
+      ? t("keyExtensions.extendButton")
+      : all
+        ? review.keys.length === 1
+          ? "Freigeben"
+          : "Alle freigeben"
+        : `${values.length} von ${review.keys.length} freigeben`,
+    hint: extension
+      ? t("keyExtensions.expiryUnchanged")
+      : next
+        ? `danach ${next.name}`
+        : minutesText(card.minutes),
     tone: "primary",
     swipe: "right",
     // Approved keys can be fetched at once: a bare swipe only arms it.
     arm: true,
     undo: "none",
-    run: () => decide({ verdict: "yes", approvedKeys: values }),
+    run: () =>
+      decide({
+        verdict: "yes",
+        approvedKeys: extension ? review.keys : values,
+      }),
   };
   return {
     ...base,
@@ -227,20 +296,20 @@ export function keyReviewCard({
     chip: "gold",
     title: keySentence(card, review.stage, me, true),
     why: `Wofür: ${card.reason}`,
-    ask: values.length
-      ? keyTiming(card, values)
-      : "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.",
-    facts: keyFacts(card),
-    selection: {
-      legend: "Welche Schlüssel",
-      choices: review.keys,
-      values,
-      groups: keyGroups(card, review.keys),
-      recommended: null,
-      toggle,
-    },
+    ask: [...priorLines, timing].join("\n"),
+    facts: keyFacts(card, t),
+    selection: extension
+      ? undefined
+      : {
+          legend: "Welche Schlüssel",
+          choices: review.keys,
+          values,
+          groups: keyGroups(card, review.keys),
+          recommended: null,
+          toggle,
+        },
     options: [
-      ...(values.length ? [approve] : []),
+      ...(extension || values.length ? [approve] : []),
       {
         label: "Ablehnen",
         tone: "danger",
