@@ -25,6 +25,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { textLimit } from "../text-limits.ts";
 import { ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import {
@@ -187,8 +188,8 @@ const docRemember = defineOp({
     const settings = await getMemorySettings(ctx);
     const vis = memoryVisibility(ctx.actor);
     // A person's fact is never refused for its length; an agent's is one fact.
-    const max = 600;
-    if (ctx.actor.kind === "agent" && Array.from(input.text).length > max)
+    const max = textLimit("fact", ctx.actor.kind);
+    if (Array.from(input.text).length > max)
       validation(
         `text too long: ${Array.from(input.text).length}/${max} characters.`,
         "Write one fact per entry.",

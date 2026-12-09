@@ -4,6 +4,7 @@ import { z } from "zod";
 import { request, requestSecret } from "../db/schema.ts";
 import { conflict, forbidden, OpError, validation } from "../errors.ts";
 import { openServer, seal, serverKey } from "../sealed.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { assertRequestTaskVisible } from "./request-access.ts";
 
@@ -26,7 +27,7 @@ function aad(scope: Scope) {
 export const credentialValue = z
   .string()
   .min(1)
-  .max(8192)
+  .max(fieldLimits.credential)
   .describe(
     "Private credential input. Send it through REST or local CLI stdin.",
   );

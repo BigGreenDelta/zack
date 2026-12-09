@@ -15,6 +15,7 @@ import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { agentCommentRule } from "../rules.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
 import { stopTaskTimer } from "../time/mutations.ts";
@@ -57,7 +58,6 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
-
 import {
   inOwnCircle,
   isRecord,
@@ -100,7 +100,7 @@ export const taskPlacement = {
     .optional()
     .describe("Allow several listed task answers."),
   tags: z
-    .array(z.string().trim().min(1).max(60))
+    .array(z.string().trim().min(1).max(fieldLimits.taskTag))
     .max(30)
     .optional()
     .describe("Free tags."),
