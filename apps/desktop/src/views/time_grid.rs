@@ -925,7 +925,8 @@ fn handle_calendar_drag(
         return;
     }
     let movement = if mode == CalendarDragMode::Move { drag.dx.hypot(drag.dy) } else { drag.dy.abs() };
-    if movement <= 4.0 {
+    let click_slop = if drag.touch() { 8.0 } else { 4.0 };
+    if movement <= click_slop {
         return;
     }
     let Some(start) = crate::api::parse_time(&entry.started_at).map(|t| t.timestamp_millis())
@@ -980,11 +981,16 @@ fn handle_calendar_drag(
         let a = if drag.dy.abs() < 4.0 {
             anchor
         } else {
-            // Keep the grabbed point in this column, even when the entry starts on another day.
             let origin_day = midnight_ms(&plus_days(&state.time.week, origin as i64), zone);
-            let grab = ((origin_day - start).max(0) + px_to_ms(drag.start_y)).clamp(0, length - 1);
-            let point = (snap_calendar(anchor + offset) + grab).clamp(first, last - 1);
-            point - grab
+            // Bound the start for the first segment, or the grabbed point for a continuation.
+            let grab = if start < origin_day {
+                (origin_day - start + px_to_ms(drag.start_y)).clamp(0, length - 1)
+            } else {
+                0
+            };
+            let earliest = (first - grab + QUARTER_MS - 1).div_euclid(QUARTER_MS) * QUARTER_MS;
+            let latest = (last - grab - 1).div_euclid(QUARTER_MS) * QUARTER_MS;
+            snap_calendar(anchor + offset).clamp(earliest, latest)
         };
         move_until_now(a, length, now)
     } else {
@@ -1212,17 +1218,30 @@ mod calendar_input_tests {
 
     #[test]
     fn resize_slop_separates_click_from_write() {
-        for dy in [4.0, 5.0] {
+        for (touch, dy, click) in [
+            (false, 4.0, true),
+            (false, 5.0, false),
+            (true, 5.0, true),
+            (true, 9.0, false),
+        ] {
             let mut rt = daytime();
             let [left, top, width, _] = rect(&rt, "cal-resize-start-te-3");
             let (x, y) = (left + width / 2.0, top + 0.5);
-            rt.pointer_down(x, y);
+            if touch {
+                use rune::TouchPhase;
+                rt.touch(1, TouchPhase::Started, x, y, 0.0);
+                rt.frame(0.01);
+                rt.touch(1, TouchPhase::Moved, x, y + dy, 0.01);
+                rt.frame(0.01);
+                rt.touch(1, TouchPhase::Ended, x, y + dy, 0.02);
+            } else {
+                rt.pointer_down(x, y);
+                rt.frame(0.01);
+                rt.pointer_move(x, y + dy);
+                rt.frame(0.01);
+                rt.pointer_up(x, y + dy);
+            }
             rt.frame(0.01);
-            rt.pointer_move(x, y + dy);
-            rt.frame(0.01);
-            rt.pointer_up(x, y + dy);
-            rt.frame(0.01);
-            let click = dy == 4.0;
             assert_eq!(rt.state.time.calendar_entry.is_some(), click);
             assert_eq!(
                 rt.state.mock.as_ref().unwrap().time.entries[0].started_at,
@@ -1344,41 +1363,57 @@ mod calendar_input_tests {
     }
 
     #[test]
-    fn overnight_continuation_moves_the_whole_interval() {
-        for (columns, hours, start_day, start_clock, end_day, end_clock) in [
-            (1, 0, 1, "23:00", 2, "03:00"),
-            (0, 2, 1, "01:00", 1, "05:00"),
-        ] {
-            let mut rt = calendar(
-                instant(0, "23:00"),
-                instant(1, "03:00"),
-                instant(3, "14:00"),
-            );
-            for (edge, day) in [("start", WEEK), ("end", "2026-03-03")] {
-                let key = format!("cal-resize-{edge}-te-3");
-                let handles: Vec<_> = rt
-                    .elements()
-                    .into_iter()
-                    .filter(|e| e.key.as_deref() == Some(&key))
-                    .collect();
-                assert_eq!(handles.len(), 1);
-                assert!(handles[0].path.contains(&format!("cal-day-{day}/")));
+    fn calendar_moves_respect_segment_bounds_and_cutoff() {
+        #[rustfmt::skip]
+        let cases = [
+            // Start day/time, end on Tuesday, grab on Tuesday, drop day/time, expected start and end.
+            (1, "00:00", "08:00", "04:00", 2, "01:00", (2, "00:00"), (2, "08:00")),
+            (1, "09:00", "10:30", "09:30", 2, "14:00", (2, "13:30"), (2, "15:00")),
+            (0, "23:00", "03:00", "01:00", 1, "03:00", (1, "01:00"), (1, "05:00")),
+            (0, "23:00", "03:00", "00:10", 1, "00:01", (0, "23:00"), (1, "03:00")),
+            (0, "23:00", "03:00", "01:00", 2, "01:00", (1, "23:00"), (2, "03:00")),
+            (1, "09:00", "10:30", "09:30", 3, "14:00", (3, "12:53"), (3, "14:23")),
+        ];
+        for (start_day, start_clock, end_clock, grab, day, drop_clock, from, to) in cases {
+            let start = instant(start_day, start_clock);
+            let mut rt = calendar(start, instant(1, end_clock), instant(3, "14:23") + 48_000);
+            if start_day == 0 {
+                for (edge, day) in [("start", WEEK), ("end", "2026-03-03")] {
+                    let key = format!("cal-resize-{edge}-te-3");
+                    let handles: Vec<_> = rt
+                        .elements()
+                        .into_iter()
+                        .filter(|e| e.key.as_deref() == Some(&key))
+                        .collect();
+                    assert_eq!(handles.len(), 1);
+                    assert!(handles[0].path.contains(&format!("cal-day-{day}/")));
+                }
             }
-            let [left, top, width, _] = rect(&rt, "cal-columns");
-            let x = left + width * 1.5 / 7.0;
-            let y = top + HOUR_HEIGHT;
-            let target = (
-                x + columns as f32 * width / 7.0,
-                y + hours as f32 * HOUR_HEIGHT,
-            );
+            let segment = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    e.key.as_deref() == Some("cal-block-te-3")
+                        && e.path.contains("cal-day-2026-03-03/")
+                })
+                .unwrap()
+                .rect;
+            let x = segment[0] + segment[2] / 2.0;
+            let y = segment[1] + ms_to_px(instant(1, grab) - start.max(instant(1, "00:00")));
+            let target_x = x + (day - 1) as f32 * rect(&rt, "cal-columns")[2] / 7.0;
+            let target_y = y + ms_to_px(instant(1, drop_clock) - instant(1, grab));
             rt.pointer_down(x, y);
             rt.frame(0.01);
-            rt.pointer_move(target.0, target.1);
+            rt.pointer_move(target_x, target_y);
             rt.frame(0.01);
+            let expected = (instant(from.0, from.1), instant(to.0, to.1));
             let preview = rt.state.time.calendar_drag.as_ref().unwrap();
-            let expected = (instant(start_day, start_clock), instant(end_day, end_clock));
-            assert_eq!((preview.start_ms, preview.end_ms), expected);
-            rt.pointer_up(target.0, target.1);
+            assert_eq!(
+                (preview.start_ms, preview.end_ms),
+                expected,
+                "{grab} to {drop_clock}"
+            );
+            rt.pointer_up(target_x, target_y);
             rt.frame(0.01);
             let entry = &rt.state.mock.as_ref().unwrap().time.entries[0];
             assert_eq!(entry.started_at, ms_to_iso(expected.0));
