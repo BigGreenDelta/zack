@@ -2,6 +2,7 @@
 //! `worker.control`), the default for agent tasks (`worker.defaults`,
 //! `worker.set-default`), an agent's delivery (`worker.delivery-settings`,
 //! `worker.delivery`) and the owner's background AI (`ai.settings`).
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
@@ -46,18 +47,9 @@ fn text(value: &str) -> TextEdit {
     edit
 }
 
-/// US dollars as the web shows them (de-DE): "12,50 $", "1.234,00 $".
+/// Keep the runner's German currency spacing while using the shared number formatter.
 pub fn money(usd: f64) -> String {
-    let cents = (usd * 100.0).round() as i64;
-    let whole = (cents.abs() / 100).to_string();
-    let mut grouped = String::new();
-    for (i, digit) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i) % 3 == 0 {
-            grouped.push('.');
-        }
-        grouped.push(digit);
-    }
-    format!("{}{grouped},{:02} $", if cents < 0 { "-" } else { "" }, cents.abs() % 100)
+    crate::api::time::format_money((usd * 100.0).round() as i64, Some("USD")).replace('\u{00a0}', " ") // i18n-ignore: ISO currency code
 }
 
 impl State {
@@ -142,7 +134,7 @@ impl State {
         self.agents.runner.default_form = None;
         self.runner_write(
             AgentsEdit::Default { scope, selection },
-            Some("Gespeichert.".into()),
+            Some(messages::settings_saved().into()),
             AgentsPage::Defaults,
             tx,
         );
@@ -183,7 +175,7 @@ impl State {
             slack_user: (form.mode == "slack").then(|| optional(&form.slack_user)).flatten(),
         };
         self.agents.runner.delivery_form = None;
-        self.runner_write(edit, Some("Gespeichert.".into()), AgentsPage::Delivery, tx);
+        self.runner_write(edit, Some(messages::settings_saved().into()), AgentsPage::Delivery, tx);
     }
 
     fn save_budget(&mut self, tx: &mut Tx) {
@@ -194,7 +186,7 @@ impl State {
         }
         self.runner_write(
             AgentsEdit::AiBudget(amount),
-            Some("Budget gespeichert.".into()),
+            Some(messages::desktop_runner_budget_saved().into()),
             AgentsPage::Ai,
             tx,
         );
@@ -207,10 +199,10 @@ fn line(text: impl Into<String>) -> El {
 
 fn worker_card(state: &State, worker: &Worker) -> El {
     let status = match worker.state.as_str() {
-        "disconnected" => "Getrennt",
-        "paused" => "Pausiert",
-        _ if worker.online => "Online",
-        _ => "Offline",
+        "disconnected" => messages::desktop_runner_disconnected(),
+        "paused" => messages::desktop_runner_paused(),
+        _ if worker.online => messages::desktop_runner_online(),
+        _ => messages::desktop_runner_offline(),
     };
     let mut card = tile(col().w_full().padding(12.0).gap(4.0).radius(16.0))
         .key(format!("worker-{}", worker.id))
@@ -220,19 +212,13 @@ fn worker_card(state: &State, worker: &Worker) -> El {
                 .child(label(&worker.machine, META_STRONG, text_1()))
                 .child(label(format!("@{}", worker.handle), MONO, text_2())),
         )
-        .child(line(format!("{status} · {} · Zack {}", worker.platform, worker.version)))
+        .child(line(messages::desktop_runner_worker_status(&worker.platform, status, &worker.version)))
         .child(line(if worker.online {
-            format!("Online seit {}", ago(Some(&worker.online_since)).unwrap_or_default())
+            messages::desktop_runner_online_since(ago(Some(&worker.online_since)).unwrap_or_default())
         } else {
-            format!("Zuletzt online {}", ago(Some(&worker.last_seen)).unwrap_or_default())
+            messages::desktop_runner_last_online(ago(Some(&worker.last_seen)).unwrap_or_default())
         }))
-        .child(line(format!(
-            "{} · {} gleichzeitig · {} pro Tag · {} freigegebene Ordner",
-            if worker.harnesses.is_empty() { "Kein Harness gefunden".into() } else { worker.harnesses.join(", ") },
-            worker.concurrency,
-            worker.daily_cap,
-            worker.allowed_directories
-        )));
+        .child(line(messages::desktop_runner_worker_capacity(worker.daily_cap, worker.allowed_directories as i64, if worker.harnesses.is_empty() { messages::desktop_runner_no_harness().into() } else { worker.harnesses.join(", ") }, worker.concurrency)));
     let mut capabilities: Vec<&String> = Vec::new();
     for item in worker.capabilities.values().flatten() {
         if !capabilities.contains(&item) {
@@ -245,9 +231,9 @@ fn worker_card(state: &State, worker: &Worker) -> El {
     for problem in &worker.update_problems {
         card = card.child(label(
             match problem.as_str() {
-                "insecure" => "Automatische Updates brauchen HTTPS.",
-                "skill" => "Skill-Update fehlgeschlagen.",
-                _ => "CLI-Update fehlgeschlagen.",
+                "insecure" => messages::desktop_runner_updates_need_https(),
+                "skill" => messages::desktop_runner_skill_update_failed(),
+                _ => messages::desktop_runner_cli_update_failed(),
             },
             META,
             bernstein(),
@@ -274,7 +260,7 @@ fn worker_card(state: &State, worker: &Worker) -> El {
                 .child(
                     ghost(
                         &format!("worker-pause-{}", worker.id),
-                        if paused { "Fortsetzen" } else { "Pausieren" },
+                        if paused { messages::desktop_runner_resume() } else { messages::desktop_runner_pause() },
                         None,
                         move |s, tx| s.control_worker(&pause_id, if paused { "ready" } else { "paused" }, tx),
                     )
@@ -283,7 +269,7 @@ fn worker_card(state: &State, worker: &Worker) -> El {
                 .child(
                     ghost(
                         &format!("worker-stop-{}", worker.id),
-                        if confirming { "Trennen bestätigen" } else { "Trennen" },
+                        if confirming { messages::desktop_runner_confirm_disconnect() } else { messages::desktop_runner_disconnect() },
                         None,
                         move |s, tx| s.control_worker(&stop_id, "disconnected", tx),
                     )
@@ -298,8 +284,8 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     let owner = state.model.data.as_ref().is_some_and(|data| data.me.role == "owner");
     let mut scopes = vec![super::agents_connect::segment(
         "default-scope-personal",
-        "Für dich",
-        "Gültig für dich",
+        messages::desktop_runner_personal(),
+        messages::desktop_runner_personal_scope(),
         form.scope == "personal",
         |s, _| {
             if let Some(form) = &mut s.agents.runner.default_form {
@@ -310,8 +296,8 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     if owner {
         scopes.push(super::agents_connect::segment(
             "default-scope-workspace",
-            "Für den Workspace",
-            "Gültig für den Workspace",
+            messages::desktop_runner_workspace(),
+            messages::desktop_runner_workspace_scope(),
             form.scope == "workspace",
             |s, _| {
                 if let Some(form) = &mut s.agents.runner.default_form {
@@ -322,8 +308,8 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
     }
     let mut choices = super::agents::wrap_row().child(super::agents_connect::segment(
         "default-agent-none",
-        "Kein Standard",
-        "Kein Standard",
+        messages::desktop_runner_no_default(),
+        messages::desktop_runner_no_default(),
         form.agent.is_none(),
         |s, _| {
             if let Some(form) = &mut s.agents.runner.default_form {
@@ -336,7 +322,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
         choices = choices.child(super::agents_connect::segment(
             &format!("default-agent-{}", agent.handle),
             &agent.handle,
-            "Standard-Agent",
+            messages::desktop_runner_default_agent(),
             form.agent.as_deref() == Some(agent.handle.as_str()),
             move |s, _| {
                 if let Some(form) = &mut s.agents.runner.default_form {
@@ -351,7 +337,7 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
         suggestions = suggestions.child(super::agents_connect::segment(
             &format!("default-harness-{harness}"),
             &harness,
-            "Harness",
+            messages::desktop_runner_harness(),
             form.harness.text.trim() == harness,
             move |s, _| {
                 if let Some(form) = &mut s.agents.runner.default_form {
@@ -366,22 +352,22 @@ fn default_form(state: &State, form: &DefaultForm, agents: &[&crate::api::Actor]
         .child(super::agents_connect::segments(scopes))
         .child(choices)
         .child(
-            input(&form.harness, "default-harness", "Harness", "claude")
+            input(&form.harness, "default-harness", messages::desktop_runner_harness(), "claude")
                 .on_edit(|s: &mut State| &mut s.agents.runner.default_form.as_mut().unwrap().harness),
         )
         .child(suggestions)
         .child(
-            input(&form.model, "default-model", "Modell", "Modell (optional)")
+            input(&form.model, "default-model", messages::desktop_runner_model(), messages::desktop_runner_optional_model())
                 .on_edit(|s: &mut State| &mut s.agents.runner.default_form.as_mut().unwrap().model),
         )
         .child(
-            input(&form.effort, "default-effort", "Aufwand", "Aufwand (optional, z. B. high)")
+            input(&form.effort, "default-effort", messages::desktop_runner_effort(), messages::desktop_runner_optional_effort())
                 .on_edit(|s: &mut State| &mut s.agents.runner.default_form.as_mut().unwrap().effort)
                 .on_submit(State::save_default),
         )
         .child(
             row().w_full().justify_end().child(
-                ghost("default-save", "Speichern", None, State::save_default).disabled(
+                ghost("default-save", messages::settings_save(), None, State::save_default).disabled(
                     state.pending.is_some() || (form.agent.is_some() && form.harness.text.trim().is_empty()),
                 ),
             ),
@@ -398,16 +384,16 @@ pub fn machines(state: &State) -> Option<El> {
         col()
             .w_full()
             .gap(4.0)
-            .child(label("Rechner für Agent-Aufgaben", TITLE, text_1()))
-            .child(line("Wo deine Agents Aufgaben ausführen, und wer sie dort starten darf.")),
+            .child(label(messages::desktop_runner_machines(), TITLE, text_1()))
+            .child(line(messages::desktop_runner_machines_help())),
     );
     let workers = match &runner.workers {
         Some(Ok(workers)) => workers.as_slice(),
         Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut()).wrap())),
-        None => return Some(section.child(line("Rechner werden geladen …"))),
+        None => return Some(section.child(line(messages::desktop_runner_loading_machines()))),
     };
     if workers.is_empty() {
-        section = section.child(line("Noch kein Rechner verbunden. Starte zack runner install mit dem Agent-Konto."));
+        section = section.child(line(messages::desktop_runner_no_machine()));
     }
     for worker in workers {
         section = section.child(worker_card(state, worker));
@@ -432,7 +418,7 @@ pub fn machines(state: &State) -> Option<El> {
             .child(
                 ghost(
                     "runner-default",
-                    &format!("Standard für Agent-Aufgaben{summary}"),
+                    &messages::desktop_runner_default_tasks(summary),
                     None,
                     State::toggle_default_form,
                 )
@@ -456,14 +442,14 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
         _ => None,
     };
     let shown = match current.map(|d| d.mode.as_str()) {
-        Some("slack") => "Slack",
-        Some("webhook") => "Webhook",
-        _ => "Runner",
+        Some("slack") => messages::desktop_runner_slack(),
+        Some("webhook") => messages::desktop_runner_webhook(),
+        _ => messages::desktop_runner_runner(),
     };
     let target = agent.to_owned();
     let mut block = col().w_full().gap(6.0).child(
         row().child(
-            ghost(&format!("delivery-{agent}"), &format!("Zustellung · {shown}"), None, move |s, _| {
+            ghost(&format!("delivery-{agent}"), &messages::desktop_runner_delivery(shown), None, move |s, _| {
                 s.toggle_delivery_form(&target)
             })
             .a11y_selected(state.agents.runner.delivery_form.as_ref().is_some_and(|form| form.agent == agent)),
@@ -472,13 +458,13 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
     let Some(form) = state.agents.runner.delivery_form.as_ref().filter(|form| form.agent == agent) else {
         return Some(block);
     };
-    let modes = [("runner", "Runner"), ("webhook", "Webhook"), ("slack", "Slack-Erwähnung")]
+    let modes = [("runner", messages::desktop_runner_runner()), ("webhook", messages::desktop_runner_webhook()), ("slack", messages::desktop_runner_slack_mention())]
         .into_iter()
         .map(|(mode, caption)| {
             super::agents_connect::segment(
                 &format!("delivery-{agent}-{mode}"),
                 caption,
-                "Zustellart",
+                messages::desktop_runner_delivery_mode(),
                 form.mode == mode,
                 move |s, _| {
                     if let Some(form) = &mut s.agents.runner.delivery_form {
@@ -497,15 +483,15 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
             input(
                 &form.destination,
                 "delivery-destination",
-                "Ziel",
-                if form.mode == "slack" { "Slack-Kanal-ID" } else { "Webhook-Name" },
+                messages::desktop_runner_destination(),
+                if form.mode == "slack" { messages::desktop_runner_slack_channel() } else { messages::desktop_runner_webhook_name() },
             )
             .on_edit(|s: &mut State| &mut s.agents.runner.delivery_form.as_mut().unwrap().destination),
         );
     }
     if form.mode == "slack" {
         block = block.child(
-            input(&form.slack_user, "delivery-slack-user", "Bot-User-ID", "Bot-User-ID")
+            input(&form.slack_user, "delivery-slack-user", messages::desktop_runner_bot_id(), messages::desktop_runner_bot_id())
                 .on_edit(|s: &mut State| &mut s.agents.runner.delivery_form.as_mut().unwrap().slack_user),
         );
     }
@@ -513,7 +499,7 @@ pub fn delivery(state: &State, agent: &str) -> Option<El> {
         || (form.mode == "slack" && form.slack_user.text.trim().is_empty());
     Some(block.child(
         row().w_full().justify_end().child(
-            ghost("delivery-save", "Speichern", None, State::save_delivery)
+            ghost("delivery-save", messages::settings_save(), None, State::save_delivery)
                 .disabled(missing || state.pending.is_some()),
         ),
     ))
@@ -529,13 +515,13 @@ pub fn background_ai(state: &State) -> Option<El> {
         col()
             .w_full()
             .gap(4.0)
-            .child(label("KI im Hintergrund", TITLE, text_1()))
-            .child(line("Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent.")),
+            .child(label(messages::desktop_runner_background_ai(), TITLE, text_1()))
+            .child(line(messages::desktop_runner_background_ai_help())),
     );
     let ai = match &state.agents.runner.ai {
         Some(Ok(ai)) => ai,
         Some(Err(error)) => return Some(section.child(label(error.one_line(), META, glut()).wrap())),
-        None => return Some(section.child(line("Wird geladen …"))),
+        None => return Some(section.child(line(messages::desktop_runner_loading()))),
     };
     let share = if ai.budget_usd > 0.0 { (ai.spent_usd / ai.budget_usd).min(1.0) } else { 0.0 };
     let color = match ai.state.as_str() {
@@ -558,7 +544,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                 .gap(12.0)
                 .child(label(&tier.label, META, text_2()).w(140.0))
                 .child(label(
-                    format!("{}{}", tier.name, if tier.pinned.is_some() { " · festgelegt" } else { "" }),
+                    format!("{}{}", tier.name, if tier.pinned.is_some() { messages::desktop_runner_pinned() } else { "" }),
                     META,
                     text_1(),
                 )),
@@ -579,13 +565,13 @@ pub fn background_ai(state: &State) -> Option<El> {
     let shown = typed.cloned().unwrap_or_else(|| text(&format!("{}", ai.budget_usd)));
     let budget = col()
         .gap(6.0)
-        .child(label("Monatsbudget in US-Dollar", META_STRONG, text_2()))
+        .child(label(messages::desktop_runner_monthly_budget(), META_STRONG, text_2()))
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .child(
-                    input(&shown, "ai-budget", "Monatsbudget in US-Dollar", "")
+                    input(&shown, "ai-budget", messages::desktop_runner_monthly_budget(), "")
                         .grow(1.0)
                         .on_edit(|s: &mut State| {
                             if s.agents.runner.budget.is_none() {
@@ -600,19 +586,19 @@ pub fn background_ai(state: &State) -> Option<El> {
                         .on_submit(State::save_budget),
                 )
                 .child(
-                    ghost("ai-budget-save", "Speichern", None, State::save_budget)
+                    ghost("ai-budget-save", messages::settings_save(), None, State::save_budget)
                         .disabled(typed.is_none() || state.pending.is_some()),
                 ),
         )
-        .child(line("Ist es aufgebraucht, laufen Auswertungen ohne KI weiter und ein Agent übernimmt."));
+        .child(line(messages::desktop_runner_exhausted_help()));
     Some(
         section.child(
             tile(col().w_full().padding(14.0).gap(10.0).radius(18.0))
                 .child(
                     row()
                         .gap(6.0)
-                        .child(label(format!("{} von {}", money(ai.spent_usd), money(ai.budget_usd)), BODY, text_1()))
-                        .child(label("diesen Monat", BODY, text_2())),
+                        .child(label(messages::desktop_runner_spending(money(ai.budget_usd), money(ai.spent_usd)), BODY, text_1()))
+                        .child(label(messages::desktop_runner_this_month(), BODY, text_2())),
                 )
                 .child(bar)
                 .children(ai.problem.as_ref().map(|problem| label(problem, META, glut()).wrap().role("status")))
