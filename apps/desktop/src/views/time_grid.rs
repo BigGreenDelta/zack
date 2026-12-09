@@ -461,7 +461,7 @@ pub fn calendar_view(state: &State) -> El {
         .map(|p| &p.entries[..])
         .unwrap_or(&[]);
     let dates: Vec<String> = (0..7).map(|i| plus_days(week, i)).collect();
-    let now_ms = state.time_now_ms();
+    let now_ms = calendar_cutoff(state, state.shell.clock);
     let days = calendar_layout(entries, &dates, zone, now_ms);
 
     // Column headers (Mon-Sun)
@@ -492,7 +492,7 @@ pub fn calendar_view(state: &State) -> El {
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| {
                     if let Some(start) = morning {
-                        open_calendar_range(s, &date_click, start, start + 3_600_000, tx);
+                        open_calendar_hour(s, &date_click, start, tx);
                     }
                 })
                 .child(label(
@@ -542,9 +542,9 @@ pub fn calendar_view(state: &State) -> El {
                     .h(HOUR_HEIGHT)
                     .border_sides([1.0, 0.0, 0.0, 0.0], line())
                     .hover_fill(Color::WHITE.alpha(0.03))
-                    .on_drag(range_drag(slot_date.clone(), day_idx, day.start_ms, h, start_hour, end_hour))
+                    .on_drag(range_drag(slot_date.clone(), day_idx, day.start_ms, start_hour, end_hour))
                     .on_press_tx(move |s: &mut State, tx| {
-                        open_calendar_range(s, &slot_date, slot_start, slot_start + 3_600_000, tx);
+                        open_calendar_hour(s, &slot_date, slot_start, tx);
                     }),
             );
         }
@@ -552,6 +552,7 @@ pub fn calendar_view(state: &State) -> El {
         let origin = day.start_ms + start_hour as i64 * 3_600_000;
         let future_top = ms_to_px(now_ms - origin).max(0.0);
         if future_top < total_height {
+            let date = day.date.clone();
             day_col = day_col.child(
                 el().key(format!("cal-future-{}", day.date))
                     .pin(Some(0.0), Some(future_top), Some(0.0), Some(0.0))
@@ -561,11 +562,21 @@ pub fn calendar_view(state: &State) -> El {
                     .cursor(rune::Cursor::NotAllowed)
                     .label(only_until_now())
                     .help(only_until_now())
-                    .on_press(|s: &mut State| s.notice(only_until_now(), false))
-                    .on_drag(|s: &mut State, drag, _| {
-                        if drag.phase == Phase::Up && commit_drag(drag.cancelled(), drag.dx, drag.dy) {
-                            s.notice(only_until_now(), false);
-                        }
+                    .focusable(true)
+                    .press_on_return()
+                    .on_drag(range_drag(date.clone(), day_idx, day.start_ms, start_hour, end_hour))
+                    .on_press_tx(move |s: &mut State, tx| {
+                        let now = calendar_cutoff(s, tx.clock());
+                        // A minute may have elapsed since this shaded region was drawn.
+                        let point = tx.press_point().map(|p| {
+                            origin + px_to_ms(p.window_y - s.time.calendar_bounds[1])
+                        }).unwrap_or(now);
+                        let start = if point >= now {
+                            point
+                        } else {
+                            origin + (point - origin).div_euclid(3_600_000) * 3_600_000
+                        };
+                        open_calendar_range(s, &date, start, start + 3_600_000, now, tx);
                     }),
             );
         }
@@ -590,6 +601,7 @@ pub fn calendar_view(state: &State) -> El {
                 && !entry.week.as_ref().is_some_and(|w| w.state == "submitted");
 
             let click_id = entry.id.clone();
+            let open_entry = move |s: &mut State| s.time.calendar_entry = Some(click_id.clone());
 
             let time_text = format!(
                 "{}–{}",
@@ -621,9 +633,7 @@ pub fn calendar_view(state: &State) -> El {
                 .fill(hue.alpha(0.22))
                 .border_sides([0.0, 0.0, 0.0, 2.0], border_color)
                 .hover_fill(hue.alpha(0.32))
-                .on_press_tx(move |s: &mut State, _| {
-                    s.time.calendar_entry = Some(click_id.clone());
-                })
+                .on_press(open_entry.clone())
                 .child(label(entry_label(entry), KEY, text_1()).truncate())
                 .children((height >= 32.0).then(|| label(time_text, KEY, text_2()).truncate()));
 
@@ -632,13 +642,17 @@ pub fn calendar_view(state: &State) -> El {
                 card = card.on_drag(move |s: &mut State, drag, tx| {
                     handle_calendar_drag(s, drag, CalendarDragMode::Move, &e, day_idx, tx);
                 });
-                for (mode, edge, top, bottom) in [
-                    (CalendarDragMode::Start, "start", Some(0.0), None),
-                    (CalendarDragMode::End, "end", None, Some(0.0)),
+                for (mode, edge, top, bottom, endpoint, clipped) in [
+                    (CalendarDragMode::Start, "start", Some(0.0), None, Some(entry.started_at.as_str()), block.start_ms),
+                    (CalendarDragMode::End, "end", None, Some(0.0), entry.ended_at.as_deref(), block.end_ms),
                 ] {
+                    if endpoint.and_then(crate::api::parse_time).map(|t| t.timestamp_millis()) != Some(clipped) {
+                        continue;
+                    }
                     let e = entry.clone();
                     card = card.child(el().key(format!("cal-resize-{edge}-{}", entry.id))
                         .pin(Some(0.0), top, Some(0.0), bottom).h(6.0).cursor(rune::Cursor::ResizeNs)
+                        .on_press(open_entry.clone())
                         .on_drag(move |s: &mut State, drag, tx| {
                             handle_calendar_drag(s, drag, mode, &e, day_idx, tx);
                         }));
@@ -680,9 +694,9 @@ pub fn calendar_view(state: &State) -> El {
                     .border(1.0, strom().alpha(0.45))
                     .fill(strom().alpha(0.06))
                     .hover_fill(strom().alpha(0.14))
-                    .on_drag(range_drag(g_date.clone(), day_idx, day.start_ms, 10, start_hour, end_hour))
+                    .on_drag(range_drag(g_date.clone(), day_idx, day.start_ms, start_hour, end_hour))
                     .on_press_tx(move |s: &mut State, tx| {
-                        open_calendar_range(s, &g_date, hint_start, hint_start + 3_600_000, tx);
+                        open_calendar_hour(s, &g_date, hint_start, tx);
                     })
                     .child(label("Hier ziehen", KEY, text_2())),
             );
@@ -711,6 +725,7 @@ pub fn calendar_view(state: &State) -> El {
 
     let scroll_area = col()
         .key("calendar-scroll")
+        .on_layout(|s: &mut State, rect| s.time.calendar_viewport = rect)
         .w_full()
         .h(540.0)
         .scroll(ScrollSpec { stick_bottom: false })
@@ -768,9 +783,18 @@ fn until_now(day_start: i64, start: i64, end: i64, now: i64) -> Option<(i64, i64
     Some((start.min(end - QUARTER_MS).max(day_start), end))
 }
 
-fn open_calendar_range(s: &mut State, date: &str, start: i64, end: i64, tx: &mut Tx) {
+fn calendar_cutoff(s: &State, clock: f64) -> i64 {
+    let now = s.time_now_at(clock);
+    now - now.rem_euclid(60_000)
+}
+
+fn open_calendar_hour(s: &mut State, date: &str, start: i64, tx: &mut Tx) {
+    open_calendar_range(s, date, start, start + 3_600_000, calendar_cutoff(s, tx.clock()), tx);
+}
+
+fn open_calendar_range(s: &mut State, date: &str, start: i64, end: i64, now: i64, tx: &mut Tx) {
     let zone = s.time_zone();
-    let Some((start, end)) = until_now(midnight_ms(date, zone), start, end, s.time_now_ms()) else {
+    let Some((start, end)) = until_now(midnight_ms(date, zone), start, end, now) else {
         s.notice(only_until_now(), false);
         return;
     };
@@ -787,39 +811,44 @@ fn range_drag(
     date: String,
     day: usize,
     day_start: i64,
-    hour: usize,
     first: usize,
     last: usize,
 ) -> impl Fn(&mut State, &mut Drag, &mut Tx) {
     move |s, drag, tx| {
+        let origin = day_start + first as i64 * 3_600_000;
+        let now = calendar_cutoff(s, tx.clock());
+        if drag.phase == Phase::Down {
+            // Keep the original anchor and the cutoff it was pressed against in grid points.
+            let anchor = drag.window_point()[1] - s.time.calendar_bounds[1];
+            drag.set_data_xy([anchor, ms_to_px(now - origin)]);
+        }
         if !track_pointer(s, drag) {
             return;
         }
-        let base = first as i64 * 3_600_000;
-        let anchor = (hour - first) as i64 * 3_600_000 + px_to_ms(drag.start_y);
+        let [anchor_px, cutoff_at_press] = drag.data_xy();
+        let anchor = px_to_ms(anchor_px);
+        if anchor_px >= cutoff_at_press || origin + anchor >= now {
+            if drag.phase == Phase::Up && drag.dx.hypot(drag.dy) >= 4.0 {
+                s.notice(only_until_now(), false);
+            }
+            return;
+        }
+        if drag.dy.abs() < 4.0 {
+            return;
+        }
         let (a, b) = draw_range(
             anchor,
             anchor + px_to_ms(drag.dy),
             (last - first) as i64 * 3_600_000,
         );
-        if !commit_drag(drag.cancelled(), 0.0, drag.dy) {
-            return;
-        }
-        let now = s.time_now_ms();
-        if day_start + base + anchor >= now {
-            if drag.phase == Phase::Up {
-                s.notice(only_until_now(), false);
-            }
-            return;
-        }
-        let start = (day_start + base + a).min(now - 1);
-        let end = day_start + base + b;
+        let start = (origin + a).min(now - 1);
+        let end = origin + b;
         match drag.phase {
             Phase::Move => {
-                s.time.calendar_drag = until_now(day_start, start, end, s.time_now_ms())
+                s.time.calendar_drag = until_now(day_start, start, end, now)
                     .map(|(start_ms, end_ms)| CalendarDrag { day, start_ms, end_ms });
             }
-            Phase::Up => open_calendar_range(s, &date, start, end, tx),
+            Phase::Up => open_calendar_range(s, &date, start, end, now, tx),
             Phase::Down => {}
         }
     }
@@ -827,22 +856,22 @@ fn range_drag(
 
 fn track_pointer(state: &mut State, drag: &Drag) -> bool {
     state.time.calendar_drag = None;
-    match drag.phase {
+    let active = match drag.phase {
         Phase::Down => {
             state.time.calendar_pointer_down = true;
             false
         }
         Phase::Move => state.time.calendar_pointer_down,
         Phase::Up => std::mem::take(&mut state.time.calendar_pointer_down) && !drag.cancelled(),
-    }
+    };
+    let [x, y] = drag.window_point();
+    active && [state.time.calendar_bounds, state.time.calendar_viewport, state.time.page_viewport]
+        .into_iter()
+        .all(|[left, top, w, h]| x >= left && x < left + w && y >= top && y < top + h)
 }
 
 fn day_under_pointer([left, _, width, _]: [f32; 4], x: f32) -> Option<usize> {
-    (width > 0.0).then(|| (((x - left) * 7.0 / width).floor() as i32).clamp(0, 6) as usize)
-}
-
-fn commit_drag(cancelled: bool, dx: f32, dy: f32) -> bool {
-    !cancelled && dx.hypot(dy) >= 4.0
+    (x >= left && x < left + width).then(|| (((x - left) * 7.0 / width) as usize).min(6))
 }
 
 fn draw_range(anchor: i64, point: i64, limit: i64) -> (i64, i64) {
@@ -894,7 +923,8 @@ fn handle_calendar_drag(
     if !track_pointer(state, drag) {
         return;
     }
-    if !commit_drag(drag.cancelled(), drag.dx, drag.dy) {
+    let movement = if mode == CalendarDragMode::Move { drag.dx.hypot(drag.dy) } else { drag.dy.abs() };
+    if movement < 4.0 {
         return;
     }
     let Some(start) = crate::api::parse_time(&entry.started_at).map(|t| t.timestamp_millis())
@@ -910,12 +940,13 @@ fn handle_calendar_drag(
         return;
     };
     let zone = state.time_zone();
+    let now = calendar_cutoff(state, tx.clock());
     let day = if mode == CalendarDragMode::Move {
         let Some(day) = day_under_pointer(state.time.calendar_bounds, drag.window_point()[0])
         else {
             return;
         };
-        let today = state.time_today();
+        let today = local_date(&ms_to_iso(now), zone);
         let Some(eligible) = (0..=day).rev().find(|&i| plus_days(&state.time.week, i as i64) <= today) else {
             return;
         };
@@ -923,10 +954,14 @@ fn handle_calendar_drag(
     } else {
         origin
     };
-    let date = plus_days(&state.time.week, day as i64);
+    let date = if mode == CalendarDragMode::Move {
+        // The grabbed column may show a continuation of an entry that began earlier.
+        plus_days(&local_date(&entry.started_at, zone), day as i64 - origin as i64)
+    } else {
+        plus_days(&state.time.week, day as i64)
+    };
     let first = midnight_ms(&date, zone);
     let last = midnight_ms(&plus_days(&date, 1), zone);
-    let now = state.time_now_ms();
     let offset = px_to_ms(drag.dy);
     let (a, b) = if mode == CalendarDragMode::Move {
         let mut anchor = start;
@@ -948,7 +983,11 @@ fn handle_calendar_drag(
             anchor = moved + start.rem_euclid(60_000);
         }
         let length = end - start;
-        let a = snap_calendar(anchor + offset).clamp(first, last - length.min(QUARTER_MS));
+        let a = if drag.dy.abs() < 4.0 {
+            anchor
+        } else {
+            snap_calendar(anchor + offset).clamp(first, last - length.min(QUARTER_MS))
+        };
         move_until_now(a, length, now)
     } else {
         resize(mode, start, end, offset, first, last.min(now))
@@ -1036,16 +1075,319 @@ mod gesture_tests {
     }
 
     #[test]
-    fn cancelled_release_cannot_commit() {
-        assert!(!commit_drag(true, 180.0, 60.0));
-        assert!(commit_drag(false, 180.0, 60.0));
-    }
-
-    #[test]
     fn drawing_backwards_and_forwards_seeds_the_same_interval() {
         let q = QUARTER_MS;
         assert_eq!(draw_range(12 * q, 5 * q, 96 * q), (5 * q, 12 * q));
         assert_eq!(draw_range(5 * q, 12 * q, 96 * q), (5 * q, 12 * q));
         assert_eq!(draw_range(5 * q, 5 * q, 96 * q), (5 * q, 6 * q));
+    }
+}
+
+#[cfg(test)]
+mod calendar_input_tests {
+    use super::*;
+    use crate::api::Api;
+    use rune::{Cx, Env, Key, KeyEvent, Runtime};
+
+    const WEEK: &str = "2026-03-02";
+
+    fn instant(day: i64, time: &str) -> i64 {
+        let iso = iso_time_with_clock(&plus_days(WEEK, day), time, DEFAULT_ZONE).unwrap();
+        crate::api::parse_time(&iso).unwrap().timestamp_millis()
+    }
+
+    fn calendar(start: i64, end: i64, now: i64) -> Runtime<State> {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.data = mock.snapshot().ok();
+        let mut entry = mock
+            .time
+            .entries
+            .iter()
+            .find(|e| e.id == "te-3")
+            .unwrap()
+            .clone();
+        entry.started_at = ms_to_iso(start);
+        entry.ended_at = Some(ms_to_iso(end));
+        entry.week = None;
+        mock.time.entries = vec![entry.clone()];
+        state.mock = Some(mock);
+        state.time.week = WEEK.into();
+        state.time.calendar_hint_dismissed = true;
+        state.time.clock = Some(crate::time::TimerClock {
+            server_ms: now,
+            received_clock: 0.0,
+        });
+        state.time.day_entries = Some(Ok(TimeListPage {
+            entries: vec![entry],
+            before: None,
+        }));
+        let size = match crate::i18n::lang() {
+            crate::i18n::Lang::En => (900.0, 700.0),
+            crate::i18n::Lang::De => (1280.0, 800.0),
+        };
+        state.time.page_viewport = [0.0, 0.0, size.0, size.1];
+        let mut rt = Runtime::new(
+            state,
+            |s, _: &mut Cx<State>| calendar_view(s),
+            size,
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    }
+
+    fn center(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+        let [x, y, w, h] = rect(rt, key);
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    fn daytime() -> Runtime<State> {
+        calendar(
+            instant(1, "09:07"),
+            instant(1, "10:30"),
+            instant(2, "14:23") + 48_000,
+        )
+    }
+
+    #[test]
+    fn tab_and_enter_on_future_region_explain_cutoff() {
+        let mut rt = daytime();
+        let key = "cal-future-2026-03-04";
+        for _ in 0..30 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Default::default(),
+            });
+            rt.frame(0.0);
+            if rt
+                .elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some(key))
+            {
+                break;
+            }
+        }
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some(key))
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Default::default(),
+        });
+        rt.frame(0.01);
+        assert_eq!(
+            rt.state.activity.notice.as_ref().map(|n| n.0.as_str()),
+            Some(only_until_now())
+        );
+        assert!(rt.state.time.modal_entry.is_none());
+    }
+
+    #[test]
+    fn click_on_either_edge_opens_the_entry() {
+        for edge in ["start", "end"] {
+            let mut rt = daytime();
+            let (x, y) = center(&rt, &format!("cal-resize-{edge}-te-3"));
+            rt.pointer_down(x, y);
+            rt.frame(0.01);
+            rt.pointer_up(x, y);
+            rt.frame(0.01);
+            assert_eq!(
+                rt.state.time.calendar_entry.as_deref(),
+                Some("te-3"),
+                "{edge}"
+            );
+        }
+    }
+
+    #[test]
+    fn captured_drag_outside_calendar_discards_preview_and_release() {
+        let mut rt = daytime();
+        let (x, y) = center(&rt, "cal-block-te-3");
+        let left = rect(&rt, "cal-columns")[0];
+        rt.pointer_down(x, y);
+        rt.frame(0.01);
+        rt.pointer_move(x + 10.0, y);
+        rt.frame(0.01);
+        assert!(rt.state.time.calendar_drag.is_some());
+        rt.pointer_move(left - 10.0, y);
+        rt.frame(0.01);
+        assert!(rt.state.time.calendar_drag.is_none());
+        rt.pointer_up(left - 10.0, y);
+        rt.frame(0.01);
+        assert!(rt.state.undo.is_none());
+    }
+
+    #[test]
+    fn drawing_and_resizing_outside_scrolled_viewports_discard_release() {
+        for resize in [false, true] {
+            let mut rt = daytime();
+            let [left, top, width, _] = rect(&rt, "cal-columns");
+            let (x, y) = if resize {
+                center(&rt, "cal-resize-end-te-3")
+            } else {
+                (left + width / 14.0, top + HOUR_HEIGHT)
+            };
+            let [_, scroll_top, _, scroll_height] = rect(&rt, "calendar-scroll");
+            // Clip the inner scroller with the outer Zeit page, just as a short window does.
+            rt.state.time.page_viewport[3] = scroll_top + scroll_height - 40.0;
+            rt.pointer_down(x, y);
+            rt.frame(0.01);
+            rt.pointer_move(x, y + 20.0);
+            rt.frame(0.01);
+            assert!(rt.state.time.calendar_drag.is_some());
+            let outside = scroll_top + scroll_height - 20.0;
+            rt.pointer_move(x, outside);
+            rt.frame(0.01);
+            assert!(rt.state.time.calendar_drag.is_none());
+            rt.pointer_up(x, outside);
+            rt.frame(0.01);
+            assert!(rt.state.time.modal_entry.is_none());
+            assert!(rt.state.undo.is_none());
+        }
+    }
+
+    #[test]
+    fn drag_started_in_future_explains_the_cutoff_on_release() {
+        for (dx, dy, held) in [(25.0, 0.0, 0.1), (0.0, 20.0, 180.0)] {
+            let mut rt = calendar(
+                instant(1, "09:00"),
+                instant(1, "10:00"),
+                instant(2, "07:10"),
+            );
+            let [left, top, _, _] = rect(&rt, "cal-future-2026-03-04");
+            let (x, y) = (left + 10.0, top + PX_PER_MINUTE);
+            rt.pointer_down(x, y);
+            rt.frame(0.01);
+            rt.pointer_move(x + dx, y + dy);
+            rt.frame(held);
+            rt.pointer_up(x + dx, y + dy);
+            rt.frame(0.01);
+            assert!(rt.state.time.modal_entry.is_none());
+            assert_eq!(
+                rt.state.activity.notice.as_ref().map(|n| n.0.as_str()),
+                Some(only_until_now())
+            );
+        }
+    }
+
+    #[test]
+    fn elapsed_part_of_idle_future_overlay_opens_with_fresh_workspace_time() {
+        let mut rt = calendar(
+            instant(1, "09:00"),
+            instant(1, "10:00"),
+            instant(2, "07:10"),
+        );
+        let [x, y, _, _] = rect(&rt, "cal-future-2026-03-04");
+        rt.frame(180.0);
+        rt.pointer_down(x + 10.0, y + PX_PER_MINUTE);
+        rt.frame(0.01);
+        rt.pointer_up(x + 10.0, y + PX_PER_MINUTE);
+        rt.frame(0.01);
+        let form = rt
+            .state
+            .time
+            .modal_entry
+            .as_ref()
+            .expect("07:11 is now in the past");
+        assert_eq!(form.end.text, "2026-03-04T07:13");
+    }
+
+    #[test]
+    fn move_preview_and_release_share_whole_minute_cutoff() {
+        let mut rt = daytime();
+        let (x, y) = center(&rt, "cal-block-te-3");
+        let width = rect(&rt, "cal-columns")[2] / 7.0;
+        rt.pointer_down(x, y);
+        rt.frame(0.01);
+        rt.pointer_move(x + width, y + 6.0 * HOUR_HEIGHT);
+        rt.frame(0.01);
+        assert_eq!(
+            rt.state.time.calendar_drag.as_ref().unwrap().end_ms,
+            instant(2, "14:23")
+        );
+        rt.frame(60.0);
+        rt.pointer_up(x + width, y + 6.0 * HOUR_HEIGHT);
+        rt.frame(0.01);
+        let entries = &rt.state.mock.as_ref().unwrap().time.entries;
+        assert_eq!(entries[0].ended_at, Some(ms_to_iso(instant(2, "14:24"))));
+    }
+
+    #[test]
+    fn horizontal_resize_and_return_to_original_height_leave_unsnapped_start_alone() {
+        for detour in [0.0, 25.0] {
+            let mut rt = daytime();
+            let (x, y) = center(&rt, "cal-resize-start-te-3");
+            rt.pointer_down(x, y);
+            rt.frame(0.01);
+            rt.pointer_move(x + 12.0, y + detour);
+            rt.frame(0.01);
+            rt.pointer_move(x + 12.0, y);
+            rt.frame(0.01);
+            rt.pointer_up(x + 12.0, y);
+            rt.frame(0.01);
+            assert_eq!(
+                rt.state.mock.as_ref().unwrap().time.entries[0].started_at,
+                ms_to_iso(instant(1, "09:07"))
+            );
+            assert!(rt.state.undo.is_none());
+        }
+    }
+
+    #[test]
+    fn overnight_continuation_moves_by_grabbed_column_delta() {
+        let mut rt = calendar(
+            instant(0, "23:00"),
+            instant(1, "08:00"),
+            instant(3, "14:00"),
+        );
+        let [left, top, width, _] = rect(&rt, "cal-columns");
+        let x = left + width * 1.5 / 7.0;
+        let y = top + HOUR_HEIGHT;
+        rt.pointer_down(x, y);
+        rt.frame(0.01);
+        rt.pointer_move(x + width / 7.0, y);
+        rt.frame(0.01);
+        let preview = rt.state.time.calendar_drag.as_ref().unwrap();
+        assert_eq!(
+            (preview.start_ms, preview.end_ms),
+            (instant(1, "23:00"), instant(2, "08:00"))
+        );
+        rt.pointer_up(x + width / 7.0, y);
+        rt.frame(0.01);
+        assert_eq!(
+            rt.state.mock.as_ref().unwrap().time.entries[0].started_at,
+            ms_to_iso(instant(1, "23:00"))
+        );
+    }
+
+    #[test]
+    fn overnight_handles_appear_only_at_real_endpoints() {
+        let rt = calendar(
+            instant(0, "23:00"),
+            instant(1, "08:00"),
+            instant(3, "14:00"),
+        );
+        for (edge, day) in [("start", WEEK), ("end", "2026-03-03")] {
+            let key = format!("cal-resize-{edge}-te-3");
+            let handles: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref() == Some(&key))
+                .collect();
+            assert_eq!(handles.len(), 1);
+            assert!(handles[0].path.contains(&format!("cal-day-{day}/")));
+        }
     }
 }
