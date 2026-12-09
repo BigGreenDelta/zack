@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import type { HookState } from "@zack/core/access";
+import { capabilityLimit, type HookState } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
@@ -852,10 +852,11 @@ async function declare(
     | undefined;
   if (!connection?.id) return [];
   const current = connection.capabilities ?? [];
+  const shell = `Shell auf ${hostname()}`;
   const first = current.length
     ? []
     : [
-        `Shell auf ${hostname().split(".")[0]}`,
+        ...(shell.length <= capabilityLimit.length ? [shell] : []),
         ...harnesses.map((harness) => harnessNames[harness]),
       ];
   const next = [...new Set([...current, ...first, ...can])].slice(0, 12);
