@@ -183,7 +183,9 @@ it("keeps damaged markers and locally changed hooks while removing other install
   expect(JSON.parse(await readFile(join(home, path), "utf8"))).toEqual({
     hooks: {
       Stop: [
-        { hooks: [{ type: "command", timeout: 5, command: "my-own-command" }] },
+        {
+          hooks: [{ type: "command", timeout: 12, command: "my-own-command" }],
+        },
       ],
     },
     localPreference: true,

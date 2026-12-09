@@ -9,6 +9,7 @@ import {
   inArray,
   isNull,
   lt,
+  notExists,
   or,
   sql,
 } from "drizzle-orm";
@@ -18,10 +19,12 @@ import { visibleRequest } from "../db/record-areas.ts";
 import {
   actor,
   agentConnection,
+  agentRun,
   agentSignal,
   event,
   harnessSession,
   request as requestRow,
+  runSignalReceipt,
   sessionSignal,
   sessionSubject,
   sessionWake,
@@ -74,13 +77,42 @@ export const receiveSessionSignals = defineOp({
     const fallback = sessions.find(
       (row) =>
         row.state === "idle" &&
-        (row.thread || row.harness !== "antigravity") &&
         workers.some((worker) => worker.machine === row.machine),
     );
     const taskId =
       task === undefined ? undefined : (await getTask(ctx, task)).id;
     const visible = visibleRequest(await readAreas(ctx.db));
     const match = and(
+      // Managed runs use their dedicated lease, answer snapshot and receipt.
+      notExists(
+        ctx.db
+          .select({ id: runSignalReceipt.runId })
+          .from(runSignalReceipt)
+          .where(eq(runSignalReceipt.cursor, agentSignal.cursor)),
+      ),
+      notExists(
+        ctx.db
+          .select({ id: agentRun.id })
+          .from(agentRun)
+          .where(
+            and(
+              eq(agentRun.agentId, ctx.actor.id),
+              eq(agentRun.resumeSignalCursor, agentSignal.cursor),
+            ),
+          ),
+      ),
+      notExists(
+        ctx.db
+          .select({ id: requestRow.id })
+          .from(requestRow)
+          .innerJoin(agentRun, eq(agentRun.id, requestRow.runId))
+          .where(
+            and(
+              eq(requestRow.id, agentSignal.requestId),
+              eq(agentRun.agentId, ctx.actor.id),
+            ),
+          ),
+      ),
       requestTaskVisibility(ctx, agentSignal.taskId),
       sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.now, agentSignal.requestId)})`,
       visible
@@ -92,7 +124,18 @@ export const receiveSessionSignals = defineOp({
       cursors ? inArray(agentSignal.cursor, cursors) : undefined,
     );
     const pending = await ctx.db
-      .select({ signal: agentSignal, sender: actor.handle })
+      .select({
+        signal: agentSignal,
+        // Existing takeover outcomes predate sender attribution. A request
+        // has one final answer, whose signer is recorded in its audit event.
+        sender: sql<
+          string | null
+        >`coalesce(${actor.handle}, case when ${agentSignal.kind} = 'outcome' and ${agentSignal.message} = 'request.answer · read request.wait' then (
+          select signer.handle from ${event} join ${actor} signer on signer.id = ${event.actorId}
+          where ${event.entity} = 'request' and ${event.entityId} = ${agentSignal.requestId} and ${event.op} = 'request.answer'
+          order by ${event.at} desc limit 1
+        ) end)`,
+      })
       .from(agentSignal)
       .leftJoin(actor, eq(actor.id, agentSignal.actorId))
       .leftJoin(sessionSignal, eq(sessionSignal.cursor, agentSignal.cursor))
@@ -284,11 +327,12 @@ const receipt = defineOp({
         ),
       )
       .returning({ mode: sessionWake.mode });
+    const owner = ctx.actor.ownerId;
     if (
       logged?.mode === "runner" &&
       status === "delivered" &&
       reason &&
-      ctx.actor.ownerId
+      owner
     ) {
       const signals = await ctx.db
         .select({ request: agentSignal.requestId, task: agentSignal.taskId })
@@ -313,7 +357,7 @@ const receipt = defineOp({
             changes: [],
             summary:
               "The agent continued in the background. Find the local output path in its Agents wake log.",
-            audience: [ctx.actor.id, ctx.actor.ownerId!],
+            audience: [ctx.actor.id, owner],
           })),
         );
     }

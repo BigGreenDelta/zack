@@ -1,10 +1,11 @@
 import { execFile, spawn } from "node:child_process";
-import { readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import { readJson, saveJson } from "./client.ts";
 import { childEnvironment } from "./executor.ts";
+import { resolveExecutable } from "./harness.ts";
 import { mkdir, open } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 import { workerHome } from "./worker-config.ts";
@@ -19,6 +20,7 @@ type LocalSession = {
   thread?: string;
   t3Base?: string;
   codexHome?: string;
+  claudeConfig?: string;
   cwd: string;
 };
 const root = () => join(workerHome(), "sessions");
@@ -42,28 +44,38 @@ async function resume(
   signal: AbortSignal,
 ) {
   const { harness, thread, cwd } = session;
-  const command = thread
+  const name = thread
     ? "t3"
-    : harness === "claude-code"
-      ? "claude"
-      : harness === "cursor"
-        ? "agent"
-        : harness;
+    : {
+        "claude-code": "claude",
+        cursor: "agent",
+        codex: "codex",
+        gemini: "gemini",
+        antigravity: "agy",
+      }[harness];
+  const binary = await resolveExecutable(name);
+  if (!binary)
+    throw new Error("Resume command unavailable in the runner environment.");
   const env = childEnvironment();
   delete env.ZACK_TOKEN_FILE;
   env.ZACK_SESSION_ID = session.session;
+  if (session.claudeConfig) env.CLAUDE_CONFIG_DIR = session.claudeConfig;
   if (session.codexHome) env.CODEX_HOME = session.codexHome;
   // exec resume cannot take the writer lock from a live TUI. A running
   // local daemon owns its thread and can display a queued turn in that TUI.
   const queue =
     !thread &&
     harness === "codex" &&
-    (await promisify(execFile)("codex", ["app-server", "daemon", "version"], {
-      env,
-      cwd,
-      signal,
-      timeout: 5000,
-    })
+    (await promisify(execFile)(
+      binary.command,
+      [...binary.prefix, "app-server", "daemon", "version"],
+      {
+        env,
+        cwd,
+        signal,
+        timeout: 5000,
+      },
+    )
       .then(({ stdout }) => JSON.parse(stdout).status === "running")
       .catch(() => false));
   const args = thread
@@ -96,14 +108,13 @@ async function resume(
                 "--prompt",
                 "Read the Zack reference data from stdin.",
               ]
-            : undefined;
-  if (!args) throw new Error("No background resume adapter for this harness.");
+            : ["--conversation", session.session, "--print", message];
   const output = join(workerHome(), "wakes", `${batch}.log`);
   await mkdir(join(workerHome(), "wakes"), { recursive: true, mode: 0o700 });
   const file = await open(output, "wx", 0o600);
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(command, args, {
+      const child = spawn(binary.command, [...binary.prefix, ...args], {
         env,
         cwd,
         signal,
@@ -124,7 +135,10 @@ async function resume(
             ),
       );
       child.stdin?.end(
-        queue || (harness === "cursor" && !thread) ? undefined : message,
+        queue ||
+          (!thread && (harness === "cursor" || harness === "antigravity"))
+          ? undefined
+          : message,
       );
     });
   } finally {
@@ -151,7 +165,7 @@ export async function wakeLocalSessions(api: Api, signal: AbortSignal) {
     if (!localIds.has(id) || !uuid.test(id) || state === "busy") continue;
     signal.throwIfAborted();
     const local: LocalSession | null = await readJson(join(root(), id));
-    if (!local || (local.harness === "antigravity" && !local.thread)) continue;
+    if (!local) continue;
     // The local hook supplies every process argument and the working directory.
     // The server supplies addressed data and a receipt identifier.
     const batch = await api("session.receive", {
@@ -165,7 +179,12 @@ export async function wakeLocalSessions(api: Api, signal: AbortSignal) {
       reason = await resume(local, batch.id, wakeMessage(batch.events), signal);
     } catch {
       status = "failed";
-      reason = `Background resume failed. Inspect ${join(workerHome(), "wakes", `${batch.id}.log`)}. Updates remain available at session start.`;
+      const path = join(workerHome(), "wakes", `${batch.id}.log`);
+      const detail = await access(path).then(
+        () => `Inspect ${path}.`,
+        () => "Check that the harness is installed on the runner’s PATH.",
+      );
+      reason = `Background resume failed. ${detail} Updates remain available at session start.`;
     }
     await api("session.receipt", {
       batch: batch.id,
