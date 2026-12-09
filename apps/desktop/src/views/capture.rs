@@ -1,8 +1,7 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{Pick, Picker, transcripts::Form};
 use rune::ScrollSpec;
-
-const TITLE: &str = "Transkript oder Audio ablegen";
 
 pub fn scene(state: &mut State) {
     state.open_transcripts(&mut Tx::default());
@@ -13,15 +12,15 @@ pub fn paste_scene(state: &mut State) {
     if let Some(form) = &mut state.capture.form {
         form.paste = true;
         form.text.text =
-            "Robin: Wir testen die Audioaufnahme.\nMara: Ich schaue mir das Transkript an.".into();
-        form.title.text = "Besprechung zum Desktop".into();
+            messages::desktop_capture_mock_transcript().into();
+        form.title.text = messages::desktop_capture_mock_desktop_meeting().into();
     }
 }
 
 pub fn button() -> El {
     ghost(
         "open-transcript",
-        "Transkript / Audio",
+        messages::desktop_capture_transcript_or_audio(),
         None,
         State::open_transcripts,
     )
@@ -53,9 +52,9 @@ pub fn window_drop(state: &State, root: El, look: Look) -> El {
                     col().padding(32.0).gap(8.0).radius(26.0).items_center(),
                     look.blur,
                 )
-                .child(label(TITLE, PANEL, text_1()))
+                .child(label(messages::desktop_capture_file_transcript_or_audio(), PANEL, text_1()))
                 .child(label(
-                    ".txt, .md, .vtt, .srt oder Audiodatei",
+                    messages::desktop_capture_file_formats(),
                     BODY,
                     text_2(),
                 )),
@@ -81,14 +80,14 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                     .min_w(0.0)
                     .child(label(file, META_STRONG, text_1()).truncate())
                     .child(label(
-                        format!("{} Wörter", form.text.text.split_whitespace().count()),
+                        messages::desktop_capture_word_count(form.text.text.split_whitespace().count() as i64),
                         META,
                         text_2(),
                     )),
             )
             .child(ghost(
                 "transcript-file",
-                "Andere Datei",
+                messages::desktop_capture_other_file(),
                 None,
                 State::choose_source_file,
             )),
@@ -99,16 +98,16 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                 .gap(8.0)
                 .child(ghost(
                     "transcript-file",
-                    "Datei wählen",
+                    messages::desktop_capture_pick_file(),
                     None,
                     State::choose_source_file,
                 ))
                 .child(ghost(
                     "transcript-paste",
                     if form.paste {
-                        "Texteingabe schließen"
+                        messages::desktop_capture_close_text_input()
                     } else {
-                        "Text einfügen"
+                        messages::desktop_capture_paste_text()
                     },
                     None,
                     |state, tx| {
@@ -128,11 +127,11 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
             col()
                 .w_full()
                 .gap(5.0)
-                .child(label("Transkript", META_STRONG, text_2()))
+                .child(label(messages::desktop_capture_transcript(), META_STRONG, text_2()))
                 .child(well(
                     text_input(&form.text, BODY)
                         .key("transcript-text")
-                        .label("Transkript")
+                        .label(messages::desktop_capture_transcript())
                         .w_full()
                         .h(104.0)
                         .padding(12.0)
@@ -156,15 +155,15 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                     .iter()
                     .find(|p| Some(&p.slug) == form.project.as_ref())
             })
-            .map_or("Kein Projekt", |p| p.name.as_str());
+            .map_or(messages::desktop_capture_no_project(), |p| p.name.as_str());
         fields = fields
             .child(
                 col()
                     .w_full()
                     .gap(5.0)
-                    .child(label("Titel", META_STRONG, text_2()))
+                    .child(label(messages::errors_field_timeline_title(), META_STRONG, text_2()))
                     .child(
-                        input(&form.title, "transcript-title", "Titel", "Transkript")
+                        input(&form.title, "transcript-title", messages::errors_field_timeline_title(), messages::desktop_capture_transcript())
                             .on_edit(|state: &mut State| {
                                 &mut state.capture.form.as_mut().unwrap().title
                             }),
@@ -179,7 +178,7 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(5.0)
-                            .child(label("Projekt (optional)", META_STRONG, text_2()))
+                            .child(label(messages::desktop_capture_optional_project(), META_STRONG, text_2()))
                             .child(ghost("transcript-project", project, None, |state, tx| {
                                 state.picker = Some(Picker {
                                     pick: Pick::TranscriptProject,
@@ -193,13 +192,13 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(5.0)
-                            .child(label("Datum des Treffens", META_STRONG, text_2()))
+                            .child(label(messages::desktop_capture_meeting_date(), META_STRONG, text_2()))
                             .child(
                                 input(
                                     &form.date,
                                     "transcript-date",
-                                    "Datum des Treffens (optional)",
-                                    "JJJJ-MM-TT",
+                                    messages::desktop_capture_optional_meeting_date(),
+                                    messages::desktop_capture_iso_date(),
                                 )
                                 .max_len(10)
                                 .on_edit(|state: &mut State| {
@@ -212,13 +211,13 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                 col()
                     .w_full()
                     .gap(5.0)
-                    .child(label("Hinweis an die KI (optional)", META_STRONG, text_2()))
+                    .child(label(messages::desktop_capture_optional_prompt(), META_STRONG, text_2()))
                     .child(
                         input(
                             &form.instruction,
                             "transcript-instruction",
-                            "Hinweis an die KI",
-                            "z. B. Nur Aufgaben für Jonas",
+                            messages::desktop_capture_prompt(),
+                            messages::desktop_capture_prompt_example(),
                         )
                         .max_len(crate::text_limits::SOURCE_INSTRUCTION)
                         .on_edit(|state: &mut State| {
@@ -236,12 +235,12 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                 .w_full()
                 .justify_end()
                 .child(if state.pending.is_some() {
-                    label("Wird gesendet …", META, text_2()).role("status")
+                    label(messages::desktop_capture_sending(), META, text_2()).role("status")
                 } else {
                     primary(
                         state,
                         "transcript-submit",
-                        "Auswerten",
+                        messages::desktop_capture_analyse(),
                         124.0,
                         State::send_transcript,
                     )
@@ -250,16 +249,16 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     }
     fields = fields.child(recent(state));
     let sheet = theme::overlay_sheet(
-        col().key("transcript-dialog").role("dialog").label(TITLE)
+        col().key("transcript-dialog").role("dialog").label(messages::desktop_capture_file_transcript_or_audio())
             .w(540.0).max_h(640.0).min_h(0.0).padding(20.0).radius(26.0).gap(12.0),
     )
     .child(row().w_full().gap(8.0).center_y()
-        .child(label(TITLE, PANEL, text_1()).grow(1.0))
-        .child(ghost("close-transcript", "Schließen", None, |state, tx| { state.back(tx); })))
+        .child(label(messages::desktop_capture_file_transcript_or_audio(), PANEL, text_1()).grow(1.0))
+        .child(ghost("close-transcript", messages::common_close(), None, |state, tx| { state.back(tx); })))
     .child(label(if state.area_on("meetings") {
-        "Ein Transkript wird dein Meeting: nur du siehst es, bis du es teilst, und seine Vorschläge kommen als eine Karte zu dir. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
+        messages::desktop_capture_meeting_import_hint()
     } else {
-        "Transkripte liefern Entwürfe und einen Timeline-Eintrag. Audiodateien werden als Sprachnotiz an eine Aufgabe gehängt."
+        messages::desktop_capture_import_hint()
     }, META, text_2()).wrap())
     .child(col().key("transcript-scroll").w_full().min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false }).child(fields))
@@ -287,7 +286,7 @@ fn recent(state: &State) -> El {
         .data
         .as_ref()
         .is_some_and(|data| data.me.role == "owner");
-    list = list.child(section("Zuletzt abgelegt", None));
+    list = list.child(section(messages::desktop_capture_recent_imports(), None));
     for source in sources {
         let id = source.id.clone();
         let watch = source.kind != "voice";
@@ -299,13 +298,10 @@ fn recent(state: &State) -> El {
         }
         .to_string();
         if source.status == "ready" && watch && source.drafts.total > 0 {
-            status.push_str(&format!(
-                " · {} erstellt, {} offen",
-                source.drafts.total, source.drafts.pending
-            ));
+            status.push_str(&messages::desktop_capture_import_counts(source.drafts.total, source.drafts.pending));
         }
         if let Some(date) = crate::api::parse_time(&source.occurred_at) {
-            status.push_str(&format!(" · {}", date.format("%d.%m.")));
+            status.push_str(&format!(" · {}", super::formatted_due_date(date.date_naive())));
         }
         let color = match source.status.as_str() {
             "ready" => minze(),
@@ -330,7 +326,7 @@ fn recent(state: &State) -> El {
                 .children(failed.then(|| {
                     ghost(
                         &format!("source-retry-{id}"),
-                        "Nochmal",
+                        messages::desktop_capture_retry(),
                         None,
                         move |state, tx| {
                             state.retry_source(id.clone(), watch, tx);
@@ -364,7 +360,7 @@ pub fn toasts(state: &State) -> El {
                     minze()
                 },
             ),
-            None => ("Transkript wird ausgewertet …".into(), strom()),
+            None => (messages::desktop_capture_analysing_transcript().into(), strom()),
         };
         notice = notice
             .child(bead(color, 7.0))
@@ -374,14 +370,14 @@ pub fn toasts(state: &State) -> El {
                 let id = watch.id.clone();
                 notice = notice.child(ghost(
                     &format!("toast-retry-{id}"),
-                    "Nochmal",
+                    messages::desktop_capture_retry(),
                     None,
                     move |state, tx| state.retry_source(id.clone(), true, tx),
                 ));
             } else if source.drafts.pending > 0 {
                 notice = notice.child(ghost(
                     &format!("toast-inbox-{}", watch.id),
-                    "Ansehen",
+                    messages::desktop_capture_view(),
                     None,
                     |state, tx| state.show(Screen::Inbox, tx),
                 ));

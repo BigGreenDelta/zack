@@ -1,6 +1,7 @@
 //! Day planning ("Für Tag einplanen", `todo.plan`) and dates typed in plain words
 //! (`time.parse`), as on the web: the plan picker offers the same days, and a date field takes
 //! "übermorgen" or "nächsten Dienstag" as well as 2026-12-18.
+use crate::i18n::messages;
 use crate::{
     Pick, Picker, State, Submitted,
     api::{self, DateMatch, DateTarget, Edit, Page, Status, Task},
@@ -14,7 +15,9 @@ use serde_json::json;
 /// How much of a date field `time.parse` reads.
 pub const DATE_WORDS: usize = 400;
 /// What the date fields say they take.
-pub const DATE_HINT: &str = "z. B. übermorgen, Freitag oder 2026-12-18";
+pub fn date_hint() -> &'static str {
+    messages::desktop_capture_date_hint()
+}
 
 /// Whether a task can be planned for a day: not a draft, not in review, not closed.
 pub fn plannable(task: &Task) -> bool {
@@ -30,17 +33,17 @@ pub fn options() -> Vec<(String, Option<String>)> {
     let friday = today + Days::new(u64::from(if until_friday == 0 { 7 } else { until_friday }));
     let mut seen = Vec::new();
     let mut list: Vec<(String, Option<String>)> = [
-        ("Heute", today),
-        ("Morgen", today + Days::new(1)),
-        ("Freitag", friday),
-        ("Nächsten Montag", monday),
+        (messages::nav_today(), today),
+        (messages::dates_tomorrow(), today + Days::new(1)),
+        (messages::desktop_capture_friday(), friday),
+        (messages::desktop_capture_next_monday(), monday),
     ]
     .into_iter()
     .filter(|(_, date)| if seen.contains(date) { false } else { seen.push(*date); true })
     .map(|(caption, date)| (caption.to_string(), Some(date.to_string())))
     .collect();
-    list.push(("Kein Tag (Backlog)".into(), None));
-    list.push(("Datum eingeben …".into(), Some("__custom".into())));
+    list.push((messages::desktop_capture_unplan().into(), None));
+    list.push((messages::desktop_capture_enter_date().into(), Some("__custom".into())));
     list
 }
 
@@ -48,9 +51,9 @@ pub fn options() -> Vec<(String, Option<String>)> {
 pub fn quick(today: NaiveDate) -> (&'static str, String) {
     let day = today.weekday().num_days_from_monday();
     if day <= 3 {
-        ("Für Freitag einplanen", (today + Days::new(u64::from(4 - day))).to_string())
+        (messages::desktop_capture_plan_friday(), (today + Days::new(u64::from(4 - day))).to_string())
     } else {
-        ("Für Montag einplanen", (today + Days::new(u64::from(7 - day))).to_string())
+        (messages::desktop_capture_plan_monday(), (today + Days::new(u64::from(7 - day))).to_string())
     }
 }
 
@@ -67,7 +70,7 @@ impl State {
         }
     }
 
-    /// "Datum eingeben …" in the plan picker: the panel's date field, for the planned day.
+    /// messages::desktop_capture_enter_date() in the plan picker: the panel's date field, for the planned day.
     pub fn plan_custom(&mut self, task: Task, tx: &mut Tx) {
         if self.panel.as_ref().is_none_or(|panel| panel.task.num != task.num) {
             self.open_task(task.num, tx);
@@ -114,7 +117,7 @@ impl State {
         }
         match result {
             Ok(api::Loaded::DateWords(Some(DateMatch { date: Some(date), .. }))) => self.apply_date(target, Some(date), tx),
-            Ok(_) => self.error = Some(format!("Kein Datum erkannt in „{text}“. Versuch es mit {DATE_HINT}.")),
+            Ok(_) => self.error = Some(messages::desktop_capture_date_not_recognised(date_hint(), &text)),
             Err(error) => self.error = Some(error.one_line()),
         }
     }
@@ -128,7 +131,7 @@ impl State {
                 let revision = Revision::Due(field.id(), field.value.text.clone());
                 let edit = if panel.extra.due_plan {
                     if !plannable(&panel.task) {
-                        self.error = Some("Diese Aufgabe lässt sich nicht einplanen.".into());
+                        self.error = Some(messages::desktop_capture_cannot_plan().into());
                         return;
                     }
                     Edit::Plan(panel.task.clone(), date)
@@ -152,8 +155,8 @@ mod tests {
         let mut unique = days.clone();
         unique.dedup();
         assert_eq!(days, unique);
-        assert_eq!(list[0].0, "Heute");
-        assert_eq!(list[list.len() - 2], ("Kein Tag (Backlog)".to_string(), None));
+        assert_eq!(list[0].0, messages::nav_today());
+        assert_eq!(list[list.len() - 2], (messages::desktop_capture_unplan().to_string(), None));
         assert_eq!(list.last().unwrap().1.as_deref(), Some("__custom"));
     }
 
@@ -172,11 +175,11 @@ mod tests {
     #[test]
     fn the_quick_entry_plans_friday_in_the_week_and_monday_from_friday_on() {
         let thursday = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
-        assert_eq!(quick(thursday), ("Für Freitag einplanen", "2026-12-11".into()));
+        assert_eq!(quick(thursday), (messages::desktop_capture_plan_friday(), "2026-12-11".into()));
         let friday = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
-        assert_eq!(quick(friday), ("Für Montag einplanen", "2026-12-14".into()));
+        assert_eq!(quick(friday), (messages::desktop_capture_plan_monday(), "2026-12-14".into()));
         let sunday = NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
-        assert_eq!(quick(sunday), ("Für Montag einplanen", "2026-12-14".into()));
+        assert_eq!(quick(sunday), (messages::desktop_capture_plan_monday(), "2026-12-14".into()));
     }
 
     #[test]
