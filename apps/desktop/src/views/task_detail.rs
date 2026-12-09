@@ -627,7 +627,11 @@ pub fn history(state: &State, panel: &Panel) -> El {
                 group = group.child(label(messages::desktop_task_detail_empty_history(), META, text_3()));
             }
             for event in events {
-                let caption = event.summary.as_deref().unwrap_or(&event.op);
+                let caption = if event.for_owner_id.is_some() {
+                    super::history::event_text(event, state.model.data.as_ref(), &[])
+                } else {
+                    event.summary.as_deref().unwrap_or(&event.op).to_owned()
+                };
                 let actor = event.actor.as_deref().unwrap_or(messages::desktop_task_detail_system());
                 let when = ago(Some(&event.at)).unwrap_or_default();
                 let id = event.id.clone();
@@ -640,7 +644,8 @@ pub fn history(state: &State, panel: &Panel) -> El {
                         .data
                         .as_ref()
                         .is_some_and(|data| data.me.agent())
-                        && event.actor_kind.as_deref() != Some("agent"));
+                        && (event.actor_kind.as_deref() != Some("agent")
+                            || event.for_owner_id.is_some()));
                 group = group.child(
                     row()
                         .w_full()
@@ -651,7 +656,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(label(caption, META_STRONG, text_1()).wrap())
+                                .child(label(&caption, META_STRONG, text_1()).wrap())
                                 .child(label(format!("{actor} · {when}"), META, text_2()).wrap()),
                         )
                         .children((!cannot_revert).then(|| {

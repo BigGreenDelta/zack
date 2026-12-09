@@ -120,7 +120,10 @@ fn describe(
         });
     }
     let r = &reference;
-    match event.op.as_str() {
+    let mut description = match event.op.as_str() {
+        "task.stand" if event.for_owner_id.is_some() => {
+            task(crate::i18n::messages::task_handover_updated_stand().into())
+        }
         "task.create" if get("status").as_deref() == Some("draft") => {
             task(messages::desktop_history_proposed_draft(r))
         }
@@ -297,7 +300,16 @@ fn describe(
                 num: own_num,
             }
         }
+    };
+    if let Some(owner_id) = &event.for_owner_id {
+        let delegation = match actor_name(Some(owner_id.clone())) {
+            Some(owner) => crate::i18n::messages::task_handover_for_owner(&owner),
+            None => crate::i18n::messages::task_handover_for_own_person().into(),
+        };
+        description.text.push_str(" · ");
+        description.text.push_str(&delegation);
     }
+    description
 }
 
 pub(super) fn event_text(

@@ -3,6 +3,7 @@ import type { OpOutput } from "@zack/core";
 import { useState } from "react";
 import { ChangeDetail } from "../../history/ChangeDetail";
 import { excerpt, fieldChange } from "../../history/describe";
+import { useT } from "../../i18n";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useProjects } from "../../shell/data";
 import { ActorName } from "../../ui/Avatar";
@@ -172,6 +173,7 @@ export function History({ num }: { num: number }) {
     ...opQuery("history.list", { task: num, limit: 50 }),
     enabled: open,
   });
+  const t = useT();
   const actors = useActors();
   const projects = useProjects();
   const lookup = {
@@ -229,6 +231,13 @@ export function History({ num }: { num: number }) {
             const change = fieldChange(event, lookup);
             const isOpen = expanded.has(event.id);
             const summary = describeTaskEvent(event, actors.byId);
+            const owner =
+              event.forOwnerId && actors.byId.get(event.forOwnerId)?.name;
+            const delegation =
+              event.forOwnerId &&
+              (owner
+                ? t("taskHandover.forOwner", { owner })
+                : t("taskHandover.forOwnPerson"));
             const line = (
               <>
                 <span className="block">
@@ -237,7 +246,10 @@ export function History({ num }: { num: number }) {
                   ) : (
                     <span className="mr-1 text-text">System</span>
                   )}
-                  {summary.text}
+                  {event.forOwnerId && event.op === "task.stand"
+                    ? t("taskHandover.updatedStand")
+                    : summary.text}
+                  {delegation && ` · ${delegation}`}
                   {viaLabel[event.via] && (
                     <span className="ml-1.5 rounded-[4px] border border-line px-1 font-mono text-[10px] text-text-3">
                       {viaLabel[event.via]}
