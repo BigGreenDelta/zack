@@ -109,12 +109,18 @@ function Form({
     const multi = /\n/.test(text.trim());
     if (!(multi || (from === "name" && isEnvBlock(text)))) return;
     const parsed = parseEnvBlock(text);
-    if (!parsed.entries.length && !parsed.invalid.length) return;
+    if (
+      !parsed.entries.length &&
+      !parsed.invalid.length &&
+      !parsed.empty.length
+    )
+      return;
     event.preventDefault();
     pasted.current = new Map(parsed.entries.map((e) => [e.name, e.value]));
     setBlock({
       entries: parsed.entries.map((e) => ({ name: e.name, value: "" })),
       invalid: parsed.invalid,
+      empty: parsed.empty,
     });
     setReplace([]);
     setError(null);
@@ -260,45 +266,53 @@ function Form({
       {block ? (
         <div className="flex flex-col gap-2">
           <p className="text-body text-text-2">
-            {block.entries.length === 1
-              ? "1 Name gefunden."
-              : `${block.entries.length} Namen gefunden.`}{" "}
-            Die Werte bleiben verdeckt.
+            {block.entries.length === 0
+              ? "Keine Werte gefunden."
+              : block.entries.length === 1
+                ? "1 Name gefunden. Die Werte bleiben verdeckt."
+                : `${block.entries.length} Namen gefunden. Die Werte bleiben verdeckt.`}
           </p>
-          <ul className="well flex max-h-[40vh] flex-col overflow-y-auto rounded-[14px] px-3.5 py-1.5">
-            {block.entries.map((entry) => {
-              const at = holder(entry.name);
-              return (
-                <li
-                  key={entry.name}
-                  className="flex min-h-10 items-center gap-3 border-b border-line py-1 last:border-0 max-sm:flex-wrap"
-                >
-                  <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[13.5px] text-text">
-                    {entry.name}
-                  </span>
-                  {at ? (
-                    <label className="flex shrink-0 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
-                      <input
-                        type="checkbox"
-                        className="size-[18px] accent-[var(--color-strom)]"
-                        checked={replace.includes(entry.name)}
-                        onChange={(event) =>
-                          setReplace((current) =>
-                            event.target.checked
-                              ? [...current, entry.name]
-                              : current.filter((n) => n !== entry.name),
-                          )
-                        }
-                      />
-                      gibt es schon in {bundleLabel(at)} · Wert ersetzen
-                    </label>
-                  ) : (
-                    <span className="shrink-0 text-meta text-minze">neu</span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          {block.entries.length > 0 && (
+            <ul className="well flex max-h-[40vh] flex-col overflow-y-auto rounded-[14px] px-3.5 py-1.5">
+              {block.entries.map((entry) => {
+                const at = holder(entry.name);
+                return (
+                  <li
+                    key={entry.name}
+                    className="flex min-h-10 items-center gap-3 border-b border-line py-1 last:border-0 max-sm:flex-wrap"
+                  >
+                    <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[13.5px] text-text">
+                      {entry.name}
+                    </span>
+                    {at ? (
+                      <label className="flex shrink-0 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
+                        <input
+                          type="checkbox"
+                          className="size-[18px] accent-[var(--color-strom)]"
+                          checked={replace.includes(entry.name)}
+                          onChange={(event) =>
+                            setReplace((current) =>
+                              event.target.checked
+                                ? [...current, entry.name]
+                                : current.filter((n) => n !== entry.name),
+                            )
+                          }
+                        />
+                        gibt es schon in {bundleLabel(at)} · Wert ersetzen
+                      </label>
+                    ) : (
+                      <span className="shrink-0 text-meta text-minze">neu</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {block.empty.length > 0 && (
+            <p className="text-meta text-text-3">
+              Ohne Wert übersprungen: {block.empty.join(", ")}.
+            </p>
+          )}
           {block.invalid.length > 0 && (
             <p className="text-meta text-text-3">
               Übersprungen: {block.invalid.join(", ")}. Namen bestehen aus

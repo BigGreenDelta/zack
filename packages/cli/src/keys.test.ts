@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnvBlock } from "@zack/core/env";
 import { expect, it } from "vitest";
 import { fromTerminal, runKey } from "./keys.ts";
 
@@ -234,22 +236,21 @@ it("writes --file completely with mode 600 or not at all", async () => {
     expect(asked).toEqual(["key.list"]);
     // The personal collection by its stored name is a collection too.
     asked.length = 0;
+    const personalStored = "personal-730c3964-72e8-47d7-af09-6d506f6e8dde";
     await expect(
       runKey(
         async (name) => {
           asked.push(name);
           return (
-            name === "key.list"
-              ? [{ collection: "personal", name: "personal-1234" }]
-              : { values: { A: "1", B: "2" } }
+            name === "key.list" ? [] : { values: { A: "1", B: "2" } }
           ) as never;
         },
-        ["personal-1234"],
+        [personalStored],
         [],
         join(dir, "own.txt"),
       ),
-    ).rejects.toThrow("personal-1234 is a collection");
-    expect(asked).toEqual(["key.list"]);
+    ).rejects.toThrow(`${personalStored} is a collection`);
+    expect(asked).toEqual([]);
     // An alias that turned out to hold more than one value writes nothing.
     await expect(
       runKey(
@@ -263,5 +264,35 @@ it("writes --file completely with mode 600 or not at all", async () => {
     expect((await readdir(dir)).sort()).toEqual(["key.txt"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("advertises zack keys list [query] in CLI help", async () => {
+  const help = await zack(["keys", "list", "--help"]);
+  expect(help.code).toBe(0);
+  expect(help.output).toContain("Usage: zack keys list [query]");
+}, 30000);
+
+it("parses .env files with the shared comment and empty-value rules", () => {
+  const cases: {
+    name: string;
+    input: string;
+    entries: [string, string][];
+    empty: string[];
+    invalid: string[];
+  }[] = JSON.parse(
+    readFileSync(
+      new URL("../../core/test/env-cases.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const fixture of cases) {
+    const parsed = parseEnvBlock(fixture.input);
+    expect(
+      parsed.entries.map((e) => [e.name, e.value]),
+      fixture.name,
+    ).toEqual(fixture.entries);
+    expect(parsed.empty, fixture.name).toEqual(fixture.empty);
+    expect(parsed.invalid, fixture.name).toEqual(fixture.invalid);
   }
 });

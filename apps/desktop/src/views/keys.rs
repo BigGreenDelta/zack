@@ -18,8 +18,11 @@ use crate::{
     },
     requests::Secret,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+
+/// Workspaces with more than a handful of collections show each collection as one collapsed row.
+const COLLAPSE_THRESHOLD: usize = 5;
 
 /// How long a shown value stays on screen.
 const SHOWN: f64 = 30.0;
@@ -57,6 +60,7 @@ pub enum Target {
 pub struct Block {
     pub entries: Vec<(String, Secret)>,
     pub invalid: Vec<String>,
+    pub empty: Vec<String>,
     /// Existing names whose value should be replaced.
     pub replace: Vec<String>,
 }
@@ -78,6 +82,11 @@ pub struct AddForm {
 pub struct Keys {
     pub overview: Option<Result<Overview>>,
     pub open: Option<Open>,
+    pub search: TextEdit,
+    /// Collections expanded manually in compact mode (when not searching).
+    pub expanded: HashSet<String>,
+    /// Collections collapsed manually during the current search.
+    pub search_closed: HashSet<String>,
     pub versions: HashMap<(String, String), Result<Vec<Version>>>,
     pub add: Option<AddForm>,
     /// "Neuer Wert" on a key's sheet.
@@ -184,6 +193,45 @@ fn live(grant: &Grant) -> bool {
     grant.until.as_deref().and_then(crate::api::parse_time).is_none_or(|at| at > chrono::Utc::now())
 }
 
+/// Filter a collection and its keys by search query, matching the web's `filterBundles` and the
+/// server's `key.list`: collection name/label, purpose, key name, service alias and
+/// `collection/KEY` or `collection/alias`, with whitespace-separated AND terms.
+fn match_bundle(bundle: &Bundle, query: &str) -> Option<(Vec<keys::KeyRow>, bool)> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Some((bundle.keys.clone(), true));
+    }
+    let names: Vec<String> = if bundle.personal {
+        vec!["personal".into(), bundle_label(bundle).to_lowercase()]
+    } else {
+        vec![bundle.name.to_lowercase()]
+    };
+    let purpose = if bundle.personal { String::new() } else { bundle.purpose.to_lowercase() };
+    let header_matches = |term: &str| purpose.contains(term) || names.iter().any(|n| n.contains(term));
+    if terms.iter().all(|t| header_matches(t)) {
+        return Some((bundle.keys.clone(), true));
+    }
+    let matched: Vec<keys::KeyRow> = bundle
+        .keys
+        .iter()
+        .filter(|key| {
+            let key_lower = key.name.to_lowercase();
+            let aliases: Vec<String> = key.services.iter().map(|s| s.to_lowercase()).collect();
+            let key_matches = |term: &str| {
+                key_lower.contains(term)
+                    || aliases.iter().any(|a| a.contains(term))
+                    || names.iter().any(|n| {
+                        format!("{n}/{key_lower}").contains(term)
+                            || aliases.iter().any(|a| format!("{n}/{a}").contains(term))
+                    })
+            };
+            terms.iter().all(|t| header_matches(t) || key_matches(t))
+        })
+        .cloned()
+        .collect();
+    if matched.is_empty() { None } else { Some((matched, false)) }
+}
+
 impl State {
     pub fn load_keys(&mut self) {
         self.load(Page::Keys(KeysPage::Overview));
@@ -251,9 +299,53 @@ impl State {
             true
         } else if std::mem::take(&mut self.keys.erase) || std::mem::take(&mut self.keys.giving) {
             true
+        } else if self.close_keys_sheet() {
+            true
+        } else if !self.keys.search.text.is_empty() {
+            self.clear_keys_search();
+            true
         } else {
-            self.close_keys_sheet()
+            false
         }
+    }
+
+    pub fn clear_keys_search(&mut self) {
+        self.keys.search.clear();
+        self.keys.search_closed.clear();
+    }
+
+    pub fn toggle_key_bundle(&mut self, name: &str) {
+        let searching = !self.keys.search.text.trim().is_empty();
+        let set = if searching { &mut self.keys.search_closed } else { &mut self.keys.expanded };
+        if !set.remove(name) {
+            set.insert(name.to_string());
+        }
+    }
+
+    /// `/` focuses the key search field when the key page is active with collections.
+    pub fn keys_capture(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.model.screen != Screen::Keys
+            || self.keys.open.is_some()
+            || self.keys.add.is_some()
+            || self.composer
+            || self.panel.is_some()
+            || self.capture.visible
+            || tx.text_focused()
+            || event.mods.ctrl
+            || event.mods.cmd
+            || event.mods.logo
+            || event.mods.alt
+        {
+            return false;
+        }
+        let has_bundles = self.keys.overview().is_some_and(|o| {
+            o.bundles.iter().any(|b| !b.keys.is_empty() || (b.mine && !b.personal))
+        });
+        if has_bundles && crate::keys::hit(self, event, tx, "search") {
+            tx.focus_when_shown("keys-search", true);
+            return true;
+        }
+        false
     }
 
     /// Leaving the page takes every value with it.
@@ -427,11 +519,16 @@ impl State {
             return false;
         }
         let parsed = keys::parse_env_block(text);
-        if parsed.entries.is_empty() && parsed.invalid.is_empty() {
+        if parsed.entries.is_empty() && parsed.invalid.is_empty() && parsed.empty.is_empty() {
             return false;
         }
         if let Some(form) = &mut self.keys.add {
-            form.block = Some(Block { entries: parsed.entries, invalid: parsed.invalid, replace: Vec::new() });
+            form.block = Some(Block {
+                entries: parsed.entries,
+                invalid: parsed.invalid,
+                empty: parsed.empty,
+                replace: Vec::new(),
+            });
             form.error = None;
             form.done.clear();
         }
@@ -527,6 +624,7 @@ impl State {
                 let single = form.block.is_none().then(|| keys::normalize_name(&form.name.text));
                 let open = self.keys.personal().filter(|_| bundle == "personal").map(|b| b.name.clone()).unwrap_or(bundle);
                 self.close_add_keys(tx);
+                self.keys.expanded.insert(open.clone());
                 self.notice(&format!("{}.", saved.last().cloned().unwrap_or_else(|| "Gespeichert".into())), false);
                 self.load_keys();
                 if let Some(name) = single {
@@ -544,14 +642,15 @@ impl State {
 
 pub fn view(state: &State, _look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
-    let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).gap(28.0).pb(24.0)
+    let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     let mut lede = "API-Schlüssel und Tokens des Teams, verschlüsselt".to_string();
     let mut right = row().gap(8.0).center_y();
+    let mut search_section: Option<El> = None;
     match &state.keys.overview {
-        None => body = body.child(label("Schlüssel werden geladen …", META, text_2()).key("keys-loading").px(16.0)),
+        None => body = body.gap(28.0).child(label("Schlüssel werden geladen …", META, text_2()).key("keys-loading").px(16.0)),
         Some(Err(_)) => {
-            body = body.child(label("Die Schlüssel konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
+            body = body.gap(28.0).child(label("Die Schlüssel konnten nicht geladen werden. Versuch es gleich noch einmal.", BODY, text_2()).role("alert").key("keys-error").px(16.0).wrap());
         }
         Some(Ok(overview)) => {
             let mut bundles: Vec<Bundle> = overview.bundles.iter()
@@ -563,15 +662,17 @@ pub fn view(state: &State, _look: Look) -> El {
             bundles.sort_by(|a, b| a.personal.cmp(&b.personal).then_with(|| a.name.cmp(&b.name)));
             let count: usize = bundles.iter().map(|b| b.keys.len()).sum();
             let running: usize = bundles.iter().map(|b| b.grants.len()).sum();
+            let compact = bundles.len() > COLLAPSE_THRESHOLD;
             if count > 0 {
-                lede = format!("{count} Schlüssel{}", match running {
+                let prefix = if compact { format!("{} Sammlungen · ", bundles.len()) } else { String::new() };
+                lede = format!("{prefix}{count} Schlüssel{}", match running {
                     0 => String::new(),
                     1 => " · 1 Freigabe läuft".into(),
                     n => format!(" · {n} Freigaben laufen"),
                 });
                 right = right.child(ghost("keys-add", "Hinzufügen", Some(&icons::PLUS), State::open_add_keys));
             } else {
-                body = body.child(
+                body = body.gap(28.0).child(
                     tile(col().w_full().padding(22.0).gap(12.0).items_center().radius(20.0))
                         .key("keys-empty")
                         .child(label("Noch keine Schlüssel.", TITLE, text_1()))
@@ -579,23 +680,175 @@ pub fn view(state: &State, _look: Look) -> El {
                         .child(ghost("keys-add-first", "Ersten Schlüssel hinzufügen", Some(&icons::PLUS), State::open_add_keys)),
                 );
             }
-            for bundle in &bundles {
-                body = body.child(group(bundle, &me));
+            let trimmed = state.keys.search.text.trim();
+            let searching = !trimmed.is_empty();
+            let filtered: Vec<(&Bundle, Vec<keys::KeyRow>, bool)> = bundles
+                .iter()
+                .filter_map(|b| match_bundle(b, trimmed).map(|(keys, header_matched)| (b, keys, header_matched)))
+                .collect();
+            let matched_keys: usize = filtered.iter().map(|(_, k, _)| k.len()).sum();
+            if !bundles.is_empty() {
+                let mut bar = col().w_full().pb(16.0).gap(8.0).child(
+                    well(row().h(42.0).w_full().px(14.0).gap(10.0).center_y().radius(999.0))
+                        .child(icon(&icons::SEARCH, 15.0, text_3()))
+                        .child(
+                            text_input(&state.keys.search, BODY)
+                                .key("keys-search")
+                                .label("Schlüssel und Sammlungen durchsuchen")
+                                .single_line()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .color(text_1())
+                                .max_len(crate::text_limits::KEY_QUERY)
+                                .placeholder("Sammlung, Schlüssel oder Dienst …", text_3())
+                                .on_edit(|s: &mut State| {
+                                    s.keys.search_closed.clear();
+                                    &mut s.keys.search
+                                }),
+                        )
+                        .child(if state.keys.search.text.is_empty() {
+                            keycap("/")
+                        } else {
+                            round("keys-search-clear", "Suche leeren", &icons::CLOSE, |s, tx| {
+                                s.clear_keys_search();
+                                tx.focus("keys-search", true);
+                            })
+                        }),
+                );
+                if searching && !filtered.is_empty() {
+                    let col_word = if filtered.len() == 1 { "Sammlung" } else { "Sammlungen" };
+                    bar = bar.child(
+                        label(format!("{} {col_word} · {matched_keys} Schlüssel", filtered.len()), META, text_3())
+                            .key("keys-search-count")
+                            .role("status")
+                            .px(4.0),
+                    );
+                }
+                search_section = Some(bar);
+            }
+            if searching && filtered.is_empty() {
+                body = body.child(
+                    col().key("keys-no-match").w_full().py(44.0).gap(12.0).items_center()
+                        .child(label(format!("Keine Treffer für „{trimmed}“."), BODY, text_2()))
+                        .child(ghost("keys-clear-search", "Suche leeren", None, |s, tx| {
+                            s.clear_keys_search();
+                            tx.focus("keys-search", true);
+                        })),
+                );
+            } else if compact {
+                for (bundle, keys, header_matched) in &filtered {
+                    let open = if searching {
+                        !state.keys.search_closed.contains(&bundle.name)
+                    } else {
+                        state.keys.expanded.contains(&bundle.name)
+                    };
+                    body = body.child(compact_group(bundle, keys, &me, open, searching && !*header_matched));
+                }
+            } else {
+                body = body.gap(28.0);
+                for (bundle, keys, _) in &filtered {
+                    body = body.child(group(bundle, keys, &me));
+                }
             }
         }
     }
     col().key("keys").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
         .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
             .child(header("Schlüssel", Some(lede), Some(right.child(browser_button()))))
+            .children(search_section)
             .child(body))
 }
 
-fn group(bundle: &Bundle, me: &str) -> El {
+fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {
+    let toggle_name = bundle.name.clone();
+    let manage_name = bundle.name.clone();
+    let who = access_words(bundle, me);
+    let access_line = if bundle.personal {
+        "Nur du und deine Agents nach deiner Freigabe.".to_string()
+    } else {
+        let access = format!("Nutzen dürfen: {}{}", who.join(", "), if bundle.always_ask { " · immer fragen" } else { "" });
+        if bundle.purpose.is_empty() { access } else { format!("{} · {access}", bundle.purpose) }
+    };
+    let live = bundle.grants.len();
+    let count_label = if filtered && keys.len() != bundle.keys.len() {
+        format!("{} von {}", keys.len(), bundle.keys.len())
+    } else {
+        format!("{} Schlüssel", bundle.keys.len())
+    };
+    let mut toggle = row()
+        .key(format!("key-bundle-{}", bundle.name))
+        .role("button")
+        .label(bundle_label(bundle))
+        .focusable(true)
+        .press_on_return()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(52.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
+        .hover_fill(fill_1())
+        .on_press_tx(move |s: &mut State, _| s.toggle_key_bundle(&toggle_name))
+        .child(
+            icon(&icons::CHEVRON, 14.0, if open { text_2() } else { text_3() })
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
+        )
+        .child(
+            col().grow(1.0).min_w(0.0).gap(2.0)
+                .child(label(bundle_label(bundle), STRONG, text_1()).truncate())
+                .child(label(access_line, META, text_3()).truncate()),
+        );
+    if live > 0 {
+        toggle = toggle.child(
+            row().gap(6.0).center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(strom()))
+                .child(label(format!("{live} {}", if live == 1 { "Freigabe" } else { "Freigaben" }), META, text_2())),
+        );
+    }
+    toggle = toggle.child(
+        row().w(86.0).justify_end()
+            .child(label(count_label, META, text_3())),
+    );
+    let head = row().w_full().gap(4.0).py(2.0).center_y()
+        .child(toggle)
+        .child(round(
+            &format!("key-bundle-manage-{}", bundle.name),
+            &format!("Sammlung {} verwalten", bundle_label(bundle)),
+            &icons::SETTINGS,
+            move |s, tx| s.open_key_bundle(&manage_name, tx),
+        ));
+    let mut out = col()
+        .key(format!("key-group-{}", bundle.name))
+        .w_full()
+        .border_sides([0.0, 0.0, 1.0, 0.0], line())
+        .child(head);
+    if open {
+        let mut list = col().w_full().pl(12.0).pb(8.0).border_sides([0.0, 0.0, 0.0, 1.0], line());
+        if keys.is_empty() {
+            list = list.child(label("Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.", META, text_3()).px(12.0).py(6.0));
+        } else {
+            for key in keys {
+                list = list.child(key_line(bundle, key, me));
+            }
+        }
+        out = out.child(col().w_full().pl(16.0).child(list));
+    }
+    out
+}
+
+fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     let name = bundle.name.clone();
     let who = if bundle.personal {
         "Nur du und deine Agents nach deiner Freigabe.".to_string()
     } else {
         format!("Nutzen dürfen: {}{}", access_words(bundle, me).join(", "), if bundle.always_ask { " · immer fragen" } else { "" })
+    };
+    let count = if keys.len() == bundle.keys.len() {
+        bundle.keys.len().to_string()
+    } else {
+        format!("{}/{}", keys.len(), bundle.keys.len())
     };
     let mut head = col().key(format!("key-bundle-{name}")).role("button").label(bundle_label(bundle))
         .focusable(true).press_on_return().w_full().px(12.0).pb(8.0).gap(2.0).radius(10.0)
@@ -603,38 +856,45 @@ fn group(bundle: &Bundle, me: &str) -> El {
         .on_press_tx(move |s: &mut State, tx| s.open_key_bundle(&name, tx))
         .child(row().gap(8.0).items_end()
             .child(label(bundle_label(bundle), META_STRONG, text_2()))
-            .child(label(bundle.keys.len().to_string(), META, text_3())));
+            .child(label(count, META, text_3())));
     if !bundle.personal && !bundle.purpose.is_empty() {
         head = head.child(label(&bundle.purpose, META, text_3()).wrap());
     }
     head = head.child(label(who, META, text_3()).wrap());
     let mut list = col().w_full();
-    if bundle.keys.is_empty() {
+    if keys.is_empty() {
         list = list.child(label("Noch leer. Beim Hinzufügen kannst du diese Sammlung wählen.", META, text_3()).px(12.0));
     }
-    for key in &bundle.keys {
-        let grants: Vec<&Grant> = bundle.grants.iter().filter(|g| g.names.contains(&key.name)).collect();
-        let note = match grants.first() {
-            Some(next) => format!("{} bis {}{}", grantee(next, me), until(next.until.as_deref().unwrap_or_default()),
-                if grants.len() > 1 { format!(" · +{}", grants.len() - 1) } else { String::new() }),
-            None => match key.changed_at.as_deref().and_then(|at| ago(Some(at))) {
-                Some(at) => format!("geändert {at}"),
-                None => "noch kein Wert".into(),
-            },
-        };
-        let (bundle_name, key_name) = (bundle.name.clone(), key.name.clone());
-        list = list.child(
-            row().key(format!("key-row-{}-{}", bundle.name, key.name)).role("button").label(&key.name)
-                .focusable(true).press_on_return().w_full().min_h(46.0).px(12.0).gap(12.0).center_y().radius(14.0)
-                .hover_fill(fill_1())
-                .on_press_tx(move |s: &mut State, tx| s.open_key(&bundle_name, &key_name, tx))
-                .child(icon(&icons::KEY, 14.0, text_3()))
-                .child(label(&key.name, MONO, text_1()).grow(1.0).min_w(0.0).wrap())
-                .children((!grants.is_empty()).then(|| el().size(6.0, 6.0).radius(3.0).fill(strom())))
-                .child(label(note, META, if grants.is_empty() { text_3() } else { text_2() })),
-        );
+    for key in keys {
+        list = list.child(key_line(bundle, key, me));
     }
     col().key(format!("key-group-{}", bundle.name)).w_full().gap(4.0).child(head).child(list)
+}
+
+fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
+    let grants: Vec<&Grant> = bundle.grants.iter().filter(|g| g.names.contains(&key.name)).collect();
+    let note = match grants.first() {
+        Some(next) => format!("{} bis {}{}", grantee(next, me), until(next.until.as_deref().unwrap_or_default()),
+            if grants.len() > 1 { format!(" · +{}", grants.len() - 1) } else { String::new() }),
+        None => match key.changed_at.as_deref().and_then(|at| ago(Some(at))) {
+            Some(at) => format!("geändert {at}"),
+            None => "noch kein Wert".into(),
+        },
+    };
+    let (bundle_name, key_name) = (bundle.name.clone(), key.name.clone());
+    let mut name_col = row().grow(1.0).min_w(0.0).gap(8.0).center_y()
+        .child(label(&key.name, MONO, text_1()).wrap());
+    if !key.services.is_empty() {
+        name_col = name_col.child(label(key.services.join(", "), META, text_3()));
+    }
+    row().key(format!("key-row-{}-{}", bundle.name, key.name)).role("button").label(&key.name)
+        .focusable(true).press_on_return().w_full().min_h(46.0).px(12.0).gap(12.0).center_y().radius(14.0)
+        .hover_fill(fill_1())
+        .on_press_tx(move |s: &mut State, tx| s.open_key(&bundle_name, &key_name, tx))
+        .child(icon(&icons::KEY, 14.0, text_3()))
+        .child(name_col)
+        .children((!grants.is_empty()).then(|| el().size(6.0, 6.0).radius(3.0).fill(strom())))
+        .child(label(note, META, if grants.is_empty() { text_3() } else { text_2() }))
 }
 
 // ---------------------------------------------------------------------------
@@ -969,8 +1229,13 @@ fn add_form(state: &State, form: &AddForm) -> El {
                 list = list.child(line);
             }
             body = body
-                .child(label(format!("{} Die Werte bleiben verdeckt.", if block.entries.len() == 1 { "1 Name gefunden.".to_string() } else { format!("{} Namen gefunden.", block.entries.len()) }), BODY, text_2()))
-                .child(well(list.padding(10.0)).radius(14.0))
+                .child(label(match block.entries.len() {
+                    0 => "Keine Werte gefunden.".to_string(),
+                    1 => "1 Name gefunden. Die Werte bleiben verdeckt.".to_string(),
+                    n => format!("{n} Namen gefunden. Die Werte bleiben verdeckt."),
+                }, BODY, text_2()))
+                .children((!block.entries.is_empty()).then(|| well(list.padding(10.0)).radius(14.0)))
+                .children((!block.empty.is_empty()).then(|| label(format!("Ohne Wert übersprungen: {}.", block.empty.join(", ")), META, text_3()).wrap()))
                 .children((!block.invalid.is_empty()).then(|| label(format!("Übersprungen: {}. Namen bestehen aus Großbuchstaben, Ziffern und _.", block.invalid.join(", ")), META, text_3()).wrap()))
                 .child(row().child(ghost("key-add-single", "Doch nur einen Schlüssel", None, |s, _| {
                     if let Some(form) = &mut s.keys.add { form.block = None; form.done.clear(); }
@@ -1080,7 +1345,19 @@ pub mod scenes {
         if let Some(form) = &mut state.keys.add {
             form.target = Target::Bundle("lantern-test".into());
         }
-        state.paste_into_add("# Testumgebung\nLANTERN_TEST_TOKEN=demo-eins\nLANTERN_ARCHIVE_KEY=demo-zwei\nlantern_lower=demo-drei\n", true);
+        state.paste_into_add("# Testumgebung\nLANTERN_TEST_TOKEN=demo-eins\nLANTERN_ARCHIVE_KEY=demo-zwei\nLANTERN_PENDING=   # vor dem Start eintragen\nlantern_lower=demo-drei\n", true);
+    }
+
+    /// A workspace with ~80 invented collections and ~900 invented keys (compact collapsible list).
+    pub fn many(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::fragen(mock);
+            mock.keys = crate::mock::keys::MockKeys::seed_many(&mock.data.me);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.show(Screen::Keys, &mut Tx::default());
     }
 }
 
@@ -1097,5 +1374,49 @@ mod tests {
         assert!(live(&running) && live(&rfc));
         assert_eq!(until("2020-01-01 05:17:55.765+00"), chrono::DateTime::parse_from_rfc3339("2020-01-01T05:17:55+00:00").unwrap()
             .with_timezone(&chrono::Local).format("%-d.%-m., %H:%M").to_string());
+    }
+
+    #[test]
+    fn search_matches_collection_purpose_key_and_alias() {
+        let mut praxis = Bundle {
+            name: "praxis-dev".into(),
+            purpose: "Praxis lokal starten".into(),
+            keys: vec![
+                keys::KeyRow { name: "DATABASE_URL".into(), services: vec!["db".into()], version: 1, changed_at: None },
+                keys::KeyRow { name: "STRIPE_SECRET_KEY".into(), services: Vec::new(), version: 1, changed_at: None },
+            ],
+            ..Bundle::default()
+        };
+        let personal = Bundle {
+            name: "personal".into(),
+            personal: true,
+            keys: vec![keys::KeyRow { name: "KARTEN_API_KEY".into(), services: vec!["karten".into()], version: 1, changed_at: None }],
+            ..Bundle::default()
+        };
+        // Collection name keeps all keys
+        let (keys, header) = match_bundle(&praxis, "praxis").unwrap();
+        assert!(header && keys.len() == 2);
+        // Purpose keeps all keys
+        let (keys, header) = match_bundle(&praxis, "lokal").unwrap();
+        assert!(header && keys.len() == 2);
+        // Key name narrows to matching key
+        let (keys, header) = match_bundle(&praxis, "stripe").unwrap();
+        assert!(!header && keys.len() == 1 && keys[0].name == "STRIPE_SECRET_KEY");
+        // Service alias narrows to matching key
+        let (keys, header) = match_bundle(&praxis, "db").unwrap();
+        assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
+        // Multi-term AND narrows across collection + alias
+        let (keys, header) = match_bundle(&praxis, "praxis db").unwrap();
+        assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
+        // Personal matches both "personal" and German label
+        assert!(match_bundle(&personal, "personal").is_some());
+        assert!(match_bundle(&personal, "Nur für dich").is_some());
+        // Alias on personal
+        let (keys, header) = match_bundle(&personal, "karten").unwrap();
+        assert!(!header && keys.len() == 1 && keys[0].name == "KARTEN_API_KEY");
+        // No match
+        assert!(match_bundle(&praxis, "gibt-es-nicht").is_none());
+        praxis.purpose.clear();
+        assert!(match_bundle(&praxis, "lokal").is_none());
     }
 }

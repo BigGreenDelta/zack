@@ -363,10 +363,15 @@ it("lets only the requesting agent end the whole decided batch and returns fetch
     await expect(b("key.fetch", { names: [name] })).rejects.toThrow(
       "was ended",
     );
-  expect((await b("key.status", { id })).items).toMatchObject([
+  const endedStatus = await b("key.status", { id });
+  expect(endedStatus.items).toMatchObject([
     { state: "revoked" },
     { state: "revoked" },
   ]);
+  expect(endedStatus.summary).toContain(
+    "Next: the grant is ended; a new key.request starts a new grant.",
+  );
+  expect(endedStatus.summary).not.toContain("tell your person");
   const notices = await database.db
     .select()
     .from(schema.inboxItem)

@@ -450,6 +450,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("schluessel-sammlung", keys::scenes::bundle),
     ("schluessel-neu", keys::scenes::add),
     ("schluessel-env", keys::scenes::env),
+    ("schluessel-viele", keys::scenes::many),
     ("wiki-page", wiki::scenes::page),
     ("wiki-edit", wiki::scenes::editing),
     ("wiki-slash", wiki::scenes::slash),

@@ -8,6 +8,7 @@ import {
   keyLease,
 } from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { matchCollection } from "../key-search.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import { actorRef, getActor, slug } from "./fields.ts";
@@ -262,14 +263,38 @@ const list = defineOp({
   name: "key.list",
   kind: "read",
   summary:
-    "List collections (one per project; personal is yours): keys, owners, standing access.",
-  input: z.strictObject({ archived: z.boolean().default(false) }),
-  async handler(ctx, { archived }) {
+    "List collections (filter with query by name, purpose, key or alias): keys, owner, access.",
+  positional: ["query"],
+  input: z.strictObject({
+    query: z.string().trim().max(fieldLimits.keyQuery).optional(),
+    archived: z.boolean().default(false),
+  }),
+  async handler(ctx, { query, archived }) {
     const rows = await ctx.db
       .select()
       .from(keyBundle)
-      .where(archived ? undefined : isNull(keyBundle.archivedAt));
+      .where(archived ? undefined : isNull(keyBundle.archivedAt))
+      .orderBy(keyBundle.name);
     const visible = rows.filter((b) => visibleBundle(ctx, b));
+    const trimmed = query?.trim() ?? "";
+    const matched = trimmed
+      ? visible.filter(
+          (b) =>
+            matchCollection(
+              {
+                names: [collectionOf(b)],
+                purpose: b.purpose,
+                keys: b.variables.map((name) => ({
+                  name,
+                  aliases: Object.keys(b.aliases).filter(
+                    (alias) => b.aliases[alias] === name,
+                  ),
+                })),
+              },
+              trimmed,
+            ).matched,
+        )
+      : visible;
     const people = await ctx.db
       .select({ id: actor.id, handle: actor.handle })
       .from(actor)
@@ -277,19 +302,24 @@ const list = defineOp({
     const groups = await ctx.db.select().from(keyGroup);
     const handle = (id: string) =>
       people.find((p) => p.id === id)?.handle ?? "removed person";
-    return visible.map(({ standing, groups: ids, rules: _rules, ...b }) => ({
-      ...b,
+    return matched.map((b) => ({
       collection: collectionOf(b),
-      personal: isPersonal(b),
+      purpose: b.purpose,
       owner: handle(b.ownerId),
+      variables: b.variables,
+      aliases: b.aliases,
+      alwaysAsk: b.alwaysAsk,
+      lowRisk: b.lowRisk,
       // Who has standing access, in words; agents still ask every time.
       access: [
-        ...standing.map(handle),
+        ...b.standing.map(handle),
         ...b.roles.map((role) => `every ${role}`),
-        ...ids.map(
+        ...b.groups.map(
           (id) => `group ${groups.find((g) => g.id === id)?.name ?? id}`,
         ),
       ],
+      personal: isPersonal(b),
+      archived: Boolean(b.archivedAt),
     }));
   },
 });
