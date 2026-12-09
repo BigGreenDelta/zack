@@ -38,6 +38,10 @@ export class FakeGoogleWorkspace {
   events: Event[] = [];
   patched: string[] = [];
   calls: string[] = [];
+  /** Paths (prefixes) that answer 503, to test an incomplete observation. */
+  failing: string[] = [];
+  /** Runs before a request is answered, to test what happens meanwhile. */
+  onCall?: (url: URL) => Promise<void> | void;
   private key?: KeyObject;
   private tokens = new Map<string, string>();
   private counter = 0;
@@ -162,6 +166,12 @@ export class FakeGoogleWorkspace {
       return Response.json(
         { error: { status: "UNAUTHENTICATED" } },
         { status: 401 },
+      );
+    await this.onCall?.(url);
+    if (this.failing.some((prefix) => path.startsWith(prefix)))
+      return Response.json(
+        { error: { status: "UNAVAILABLE" } },
+        { status: 503 },
       );
     const json = (body: unknown) => Response.json(body);
     const notFound = () =>

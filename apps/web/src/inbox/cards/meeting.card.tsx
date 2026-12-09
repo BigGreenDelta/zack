@@ -1,7 +1,9 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 import { opQuery } from "../../lib/api";
 import { useTaskActions } from "../../tasks/actions";
+import { Input, Textarea } from "../../ui/Input";
 import type { Card, CardOption, CardType } from "../contract";
 import type { InboxItem } from "../model";
 
@@ -11,8 +13,10 @@ import type { InboxItem } from "../model";
  * accepts all of yours, discards all of yours, or lets you decide each one
  * in place. When Zack asks first (external guests, private) the card asks
  * whether to read the meeting at all. A meeting with nothing left for you
- * and a briefing are records (inbox-cards.ts decides). All German text of
- * this card is in this file.
+ * and a briefing are records (inbox-cards.ts decides). Accepting publishes:
+ * for a confidential meeting the card says so, and the details let you word
+ * each task and note before the team sees it. All German text of this card
+ * is in this file.
  */
 
 const text = {
@@ -28,6 +32,11 @@ const text = {
   from: (day: string) => `Meeting vom ${day}`,
   more: (count: number) => `… und ${count} weitere`,
   ask: "Alle annehmen oder einzeln entscheiden?",
+  askRestricted:
+    "Vertraulich: Was du annimmst, sieht das Team. Text in den Details anpassen?",
+  wordTitle: "Titel für das Team",
+  wordBody: "Text für das Team",
+  wordNote: "Notiz für das Team",
   askExternal: "Externe waren dabei. Auswerten?",
   askPrivate: "Als privat markiert. Auswerten?",
   all: "Alle annehmen",
@@ -63,6 +72,63 @@ const day = new Intl.DateTimeFormat("de-DE", {
   timeZone: "Europe/Berlin",
 });
 const PREVIEW = 3;
+
+type Wording = { title?: string; body?: string | null };
+/**
+ * Your wording for proposals of a confidential meeting, kept while the card
+ * is open, so "Alle annehmen" sends what you wrote in the details.
+ */
+const wordings = new Map<string, Wording>();
+const wordingFor = (ids: string[]) =>
+  ids.flatMap((id) => {
+    const own = wordings.get(id);
+    return own ? [{ id, ...own }] : [];
+  });
+
+type Proposal = {
+  id: string;
+  kind: "task" | "update" | "decision";
+  proposed: { title: string; body: string | null; note?: string | null };
+};
+
+/** Title and text of a confidential meeting's task or note, editable in place. */
+function WordingFields({ proposal }: { proposal: Proposal }) {
+  const own = wordings.get(proposal.id);
+  const [title, setTitle] = useState(own?.title ?? proposal.proposed.title);
+  const [body, setBody] = useState(
+    own?.body ??
+      (proposal.kind === "update"
+        ? (proposal.proposed.note ?? "")
+        : (proposal.proposed.body ?? "")),
+  );
+  const save = (next: Wording) =>
+    wordings.set(proposal.id, { ...wordings.get(proposal.id), ...next });
+  if (proposal.kind === "decision") return null;
+  return (
+    <span className="flex basis-full flex-col gap-1.5 pb-2">
+      {proposal.kind === "task" && (
+        <Input
+          aria-label={text.wordTitle}
+          value={title}
+          maxLength={200}
+          onChange={(event) => {
+            setTitle(event.target.value);
+            save({ title: event.target.value.trim() || undefined });
+          }}
+        />
+      )}
+      <Textarea
+        aria-label={proposal.kind === "task" ? text.wordBody : text.wordNote}
+        value={body}
+        maxLength={4000}
+        onChange={(event) => {
+          setBody(event.target.value);
+          save({ body: event.target.value.trim() || null });
+        }}
+      />
+    </span>
+  );
+}
 
 function groupKey(item: InboxItem) {
   return (item.kind === "meeting" && item.meetingId) || item.kind === "briefing"
@@ -134,8 +200,8 @@ function useCards(items: InboxItem[]): Card[] {
     if (first.meetingState === "asking") {
       const decide = (read: boolean) =>
         actions.run({
-          name: "meeting.decide",
-          input: { id, process: read },
+          name: read ? "meeting.accept" : "meeting.discard",
+          input: { id },
           undoLabel: read ? text.undo.read : text.undo.skipped,
         });
       return {
@@ -185,21 +251,40 @@ function useCards(items: InboxItem[]): Card[] {
         options: [seen],
         items: rows,
       };
+    const restricted = !!data?.restricted;
     // Without proposal ids the server takes all open proposals that are yours.
-    const decideAll = (accept: boolean) =>
-      actions.run({
-        name: accept ? "meeting.accept" : "meeting.discard",
-        input: { id },
-        undoLabel: accept
-          ? text.undo.accepted(count)
-          : text.undo.discarded(count),
-      });
-    const decideOne = (proposal: string, accept: boolean) =>
-      actions.run({
-        name: accept ? "meeting.accept" : "meeting.discard",
-        input: { id, proposals: [proposal] },
-        undoLabel: accept ? text.undo.accepted(1) : text.undo.discarded(1),
-      });
+    const decideAll = (accept: boolean) => {
+      const wording = restricted ? wordingFor(mine.map((row) => row.id)) : [];
+      return accept
+        ? actions.run({
+            name: "meeting.accept",
+            input: { id, ...(wording.length ? { wording } : {}) },
+            undoLabel: text.undo.accepted(count),
+          })
+        : actions.run({
+            name: "meeting.discard",
+            input: { id },
+            undoLabel: text.undo.discarded(count),
+          });
+    };
+    const decideOne = (proposal: string, accept: boolean) => {
+      const wording = restricted ? wordingFor([proposal]) : [];
+      return accept
+        ? actions.run({
+            name: "meeting.accept",
+            input: {
+              id,
+              proposals: [proposal],
+              ...(wording.length ? { wording } : {}),
+            },
+            undoLabel: text.undo.accepted(1),
+          })
+        : actions.run({
+            name: "meeting.discard",
+            input: { id, proposals: [proposal] },
+            undoLabel: text.undo.discarded(1),
+          });
+    };
 
     const detail = (
       <ul key={key} className="grid">
@@ -224,6 +309,7 @@ function useCards(items: InboxItem[]): Card[] {
                   .join(" · ")}
               </span>
             </span>
+            {restricted && <WordingFields proposal={proposal} />}
             {/* On a phone the two buttons wrap under the proposal. */}
             <span className="ml-auto flex shrink-0">
               <button
@@ -261,7 +347,7 @@ function useCards(items: InboxItem[]): Card[] {
       ]
         .filter(Boolean)
         .join("\n"),
-      ask: text.ask,
+      ask: restricted ? text.askRestricted : text.ask,
       project: data?.project?.slug,
       open,
       options: [

@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { liveMeeting } from "./visibility.ts";
+import { liveMeeting, meetingVisible } from "./visibility.ts";
 
 const day = 86_400_000;
 
@@ -16,13 +16,15 @@ export const autoNotesPath = {
 /**
  * A pipeline with nothing to read looks like success. This says, in one
  * sentence, when meetings happen without transcript or notes, or when none
- * has arrived for longer than the team's usual rhythm.
+ * has arrived for longer than the team's usual rhythm. It counts only the
+ * meetings the viewer may see: a restricted meeting's timing is its own.
  */
 export async function meetingHealth(
   db: Db,
-  provider: (typeof s.meetingProvider.enumValues)[number],
+  provider: keyof typeof autoNotesPath,
   connectedSince: string,
   now: Date,
+  viewer: string,
 ): Promise<string | null> {
   const recent = await db
     .select({ state: s.meeting.state })
@@ -31,6 +33,7 @@ export async function meetingHealth(
       and(
         eq(s.meeting.provider, provider),
         liveMeeting,
+        meetingVisible(viewer),
         gte(
           s.meeting.startedAt,
           new Date(now.getTime() - 14 * day).toISOString(),
@@ -49,6 +52,7 @@ export async function meetingHealth(
         and(
           eq(s.meeting.provider, provider),
           liveMeeting,
+          meetingVisible(viewer),
           sql`${s.meeting.state} <> 'empty'`,
         ),
       )

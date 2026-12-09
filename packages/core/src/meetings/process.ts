@@ -18,7 +18,7 @@ import type { ExtractionResult } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { OpError } from "../errors.ts";
+import { conflict, OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
@@ -60,8 +60,14 @@ export async function previousMeeting(db: Db, meeting: Meeting) {
     .limit(1);
   return previous;
 }
-export async function meetingTasks(db: Db, meeting: Pick<Meeting, "sourceId">) {
-  if (!meeting.sourceId) return [];
+/**
+ * The tasks a meeting produced: linked by its source, or (a restricted
+ * meeting's, which carry no link anyone could follow) by their proposal.
+ */
+export async function meetingTasks(
+  db: Db,
+  meeting: Pick<Meeting, "id" | "sourceId">,
+) {
   const assignee = sql<
     string | null
   >`(select ${s.actor.handle} from ${s.actor} where ${s.actor.id} = ${s.task.assigneeId})`;
@@ -80,7 +86,13 @@ export async function meetingTasks(db: Db, meeting: Pick<Meeting, "sourceId">) {
     })
     .from(s.task)
     .where(
-      and(eq(s.task.sourceId, meeting.sourceId), ne(s.task.status, "trash")),
+      and(
+        or(
+          meeting.sourceId ? eq(s.task.sourceId, meeting.sourceId) : undefined,
+          sql`${s.task.id} in (select ${s.meetingProposal.taskId} from ${s.meetingProposal} where ${s.meetingProposal.meetingId} = ${meeting.id} and ${s.meetingProposal.kind} = 'task')`,
+        ),
+        ne(s.task.status, "trash"),
+      ),
     )
     .orderBy(s.task.num);
 }
@@ -303,11 +315,13 @@ export async function applyResult(
   const guessed = result.meeting?.project
     ? bySlug.get(result.meeting.project)
     : undefined;
-  const projectId =
-    meeting.meta.filedBy && meeting.projectId
-      ? meeting.projectId
+  // A person's filing, also "no project", is never undone by a later read.
+  const projectId = meeting.meta.filedBy
+    ? meeting.projectId
+    : series?.filedBy
+      ? series.projectId
       : (series?.projectId ?? guessed?.id ?? meeting.projectId ?? null);
-  if (series && !series.projectId && projectId)
+  if (series && !series.projectId && !series.filedBy && projectId)
     await ctx.audit.update("meeting_series", series, { projectId });
   const meetingProject = projects.find((project) => project.id === projectId);
 
@@ -376,6 +390,11 @@ export async function applyResult(
             taskId: existing.id,
             taskNum: existing.num,
             evidence,
+            // What the task's readers will see; a restricted meeting's note
+            // names neither the meeting nor its day.
+            note: meeting.restricted
+              ? "Erneut besprochen."
+              : `Im Meeting „${Array.from(meeting.title).slice(0, 80).join("")}“ am ${shortDate(meeting.startedAt)} erneut besprochen: „${Array.from(evidence).slice(0, 180).join("")}“`,
           },
         }),
       );
@@ -386,16 +405,25 @@ export async function applyResult(
     if (tasks >= maxTasks) continue;
     tasks++;
     remember("task", key, titleKey);
-    const project =
-      draft.project != null ? bySlug.get(draft.project) : meetingProject;
-    const person = draft.assigneeAmbiguous
+    // A project the model named for this task stays; otherwise the task
+    // follows the meeting's filing until it is accepted.
+    const inherit = draft.project == null;
+    const project = inherit ? meetingProject : bySlug.get(draft.project ?? "");
+    const named = draft.assigneeAmbiguous
       ? undefined
       : byHandle.get(draft.assignee ?? "");
+    // Only someone verified to have taken part gets the work; a name the
+    // transcript drops in is kept in the text, unassigned.
+    const person = named && people.has(named.id) ? named : undefined;
     const weight = draft.weight ?? "hard";
     const assignee =
       person && !(weight === "hard" && person.kind === "agent")
         ? person
         : undefined;
+    const body =
+      named && !person
+        ? `${draft.body ? `${draft.body}\n\n` : ""}Im Meeting genannt: @${named.handle}`
+        : (draft.body ?? null);
     const dueOn = realDate(draft.dueOn);
     fresh.push(
       await ctx.audit.insert("meeting_proposal", {
@@ -407,9 +435,10 @@ export async function applyResult(
         assigneeId: assignee && people.has(assignee.id) ? assignee.id : null,
         payload: {
           title: draft.title,
-          body: draft.body ?? null,
+          body,
           assignee: assignee?.handle ?? null,
           project: project?.slug ?? null,
+          ...(inherit ? { inherit: true } : {}),
           dueOn: dueOn && dueOn >= meetingDay ? dueOn : null,
           weight,
           priority: draft.priority ?? null,
@@ -509,6 +538,8 @@ async function deliverCards(
   const has = new Set(unread.map((row) => row.actorId));
   const push = ctx.push ?? configuredPush;
   for (const id of await recipients(ctx, meeting)) {
+    // A card, its title and its push only for people who may see the meeting.
+    if (meeting.audience && !meeting.audience.includes(id)) continue;
     const mine = fresh.filter(
       (row) => row.assigneeId === null || row.assigneeId === id,
     ).length;
@@ -547,19 +578,31 @@ export function proposalsFor(
     : eq(s.meetingProposal.assigneeId, actor.id);
 }
 
+/** A person's own wording for a proposal, replacing the generated text. */
+export type Wording = { title?: string; body?: string | null };
+
 /**
- * Accepts or discards proposals; accepted ones become real here and only here.
- * A restricted meeting never quotes into a shared task.
+ * Accepts or discards proposals; accepted ones become real here and only
+ * here. Accepting is publishing: what the person accepted (their wording, or
+ * the proposal as shown) is what the team sees. A restricted meeting's task
+ * carries no link to the meeting or its source, and no quote.
  */
 export async function decideProposals(
   ctx: RunContext,
   meeting: Meeting,
   rows: (typeof s.meetingProposal.$inferSelect)[],
   accept: boolean,
+  wording: Map<string, Wording> = new Map(),
 ) {
   const ai = await ensureAiActor(ctx.db, ctx.audit);
   const day = shortDate(meeting.startedAt);
   const name = Array.from(meeting.title).slice(0, 80).join("");
+  const [filed] = meeting.projectId
+    ? await ctx.db
+        .select({ slug: s.project.slug })
+        .from(s.project)
+        .where(eq(s.project.id, meeting.projectId))
+    : [];
   const done: { id: string; kind: string; task: number | null }[] = [];
   const decisions: (typeof s.meetingProposal.$inferSelect)[] = [];
   const touched = new Set<string>(
@@ -570,16 +613,18 @@ export async function decideProposals(
   for (const row of rows) {
     let taskId: string | null = null;
     let num: number | null = null;
+    const own = wording.get(row.id);
     let payload = row.payload;
     if (accept && row.kind === "task") {
-      const p = row.payload;
+      const p = { ...row.payload, ...own };
       const dueOn = realDate(p.dueOn);
+      const project = p.inherit ? filed?.slug : p.project;
       const task = await createTask(
         ctx,
         {
           title: p.title,
           body: p.body ?? undefined,
-          project: p.project ?? undefined,
+          project: project ?? undefined,
           assignee: p.assignee ?? null,
           side: p.side ?? null,
           weight: p.weight ?? "hard",
@@ -595,7 +640,7 @@ export async function decideProposals(
               ? "backlog"
               : "todo",
         },
-        meeting.sourceId
+        meeting.sourceId && !meeting.restricted
           ? { id: meeting.sourceId, draft: false, extractorId: ai.id }
           : undefined,
       );
@@ -606,6 +651,7 @@ export async function decideProposals(
           kind: "comment",
           body: `Aus dem Meeting „${name}“ am ${day}: „${row.payload.evidence}“`,
         });
+      payload = { ...payload, ...own };
       taskId = task.id;
       num = task.num;
     }
@@ -613,22 +659,38 @@ export async function decideProposals(
       const [task] = await ctx.db
         .select()
         .from(s.task)
-        .where(eq(s.task.id, row.payload.taskId));
-      if (task && task.status !== "trash") {
-        const quote = Array.from(row.payload.evidence).slice(0, 180).join("");
-        const note = await ctx.audit.insert("comment", {
-          taskId: task.id,
-          authorId: ai.id,
-          kind: "comment",
-          body: meeting.restricted
-            ? `In einem vertraulichen Meeting am ${day} erneut besprochen.`
-            : `Im Meeting „${name}“ am ${day} erneut besprochen: „${quote}“`,
-        });
-        touched.add(task.id);
-        payload = { ...payload, commentId: note.id };
-        taskId = task.id;
-        num = task.num;
-      }
+        .where(eq(s.task.id, row.payload.taskId))
+        .for("update");
+      // A note on a task that is gone or closed did nothing: say so, and
+      // leave the proposal open to discard (or accept after reopening).
+      if (!task || !openStates.some((state) => state === task.status))
+        conflict(
+          `Z-${row.payload.taskNum} ist inzwischen ${
+            !task
+              ? "gelöscht"
+              : task.status === "trash"
+                ? "im Papierkorb"
+                : "erledigt"
+          }: verwirf diesen Vorschlag oder öffne die Aufgabe wieder.`,
+          "Discard this proposal (meeting.discard with its ID), or reopen the task and accept again.",
+        );
+      const quote = Array.from(row.payload.evidence).slice(0, 180).join("");
+      const body =
+        own?.body ??
+        row.payload.note ??
+        (meeting.restricted
+          ? "Erneut besprochen."
+          : `Im Meeting „${name}“ am ${day} erneut besprochen: „${quote}“`);
+      const note = await ctx.audit.insert("comment", {
+        taskId: task.id,
+        authorId: meeting.restricted ? ctx.actor.id : ai.id,
+        kind: "comment",
+        body,
+      });
+      touched.add(task.id);
+      payload = { ...payload, note: body, commentId: note.id };
+      taskId = task.id;
+      num = task.num;
     }
     if (accept && row.kind === "decision") decisions.push(row);
     await ctx.audit.update("meeting_proposal", row, {

@@ -28,6 +28,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
@@ -152,8 +153,14 @@ async function processSource(ctx: OpContext, source: Source) {
 
 async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   // Meetings use the same worker with their own rules for what is created.
-  if (await loadMeeting(ctx.db, source))
+  const meeting = await loadMeeting(ctx.db, source);
+  if (meeting) {
+    // Switched off meanwhile: no model call. The meeting waits again and
+    // the scheduler resumes it once the area is back on.
+    if (!(await isAreaOn(ctx.db, "meetings")))
+      return pauseMeeting(ctx, source, attempt);
     return extractMeeting(ctx, source, attempt);
+  }
   async function finish(
     result?: ExtractionResult,
     error?: string,
@@ -771,6 +778,37 @@ const voice = defineOp({
     return task;
   },
 });
+async function pauseMeeting(ctx: OpContext, source: Source, attempt?: string) {
+  await writeTransaction(ctx.db, async (db) => {
+    const [current] = await db
+      .select()
+      .from(s.source)
+      .where(eq(s.source.id, source.id))
+      .for("update");
+    if (
+      current?.status !== "processing" ||
+      metaString(current, "processingAttempt") !== attempt
+    )
+      return;
+    const meta = { ...current.meta };
+    delete meta.processingAttempt;
+    delete meta.processingStartedAt;
+    await db
+      .update(s.source)
+      .set({ status: "held", meta })
+      .where(eq(s.source.id, current.id));
+    await db
+      .update(s.meeting)
+      .set({ state: "waiting" })
+      .where(
+        and(
+          eq(s.meeting.sourceId, current.id),
+          eq(s.meeting.state, "processing"),
+        ),
+      );
+  });
+}
+
 const retry = defineOp({
   name: "source.retry",
   summary: "Retry a failed source extraction.",
@@ -781,8 +819,21 @@ const retry = defineOp({
     const [row] = await ctx.db
       .select()
       .from(s.source)
-      .where(eq(s.source.id, id));
+      .where(
+        and(
+          eq(s.source.id, id),
+          sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
+        ),
+      );
     const previous = found(row, "Quelle");
+    // A meeting's source restarts through the meeting, under its rules.
+    const meeting = await loadMeeting(ctx.db, previous);
+    if (meeting) {
+      if (meeting.state !== "agent" || meeting.meta.deletedAt)
+        conflict("Dieses Meeting wartet nicht auf eine neue Auswertung.");
+      await startMeeting(ctx, meeting);
+      return { id: previous.id, title: previous.title, status: "processing" };
+    }
     if (previous.createdBy !== ctx.actor.id && ctx.actor.role !== "owner")
       forbidden(
         "Nur der Uploader oder der Workspace-Inhaber kann die Auswertung erneut starten.",

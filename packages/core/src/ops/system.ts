@@ -39,7 +39,10 @@ import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { publicSnapshot } from "../events.ts";
 import { waitingCards } from "../inbox-cards.ts";
-import { eventAudience, meetingEventVisible } from "../meetings/visibility.ts";
+import {
+  changesAudience,
+  meetingEventVisible,
+} from "../meetings/visibility.ts";
 import { agentHabits, writingRules } from "../rules.ts";
 import {
   checkTimeChange,
@@ -1021,18 +1024,12 @@ const revert = defineOp({
       )
     )
       owner(ctx);
-    for (const change of event.changes)
-      if (
-        (
-          await eventAudience(
-            ctx.db,
-            change.entity,
-            change.id,
-            change.after ?? change.before,
-          )
-        )?.includes(ctx.actor.ownerId ?? ctx.actor.id) === false
-      )
-        found(undefined, "Event");
+    if (
+      (await changesAudience(ctx.db, event.changes))?.includes(
+        ctx.actor.ownerId ?? ctx.actor.id,
+      ) === false
+    )
+      found(undefined, "Event");
     for (const change of event.changes) {
       if (change.entity !== "request" || change.irreversible) continue;
       const snapshot = change.after ?? change.before;

@@ -1,5 +1,6 @@
 import {
   type Extractor,
+  isAreaOn,
   type MeetingArrival,
   receiveMeeting,
   schema,
@@ -61,7 +62,9 @@ export const isCanvas = (file: { filetype?: unknown; pretty_type?: unknown }) =>
   file.filetype === "quip" ||
   file.pretty_type === "Canvas";
 
+/** Connected, and the Meetings area is on: otherwise nothing is read or sent. */
 async function connection(runtime: Runtime) {
+  if (!(await isAreaOn(runtime.db, "meetings"))) return undefined;
   const [row] = await runtime.db
     .select()
     .from(schema.meetingConnection)
@@ -275,7 +278,8 @@ async function nudgeCreator(
 
 /**
  * Someone shared a canvas with Zack in a DM: notes of a DM huddle (or any
- * meeting notes). The sharer and the people the canvas mentions take part.
+ * meeting notes). Only the sharer is verified: names in the canvas text are
+ * text, not access, so the meeting stays with the person who shared it.
  */
 export async function runHuddleShare(
   runtime: Runtime,
@@ -289,7 +293,7 @@ export async function runHuddleShare(
   const linked = await connection(runtime);
   if (!linked) {
     await reply(
-      "Huddle-Notizen sind in Zack noch nicht eingeschaltet (Einstellungen → Meetings).",
+      "Huddle-Notizen sind in Zack nicht eingeschaltet (Einstellungen → Meetings).",
     );
     return;
   }
@@ -315,16 +319,10 @@ export async function runHuddleShare(
       );
       continue;
     }
-    const mentioned = [
-      ...text.matchAll(/(?:<@|!\[\]\(@)(U[A-Z0-9]{2,40})/gu),
-    ].map((match) => match[1]);
     const heading = /^#\s+(.+)$/mu.exec(text)?.[1]?.trim();
     const sharedAt = new Date(Number(payload.ts) * 1000);
     const title = (heading || "Huddle-Notizen").slice(0, 200);
-    const { participants } = await people(client, payload.team, [
-      payload.user,
-      ...mentioned,
-    ]);
+    const { participants } = await people(client, payload.team, [payload.user]);
     await receiveMeeting(
       { db: runtime.db, bus: runtime.bus, now: new Date(), extractor },
       {
@@ -334,8 +332,7 @@ export async function runHuddleShare(
         startedAt: sharedAt.toISOString(),
         endedAt: sharedAt.toISOString(),
         participants,
-        // A DM share: only the sharer and the people Slack confirmed, never
-        // the workspace, however many that is.
+        // A DM share: only the sharer Slack confirmed, never the workspace.
         restricted: true,
         connection: String(linked.config.connectedAt ?? ""),
         documents: [{ name: id, kind: "notes", text }],

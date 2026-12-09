@@ -12,6 +12,7 @@ export type MeetingTask = MeetingCardData["tasks"][number];
 
 export const providerName = {
   google: "Google Meet",
+  upload: "Hinzugefügt",
   slack: "Slack-Huddle",
 } as const;
 

@@ -16,7 +16,7 @@ import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
-import { eventAudience } from "./meetings/visibility.ts";
+import { changesAudience } from "./meetings/visibility.ts";
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -382,15 +382,11 @@ export class Audit {
           (item.entity === "api_token" &&
             (!item.after || Boolean(item.after.revokedAt))),
       );
+      // Activity about a meeting reaches only the people who may see every
+      // meeting this change set touches, whichever change is the primary.
+      const audience = await changesAudience(this.db, this.changes);
       for (const item of wake) {
         const { taskId, runId } = item.after ?? item.before ?? {};
-        // Activity about a meeting reaches only the people who may see it.
-        const audience = await eventAudience(
-          this.db,
-          item.entity,
-          item.id,
-          item.after ?? item.before,
-        );
         this.events.push({
           ...(audience ? { audience } : {}),
           entity: item === change ? record.entity : "request",

@@ -162,10 +162,7 @@ function MeetingPage() {
                 variant="primary"
                 disabled={busy}
                 onClick={() =>
-                  run(
-                    () => op("meeting.decide", { id, process: true }),
-                    "Wird ausgewertet.",
-                  )
+                  run(() => op("meeting.accept", { id }), "Wird ausgewertet.")
                 }
               >
                 Auswerten
@@ -174,10 +171,7 @@ function MeetingPage() {
                 variant="ghost"
                 disabled={busy}
                 onClick={() =>
-                  run(
-                    () => op("meeting.decide", { id, process: false }),
-                    "Nicht ausgewertet.",
-                  )
+                  run(() => op("meeting.discard", { id }), "Nicht ausgewertet.")
                 }
               >
                 Nicht auswerten
@@ -210,7 +204,11 @@ function MeetingPage() {
           <Section
             id="proposed"
             title={`Für dich zu entscheiden (${mine.length})`}
-            hint="Von Zack aus dem Gesagten gelesen. Erst wenn du annimmst, entsteht etwas."
+            hint={
+              meeting.restricted
+                ? "Vertraulich: Was du annimmst, sieht das Team. Den Text passt du in der Inbox-Karte an (Details)."
+                : "Von Zack aus dem Gesagten gelesen. Erst wenn du annimmst, entsteht etwas."
+            }
           >
             <Tile className="flex flex-col gap-2 px-2 py-2">
               <ul className="flex flex-col divide-y divide-line">
@@ -329,6 +327,28 @@ function MeetingPage() {
                   <TaskRow key={task.num} task={task} />
                 ))}
               </ul>
+            </Tile>
+          </Section>
+        )}
+
+        {meeting.provider === "upload" && meeting.restricted && (
+          <Section id="sharing" title="Wer es sieht">
+            <Tile className="flex flex-wrap items-center gap-3">
+              <p className="min-w-0 flex-1 text-body text-text-2">
+                Nur du. Teilen zeigt das Meeting mit Text dem ganzen Team.
+              </p>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() =>
+                  run(
+                    () => op("meeting.file", { id, team: true }),
+                    "Mit dem Team geteilt.",
+                  )
+                }
+              >
+                Mit dem Team teilen
+              </Button>
             </Tile>
           </Section>
         )}

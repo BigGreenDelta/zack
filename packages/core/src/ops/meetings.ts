@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { normalizeEvidence } from "../ai/batches.ts";
 import { extractionResultSchema } from "../ai/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { saveMeeting, startMeeting } from "../meetings/arrive.ts";
+import { arriveIn, saveMeeting, startMeeting } from "../meetings/arrive.ts";
 import { type Briefing, buildBriefing } from "../meetings/briefing.ts";
 import { seal } from "../meetings/credentials.ts";
 import {
@@ -20,6 +21,7 @@ import {
   meetingTasks,
   previousMeeting,
   proposalsFor,
+  type Wording,
 } from "../meetings/process.ts";
 import { meetingSettings } from "../meetings/settings.ts";
 import { syncGoogle } from "../meetings/sync-google.ts";
@@ -97,7 +99,7 @@ const status = defineOp({
       .from(s.meetingConnection);
     const health = new Map<string, string | null>();
     for (const row of connections)
-      if (row.enabled)
+      if (row.enabled && row.provider !== "upload")
         health.set(
           row.provider,
           await meetingHealth(
@@ -105,6 +107,7 @@ const status = defineOp({
             row.provider,
             String(row.config.connectedAt ?? row.createdAt),
             ctx.now,
+            viewer(ctx),
           ),
         );
     const last = await ctx.db
@@ -128,7 +131,7 @@ const status = defineOp({
         ),
       );
     return {
-      platforms: s.meetingProvider.enumValues.map((name) => {
+      platforms: (["google", "slack"] as const).map((name) => {
         const connection = connections.find((row) => row.provider === name);
         const arrival = last.find((row) => row.provider === name);
         return {
@@ -493,8 +496,11 @@ const get = defineOp({
           title: row.payload.title,
           body: row.payload.body ?? null,
           assignee: row.payload.assignee ?? null,
-          project: row.payload.project ?? null,
+          project: row.payload.inherit
+            ? (project?.slug ?? null)
+            : (row.payload.project ?? null),
           dueOn: row.payload.dueOn ?? null,
+          ...(row.kind === "update" ? { note: row.payload.note ?? null } : {}),
           task: row.payload.taskNum ?? null,
         },
         // The verbatim quote it rests on.
@@ -686,23 +692,61 @@ async function pick(
   return rows;
 }
 
+const wordingInput = z
+  .array(
+    z.strictObject({
+      id: recordId.describe("Proposal ID."),
+      title: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Task title as the team will see it."),
+      body: z
+        .string()
+        .trim()
+        .max(4000)
+        .nullable()
+        .optional()
+        .describe("Task text, or an update's note, as the team will see it."),
+    }),
+  )
+  .max(50)
+  .optional()
+  .describe(
+    "Your wording, replacing the generated text before it becomes visible.",
+  );
+
 const accept = defineOp({
   name: "meeting.accept",
   summary:
-    "Accept a meeting's proposals: tasks are created, notes go on existing tasks, decisions go to the summary and the project page's Verlauf. Default: all open proposals that are yours.",
+    "Accept a meeting's proposals (tasks, notes on existing tasks, decisions for the summary and the project page's Verlauf); what you accept is visible to the team. On a meeting Zack asks about: read it. Default: all open proposals that are yours.",
   kind: "write",
   mcp: "code-only",
   positional: ["id"],
   input: z.strictObject({
     id: recordId.describe("Meeting ID."),
     proposals: proposalIds,
+    wording: wordingInput,
   }),
-  async handler(ctx, { id, proposals }) {
+  async handler(ctx, { id, proposals, wording }) {
     human(ctx);
     const meeting = await visibleMeeting(ctx, id);
+    if (meeting.state === "asking")
+      return { accepted: [], ...(await answerAsking(ctx, meeting, true)) };
     const rows = await pick(ctx, meeting, proposals);
+    const own = new Map<string, Wording>(
+      (wording ?? []).map(({ id: proposal, ...text }) => [proposal, text]),
+    );
+    for (const proposal of own.keys())
+      if (!rows.some((row) => row.id === proposal))
+        conflict(
+          "Wording was given for a proposal that is not being accepted.",
+          "Pass wording only for open proposals you accept.",
+        );
     return {
-      accepted: await decideProposals(ctx, meeting, rows, true),
+      accepted: await decideProposals(ctx, meeting, rows, true, own),
     };
   },
 });
@@ -710,7 +754,7 @@ const accept = defineOp({
 const discard = defineOp({
   name: "meeting.discard",
   summary:
-    "Discard a meeting's proposals; they never come back, also not when a late document is read. Default: all open proposals that are yours.",
+    "Discard a meeting's proposals; they never come back, also not when a late document is read. On a meeting Zack asks about: skip it and delete its text. Default: all open proposals that are yours.",
   kind: "write",
   mcp: "code-only",
   positional: ["id"],
@@ -721,6 +765,8 @@ const discard = defineOp({
   async handler(ctx, { id, proposals }) {
     human(ctx);
     const meeting = await visibleMeeting(ctx, id);
+    if (meeting.state === "asking")
+      return { discarded: [], ...(await answerAsking(ctx, meeting, false)) };
     const rows = await pick(ctx, meeting, proposals);
     return {
       discarded: await decideProposals(ctx, meeting, rows, false),
@@ -731,17 +777,37 @@ const discard = defineOp({
 const file = defineOp({
   name: "meeting.file",
   summary:
-    "File a meeting under a project (or none). Zack remembers it for the meeting's series.",
+    "File a meeting under a project (or none); Zack remembers it for the meeting's series. team: true shares a meeting you added with the whole team.",
   kind: "write",
   mcp: "code-only",
   positional: ["id", "project"],
   input: z.strictObject({
     id: recordId.describe("Meeting ID."),
-    project: projectRef.nullable().describe("Project slug, or null for none."),
+    project: projectRef
+      .nullable()
+      .optional()
+      .describe("Project slug, or null for none."),
+    team: z
+      .literal(true)
+      .optional()
+      .describe("Share a meeting you added (meeting.add) with the whole team."),
   }),
   async handler(ctx, input) {
     human(ctx);
-    const meeting = await visibleMeeting(ctx, input.id);
+    let meeting = await visibleMeeting(ctx, input.id);
+    if (input.project === undefined && !input.team)
+      validation("Pass project, team or both.");
+    if (input.team) {
+      // Only who added it widens it; a platform's meeting keeps its people.
+      if (
+        meeting.provider !== "upload" ||
+        meeting.meta.sharedBy !== ctx.actor.id
+      )
+        forbidden("Only the person who added this meeting can share it.");
+      meeting = await saveMeeting(ctx, meeting, { restricted: false });
+    }
+    if (input.project === undefined)
+      return { id: meeting.id, audience: meeting.audience };
     const project = input.project ? await getProject(ctx, input.project) : null;
     const projectId = project?.id ?? null;
     await ctx.audit.update("meeting", meeting, {
@@ -770,61 +836,107 @@ const file = defineOp({
   },
 });
 
-const decide = defineOp({
-  name: "meeting.decide",
+const add = defineOp({
+  name: "meeting.add",
   summary:
-    "Decide whether Zack may process a meeting it asked about (external guests or private).",
+    "Add a meeting from a transcript or notes you paste or upload. Only you see it until you share it (meeting.file with team); its proposals reach you as one card.",
   kind: "write",
   mcp: "code-only",
-  positional: ["id"],
+  positional: ["title"],
   input: z.strictObject({
-    id: recordId.describe("Meeting ID."),
-    process: z
-      .boolean()
-      .describe(
-        "true processes the meeting, false skips and deletes its text.",
-      ),
+    title: z.string().trim().min(1).max(200).describe("What the meeting was."),
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2_000_000)
+      .describe("The transcript or notes."),
+    startedAt: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("When it took place; default now."),
+    project: projectRef.optional(),
   }),
   async handler(ctx, input) {
     human(ctx);
-    const meeting = await visibleMeeting(ctx, input.id);
-    participantOrOwner(ctx, meeting);
-    if (meeting.state !== "asking")
-      conflict("This meeting is not waiting for a decision.");
-    const items = await ctx.db
-      .select()
-      .from(s.inboxItem)
-      .where(
-        and(
-          eq(s.inboxItem.meetingId, meeting.id),
-          isNull(s.inboxItem.clearedAt),
-        ),
-      );
-    for (const item of items)
-      await ctx.audit.update("inbox_item", item, {
-        clearedAt: stamp(ctx),
-        action: input.process ? "process" : "skip",
+    const project = input.project
+      ? await getProject(ctx, input.project)
+      : undefined;
+    const at = input.startedAt ?? stamp(ctx);
+    let meeting = found(
+      await arriveIn(
+        ctx,
+        {
+          provider: "upload",
+          externalId: randomUUID(),
+          title: input.title,
+          startedAt: at,
+          endedAt: at,
+          participants: [],
+          restricted: true,
+          documents: [{ name: "upload", kind: "transcript", text: input.text }],
+          pending: 0,
+          meta: {
+            sharedBy: ctx.actor.id,
+            ...(project ? { filedBy: ctx.actor.id } : {}),
+          },
+        },
+        [{ name: ctx.actor.name, actorId: ctx.actor.id }],
+      ),
+      "Meeting",
+    );
+    if (project && meeting.projectId !== project.id) {
+      meeting = await ctx.audit.update("meeting", meeting, {
+        projectId: project.id,
       });
-    if (!input.process) {
-      await removeSource(ctx, meeting);
-      await saveMeeting(ctx, meeting, {
-        state: "skipped",
-        sourceId: null,
-        meta: { ...meeting.meta, skippedBy: ctx.actor.id },
-      });
-      return { id: meeting.id, state: "skipped" };
+      if (meeting.sourceId)
+        await ctx.db
+          .update(s.source)
+          .set({ projectId: project.id })
+          .where(eq(s.source.id, meeting.sourceId));
     }
-    const approved = await saveMeeting(ctx, meeting, {
-      state: "waiting",
-      meta: { ...meeting.meta, approvedBy: ctx.actor.id },
-    });
-    if (approved.pending === 0) await startMeeting(ctx, approved);
-    return {
-      id: meeting.id,
-      state: approved.pending === 0 ? "processing" : "waiting",
-    };
+    return { id: meeting.id, title: meeting.title, state: meeting.state };
   },
 });
+
+/** Whether Zack may read a meeting it asked about (external guests or private). */
+async function answerAsking(
+  ctx: RunContext,
+  meeting: Meeting,
+  process: boolean,
+) {
+  participantOrOwner(ctx, meeting);
+  const items = await ctx.db
+    .select()
+    .from(s.inboxItem)
+    .where(
+      and(eq(s.inboxItem.meetingId, meeting.id), isNull(s.inboxItem.clearedAt)),
+    );
+  for (const item of items)
+    await ctx.audit.update("inbox_item", item, {
+      clearedAt: stamp(ctx),
+      action: process ? "process" : "skip",
+    });
+  if (!process) {
+    await removeSource(ctx, meeting);
+    await saveMeeting(ctx, meeting, {
+      state: "skipped",
+      sourceId: null,
+      meta: { ...meeting.meta, skippedBy: ctx.actor.id },
+    });
+    return { id: meeting.id, state: "skipped" as const };
+  }
+  const approved = await saveMeeting(ctx, meeting, {
+    state: "waiting",
+    meta: { ...meeting.meta, approvedBy: ctx.actor.id },
+  });
+  if (approved.pending === 0) await startMeeting(ctx, approved);
+  return {
+    id: meeting.id,
+    state:
+      approved.pending === 0 ? ("processing" as const) : ("waiting" as const),
+  };
+}
 
 /** Deletes a meeting's source and everything quoted from it. */
 async function removeSource(ctx: RunContext, meeting: Meeting) {
@@ -1092,9 +1204,9 @@ const briefing = defineOp({
       .orderBy(s.calendarEvent.startsAt)
       .limit(1);
     const row = found(event, "Calendar event");
-    // Live, so what was finished since the push shows as done.
-    const brief: Briefing | null =
-      (await buildBriefing(ctx.db, row)) ?? (row.briefing as Briefing | null);
+    // Always built now, for this viewer: a meeting deleted or no longer
+    // visible since the push is not in it, and nothing is kept in between.
+    const brief: Briefing | undefined = await buildBriefing(ctx.db, row);
     return {
       id: row.id,
       title: row.title,
@@ -1116,7 +1228,7 @@ export const meetingOps = [
   accept,
   discard,
   file,
-  decide,
+  add,
   remove,
   submit,
   briefing,

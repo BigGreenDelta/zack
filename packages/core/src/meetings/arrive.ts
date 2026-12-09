@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -25,6 +26,14 @@ export type MeetingArrival = {
   endedAt?: string | null;
   participants: (s.MeetingParticipant & { slackUserId?: string })[];
   private?: boolean;
+  /**
+   * The platform could not say whether the meeting is private (a calendar or
+   * space lookup failed). Nothing widens on such a look, and a meeting seen
+   * only this way stays with its organizer.
+   */
+  unknownVisibility?: boolean;
+  /** The organizer's email, who sees a meeting of unknown visibility. */
+  organizer?: string;
   /**
    * Only the participants may see it whatever their number: a Slack DM or
    * private channel, or a participant lookup that failed for someone.
@@ -130,7 +139,7 @@ export async function systemWrite<T>(
   return result.value;
 }
 
-async function resolveParticipants(
+export async function resolveParticipants(
   db: Db,
   participants: MeetingArrival["participants"],
 ) {
@@ -205,9 +214,15 @@ function sourceText(meeting: Meeting, sections: string[]) {
     .slice(0, 2_000_000);
 }
 
-function section(document: MeetingDocument) {
-  return `## ${document.kind === "transcript" ? "Transkript" : "Notizen"}\n${document.text.trim()}`;
+function section(document: MeetingDocument & { revised?: boolean }) {
+  return `## ${document.kind === "transcript" ? "Transkript" : "Notizen"}${document.revised ? " (überarbeitet)" : ""}\n${document.text.trim()}`;
 }
+
+/** Shorter texts ("Keine Notizen.") match too easily to merge two meetings. */
+const minMatchLength = 200;
+/** Identifies a document's text, so a revision is read and a copy is not. */
+export const textHash = (text: string) =>
+  createHash("sha256").update(text.trim()).digest("hex").slice(0, 32);
 
 /**
  * The single entry point for every meeting platform. It records the meeting
@@ -219,205 +234,289 @@ export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
   // The Meetings area is off: automatic intake pauses, nothing is stored.
   if (!(await isAreaOn(env.db, "meetings"))) return undefined;
   const participants = await resolveParticipants(env.db, arrival.participants);
-  return systemWrite(env, "meeting.receive", async (ctx) => {
-    if (arrival.connection !== undefined) {
-      // Holds off a disconnect until this arrival is written, and drops an
-      // arrival read before one.
-      const [connection] = await ctx.db
-        .select()
-        .from(s.meetingConnection)
-        .where(eq(s.meetingConnection.provider, arrival.provider))
-        .for("share");
-      if (
-        !connection?.enabled ||
-        String(connection.config.connectedAt ?? "") !== arrival.connection
-      )
-        return undefined;
-    }
-    const settings = await meetingSettings(ctx.db);
-    const [existing] = await ctx.db
+  return systemWrite(env, "meeting.receive", (ctx) =>
+    arriveIn(ctx, arrival, participants),
+  );
+}
+
+/** receiveMeeting's write, also used by meeting.add inside its own transaction. */
+export async function arriveIn(
+  ctx: RunContext,
+  arrival: MeetingArrival,
+  participants: Awaited<ReturnType<typeof resolveParticipants>>,
+) {
+  if (arrival.connection !== undefined) {
+    // Holds off a disconnect until this arrival is written, and drops an
+    // arrival read before one.
+    const [connection] = await ctx.db
       .select()
-      .from(s.meeting)
-      .where(
-        and(
-          eq(s.meeting.provider, arrival.provider),
-          eq(s.meeting.externalId, arrival.externalId),
-        ),
-      )
-      .for("update");
-    // A deleted meeting stays deleted: its tombstone blocks a re-import.
-    if (existing?.meta.deletedAt) return existing;
-    // The same document reached through another door (a channel huddle's
-    // canvas shared again in a DM) belongs to the meeting that read it.
-    const names = arrival.documents.map((document) => document.name);
-    const others = names.length
+      .from(s.meetingConnection)
+      .where(eq(s.meetingConnection.provider, arrival.provider))
+      .for("share");
+    if (
+      !connection?.enabled ||
+      String(connection.config.connectedAt ?? "") !== arrival.connection
+    )
+      return undefined;
+  }
+  const settings = await meetingSettings(ctx.db);
+  const [existing] = await ctx.db
+    .select()
+    .from(s.meeting)
+    .where(
+      and(
+        eq(s.meeting.provider, arrival.provider),
+        eq(s.meeting.externalId, arrival.externalId),
+      ),
+    )
+    .for("update");
+  // A deleted meeting stays deleted: its tombstone blocks a re-import.
+  if (existing?.meta.deletedAt) return existing;
+  const hashes = new Map(
+    arrival.documents
+      .filter((document) => document.text.trim())
+      .map((document) => [document.name, textHash(document.text)]),
+  );
+  // Across platforms only a long identical text counts as the same meeting.
+  const matchable = new Set(
+    arrival.documents
+      .filter((document) => document.text.trim().length >= minMatchLength)
+      .map((document) => hashes.get(document.name)),
+  );
+  // The same document reached through another door (a channel huddle's
+  // canvas shared again in a DM) belongs to the meeting that read it: the
+  // same platform name, or exactly the same text from any platform. Two
+  // cards for one meeting are the smaller harm than one card for two, so
+  // nothing looser than identical text merges across platforms.
+  const names = arrival.documents.map((document) => document.name);
+  // A pasted meeting is always its own: its author may not see the other.
+  const others =
+    arrival.provider !== "upload" && (names.length || matchable.size)
       ? await ctx.db
           .select()
           .from(s.meeting)
           .where(
             and(
-              eq(s.meeting.provider, arrival.provider),
-              sql`${s.meeting.documents} ?| array[${sql.join(
-                names.map((name) => sql`${name}`),
-                sql`, `,
-              )}]::text[]`,
+              or(
+                names.length
+                  ? and(
+                      eq(s.meeting.provider, arrival.provider),
+                      sql`${s.meeting.documents} ?| array[${sql.join(
+                        names.map((name) => sql`${name}`),
+                        sql`, `,
+                      )}]::text[]`,
+                    )
+                  : undefined,
+                matchable.size
+                  ? and(
+                      ne(s.meeting.provider, arrival.provider),
+                      sql`exists (select 1 from jsonb_each(${s.meeting.documents}) d where d.value->>'hash' in (${sql.join(
+                        [...matchable].map((hash) => sql`${hash}`),
+                        sql`, `,
+                      )}))`,
+                    )
+                  : undefined,
+              ),
               existing ? ne(s.meeting.id, existing.id) : undefined,
             ),
           )
       : [];
-    const taken = new Set(
-      names.filter((name) => others.some((other) => other.documents[name])),
+  const hashTaken = (other: Meeting, name: string) =>
+    other.provider !== arrival.provider &&
+    matchable.has(hashes.get(name)) &&
+    Object.values(other.documents).some(
+      (document) => document.hash && document.hash === hashes.get(name),
     );
-    if (!existing && others[0] && names.every((name) => taken.has(name)))
-      return others[0];
+  const taken = new Set(
+    names.filter((name) =>
+      others.some(
+        (other) =>
+          (other.provider === arrival.provider && other.documents[name]) ||
+          hashTaken(other, name),
+      ),
+    ),
+  );
+  if (!existing && others[0] && names.every((name) => taken.has(name)))
+    return others[0];
 
-    let seriesId = existing?.seriesId ?? null;
-    if (arrival.series && !seriesId) {
-      const [series] = await ctx.db
-        .select()
-        .from(s.meetingSeries)
-        .where(
-          and(
-            eq(s.meetingSeries.provider, arrival.provider),
-            eq(s.meetingSeries.key, arrival.series.key),
-          ),
-        );
-      seriesId = (
-        series ??
-        (await ctx.audit.insert("meeting_series", {
-          provider: arrival.provider,
-          key: arrival.series.key,
-          title: arrival.series.title.slice(0, 200),
-        }))
-      ).id;
-    }
-    const people = participants.length
-      ? participants
-      : (existing?.participants ?? []);
-    const internal = people.filter((person) => !person.external);
-    const external = people.some((person) => person.external);
-    const values = {
-      title: arrival.title.slice(0, 200),
-      startedAt: arrival.startedAt,
-      endedAt: arrival.endedAt ?? existing?.endedAt ?? null,
-      participants: people,
-      external,
-      private: !!arrival.private,
-      restricted:
-        !!arrival.restricted ||
-        !!arrival.private ||
-        (people.length === 2 && internal.length === 2),
-      pending: arrival.pending,
-      seriesId,
-      meta: { ...existing?.meta, ...arrival.meta },
-    };
-    // A sync that only looks again changes nothing and writes no history.
-    const unchanged =
-      existing &&
-      Object.entries(values).every(([key, value]) =>
-        same(value, existing[key as keyof Meeting]),
+  let seriesId = existing?.seriesId ?? null;
+  if (arrival.series && !seriesId) {
+    const [series] = await ctx.db
+      .select()
+      .from(s.meetingSeries)
+      .where(
+        and(
+          eq(s.meetingSeries.provider, arrival.provider),
+          eq(s.meetingSeries.key, arrival.series.key),
+        ),
       );
-    let meeting = existing
-      ? unchanged
-        ? existing
-        : await saveMeeting(ctx, existing, values)
-      : await saveMeeting(ctx, undefined, {
-          provider: arrival.provider,
-          externalId: arrival.externalId,
-          ...values,
-        });
-    const fresh = arrival.documents.filter(
-      (document) =>
-        document.text.trim() &&
-        !meeting.documents[document.name] &&
-        !taken.has(document.name),
+    seriesId = (
+      series ??
+      (await ctx.audit.insert("meeting_series", {
+        provider: arrival.provider,
+        key: arrival.series.key,
+        title: arrival.series.title.slice(0, 200),
+      }))
+    ).id;
+  }
+  const people = participants.length
+    ? participants
+    : (existing?.participants ?? []);
+  const internal = people.filter((person) => !person.external);
+  const external = people.some((person) => person.external);
+  // An incomplete look keeps what an earlier complete look found, and never
+  // widens: a meeting first seen this way stays with its organizer.
+  const unknown = !!arrival.unknownVisibility;
+  const isPrivate = unknown ? (existing?.private ?? false) : !!arrival.private;
+  const restricted =
+    !!arrival.restricted ||
+    isPrivate ||
+    (people.length === 2 && internal.length === 2) ||
+    (unknown && (existing?.restricted ?? true));
+  const meta: Record<string, unknown> = { ...existing?.meta, ...arrival.meta };
+  if (unknown && (!existing || existing.meta.visibility === "unknown")) {
+    meta.visibility = "unknown";
+    const [organizer] = arrival.organizer
+      ? await ctx.db
+          .select({ id: s.actor.id })
+          .from(s.actor)
+          .leftJoin(s.user, eq(s.user.id, s.actor.userId))
+          .where(
+            and(
+              eq(s.actor.kind, "human"),
+              isNull(s.actor.disabledAt),
+              sql`lower(coalesce(${s.user.email}, ${s.actor.inviteEmail})) = ${arrival.organizer.toLowerCase()}`,
+            ),
+          )
+      : [];
+    if (organizer) meta.organizerId = organizer.id;
+    else delete meta.organizerId;
+  } else {
+    delete meta.visibility;
+    delete meta.organizerId;
+  }
+  const values = {
+    title: arrival.title.slice(0, 200),
+    startedAt: arrival.startedAt,
+    endedAt: arrival.endedAt ?? existing?.endedAt ?? null,
+    participants: people,
+    external,
+    private: isPrivate,
+    restricted,
+    pending: arrival.pending,
+    seriesId,
+    meta,
+  };
+  // A sync that only looks again changes nothing and writes no history.
+  const unchanged =
+    existing &&
+    Object.entries(values).every(([key, value]) =>
+      same(value, existing[key as keyof Meeting]),
     );
-    if (!fresh.length) {
-      // Ended without any transcript or notes: nothing to read, ever.
-      const ended = meeting.endedAt
-        ? ctx.now.getTime() - Date.parse(meeting.endedAt)
-        : 0;
-      if (
-        !meeting.sourceId &&
-        meeting.pending === 0 &&
-        meeting.state === "waiting" &&
-        ended > 2 * settleMinutes * 60_000
-      )
-        meeting = await saveMeeting(ctx, meeting, { state: "empty" });
-      return meeting;
-    }
-
-    const rule = meeting.private
-      ? settings.privateRule
-      : meeting.external
-        ? settings.externalRule
-        : "process";
-    const documents = { ...meeting.documents };
-    for (const document of fresh)
-      documents[document.name] = {
-        kind: document.kind,
-        at: ctx.now.toISOString(),
-      };
-    if (rule === "skip" || meeting.state === "skipped") {
-      // Nothing of a skipped meeting is kept but the fact that it happened.
-      return saveMeeting(ctx, meeting, {
-        documents,
-        state: "skipped",
-        arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
+  let meeting = existing
+    ? unchanged
+      ? existing
+      : await saveMeeting(ctx, existing, values)
+    : await saveMeeting(ctx, undefined, {
+        provider: arrival.provider,
+        externalId: arrival.externalId,
+        ...values,
       });
-    }
-    const sections = [
-      ...fresh.filter((document) => document.kind === "transcript"),
-      ...fresh.filter((document) => document.kind === "notes"),
-    ].map(section);
-    let source = meeting.sourceId
-      ? (
-          await ctx.db
-            .select()
-            .from(s.source)
-            .where(eq(s.source.id, meeting.sourceId))
-        )[0]
-      : undefined;
-    if (source)
-      source = await ctx.audit.update("source", source, {
-        text: `${source.text}\n\n${sections.join("\n\n")}`.slice(0, 2_000_000),
-      });
-    else
-      source = await ctx.audit.insert("source", {
-        kind: "transcript",
-        title: meeting.title,
-        text: sourceText(meeting, sections),
-        occurredAt: meeting.startedAt,
-        projectId: meeting.projectId,
-        status: "held",
-        meta: { meetingId: meeting.id, meetingDate: meeting.startedAt },
-        createdBy: ctx.actor.id,
-      });
-    const asking = rule === "ask" && !meeting.meta.approvedBy;
-    meeting = await saveMeeting(ctx, meeting, {
-      documents,
-      sourceId: source.id,
-      arrivedAt: ctx.now.toISOString(),
-      state: asking
-        ? "asking"
-        : meeting.state === "ready" || meeting.state === "agent"
-          ? meeting.state
-          : "waiting",
-    });
-    if (asking) {
-      await askFirst(ctx, meeting);
-      return meeting;
-    }
-    // A late document re-runs the extraction over the whole meeting; the
-    // finished meeting's tasks are matched, so nothing is created twice.
-    if (
-      meeting.state === "ready" ||
-      meeting.state === "agent" ||
-      (meeting.pending === 0 && meeting.endedAt)
-    )
-      return startMeeting(ctx, meeting, source);
-    return meeting;
+  const fresh = arrival.documents.flatMap((document) => {
+    const hash = hashes.get(document.name);
+    const known = meeting.documents[document.name];
+    if (!hash || taken.has(document.name)) return [];
+    if (!known) return [{ ...document, hash, revised: false }];
+    // Read before hashes were kept: taken as read, never as a revision.
+    if (!known.hash || known.hash === hash) return [];
+    return [{ ...document, hash, revised: true }];
   });
+  if (!fresh.length) {
+    // Ended without any transcript or notes: nothing to read, ever.
+    const ended = meeting.endedAt
+      ? ctx.now.getTime() - Date.parse(meeting.endedAt)
+      : 0;
+    if (
+      !meeting.sourceId &&
+      meeting.pending === 0 &&
+      meeting.state === "waiting" &&
+      ended > 2 * settleMinutes * 60_000
+    )
+      meeting = await saveMeeting(ctx, meeting, { state: "empty" });
+    return meeting;
+  }
+
+  const rule = meeting.private
+    ? settings.privateRule
+    : meeting.external
+      ? settings.externalRule
+      : "process";
+  const documents = { ...meeting.documents };
+  for (const document of fresh)
+    documents[document.name] = {
+      kind: document.kind,
+      at: ctx.now.toISOString(),
+      hash: document.hash,
+    };
+  if (rule === "skip" || meeting.state === "skipped") {
+    // Nothing of a skipped meeting is kept but the fact that it happened.
+    return saveMeeting(ctx, meeting, {
+      documents,
+      state: "skipped",
+      arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
+    });
+  }
+  const sections = [
+    ...fresh.filter((document) => document.kind === "transcript"),
+    ...fresh.filter((document) => document.kind === "notes"),
+  ].map(section);
+  let source = meeting.sourceId
+    ? (
+        await ctx.db
+          .select()
+          .from(s.source)
+          .where(eq(s.source.id, meeting.sourceId))
+      )[0]
+    : undefined;
+  if (source)
+    source = await ctx.audit.update("source", source, {
+      text: `${source.text}\n\n${sections.join("\n\n")}`.slice(0, 2_000_000),
+    });
+  else
+    source = await ctx.audit.insert("source", {
+      kind: "transcript",
+      title: meeting.title,
+      text: sourceText(meeting, sections),
+      occurredAt: meeting.startedAt,
+      projectId: meeting.projectId,
+      status: "held",
+      meta: { meetingId: meeting.id, meetingDate: meeting.startedAt },
+      createdBy: ctx.actor.id,
+    });
+  const asking = rule === "ask" && !meeting.meta.approvedBy;
+  meeting = await saveMeeting(ctx, meeting, {
+    documents,
+    sourceId: source.id,
+    arrivedAt: ctx.now.toISOString(),
+    state: asking
+      ? "asking"
+      : meeting.state === "ready" || meeting.state === "agent"
+        ? meeting.state
+        : "waiting",
+  });
+  if (asking) {
+    await askFirst(ctx, meeting);
+    return meeting;
+  }
+  // A late document re-runs the extraction over the whole meeting; the
+  // finished meeting's tasks are matched, so nothing is created twice.
+  if (
+    meeting.state === "ready" ||
+    meeting.state === "agent" ||
+    (meeting.pending === 0 && meeting.endedAt)
+  )
+    return startMeeting(ctx, meeting, source);
+  return meeting;
 }
 
 async function askFirst(ctx: RunContext, meeting: Meeting) {

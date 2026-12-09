@@ -64,6 +64,7 @@ export async function syncGoogle(env: MeetingEnv) {
   const google = await googleConnection(env);
   if (!google) return { meetings: 0 };
   const { connection, api, admin } = google;
+  const generation = String(connection.config.connectedAt ?? "");
   const domain = admin.split("@")[1]?.toLowerCase();
   let problem: string | null = null;
   let meetings = 0;
@@ -81,7 +82,6 @@ export async function syncGoogle(env: MeetingEnv) {
           externalId: s.meeting.externalId,
           state: s.meeting.state,
           pending: s.meeting.pending,
-          documents: s.meeting.documents,
         })
         .from(s.meeting)
         .where(
@@ -94,6 +94,7 @@ export async function syncGoogle(env: MeetingEnv) {
           ),
         );
       let calendar: CalendarEvent[] | undefined;
+      let calendarFailed = false;
       for (const record of records) {
         if (!record.endTime) continue;
         const previous = known.find((row) => row.externalId === record.name);
@@ -107,10 +108,14 @@ export async function syncGoogle(env: MeetingEnv) {
             recheckHours * 3_600_000
         )
           continue;
-        const read = new Set(Object.keys(previous?.documents ?? {}));
         try {
+          // A failed lookup is not "not private": it is unknown.
+          let codeFailed = false;
           const [code, people, transcripts, notes] = await Promise.all([
-            api.meetingCode(user.email, record.space).catch(() => undefined),
+            api.meetingCode(user.email, record.space).catch(() => {
+              codeFailed = true;
+              return undefined;
+            }),
             api.participants(user.email, record.name),
             api.transcripts(user.email, record.name),
             api.smartNotes(user.email, record.name).catch(() => []),
@@ -123,7 +128,10 @@ export async function syncGoogle(env: MeetingEnv) {
               ).toISOString(),
               env.now.toISOString(),
             )
-            .catch(() => []);
+            .catch(() => {
+              calendarFailed = true;
+              return [];
+            });
           const event = calendar.find(
             (item) => code && item.conferenceData?.conferenceId === code,
           );
@@ -137,7 +145,6 @@ export async function syncGoogle(env: MeetingEnv) {
               pending++;
               continue;
             }
-            if (read.has(transcript.name)) continue;
             const entries = await api.entries(user.email, transcript.name);
             documents.push({
               name: transcript.name,
@@ -156,8 +163,9 @@ export async function syncGoogle(env: MeetingEnv) {
               pending++;
               continue;
             }
-            if (read.has(note.name) || !note.docsDestination?.document)
-              continue;
+            // Read again while the meeting is looked at: a revised document
+            // (same name, other text) is read once more.
+            if (!note.docsDestination?.document) continue;
             documents.push({
               name: note.name,
               kind: "notes",
@@ -208,10 +216,12 @@ export async function syncGoogle(env: MeetingEnv) {
             private:
               event?.visibility === "private" ||
               event?.visibility === "confidential",
+            unknownVisibility: codeFailed || calendarFailed,
+            organizer: user.email,
             documents,
             pending,
             meta: { organizer: user.email },
-            connection: String(connection.config.connectedAt ?? ""),
+            connection: generation,
           };
           await receiveMeeting(env, arrival);
           meetings++;
@@ -225,16 +235,36 @@ export async function syncGoogle(env: MeetingEnv) {
         }
       }
     }
-    await syncCalendars(env, api, users);
+    await syncCalendars(env, api, users, connection.id, generation);
   } catch (error) {
     problem = googleProblem(error);
     console.warn("Zack Google sync failed.", problem);
   }
+  // Only the connection this sync read with: a replacement keeps its own state.
   await env.db
     .update(s.meetingConnection)
     .set({ problem, checkedAt: env.now.toISOString() })
-    .where(eq(s.meetingConnection.id, connection.id));
+    .where(current(connection.id, generation));
   return { meetings, problem };
+}
+
+/** The connection is still the one a sync started with (not disconnected or replaced). */
+const current = (id: string, generation: string) =>
+  and(
+    eq(s.meetingConnection.id, id),
+    eq(s.meetingConnection.enabled, true),
+    sql`coalesce(${s.meetingConnection.config}->>'connectedAt', '') = ${generation}`,
+  );
+async function stillConnected(
+  env: Pick<MeetingEnv, "db">,
+  id: string,
+  generation: string,
+) {
+  const [row] = await env.db
+    .select({ id: s.meetingConnection.id })
+    .from(s.meetingConnection)
+    .where(current(id, generation));
+  return !!row;
 }
 
 /** Upcoming meetings of people who use Zack, for briefings and auto-notes. */
@@ -242,6 +272,8 @@ async function syncCalendars(
   env: MeetingEnv,
   api: GoogleApi,
   users: { email: string }[],
+  connectionId: string,
+  generation: string,
 ) {
   const actors = await env.db
     .select({
@@ -260,6 +292,8 @@ async function syncCalendars(
       const startsAt = event.start?.dateTime;
       const code = event.conferenceData?.conferenceId;
       if (!startsAt || event.status === "cancelled" || !code) continue;
+      // Disconnected meanwhile: nothing more is written or changed at Google.
+      if (!(await stillConnected(env, connectionId, generation))) return;
       const values = {
         title: (event.summary ?? "Meeting").slice(0, 200),
         startsAt,
@@ -282,7 +316,11 @@ async function syncCalendars(
         .returning();
       // Transcript and Gemini notes on by default for the organizer's space,
       // also for recurring meetings created before the admin setting.
-      if (row.organizer && !row.prepared) {
+      if (
+        row.organizer &&
+        !row.prepared &&
+        (await stillConnected(env, connectionId, generation))
+      ) {
         await api.prepareSpace(user.email, code).catch(() => undefined);
         await env.db
           .update(s.calendarEvent)
