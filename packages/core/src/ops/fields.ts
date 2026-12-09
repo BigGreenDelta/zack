@@ -1,7 +1,7 @@
 import { and, eq, isNull, like, type SQLWrapper, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { forbidden, found, validation } from "../errors.ts";
+import { forbidden, found, OpError, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
@@ -184,7 +184,20 @@ export async function getProject(ctx: OpContext, slug: string) {
     .select()
     .from(s.project)
     .where(eq(s.project.slug, slug));
-  return found(row, "Project");
+  if (row) return row;
+  // A wiki page's slug is no project: name the open ones to choose from.
+  const open = await ctx.db
+    .select({ slug: s.project.slug })
+    .from(s.project)
+    .where(isNull(s.project.archivedAt))
+    .orderBy(s.project.sort, s.project.slug)
+    .limit(10);
+  throw new OpError(
+    "not_found",
+    open.length
+      ? `Project not found. Open projects: ${open.map((p) => p.slug).join(", ")}.`
+      : "Project not found. There are no open projects; leave project out.",
+  );
 }
 export async function getActor(ctx: OpContext, handle: string, active = true) {
   const [row] = await ctx.db

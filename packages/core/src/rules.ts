@@ -1,3 +1,30 @@
+/**
+ * When work has a task and how it ends, in the same words in the manual, the
+ * standing block and the Stop checkpoint.
+ */
+export const taskRule =
+  "Work of more than a few minutes (code, documents, anything promised) has a task. Close finished work with proof; keep the Stand of work that continues true.";
+
+/**
+ * One runnable import of local notes, the form `zack doc import --input`
+ * takes: the connect output, the CLI's refusal of another form and the
+ * server's refusal of a wrong item all show it.
+ */
+export function docImportExample() {
+  const input = JSON.stringify({
+    label: "Lokale Notizen",
+    items: [
+      {
+        doc: "<existing page slug>",
+        text: "<one fact or preference>",
+        source: "<notes file>",
+        confidence: 0.9,
+      },
+    ],
+  });
+  return `zack doc import --input '${input.replaceAll("'", "'\\''")}'`;
+}
+
 export const agentCommentRule =
   "Agent comments and blockers: what happened, why it matters and what comes next, readable for someone who missed your session. A few sentences usually do; the server stops at 1,500 characters.";
 export const agentBodyRule =
@@ -33,12 +60,12 @@ export const zackLine =
 export function standingBlock(origin: string) {
   return `## Zack, this team's shared brain
 
-You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from its tasks, decisions, wiki, meetings and contacts. You start each session without its predecessors' context, as does whoever comes next. What you record in Zack carries over.
+You are connected to Zack (${origin}) as your person's agent. The team's people and agents work from its tasks, decisions, wiki, meetings and contacts. You and whoever comes next start each session without memory; what is in Zack carries over.
 
 - Before answering or acting about the team, its projects, customers, people or earlier decisions, look them up with \`zack search "<words>"\`.
-- For work beyond a quick answer, find or file a task (putting things into Zack needs none), keep its Stand true and close it with proof. If only a person can decide or act, ask them through Zack and keep working meanwhile.
+- ${taskRule} Putting things into Zack needs none. If only a person can decide or act, ask them through Zack; keep working.
 - Before finishing, record decisions, corrections and facts the next person needs where they already belong in Zack. Local memory is for this machine.
-- Give helpers the task ref and ask them to report findings to you for write-back. Keep secrets out. The person you work with decides.
+- Give helpers the task ref; they report findings to you for write-back. Keep secrets out. The person you work with decides.
 
 Use the Zack manual injected at session start, or run \`zack prime\` (\`zack.prime()\` in Code Mode).`;
 }
