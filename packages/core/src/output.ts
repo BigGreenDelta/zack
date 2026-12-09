@@ -265,6 +265,13 @@ export function formatResult(
       )
       .join("\n");
   if (isRecord(data)) {
+    if (
+      (name === "key.request" || name === "key.status") &&
+      typeof data.summary === "string"
+    )
+      return `Request ${data.id}. ${data.summary}`;
+    const key = keyText(name, data);
+    if (key !== undefined) return key;
     if (name === "request.list") {
       const rows = recordRows(data.requests);
       return [
@@ -566,4 +573,28 @@ export function formatResult(
     }
   }
   return render(data, compact);
+}
+
+/** What a person running zack keys … should read: the outcome and the next step. */
+function keyText(name: string, data: Record<string, unknown>) {
+  const names = (value: unknown) =>
+    Array.isArray(value) && value.length ? value.join(", ") : "";
+  const rotate = names(data.rotate);
+  const provider = rotate
+    ? ` Change ${rotate} at the provider${typeof data.rotationUrl === "string" ? ` (${data.rotationUrl})` : ""}: a value that was read keeps working until then.`
+    : " Nothing was fetched, so nothing needs changing.";
+  if (name === "key.end") return `Grant ended.${provider}`;
+  if (name === "key.revoke") {
+    const left = recordRows(data.remainingAccess)
+      .filter((row) => Array.isArray(row.via) && row.via.length)
+      .map((row) => `@${row.person} still has access as ${names(row.via)}`);
+    return `Access removed.${left.length ? ` ${left.join("; ")}.` : ""}${provider}`;
+  }
+  if (name === "key.restore" && typeof data.restoredFrom === "number")
+    return `${data.name}: version ${data.restoredFrom} is current again, saved as version ${data.version}. Programs get it from their next start.`;
+  if (name === "key.erase")
+    return `Erased ${data.erased} and its ${data.versions} stored version${data.versions === 1 ? "" : "s"}. Change it at the provider if anyone read it.`;
+  if (name === "key.move")
+    return `Moved ${data.name} to ${data.bundle}. Open grants on both bundles ended.`;
+  return undefined;
 }

@@ -95,6 +95,7 @@ const Entry = memo(function Entry({
   // by one instead). No button that can only fail.
   const canRevert =
     !reverted &&
+    event.undoable !== false &&
     (event.entity !== "workspace_area" || me.role === "owner") &&
     event.op !== "actor.provision" &&
     event.entity !== "push_subscription" &&
@@ -286,6 +287,8 @@ export function HistoryFeed(filters: HistoryFilters) {
     fetchNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery(historyQuery(filters));
+  const me = useMe();
+  const person = me.kind === "human" ? me.id : (me.ownerId ?? undefined);
   const actors = useActors();
   const { byId: projects } = useProjects();
   const tasks = useTaskIndex();
@@ -305,7 +308,21 @@ export function HistoryFeed(filters: HistoryFilters) {
   const [reverting, setReverting] = useState<HistoryEvent | null>(null);
   const [now] = useState(() => new Date());
 
-  const events = useMemo(() => data?.pages.flat() ?? [], [data]);
+  const events = useMemo(() => {
+    const all = data?.pages.flat() ?? [];
+    // A successful reveal or fetch records its attempt too; show the outcome once.
+    return all.filter(
+      (event, index) =>
+        event.keys?.action !== "attempt" ||
+        !all
+          .slice(Math.max(0, index - 3), index)
+          .some(
+            (newer) =>
+              newer.actorId === event.actorId &&
+              (newer.op === "key.fetch" || newer.op === "key.reveal"),
+          ),
+    );
+  }, [data]);
   const lookup = useMemo<Lookup>(() => {
     const byId = new Map(events.map((e) => [e.id, e]));
     return {
@@ -314,8 +331,9 @@ export function HistoryFeed(filters: HistoryFilters) {
       actor: (id) => (typeof id === "string" ? actors.byId.get(id) : undefined),
       idea: (id) => (typeof id === "string" ? ideas.get(id) : undefined),
       event: (id) => byId.get(id),
+      me: person,
     };
-  }, [events, tasks, projects, actors, ideas]);
+  }, [events, tasks, projects, actors, ideas, person]);
   const days = useMemo(() => {
     const groups = new Map<string, HistoryEvent[]>();
     for (const event of events) {

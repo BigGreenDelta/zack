@@ -42,7 +42,7 @@ beforeAll(async () => {
     Object.fromEntries(
       areaIds.map((id) => [
         id,
-        !["privat", "meetings", "hub", "profile"].includes(id),
+        !["privat", "meetings", "hub", "profile", "keys"].includes(id),
       ]),
     ),
   );

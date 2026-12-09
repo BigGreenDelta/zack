@@ -1,5 +1,5 @@
 import { eq, type SQLWrapper, sql } from "drizzle-orm";
-import { event, request, task } from "../db/schema.ts";
+import { event, keyBundle, request, task } from "../db/schema.ts";
 import { conflict, forbidden } from "../errors.ts";
 import type { OpContext } from "./define.ts";
 
@@ -92,6 +92,12 @@ export function visibleRequestEvent(
   ctx: OpContext,
   changes: SQLWrapper = event.changes,
 ) {
+  // A personal bundle is its person's (key-bundles.ts visibleBundle): its
+  // changes, and its stored versions, are nobody else's history.
+  const person =
+    (ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId) ?? "";
+  const othersPersonal = (name: SQLWrapper, owner: SQLWrapper) =>
+    sql`((${name}) = ('personal-' || (${owner})) and (${owner}) <> ${person})`;
   return sql<boolean>`not exists (
       select 1
       from jsonb_array_elements(${changes}) as change
@@ -110,12 +116,30 @@ export function visibleRequestEvent(
             and (${request.id} is null or ${requestParticipant(ctx)})
             and ${requestTaskVisibility(ctx, sql`coalesce(${request.taskId}, (row->>'taskId')::uuid)`)})
         )
+        when 'key_lease' then not coalesce((
+          ${ctx.actor.id} in (row->>'requesterId', row->>'personId') or
+          ((row->>'vouched')::boolean and exists (
+            select 1 from ${keyBundle} where ${keyBundle.id}::text = row->>'bundleId'
+            and ${keyBundle.ownerId} = ${ctx.actor.id}
+          ))
+        ),false)
+        when 'key_access' then not coalesce((
+          row->>'actorId' = ${ctx.actor.id} or exists (
+            select 1 from ${keyBundle} where ${keyBundle.id}::text = row->>'bundleId'
+            and ${keyBundle.ownerId} = ${ctx.actor.id}
+          )
+        ),false)
+        when 'key_bundle' then coalesce(${othersPersonal(sql`row->>'name'`, sql`row->>'ownerId'`)}, false)
+        when 'key_version' then exists (
+          select 1 from ${keyBundle} where ${keyBundle.id}::text = row->>'bundleId'
+          and ${othersPersonal(keyBundle.name, sql`${keyBundle.ownerId}::text`)}
+        )
         when 'request_secret' then row->>'requestId' is not null and not (
           ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
         )
-        when 'inbox_item' then coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
+        when 'inbox_item' then (coalesce(change->'after'->>'requestId', change->'before'->>'requestId') is not null and not (
           ${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, request.taskId)}
-        )
+        )) or (row->>'kind' = 'key_ended' and row->>'actorId' <> ${person})
         else false
       end
     )`;

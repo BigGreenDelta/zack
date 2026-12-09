@@ -23,7 +23,7 @@ pub fn view(state: &State, look: Look) -> El {
     let cards = state.model.inbox();
     let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
     let has_review = review.is_some();
-    let waiting = cards.len() + usize::from(has_review);
+    let waiting = cards.len() + usize::from(has_review) + super::time::inbox_time_weeks(state);
     let mut squares = row().gap(4.0).pb(6.0);
     for index in 0..waiting.min(12) {
         squares = squares.child(
@@ -78,6 +78,7 @@ pub fn view(state: &State, look: Look) -> El {
         };
         column = column.child(row().px(16.0).pb(8.0).child(label(notice, META, text_2())));
     }
+    column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
         if (has_review || newer > 0) && state.flight.is_none() && state.undo.is_none() {
             return wrap(column);

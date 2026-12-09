@@ -132,6 +132,8 @@ const guideAreas: Record<string, Area> = {
   slack: "slack",
   runner: "runner",
   "skill/runner": "runner",
+  keys: "keys",
+  "skill/keys": "keys",
   "skills/zack-idea": "ideas",
 };
 

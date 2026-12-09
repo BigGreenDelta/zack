@@ -28,6 +28,7 @@ function setOpen(next: boolean) {
 }
 /** Opens the settings dialog from anywhere (rail, palette). */
 export const openSettings = () => setOpen(true);
+export const closeSettings = () => setOpen(false);
 
 function useOpen() {
   return useSyncExternalStore(
@@ -64,7 +65,7 @@ function OwnerAreas() {
   const me = useMe();
   return me.kind === "human" && me.role === "owner" ? (
     <div className="px-6 pt-5">
-      <Areas />
+      <Areas onNavigate={closeSettings} />
     </div>
   ) : null;
 }

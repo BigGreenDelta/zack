@@ -132,7 +132,8 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
                     .child(label(format!("{open} offen"), META_STRONG, text_1()))
                     .child(label(format!("· {backlog} im Backlog"), META, text_2())),
             )),
-    );
+    )
+    .children(super::time::person_timer(state, &person.handle));
     let group = |title: &str, color: Color, list: Vec<&Task>, limit: usize, card: El| -> El {
         if list.is_empty() {
             return card;

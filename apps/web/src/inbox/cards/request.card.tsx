@@ -10,6 +10,7 @@ import { taskId } from "../../tasks/model";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
+import { keyReviewCard } from "../KeyReview";
 import type { InboxItem } from "../model";
 import { TaskDetail } from "../TaskDetail";
 import { useSelection } from "../useSelection";
@@ -41,7 +42,7 @@ const text = {
     placeholder: "Was soll sich ändern?",
   },
   reply: { label: "Senden", placeholder: "Etwas anderes …" },
-  secret: { label: "Zugangsdaten übergeben", placeholder: "Zugangsdaten" },
+  secret: { label: "Zugangsdaten übergeben", placeholder: "Wert einfügen" },
   done: "Erledigt",
   seen: "Gesehen",
   once: ["Einmal erlauben", undefined],
@@ -220,6 +221,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const navigate = useNavigate();
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
+  // Unticked keys per key request; every key starts ticked.
+  const [unticked, setUnticked] = useState<Record<string, string[]>>({});
 
   const rows = items.filter((item) => item.requestId);
   const open = useQuery({
@@ -394,7 +397,31 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       run: () => answer(row, { reply: label }, label),
     });
 
-    if (kind === "approval") {
+    const review = row.approval?.review;
+    if (kind === "approval" && review?.card && !expired) {
+      const off = unticked[row.id] ?? [];
+      cards.push(
+        keyReviewCard({
+          base,
+          review,
+          card: review.card,
+          me: me.id,
+          values: review.keys.filter((name) => !off.includes(name)),
+          toggle: (name) =>
+            setUnticked({
+              ...unticked,
+              [row.id]: off.includes(name)
+                ? off.filter((n) => n !== name)
+                : [...off, name],
+            }),
+          answer: (input) =>
+            actions.run({
+              name: "request.answer",
+              input: { id: row.id, ...input },
+            }),
+        }),
+      );
+    } else if (kind === "approval") {
       const payload = row.approval?.payload;
       const facts = payload
         ? [

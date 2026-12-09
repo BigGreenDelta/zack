@@ -93,7 +93,8 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
         InboxKind::Suggestion => format!("{who} schlägt eine Änderung vor."),
         InboxKind::Mention => format!("{who} hat dich erwähnt. Nichts wartet auf dich."),
         InboxKind::Request => "Ein Agent hat dich etwas gefragt.".into(),
-        InboxKind::Unknown => return None,
+        // Time items have their own card and Notiert rows (`views::time::inbox_time`).
+        InboxKind::Unknown | InboxKind::TimeSubmitted | InboxKind::TimeRejected | InboxKind::TimeReminder | InboxKind::TimeRunaway | InboxKind::TimeBudget => return None,
     })
 }
 
@@ -111,7 +112,7 @@ pub fn ask_line(item: &InboxItem) -> Option<String> {
             InboxKind::Expiry => "Noch relevant?",
             InboxKind::Suggestion => "Änderung übernehmen?",
             InboxKind::Request => "Die Anfrage wird geladen. Antworten geht, sobald sie da ist.",
-            InboxKind::Mention | InboxKind::Unknown => return None,
+            InboxKind::Mention | InboxKind::Unknown | InboxKind::TimeSubmitted | InboxKind::TimeRejected | InboxKind::TimeReminder | InboxKind::TimeRunaway | InboxKind::TimeBudget => return None,
         }
         .into(),
     )

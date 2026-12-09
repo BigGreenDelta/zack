@@ -22,12 +22,26 @@ export function visibleReference(value: SQLWrapper) {
 }
 
 export function requestArea(row: { approval?: unknown }): Area | undefined {
-  const approval = row.approval as { payload?: { kind?: string } } | undefined;
+  const approval = row.approval as
+    | { resource?: string; payload?: { kind?: string } }
+    | undefined;
+  if (approval?.resource === "key-review" || approval?.resource === "ssh")
+    return "keys";
   return approval?.payload?.kind === runApproval ? "runner" : undefined;
 }
 
-export function coreRequest(approval: SQLWrapper = s.request.approval) {
-  return sql`(${approval}->'payload'->>'kind') is distinct from ${runApproval}`;
+export function visibleRequest(
+  areas: AreaState,
+  approval: SQLWrapper = s.request.approval,
+) {
+  return and(
+    areas.runner
+      ? undefined
+      : sql`(${approval}->'payload'->>'kind') is distinct from ${runApproval}`,
+    areas.keys
+      ? undefined
+      : sql`coalesce(${approval}->>'resource', '') not in ('key-review', 'ssh')`,
+  );
 }
 
 export function suggestionAreas(row: s.Snapshot) {
@@ -96,10 +110,11 @@ export function visibleInboxRecord(
         where ${suggestion.id} = (${field("portfolioSuggestionId")})::uuid
           and not (${visibleSuggestion}))`
       : undefined,
-    areas.runner
+    areas.keys ? undefined : sql`${field("kind")}::text <> 'key_ended'`,
+    areas.runner && areas.keys
       ? undefined
       : sql`not exists (select 1 from ${s.request}
-        where ${s.request.id} = (${field("requestId")})::uuid and not (${coreRequest()}))`,
+        where ${s.request.id} = (${field("requestId")})::uuid and not (${visibleRequest(areas)}))`,
   );
 }
 
@@ -123,6 +138,7 @@ async function inboxAreas(db: Db, row: s.Snapshot) {
     row.ideaId || row.experimentId || row.ideaCommentId
       ? ("ideas" as const)
       : undefined,
+    row.kind === "key_ended" ? ("keys" as const) : undefined,
     request && requestArea(request),
     ...(suggestion ? suggestionAreas(suggestion) : []),
   ];

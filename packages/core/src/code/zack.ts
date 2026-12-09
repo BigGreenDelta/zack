@@ -27,7 +27,12 @@ export function zackProvider(
             throw new OpError("forbidden", "Caller identity changed.");
           remainingTime(deadline);
           return await invokeOpWithEvents(
-            { ...ctx, deadline, readonly: ctx.readonly || dryRun },
+            {
+              ...ctx,
+              via: name.startsWith("key.") ? "mcp" : ctx.via,
+              deadline,
+              readonly: ctx.readonly || dryRun,
+            },
             name,
             input,
           );

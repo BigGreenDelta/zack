@@ -1,0 +1,407 @@
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { z } from "zod";
+import {
+  actor,
+  keyAccess,
+  keyBundle,
+  keyGroup,
+  keyLease,
+} from "../db/schema.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
+import { defineOp, type RunContext } from "./define.ts";
+import { actorRef, getActor, slug } from "./fields.ts";
+import { rotationReminder } from "./key-rotation.ts";
+import { requestLine, requestText } from "./request-text.ts";
+
+type Bundle = typeof keyBundle.$inferSelect;
+
+type Actor = typeof actor.$inferSelect;
+export const personOf = (a: Actor) => (a.kind === "human" ? a.id : a.ownerId);
+export const personalName = (personId: string) => `personal-${personId}`;
+export const isPersonal = (b: Pick<Bundle, "name" | "ownerId">) =>
+  b.name === personalName(b.ownerId);
+/** A personal bundle is its person's: others see neither it nor its names. */
+export const visibleBundle = (ctx: RunContext, b: Bundle) =>
+  !isPersonal(b) || b.ownerId === personOf(ctx.actor);
+
+export async function bundleByName(
+  ctx: RunContext,
+  name: string,
+  owned = false,
+) {
+  const person = personOf(ctx.actor);
+  const wanted = name === "personal" && person ? personalName(person) : name;
+  const row = await ctx.db.query.keyBundle.findFirst({
+    where: eq(keyBundle.name, wanted),
+  });
+  if (!row || !visibleBundle(ctx, row))
+    throw new OpError(
+      "not_found",
+      `Bundle ${name} not found. List bundles with key.list.`,
+    );
+  if (owned && (ctx.actor.kind !== "human" || row.ownerId !== ctx.actor.id))
+    forbidden("Only the human bundle owner can manage access.");
+  return row;
+}
+export const minutes = z.number().int().min(1).max(10080);
+export const storedVariable = z
+  .string()
+  .regex(
+    /^[A-Z][A-Z0-9_]{0,79}$/,
+    "Use uppercase letters, digits and underscores, starting with a letter, like SPEECH_KEY.",
+  );
+export const variable = storedVariable.refine(
+  (v) =>
+    !/^(?:OP_|ZACK_|LD_|DYLD_|NODE_|BUN_|PYTHON|BASH|GIT_|SSH_|NPM_CONFIG_|PERL5OPT$|RUBYOPT$|JAVA_TOOL_OPTIONS$|GLIBC_TUNABLES$|GCONV_PATH$|PROMPT_COMMAND$|PATH$|HOME$|ENV$|SHELL$)/.test(
+      v,
+    ),
+  "This name is reserved for the system (like PATH, HOME or ZACK_…). Choose another name, like SPEECH_KEY.",
+);
+const metadata = {
+  purpose: requestLine(160),
+  variables: z.array(variable).min(1).max(100),
+  machines: z.array(slug).max(100),
+  rotationUrl: z
+    .url({ protocol: /^https$/ })
+    .max(500)
+    .refine((v) => {
+      const u = URL.parse(v);
+      if (!u) return false;
+      return !u.username && !u.password && !u.search && !u.hash;
+    }, "Use a public HTTPS rotation page.")
+    .optional(),
+  aliases: z.record(slug, variable),
+  alwaysAsk: z.boolean(),
+  lowRisk: z.boolean(),
+};
+const create = defineOp({
+  name: "key.create",
+  mcp: "code-only",
+  kind: "write",
+  summary: "Create a bundle with names and public references only.",
+  positional: ["bundle"],
+  input: z.strictObject({
+    bundle: slug,
+    ...metadata,
+    lowRisk: z.boolean().default(false),
+    alwaysAsk: z.boolean().default(false),
+    aliases: metadata.aliases.default({}),
+    machines: metadata.machines.default([]),
+  }),
+  async handler(ctx, { bundle, ...data }) {
+    if (ctx.actor.kind !== "human") forbidden("Only people can own bundles.");
+    requestText(JSON.stringify(data));
+    requestText(bundle);
+    validateAliases(data.aliases, data.variables);
+    return ctx.audit.insert("key_bundle", {
+      ...data,
+      name: bundle,
+      ownerId: ctx.actor.id,
+    });
+  },
+});
+const update = defineOp({
+  name: "key.update",
+  mcp: "code-only",
+  kind: "write",
+  summary: "Update bundle metadata and invalidate pending approvals.",
+  positional: ["bundle"],
+  input: z.strictObject(metadata).partial().extend({ bundle: slug }),
+  async handler(ctx, { bundle, ...data }) {
+    const row = await bundleByName(ctx, bundle, true);
+    if (row.archivedAt) conflict("Bundle is archived.");
+    requestText(JSON.stringify(data));
+    if (
+      data.variables &&
+      row.variables.some((name) => !data.variables?.includes(name))
+    )
+      validation("Erase a removed key with key.erase first.");
+    validateAliases(
+      data.aliases ?? row.aliases,
+      data.variables ?? row.variables,
+    );
+    return ctx.audit.update("key_bundle", row, {
+      ...data,
+      revision: row.revision + 1,
+      rules: data.lowRisk === false || data.variables ? {} : row.rules,
+    });
+  },
+});
+const archive = defineOp({
+  name: "key.archive",
+  mcp: "code-only",
+  kind: "write",
+  summary: "Close a bundle to new grants.",
+  positional: ["bundle"],
+  input: z.strictObject({ bundle: slug }),
+  async handler(ctx, { bundle }) {
+    const row = await bundleByName(ctx, bundle, true);
+    return ctx.audit.update("key_bundle", row, {
+      archivedAt: ctx.now.toISOString(),
+      revision: row.revision + 1,
+      rules: {},
+      standing: [],
+    });
+  },
+});
+const list = defineOp({
+  name: "key.list",
+  kind: "read",
+  summary: "List bundle metadata, owners and standing access.",
+  input: z.strictObject({ archived: z.boolean().default(false) }),
+  async handler(ctx, { archived }) {
+    const rows = await ctx.db
+      .select()
+      .from(keyBundle)
+      .where(archived ? undefined : isNull(keyBundle.archivedAt));
+    const visible = rows.filter((b) => visibleBundle(ctx, b));
+    const people = await ctx.db
+      .select({ id: actor.id, handle: actor.handle })
+      .from(actor)
+      .where(eq(actor.kind, "human"));
+    const groups = await ctx.db.select().from(keyGroup);
+    const handle = (id: string) =>
+      people.find((p) => p.id === id)?.handle ?? "removed person";
+    return visible.map(({ standing, groups: ids, rules: _rules, ...b }) => ({
+      ...b,
+      personal: isPersonal(b),
+      owner: handle(b.ownerId),
+      // Who has standing access, in words; agents still ask every time.
+      access: [
+        ...standing.map(handle),
+        ...b.roles.map((role) => `every ${role}`),
+        ...ids.map(
+          (id) => `group ${groups.find((g) => g.id === id)?.name ?? id}`,
+        ),
+      ],
+    }));
+  },
+});
+function validateAliases(aliases: Record<string, string>, variables: string[]) {
+  if (Object.values(aliases).some((name) => !variables.includes(name)))
+    validation("A service alias must identify a variable in this bundle.");
+}
+type Person = typeof actor.$inferSelect;
+async function grantedGroups(ctx: RunContext, bundle: Bundle) {
+  return bundle.groups.length
+    ? ctx.db.select().from(keyGroup).where(inArray(keyGroup.id, bundle.groups))
+    : [];
+}
+function standingPaths(
+  bundle: Bundle,
+  person: Person,
+  groups: (typeof keyGroup.$inferSelect)[],
+) {
+  if (person.disabledAt || bundle.archivedAt) return [];
+  const paths: string[] = [];
+  if (person.id === bundle.ownerId) paths.push("bundle owner");
+  if (bundle.standing.includes(person.id)) paths.push("person");
+  if (bundle.roles.includes(person.role)) paths.push(`role ${person.role}`);
+  for (const group of groups)
+    if (group.members.includes(person.id)) paths.push(`group ${group.name}`);
+  return paths;
+}
+export async function standing(
+  ctx: RunContext,
+  bundle: Bundle,
+  person: Person,
+) {
+  return (
+    standingPaths(bundle, person, await grantedGroups(ctx, bundle)).length > 0
+  );
+}
+const groups = defineOp({
+  name: "key.groups",
+  mcp: "code-only",
+  kind: "read",
+  summary: "List the named groups used for bundle access.",
+  input: z.strictObject({}),
+  async handler(ctx) {
+    return ctx.db.select().from(keyGroup);
+  },
+});
+const group = defineOp({
+  name: "key.group",
+  mcp: "code-only",
+  kind: "write",
+  summary: "As workspace owner, set the exact people in a named access group.",
+  positional: ["name"],
+  input: z.strictObject({
+    name: requestLine(80),
+    members: z.array(actorRef).max(100),
+  }),
+  async handler(ctx, input) {
+    if (ctx.actor.kind !== "human" || ctx.actor.role !== "owner")
+      forbidden("Only the workspace owner manages groups.");
+    requestText(input.name);
+    const people = await Promise.all(
+      [...new Set(input.members)].map((handle) => getActor(ctx, handle)),
+    );
+    if (people.some((p) => p.kind !== "human"))
+      validation("Groups contain people.");
+    const members = people.map((p) => p.id);
+    const prev = await ctx.db.query.keyGroup.findFirst({
+      where: eq(keyGroup.name, input.name),
+    });
+    return prev
+      ? ctx.audit.update("key_group", prev, { members })
+      : ctx.audit.insert("key_group", { name: input.name, members });
+  },
+});
+const who = z.strictObject({
+  bundle: slug,
+  person: actorRef.optional(),
+  role: z.enum(["member", "owner"]).optional(),
+  group: requestLine(80).optional(),
+});
+async function subject(ctx: RunContext, input: z.output<typeof who>) {
+  if ([input.person, input.role, input.group].filter(Boolean).length !== 1)
+    validation("Choose exactly one person, role or group.");
+  if (input.role)
+    return {
+      field: "roles" as const,
+      value: input.role,
+      people: (
+        await ctx.db
+          .select()
+          .from(actor)
+          .where(and(eq(actor.kind, "human"), eq(actor.role, input.role)))
+      ).map((p) => p.id),
+    };
+  if (input.group) {
+    const g = found(
+      await ctx.db.query.keyGroup.findFirst({
+        where: eq(keyGroup.name, input.group),
+      }),
+      "Group",
+    );
+    return { field: "groups" as const, value: g.id, people: g.members };
+  }
+  const p = await getActor(ctx, input.person ?? "", false);
+  if (p.kind !== "human") validation("Choose a person.");
+  return { field: "standing" as const, value: p.id, people: [p.id] };
+}
+const grant = defineOp({
+  name: "key.grant",
+  mcp: "code-only",
+  kind: "write",
+  summary: "Grant standing access to a person, role or group.",
+  positional: ["bundle", "person"],
+  input: who,
+  async handler(ctx, input) {
+    const bundle = await bundleByName(ctx, input.bundle, true);
+    if (bundle.archivedAt) conflict("Bundle is archived.");
+    const { field, value } = await subject(ctx, input);
+    return ctx.audit.update("key_bundle", bundle, {
+      [field]: [...new Set([...bundle[field], value])],
+    });
+  },
+});
+const rule = defineOp({
+  name: "key.rule",
+  mcp: "code-only",
+  kind: "write",
+  summary:
+    "Preapprove your own agents on a low-risk bundle up to a time limit in minutes. Zero removes the rule.",
+  positional: ["bundle"],
+  input: z.strictObject({
+    bundle: slug,
+    maxMinutes: z.number().int().min(0).max(10080),
+  }),
+  async handler(ctx, input) {
+    if (ctx.actor.kind !== "human")
+      forbidden("Only people can vouch for their own agents.");
+    const bundle = await bundleByName(ctx, input.bundle);
+    if (bundle.archivedAt || (!bundle.lowRisk && input.maxMinutes))
+      forbidden("The owner must enable low-risk rules on this bundle.");
+    const rules = { ...bundle.rules };
+    if (input.maxMinutes) rules[ctx.actor.id] = input.maxMinutes;
+    else delete rules[ctx.actor.id];
+    return ctx.audit.update("key_bundle", bundle, { rules });
+  },
+});
+const revoke = defineOp({
+  name: "key.revoke",
+  mcp: "code-only",
+  kind: "write",
+  summary:
+    "Remove one access path and end outstanding grants. List remaining paths per person and fetched values to rotate.",
+  positional: ["bundle", "person"],
+  input: who,
+  async handler(ctx, input) {
+    const bundle = await bundleByName(ctx, input.bundle, true);
+    const { field, value, people } = await subject(ctx, input);
+    const leases = await ctx.db
+      .select()
+      .from(keyLease)
+      .where(
+        and(
+          eq(keyLease.bundleId, bundle.id),
+          inArray(keyLease.personId, people),
+        ),
+      );
+    const open = leases.filter(
+      (lease) =>
+        !lease.revokedAt &&
+        lease.stage !== "refused" &&
+        !(lease.expiresAt && Date.parse(lease.expiresAt) <= +ctx.now),
+    );
+    // A request the person has not vouched for yet is theirs alone, so its end
+    // is a separate record; the owner's record of the withdrawal stays readable.
+    const unvouched = open.filter((lease) => !lease.vouched);
+    for (const lease of unvouched)
+      await ctx.audit.update("key_lease", lease, {
+        revokedAt: ctx.now.toISOString(),
+      });
+    if (unvouched.length)
+      await ctx.audit.flush("Pending key requests ended with the access.");
+    const updated = await ctx.audit.update("key_bundle", bundle, {
+      [field]: bundle[field].filter((id) => id !== value),
+    });
+    for (const lease of open.filter((lease) => lease.vouched)) {
+      await ctx.audit.update("key_lease", lease, {
+        revokedAt: ctx.now.toISOString(),
+        remindedAt: ctx.now.toISOString(),
+      });
+      await rotationReminder(ctx, bundle, lease, ctx.actor.id);
+    }
+    const reveals = await ctx.db
+      .select({ names: keyAccess.names })
+      .from(keyAccess)
+      .where(
+        and(
+          eq(keyAccess.bundleId, bundle.id),
+          inArray(keyAccess.actorId, people),
+        ),
+      );
+    const affected = await ctx.db
+      .select()
+      .from(actor)
+      .where(inArray(actor.id, people));
+    const groups = await grantedGroups(ctx, updated);
+    return {
+      remainingAccess: affected.map((person) => ({
+        person: person.handle,
+        via: standingPaths(updated, person, groups),
+      })),
+      rotate: [
+        ...new Set([
+          ...leases.flatMap((l) => l.fetched),
+          ...reveals.flatMap((r) => r.names),
+        ]),
+      ],
+      rotationUrl: bundle.rotationUrl,
+    };
+  },
+});
+export const bundleOps = [
+  group,
+  groups,
+  create,
+  list,
+  update,
+  archive,
+  grant,
+  revoke,
+  rule,
+] as const;

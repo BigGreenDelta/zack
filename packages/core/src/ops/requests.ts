@@ -20,9 +20,9 @@ import { outcomeData } from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
-  coreRequest,
   requestArea,
   requireRecordChange,
+  visibleRequest,
 } from "../db/record-areas.ts";
 import {
   actor,
@@ -56,6 +56,7 @@ import {
   readyWorker,
   workRequestFor,
 } from "./handoff-work.ts";
+import { applyKeyReview, keyBatchOf, withdrawKeyBatch } from "./key-reviews.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
@@ -189,7 +190,11 @@ async function insertRequest(
   return ctx.audit.insert("request", { ...input, runId: run?.id ?? null });
 }
 
-async function notifyOwner(ctx: RunContext, row: Request, rerouted = false) {
+export async function notifyOwner(
+  ctx: RunContext,
+  row: Request,
+  rerouted = false,
+) {
   const recipientId = row.reviewerId ?? row.ownerId;
   const [recipient] = await ctx.db
     .select()
@@ -419,13 +424,14 @@ async function requestOwner(ctx: OpContext) {
   return owner;
 }
 
-async function limitRequests(ctx: OpContext) {
+export async function limitRequests(ctx: OpContext) {
   const recent = await ctx.db
     .select({ createdAt: request.createdAt })
     .from(request)
     .where(
       and(
         eq(request.requesterId, ctx.actor.id),
+        sql`coalesce(${request.approval}->'review'->>'stage','') <> 'owner'`,
         gt(request.createdAt, new Date(+ctx.now - 3_600_000).toISOString()),
       ),
     )
@@ -620,7 +626,7 @@ const list = defineOp({
   async handler(ctx, input) {
     if (input.outgoing && input.available)
       validation("Choose outgoing or available requests.");
-    const runner = await isAreaOn(ctx.db, "runner");
+    const areas = await readAreas(ctx.db);
     const taskId =
       input.task === undefined
         ? undefined
@@ -664,7 +670,7 @@ const list = defineOp({
               : requestParticipant(ctx),
           requestTaskVisibility(ctx, request.taskId),
           input.handoffs ? isNotNull(request.handoff) : undefined,
-          runner ? undefined : coreRequest(),
+          visibleRequest(areas),
           input.id ? eq(request.id, input.id) : undefined,
           taskId ? eq(request.taskId, taskId) : undefined,
           input.open
@@ -781,13 +787,23 @@ const answer = defineOp({
     reply: line(240, "One option or short free text.").optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
+    approvedKeys: z
+      .array(line(80))
+      .max(64)
+      .optional()
+      .describe(
+        "Exact subset of the key review to release. Defaults to all displayed keys on yes.",
+      ),
     selections: selectionList
       .describe(
         "Chosen options, or one exact answer per clarification in order.",
       )
       .optional(),
   }),
-  async handler(ctx, { id, reply, credential, verdict, selections }) {
+  async handler(
+    ctx,
+    { id, reply, credential, verdict, selections, approvedKeys },
+  ) {
     const row = await requestById(ctx, id, true);
     if (
       ctx.actor.kind !== "human" ||
@@ -805,7 +821,23 @@ const answer = defineOp({
         );
     } else if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
+    const review = row.approval?.review;
+    if (
+      approvedKeys &&
+      (!review ||
+        verdict !== "yes" ||
+        approvedKeys.some((k) => !review.keys.includes(k)) ||
+        new Set(approvedKeys).size !== approvedKeys.length)
+    )
+      validation("Choose only keys offered on this card.");
+    const keySelection = review
+      ? verdict === "yes"
+        ? review.keys.filter((k) => !approvedKeys || approvedKeys.includes(k))
+        : []
+      : undefined;
     if (row.approval) {
+      if (row.approval.resource === "ssh" && ctx.actor.role !== "owner")
+        forbidden("Only the workspace owner can confirm an SSH fingerprint.");
       if (
         !verdict ||
         credential ||
@@ -870,7 +902,8 @@ const answer = defineOp({
         !row.secretRef &&
         row.answer === (reply ?? null) &&
         row.verdict === (verdict ?? null) &&
-        JSON.stringify(row.selections) === JSON.stringify(selections ?? null)
+        JSON.stringify(row.selections) ===
+          JSON.stringify(keySelection ?? selections ?? null)
       )
         return presentation(row, ctx.now);
       conflict("This question already has an answer.");
@@ -896,11 +929,13 @@ const answer = defineOp({
     const result = await ctx.audit.update("request", row, {
       secretRef,
       verdict,
-      selections,
+      selections: keySelection ?? selections,
       fallbackAt: state(row, ctx.now) === "fallback" ? row.deadline : null,
       answer: text,
       answeredAt: ctx.now.toISOString(),
     });
+    if (review && keySelection)
+      await applyKeyReview(ctx, row, keySelection, text ?? undefined);
     if (row.handoff)
       await taskReceipt(
         ctx,
@@ -1117,7 +1152,7 @@ export async function requestBriefing(ctx: OpContext) {
       and(
         eq(request.requesterId, ctx.actor.id),
         isNull(request.promptKey),
-        (await isAreaOn(ctx.db, "runner")) ? undefined : coreRequest(),
+        visibleRequest(await readAreas(ctx.db)),
         requestTaskVisibility(ctx, request.taskId),
         or(
           and(
@@ -1188,7 +1223,7 @@ async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
 }
 
 export async function sweepRequests(ctx: RunContext) {
-  const runner = await isAreaOn(ctx.db, "runner");
+  const areas = await readAreas(ctx.db);
   await reviewExpiredReleases(ctx);
   await rerouteUnavailableHandoffs(ctx);
   const unmatched = await ctx.db
@@ -1215,7 +1250,7 @@ export async function sweepRequests(ctx: RunContext) {
       .where(
         and(
           eq(request.riskyFallback, true),
-          runner ? undefined : coreRequest(),
+          visibleRequest(areas),
           isNull(request.remindedAt),
           unanswered,
           gt(request.deadline, ctx.now.toISOString()),
@@ -1260,7 +1295,7 @@ export async function sweepRequests(ctx: RunContext) {
       and(
         unanswered,
         isNull(request.fallbackAt),
-        runner ? undefined : coreRequest(),
+        visibleRequest(areas),
         lte(request.deadline, ctx.now.toISOString()),
       ),
     )
@@ -1908,7 +1943,16 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     conflict(
       `This request is ${terminal}. Read its outcome with request.list or create a new request.`,
     );
-  if (row.action || row.approval || row.prompt || row.recoveryRunId)
+  // A key request is the asker's to take back like any question: every
+  // card of it stops and none of its keys can be approved afterwards.
+  const keyBatch =
+    row.approval?.resource === "key-review"
+      ? row.approval.review?.batch
+      : undefined;
+  if (
+    !keyBatch &&
+    (row.action || row.approval || row.prompt || row.recoveryRunId)
+  )
     conflict(
       "This workflow is waiting for its own decision. Open its Inbox card.",
     );
@@ -1954,8 +1998,30 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     `Zurückgezogen von @${withdrawal.by}: ${withdrawal.reason}`,
   );
   await notifyOwner(ctx, changed, true);
+  if (keyBatch) {
+    await withdrawKeyBatch(ctx, keyBatch, withdrawal.reason);
+    for (const other of await keyCards(ctx, keyBatch)) {
+      if (other.id === row.id) continue;
+      const done = await ctx.audit.update("request", other, {
+        stoppedAt: ctx.now.toISOString(),
+        question: { ...other.question, withdrawal },
+      });
+      await notifyOwner(ctx, done, true);
+    }
+  }
   await queueRequestOutcome(ctx, changed);
   return presentation(changed, ctx.now);
+}
+
+/** The cards of one key request that still wait for a decision. */
+async function keyCards(ctx: RunContext, batch: string) {
+  return ctx.db
+    .select()
+    .from(request)
+    .where(
+      and(sql`${request.approval}->'review'->>'batch' = ${batch}`, unanswered),
+    )
+    .orderBy(request.createdAt);
 }
 
 const stop = defineOp({
@@ -1969,6 +2035,20 @@ const stop = defineOp({
     reason: line(240, "Why it is no longer needed.").optional(),
   }),
   async handler(ctx, { id, reason }) {
+    // A key request is known to its asker by its own id (key.request,
+    // key.status); withdrawing it means withdrawing its open card.
+    const keys = reason ? await keyBatchOf(ctx, id) : null;
+    if (keys) {
+      const { batch } = keys;
+      const [card] = await keyCards(ctx, batch);
+      if (!card)
+        conflict(
+          keys.withdrawn
+            ? `Key request ${batch} was withdrawn already. Create a new key.request if you need keys again.`
+            : `Key request ${batch} is decided (see key.status ${batch}). End a grant you no longer need with key.end.`,
+        );
+      return withdraw(ctx, await requestById(ctx, card.id), reason as string);
+    }
     const row = await requestById(ctx, id);
     if (reason) return withdraw(ctx, row, reason);
     if (!row.handoff || ctx.actor.id === row.requesterId)
@@ -2473,6 +2553,7 @@ export async function consumeRequestApproval(
   const { fingerprint } = freezeApproval(payload);
   if (
     row.requesterId !== ctx.actor.id ||
+    row.approval?.resource ||
     !row.approval?.payload ||
     row.approval.fingerprint !== fingerprint
   )

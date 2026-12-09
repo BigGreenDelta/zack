@@ -10,8 +10,13 @@
  * A blocker waits for this person: a decision, an answer, an approval, work
  * handed to them. A record ("Notiert") blocks nobody and can only be taken
  * note of: an agent's note on its own work (records.ts), an informational
- * notice, a time reminder, a settled wiki digest, a request that is answered, withdrawn, returned,
- * decided elsewhere or that the person can only acknowledge.
+ * notice, a time reminder, a settled wiki digest, a request that is answered,
+ * withdrawn, returned, decided elsewhere or that the person can only
+ * acknowledge. Keys follow the same rule: a key request is an approval
+ * request, a blocker while it waits for this person and a record once
+ * granted, declined, withdrawn or expired; the note that a grant ended
+ * (`key_ended`, what was fetched) is a record of its own, like
+ * `agent_connected`.
  *
  * Pure and free of database imports, so the browser loads the same file.
  */
@@ -95,6 +100,7 @@ export function inboxCardKey(row: InboxRowFacts) {
   if (row.kind === "memory_digest" && row.memoryDigestId)
     return `memory_digest:${row.memoryDigestId}`;
   if (row.kind === "agent_connected") return `agent_connected:${row.id}`;
+  if (row.kind === "key_ended") return `key_ended:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
   if (row.portfolioSuggestionId)
     return `portfolio:${row.portfolioSuggestionId}`;
@@ -186,11 +192,13 @@ export function inboxRowRole(
 ): InboxRole {
   if (row.action === "withdrawn") return "record";
   // A new or ended agent connection is told, not asked: it was approved
-  // when the prompt was copied or the consent page was confirmed.
+  // when the prompt was copied or the consent page was confirmed. So is a
+  // key grant that ended: it lists what was fetched, nobody waits.
   if (
     row.reviewAreas ||
     row.kind === "notice" ||
-    row.kind === "agent_connected"
+    row.kind === "agent_connected" ||
+    row.kind === "key_ended"
   )
     return "record";
   // The daily wiki digest waits while a line still asks for a click (a

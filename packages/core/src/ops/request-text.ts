@@ -15,7 +15,7 @@ export function wakeText(value: string) {
 export function requestText(value: string) {
   if (credential.test(value))
     validation(
-      "Possible credential in request text. Use the private credential field.",
+      "Possible credential in request text. Use zack keys set or the private credential field.",
     );
   return value;
 }

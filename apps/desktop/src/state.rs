@@ -14,15 +14,17 @@ pub enum Screen {
     Wiki,
     Agents,
     Projects,
+    Zeit,
 }
 
 impl Screen {
-    pub const NAV: [Screen; 4] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog];
+    pub const NAV: [Screen; 5] = [Screen::Today, Screen::Pinnwand, Screen::Inbox, Screen::Backlog, Screen::Zeit];
     pub const MORE: [Screen; 6] = [Screen::Alle, Screen::Team, Screen::Verlauf, Screen::Wiki, Screen::Agents, Screen::Projects];
 
     pub fn area(self) -> Option<&'static str> {
         match self {
             Self::Wiki => Some("wiki"),
+            Self::Zeit => Some("time"),
             _ => None,
         }
     }
@@ -40,6 +42,7 @@ impl Screen {
             Self::Wiki => "Wiki",
             Self::Agents => "Agents",
             Self::Projects => "Projekte",
+            Self::Zeit => "Zeit",
         }
     }
 
@@ -56,6 +59,7 @@ impl Screen {
             Self::Wiki => "wiki",
             Self::Agents => "agents",
             Self::Projects => "projekte",
+            Self::Zeit => "zeit",
         }
     }
 
@@ -73,6 +77,7 @@ impl Screen {
             Self::Wiki => "/wiki",
             Self::Agents => "/agents",
             Self::Projects => "/projekte",
+            Self::Zeit => "/zeit",
         }
     }
 
@@ -259,6 +264,7 @@ impl Model {
         let mut cards: Vec<_> = data
             .inbox
             .iter()
+            .filter(|item| !item.kind.is_time_kind())
             .filter(|item| !self.skipped.contains(&item.id) && !crate::requests::is_record(item, data))
             .collect();
         cards.sort_by(|a, b| {
@@ -267,7 +273,7 @@ impl Model {
         cards.extend(self.skipped.iter().filter_map(|id| {
             data.inbox
                 .iter()
-                .find(|item| &item.id == id && !crate::requests::is_record(item, data))
+                .find(|item| &item.id == id && !item.kind.is_time_kind() && !crate::requests::is_record(item, data))
         }));
         cards
     }
@@ -449,6 +455,11 @@ pub fn eyebrow(kind: InboxKind) -> &'static str {
         InboxKind::Expiry => "Backlog",
         InboxKind::Suggestion => "Vorschlag",
         InboxKind::Mention => "Erwähnung",
+        InboxKind::TimeSubmitted => "Woche freigeben",
+        InboxKind::TimeRejected => "Woche zurückgegeben",
+        InboxKind::TimeReminder => "Timer-Erinnerung",
+        InboxKind::TimeRunaway => "Timer läuft zu lange",
+        InboxKind::TimeBudget => "Projektbudget",
         InboxKind::Unknown => "Unbekannt",
         InboxKind::Request => "Anfrage",
     }
@@ -579,6 +590,12 @@ mod tests {
             patch: None,
             created_at: None,
             also: Vec::new(),
+            title: None,
+            time_week_id: None,
+            week: None,
+            week_actor: None,
+            week_note: None,
+            time_entry_id: None,
             request: None,
         };
         let mut model = Model::default();
