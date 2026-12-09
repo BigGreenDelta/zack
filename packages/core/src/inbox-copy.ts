@@ -1,0 +1,537 @@
+import { type Language, t } from "@zack/i18n";
+import type { Access } from "./access.ts";
+import type { MemoryDigestLine, MemoryDigestLineData } from "./db/schema.ts";
+
+export type KeyEndedData = {
+  bundle: string;
+  personal: boolean;
+  fetched: string[];
+  forOwner: boolean;
+  requesterKind: "human" | "agent" | null;
+  requesterHandle: string | null;
+  requesterName: string | null;
+  personName: string | null;
+  ownerName: string | null;
+};
+
+export type AgentConnectedData =
+  | {
+      kind: "connected";
+      actorName: string;
+      harness: string;
+      agentHandle: string;
+      level: Access;
+    }
+  | { kind: "reused_pairing"; agentHandle: string | null };
+
+export type TimeBudgetData = {
+  projectName: string;
+  unit: "hours" | "money";
+  period: string;
+  threshold: number;
+  usedValue: number;
+  limitValue: number;
+  percent: number;
+  currency: string;
+};
+
+export type TimeRunawayData = {
+  reason: "cutoff" | "long";
+  cutoffTime: string;
+  elapsedMinutes: number;
+  label?: string;
+  since?: string;
+};
+
+export type NoticeEntry =
+  | { kind: "ai_budget_hard"; spentMicros: number; budgetCents: number }
+  | { kind: "ai_budget_soft"; spentMicros: number; budgetCents: number }
+  | { kind: "fact_checks_waiting"; count: number; hasWorker: boolean }
+  | { kind: "text"; text: string };
+
+const accessTitleKeys: Record<
+  Access,
+  | "webAccess.levelReadTitle"
+  | "webAccess.levelWorkTitle"
+  | "webAccess.levelAdminTitle"
+> = {
+  read: "webAccess.levelReadTitle",
+  work: "webAccess.levelWorkTitle",
+  admin: "webAccess.levelAdminTitle",
+};
+
+export function formatAiDollars(micros: number, language: Language = "de") {
+  const amount = (micros / 1_000_000).toFixed(2);
+  return language === "de" ? `${amount.replace(".", ",")} $` : `$${amount}`;
+}
+
+export function formatBudgetValue(
+  unit: "hours" | "money",
+  value: number,
+  currency: string,
+  language: Language = "de",
+) {
+  if (unit === "hours") {
+    const raw = (value / 3600).toFixed(1);
+    const hours = language === "de" ? raw.replace(".", ",") : raw;
+    return t(language, "serverInbox.budgetHoursValue", { hours });
+  }
+  return new Intl.NumberFormat(language === "de" ? "de-DE" : "en-GB", {
+    style: "currency",
+    currency,
+  }).format(value / 100);
+}
+
+export function formatKeyEnded(data: KeyEndedData, language: Language) {
+  const collection = data.personal
+    ? t(language, "serverInbox.keyOwnKeys")
+    : t(language, "serverInbox.keyBundleQuoted", { name: data.bundle });
+  const list = t(language, "serverInbox.keyList", {
+    names: data.fetched.join(", "),
+    collection,
+  });
+  const title =
+    data.requesterKind !== "agent"
+      ? t(language, "serverInbox.keyEndedTitlePerson", {
+          who: data.requesterName ?? t(language, "serverInbox.keySomeone"),
+          list,
+        })
+      : !data.forOwner
+        ? t(language, "serverInbox.keyEndedTitleOwnAgent", {
+            handle: data.requesterHandle ?? "",
+            list,
+          })
+        : t(language, "serverInbox.keyEndedTitleOtherAgent", {
+            handle: data.requesterHandle ?? "",
+            person: data.personName ?? t(language, "serverInbox.keySomeone"),
+            list,
+          });
+  const detail = data.forOwner
+    ? t(language, "serverInbox.keyEndedDetailOwner", { list })
+    : t(language, "serverInbox.keyEndedDetailPerson", {
+        list,
+        owner: data.ownerName ?? t(language, "serverInbox.keyCollectionOwner"),
+      });
+  return { title, detail };
+}
+
+export function formatAgentConnected(
+  data: AgentConnectedData,
+  language: Language,
+) {
+  if (data.kind === "reused_pairing") {
+    return data.agentHandle
+      ? t(language, "serverInbox.pairingReusedAgent", {
+          handle: data.agentHandle,
+        })
+      : t(language, "serverInbox.pairingReused");
+  }
+  return t(language, "serverInbox.agentConnected", {
+    actor: data.actorName,
+    harness: data.harness,
+    handle: data.agentHandle,
+    level: t(language, accessTitleKeys[data.level]),
+  });
+}
+
+export function formatTimeBudget(data: TimeBudgetData, language: Language) {
+  const period =
+    data.period === "total"
+      ? t(language, "serverInbox.budgetPeriodTotal")
+      : t(language, "serverInbox.budgetPeriodMonthly", { period: data.period });
+  const unit =
+    data.unit === "hours"
+      ? t(language, "serverInbox.budgetUnitHours")
+      : t(language, "serverInbox.budgetUnitMoney");
+  const used = formatBudgetValue(
+    data.unit,
+    data.usedValue,
+    data.currency,
+    language,
+  );
+  const limit = formatBudgetValue(
+    data.unit,
+    data.limitValue,
+    data.currency,
+    language,
+  );
+  const title =
+    data.threshold >= 100
+      ? t(language, "serverInbox.budgetExhausted", {
+          project: data.projectName,
+          unit,
+          percent: data.percent,
+        })
+      : t(language, "serverInbox.budgetReached", {
+          project: data.projectName,
+          threshold: data.threshold,
+          period,
+        });
+  const body = t(language, "serverPush.timeBudgetBody", {
+    used,
+    limit,
+    period,
+  });
+  return { title, body };
+}
+
+export function formatTimeRunaway(data: TimeRunawayData, language: Language) {
+  const title =
+    data.reason === "cutoff"
+      ? t(language, "serverInbox.runawayCutoffTitle", { time: data.cutoffTime })
+      : t(language, "serverInbox.runawayLongTitle");
+  const label = data.label || t(language, "serverPush.timerFallbackLabel");
+  const body =
+    data.reason === "cutoff"
+      ? t(language, "serverPush.timeRunawayCutoffBody", {
+          label,
+          since: data.since ?? "",
+        })
+      : t(language, "serverPush.timeRunawayLongBody", {
+          label,
+          hours: Math.floor(data.elapsedMinutes / 60),
+        });
+  return { title, body };
+}
+
+export function formatMeetingAddendum(title: string, language: Language) {
+  return t(language, "serverInbox.meetingAddendum", { title });
+}
+
+export function formatDocEdited(
+  handle: string,
+  title: string,
+  language: Language,
+) {
+  return t(language, "serverInbox.docEdited", { handle, title });
+}
+
+export function formatRequestWithdrawn(
+  data: { question: string; by: string; reason: string },
+  language: Language,
+) {
+  return t(language, "serverInbox.requestWithdrawn", data);
+}
+
+export function formatDigestTitle(count: number, language: Language) {
+  return t(language, "serverInbox.digestTitle", { count });
+}
+
+export function formatDigestLineData(
+  data: MemoryDigestLineData,
+  language: Language,
+) {
+  switch (data.kind) {
+    case "doc_correction":
+      return t(language, "serverInbox.digestCorrection", {
+        title: data.title,
+        source: data.source,
+      });
+    case "doc_merge":
+      return t(language, "serverInbox.digestMerge", {
+        title: data.title,
+        author: data.author,
+      });
+    case "doc_stand":
+      return t(language, "serverInbox.digestStand", {
+        title: data.title,
+        author: data.author,
+      });
+    case "doc_draft":
+      return t(language, "serverInbox.digestDraft", {
+        title: data.title,
+        author: data.author,
+      });
+    case "stale_doc":
+      return t(language, "serverInbox.digestStale", {
+        title: data.title,
+        days: data.days,
+      });
+    case "fact_flag":
+      return t(language, "serverInbox.digestFactFlag", {
+        title: data.title,
+        flag: data.flag,
+      });
+    case "dormant_project":
+      return t(language, "serverInbox.digestDormant", {
+        name: data.name,
+        days: data.days,
+      });
+    case "broken_links":
+      return t(language, "serverInbox.digestBrokenLinks", {
+        count: data.count,
+        doc: data.doc,
+      });
+    case "task_duplicates": {
+      const pairs = data.pairs
+        .map((pair) => t(language, "serverInbox.digestDuplicatePair", pair))
+        .join(", ");
+      return data.more > 0
+        ? t(language, "serverInbox.digestDuplicatesMore", {
+            pairs,
+            more: data.more,
+          })
+        : t(language, "serverInbox.digestDuplicates", { pairs });
+    }
+    case "more":
+      return t(language, "serverInbox.digestOverflow", { count: data.count });
+  }
+}
+
+export function formatNoticeEntry(entry: NoticeEntry, language: Language) {
+  switch (entry.kind) {
+    case "ai_budget_hard":
+      return t(language, "serverInbox.aiBudgetHard", {
+        spent: formatAiDollars(entry.spentMicros, language),
+        limit: formatAiDollars(entry.budgetCents * 10_000, language),
+      });
+    case "ai_budget_soft":
+      return t(language, "serverInbox.aiBudgetSoft", {
+        spent: formatAiDollars(entry.spentMicros, language),
+        limit: formatAiDollars(entry.budgetCents * 10_000, language),
+      });
+    case "fact_checks_waiting":
+      return t(
+        language,
+        entry.hasWorker
+          ? "serverInbox.factChecksWaitingOverflow"
+          : "serverInbox.factChecksWaitingNoWorker",
+        { count: entry.count },
+      );
+    case "text":
+      return entry.text;
+  }
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Renders server-generated Inbox copy in the viewer's language at read time.
+ * User-written titles and older rows without structured metadata stay intact.
+ */
+export function localizeInboxRow<
+  Row extends {
+    kind: string;
+    title: string | null;
+    meta: Record<string, unknown> | null;
+    digestLines: MemoryDigestLine[] | null;
+    digestSummary: string | null;
+  },
+>(row: Row, language: Language): Row & { meetingLate: boolean } {
+  const meta = asObject(row.meta);
+  const meetingLate =
+    row.kind === "meeting" &&
+    Boolean(meta?.late === true || row.title?.startsWith("Nachtrag"));
+
+  if (row.kind === "meeting" && meetingLate) {
+    const baseTitle =
+      typeof meta?.meetingTitle === "string"
+        ? meta.meetingTitle
+        : (row.title ?? "").replace(/^Nachtrag:\s*/, "");
+    return {
+      ...row,
+      meetingLate,
+      title: formatMeetingAddendum(baseTitle, language),
+    };
+  }
+
+  if (
+    row.kind === "key_ended" &&
+    meta &&
+    typeof meta.bundle === "string" &&
+    Array.isArray(meta.fetched) &&
+    typeof meta.forOwner === "boolean" &&
+    typeof meta.personal === "boolean"
+  ) {
+    const rendered = formatKeyEnded(
+      {
+        bundle: meta.bundle,
+        personal: meta.personal,
+        fetched: meta.fetched.map(String),
+        forOwner: meta.forOwner,
+        requesterKind:
+          meta.requesterKind === "agent" || meta.requesterKind === "human"
+            ? meta.requesterKind
+            : null,
+        requesterHandle:
+          typeof meta.requesterHandle === "string"
+            ? meta.requesterHandle
+            : null,
+        requesterName:
+          typeof meta.requesterName === "string" ? meta.requesterName : null,
+        personName:
+          typeof meta.personName === "string" ? meta.personName : null,
+        ownerName: typeof meta.ownerName === "string" ? meta.ownerName : null,
+      },
+      language,
+    );
+    return {
+      ...row,
+      meetingLate,
+      title: rendered.title,
+      meta: { ...meta, detail: rendered.detail },
+    };
+  }
+
+  if (row.kind === "agent_connected" && meta) {
+    if (
+      meta.kind === "connected" &&
+      typeof meta.actorName === "string" &&
+      typeof meta.harness === "string" &&
+      typeof meta.agentHandle === "string" &&
+      (meta.level === "read" || meta.level === "work" || meta.level === "admin")
+    ) {
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(
+          {
+            kind: "connected",
+            actorName: meta.actorName,
+            harness: meta.harness,
+            agentHandle: meta.agentHandle,
+            level: meta.level,
+          },
+          language,
+        ),
+      };
+    }
+    if (meta.kind === "reused_pairing") {
+      return {
+        ...row,
+        meetingLate,
+        title: formatAgentConnected(
+          {
+            kind: "reused_pairing",
+            agentHandle:
+              typeof meta.agentHandle === "string" ? meta.agentHandle : null,
+          },
+          language,
+        ),
+      };
+    }
+  }
+
+  if (
+    row.kind === "time_budget" &&
+    meta &&
+    typeof meta.projectName === "string" &&
+    (meta.unit === "hours" || meta.unit === "money") &&
+    typeof meta.period === "string" &&
+    typeof meta.threshold === "number" &&
+    typeof meta.usedValue === "number" &&
+    typeof meta.limitValue === "number" &&
+    typeof meta.percent === "number" &&
+    typeof meta.currency === "string"
+  ) {
+    const rendered = formatTimeBudget(
+      {
+        projectName: meta.projectName,
+        unit: meta.unit,
+        period: meta.period,
+        threshold: meta.threshold,
+        usedValue: meta.usedValue,
+        limitValue: meta.limitValue,
+        percent: meta.percent,
+        currency: meta.currency,
+      },
+      language,
+    );
+    return { ...row, meetingLate, title: rendered.title };
+  }
+
+  if (
+    row.kind === "time_runaway" &&
+    meta &&
+    (meta.reason === "cutoff" || meta.reason === "long") &&
+    typeof meta.cutoffTime === "string" &&
+    typeof meta.elapsedMinutes === "number"
+  ) {
+    const rendered = formatTimeRunaway(
+      {
+        reason: meta.reason,
+        cutoffTime: meta.cutoffTime,
+        elapsedMinutes: meta.elapsedMinutes,
+      },
+      language,
+    );
+    return { ...row, meetingLate, title: rendered.title };
+  }
+
+  if (
+    row.kind === "doc_change" &&
+    meta &&
+    typeof meta.agent === "string" &&
+    typeof meta.docTitle === "string"
+  ) {
+    return {
+      ...row,
+      meetingLate,
+      title: formatDocEdited(meta.agent, meta.docTitle, language),
+    };
+  }
+
+  if (row.kind === "notice" && meta && Array.isArray(meta.notices)) {
+    const entries = meta.notices as NoticeEntry[];
+    if (entries.length) {
+      return {
+        ...row,
+        meetingLate,
+        title: entries
+          .map((entry) => formatNoticeEntry(entry, language))
+          .join(" "),
+      };
+    }
+  }
+
+  if (row.kind === "request" && meta) {
+    const withdrawn = asObject(meta.withdrawn);
+    if (
+      withdrawn &&
+      typeof withdrawn.question === "string" &&
+      typeof withdrawn.by === "string" &&
+      typeof withdrawn.reason === "string"
+    ) {
+      return {
+        ...row,
+        meetingLate,
+        title: formatRequestWithdrawn(
+          {
+            question: withdrawn.question,
+            by: withdrawn.by,
+            reason: withdrawn.reason,
+          },
+          language,
+        ),
+      };
+    }
+  }
+
+  if (
+    row.kind === "memory_digest" &&
+    row.digestLines &&
+    row.digestLines.some((line) => line.data)
+  ) {
+    const digestLines = row.digestLines.map((line) =>
+      line.data
+        ? { ...line, label: formatDigestLineData(line.data, language) }
+        : line,
+    );
+    const shownCount = digestLines.filter(
+      (line) => line.kind !== "more",
+    ).length;
+    return {
+      ...row,
+      meetingLate,
+      title: formatDigestTitle(shownCount, language),
+      digestLines,
+      digestSummary: digestLines.map((line) => `• ${line.label}`).join("\n"),
+    };
+  }
+
+  return { ...row, meetingLate };
+}

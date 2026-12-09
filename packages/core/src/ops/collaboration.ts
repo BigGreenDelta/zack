@@ -14,6 +14,8 @@ import {
   inboxCards,
   inboxRowRole,
 } from "../inbox-cards.ts";
+import { localizeInboxRow } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { assetUpdate } from "./assets.ts";
@@ -415,8 +417,9 @@ export async function listInbox(
       desc(s.inboxItem.createdAt),
     )
     .limit(limit ?? 100);
+  const viewerLanguage = await languageOfActor(ctx.db, ctx.actor.id);
   const listed = rows.map(({ portfolioInput, portfolioBase, ...row }) => ({
-    ...row,
+    ...localizeInboxRow(row, viewerLanguage),
     portfolioPreview:
       portfolioInput && portfolioBase && row.portfolioOp
         ? portfolioChangePreview(
@@ -431,6 +434,7 @@ export async function listInbox(
                   input: portfolioInput,
                   base: portfolioBase,
                 }),
+            viewerLanguage,
           )
         : null,
   }));

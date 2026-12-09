@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { type Language, t } from "@zack/i18n";
 import {
   and,
   asc,
@@ -34,6 +35,8 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { formatRequestWithdrawn } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -218,10 +221,27 @@ export async function notifyOwner(
         .where(eq(inboxItem.requestId, row.id))
     : [];
   const withdrawn = row.question.withdrawal;
+  const recipientLanguage = withdrawn
+    ? await languageOfActor(ctx.db, recipientId)
+    : undefined;
   const notice = withdrawn
     ? {
         action: "withdrawn",
-        title: `Zurückgezogen · ${row.question.question} · @${withdrawn.by}: ${withdrawn.reason}`,
+        title: formatRequestWithdrawn(
+          {
+            question: row.question.question,
+            by: withdrawn.by,
+            reason: withdrawn.reason,
+          },
+          recipientLanguage ?? "en",
+        ),
+        meta: {
+          withdrawn: {
+            question: row.question.question,
+            by: withdrawn.by,
+            reason: withdrawn.reason,
+          },
+        },
       }
     : undefined;
   const delivery = existing
@@ -255,24 +275,27 @@ export async function notifyOwner(
         current.action !== delivery.action
       )
         return;
-      await sendPush(db, push, recipientId, {
-        title: row.approval
-          ? "Freigabe erforderlich"
-          : row.action
-            ? "Kurz übernehmen"
-            : row.clarify
-              ? "Auftrag klären"
-              : row.handoff
-                ? "Übergabe prüfen"
-                : row.prompt
-                  ? "Sitzung wartet auf dich"
-                  : "Frage an dich",
+      await sendPush(db, push, recipientId, (language) => ({
+        title: t(
+          language,
+          row.approval
+            ? "serverPush.requestApprovalTitle"
+            : row.action
+              ? "serverPush.requestActionTitle"
+              : row.clarify
+                ? "serverPush.requestClarifyTitle"
+                : row.handoff
+                  ? "serverPush.requestHandoffTitle"
+                  : row.prompt
+                    ? "serverPush.requestPromptTitle"
+                    : "serverPush.requestQuestionTitle",
+        ),
         body: row.question.question,
         path: `/inbox?r=${row.id}`,
         tag: delivery.action
           ? `zack-request-${row.id}-${delivery.action}`
           : `zack-request-${row.id}`,
-      });
+      }));
     });
 }
 
@@ -309,6 +332,8 @@ export async function offerRecovery(
     )
     .orderBy(actor.handle)
     .limit(3);
+  const ownerLanguage = await languageOfActor(ctx.db, owner);
+  const takeOverSelf = t(ownerLanguage, "serverInbox.recoveryTakeOverSelf");
   const card = await ctx.audit.insert("request", {
     taskId: linked.id,
     ownerId: owner.id,
@@ -316,16 +341,14 @@ export async function offerRecovery(
     recoveryRunId: run.id,
     deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
     question: {
-      question: "Wer übernimmt den verlorenen Lauf?",
+      question: t(ownerLanguage, "serverInbox.recoveryQuestion"),
       activity: linked.title,
-      blocker: linked.blocker ?? "Prüfe zuerst die bisherigen Änderungen.",
-      options: [
-        ...agents.map((item) => `@${item.handle}`),
-        "Selbst übernehmen",
-      ],
-      recommended: "Selbst übernehmen",
+      blocker:
+        linked.blocker ?? t(ownerLanguage, "serverInbox.recoveryBlocker"),
+      options: [...agents.map((item) => `@${item.handle}`), takeOverSelf],
+      recommended: takeOverSelf,
       reason: "",
-      fallback: "Die Aufgabe wartet auf deine Prüfung.",
+      fallback: t(ownerLanguage, "serverInbox.recoveryFallback"),
     },
   });
   await notifyOwner(ctx, card);
@@ -350,8 +373,7 @@ async function applyRecovery(
     linked.status !== "todo"
   )
     conflict("This recovery card is stale. Review the current task.");
-  const assignee =
-    reply === "Selbst übernehmen" ? ctx.actor.handle : reply.slice(1);
+  const assignee = reply.startsWith("@") ? reply.slice(1) : ctx.actor.handle;
   const active =
     assignee === ctx.actor.handle
       ? ctx.actor
@@ -525,6 +547,7 @@ const reportPrompt = defineOp({
     for (const value of [label, ...(choices ?? []), ...Object.values(location)])
       requestText(value);
     await limitRequests(ctx);
+    const ownerLanguage = await languageOfActor(ctx.db, owner);
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
@@ -534,13 +557,13 @@ const reportPrompt = defineOp({
         +ctx.now + (choices ? 30_000 : 3_600_000),
       ).toISOString(),
       question: {
-        activity: "Eine Sitzung wartet auf deine Eingabe.",
+        activity: t(ownerLanguage, "serverInbox.promptActivity"),
         blocker: `${location.harness} · ${location.machine}`,
         question: label,
         options: choices ?? [],
         recommended: "",
         reason: "",
-        fallback: "Bitte antworte im Terminal.",
+        fallback: t(ownerLanguage, "serverInbox.promptFallback"),
       },
     });
     await notifyOwner(ctx, row);
@@ -960,14 +983,16 @@ const answer = defineOp({
     });
     if (review && keySelection)
       await applyKeyReview(ctx, row, keySelection, text ?? undefined);
-    if (row.handoff)
+    if (row.handoff) {
+      const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
       await taskReceipt(
         ctx,
         row,
         credential
-          ? `Zugangsdaten privat übergeben · Anfrage ${id}`
-          : `Übergabe erledigt · ${text}`,
+          ? t(ownerLanguage, "serverInbox.handoffSecretDone", { id })
+          : t(ownerLanguage, "serverInbox.handoffDone", { text: text ?? "" }),
       );
+    }
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()
@@ -988,11 +1013,15 @@ const answer = defineOp({
           clarifications: [...previous, ...answered].slice(-6),
           updatedAt: ctx.now.toISOString(),
         });
+        const actorLanguage = await languageOfActor(ctx.db, ctx.actor);
         for (const entry of answered)
           await ctx.audit.insert("comment", {
             taskId: linked.id,
             authorId: ctx.actor.id,
-            body: `Geklärt · ${entry.question} → ${entry.answer}`,
+            body: t(actorLanguage, "serverInbox.clarifiedComment", {
+              question: entry.question,
+              answer: entry.answer,
+            }),
             kind: "answer",
           });
       }
@@ -1005,6 +1034,7 @@ const answer = defineOp({
 
 async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   if (!row.handoff) return row;
+  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
   const updated = await ctx.audit.update("request", row, {
     targetId: null,
     reviewerId: null,
@@ -1015,8 +1045,10 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
     question: {
       ...row.question,
       blocker: expired
-        ? "Frist abgelaufen. Prüfe den Stand und vereinbare den nächsten Schritt."
-        : `Kein Agent hat ${row.handoff.capability} übernommen. Antworte selbst oder starte einen Agenten.`,
+        ? t(ownerLanguage, "serverInbox.handoffDeadlineExpired")
+        : t(ownerLanguage, "serverInbox.handoffNoAgent", {
+            capability: row.handoff.capability ?? "",
+          }),
     },
   });
   const owner = await ctx.db.query.actor.findFirst({
@@ -1383,12 +1415,12 @@ export async function sweepRequests(ctx: RunContext) {
           where: and(eq(request.id, row.id), unanswered),
         });
         if (!current) return;
-        await sendPush(db, push, row.ownerId, {
-          title: "Frage läuft bald ab",
+        await sendPush(db, push, row.ownerId, (language) => ({
+          title: t(language, "serverPush.requestExpiringTitle"),
           body: row.question.question,
           path: `/inbox?r=${row.id}`,
           tag: `zack-request-${row.id}`,
-        });
+        }));
       });
     }
   }
@@ -1469,8 +1501,10 @@ export async function rerouteUnavailableHandoffs(
       decidedAt: null,
       question: {
         ...row.question,
-        blocker:
-          "Der gewählte Agent ist nicht erreichbar. Du kannst direkt antworten.",
+        blocker: t(
+          await languageOfActor(ctx.db, recipient),
+          "serverInbox.handoffAgentOffline",
+        ),
       },
     });
     if (
@@ -1624,6 +1658,7 @@ const handoff = defineOp({
           )
         : undefined;
     await limitRequests(ctx);
+    const ownerLanguage = await languageOfActor(ctx.db, owner);
     const row = await insertRequest(ctx, {
       ownerId: owner.id,
       requesterId: ctx.actor.id,
@@ -1641,14 +1676,17 @@ const handoff = defineOp({
       },
       question: {
         activity: input.why,
-        blocker: route
-          ? "Ein Agent kann übernehmen."
-          : "Wartet auf einen passenden Agent.",
+        blocker: t(
+          ownerLanguage,
+          route
+            ? "serverInbox.handoffAgentCanTakeOver"
+            : "serverInbox.handoffWaitingAgent",
+        ),
         question: input.need,
         options: [],
         recommended: "",
         reason: "",
-        fallback: "Ich arbeite ohne Übergabe weiter.",
+        fallback: t(ownerLanguage, "serverInbox.handoffFallback"),
       },
       deadline: due,
     });
@@ -1722,12 +1760,19 @@ const claim = defineOp({
         };
       }
     }
+    const reviewerLanguage = await languageOfActor(
+      ctx.db,
+      route.reviewerId ?? row.ownerId,
+    );
     const claimed = await deliverWorkTask(
       ctx,
       await ctx.audit.update("request", row, {
         ...route,
         handoff,
-        question: { ...row.question, blocker: "Ein Agent kann übernehmen." },
+        question: {
+          ...row.question,
+          blocker: t(reviewerLanguage, "serverInbox.handoffAgentCanTakeOver"),
+        },
       }),
     );
     if (!route.decision) await notifyOwner(ctx, claimed, true);
@@ -1829,6 +1874,10 @@ const decide = defineOp({
         }
       }
     }
+    const ownerLanguage =
+      decision === "deny"
+        ? await languageOfActor(ctx.db, row.ownerId)
+        : undefined;
     const result = await ctx.audit.update("request", row, {
       decision:
         decision === "deny"
@@ -1838,7 +1887,10 @@ const decide = defineOp({
             : "once",
       decidedAt: ctx.now.toISOString(),
       ...(decision === "deny"
-        ? { answer: "Übergabe abgelehnt.", answeredAt: ctx.now.toISOString() }
+        ? {
+            answer: t(ownerLanguage ?? "en", "serverInbox.handoffDenied"),
+            answeredAt: ctx.now.toISOString(),
+          }
         : {}),
     });
     await queueRequestOutcome(ctx, result);
@@ -1890,7 +1942,10 @@ const returnHandoff = defineOp({
     )
       forbidden("Only the released recipient can return this handoff.");
     if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-    const blocker = `Zurückgegeben · ${requestText(reason)}. Bei Bedarf neu anfragen.`;
+    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+    const blocker = t(ownerLanguage, "serverInbox.handoffReturned", {
+      reason: requestText(reason),
+    });
     const returned = await ctx.audit.update("request", row, {
       answer: reason,
       answeredAt: ctx.now.toISOString(),
@@ -1958,12 +2013,16 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
+    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
     await taskReceipt(
       ctx,
       row,
       credential
-        ? `Zugangsdaten privat übergeben · Anfrage ${id}`
-        : `Übergabe erledigt · ${result} · ${evidence}`,
+        ? t(ownerLanguage, "serverInbox.handoffSecretDone", { id })
+        : t(ownerLanguage, "serverInbox.handoffDoneEvidence", {
+            result,
+            evidence,
+          }),
     );
     await queueRequestOutcome(ctx, completed);
     await clearInbox(ctx, id);
@@ -1979,9 +2038,10 @@ export async function finishHandoffWork(
 ) {
   if (!row.handoff || !row.decision || row.decision === "denied") return;
   if (row.handoff.form === "credential") {
+    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
     await returnHandoff.handler(ctx, {
       id: row.id,
-      reason: "Private Übergabe über den geschützten Eingabekanal erforderlich",
+      reason: t(ownerLanguage, "serverInbox.handoffPrivateChannel"),
     });
     return;
   }
@@ -2096,10 +2156,14 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
+  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
   await taskReceipt(
     ctx,
     row,
-    `Zurückgezogen von @${withdrawal.by}: ${withdrawal.reason}`,
+    t(ownerLanguage, "serverInbox.handoffWithdrawn", {
+      by: withdrawal.by,
+      reason: withdrawal.reason,
+    }),
   );
   await notifyOwner(ctx, changed, true);
   if (keyBatch) {
@@ -2191,11 +2255,16 @@ const stop = defineOp({
         conflict("The credential destination could not revoke this delivery.");
       }
     }
+    const ownerLanguage = row.answeredAt
+      ? undefined
+      : await languageOfActor(ctx.db, row.ownerId);
     const now = ctx.now.toISOString();
     const stopped = await ctx.audit.update("request", row, {
       stoppedAt: now,
       answeredAt: row.answeredAt ?? now,
-      answer: row.answeredAt ? row.answer : "Übergabe gestoppt.",
+      answer: row.answeredAt
+        ? row.answer
+        : t(ownerLanguage ?? "en", "serverInbox.handoffStopped"),
       acknowledged: null,
     });
     await queueRequestOutcome(ctx, stopped);
@@ -2401,10 +2470,11 @@ export const capabilityProfile = defineOp({
             ))
       )
         continue;
+      const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
       await ctx.audit.update("request", row, {
         decision: "denied",
         decidedAt: ctx.now.toISOString(),
-        answer: "Dauerhafte Freigabe wurde entfernt.",
+        answer: t(ownerLanguage, "serverInbox.standingApprovalRemoved"),
         answeredAt: ctx.now.toISOString(),
       });
     }
@@ -2469,17 +2539,26 @@ async function createHumanPrompt(
   ctx: RunContext,
   input: {
     title: string;
-    activity: string;
+    activity: string | ((language: Language) => string);
     where: string;
-    fallback: string;
+    fallback: string | ((language: Language) => string);
     taskId: string | null;
     deadline: string;
     kind: HumanPrompt;
   },
 ) {
   const owner = await requestOwner(ctx);
+  const ownerLanguage = await languageOfActor(ctx.db, owner);
   await assertRequestTaskVisible(ctx, input.taskId);
   await limitRequests(ctx);
+  const activity =
+    typeof input.activity === "function"
+      ? input.activity(ownerLanguage)
+      : input.activity;
+  const fallback =
+    typeof input.fallback === "function"
+      ? input.fallback(ownerLanguage)
+      : input.fallback;
   const row = await insertRequest(ctx, {
     ...input.kind,
     ownerId: owner.id,
@@ -2488,9 +2567,9 @@ async function createHumanPrompt(
     deadline: deadlineFor(ctx, input.deadline),
     question: {
       question: requestText(input.title),
-      activity: requestText(input.activity),
+      activity: requestText(activity),
       blocker: requestText(input.where),
-      fallback: requestText(input.fallback),
+      fallback: requestText(fallback),
       recommended: "",
       reason: "",
       options: [],
@@ -2524,9 +2603,9 @@ const approval = defineOp({
       input.task === undefined ? null : await getTask(ctx, input.task);
     return createHumanPrompt(ctx, {
       title: frozen.payload.target,
-      activity: "Warte auf deine Freigabe.",
+      activity: (language) => t(language, "serverInbox.approvalActivity"),
       where: "",
-      fallback: "Ich führe den Schritt nicht aus.",
+      fallback: (language) => t(language, "serverInbox.approvalFallback"),
       taskId: linked?.id ?? null,
       deadline: input.deadline,
       kind: { approval: frozen },
@@ -2573,9 +2652,9 @@ const takeover = defineOp({
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,
-      activity: "Bitte übernimm kurz.",
+      activity: (language) => t(language, "serverInbox.actionActivity"),
       where: input.where,
-      fallback: "Ich warte mit diesem Schritt.",
+      fallback: (language) => t(language, "serverInbox.actionFallback"),
       taskId: linked?.id ?? null,
       deadline: input.deadline,
       kind: {
@@ -2645,9 +2724,9 @@ const clarify = defineOp({
       conflict("A clarification card is already open for this task.");
     return createHumanPrompt(ctx, {
       title: linked.title,
-      activity: "Bevor ich anfange, kläre ich den Auftrag.",
+      activity: (language) => t(language, "serverInbox.clarifyActivity"),
       where: "",
-      fallback: "Ich warte mit dem unklaren Teil.",
+      fallback: (language) => t(language, "serverInbox.clarifyFallback"),
       taskId: linked.id,
       deadline: input.deadline,
       kind: { clarify: q },

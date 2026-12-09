@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import {
   and,
   desc,
@@ -19,6 +20,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { formatMeetingAddendum } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
@@ -518,21 +520,31 @@ async function deliverCards(
       ),
     );
   if (unread) return;
+  const ownerLanguage = await languageOfActor(ctx.db, owner.id);
   await ctx.audit.insert("inbox_item", {
     actorId: owner.id,
     kind: "meeting",
     meetingId: meeting.id,
-    title: late ? `Nachtrag: ${meeting.title}` : meeting.title,
+    title: late
+      ? formatMeetingAddendum(meeting.title, ownerLanguage)
+      : meeting.title,
+    meta: late
+      ? { late: true, meetingTitle: meeting.title }
+      : { meetingTitle: meeting.title },
   });
   const push = ctx.push ?? configuredPush;
   if (push)
     ctx.afterCommit.push((db) =>
-      sendPush(db, push, owner.id, {
-        title: `Meeting: ${Array.from(meeting.title).slice(0, 60).join("")}`,
-        body: fresh.length === 1 ? "1 Vorschlag" : `${fresh.length} Vorschläge`,
+      sendPush(db, push, owner.id, (language) => ({
+        title: t(language, "serverPush.meetingTitle", {
+          title: Array.from(meeting.title).slice(0, 60).join(""),
+        }),
+        body: t(language, "serverPush.meetingProposals", {
+          count: fresh.length,
+        }),
         path: `/meetings/${meeting.id}`,
         tag: `zack-meeting-${meeting.id}`,
-      }),
+      })),
     );
 }
 

@@ -557,6 +557,10 @@ it("does not count what an agent put on its own person's list, on any surface", 
 
 it("counts a key request, an ended grant, a digest and a burst on the same day alike everywhere", async () => {
   const { db } = database;
+  await callOp(context(owner), "language.set", {
+    language: "de",
+    workspace: true,
+  });
   // Start from an empty pile, so every card of this day is a Slack line.
   await db
     .update(schema.inboxItem)

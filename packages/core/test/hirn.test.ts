@@ -84,6 +84,10 @@ beforeAll(async () => {
     .values([{ id: "hirn-owner", name: "Mara", email: "mara@hirn.test" }])
     .returning();
   owner = await provisionActor(database.db, person);
+  await callOp(ctx(owner), "language.set", {
+    language: "de",
+    workspace: true,
+  });
   const [second] = await database.db
     .insert(schema.user)
     .values([{ id: "hirn-colleague", name: "Jon", email: "jon@hirn.test" }])

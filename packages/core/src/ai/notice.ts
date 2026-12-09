@@ -2,6 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
+import { formatNoticeEntry, type NoticeEntry } from "../inbox-copy.ts";
+import { languageOfActor } from "../language.ts";
 
 /** Identity of the background AI module in the audit history. */
 export function systemAudit(db: Db, at: Date, op: string) {
@@ -14,14 +16,24 @@ export function systemAudit(db: Db, at: Date, op: string) {
   });
 }
 
+function sameNotice(a: NoticeEntry, b: NoticeEntry) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /**
  * Tells the workspace owners one sentence in their Inbox. While an earlier AI
  * notice is still unread, the new sentence joins it (at most three), so the
  * Inbox holds one card about background AI, never a feed.
  */
-export async function noticeOwners(db: Db, text: string, at: Date) {
+export async function noticeOwners(
+  db: Db,
+  notice: string | NoticeEntry,
+  at: Date,
+) {
+  const entry: NoticeEntry =
+    typeof notice === "string" ? { kind: "text", text: notice } : notice;
   const owners = await db
-    .select({ id: s.actor.id })
+    .select()
     .from(s.actor)
     .where(
       and(
@@ -33,6 +45,7 @@ export async function noticeOwners(db: Db, text: string, at: Date) {
     );
   const audit = systemAudit(db, at, "ai.notice");
   for (const owner of owners) {
+    const ownerLanguage = await languageOfActor(db, owner);
     const [open] = await db
       .select()
       .from(s.inboxItem)
@@ -45,19 +58,34 @@ export async function noticeOwners(db: Db, text: string, at: Date) {
       )
       .limit(1);
     if (open) {
-      const sentences = [
-        ...(open.title ?? "").split(/(?<=\.)\s+/u).filter(Boolean),
-        text,
-      ];
-      const title = [...new Set(sentences)].slice(-3).join(" ");
-      if (title !== open.title)
-        await audit.update("inbox_item", open, { title });
-    } else
+      const existingEntries = Array.isArray(open.meta?.notices)
+        ? (open.meta.notices as NoticeEntry[])
+        : (open.title ?? "")
+            .split(/(?<=\.)\s+/u)
+            .filter(Boolean)
+            .map((text): NoticeEntry => ({ kind: "text", text }));
+      const merged = existingEntries.some((item) => sameNotice(item, entry))
+        ? existingEntries
+        : [...existingEntries, entry].slice(-3);
+      const title = merged
+        .map((item) => formatNoticeEntry(item, ownerLanguage))
+        .join(" ");
+      if (
+        title !== open.title ||
+        JSON.stringify(merged) !== JSON.stringify(open.meta?.notices)
+      )
+        await audit.update("inbox_item", open, {
+          title,
+          meta: { ...(open.meta ?? {}), notices: merged },
+        });
+    } else {
       await audit.insert("inbox_item", {
         actorId: owner.id,
         kind: "notice",
-        title: text,
+        title: formatNoticeEntry(entry, ownerLanguage),
+        meta: { notices: [entry] },
       });
+    }
   }
-  await audit.flush(text);
+  await audit.flush(formatNoticeEntry(entry, "en"));
 }
