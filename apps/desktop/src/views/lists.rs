@@ -394,7 +394,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         }
         state.open_panel(opened.clone(), tx);
     });
-    super::context::task(item, task)
+    super::context::task(super::task_drag::source(item, state, task), task)
 }
 
 pub fn capsule(caption: &str, color: Color) -> El {
@@ -572,7 +572,6 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             .hover_border(line_strong())
             .press_scale(0.98)
             .motion(rune::tok::motion::SNAPPY)
-            .drag_payload(task.num)
             .on_press_tx(move |state: &mut State, tx| {
                 state.lists.board_selected = Some(opened.num);
                 state.open_panel(opened.clone(), tx);
@@ -600,6 +599,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             if task.priority == Priority::High {
                 card = card.border(1.0, glut().alpha(0.45));
             }
+            let card = super::task_drag::source(card, state, task);
             column = column.child(super::context::task(card, task));
         }
         board = board.child(super::list_tools::target(column, state, status));

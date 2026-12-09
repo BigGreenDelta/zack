@@ -175,6 +175,13 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
   });
   const first = asked.items[0].reviewId;
   if (!first) throw new Error("Missing first review");
+  // The agent gets the card to pass on, never a request to type "done".
+  expect(asked.url).toBe(`/inbox?r=${first}`);
+  expect(asked.summary).toContain(`link to their card: /inbox?r=${first}`);
+  // The same next step, structured and in the summary, with the full rule.
+  expect(asked.next).toContain(`/inbox?r=${first}`);
+  expect(asked.next).toContain("never answer it in their browser yourself");
+  expect(asked.summary).toContain(asked.next);
   await m("request.answer", { id: first, verdict: "yes" });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
     events: [],
@@ -937,6 +944,15 @@ it("vouches once when the agent's person owns one part and limits a second owner
   const first = order.items[0].reviewId;
   if (!first) throw new Error("Missing first card");
   await m("request.answer", { id: first, verdict: "yes" });
+  // The settled card: one key released, the other on to its owner.
+  expect(
+    (await m("request.list", { id: first })).requests[0].keyOutcome,
+  ).toEqual({
+    released: ["member-service/PERSONAL_SERVICE"],
+    waiting: [
+      { handle: third.handle, keys: ["shared-service/SHARED_SERVICE"] },
+    ],
+  });
   const part = await t("key.status", { id: order.id });
   expect(part.items.map((i) => i.requested)).toEqual([
     ["shared-service/SHARED_SERVICE"],
@@ -968,6 +984,82 @@ it("vouches once when the agent's person owns one part and limits a second owner
   await expect(
     b("key.fetch", { names: ["SHARED_SERVICE"], machine: "bench" }),
   ).rejects.toThrow(noGrant);
+});
+
+it("names every owner card that waits in the agent's next step", async () => {
+  now = new Date(+now + 3600000);
+  const m = client(member),
+    b = client(agent);
+  for (const id of ["owner6", "owner7"]) {
+    const [user] = await database.db
+      .insert(schema.user)
+      .values({ id, name: id, email: `${id}@example.test` })
+      .returning();
+    const call = client(await provisionActor(database.db, user));
+    await call("key.create", {
+      bundle: `${id}-service`,
+      purpose: "Builds",
+      variables: [`${id.toUpperCase()}_SERVICE`],
+    });
+    await call("key.set", {
+      name: `${id.toUpperCase()}_SERVICE`,
+      credential: `demo-${id}`,
+    });
+  }
+  const order = await b("key.request", {
+    names: ["OWNER6_SERVICE", "OWNER7_SERVICE"],
+    reason: "Build",
+    minutes: 1,
+    machine: "bench",
+  });
+  // The agent's person agrees first; then both owners decide, each on a card.
+  await m("request.answer", {
+    id: required(order.items[0].reviewId),
+    verdict: "yes",
+  });
+  const status = await b("key.status", { id: order.id });
+  const links = [...new Set(status.items.map((i) => i.reviewId))].map(
+    (id) => `/inbox?r=${id}`,
+  );
+  expect(links).toHaveLength(2);
+  for (const link of links) expect(status.next).toContain(link);
+});
+
+it("tells the settled card only the keys the answer released", async () => {
+  now = new Date(+now + 3600000);
+  const m = client(member),
+    b = client(agent);
+  await m("key.create", {
+    bundle: "outcome-service",
+    purpose: "Builds",
+    variables: ["OUTCOME_A", "OUTCOME_B"],
+  });
+  await m("key.set", { name: "OUTCOME_A", credential: "demo-a" });
+  await m("key.set", { name: "OUTCOME_B", credential: "demo-b" });
+  const ask = async (name: string) =>
+    required(
+      (
+        await b("key.request", {
+          names: [name],
+          reason: "Build",
+          minutes: 1,
+          machine: "bench",
+        })
+      ).items[0].reviewId,
+    );
+  const settled = async (id: string) =>
+    (await m("request.list", { id })).requests[0].keyOutcome;
+  const fine = await ask("OUTCOME_A");
+  await m("request.answer", { id: fine, verdict: "yes" });
+  expect(await settled(fine)).toEqual({
+    released: ["outcome-service/OUTCOME_A"],
+    waiting: [],
+  });
+  // The collection changed before the yes: the server refused the release.
+  const stale = await ask("OUTCOME_B");
+  await m("key.update", { bundle: "outcome-service", purpose: "Other builds" });
+  await m("request.answer", { id: stale, verdict: "yes" });
+  expect(await settled(stale)).toEqual({ released: [], waiting: [] });
 });
 
 it("shows a key screen its access and grants, keeps names unique per collection and personal bundles private", async () => {

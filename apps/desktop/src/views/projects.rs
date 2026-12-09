@@ -81,7 +81,6 @@ enum Confirm {
 pub struct Projects {
     pub tab: Tab,
     side: Option<&'static str>,
-    drag: Option<SideDrag>,
     create: Option<NewProject>,
     menu: Option<String>,
     selected: Option<String>,
@@ -93,18 +92,6 @@ pub struct Projects {
     archived: Option<crate::api::Result<Vec<Project>>>,
 }
 
-#[derive(Clone)]
-struct SidePayload {
-    num: u32,
-    target: &'static str,
-}
-
-struct SideDrag {
-    num: u32,
-    target: &'static str,
-    over: bool,
-}
-
 pub(super) fn task_move_target(state: &State, task: &Task) -> Option<&'static str> {
     let data = state.model.data.as_ref()?;
     (state.model.screen == Screen::Project
@@ -114,45 +101,6 @@ pub(super) fn task_move_target(state: &State, task: &Task) -> Option<&'static st
         && data.project(task).is_some_and(|p| project_tier(p) == "produkt")
         && task.status != Status::Trash)
         .then_some(if task.side.as_deref() == Some("sales") { "produkt" } else { "sales" })
-}
-
-fn side_drop_target(element: El, side: &'static str) -> El {
-    element
-        .accepts_payload(move |state: &State, payload| {
-            state.pending.is_none()
-                && payload.downcast_ref::<SidePayload>().is_some_and(|item| item.target == side)
-        })
-        .on_payload_hover(move |state: &mut State, hover, _| {
-            if let Some(drag) = state.projects.drag.as_mut().filter(|drag| drag.target == side) {
-                drag.over = !hover.left();
-            }
-        })
-        .on_payload_drop_as(move |state: &mut State, item: &SidePayload, _, tx| {
-            state.projects.drag = None;
-            state.move_project_task(item.num, side, false, tx);
-        })
-}
-
-fn side_task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
-    let mut row = super::lists::task_row(state, task, index, look);
-    if state.projects.drag.as_ref().is_some_and(|drag| drag.num == task.num) {
-        row = row.opacity(0.0).instant_changes();
-    }
-    let Some(target) = task_move_target(state, task).filter(|_| state.pending.is_none()) else {
-        return row;
-    };
-    let num = task.num;
-    let ghost = task.clone();
-    row.drag_payload(SidePayload { num, target })
-        .drag_preview(move |state: &State| {
-            super::lists::task_row(state, &ghost, index, look).fill(hex("#222638"))
-        })
-        .on_payload_drag_start(move |state: &mut State, _, _| {
-            state.projects.drag = Some(SideDrag { num, target, over: false });
-        })
-        .on_payload_drag_end(|state: &mut State, _, _| {
-            state.projects.drag = None;
-        })
 }
 
 pub enum Action {
@@ -178,7 +126,6 @@ impl State {
     pub fn reset_project_view(&mut self) {
         self.projects.tab = Tab::Tasks;
         self.projects.side = None;
-        self.projects.drag = None;
         self.timeline.reset_view();
     }
 
@@ -1163,9 +1110,9 @@ fn project_task_groups(
             if side.is_none() || side == Some(own_side) {
                 return Some((index, task, false));
             }
-            state.projects.drag.as_ref().filter(|drag| {
-                drag.over && drag.num == task.num && side == Some(drag.target)
-            })?;
+            if !side.is_some_and(|side| task_drag::side_slot(state, task.num, side)) {
+                return None;
+            }
             Some((index, task, true))
         }).peekable();
         if tasks.peek().is_none() {
@@ -1180,8 +1127,6 @@ fn project_task_groups(
                 el().key(format!("side-drop-slot-{}", task.num)).w_full().h(56.0)
                     .radius(14.0).fill(strom().alpha(0.12)).border(1.0, strom().alpha(0.35))
                     .transition(Transition::none())
-            } else if side.is_some() {
-                side_task_row(state, task, index, look)
             } else {
                 super::lists::task_row(state, task, index, look)
             };
@@ -1285,7 +1230,6 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                 ("sales", messages::project_task_side_sales()),
                 ("produkt", messages::project_task_side_product()),
             ] {
-                let over = state.projects.drag.as_ref().is_some_and(|drag| drag.over && drag.target == side);
                 if narrow {
                     let tab = selected_button(
                         ghost(&format!("project-side-tab-{side}"), caption, None, move |s, tx| {
@@ -1293,10 +1237,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                         }).role("tab"),
                         active == side,
                     );
-                    side_tabs = side_tabs.child(side_drop_target(
-                        if over { tab.fill(strom().alpha(0.18)) } else { tab },
-                        side,
-                    ));
+                    side_tabs = side_tabs.child(task_drag::target(tab, state, task_drag::Target::Side(side)));
                     if active != side {
                         continue;
                     }
@@ -1321,7 +1262,6 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                         .min_w(0.0)
                         .gap(5.0)
                         .radius(14.0)
-                        .fill(if over { strom().alpha(0.07) } else { Color::TRANSPARENT })
                         .child(title)
                         .child(project_task_groups(
                             state,
@@ -1331,7 +1271,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                             Some(side),
                             look,
                         ));
-                columns = columns.child(side_drop_target(column, side));
+                columns = columns.child(task_drag::target(column, state, task_drag::Target::Side(side)));
             }
             if narrow { col().gap(8.0).child(side_tabs).child(columns) } else { columns }
         }

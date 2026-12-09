@@ -114,7 +114,6 @@ pub struct Lists {
     pub trash: Option<api::Result<Vec<Task>>>,
     pub restore: Option<(Task, TextEdit)>,
     pub board_selected: Option<u32>,
-    pub drop_target: Option<Status>,
 }
 
 impl State {

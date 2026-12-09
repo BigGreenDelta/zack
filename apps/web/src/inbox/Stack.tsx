@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useShortcut } from "../keyboard/registry";
+import { useT } from "../i18n";
+import { pass, useShortcut } from "../keyboard/registry";
 import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
@@ -20,7 +21,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { reconcile } from "./order";
+import { pile, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -88,6 +89,7 @@ export function Stack({
   items: InboxItem[];
   focus?: string;
 }) {
+  const t = useT();
   const reduced = useReducedMotion();
   const actions = useTaskActions();
   const cache = useInboxCache();
@@ -134,24 +136,49 @@ export function Stack({
     pendingRef.current = next;
     setPending(next);
   };
-  const all = everything.filter(
-    (card) => card.group !== "noted" && !pending.has(card.key),
-  );
   const noted = everything.filter(
     (card) => card.group === "noted" && !pending.has(card.key),
   );
-  // The order a person is working in: new cards join the end.
-  const [order, setOrder] = useState<string[]>(() =>
-    focus ? [`request:${focus}`] : [],
+  // The order of this Inbox session, set by the first cards shown and kept
+  // after every refetch: cards that leave drop out, new ones join the end.
+  const [session, setSession] = useState<Session | null>(null);
+  // A request link (`?r=`) brings its card to the top once, also a later one.
+  const link = focus ? `request:${focus}` : undefined;
+  const [linked, setLinked] = useState(link);
+  const [promote, setPromote] = useState(link);
+  if (link !== linked) {
+    setLinked(link);
+    setPromote(link);
+  }
+  // Cards in flight keep their place in the session, so an undo finds it.
+  const placing = pile(
+    session,
+    everything.filter((card) => card.group !== "noted"),
+    promote,
   );
-  const queue = reconcile(order, all);
+  if (placing.next) setSession(placing.next);
+  if (placing.placed) setPromote(undefined);
+  const queue = placing.queue.filter((card) => !pending.has(card.key));
   const queueRef = useRef(queue);
   queueRef.current = queue;
   /** Sets the order now: the next key press already sees it. */
   const keep = (next: Card[]) => {
     queueRef.current = next;
-    setOrder(next.map((card) => card.key));
+    arrange(next.map((card) => card.key));
   };
+  /** The session's new order; cards in flight it does not name keep theirs at the end. */
+  const arrange = (keys: string[]) =>
+    setSession((now) => ({
+      keys: [
+        ...keys,
+        ...(now?.keys ?? []).filter(
+          (key) => !keys.includes(key) && pendingRef.current.has(key),
+        ),
+      ],
+      late: now?.late ?? [],
+    }));
+  /** Cards the person put back this sitting: the waiting line does not name them again. */
+  const skipped = useRef(new Set<string>());
 
   const [leaving, setLeavingState] = useState<{ card: Card; leave: Leave }[]>(
     [],
@@ -206,6 +233,20 @@ export function Stack({
     : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
+  // An agent waits on a card that arrived behind the pile: one quiet line
+  // names it; nothing moves until the person asks (click or F).
+  const behind = waitingBehind(
+    queue.filter((card) => !away.has(card.key)),
+    session?.late ?? [],
+    skipped.current,
+    active?.key,
+  );
+  const forward = () => {
+    if (!behind) return;
+    keep([behind, ...queueRef.current.filter((c) => c.key !== behind.key)]);
+    setSelectedKey(behind.key);
+    setOpened(null);
+  };
 
   // Detail is per card: a new top card starts closed.
   const [detail, setDetail] = useState<string | null>(null);
@@ -246,7 +287,7 @@ export function Stack({
     if (option.swipe) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
-    setOrder([card.key, ...rest.map((c) => c.key)]);
+    arrange([card.key, ...rest.map((c) => c.key)]);
     queueRef.current = rest;
     const tag = {};
     setPendingKey(card.key, true);
@@ -355,6 +396,7 @@ export function Stack({
     const card = current();
     if (!card || queueRef.current.length < 2) return false;
     leave(card, dir, velocity);
+    skipped.current.add(card.key);
     keep([...queueRef.current.filter((c) => c.key !== card.key), card]);
     return true;
   };
@@ -429,7 +471,7 @@ export function Stack({
       }
       // Some rows of a card that stayed: the card keeps its place.
       if (!step.part)
-        setOrder([step.card.key, ...queueRef.current.map((c) => c.key)]);
+        arrange([step.card.key, ...queueRef.current.map((c) => c.key)]);
       cache(step.card.items, "show");
     });
   };
@@ -472,6 +514,12 @@ export function Stack({
     }
     if (event.key === "o") {
       card?.open?.();
+      return;
+    }
+    // F only while the line names a card; otherwise the key stays free.
+    if (event.key === "f") {
+      if (!behind) return pass;
+      forward();
       return;
     }
     // Enter, D: details; in the list, open the row.
@@ -600,6 +648,29 @@ export function Stack({
           ))}
         </div>
       </div>
+
+      {behind && (
+        <button
+          type="button"
+          onClick={forward}
+          className="press mb-3 flex min-h-11 w-full items-center gap-2.5 rounded-control px-3 text-left text-meta text-text-2 outline-none hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-2 focus-visible:outline-strom"
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-gold"
+          />
+          <span className="min-w-0 flex-1 truncate">
+            {t("inboxWaiting.line", {
+              who: behind.waiting ?? "",
+              title: behind.title,
+            })}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 font-medium">
+            <Kbd keys={["F"]} />
+            {t("inboxWaiting.forward")}
+          </span>
+        </button>
+      )}
 
       {inList ? (
         <List
