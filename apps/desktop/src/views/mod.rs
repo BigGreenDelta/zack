@@ -608,7 +608,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Keys => keys::view(state, look),
             Screen::Meetings => meetings::view(state, look, cx.window_size()),
             Screen::Projects => projects::index(state, look),
-            Screen::Project => projects::view(state, look),
+            Screen::Project => projects::view(state, look, cx.window_size().0),
             Screen::Ideen => ideas::view(state, look, cx.window_size().0),
             Screen::Asse => asse::view(state, look, cx),
             Screen::Zeit => time::view(state, look),

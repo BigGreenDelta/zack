@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type Translate, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
 import { Bead } from "../ui/Bead";
@@ -57,13 +58,14 @@ export type Capsule = {
   pin: { from: string } | { id: string };
 };
 
-const placeLabel = (project: Place | null) =>
+const placeLabel = (project: Place | null, t: Translate) =>
   project?.client && !project.name.includes(project.client.name)
     ? `${project.client.name} · ${project.name}`
-    : (project?.name ?? "Ohne Projekt");
+    : (project?.name ?? t("webTime.ohneProjekt"));
 
 /** What one click should start again, and the projects worked on lately. */
 export function useQuickStarts() {
+  const t = useT();
   const me = useMe();
   const timer = useTimer();
   const data = useQuery(
@@ -93,8 +95,8 @@ export function useQuickStarts() {
         item.description ||
         item.task?.title ||
         item.project?.name ||
-        "Ohne Projekt",
-      detail: placeLabel(item.project),
+        t("webTime.ohneProjekt"),
+      detail: placeLabel(item.project, t),
       pinned: true,
       slug: item.project?.slug ?? null,
       start: { favourite: item.id },
@@ -107,8 +109,8 @@ export function useQuickStarts() {
         item.description ||
         item.task?.title ||
         item.project?.name ||
-        "Ohne Projekt",
-      detail: placeLabel(item.project),
+        t("webTime.ohneProjekt"),
+      detail: placeLabel(item.project, t),
       pinned: false,
       slug: item.project?.slug ?? null,
       start: { from: item.entryId },
@@ -124,12 +126,17 @@ export function useQuickStarts() {
 
 /** Pin or unpin with one undoable write. */
 export function usePin() {
+  const t = useT();
   const { write } = useTimeWrite();
   return (pin: Capsule["pin"]) =>
     void (
       "id" in pin
-        ? write("time.favourite_delete", { id: pin.id }, "Gelöst")
-        : write("time.favourite_save", { from: pin.from }, "Angeheftet")
+        ? write("time.favourite_delete", { id: pin.id }, t("webTime.unpinned"))
+        : write(
+            "time.favourite_save",
+            { from: pin.from },
+            t("webTime.angeheftet"),
+          )
     ).catch((error) => toast.error(errorText(error)));
 }
 
@@ -143,7 +150,7 @@ export function TimeLine({
   day,
   autoFocus,
   onDone,
-  placeholder = "Woran arbeitest du?",
+  placeholder,
   handle,
   initial = "",
   quick = true,
@@ -158,6 +165,8 @@ export function TimeLine({
   quick?: boolean;
   large?: boolean;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const timer = useTimer();
   const projects = useProjects();
   const { write, busy } = useTimeWrite();
@@ -172,7 +181,7 @@ export function TimeLine({
   const starts = useQuickStarts();
   const wanted = useDeferredValue(text.trim());
   const query = useQuery({
-    ...opQuery("time.phrase", { text: wanted, day }),
+    ...opQuery("time.phrase", { text: wanted, day, language }),
     enabled: wanted.length > 1,
     placeholderData: keepPreviousData,
     staleTime: 15000,
@@ -207,7 +216,7 @@ export function TimeLine({
       await write(
         "time.add",
         (choice?.input ?? parsed.entry) as OpInput<"time.add">,
-        "Zeit erfasst",
+        t("webTime.zeitErfasst"),
       );
     else return setMessage(parsed.summary);
     done();
@@ -224,7 +233,7 @@ export function TimeLine({
       const parsed: Parsed =
         preview && wanted === phrase && !query.isPlaceholderData
           ? preview
-          : await op("time.phrase", { text: phrase, day });
+          : await op("time.phrase", { text: phrase, day, language });
       await run(parsed, active >= 0 ? parsed.choices[active] : undefined);
     } catch (error) {
       setMessage(errorText(error));
@@ -330,9 +339,9 @@ export function TimeLine({
             active >= 0 ? `${listId}-${active}` : undefined
           }
           aria-autocomplete="list"
-          aria-label="Zeit erfassen"
+          aria-label={t("webTime.zeitErfassen")}
           aria-describedby={`${listId}-preview`}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t("webTime.woranArbeitestDu")}
           maxLength={fieldLimits.timePhrase}
           enterKeyHint="go"
           autoComplete="off"
@@ -354,14 +363,12 @@ export function TimeLine({
       >
         {message ||
           (text.trim() && preview?.summary) ||
-          (text.trim()
-            ? ""
-            : "Tippen und Enter: der Timer läuft. Auch: 2h gestern Angebot · 9 bis 11 Daily")}
+          (text.trim() ? "" : t("webTime.tippenUndEnterDer"))}
       </p>
       <div
         id={listId}
         role="listbox"
-        aria-label="Treffer"
+        aria-label={t("webTime.treffer")}
         className={cx("space-y-0.5", choices.length > 0 && !empty && "mt-1")}
       >
         {!empty &&
@@ -398,10 +405,10 @@ export function TimeLine({
               </span>
               <span className="shrink-0 text-meta text-text-3 max-sm:hidden">
                 {choice.kind === "project"
-                  ? "Projekt"
+                  ? t("labels.fieldProject")
                   : choice.kind === "task"
                     ? `Z-${choice.task?.num}`
-                    : "Zuletzt"}
+                    : t("webTime.zuletzt")}
               </span>
             </button>
           ))}
@@ -410,18 +417,23 @@ export function TimeLine({
         <div
           ref={chips}
           role="toolbar"
-          aria-label="Schnell starten"
+          aria-label={t("webTime.schnellStarten")}
           onKeyDown={chipKeys}
           className="mt-1 space-y-1.5"
         >
           {starts.capsules.length > 0 && (
-            <CapsuleRow label="Zuletzt">
+            <CapsuleRow label={t("webTime.zuletzt")}>
               {starts.capsules.map((item) => (
                 <button
                   key={item.key}
                   type="button"
                   disabled={timer?.busy}
-                  title={`${item.label} · ${item.detail}${item.pinned ? " · angeheftet" : ""}. Rechtsklick: ${item.pinned ? "lösen" : "anheften"}`}
+                  title={t("webTime.rechtsklick", {
+                    label: item.label,
+                    detail: item.detail,
+                    value: item.pinned ? t("webTime.pinHintPinned") : "",
+                    value2: item.pinned ? t("webTime.unpin") : t("webTime.pin"),
+                  })}
                   onClick={() => go(item.start)}
                   onContextMenu={(event: MouseEvent) => {
                     event.preventDefault();
@@ -442,13 +454,18 @@ export function TimeLine({
             </CapsuleRow>
           )}
           {starts.projects.length > 0 && (
-            <CapsuleRow label="Projekte">
+            <CapsuleRow label={t("nav.projects")}>
               {starts.projects.map((project) => (
                 <button
                   key={project.id}
                   type="button"
                   disabled={timer?.busy}
-                  title={`Timer auf ${placeLabel(project)} · ${project.billable ? "abrechenbar" : "intern"}`}
+                  title={t("webTime.timerAuf", {
+                    placeLabel: placeLabel(project, t),
+                    value: project.billable
+                      ? t("webTime.billableLowercase")
+                      : t("webTime.intern"),
+                  })}
                   onClick={() => go({ project: project.slug })}
                   className="press inline-flex h-9 max-w-[260px] shrink-0 items-center gap-2 rounded-full px-3 text-meta text-text-2 ring-1 ring-line ring-inset hover-fine:bg-fill-1 hover-fine:text-text focus-visible:text-text pointer-coarse:h-10"
                 >

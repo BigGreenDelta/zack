@@ -52,9 +52,7 @@ function load() {
 
 function message(error: unknown) {
   const text = error instanceof Error ? error.message : String(error);
-  return (
-    text.split("\n").slice(0, 3).join("\n").trim() || "Diagramm fehlerhaft."
-  );
+  return text.split("\n").slice(0, 3).join("\n").trim();
 }
 
 /**

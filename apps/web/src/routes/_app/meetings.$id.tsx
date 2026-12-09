@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useState } from "react";
+import { useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
 import {
   decision,
@@ -16,6 +18,7 @@ import {
   Tile,
   when,
 } from "../../meetings/parts";
+import { meetingReason } from "../../meetings/reasons";
 import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { Button } from "../../ui/Button";
@@ -28,18 +31,24 @@ const meetingQuery = (id: string) => opQuery("meeting.get", { id });
 export const Route = createFileRoute("/_app/meetings/$id")({
   loader: ({ context, params }) =>
     context.queryClient.query(meetingQuery(params.id)).catch(() => null),
-  head: () => ({ meta: [{ title: "Meeting · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "webMeetings.meetingZack") },
+    ],
+  }),
   component: MeetingPage,
 });
 
 const filedLabel = {
-  person: "von Hand zugeordnet",
-  series: "wie die Serie",
-  inferred: "von Zack vermutet",
+  person: "webMeetings.assignedByHand",
+  series: "webMeetings.assignedFromSeries",
+  inferred: "webMeetings.assignedByZack",
 } as const;
 
 /** One meeting as a card: what was decided, what is proposed for whom, follow-ups. */
 function MeetingPage() {
+  const language = useLanguage();
+  const t = useT();
   const { id } = Route.useParams();
   const client = useQueryClient();
   const projects = useProjects();
@@ -48,8 +57,8 @@ function MeetingPage() {
   if (error || meeting === null)
     return (
       <PageColumn>
-        <PageHeader title="Meeting" />
-        <EmptyState>Dieses Meeting gibt es nicht (mehr).</EmptyState>
+        <PageHeader title={t("webMeetings.meeting")} />
+        <EmptyState>{t("webMeetings.diesesMeetingGibtEs")}</EmptyState>
       </PageColumn>
     );
   if (!meeting) return null;
@@ -88,7 +97,7 @@ function MeetingPage() {
             }));
         forget(shown);
       },
-      accept ? "Angenommen." : "Verworfen.",
+      accept ? t("webMeetings.acceptedToast") : t("webMeetings.discardedToast"),
     );
   const people = meeting.people.map(
     (person) => person.name + (person.external ? " (extern)" : ""),
@@ -98,15 +107,15 @@ function MeetingPage() {
     <PageColumn>
       <PageHeader
         title={meeting.title}
-        meta={`${providerName[meeting.provider]} · ${when(meeting.startedAt)} · ${people.join(", ")}`}
+        meta={`${t(providerName[meeting.provider])} · ${when(meeting.startedAt, language)} · ${people.join(", ")}`}
       />
       <div className="flex flex-col gap-8">
         {meeting.state === "asking" && meeting.yours && (
           <Tile className="flex flex-col gap-3">
             <p className="text-body text-text">
               {meeting.external
-                ? "Externe waren dabei. Soll Zack dieses Meeting auswerten?"
-                : "Soll Zack dieses Meeting auswerten?"}
+                ? t("webMeetings.externeWarenDabeiSoll")
+                : t("webMeetings.sollZackDiesesMeeting")}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -115,11 +124,11 @@ function MeetingPage() {
                 onClick={() =>
                   run(
                     () => op("meeting.accept", { id, read: true }),
-                    "Wird ausgewertet.",
+                    t("webMeetings.analysingToast"),
                   )
                 }
               >
-                Auswerten
+                {t("webMeetings.auswerten")}
               </Button>
               <Button
                 variant="ghost"
@@ -127,11 +136,11 @@ function MeetingPage() {
                 onClick={() =>
                   run(
                     () => op("meeting.discard", { id, skip: true }),
-                    "Nicht ausgewertet, Text gelöscht.",
+                    t("webMeetings.skippedToast"),
                   )
                 }
               >
-                Nicht auswerten
+                {t("webMeetings.nichtAuswerten")}
               </Button>
             </div>
           </Tile>
@@ -140,18 +149,16 @@ function MeetingPage() {
           <Tile>
             <p className="text-body text-text-2">
               {meeting.state === "waiting"
-                ? "Zack wartet noch auf Transkript oder Notizen."
-                : "Zack liest das Meeting gerade."}
+                ? t("webMeetings.zackWartetNochAuf")
+                : t("webMeetings.zackLiestDasMeeting")}
             </p>
           </Tile>
         )}
         {meeting.state === "agent" && (
           <Tile>
             <p className="text-body text-text-2">
-              Wartet auf Auswertung:{" "}
-              {String(
-                meeting.agent?.reason ?? "Die KI ist gerade nicht verfügbar.",
-              )}
+              {t("webMeetings.wartetAufAuswertung")}{" "}
+              {meetingReason(meeting.agent?.reason, language)}
             </p>
           </Tile>
         )}
@@ -159,8 +166,10 @@ function MeetingPage() {
         {mine.length > 0 && (
           <Section
             id="proposed"
-            title={`Für dich zu entscheiden (${mine.length})`}
-            hint="Von Zack aus dem Gesagten gelesen. Was du annimmst, sieht das Team so, wie es hier steht; passe den Text vorher an."
+            title={t("webMeetings.fuerDichZuEntscheiden", {
+              length: mine.length,
+            })}
+            hint={t("webMeetings.vonZackAusDem")}
           >
             <Tile className="px-3 py-1">
               <ProposalReview
@@ -174,8 +183,8 @@ function MeetingPage() {
         {others.length > 0 && (
           <Section
             id="proposed-others"
-            title={`Offen (${others.length})`}
-            hint="Darüber entscheidet, wem das Meeting gehört."
+            title={t("webMeetings.offen", { length: others.length })}
+            hint={t("webMeetings.darueberEntscheidetWemDas")}
           >
             <Tile className="px-3 py-1">
               <ProposalReview proposals={others} />
@@ -183,21 +192,21 @@ function MeetingPage() {
           </Section>
         )}
 
-        <Section id="summary" title="Besprochen">
+        <Section id="summary" title={t("webMeetings.besprochen")}>
           <Tile className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <h3 className="text-eyebrow font-semibold text-text-3">
-                Entschieden
+                {t("webMeetings.entschieden")}
               </h3>
               <Points
                 items={meeting.summary.decisions}
-                empty="Nichts festgehalten."
+                empty={t("webMeetings.nothingRecorded")}
               />
             </div>
             {meeting.summary.open.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <h3 className="text-eyebrow font-semibold text-text-3">
-                  Offen
+                  {t("webMeetings.offen2")}
                 </h3>
                 <Points items={meeting.summary.open} />
               </div>
@@ -206,7 +215,7 @@ function MeetingPage() {
         </Section>
 
         {meeting.tasks.length > 0 && (
-          <Section id="tasks" title="Alle Aufgaben aus dem Meeting">
+          <Section id="tasks" title={t("webMeetings.alleAufgabenAusDem")}>
             <Tile className="px-2 py-1.5">
               <ul className="flex flex-col">
                 {meeting.tasks.map((task) => (
@@ -219,8 +228,8 @@ function MeetingPage() {
         {meeting.mentioned.length > 0 && (
           <Section
             id="mentioned"
-            title="Schon vorhanden"
-            hint="Angenommene Notizen zu Aufgaben, die es schon gab."
+            title={t("webMeetings.schonVorhanden")}
+            hint={t("webMeetings.angenommeneNotizenZuAufgaben")}
           >
             <Tile className="px-2 py-1.5">
               <ul className="flex flex-col">
@@ -235,7 +244,7 @@ function MeetingPage() {
         {meeting.followUps && meeting.followUps.tasks.length > 0 && (
           <Section
             id="follow-ups"
-            title="Vom letzten Mal"
+            title={t("webMeetings.vomLetztenMal")}
             hint={
               <Link
                 to="/meetings/$id"
@@ -243,7 +252,7 @@ function MeetingPage() {
                 className="underline decoration-text-3 underline-offset-2"
               >
                 {meeting.followUps.meeting.title},{" "}
-                {when(meeting.followUps.meeting.startedAt)}
+                {when(meeting.followUps.meeting.startedAt, language)}
               </Link>
             }
           >
@@ -263,15 +272,17 @@ function MeetingPage() {
           onShare={() =>
             run(
               () => op("meeting.file", { id, team: true }),
-              "Mit dem Team geteilt.",
+              t("webMeetings.sharedToast"),
             )
           }
         />
 
-        <Section id="filing" title="Projekt">
+        <Section id="filing" title={t("labels.fieldProject")}>
           <Tile className="flex flex-wrap items-center gap-3">
             <label className="flex min-w-0 flex-1 items-center gap-3">
-              <span className="sr-only">Projekt des Meetings</span>
+              <span className="sr-only">
+                {t("webMeetings.projektDesMeetings")}
+              </span>
               <select
                 className="well select-field h-10 min-w-0 flex-1 rounded-control px-3 text-body text-text outline-none"
                 value={meeting.project?.slug ?? ""}
@@ -280,11 +291,13 @@ function MeetingPage() {
                   run(
                     () =>
                       op("meeting.file", { id, project: event.target.value }),
-                    "Gemerkt, auch für die nächsten Meetings der Serie.",
+                    t("webMeetings.projectSaved"),
                   )
                 }
               >
-                {!meeting.project && <option value="">Kein Projekt</option>}
+                {!meeting.project && (
+                  <option value="">{t("webMeetings.keinProjekt")}</option>
+                )}
                 {projects.list
                   .filter((project) => !project.archivedAt)
                   .map((project) => (
@@ -294,7 +307,7 @@ function MeetingPage() {
                   ))}
               </select>
             </label>
-            {meeting.filed && <Chip>{filedLabel[meeting.filed]}</Chip>}
+            {meeting.filed && <Chip>{t(filedLabel[meeting.filed])}</Chip>}
           </Tile>
         </Section>
       </div>
@@ -316,25 +329,26 @@ function Share({
   busy: boolean;
   onShare: () => void;
 }) {
+  const t = useT();
   const [asking, setAsking] = useState(false);
   if (meeting.shared)
     return (
-      <Section id="sharing" title="Wer es sieht">
+      <Section id="sharing" title={t("webMeetings.werEsSieht")}>
         <Tile>
           <p className="text-body text-text-2">
-            Das ganze Team: das Meeting, sein Text und die Vorschläge.
+            {t("webMeetings.dasGanzeTeamDas")}
           </p>
         </Tile>
       </Section>
     );
   if (!meeting.yours) return null;
   return (
-    <Section id="sharing" title="Wer es sieht">
+    <Section id="sharing" title={t("webMeetings.werEsSieht")}>
       <Tile className="flex flex-col gap-3">
         <p className="text-body text-text-2">
           {asking
-            ? "Ab jetzt sieht das ganze Team dieses Meeting, seinen Text und die Vorschläge, auch was später dazukommt. Das lässt sich nicht zurücknehmen. Entscheiden kannst weiter nur du."
-            : "Nur du. Was du annimmst, sieht das Team; das Meeting selbst bleibt bei dir."}
+            ? t("webMeetings.abJetztSiehtDas")
+            : t("webMeetings.nurDuWasDu")}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
           {asking ? (
@@ -344,7 +358,7 @@ function Share({
                 disabled={busy}
                 onClick={() => setAsking(false)}
               >
-                Abbrechen
+                {t("webMeetings.abbrechen")}
               </Button>
               <Button
                 variant="primary"
@@ -354,7 +368,7 @@ function Share({
                   onShare();
                 }}
               >
-                Endgültig teilen
+                {t("webMeetings.endgueltigTeilen")}
               </Button>
             </>
           ) : (
@@ -363,7 +377,7 @@ function Share({
               disabled={busy}
               onClick={() => setAsking(true)}
             >
-              Mit dem Team teilen
+              {t("webMeetings.mitDemTeamTeilen")}
             </Button>
           )}
         </div>

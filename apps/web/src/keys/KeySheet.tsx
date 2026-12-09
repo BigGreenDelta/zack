@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, type ReactNode, useState } from "react";
+import { type Language, type Translate, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { Toggle } from "../settings/Toggle";
 import { useMe } from "../shell/data";
@@ -33,13 +34,14 @@ function useRefresh() {
 }
 
 /** "Wechsle beim Anbieter: X" after something that ends access. */
-function rotateHint(names: string[]) {
+function rotateHint(names: string[], t: Translate, language: Language) {
   return names.length
-    ? ` Wechsle ${listNames(names)} beim Anbieter: wer den Wert gelesen hat, kann ihn sonst weiter benutzen.`
-    : " Abgerufen wurde nichts.";
+    ? t("webKeys.rotateProvider", { names: listNames(names, language) })
+    : t("webKeys.nothingRetrieved");
 }
 
 function SheetBar({ title, mono }: { title: string; mono?: boolean }) {
+  const t = useT();
   return (
     <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 px-6 max-sm:h-14">
       <h2
@@ -55,7 +57,7 @@ function SheetBar({ title, mono }: { title: string; mono?: boolean }) {
           <Button
             variant="ghost"
             square
-            aria-label="Schließen"
+            aria-label={t("common.close")}
             icon={<IconClose />}
           />
         }
@@ -98,13 +100,19 @@ export function KeySheet({
   onOpenBundle: (bundle: string) => void;
   onMoved: (name: string, bundle: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   const open = !!bundle && !!entry;
   return (
     <Sheet
       open={open}
       onOpenChange={(next) => !next && onClose()}
-      title={entry ? `Schlüssel ${entry.name}` : "Schlüssel"}
+      title={
+        entry
+          ? t("webKeys.schluessel", { name: entry.name })
+          : t("webKeys.schluessel2")
+      }
       scope="modal"
     >
       {bundle && entry && (
@@ -117,20 +125,35 @@ export function KeySheet({
                 className="rounded-[6px] underline decoration-line-strong underline-offset-4 outline-none hover-fine:text-text focus-visible:outline-solid"
                 onClick={() => onOpenBundle(bundle.name)}
               >
-                {bundle.personal ? "Nur für dich" : `Sammlung ${bundle.name}`}
+                {bundle.personal
+                  ? t("webKeys.nurFuerDich")
+                  : t("webKeys.sammlung2", { name: bundle.name })}
               </button>
               {entry.version > 0 && entry.changedAt && (
                 <span suppressHydrationWarning>
                   {" "}
-                  · Wert {entry.version > 1 ? "geändert" : "gespeichert"}{" "}
-                  {ago(entry.changedAt)}
+                  {t(
+                    entry.version > 1
+                      ? "webKeys.valueChanged"
+                      : "webKeys.valueSaved",
+                    {
+                      when: ago(entry.changedAt, language),
+                    },
+                  )}
                 </span>
               )}
               {entry.services.length > 0 && (
-                <span> · auch „{entry.services.join("“, „")}“</span>
+                <span>
+                  {" "}
+                  {t("webKeys.auch", {
+                    join: entry.services
+                      .map((service) => t("webKeys.quotedAlias", { service }))
+                      .join(", "),
+                  })}
+                </span>
               )}
             </p>
-            <Section title="Wert">
+            <Section title={t("webKeys.wert")}>
               {bundle.usable ? (
                 <Reveal
                   key={`${bundle.name}/${entry.name}`}
@@ -140,8 +163,12 @@ export function KeySheet({
               ) : (
                 <p className="text-body text-text-2">
                   {bundle.alwaysAsk
-                    ? `Für diese Sammlung fragt man jedes Mal ${bundle.owner.name}. Lass deinen Agent danach fragen.`
-                    : `Du hast keinen Dauerzugriff. ${bundle.owner.name} kann ihn dir geben, oder dein Agent fragt danach.`}
+                    ? t("webKeys.fuerDieseSammlungFragt", {
+                        name: bundle.owner.name,
+                      })
+                    : t("webKeys.duHastKeinenDauerzugriff", {
+                        name: bundle.owner.name,
+                      })}
                 </p>
               )}
             </Section>
@@ -149,11 +176,16 @@ export function KeySheet({
               <NewValue key={entry.name} name={entry.name} bundle={bundle} />
             )}
             <Section
-              title="Wer ihn nutzen darf"
+              title={t("webKeys.werIhnNutzenDarf")}
               hint={
                 bundle.personal
-                  ? "Nur du. Deine Agents fragen dich jedes Mal. Zum Teilen verschiebst du ihn in eine Sammlung."
-                  : `Gilt für ${bundle.keys.length === 1 ? "diesen Schlüssel" : `alle ${bundle.keys.length} Schlüssel`} in ${bundle.name}. Agents fragen trotzdem jedes Mal, ihre Person gibt frei.`
+                  ? t("webKeys.nurDuDeineAgents")
+                  : t("webKeys.giltFuerInAgents", {
+                      value: t("webKeys.appliesToKeys", {
+                        count: bundle.keys.length,
+                      }),
+                      name: bundle.name,
+                    })
               }
             >
               {!bundle.personal && (
@@ -184,6 +216,7 @@ export function KeySheet({
 
 /** A new value replaces the current one; the old one stays as a version. */
 function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
+  const t = useT();
   const refresh = useRefresh();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -206,8 +239,8 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
       setFilled(false);
       toast(
         "version" in saved
-          ? `Neuer Wert für ${name} gespeichert. Programme bekommen ihn beim nächsten Start.`
-          : `${name} gespeichert.`,
+          ? t("webKeys.neuerWertFuerGespeichert", { name })
+          : t("webKeys.keySaved", { name }),
       );
       void refresh();
     } catch (failure) {
@@ -218,8 +251,8 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
   };
   return (
     <Section
-      title="Neuer Wert"
-      hint="Zum Wechseln, nachdem du ihn beim Anbieter geändert hast. Der alte bleibt als frühere Version."
+      title={t("webKeys.neuerWert")}
+      hint={t("webKeys.zumWechselnNachdemDu")}
     >
       <form onSubmit={submit} className="flex flex-col">
         <div className="flex items-center gap-2 max-sm:flex-wrap">
@@ -228,8 +261,8 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
             type="password"
             autoComplete="new-password"
             spellCheck={false}
-            aria-label={`Neuer Wert für ${name}`}
-            placeholder="Wert einfügen"
+            aria-label={t("webKeys.neuerWertFuer", { name })}
+            placeholder={t("webKeys.wertEinfuegen")}
             maxLength={fieldLimits.credential}
             onChange={(event) => {
               setFilled(!!event.target.value);
@@ -238,7 +271,7 @@ function NewValue({ name, bundle }: { name: string; bundle: Bundle }) {
             className="min-w-0 flex-1 font-mono text-[14px] pointer-coarse:text-base max-sm:basis-full"
           />
           <Button type="submit" disabled={!filled || busy}>
-            Speichern
+            {t("settings.save")}
           </Button>
         </div>
         <FieldMessage>{error}</FieldMessage>
@@ -257,12 +290,14 @@ function Grants({
   grants: Bundle["grants"];
   me: string;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const refresh = useRefresh();
   const [busy, setBusy] = useState<string | null>(null);
   return (
     <Section
-      title="Freigaben"
-      hint="Wer den Schlüssel gerade benutzen darf, weil jemand die Anfrage in der Inbox freigegeben hat."
+      title={t("webKeys.freigaben")}
+      hint={t("webKeys.werDenSchluesselGerade")}
     >
       {grants.length ? (
         <ul className="flex flex-col">
@@ -272,16 +307,21 @@ function Grants({
               className="flex min-h-11 items-center gap-3 py-1 max-sm:flex-wrap"
             >
               <span className="min-w-0 flex-1 text-body text-text">
-                {grantee(grant, me)}
+                {grantee(grant, me, language)}
                 <span
                   className="block text-meta text-text-3"
                   suppressHydrationWarning
                 >
-                  {listNames(grant.names)} · bis {until(grant.until ?? "")}
+                  {t("webKeys.bis", {
+                    listNames: listNames(grant.names, language),
+                  })}{" "}
+                  {until(grant.until ?? "", undefined, language)}
                   {grant.fetched.length
-                    ? ` · abgerufen: ${listNames(grant.fetched)}`
-                    : " · noch nicht abgerufen"}
-                  {grant.automatic && " · nach Regel, ohne Nachfrage"}
+                    ? t("webKeys.abgerufen", {
+                        listNames: listNames(grant.fetched, language),
+                      })
+                    : t("webKeys.nochNichtAbgerufen")}
+                  {grant.automatic && t("webKeys.nachRegelOhneNachfrage")}
                 </span>
               </span>
               {(bundle.mine || grant.person.id === me) && (
@@ -293,7 +333,10 @@ function Grants({
                     try {
                       const ended = await op("key.end", { id: grant.id });
                       toast(
-                        `Freigabe für ${grantee(grant, me)} beendet.${rotateHint(ended.rotate)}`,
+                        t("webKeys.freigabeFuerBeendet", {
+                          grantee: grantee(grant, me, language),
+                          rotateHint: rotateHint(ended.rotate, t, language),
+                        }),
                       );
                       void refresh();
                     } catch (error) {
@@ -303,7 +346,7 @@ function Grants({
                     }
                   }}
                 >
-                  Beenden
+                  {t("webKeys.beenden")}
                 </Button>
               )}
             </li>
@@ -311,7 +354,7 @@ function Grants({
         </ul>
       ) : (
         <p className="text-body text-text-3">
-          Gerade hat niemand eine Freigabe.
+          {t("webKeys.geradeHatNiemandEine")}
         </p>
       )}
     </Section>
@@ -328,6 +371,8 @@ function Access({
   overview: Overview;
   me: string;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const refresh = useRefresh();
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<string>) => {
@@ -348,7 +393,16 @@ function Access({
     run(async () => {
       const result = await op("key.revoke", { bundle: bundle.name, ...who });
       const still = result.remainingAccess.filter((p) => p.via.length);
-      return `${label} hat keinen Dauerzugriff mehr auf ${bundle.name}.${still.length ? ` Über andere Wege noch: ${still.map((p) => `@${p.person}`).join(", ")}.` : ""}${rotateHint(result.rotate)}`;
+      return t("webKeys.collectionAccessRevoked", {
+        label,
+        bundle: bundle.name,
+        remaining: still.length
+          ? t("webKeys.remainingCollectionAccess", {
+              people: still.map((p) => `@${p.person}`).join(", "),
+            })
+          : "",
+        rotate: rotateHint(result.rotate, t, language),
+      });
     });
   const grant = (
     label: string,
@@ -356,7 +410,7 @@ function Access({
   ) =>
     run(async () => {
       await op("key.grant", { bundle: bundle.name, ...who });
-      return `${label} darf ${bundle.name} jetzt nutzen.`;
+      return t("webKeys.canUseCollection", { label, bundle: bundle.name });
     });
   const rows: {
     key: string;
@@ -366,32 +420,32 @@ function Access({
   }[] = [
     {
       key: "owner",
-      label: personName(bundle.owner, me),
-      note: "verantwortlich",
+      label: personName(bundle.owner, me, language),
+      note: t("webKeys.responsible"),
     },
     ...bundle.access.people
       .filter((p) => p.id !== bundle.owner.id)
       .map((p) => ({
         key: p.id,
-        label: personName(p, me),
+        label: personName(p, me, language),
         remove: () => revoke(p.name || `@${p.handle}`, { person: p.handle }),
       })),
     ...bundle.access.roles.map((role) => ({
       key: `role:${role}`,
-      label: roleLabel[role] ?? role,
+      label: roleLabel(role, language),
       remove: () =>
-        revoke(roleLabel[role] ?? role, {
+        revoke(roleLabel(role, language), {
           role: role as "member" | "owner",
         }),
     })),
     ...bundle.access.groups.map((group) => ({
       key: `group:${group}`,
-      label: `Gruppe ${group}`,
+      label: t("webKeys.gruppe", { group }),
       note: overview.groups
         .find((g) => g.name === group)
         ?.members.map((h) => `@${h}`)
         .join(", "),
-      remove: () => revoke(`Gruppe ${group}`, { group }),
+      remove: () => revoke(t("webKeys.gruppe", { group }), { group }),
     })),
   ];
   const options: MenuEntry[] = [
@@ -409,14 +463,15 @@ function Access({
     ...(["member", "owner"] as const)
       .filter((role) => !bundle.access.roles.includes(role))
       .map((role) => ({
-        label: roleLabel[role],
-        onSelect: () => void grant(roleLabel[role], { role }),
+        label: roleLabel(role, language),
+        onSelect: () => void grant(roleLabel(role, language), { role }),
       })),
     ...overview.groups
       .filter((g) => !bundle.access.groups.includes(g.name))
       .map((g) => ({
-        label: `Gruppe ${g.name}`,
-        onSelect: () => void grant(`Gruppe ${g.name}`, { group: g.name }),
+        label: t("webKeys.gruppe2", { name: g.name }),
+        onSelect: () =>
+          void grant(t("webKeys.gruppe2", { name: g.name }), { group: g.name }),
       })),
   ];
   return (
@@ -436,9 +491,11 @@ function Access({
                 variant="ghost"
                 disabled={busy}
                 onClick={row.remove}
-                aria-label={`${row.label} den Zugriff entziehen`}
+                aria-label={t("webKeys.denZugriffEntziehen", {
+                  label: row.label,
+                })}
               >
-                Entziehen
+                {t("webKeys.entziehen")}
               </Button>
             )}
           </li>
@@ -446,7 +503,7 @@ function Access({
       </ul>
       {bundle.mine && options.length > 0 && (
         <Menu
-          label="Zugriff geben"
+          label={t("webKeys.zugriffGeben")}
           align="start"
           items={options}
           trigger={
@@ -456,14 +513,14 @@ function Access({
               className="press mt-1 flex h-9 items-center gap-2.5 self-start rounded-full px-2 pr-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
             >
               <IconPlus size={14} />
-              Zugriff geben
+              {t("webKeys.zugriffGeben")}
             </button>
           }
         />
       )}
       {!bundle.mine && (
         <p className="pt-1 text-meta text-text-3">
-          Ändern kann das {bundle.owner.name}.
+          {t("webKeys.aendernKannDas", { name: bundle.owner.name })}
         </p>
       )}
     </div>
@@ -472,6 +529,8 @@ function Access({
 
 /** The retained older values; one comes back as the newest version. */
 function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
+  const language = useLanguage();
+  const t = useT();
   const refresh = useRefresh();
   const { data } = useQuery(
     opQuery("key.versions", { name: entry.name, bundle: bundle.name }),
@@ -480,8 +539,8 @@ function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
   if (!older.length) return null;
   return (
     <Section
-      title="Frühere Werte"
-      hint="Falls ein neuer Wert nicht funktioniert: hol einen früheren zurück."
+      title={t("webKeys.fruehereWerte")}
+      hint={t("webKeys.fallsEinNeuerWert")}
     >
       <ul className="flex flex-col">
         {older.map((version) => (
@@ -493,7 +552,8 @@ function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
               className="min-w-0 flex-1 text-body text-text-2"
               suppressHydrationWarning
             >
-              Version {version.version} · {ago(version.createdAt)}
+              {t("webKeys.version", { version: version.version })}{" "}
+              {ago(version.createdAt, language)}
             </span>
             <Button
               size="sm"
@@ -506,7 +566,10 @@ function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
                     version: version.version,
                   });
                   toast(
-                    `Version ${version.version} von ${entry.name} gilt wieder. Programme bekommen sie beim nächsten Start.`,
+                    t("webKeys.versionVonGiltWieder", {
+                      version: version.version,
+                      name: entry.name,
+                    }),
                   );
                   void refresh();
                 } catch (error) {
@@ -514,7 +577,7 @@ function Versions({ bundle, entry }: { bundle: Bundle; entry: KeyRow }) {
                 }
               }}
             >
-              Zurückholen
+              {t("webKeys.zurueckholen")}
             </Button>
           </li>
         ))}
@@ -537,6 +600,8 @@ function Manage({
   onGone: () => void;
   onMoved: (name: string, bundle: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const refresh = useRefresh();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -552,7 +617,7 @@ function Manage({
     <section className="flex flex-wrap items-center gap-2 border-t border-line px-6 py-5">
       {targets.length > 0 && (
         <label className="flex min-w-0 flex-1 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
-          Verschieben nach
+          {t("webKeys.verschiebenNach")}
           <select
             className={cx(
               field,
@@ -571,7 +636,16 @@ function Manage({
                   to,
                 });
                 toast(
-                  `${entry.name} liegt jetzt in ${bundleLabel(overview.bundles.find((b) => b.name === to) ?? { name: to, personal: false })}.`,
+                  t("webKeys.liegtJetztIn", {
+                    name: entry.name,
+                    bundleLabel: bundleLabel(
+                      overview.bundles.find((b) => b.name === to) ?? {
+                        name: to,
+                        personal: false,
+                      },
+                      language,
+                    ),
+                  }),
                 );
                 await refresh();
                 onMoved(entry.name, to);
@@ -582,10 +656,10 @@ function Manage({
               }
             }}
           >
-            <option value="">Sammlung wählen</option>
+            <option value="">{t("webKeys.sammlungWaehlen")}</option>
             {targets.map((b) => (
               <option key={b.name} value={b.name}>
-                {bundleLabel(b)}
+                {bundleLabel(b, language)}
               </option>
             ))}
           </select>
@@ -596,37 +670,37 @@ function Manage({
         className="ml-auto text-[#ffb7a3]"
         onClick={() => setConfirming(true)}
       >
-        Löschen …
+        {t("webKeys.loeschen")}
       </Button>
       <Dialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={`${entry.name} löschen?`}
+        title={t("webKeys.loeschen2", { name: entry.name })}
       >
         <div className="flex flex-col gap-4 px-6 pt-3 pb-6">
           <ul className="list-disc pl-5 text-body text-text-2 marker:text-text-3">
             <li>
-              Der Wert und{" "}
+              {t("webKeys.derWertUnd")}{" "}
               {versions === 1
-                ? "seine gespeicherte Version"
-                : `alle ${versions} gespeicherten Versionen`}{" "}
-              werden endgültig gelöscht. Zurückholen geht nicht.
+                ? t("webKeys.seineGespeicherteVersion")
+                : t("webKeys.alleGespeichertenVersionen", { versions })}{" "}
+              {t("webKeys.werdenEndgueltigGeloeschtZurueckholen")}
             </li>
             <li>
-              Agents können {entry.name} danach nicht mehr abrufen
-              {grants.length
-                ? `, auch nicht mit laufender Freigabe (${grants.map((g) => `@${g.to.handle}`).join(", ")})`
-                : ""}
-              .
+              {t("webKeys.agentsKoennenDanachNicht", {
+                name: entry.name,
+                value: grants.length
+                  ? t("webKeys.auchNichtMitLaufender", {
+                      join: grants.map((g) => `@${g.to.handle}`).join(", "),
+                    })
+                  : "",
+              })}
             </li>
-            <li>
-              Wer den Wert schon gelesen hat, kann ihn weiter benutzen, bis du
-              ihn beim Anbieter änderst.
-            </li>
+            <li>{t("webKeys.werDenWertSchon")}</li>
           </ul>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setConfirming(false)}>
-              Abbrechen
+              {t("webKeys.abbrechen")}
             </Button>
             <Button
               variant="danger"
@@ -638,7 +712,7 @@ function Manage({
                     name: entry.name,
                     bundle: bundle.name,
                   });
-                  toast(`${entry.name} ist gelöscht.`);
+                  toast(t("webKeys.istGeloescht", { name: entry.name }));
                   setConfirming(false);
                   onGone();
                   void refresh();
@@ -649,7 +723,7 @@ function Manage({
                 }
               }}
             >
-              {entry.name} endgültig löschen
+              {t("webKeys.endgueltigLoeschen", { name: entry.name })}
             </Button>
           </div>
         </div>
@@ -670,46 +744,52 @@ export function BundleSheet({
   onClose: () => void;
   onOpenKey: (bundle: string, name: string) => void;
 }) {
+  const language = useLanguage();
+  const t = useT();
   const me = useMe();
   return (
     <Sheet
       open={!!bundle}
       onOpenChange={(next) => !next && onClose()}
-      title={bundle ? bundleLabel(bundle) : "Sammlung"}
+      title={bundle ? bundleLabel(bundle, language) : t("webKeys.sammlung")}
       scope="modal"
     >
       {bundle && (
         <>
-          <SheetBar title={bundleLabel(bundle)} />
+          <SheetBar title={bundleLabel(bundle, language)} />
           <div className="flex-1 overflow-y-auto overscroll-contain pb-8">
             <p className="-mt-1 px-6 pb-4 text-meta text-text-2">
               {bundle.personal
-                ? "Deine eigenen Schlüssel. Niemand sonst sieht sie."
+                ? t("webKeys.deineEigenenSchluesselNiemand")
                 : bundle.owner.id === me.id
-                  ? "Deine Sammlung"
-                  : `Sammlung von ${personName(bundle.owner, me.id)}`}
+                  ? t("webKeys.deineSammlung")
+                  : t("webKeys.sammlungVon", {
+                      personName: personName(bundle.owner, me.id, language),
+                    })}
             </p>
             {!bundle.personal && (
-              <Section title="Wofür">
+              <Section title={t("webKeys.wofuer")}>
                 {bundle.mine ? (
                   <Purpose key={bundle.name} bundle={bundle} />
                 ) : (
                   <p className="text-body text-text-2">
-                    {bundle.purpose || "Keine Beschreibung."}
+                    {bundle.purpose || t("webKeys.keineBeschreibung")}
                   </p>
                 )}
               </Section>
             )}
             {!bundle.personal && (
               <Section
-                title="Wer sie nutzen darf"
-                hint={`Nutzen dürfen: ${accessWords(bundle, me.id).join(", ")}. Agents fragen trotzdem jedes Mal, ihre Person gibt frei.`}
+                title={t("webKeys.werSieNutzenDarf")}
+                hint={t("webKeys.nutzenDuerfenAgentsFragen", {
+                  join: accessWords(bundle, me.id, language).join(", "),
+                })}
               >
                 <Access bundle={bundle} overview={overview} me={me.id} />
               </Section>
             )}
             {!bundle.personal && bundle.mine && <AlwaysAsk bundle={bundle} />}
-            <Section title="Schlüssel">
+            <Section title={t("webKeys.schluessel2")}>
               {bundle.keys.length ? (
                 <ul className="flex flex-col">
                   {bundle.keys.map((k) => (
@@ -727,7 +807,7 @@ export function BundleSheet({
                   ))}
                 </ul>
               ) : (
-                <p className="text-body text-text-3">Noch leer.</p>
+                <p className="text-body text-text-3">{t("webKeys.nochLeer")}</p>
               )}
             </Section>
           </div>
@@ -738,6 +818,7 @@ export function BundleSheet({
 }
 
 function Purpose({ bundle }: { bundle: Bundle }) {
+  const t = useT();
   const refresh = useRefresh();
   const [text, setText] = useState(bundle.purpose);
   const [error, setError] = useState<string | null>(null);
@@ -755,7 +836,7 @@ function Purpose({ bundle }: { bundle: Bundle }) {
       <Input
         value={text}
         maxLength={fieldLimits.keyPurpose}
-        aria-label="Wofür diese Sammlung ist"
+        aria-label={t("webKeys.wofuerDieseSammlungIst")}
         onChange={(event) => {
           setText(event.target.value);
           setError(null);
@@ -772,13 +853,14 @@ function Purpose({ bundle }: { bundle: Bundle }) {
 }
 
 function AlwaysAsk({ bundle }: { bundle: Bundle }) {
+  const t = useT();
   const refresh = useRefresh();
   const [busy, setBusy] = useState(false);
   return (
     <section className="border-t border-line px-6 py-3">
       <Toggle
-        label="Immer fragen"
-        hint="Auch wer Zugriff hat, braucht für seinen Agent jedes Mal deine Freigabe. Für Bank, Zahlung und Ähnliches."
+        label={t("webKeys.immerFragen")}
+        hint={t("webKeys.auchWerZugriffHat")}
         checked={bundle.alwaysAsk}
         busy={busy}
         onChange={async (alwaysAsk) => {

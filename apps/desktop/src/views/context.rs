@@ -294,6 +294,16 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
     })];
     let mut destructive = None;
     if let Some(task) = task.filter(|_| state.pending.is_none()) {
+        if let Some(side) = super::projects::task_move_target(state, task) {
+            let caption = if side == "sales" {
+                crate::i18n::messages::project_task_side_move_sales()
+            } else {
+                crate::i18n::messages::project_task_side_move_product()
+            };
+            items.push(Item::new(caption, move |s, tx| {
+                s.move_project_task(num, side, true, tx);
+            }));
+        }
         match task.status {
             Status::Draft => {
                 items.push(status("Freigeben", task, Status::Todo));

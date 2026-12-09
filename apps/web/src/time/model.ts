@@ -1,5 +1,13 @@
 import type { OpOutput } from "@zack/core";
 import { durationSeconds } from "@zack/core/duration";
+import { phraseWords } from "@zack/core/phrase";
+import {
+  formatDate,
+  formatMoney,
+  formatNumber,
+  type Language,
+  translator,
+} from "@zack/i18n";
 import { toDate } from "../projects/time";
 
 export type Entry = OpOutput<"time.list">["entries"][number];
@@ -7,6 +15,11 @@ export type Timesheet = OpOutput<"time.week">;
 export type TimeSettings = OpOutput<"time.settings">;
 export type Finding = OpOutput<"time.audit">["findings"][number];
 export type Range = { from: string; to: string };
+
+/** A range the localized quick-entry input can parse back. */
+export function rangePrefill(start: string, end: string, language: Language) {
+  return `${start} ${phraseWords[language].to[0]} ${end} `;
+}
 
 export const defaultZone = "Europe/Berlin";
 const dateFormatter = new Map<string, Intl.DateTimeFormat>();
@@ -44,13 +57,14 @@ export function clockTime(at: string, zone: string) {
 export function dateTime(
   local: string,
   zone: string,
-  { later = false, shiftPastGap = false } = {},
+  { later = false, shiftPastGap = false, language = "de" as Language } = {},
 ) {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local))
-    throw new Error("Gib ein Datum mit Uhrzeit ein.");
+    throw new Error(translator(language)("webTime.dateWithTime"));
   const clock = local.length === 16 ? `${local}:00` : local;
   const utc = Date.parse(`${clock}Z`);
-  if (!Number.isFinite(utc)) throw new Error("Gib ein gültiges Datum ein.");
+  if (!Number.isFinite(utc))
+    throw new Error(translator(language)("webTime.invalidDate"));
   const offsets = [utc - 86400000, utc, utc + 86400000].map(
     (at) => Date.parse(`${parts(at, zone)}Z`) - at,
   );
@@ -59,13 +73,33 @@ export function dateTime(
   if (!candidates.length && shiftPastGap)
     candidates.push(...possible.filter((at) => parts(at, zone) > clock));
   if (!candidates.length)
-    throw new Error("Diese Uhrzeit gibt es wegen der Zeitumstellung nicht.");
+    throw new Error(translator(language)("webTime.daylightSavingGap"));
   return new Date(
     later ? Math.max(...candidates) : Math.min(...candidates),
   ).toISOString();
 }
 export const plusDays = (date: string, days: number) =>
   new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+const shortGermanWeekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+export function weekdayLabel(
+  day: string | number,
+  language: Language,
+  style: "short" | "long" = "short",
+) {
+  const date = typeof day === "number" ? plusDays("2026-01-05", day) : day;
+  if (language === "de" && style === "short")
+    return shortGermanWeekdays[(new Date(date).getUTCDay() + 6) % 7];
+  return formatDate(language, date, { weekday: style, timeZone: "UTC" });
+}
+
+export function shortDate(day: string, language: Language) {
+  return formatDate(language, day, {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: "UTC",
+  });
+}
+
 export const weekday = (date: string) => new Date(date).getUTCDay() || 7;
 export const monday = (date: string) => plusDays(date, 1 - weekday(date));
 export function weekNumber(date: string) {
@@ -77,20 +111,20 @@ export function weekNumber(date: string) {
     ) + 1
   );
 }
-const shortDay = new Intl.DateTimeFormat("de-DE", {
+const shortDay = {
   timeZone: "UTC",
   day: "numeric",
   month: "short",
   year: "numeric",
-});
-const fullDay = new Intl.DateTimeFormat("de-DE", {
+} as const;
+const fullDay = {
   timeZone: "UTC",
   weekday: "long",
   day: "numeric",
   month: "short",
-});
-export function dayLabel(day: string, full = false) {
-  return (full ? fullDay : shortDay).format(new Date(day));
+} as const;
+export function dayLabel(day: string, full = false, language: Language = "de") {
+  return formatDate(language, day, full ? fullDay : shortDay);
 }
 const pad = (n: number) => String(n).padStart(2, "0");
 export function duration(seconds = 0, live = false) {
@@ -101,37 +135,44 @@ export function durationInput(value: string) {
   const clean = value.trim();
   return /^\d+[,.]\d+$/.test(clean) ? `${clean}h` : clean;
 }
-const germanHours = new Intl.NumberFormat("de-DE", {
+const decimalHours = {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
-});
-const currencyFormats = new Map<string, Intl.NumberFormat>();
-export const decimal = (seconds: number) => germanHours.format(seconds / 3600);
-export function money(cents: number, currency = "EUR") {
-  let formatter = currencyFormats.get(currency);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat("de-DE", { style: "currency", currency });
-    currencyFormats.set(currency, formatter);
-  }
-  return formatter.format(cents / 100);
+};
+export const decimal = (seconds: number, language: Language = "de") =>
+  formatNumber(language, seconds / 3600, decimalHours);
+export const decimalInput = (value: number, language: Language) =>
+  formatNumber(language, value, {
+    useGrouping: false,
+    maximumFractionDigits: 2,
+    minimumFractionDigits: 2,
+  });
+export function money(
+  cents: number,
+  currency = "EUR",
+  language: Language = "de",
+) {
+  return formatMoney(language, cents, currency);
 }
-export const entryLabel = (entry: Entry) =>
+export const entryLabel = (entry: Entry, language: Language = "de") =>
   entry.description ||
   entry.task?.title ||
   entry.project?.name ||
-  "Ohne Projekt";
+  translator(language)("webTime.ohneProjekt");
 export const weekLabels = {
-  open: "Offen",
-  submitted: "Eingereicht",
-  approved: "Freigegeben",
-  rejected: "Zurückgegeben",
-};
+  open: "webTime.weekOpen",
+  submitted: "webTime.weekSubmitted",
+  approved: "webTime.weekApproved",
+  rejected: "webTime.weekReturned",
+} as const;
 export function freezeReason(
   entry: Entry,
   config: TimeSettings | undefined,
   zone: string,
   approvedWeeks: string[] = [],
+  language: Language = "de",
 ) {
+  const t = translator(language);
   const first = localDate(entry.startedAt, zone);
   const last = localDate(
     entry.endedAt ? Date.parse(entry.endedAt) - 1 : Date.now(),
@@ -144,11 +185,17 @@ export function freezeReason(
           (week) => first <= plusDays(week, 6) && last >= week,
         );
   const label = entry.invoiceRef
-    ? `Abgerechnet · ${entry.invoiceRef}. Zum Bearbeiten Abrechnung aufheben.`
+    ? t("webTime.abgerechnetZumBearbeitenAbrechnung", {
+        invoiceRef: entry.invoiceRef,
+      })
     : config?.lockedUntil && first <= config.lockedUntil
-      ? `Gesperrt bis ${dayLabel(config.lockedUntil)}. Zum Bearbeiten Sperrdatum ändern.`
+      ? t("webTime.gesperrtBisZumBearbeiten", {
+          dayLabel: dayLabel(config.lockedUntil, false, language),
+        })
       : week
-        ? `Freigegeben · KW ${weekNumber(week)}. Zum Bearbeiten Woche wieder öffnen.`
+        ? t("webTime.freigegebenKwZumBearbeiten", {
+            weekNumber: weekNumber(week),
+          })
         : null;
   return { label, frozen: Boolean(label) };
 }
@@ -172,42 +219,83 @@ export function gridMove(row: number, col: number, key: string, rows: number) {
   };
 }
 
-export function findingText({ kind, numbers, date }: Finding) {
+export function reviewTaskText(finding: Finding, language: Language) {
+  return {
+    title: translator(language)("webTime.zeiteintragPruefen"),
+    body: `${findingText(finding, language)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
+  };
+}
+
+export function findingText(
+  { kind, numbers, date }: Finding,
+  language: Language = "de",
+) {
+  const t = translator(language);
   const time = duration(Number(numbers.seconds ?? 0));
   switch (kind) {
     case "overlap":
-      return `Zwei Einträge überschneiden sich um ${Number(numbers.seconds) < 60 ? `${numbers.seconds} Sek.` : `${time} Std.`}`;
+      return t("webTime.zweiEintraegeUeberschneidenSich", {
+        value:
+          Number(numbers.seconds) < 60
+            ? t("webTime.secondsShort", { seconds: numbers.seconds })
+            : t("webTime.std11", { value: time }),
+      });
     case "long_entry":
-      return `Ein Eintrag dauert ${time} Std. (über 10 Std.)`;
+      return t("webTime.einEintragDauertStd", { time });
     case "long_timer":
-      return `Der Timer läuft seit ${time} Std. (über 12 Std.)`;
+      return t("webTime.derTimerLaeuftSeit", { time });
     case "missing_day":
-      return `Keine Zeit erfasst am ${date ?? "Arbeitstag"}`;
+      return t("webTime.keineZeitErfasstAm", {
+        value:
+          date && language === "en"
+            ? dayLabel(date, false, language)
+            : (date ?? t("webTime.workday")),
+      });
     case "long_day":
-      return `${time} Std. an einem Tag (über 10 Std.)`;
+      return t("webTime.auditLongDay", { time });
     case "low_capacity":
-      return `${time} von ${duration(Number(numbers.capacitySeconds))} Std. an einem Arbeitstag`;
+      return t("webTime.auditLowCapacity", {
+        time,
+        capacity: duration(Number(numbers.capacitySeconds)),
+      });
     case "billable_without_description":
-      return "Abrechenbare Zeit ohne Beschreibung";
+      return t("webTime.abrechenbareZeitOhneBeschreibung");
     case "archived_project":
-      return "Zeit auf einem archivierten Projekt";
+      return t("webTime.zeitAufEinemArchivierten");
     case "trashed_task":
-      return "Zeit auf einer Aufgabe im Papierkorb";
+      return t("webTime.zeitAufEinerAufgabe");
     case "late_change":
-      return `Eintrag ${numbers.lateDays} ${numbers.lateDays === 1 ? "Tag" : "Tage"} später erfasst oder geändert`;
+      return t("webTime.eintragSpaeterErfasstOder", {
+        lateDays: Number(numbers.lateDays),
+        rawCount:
+          language === "de"
+            ? String(numbers.lateDays)
+            : formatNumber(language, Number(numbers.lateDays)),
+      });
     case "changed_after_approval":
-      return "Eintrag nach der Wochenfreigabe geändert";
+      return t("webTime.eintragNachDerWochenfreigabe");
     case "changed_after_invoice":
-      return `Eintrag nach Rechnung ${numbers.invoiceRef} geändert`;
+      return t("webTime.eintragNachRechnungGeaendert", {
+        invoiceRef: numbers.invoiceRef,
+      });
     case "duplicate":
-      return `${numbers.count} identische Einträge`;
+      return t("webTime.auditIdenticalEntries", {
+        count: Number(numbers.count),
+        rawCount:
+          language === "de"
+            ? String(numbers.count)
+            : formatNumber(language, Number(numbers.count)),
+      });
     case "weekend":
-      return `${time} Std. am Wochenende`;
+      return t("webTime.auditWeekend", { time });
     case "task_over_weight":
-      return `${time} Std. auf einer Aufgabe (Richtwert ${duration(Number(numbers.thresholdSeconds))} Std.)`;
+      return t("webTime.auditTaskOverWeight", {
+        time,
+        threshold: duration(Number(numbers.thresholdSeconds)),
+      });
     case "after_done":
-      return `${time} Std. nach Erledigung der Aufgabe erfasst`;
+      return t("webTime.auditAfterDone", { time });
     case "agent_written":
-      return "Zeit von einem Agenten erfasst";
+      return t("webTime.zeitVonEinemAgenten");
   }
 }
