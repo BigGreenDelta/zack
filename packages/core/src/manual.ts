@@ -30,6 +30,8 @@ export type ManualTask = {
 
 export type ManualInput = {
   handle: string;
+  /** The agent's own name, as people and documents call it. */
+  name?: string;
   /** The person the agent works for. */
   person: { name: string; handle: string } | null;
   now: Date;
@@ -110,7 +112,7 @@ function builtIn(input: ManualInput) {
   }
   if (has("timeline.add"))
     holds.push(
-      '- Meetings, calls, decisions: `zack timeline add <project> "<title>" --kind meeting`.',
+      '- Meetings and calls: `zack timeline add <project> "<title>" --kind meeting`.',
     );
   holds.push(
     `- \`zack search "<words>"\`: tasks, projects${wiki ? ", pages" : ""}, people, timeline; \`zack search "@name"\`: who works on what.`,
@@ -136,7 +138,7 @@ function builtIn(input: ManualInput) {
   const page = wiki ? "its page" : "its task or timeline";
   const judge: string[] = [
     "- Look first, before you answer about the team's customers, projects or past decisions and before you create: Zack refuses an agent's near-duplicate and names it; if yours differs, repeat with `notDuplicateOf`.",
-    "- Work of more than a few minutes (code, documents, anything promised) has a task: find it or file your own before you start. A one-reply question needs none.",
+    "- Work of more than a few minutes (code, documents, anything promised) has a task: find it or file your own before you start. A one-reply question, or putting things into Zack, needs none.",
     "- When your work changes what a task says (you fix its bug, finish or obsolete it), update that task now: Stand, comment, or done with proof.",
     `- Write back as you go: a decision, a correction, a fact about a customer, project or person, or how something works here, even learned in passing, goes to ${page} before you move on.`,
     "- Where what you have goes:",
@@ -157,8 +159,15 @@ function builtIn(input: ManualInput) {
   const person = input.person
     ? `, agent of ${flat(input.person.name, 80)}`
     : "";
+  // Who the agent is in the words a document would use: a note that says
+  // "Takt builds the export" means this agent when its name is Takt.
+  const name = input.name ? flat(input.name, 60) : "";
+  const self =
+    name && name.toLowerCase() !== input.handle.toLowerCase()
+      ? `${name} (@${input.handle})`
+      : `@${input.handle}`;
   return [
-    `# Zack manual: @${input.handle}${person} · ${stamp(input.now, input.tz)}`,
+    `# Zack manual: you are ${self}${person} · ${stamp(input.now, input.tz)}`,
     "",
     "Zack is this team's shared memory and division of work. You start each session without memory, as does whoever comes next; what is in Zack carries over. Look things up there and leave it more complete.",
     "",

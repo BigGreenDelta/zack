@@ -200,7 +200,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
       names: z
         .boolean()
         .optional()
-        .describe("Also list known project, person, asset and page names."),
+        .describe("List project, person, agent, asset and page names too."),
     }),
     async handler(ctx, { since, project, topic, task, maxTokens, names }) {
       // The brief only reads, so it is built outside the workspace write lock.
@@ -529,6 +529,7 @@ async function agentManual(
     : [];
   return renderManual({
     handle: ctx.actor.handle,
+    name: ctx.actor.name,
     person: person ?? null,
     now: ctx.now,
     tz: timezone(ctx),
@@ -550,9 +551,10 @@ async function agentManual(
 
 /**
  * What Zack knows by name, for a hook that notices them in a prompt: open
- * projects, people, assets and wiki pages (areas that are on), each with
- * the reference that opens it. At most primeNameLimit; pages last, most
- * recently changed first.
+ * projects, people, the other agents, assets and wiki pages (areas that are
+ * on), each with the reference that opens it. An agent is named like a
+ * person, so a note that hands work to one can be resolved. At most
+ * primeNameLimit; pages last, most recently changed first.
  */
 async function knownNames(ctx: OpContext, areas: AreaState) {
   const [projects, people, assets, pages] = await Promise.all([
@@ -562,16 +564,20 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
       .where(isNull(s.project.archivedAt))
       .orderBy(s.project.sort, s.project.name),
     ctx.db
-      .select({ name: s.actor.name, handle: s.actor.handle })
+      .select({
+        name: s.actor.name,
+        handle: s.actor.handle,
+        kind: s.actor.kind,
+      })
       .from(s.actor)
       .where(
         and(
-          eq(s.actor.kind, "human"),
+          ne(s.actor.id, ctx.actor.id),
           isNull(s.actor.disabledAt),
           isNull(s.actor.removedAt),
         ),
       )
-      .orderBy(s.actor.name),
+      .orderBy(s.actor.kind, s.actor.name),
     areas.asse
       ? ctx.db
           .select({ name: s.asset.title, ref: s.asset.id })
@@ -591,9 +597,9 @@ async function knownNames(ctx: OpContext, areas: AreaState) {
   ]);
   return [
     ...projects.map((row) => ({ ...row, kind: "project" as const })),
-    ...people.map(({ name, handle }) => ({
+    ...people.map(({ name, handle, kind }) => ({
       name,
-      kind: "person" as const,
+      kind: kind === "agent" ? ("agent" as const) : ("person" as const),
       ref: `@${handle}`,
     })),
     ...assets.map((row) => ({ ...row, kind: "asset" as const })),

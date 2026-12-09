@@ -220,6 +220,17 @@ describe("the manual", () => {
       hasField: () => false,
     });
     expect(without).toContain("zack doc edit");
+    // Who the agent is, in the words a document would use.
+    expect(
+      renderManual({
+        ...base,
+        handle: "claude-code-nela",
+        name: "Takt",
+        has: () => true,
+        hasField: () => false,
+      }),
+    ).toMatch(/^# Zack manual: you are Takt \(@claude-code-nela\), agent of Nela Flock · /);
+    expect(without).toMatch(/^# Zack manual: you are @takt, agent of Nela Flock · /);
     expect(without).not.toContain("doc remember");
     const later = renderManual({
       ...base,
@@ -285,7 +296,9 @@ describe("the manual", () => {
 
   it("is given to agents in place of habits, and not to people", async () => {
     const brief = await primeAs(agent);
-    expect(brief.manual).toMatch(/^# Zack manual: @takt, agent of Nela Flock/);
+    expect(brief.manual).toMatch(
+      /^# Zack manual: you are @takt, agent of Nela Flock/,
+    );
     expect(brief).not.toHaveProperty("habits");
     expect(brief.writingRules).toBeDefined();
     expect(await primeAs(owner)).not.toHaveProperty("manual");
@@ -494,7 +507,11 @@ describe("a scoped prime", () => {
 });
 
 describe("names for a per-turn hook", () => {
-  it("lists projects, people and pages the caller may read, only on request", async () => {
+  it("lists projects, people, other agents and pages the caller may read, only on request", async () => {
+    await callOp(context(), "agent.create", {
+      handle: "codex-nela",
+      name: "Feder",
+    });
     expect(await primeAs(agent)).not.toHaveProperty("names");
     const { names } = (await primeAs(agent, { names: true })) as {
       names: { name: string; kind: string; ref: string }[];
@@ -514,8 +531,15 @@ describe("names for a per-turn hook", () => {
       kind: "page",
       ref: "rechnungen",
     });
-    // Agents are not people; an area that is off names nothing.
+    // Another agent is named like a person, so a note that hands it work
+    // can be resolved; the caller itself is not in its own list.
+    expect(names).toContainEqual({
+      name: "Feder",
+      kind: "agent",
+      ref: "@codex-nela",
+    });
     expect(names.some(({ ref }) => ref === "@takt")).toBe(false);
+    // An area that is off names nothing.
     await setAreas(["runner"]);
     const off = (await primeAs(agent, { names: true })) as {
       names: { kind: string }[];
