@@ -1528,7 +1528,11 @@ async function deliverDigests(
             isNull(s.doc.archivedAt),
           ),
         )
-        .orderBy(desc(s.docSuggestion.createdAt))
+        // The night's corrections first, then the newest.
+        .orderBy(
+          sql`${s.docSuggestion.correction} is null`,
+          desc(s.docSuggestion.createdAt),
+        )
         .limit(take),
       ctx.db
         .select({
@@ -1663,6 +1667,10 @@ async function deliverDigests(
         : []),
     ];
     if (!candidates.length) continue;
+    // What the night's source check found leads; the rest keeps its order.
+    const rank = (line: (typeof candidates)[number]) =>
+      line.correction ? 0 : line.kind === "fact_flag" ? 1 : 2;
+    candidates.sort((a, b) => rank(a) - rank(b));
     const fits = candidates.length <= digestMaxLines;
     const shown = candidates.slice(
       0,
