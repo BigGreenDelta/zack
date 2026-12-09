@@ -3,8 +3,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { profile, saveJson } from "./client.ts";
 import {
+  codexReview,
   cursorHasFileAllowlist,
   cursorMcpAdvice,
+  type HookStatus,
   hookEntries,
   hookPaths,
   inspectCodexTrust,
@@ -157,6 +159,7 @@ export async function installConnection(
     await saveConnectLedger(ledger);
     const skills = await installSkills(ledger, harnesses);
     const mcp: Awaited<ReturnType<typeof installMcp>>[] = [];
+    const hooks: Partial<Record<Harness, HookStatus>> = {};
     const changes: string[] = changedIdentity
       ? ["Updated the machine’s standing Zack connection."]
       : [];
@@ -179,16 +182,16 @@ export async function installConnection(
         );
       }
       try {
-        changes.push(
-          `${harness} hooks · ${await installHooks(files, harness)}`,
-        );
+        const status = await installHooks(files, harness);
+        hooks[harness] = status;
+        changes.push(`${harness} hooks · ${status.text}`);
       } catch {
         changes.push(
           `${harness} hooks · check the syntax and permissions of ${hookPaths[harness]()}, then run zack connect again.`,
         );
       }
     }
-    return { skills, mcp, changes };
+    return { skills, mcp, changes, hooks };
   });
 }
 
@@ -300,12 +303,11 @@ export async function inspectConnection(harnesses: Harness[]) {
     const mcp = await mcpPresent(harness).catch(() => false);
     const installed =
       hooks.length >= hookEntries(harness).length && hooks.every(Boolean);
-    const trust =
-      installed && harness === "codex"
+    const trust: HookStatus | null = !installed
+      ? null
+      : harness === "codex"
         ? await inspectCodexTrust(hookEntries(harness))
-        : installed
-          ? "installed"
-          : "missing or locally changed";
+        : { state: "ready", text: "installed" };
     const cursorAdvice =
       harness === "cursor" &&
       !(await cursorHasFileAllowlist().catch(() => false));
@@ -319,21 +321,22 @@ export async function inspectConnection(harnesses: Harness[]) {
             : undefined;
     result.push({
       name: harness,
+      hooks: trust?.state,
       advisory: true,
       ok:
         block.state === "present" &&
         block.version === standingVersion &&
         installed &&
-        !trust.startsWith("open") &&
+        trust?.state === "ready" &&
         mcp &&
         skill &&
         !!identity?.handle,
-      detail: `${info} · hooks ${trust} · skill ${skill ? "present" : "missing"} · MCP ${mcp ? "present" : "missing"}${identity?.handle ? "" : " · hook identity missing"}${cursorAdvice ? ` · ${cursorMcpAdvice}` : ""}`,
+      detail: `${info} · hooks ${trust?.text ?? "missing or locally changed"} · skill ${skill ? "present" : "missing"} · MCP ${mcp ? "present" : "missing"}${identity?.handle ? "" : " · hook identity missing"}${cursorAdvice ? ` · ${cursorMcpAdvice}` : ""}`,
       fix:
         block.state === "damaged"
           ? `Repair Zack's markers in ${path}.`
-          : trust.startsWith("open")
-            ? trust
+          : trust && trust.state !== "ready"
+            ? codexReview
             : !installed ||
                 !mcp ||
                 !skill ||

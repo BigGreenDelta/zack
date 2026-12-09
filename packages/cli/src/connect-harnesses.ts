@@ -1,9 +1,10 @@
 import { execFile, spawn } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { readFile, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import type { HookState } from "@zack/core/access";
 import { findNodeAtLocation, parseTree } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { directory, profile } from "./client.ts";
@@ -91,7 +92,7 @@ async function codexAddMcp(
     const config = join(staging, "config.toml");
     await writeFile(config, raw, { mode: 0o600 });
     await promisify(execFile)(
-      "codex",
+      await codexBinary(),
       ["mcp", "add", "zack", "--", wanted.command, ...wanted.args],
       {
         env: { ...process.env, CODEX_HOME: staging },
@@ -259,7 +260,10 @@ export function hookEntries(harness: Harness): HookEntry[] {
   return entries;
 }
 
-export async function installHooks(files: ConnectFiles, harness: Harness) {
+export async function installHooks(
+  files: ConnectFiles,
+  harness: Harness,
+): Promise<HookStatus> {
   const path = hookPaths[harness]();
   const hooks = hookEntries(harness);
   if (harness === "cursor")
@@ -284,49 +288,33 @@ export async function installHooks(files: ConnectFiles, harness: Harness) {
     changed.push(state);
   }
   if (harness !== "codex")
-    return changed.includes("kept") ? "changed locally" : "installed";
-  const inspected = await codexHooks();
-  const actual = await realpath(path).catch(() => path);
-  const config = mcpPaths.codex();
-  for (const { id, command } of hooks) {
-    const hook = inspected.find(
-      (row) => row.sourcePath === actual && row.command === command,
-    );
-    if (
-      !hook ||
-      hook.trustStatus === "trusted" ||
-      !/^sha256:[a-f0-9]{64}$/.test(hook.currentHash)
-    )
-      continue;
-    const recorded = files.ledger.entries.find(
-      (entry) => entry.id === `hook codex ${id}` && entry.json,
-    );
-    if (!recorded || !(await ledgerEntryPresent(recorded))) continue;
-    const toml = parseToml((await readLocal(config)) ?? "") as {
-      hooks?: { state?: Record<string, unknown> };
+    return {
+      state: "ready",
+      text: changed.includes("kept") ? "changed locally" : "installed",
     };
-    const trustId = `hook codex trust ${id}`;
-    if (
-      toml.hooks?.state?.[hook.key] &&
-      !files.ledger.entries.some((entry) => entry.id === trustId)
-    )
-      continue;
-    await files.insertText(
-      trustId,
-      config,
-      `\n\n# zack connect: trust\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`,
-      false,
-      true,
-    );
-  }
-  return codexTrust(await codexHooks(), hooks, actual);
+  // Codex runs a user's hook only after the person reviewed and trusted its
+  // exact definition, and documents no way for an installer to do that for
+  // them. Zack installs the hooks and says what is left; it never records
+  // that trust itself.
+  return inspectCodexTrust(hooks);
 }
 
+/** Whether a harness will run Zack's hooks, and the words for it. */
+export type HookStatus = { state: HookState; text: string };
+/** What the person presses so Codex runs the hooks (Codex 0.174 TUI). */
+export const codexReview =
+  "In Codex, choose “Trust all and continue” when it says hooks need review, or type /hooks and press t; until then Codex skips Zack's hooks.";
+
 function codexTrust(
-  configured: CodexHook[],
+  configured: CodexHook[] | null,
   hooks: ReturnType<typeof hookEntries>,
   path: string,
-) {
+): HookStatus {
+  if (!configured)
+    return {
+      state: "unknown",
+      text: "installed, trust unknown (Codex could not be asked)",
+    };
   const active = configured.filter(
     (row) =>
       row.sourcePath === path && row.enabled && row.trustStatus === "trusted",
@@ -334,8 +322,8 @@ function codexTrust(
   return hooks.every(({ command }) =>
     active.some((row) => row.command === command),
   )
-    ? "installed and trusted"
-    : "open /hooks in Codex to review or enable the Zack hooks";
+    ? { state: "ready", text: "installed and trusted" }
+    : { state: "review", text: "installed, hooks not trusted" };
 }
 
 export async function inspectCodexTrust(hooks: ReturnType<typeof hookEntries>) {
@@ -347,6 +335,42 @@ export async function inspectCodexTrust(hooks: ReturnType<typeof hookEntries>) {
   );
 }
 
+/**
+ * The Codex that is running us, else the one on PATH. Inside a Codex
+ * session the shell's PATH carries only Codex's own helper aliases, and the
+ * desktop app and editor extensions bring their own binary, so `codex` is
+ * often not on PATH where `zack connect` runs.
+ */
+export async function codexBinary(start = process.ppid): Promise<string> {
+  let pid = start;
+  for (let depth = 0; depth < 16 && pid > 1; depth++) {
+    const parent = await processInfo(pid);
+    if (!parent) break;
+    if (/^codex(?:-[\w.-]+)?$/i.test(basename(parent.path))) return parent.path;
+    pid = parent.ppid;
+  }
+  return "codex";
+}
+
+async function processInfo(pid: number) {
+  if (process.platform === "linux") {
+    const path = await readlink(`/proc/${pid}/exe`).catch(() => null);
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => null);
+    // pid (comm) state ppid …; comm may contain spaces and parentheses.
+    const ppid = Number(stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    return path && ppid >= 0
+      ? { path: path.replace(/ \(deleted\)$/, ""), ppid }
+      : null;
+  }
+  const { stdout } = await promisify(execFile)(
+    "ps",
+    ["-o", "ppid=,comm=", "-p", String(pid)],
+    { timeout: 2000 },
+  ).catch(() => ({ stdout: "" }));
+  const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(stdout);
+  return match ? { path: match[2], ppid: Number(match[1]) } : null;
+}
+
 type CodexHook = {
   key: string;
   command: string;
@@ -355,33 +379,37 @@ type CodexHook = {
   trustStatus: string;
   enabled: boolean;
 };
-async function codexHooks(): Promise<CodexHook[]> {
-  // Let Codex compute its own hash. Only user hooks from Zack's file and
-  // with the exact command we installed are eligible for a trust entry.
+/** Codex's own view of the hooks and their trust, or null if it cannot answer. */
+async function codexHooks(): Promise<CodexHook[] | null> {
+  const binary = await codexBinary();
   return new Promise((resolve) => {
-    const child = spawn("codex", ["app-server"], {
+    const child = spawn(binary, ["app-server"], {
       stdio: ["pipe", "pipe", "ignore"],
-      timeout: 5000,
+      // Codex starts its state databases first; a loaded machine needs time.
+      timeout: 20_000,
     });
     const output = createInterface({ input: child.stdout });
     let settled = false;
-    const finish = (hooks: CodexHook[]) => {
+    const finish = (hooks: CodexHook[] | null) => {
       if (settled) return;
       settled = true;
       output.close();
       child.kill();
       resolve(hooks);
     };
-    child.on("error", () => finish([]));
-    child.on("close", () => finish([]));
-    child.stdin.on("error", () => finish([]));
+    child.on("error", () => finish(null));
+    child.on("close", () => finish(null));
+    child.stdin.on("error", () => finish(null));
     output.on("line", (line) => {
+      let reply: { id?: unknown; result?: unknown };
       try {
-        const reply = JSON.parse(line);
-        if (reply.id === 2) finish(reply.result?.data?.[0]?.hooks ?? []);
+        reply = JSON.parse(line);
       } catch {
-        finish([]);
+        return; // Not a protocol message; wait for the answer.
       }
+      if (reply.id !== 2) return;
+      const data = (reply.result as { data?: { hooks?: CodexHook[] }[] })?.data;
+      finish(Array.isArray(data?.[0]?.hooks) ? data[0].hooks : null);
     });
     const messages = [
       {
