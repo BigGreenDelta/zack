@@ -63,6 +63,7 @@ pub fn dialog_shell(
     size: (f32, f32),
     look: Look,
     body: El,
+    footer: Option<El>,
 ) -> El {
     let w = (size.0 - 28.0).clamp(320.0, width);
     let max_h = (size.1 - 48.0).clamp(280.0, 740.0);
@@ -110,7 +111,8 @@ pub fn dialog_shell(
             .shrink()
             .scroll(ScrollSpec { stick_bottom: false })
             .child(body),
-    );
+    )
+    .children(footer);
     sheets::scrim(&format!("{key}-overlay")).child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))
@@ -263,6 +265,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
         size,
         look,
         body,
+        None,
     )
 }
 
@@ -521,6 +524,7 @@ fn decision_dialog(state: &State, draft: &DecisionDraft, look: Look, size: (f32,
         size,
         look,
         body,
+        None,
     )
 }
 
@@ -614,7 +618,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
                         s.close_idea_dialogs(tx);
                     })),
             );
-        return dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body);
+        return dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body, None);
     }
 
     let mut body = col().w_full().gap(12.0);
@@ -860,7 +864,7 @@ fn start_experiment_dialog(state: &State, draft: &StartExpDraft, look: Look, siz
     };
     body = body.child(footer);
 
-    dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body)
+    dialog_shell("start-exp-dialog", dialog_title, Some(&desc), 660.0, size, look, body, None)
 }
 
 fn conclude_experiment_dialog(
@@ -957,6 +961,7 @@ fn conclude_experiment_dialog(
         size,
         look,
         body,
+        None,
     )
 }
 
@@ -1189,26 +1194,25 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                 })),
         )
         .child(steps_col)
-        .children(error_line(draft.error.as_deref()))
-        .child(
-            row()
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .center_y()
-                .children((draft.editing_slug.is_some() && !draft.built_in).then(|| {
-                    danger_btn("pb-archive", messages::desktop_idea_dialogs_archive(), |s, tx| s.archive_playbook(tx))
-                }))
-                .child(el().grow(1.0))
-                .child(ghost("pb-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
-                    s.close_idea_dialogs(tx);
-                }))
-                .child(primary(state, "pb-save", messages::settings_save(), 118.0, |s, tx| {
-                    s.submit_playbook(tx);
-                })),
-        );
+        .children(error_line(draft.error.as_deref()));
 
-    dialog_shell("playbook-dialog", &title, None, 680.0, size, look, body)
+    let footer = row()
+        .w_full()
+        .pt(8.0)
+        .gap(8.0)
+        .center_y()
+        .children((draft.editing_slug.is_some() && !draft.built_in).then(|| {
+            danger_btn("pb-archive", messages::desktop_idea_dialogs_archive(), |s, tx| s.archive_playbook(tx))
+        }))
+        .child(el().grow(1.0))
+        .child(ghost("pb-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {
+            s.close_idea_dialogs(tx);
+        }))
+        .child(primary(state, "pb-save", messages::settings_save(), 118.0, |s, tx| {
+            s.submit_playbook(tx);
+        }));
+
+    dialog_shell("playbook-dialog", &title, None, 680.0, size, look, body, Some(footer))
 }
 
 fn archive_confirm_dialog(
@@ -1242,7 +1246,7 @@ fn archive_confirm_dialog(
                     s.confirm_archive_idea(tx);
                 })),
         );
-    dialog_shell("archive-idea-dialog", messages::desktop_idea_dialogs_archive_idea(), None, 460.0, size, look, body)
+    dialog_shell("archive-idea-dialog", messages::desktop_idea_dialogs_archive_idea(), None, 460.0, size, look, body, None)
 }
 
 fn start_draft_confirm_dialog(
@@ -1286,5 +1290,6 @@ fn start_draft_confirm_dialog(
         size,
         look,
         body,
+        None,
     )
 }
