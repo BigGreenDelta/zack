@@ -673,7 +673,7 @@ const ideaStageOp = defineOp({
 const ideaDecide = defineOp({
   name: "idea.decide",
   summary:
-    "Human decision with reason. Parking also needs learning and revisit trigger.",
+    "Human decision: bauen, geparkt or verworfen. Reason, learning and revisit trigger are optional.",
   kind: "write",
   positional: ["id", "decision"],
   input: z.strictObject({
@@ -683,7 +683,8 @@ const ideaDecide = defineOp({
       .describe("Decision: bauen, geparkt or verworfen."),
     reason: z
       .enum(s.ideaDecisionReason.enumValues)
-      .describe("Decision reason (required for every decision)."),
+      .optional()
+      .describe("Optional decision reason."),
     failedAssumption: z
       .string()
       .trim()
@@ -726,23 +727,14 @@ const ideaDecide = defineOp({
   ) {
     human(ctx);
     const existing = await getIdea(ctx, id);
-    if (decision === "geparkt" || decision === "verworfen") {
-      if (!learning?.trim())
-        validation(
-          "Record what was learned or can be reused when parking or dropping an idea.",
-        );
-      if (decision === "geparkt" && !revisitTrigger?.trim())
-        validation(
-          "Provide a revisit trigger ('wieder ansehen, wenn …') when parking an idea.",
-        );
-    }
     const updated = await ctx.audit.update("idea", existing, {
       stage: decision,
       draft: false,
-      decisionReason: reason,
-      decisionFailedAssumption: failedAssumption ?? null,
-      decisionLearning: learning ?? null,
-      revisitTrigger: decision === "geparkt" ? (revisitTrigger ?? null) : null,
+      // Left empty is null, never an empty string that reads like content.
+      decisionReason: reason ?? null,
+      decisionFailedAssumption: failedAssumption || null,
+      decisionLearning: learning || null,
+      revisitTrigger: decision === "geparkt" ? revisitTrigger || null : null,
       revisitOn: decision === "geparkt" ? (revisitOn ?? null) : null,
       decidedAt: stamp(ctx),
       decidedBy: ctx.actor.id,
@@ -1067,7 +1059,7 @@ const ideaPromote = defineOp({
       .enum(s.ideaDecisionReason.enumValues)
       .optional()
       .describe(
-        "Decision reason (required when promotion creates a bauen decision).",
+        "Optional decision reason when promotion creates a bauen decision.",
       ),
     learning: z
       .string()
@@ -1139,8 +1131,6 @@ const ideaPromote = defineOp({
     const resolvedReason = enteringBauen
       ? (input.reason ?? null)
       : (input.reason ?? existing.decisionReason ?? null);
-    if (!resolvedReason)
-      validation("Provide a decision reason when promoting an idea to Bauen.");
 
     // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
     // refuse conflicting requests with a clear message naming the promoted project.
@@ -1224,10 +1214,9 @@ const ideaPromote = defineOp({
             ? existing.promotedSlug
             : (input.slug ?? null),
           decisionReason: resolvedReason,
-          decisionLearning: enteringBauen
-            ? (input.learning ?? null)
-            : input.learning !== undefined
-              ? input.learning
+          decisionLearning:
+            enteringBauen || input.learning !== undefined
+              ? input.learning || null
               : existing.decisionLearning,
           decisionFailedAssumption: enteringBauen
             ? null

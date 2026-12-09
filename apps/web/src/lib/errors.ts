@@ -10,6 +10,10 @@ type Known = [RegExp, string | ((match: RegExpExecArray) => string)];
 
 const known: Known[] = [
   [
+    /Too big: expected string to have <=(\d+) characters/,
+    (m) => `Zu lang: höchstens ${m[1]} Zeichen. Bitte kürzen.`,
+  ],
+  [
     /ist in diesem Workspace ausgeschaltet\./,
     (match) => match.input ?? match[0],
   ],
@@ -144,10 +148,6 @@ const known: Known[] = [
     "Die Aufgabe liegt nicht mehr im Papierkorb.",
   ],
   [
-    /^Use task\.restore with a reason/,
-    "Zum Zurückholen aus dem Papierkorb brauchst du einen Grund.",
-  ],
-  [
     /^Only humans can restore/,
     "Nur Menschen holen Aufgaben aus dem Papierkorb.",
   ],
@@ -279,6 +279,20 @@ const known: Known[] = [
   [
     /^(Task|Project|Document|Actor|Comment|Agent|Token|Source|File|Event)[\w ]* not found/,
     "Das gibt es nicht mehr. Vielleicht wurde es gerade gelöscht oder archiviert.",
+  ],
+  // What the person saw is what gets billed or booked: say what to look at again.
+  [
+    /^The open time for (.+) changed after you looked at the draft/,
+    (m) =>
+      `Für ${m[1]} ist seitdem Zeit dazugekommen oder hat sich geändert. Sieh dir die Rechnung noch mal an.`,
+  ],
+  [
+    /^These entries changed after you looked at them/,
+    "Die Leistungen haben sich geändert, seit du sie angesehen hast. Sieh dir die Beträge noch mal an.",
+  ],
+  [
+    /^Time is already tracked in this interval, so the suggestion/,
+    "In dieser Zeit ist schon etwas erfasst.",
   ],
 ];
 

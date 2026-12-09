@@ -308,6 +308,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
               id={nameId}
               value={agentName}
               maxLength={60}
+              placeholder={data.suggestedName}
               onChange={(event) => setAgentName(event.target.value)}
             />
           </div>
@@ -390,7 +391,8 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         <Button
           variant="primary"
           size="lg"
-          disabled={busy || (agent === "" && !agentName.trim())}
+          // An empty name takes the harness name on the server.
+          disabled={busy}
           onClick={() => void decide("approve")}
         >
           Verbinden

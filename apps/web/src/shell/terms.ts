@@ -28,7 +28,7 @@ export const terms = {
   stand:
     "Ein, zwei Sätze zum aktuellen Stand. Agents lesen ihn, bevor sie arbeiten.",
   gewicht:
-    "Leicht kann ein Agent erledigen, schwer braucht einen Menschen, groß braucht die Freigabe des Inhabers.",
+    "Leicht kann ein Agent erledigen, schwer braucht einen Menschen, groß schließt ein Mensch ab.",
   entwurf:
     "Von einem Agent oder aus einem Transkript vorgeschlagen. Zählt erst, wenn ein Mensch freigibt.",
   verlaengern: "Hält die Aufgabe 7 weitere Tage im Backlog.",
