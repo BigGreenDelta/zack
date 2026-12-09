@@ -58,6 +58,7 @@ export type SkillLedger = {
 };
 
 export type SkillSetOptions = {
+  root?: string;
   all?: boolean;
   only?: readonly string[];
   /** Override the bundled set (used by tests to simulate CLI upgrades). */
@@ -791,7 +792,7 @@ export async function changeSkillSet(
 
   return Promise.all(
     clients.map(async (client): Promise<SkillSetClientResult> => {
-      const configuredRoot = await skillsRootFor(client);
+      const configuredRoot = options.root ?? (await skillsRootFor(client));
       try {
         const realRoot = await resolveRoot(configuredRoot, !removing);
         if (!realRoot)

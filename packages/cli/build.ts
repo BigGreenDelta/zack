@@ -52,6 +52,14 @@ try {
       {
         name: "embed-zack-catalog",
         setup(build) {
+          // Bundle JSONC's ESM entry. The UMD wrapper calls require through
+          // a factory parameter, hiding the internal imports from the bundler.
+          build.onResolve({ filter: /^jsonc-parser$/ }, () => ({
+            path: Bun.resolveSync(
+              "jsonc-parser/lib/esm/main.js",
+              import.meta.dir,
+            ),
+          }));
           build.onLoad({ filter: /[/\\]embedded\.ts$/ }, () => ({
             contents: `export const embeddedManifest = ${JSON.stringify(manifest)};
 export const embeddedVersion = ${JSON.stringify(version)};`,

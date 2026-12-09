@@ -7,6 +7,7 @@ import {
   login,
   PairingRefused,
 } from "./connect.ts";
+import { manualText } from "./standing-block.ts";
 
 const accessText: Record<string, string> = {
   read: "nur lesen",
@@ -100,7 +101,7 @@ Never ask your human for a password, API key or code.`);
   }
   const { actor } = result;
   const access = actor.connection?.access;
-  if (result.already && flags.code) {
+  if (command === "login" && result.already && flags.code) {
     const text = `Already connected to ${result.credentials.url} as @${actor.handle}${access ? ` (${access})` : ""}. Nothing to do; the code from the prompt stays unused.`;
     console.log(
       json
@@ -152,10 +153,10 @@ Never ask your human for a password, API key or code.`);
     return;
   }
   const lines = [
-    `Connected to ${report.url} as @${report.agent.handle}${access ? ` (${access})` : ""}.${
+    `${result.already ? "Already connected" : "Connected"} to ${report.url} as @${report.agent.handle}${access ? ` (${access})` : ""}.${
       profile() === "default"
         ? ""
-        : ` Profile ${profile()}: the MCP server and runner use it; the sign-in already on this machine is unchanged.`
+        : ` Profile ${profile()}: the hooks, MCP server and runner use it; the sign-in already on this machine is unchanged.`
     }`,
     `CLI ${report.cli.version}${report.cli.note ? ` · ${report.cli.note}` : ""}`,
     ...(report.skills.length
@@ -163,9 +164,7 @@ Never ask your human for a password, API key or code.`);
           (skill) =>
             `Skill ${skill.client}: ${skill.state} · ${skill.error ?? skill.path}`,
         )
-      : [
-          "Skill: no Claude Code, Codex or Cursor found. Run zack skills install --client <client> if you use one.",
-        ]),
+      : ["Skill: no supported harness found."]),
     ...report.mcp.map(
       (entry) => `MCP ${entry.harness}: ${entry.state} · ${entry.detail}`,
     ),
@@ -181,8 +180,6 @@ Never ask your human for a password, API key or code.`);
     "",
     `Tell your human: ${tell}`,
     "",
-    "--- zack prime ---",
-    formatResult("prime", report.prime),
     ...(report.start
       ? [
           "",
@@ -192,6 +189,40 @@ Never ask your human for a password, API key or code.`);
             : formatResult(report.start.op, report.start.result),
         ]
       : []),
+    "",
+    "--- What changed on this machine ---",
+    ...(report.changes.length
+      ? report.changes
+      : ["No supported harness found."]),
+    "Session brief up to 6 KB, prompt lookup local, checkpoint only when work signals warrant it.",
+    "Undo with zack connect --remove. Use ZACK_HOOKS=off to silence hooks in one shell.",
+    "",
+    "--- Bring over what you already know ---",
+    ...(report.memory.length
+      ? [
+          ...report.memory.map(
+            ({ path, bytes, date }) =>
+              `  ${JSON.stringify(path)} · ${bytes} bytes · ${date}`,
+          ),
+          "Read the relevant notes outside Zack's standing block. Keep facts, decisions and working agreements a teammate would need.",
+          report.memoryOps.includes("doc.import")
+            ? "Use zack doc import --input with one batch of items. Include each page title, fact, source path and confidence."
+            : ["search", "doc.get", "doc.update"].every((op) =>
+                  report.memoryOps.includes(op),
+                )
+              ? "Search Zack first, then use zack doc get and zack doc update on the pages where the facts belong."
+              : "Use the available wiki operations for the pages where the facts belong.",
+          ...(report.memoryOps.includes("doc.remember")
+            ? [
+                "Use zack doc remember for a fact, decision or working preference on its existing page.",
+              ]
+            : []),
+          "Leave private remarks, secrets and machine-specific details here. Tell your person what you brought over.",
+        ]
+      : ["No local memory files found."]),
+    "",
+    "--- zack prime ---",
+    manualText(report.prime) ?? formatResult("prime", report.prime),
   ];
   console.log(lines.join("\n"));
   if (!report.bridge.ok || report.mcp.some(({ state }) => state === "failed"))
