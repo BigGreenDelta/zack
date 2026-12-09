@@ -39,7 +39,7 @@ export type SlashActions = {
 export function slashItems(
   actions: SlashActions,
   t: Translate,
-  workspaceLanguage: Language,
+  workspaceLanguage: () => Language,
 ): PickItem[] {
   const block = (editor: Editor, range: Range) =>
     editor.chain().focus().deleteRange(range);
@@ -181,7 +181,7 @@ export function slashItems(
             content: [
               {
                 type: "text",
-                text: message(workspaceLanguage, "webWiki.diagramTemplate"),
+                text: message(workspaceLanguage(), "webWiki.diagramTemplate"),
               },
             ],
           })
@@ -201,7 +201,7 @@ export function slashItems(
             content: [
               {
                 type: "text", // i18n-ignore: HTML syntax for the editable example
-                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message(workspaceLanguage, "webWiki.artifactExampleText")}\n</div>`,
+                text: `<div style="padding:12px;border-radius:12px;background:#161a22">\n  ${message(workspaceLanguage(), "webWiki.artifactExampleText")}\n</div>`,
               },
             ],
           })
@@ -374,7 +374,7 @@ function popup(label: string, empty?: string) {
 export function SlashCommand(
   actions: SlashActions,
   t: Translate,
-  workspaceLanguage: Language,
+  workspaceLanguage: () => Language,
 ) {
   const items = slashItems(actions, t, workspaceLanguage);
   return Extension.create({

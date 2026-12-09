@@ -192,6 +192,8 @@ export function useWikiEditor(
   const t = useT();
   const language = useLanguage();
   const workspaceLanguage = useWorkspaceLanguage();
+  const workspaceLanguageRef = useRef(workspaceLanguage);
+  workspaceLanguageRef.current = workspaceLanguage;
   const hydrated = useHydrated();
   const router = useRouter();
   const callbacks = useRef<Callbacks>({
@@ -246,7 +248,7 @@ export function useWikiEditor(
             newSubpage: (e) => callbacks.current.onNewSubpage(e),
           },
           t,
-          workspaceLanguage,
+          () => workspaceLanguageRef.current,
         ),
         LinkPicker((query) => callbacks.current.lookup(query), t),
         PersonMarks(() => callbacks.current.people()),

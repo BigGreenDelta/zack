@@ -1,7 +1,20 @@
 import { type Language, languages, t } from "@zack/i18n";
 import type { IdeaDetail } from "./model";
 
+const templateNameKeys = [
+  "webIdeas.templateAnzeigenPreistestName",
+  "webIdeas.templateBekannteFragenName",
+  "webIdeas.templateColdCallingB2BName",
+  "webIdeas.templateEmailOutreachName",
+  "webIdeas.templateGrundausstattungName",
+  "webIdeas.templateLandingpageTestName",
+  "webIdeas.templateMarktWettbewerbscheckName",
+  "webIdeas.templatePrototyp48HName",
+  "webIdeas.templateVorverkaufPilotName",
+] as const;
+
 const builtInKeys = [
+  ...templateNameKeys,
   "webIdeas.nextDecide",
   "webIdeas.nextMarket",
   "webIdeas.nextPilotOrDecide",
@@ -39,10 +52,10 @@ export function localizeIdeaRecommendation(
 }
 
 const templateKeys = [
+  ...templateNameKeys,
   "webIdeas.templateAnzeigenPreistestDefaultThreshold",
   "webIdeas.templateAnzeigenPreistestHypothesisTemplate",
   "webIdeas.templateAnzeigenPreistestMetric",
-  "webIdeas.templateAnzeigenPreistestName",
   "webIdeas.templateAnzeigenPreistestStep1",
   "webIdeas.templateAnzeigenPreistestStep1Body",
   "webIdeas.templateAnzeigenPreistestStep2",
@@ -56,7 +69,6 @@ const templateKeys = [
   "webIdeas.templateBekannteFragenDurationLabel",
   "webIdeas.templateBekannteFragenHypothesisTemplate",
   "webIdeas.templateBekannteFragenMetric",
-  "webIdeas.templateBekannteFragenName",
   "webIdeas.templateBekannteFragenStep1",
   "webIdeas.templateBekannteFragenStep1Body",
   "webIdeas.templateBekannteFragenStep2",
@@ -70,7 +82,6 @@ const templateKeys = [
   "webIdeas.templateColdCallingB2BDurationLabel",
   "webIdeas.templateColdCallingB2BHypothesisTemplate",
   "webIdeas.templateColdCallingB2BMetric",
-  "webIdeas.templateColdCallingB2BName",
   "webIdeas.templateColdCallingB2BNotice",
   "webIdeas.templateColdCallingB2BStep1",
   "webIdeas.templateColdCallingB2BStep1Body",
@@ -85,7 +96,6 @@ const templateKeys = [
   "webIdeas.templateEmailOutreachDurationLabel",
   "webIdeas.templateEmailOutreachHypothesisTemplate",
   "webIdeas.templateEmailOutreachMetric",
-  "webIdeas.templateEmailOutreachName",
   "webIdeas.templateEmailOutreachNotice",
   "webIdeas.templateEmailOutreachStep1",
   "webIdeas.templateEmailOutreachStep1Body",
@@ -102,7 +112,6 @@ const templateKeys = [
   "webIdeas.templateGrundausstattungDurationLabel",
   "webIdeas.templateGrundausstattungHypothesisTemplate",
   "webIdeas.templateGrundausstattungMetric",
-  "webIdeas.templateGrundausstattungName",
   "webIdeas.templateGrundausstattungStep1",
   "webIdeas.templateGrundausstattungStep1Body",
   "webIdeas.templateGrundausstattungStep2",
@@ -122,7 +131,6 @@ const templateKeys = [
   "webIdeas.templateLandingpageTestDurationLabel",
   "webIdeas.templateLandingpageTestHypothesisTemplate",
   "webIdeas.templateLandingpageTestMetric",
-  "webIdeas.templateLandingpageTestName",
   "webIdeas.templateLandingpageTestStep1",
   "webIdeas.templateLandingpageTestStep1Body",
   "webIdeas.templateLandingpageTestStep2",
@@ -138,7 +146,6 @@ const templateKeys = [
   "webIdeas.templateMarktWettbewerbscheckDurationLabel",
   "webIdeas.templateMarktWettbewerbscheckHypothesisTemplate",
   "webIdeas.templateMarktWettbewerbscheckMetric",
-  "webIdeas.templateMarktWettbewerbscheckName",
   "webIdeas.templateMarktWettbewerbscheckStep1",
   "webIdeas.templateMarktWettbewerbscheckStep1Body",
   "webIdeas.templateMarktWettbewerbscheckStep2",
@@ -152,7 +159,6 @@ const templateKeys = [
   "webIdeas.templatePrototyp48HDurationLabel",
   "webIdeas.templatePrototyp48HHypothesisTemplate",
   "webIdeas.templatePrototyp48HMetric",
-  "webIdeas.templatePrototyp48HName",
   "webIdeas.templatePrototyp48HStep1",
   "webIdeas.templatePrototyp48HStep1Body",
   "webIdeas.templatePrototyp48HStep2",
@@ -166,7 +172,6 @@ const templateKeys = [
   "webIdeas.templateVorverkaufPilotDurationLabel",
   "webIdeas.templateVorverkaufPilotHypothesisTemplate",
   "webIdeas.templateVorverkaufPilotMetric",
-  "webIdeas.templateVorverkaufPilotName",
   "webIdeas.templateVorverkaufPilotStep1",
   "webIdeas.templateVorverkaufPilotStep1Body",
   "webIdeas.templateVorverkaufPilotStep2",
