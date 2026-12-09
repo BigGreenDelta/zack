@@ -1648,6 +1648,14 @@ it("freezes an extension card for eight matching collections", async () => {
       (item) => item.prior?.differences.length === 0,
     ),
   ).toHaveLength(8);
+  // Extended over all eight: the settled card names every released key.
+  await reviewer("request.answer", { id: card.id, verdict: "yes" });
+  const settled = (await reviewer("request.list", { id: card.id })).requests[0];
+  const released = card.approval?.review?.card?.items.flatMap((item) =>
+    item.keys.map((key) => `${item.bundle}/${key}`),
+  );
+  expect(released).toHaveLength(56 + 7);
+  expect(settled.keyOutcome?.released.toSorted()).toEqual(released?.toSorted());
 });
 
 it("shows the registered label on a connected CLI request", async () => {
