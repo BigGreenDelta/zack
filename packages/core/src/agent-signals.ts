@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNull,
   notExists,
   or,
@@ -25,7 +26,7 @@ import { keyRequesterStatus } from "./ops/key-reviews.ts";
 import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
 
-export function outcomeData(
+function outcomeData(
   row: Pick<
     typeof request.$inferSelect,
     | "answer"
@@ -124,6 +125,7 @@ export async function wakeTaskSession(
   const [signal] = await db
     .select({
       message: agentSignal.message,
+      outcomeText: agentSignal.outcomeText,
       actorId: agentSignal.actorId,
       cursor: agentSignal.cursor,
       kind: agentSignal.kind,
@@ -142,7 +144,10 @@ export async function wakeTaskSession(
         focused
           ? or(
               eq(agentSignal.requestId, focused),
-              eq(keyBatchRef, focusedBatch || focused),
+              and(
+                eq(keyBatchRef, focusedBatch || focused),
+                focusedBatch ? eq(agentSignal.kind, "outcome") : undefined,
+              ),
             )
           : undefined,
         or(
@@ -166,11 +171,25 @@ export async function wakeTaskSession(
       ? await keyRequesterStatus(db, batch, run.agentId, now)
       : null;
     if (checksBatch && (!keys || keys.pending.length)) return;
+    const details =
+      signal.kind === "outcome" && signal.request?.requesterId === run.agentId
+        ? ` · Request ${signal.request.id}: ${
+            signal.outcomeText ??
+            JSON.stringify(
+              // Older signals recorded the operation but had no outcome snapshot.
+              signal.request.fallbackAt &&
+                ["sweep", "request.wait", "request.ack"].includes(
+                  signal.message.split(" · ", 1)[0],
+                )
+                ? { answer: signal.request.question.fallback }
+                : outcomeData(signal.request),
+            )
+          }`
+        : "";
     const outcome =
       signal.kind === "request_follow_up"
         ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
-        : (keys?.summary ??
-          `${signal.message}${signal.request?.requesterId === run.agentId ? ` · Request ${signal.request.id}: ${JSON.stringify(outcomeData(signal.request))}` : ""}`);
+        : (keys?.summary ?? `${signal.message}${details}`);
     await db
       .update(agentRun)
       .set({
@@ -191,6 +210,18 @@ export async function addressAgentChanges(
   db: Db,
   entry: typeof event.$inferSelect,
 ) {
+  const endedRuns = entry.changes
+    .filter(
+      (change) =>
+        change.entity === "agent_run" &&
+        change.after?.endedAt &&
+        !change.before?.endedAt,
+    )
+    .map((change) => change.id);
+  if (endedRuns.length)
+    await db
+      .delete(runSignalReceipt)
+      .where(inArray(runSignalReceipt.runId, endedRuns));
   const relevant = entry.changes.filter(
     (c) => ["request", "task", "comment"].includes(c.entity) && c.after,
   );
@@ -208,7 +239,7 @@ export async function addressAgentChanges(
     requestId: string | null,
     kind: string,
     message: string,
-    batchKey?: string,
+    options: { batchKey?: string; outcomeText?: string } = {},
   ) {
     if (
       typeof agentId !== "string" ||
@@ -221,8 +252,9 @@ export async function addressAgentChanges(
       requestId,
       kind,
       message: wakeText(message),
+      outcomeText: options.outcomeText,
     };
-    signals.set(batchKey ?? JSON.stringify(signal), signal);
+    signals.set(options.batchKey ?? JSON.stringify(signal), signal);
   }
   for (const change of relevant) {
     const row = change.after;
@@ -277,7 +309,7 @@ export async function addressAgentChanges(
                 change.id,
                 "outcome",
                 `Key request ${batch} decided · read request.wait`,
-                batch,
+                { batchKey: batch },
               );
           }
         } else {
@@ -291,6 +323,15 @@ export async function addressAgentChanges(
               : entry.op === "request.return"
                 ? `Returned: ${row.answer}`
                 : `${entry.op} · read request.wait`,
+            {
+              outcomeText: row.runId
+                ? wakeText(
+                    JSON.stringify(
+                      outcomeData(row as typeof request.$inferSelect),
+                    ),
+                  )
+                : undefined,
+            },
           );
         }
       }

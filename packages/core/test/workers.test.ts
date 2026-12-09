@@ -957,6 +957,73 @@ it.each(["comment", "outcome"])(
   },
 );
 
+it("delivers the fallback and late answer once each in order", async () => {
+  const [requester] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      name: "Outcome fixture",
+      handle: "outcome-history",
+      ownerId: owner.id,
+    })
+    .returning();
+  const worker = await machine({}, requester);
+  const item = await task("Outcome history fixture", requester.handle);
+  const run = await callOp(ctx(requester, 0), "run.start", {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  const lease = { id: run.id, runner: run.runner };
+  const turn = { ...lease, turnLeaseId: run.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 1), "run.heartbeat", { ...turn, launch: true });
+  const ask = await callOp(ctx(requester, 2), "request.ask", {
+    task: item.num,
+    activity: "Prepare the fixture",
+    blocker: "Waiting for a choice",
+    question: "Which format should I use?",
+    options: ["Plain text", "Table"],
+    recommended: "Plain text",
+    reason: "It is easy to review.",
+    fallback: "Save a draft",
+    deadline: at(10).toISOString(),
+  });
+  await callOp(ctx(requester, 11), "request.wait", { id: ask.id, seconds: 0 });
+  await callOp(ctx(owner, 12), "request.answer", {
+    id: ask.id,
+    reply: "Table",
+  });
+  const waiting = {
+    outcome: "needs_input",
+    externalRef: "outcome-history",
+    evidence: "Waiting for input",
+  } as const;
+  await callOp(ctx(requester, 13), "run.finish", { ...turn, ...waiting });
+  const fallback = await callOp(ctx(requester, 14), "run.continue", lease);
+  expect(fallback.answer).toContain('"answer":"Save a draft"');
+  const next = { ...lease, turnLeaseId: fallback.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 15), "run.heartbeat", { ...next, launch: true });
+  await callOp(ctx(requester, 16), "run.finish", { ...next, ...waiting });
+  const answer = await callOp(ctx(requester, 17), "run.continue", lease);
+  expect(answer.answer).toContain('"answer":"Table"');
+  const last = { ...lease, turnLeaseId: answer.turnLeaseId ?? undefined };
+  await callOp(ctx(requester, 18), "run.heartbeat", { ...last, launch: true });
+  await callOp(ctx(requester, 19), "run.finish", { ...last, ...waiting });
+  await expect(
+    callOp(ctx(requester, 20), "run.continue", lease),
+  ).rejects.toMatchObject({
+    code: "conflict",
+  });
+  const receipts = () =>
+    database.db.query.runSignalReceipt.findMany({
+      where: eq(schema.runSignalReceipt.runId, run.id),
+    });
+  expect(await receipts()).toHaveLength(2);
+  await callOp(ctx(owner, 21), "run.cancel", { id: run.id });
+  expect(await receipts()).toHaveLength(0);
+});
+
 it("resumes a suspended session on its assignee's human comment", async () => {
   const worker = await machine();
   const item = await task("Human reply");

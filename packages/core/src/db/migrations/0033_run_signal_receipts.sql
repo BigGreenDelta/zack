@@ -4,22 +4,32 @@ CREATE TABLE "run_signal_receipt" (
 	CONSTRAINT "run_signal_receipt_run_id_cursor_pk" PRIMARY KEY("run_id","cursor")
 );
 --> statement-breakpoint
+ALTER TABLE "agent_signal" ADD COLUMN "outcome_text" text;--> statement-breakpoint
 ALTER TABLE "run_signal_receipt" ADD CONSTRAINT "run_signal_receipt_run_id_agent_run_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."agent_run"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "run_signal_receipt" ADD CONSTRAINT "run_signal_receipt_cursor_agent_signal_cursor_fk" FOREIGN KEY ("cursor") REFERENCES "public"."agent_signal"("cursor") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "run_signal_receipt" ADD CONSTRAINT "run_signal_receipt_cursor_agent_signal_cursor_fk" FOREIGN KEY ("cursor") REFERENCES "public"."agent_signal"("cursor") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "agent_signal_agent_id_task_id_cursor_index" ON "agent_signal" USING btree ("agent_id","task_id","cursor");
 --> statement-breakpoint
--- Preserve outcomes already acknowledged by a legacy launch. The existing
--- listen_after watermark continues to cover older task signals and follow-ups.
+-- A legacy launch acknowledged one outcome. Preserve the earliest when
+-- its cursor is known and leave later settlements pending if ambiguous.
+-- Choose before applying the old watermark so we do not acknowledge a
+-- later outcome when the first is already covered by listen_after.
 INSERT INTO run_signal_receipt (run_id, cursor)
-SELECT run.id, signal.cursor
+SELECT run.id, first_outcome.cursor
 FROM agent_run AS run
 JOIN request ON request.run_id = run.id
-JOIN agent_signal AS signal ON signal.request_id = request.id
+JOIN LATERAL (
+  SELECT signal.cursor
+  FROM agent_signal AS signal
+  WHERE signal.request_id = request.id
+    AND signal.agent_id = run.agent_id
+    AND signal.task_id = run.task_id
+    AND signal.kind = 'outcome'
+  ORDER BY signal.cursor
+  LIMIT 1
+) AS first_outcome ON true
 WHERE run.ended_at IS NULL
-  AND signal.agent_id = run.agent_id
-  AND signal.task_id = run.task_id
-  AND signal.kind = 'outcome'
-  AND signal.cursor > run.listen_after
-  AND request.woke_at IS NOT NULL;
+  AND request.woke_at IS NOT NULL
+  AND first_outcome.cursor > run.listen_after;
 --> statement-breakpoint
 -- Older focused outcomes reserved the answer text without the signal cursor.
 -- Attach the reservation to its outcome so claiming the wake records a receipt.
