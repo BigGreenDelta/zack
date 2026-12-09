@@ -375,10 +375,9 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     state.model.show(Screen::Inbox);
     let id = state.card().unwrap().id.clone();
     let items = super::inbox::context_items(&state, &id);
-    let later = items
-        .iter()
-        .position(|item| item.title == "Später")
-        .unwrap();
+    // The card's first option, drawn for this card only.
+    let first = state.card_options(state.card().unwrap())[0].label.clone();
+    let later = items.iter().position(|item| item.title == first).unwrap();
     let mut tx = Tx::default();
     show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, &mut tx);
     let position = state
