@@ -1084,11 +1084,13 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
         list = list.child(label(messages::desktop_keys_no_approvals(), BODY, text_3()));
     }
     for grant in live {
-        let mut line = messages::desktop_keys_names_until(list_names(&grant.names), until(grant.until.as_deref().unwrap_or_default()));
-        line.push_str(&if grant.fetched.is_empty() { messages::desktop_keys_not_fetched().to_string() } else { messages::desktop_keys_fetched(list_names(&grant.fetched)) });
-        if grant.automatic {
-            line.push_str(messages::desktop_keys_rule_access());
-        }
+        let line = messages::desktop_keys_grant_summary(
+            if grant.automatic { "automatic" } else { "manual" },
+            if grant.fetched.is_empty() { "empty" } else { "some" },
+            list_names(&grant.fetched),
+            list_names(&grant.names),
+            until(grant.until.as_deref().unwrap_or_default()),
+        );
         let id = grant.id.clone();
         list = list.child(row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)

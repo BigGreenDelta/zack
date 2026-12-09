@@ -71,10 +71,6 @@ pub fn archived_tops(docs: &[DocItem]) -> Vec<(DocItem, usize)> {
 }
 
 impl DocItem {
-    pub fn display_title(&self) -> &str {
-        display_title(&self.title, &self.slug)
-    }
-
     pub fn is_pinned(&self) -> bool {
         self.pinned_at.is_some()
     }
@@ -109,37 +105,9 @@ pub struct DocDetail {
 }
 
 impl DocDetail {
-    pub fn default_title(&self) -> Option<&'static str> {
-        placeholder_caption(&self.title, &self.slug)
-    }
-
     pub fn is_pinned(&self) -> bool {
         self.pinned_at.is_some()
     }
-}
-
-/// Default titles from earlier clients keep their stored title and slug.
-fn placeholder_caption(title: &str, slug: &str) -> Option<&'static str> {
-    use crate::i18n::Lang;
-
-    let old_title = messages::desktop_wiki_core_untitled_in(Lang::De);
-    let older_title = messages::desktop_wiki_core_legacy_untitled_in(Lang::De);
-    let matches_slug = |base: &str| slug == base || slug.strip_prefix(base).is_some_and(|tail| tail.starts_with('-'));
-    if title == old_title && matches_slug("neue-seite") {
-        Some(messages::desktop_wiki_core_untitled())
-    } else if title == older_title && matches_slug("neues-dokument") {
-        Some(messages::desktop_wiki_core_legacy_untitled())
-    } else {
-        None
-    }
-}
-
-fn display_title<'a>(title: &'a str, slug: &str) -> &'a str {
-    placeholder_caption(title, slug).unwrap_or(title)
-}
-
-pub(super) fn title_for_edit<'a>(title: &'a str, slug: &str) -> &'a str {
-    if placeholder_caption(title, slug).is_some() { "" } else { title }
 }
 
 /// One page linking to the open page (`doc.backlinks`).

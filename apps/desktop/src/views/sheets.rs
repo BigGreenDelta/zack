@@ -765,7 +765,7 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
             for (caption, value) in &mut list {
                 if value.as_deref().and_then(|handle| data.and_then(|data| data.actor(None, Some(handle))))
                     .is_some_and(|actor| actor.agent()) {
-                    caption.push_str(messages::desktop_palette_hard_human_suffix());
+                    *caption = messages::desktop_palette_hard_human(&*caption);
                     *value = Some("__disabled".into());
                 }
             }

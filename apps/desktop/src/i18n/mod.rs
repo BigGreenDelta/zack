@@ -83,7 +83,12 @@ pub fn set_lang(lang: Lang) {
 /// (else English). Called on every account change, so a language never
 /// outlives the person it belonged to.
 pub fn apply_server(own: Option<&str>, workspace: Option<&str>) {
-    set_lang(decide(own, workspace, fallback()));
+    set_lang(server_language(own, workspace));
+}
+
+pub fn server_language(own: Option<&str>, workspace: Option<&str>) -> Lang {
+    let current = lang();
+    if FORCED.load(Ordering::Relaxed) == 0 { decide(own, workspace, fallback()) } else { current }
 }
 
 /// Nobody is signed in: the system's language, else English.

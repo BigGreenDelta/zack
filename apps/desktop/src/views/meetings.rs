@@ -171,7 +171,7 @@ fn state_label(state: &str) -> &str {
         "asking" => messages::desktop_meetings_question(),
         "processing" => messages::desktop_meetings_reading(),
         "agent" => messages::desktop_meetings_pending_analysis(),
-        "ready" => "fertig",
+        "ready" => messages::desktop_meetings_ready(),
         "skipped" => messages::desktop_meetings_skipped(),
         "empty" => messages::desktop_meetings_no_text(),
         other => other,

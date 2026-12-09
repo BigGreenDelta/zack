@@ -544,7 +544,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                 .gap(12.0)
                 .child(label(&tier.label, META, text_2()).w(140.0))
                 .child(label(
-                    format!("{}{}", tier.name, if tier.pinned.is_some() { messages::desktop_runner_pinned() } else { "" }),
+                    if tier.pinned.is_some() { messages::desktop_runner_pinned_model(&tier.name) } else { tier.name.clone() },
                     META,
                     text_1(),
                 )),

@@ -1,4 +1,4 @@
-use crate::i18n::messages;
+use crate::i18n::{Lang, messages};
 use crate::{
     State, Submitted,
     api::{Edit, Page},
@@ -199,9 +199,10 @@ impl State {
                 if !self.capture.visible {
                     self.open_transcripts(tx);
                 }
+                let language = self.workspace_language();
                 if let Some(form) = &mut self.capture.form {
                     form.title = TextEdit::default();
-                    form.title.text = title_from_file(&name);
+                    form.title.text = title_from_file(&name, language);
                     form.text = TextEdit::default();
                     form.text.text = text;
                     form.file = Some(name);
@@ -222,12 +223,13 @@ impl State {
     }
 
     pub fn send_transcript(&mut self, tx: &mut Tx) {
+        let language = self.workspace_language();
         let Some(form) = self.capture.form.as_mut() else {
             return;
         };
         // With Meetings on, a transcript is a meeting: one intake, one card, the person's own.
-        let as_meeting = form.payload().map(|payload| crate::api::meetings::MeetingEdit::Add {
-            title: payload["title"].as_str().unwrap_or(messages::desktop_capture_transcript()).to_string(),
+        let as_meeting = form.payload(language).map(|payload| crate::api::meetings::MeetingEdit::Add {
+            title: payload["title"].as_str().unwrap_or(messages::desktop_capture_transcript_in(language)).to_string(),
             text: payload["text"].as_str().unwrap_or_default().to_string(),
             started_at: payload.get("occurredAt").and_then(|at| at.as_str()).map(String::from),
             project: payload.get("project").and_then(|p| p.as_str()).map(String::from),
@@ -244,7 +246,7 @@ impl State {
             return;
         }
         let Some(form) = self.capture.form.as_mut() else { return };
-        match form.payload() {
+        match form.payload(language) {
             Ok(payload) => {
                 form.error = None;
                 let revision = Box::new(Revision::of(form));
@@ -342,7 +344,14 @@ impl State {
 }
 
 impl Form {
-    fn payload(&self) -> Result<Value, &'static str> {
+    pub fn fallback_title(&self, language: Lang) -> String {
+        self.file.as_deref().map_or_else(
+            || messages::desktop_capture_transcript_in(language).into(),
+            |name| title_from_file(name, language),
+        )
+    }
+
+    fn payload(&self, language: Lang) -> Result<Value, &'static str> {
         let text = self.text.text.trim();
         if text.is_empty() {
             return Err(messages::desktop_capture_empty_transcript());
@@ -351,10 +360,7 @@ impl Form {
             return Err(messages::desktop_capture_transcript_text_too_large());
         }
         let title = self.title.text.trim();
-        let fallback = self
-            .file
-            .as_deref()
-            .map_or_else(|| messages::desktop_capture_transcript_in(crate::i18n::Lang::De).into(), title_from_file);
+        let fallback = self.fallback_title(language);
         let mut payload = json!({
             "kind": "transcript",
             "title": if title.is_empty() { &fallback } else { title },
@@ -420,7 +426,7 @@ fn read_file(path: &Path) -> Result<(String, String), String> {
     Ok((name, text))
 }
 
-fn title_from_file(name: &str) -> String {
+fn title_from_file(name: &str, language: Lang) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let title = stem.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut clean = String::new();
@@ -433,7 +439,7 @@ fn title_from_file(name: &str) -> String {
     }
     // source.ingest takes a title of any length: a long file name stays whole.
     let clean = clean.trim();
-    if clean.is_empty() { messages::desktop_capture_transcript().into() } else { clean.into() }
+    if clean.is_empty() { messages::desktop_capture_transcript_in(language).into() } else { clean.into() }
 }
 
 fn plain_subtitles(text: &str) -> String {
@@ -520,11 +526,16 @@ mod tests {
     #[test]
     fn pasted_text_uses_empty_metadata() {
         let mut form = Form::default();
-        assert!(form.payload().is_err());
+        assert!(form.payload(Lang::De).is_err());
         form.text.text = "Ein Treffen.\nEine Aufgabe.".into();
-        assert_eq!(form.payload().unwrap()["meta"], json!({}));
+        let de = form.payload(Lang::De).unwrap();
+        assert_eq!(de["meta"], json!({}));
+        assert_eq!(de["title"], "Transkript");
+        assert_eq!(form.payload(Lang::En).unwrap()["title"], "Transcript");
+        assert_eq!(title_from_file("___.srt", Lang::De), "Transkript");
+        assert_eq!(title_from_file("___.srt", Lang::En), "Transcript");
         form.file = Some("Team__Sync.srt".into());
-        let payload = form.payload().unwrap();
+        let payload = form.payload(Lang::De).unwrap();
         assert_eq!(payload["meta"]["fileName"], "Team__Sync.srt");
         assert_eq!(payload["title"], "Team Sync");
     }
@@ -533,6 +544,6 @@ mod tests {
     fn keeps_a_long_file_name_whole() {
         // source.ingest takes a title of any length.
         let name = format!("{}.vtt", ["Rückruf"; 25].join(" "));
-        assert_eq!(title_from_file(&name).chars().count(), 199);
+        assert_eq!(title_from_file(&name, Lang::De).chars().count(), 199);
     }
 }

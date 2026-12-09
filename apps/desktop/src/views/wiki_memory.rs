@@ -988,7 +988,16 @@ fn imports(state: &State) -> El {
                     .center_y()
                     .child(label(format!("Z-{}", task.num), MONO, text_3()))
                     .child(label(&task.title, BODY, text_1()).wrap().grow(1.0).shrink().min_w(0.0))
-                    .child(if task.status == "draft" { pill(messages::labels_status_draft(), Tone::Draft) } else { pill(&task.status, Tone::Ok) }),
+                    .child(match task.status.as_str() {
+                        "draft" => pill(messages::labels_status_draft(), Tone::Draft),
+                        "backlog" => pill(messages::labels_status_backlog(), Tone::Ok),
+                        "todo" => pill(messages::labels_status_todo(), Tone::Ok),
+                        "doing" => pill(messages::labels_status_doing(), Tone::Ok),
+                        "review" => pill(messages::labels_status_review(), Tone::Ok),
+                        "done" => pill(messages::labels_status_done(), Tone::Ok),
+                        "trash" => pill(messages::labels_status_trash(), Tone::Ok),
+                        _ => pill(&task.status, Tone::Ok),
+                    }),
             );
         }
         out = out.child(tasks);

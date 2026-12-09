@@ -297,7 +297,11 @@ impl Request {
     }
 
     pub fn who(&self) -> &str {
-        self.from.as_deref().unwrap_or(messages::desktop_requests_an_agent())
+        self.who_in(crate::i18n::lang())
+    }
+
+    fn who_in(&self, language: crate::i18n::Lang) -> &str {
+        self.from.as_deref().unwrap_or(messages::desktop_requests_an_agent_in(language))
     }
 
     /// A harness prompt that can only be answered in its terminal.
@@ -305,9 +309,6 @@ impl Request {
         self.prompt.as_ref().is_some_and(|p| !p.interactive || self.expired())
     }
 }
-
-const ACK_DONE: &str = "Erledigt"; // i18n-ignore: existing acknowledgement sent to request.reply
-const ACK_SEEN: &str = "Gesehen"; // i18n-ignore: existing acknowledgement sent to request.reply
 
 /// The small label top right of the card.
 pub fn eyebrow(request: Option<&Request>) -> &'static str {
@@ -365,13 +366,13 @@ pub fn why(request: &Request) -> String {
     }
 }
 
-fn action_name(kind: &str) -> &str {
+fn action_name(kind: &str, language: crate::i18n::Lang) -> &str {
     match kind {
-        "move-money" => messages::desktop_requests_move_money(),
-        "send-external" => messages::desktop_requests_send_external(),
-        "delete" => messages::desktop_requests_delete(),
-        "other" => messages::desktop_requests_other_action(),
-        "run-task" => messages::desktop_requests_run_task(),
+        "move-money" => messages::desktop_requests_move_money_in(language),
+        "send-external" => messages::desktop_requests_send_external_in(language),
+        "delete" => messages::desktop_requests_delete_in(language),
+        "other" => messages::desktop_requests_other_action_in(language),
+        "run-task" => messages::desktop_requests_run_task_in(language),
         other => other,
     }
 }
@@ -381,7 +382,7 @@ pub fn facts(request: &Request) -> Vec<(String, String)> {
     let Some(payload) = request.approval.as_ref().and_then(|a| a.payload.as_ref()) else {
         return Vec::new();
     };
-    let kind = action_name(&payload.kind);
+    let kind = action_name(&payload.kind, crate::i18n::lang());
     std::iter::once((messages::desktop_requests_action_type().to_string(), kind.to_string()))
         .chain(payload.values.iter().map(|fact| {
             let value = match &fact.value {
@@ -463,6 +464,10 @@ pub fn wipe(mut bytes: Vec<u8>) {
 pub enum Reply {
     /// One option or a short free text (`request.answer reply`).
     Text(String),
+    /// Confirm completion of a requested action (`request.answer`).
+    ActionDone,
+    /// Acknowledge a pending terminal alert (`request.answer`).
+    Acknowledge,
     /// A Freigabe: yes, no, or change with a note.
     Verdict(&'static str, Option<String>),
     /// One option per clarification, in order.
@@ -504,8 +509,8 @@ impl RequestEdit {
     pub fn caption(&self) -> String {
         let who = self.item.request.as_ref().map_or(messages::desktop_requests_the_agent(), |r| r.who());
         let what = match &self.reply {
-            Reply::Text(text) if text == ACK_DONE => messages::labels_status_done().to_string(),
-            Reply::Text(text) if text == ACK_SEEN => messages::desktop_requests_seen().to_string(),
+            Reply::ActionDone => messages::labels_status_done().to_string(),
+            Reply::Acknowledge => messages::desktop_requests_seen().to_string(),
             Reply::Text(text) => messages::common_quoted(text),
             Reply::Verdict("yes", _) => messages::desktop_requests_approved().into(),
             Reply::Verdict("no", _) => messages::desktop_requests_declined().into(),
@@ -876,7 +881,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             (out, if payload.is_some() { vec![Field::Change] } else { vec![] })
         }
         Form::Action => {
-            let mut done = Choice::new(messages::labels_status_done(), Reply::Text(ACK_DONE.into()));
+            let mut done = Choice::new(messages::labels_status_done(), Reply::ActionDone);
             done.side = Some(Side::Right);
             (vec![done], vec![])
         }
@@ -930,7 +935,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                 let pending = request.prompt.as_ref().is_some_and(|p| !p.interactive)
                     && request.state == RequestState::Pending;
                 let mut only = if pending {
-                    Choice::new(messages::desktop_requests_seen(), Reply::Text(ACK_SEEN.into()))
+                    Choice::new(messages::desktop_requests_seen(), Reply::Acknowledge)
                 } else {
                     Choice::new(messages::desktop_requests_seen(), Reply::Seen)
                 };
@@ -1094,25 +1099,26 @@ impl Sender {
 }
 
 /// The text of a system notification for a new blocker: the question itself, not the kind.
-pub fn notification(item: &InboxItem) -> (String, String) {
+pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, String) {
     if let Some(request) = &item.request {
         let title = match request.form() {
-            Form::Approval => messages::desktop_requests_needs_approval(),
-            Form::Action => messages::desktop_requests_step_in(),
-            Form::Clarify => messages::desktop_requests_clarify_task(),
-            Form::Handoff => messages::desktop_requests_review_handoff(),
-            Form::Prompt => messages::desktop_requests_session_waiting_for_you(),
-            Form::Ask => messages::desktop_requests_question_for_you(),
+            Form::Approval => messages::desktop_requests_needs_approval_in(language),
+            Form::Action => messages::desktop_requests_step_in_in(language),
+            Form::Clarify => messages::desktop_requests_clarify_task_in(language),
+            Form::Handoff => messages::desktop_requests_review_handoff_in(language),
+            Form::Prompt => messages::desktop_requests_session_waiting_for_you_in(language),
+            Form::Ask => messages::desktop_requests_question_for_you_in(language),
         };
         let body = if request.question.question.trim().is_empty() {
-            facts(request).first().map(|(_, v)| v.clone()).unwrap_or_default()
+            request.approval.as_ref().and_then(|approval| approval.payload.as_ref())
+                .map(|payload| action_name(&payload.kind, language).to_owned()).unwrap_or_default()
         } else {
             request.question.question.clone()
         };
-        return (format!("{title} · {}", request.who()), body);
+        return (messages::desktop_requests_notification_title_in(language, title, request.who_in(language)), body);
     }
-    let title = item.task.as_ref().map_or(messages::desktop_requests_new_item(), |t| t.title.as_str());
-    (messages::desktop_requests_new_in_inbox().into(), title.into())
+    let title = item.task.as_ref().map_or(messages::desktop_requests_new_item_in(language), |t| t.title.as_str());
+    (messages::desktop_requests_new_in_inbox_in(language).into(), title.into())
 }
 
 #[cfg(test)]

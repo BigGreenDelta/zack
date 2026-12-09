@@ -1801,7 +1801,7 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
             .min_w(260.0),
         )
         .child(primary(state, "playbook-new-btn", messages::desktop_ideas_new_template(), 136.0, |s, tx| {
-            s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None));
+            s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None, s.workspace_language()));
             tx.focus("pb-name", true);
         }));
 
@@ -1815,7 +1815,7 @@ fn playbooks_view(state: &State, playbooks: &[PlaybookItem], content_w: f32) -> 
                 messages::desktop_ideas_first_template(),
                 184.0,
                 |s, tx| {
-                    s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None));
+                    s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(None, s.workspace_language()));
                     tx.focus("pb-name", true);
                 },
             )));
@@ -1860,7 +1860,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
             }))
             .child(ghost(&format!("pb-edit-{}", pb.slug), messages::desktop_ideas_edit(), None, move |s, tx| {
                 s.ideas.playbook_actions = None;
-                s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb_edit)));
+                s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&pb_edit), s.workspace_language()));
                 tx.focus("pb-name", true);
             }));
     }

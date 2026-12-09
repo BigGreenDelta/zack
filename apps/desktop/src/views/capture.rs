@@ -163,7 +163,7 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
                     .gap(5.0)
                     .child(label(messages::errors_field_timeline_title(), META_STRONG, text_2()))
                     .child(
-                        input(&form.title, "transcript-title", messages::errors_field_timeline_title(), messages::desktop_capture_transcript())
+                        input(&form.title, "transcript-title", messages::errors_field_timeline_title(), &form.fallback_title(state.workspace_language()))
                             .on_edit(|state: &mut State| {
                                 &mut state.capture.form.as_mut().unwrap().title
                             }),

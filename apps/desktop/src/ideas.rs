@@ -340,7 +340,27 @@ pub struct PlaybookDraft {
 }
 
 impl PlaybookDraft {
-    pub fn from_item(item: Option<&PlaybookItem>) -> Self {
+    pub fn typical_days(&self) -> u32 {
+        self.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180)
+    }
+
+    pub fn default_duration_label(&self, language: crate::i18n::Lang) -> String {
+        messages::desktop_ideas_days_duration_in(language, i64::from(self.typical_days()))
+    }
+
+    pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
+        if self.preset_hypothesis {
+            self.hypothesis_template.replace_text(messages::desktop_ideas_hypothesis_example_sentence_in(language));
+        }
+        if self.preset_duration {
+            self.duration_label.replace_text(messages::desktop_ideas_seven_days_in(language));
+        }
+        for step in self.steps.iter_mut().filter(|step| step.preset_title) {
+            step.title.replace_text(messages::desktop_ideas_first_step_in(language));
+        }
+    }
+
+    pub fn from_item(item: Option<&PlaybookItem>, language: crate::i18n::Lang) -> Self {
         let edit_of = |s: &str| {
             let mut t = TextEdit::default();
             t.text = s.to_owned();
@@ -374,7 +394,7 @@ impl PlaybookDraft {
                 day_offset: edit_of("0"),
             }],
         };
-        Self {
+        let mut draft = Self {
             id: DraftId::default(),
             editing_slug: item.map(|p| p.slug.clone()),
             preset_hypothesis: item.is_none(),
@@ -391,7 +411,9 @@ impl PlaybookDraft {
             notice: edit_of(item.and_then(|p| p.notice.as_deref()).unwrap_or("")),
             steps,
             error: None,
-        }
+        };
+        draft.refresh_workspace_defaults(language);
+        draft
     }
 }
 
@@ -1101,7 +1123,7 @@ impl State {
                 if let Some(IdeaOutcome::CopiedPlaybook { playbook }) = outcome {
                     self.load_ideas_overview();
                     if self.model.screen == Screen::Ideen && !self.ideas.has_dialog() {
-                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&playbook)));
+                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&playbook), self.workspace_language()));
                     }
                     return;
                 }
@@ -1704,32 +1726,23 @@ impl State {
     }
 
     pub fn submit_playbook(&mut self, tx: &mut Tx) {
+        let language = self.workspace_language();
         let Some(draft) = &mut self.ideas.playbook_dialog else {
             return;
         };
         let name = draft.name.text.trim().to_string();
         let when_to_use = draft.when_to_use.text.trim().to_string();
-        let hyp = if draft.preset_hypothesis {
-            messages::desktop_ideas_hypothesis_example_sentence_in(crate::i18n::Lang::De)
-        } else {
-            draft.hypothesis_template.text.trim()
-        }.to_string();
+        let hyp = draft.hypothesis_template.text.trim().to_string();
         let metric = draft.metric.text.trim().to_string();
         let threshold = draft.default_threshold.text.trim().to_string();
         if name.is_empty() || when_to_use.is_empty() || hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
             draft.error = Some(messages::desktop_ideas_required_fields().into());
             return;
         }
-        let days = draft.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180);
-        let duration_label = {
-            let s = draft.duration_label.text.trim();
-            if draft.preset_duration {
-                messages::desktop_ideas_seven_days_in(crate::i18n::Lang::De).to_string()
-            } else if s.is_empty() {
-                messages::desktop_ideas_days_duration_in(crate::i18n::Lang::De, days as i64)
-            } else {
-                s.to_owned()
-            }
+        let days = draft.typical_days();
+        let duration_label = match draft.duration_label.text.trim() {
+            "" => draft.default_duration_label(language),
+            label => label.to_owned(),
         };
         let notice = {
             let s = draft.notice.text.trim();
@@ -1739,11 +1752,7 @@ impl State {
             .steps
             .iter()
             .filter_map(|s| {
-                let title = if s.preset_title {
-                    messages::desktop_ideas_first_step_in(crate::i18n::Lang::De)
-                } else {
-                    s.title.text.trim()
-                };
+                let title = s.title.text.trim();
                 if title.is_empty() {
                     return None;
                 }
@@ -1814,6 +1823,7 @@ impl State {
     }
 
     pub fn copy_playbook(&mut self, pb: &PlaybookItem, tx: &mut Tx) {
+        let language = self.workspace_language();
         let suffix = ((self.shell.clock * 1000.0) as u64 % 899) + 100;
         let new_slug: String = format!("{}-kopie-{suffix}", pb.slug).chars().take(75).collect();
         self.submit_idea(
@@ -1821,7 +1831,7 @@ impl State {
             json!({
                 "slug": pb.slug,
                 "newSlug": new_slug,
-                "name": messages::desktop_ideas_copied_name_in(crate::i18n::Lang::De, &pb.name),
+                "name": messages::desktop_ideas_copied_name_in(language, &pb.name),
             }),
             Some(messages::desktop_ideas_playbook_copied(&pb.name)),
             false,
@@ -2390,6 +2400,33 @@ mod tests {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         (state, tx)
+    }
+
+    #[test]
+    fn new_playbook_saves_workspace_defaults() {
+        for (language, hypothesis, duration, title) in [
+            ("de", "Mindestens X % von Y tun Z.", "7 Tage", "Erster Schritt"),
+            ("en", "At least X% of Y do Z.", "7 days", "First step"),
+        ] {
+            let (mut state, mut tx) = mock_state_on_ideen();
+            state.model.data.as_mut().unwrap().me.workspace_language = Some(language.into());
+            let mut draft = PlaybookDraft::from_item(None, state.workspace_language());
+            assert_eq!(draft.hypothesis_template.text, hypothesis);
+            assert_eq!(draft.duration_label.text, duration);
+            assert_eq!(draft.steps[0].title.text, title);
+            draft.slug.text = "test-template".into();
+            draft.name.text = "Test".into();
+            draft.when_to_use.text = "When testing".into();
+            draft.metric.text = "Clicks".into();
+            draft.default_threshold.text = "10".into();
+            state.ideas.playbook_dialog = Some(draft);
+            state.submit_playbook(&mut tx);
+
+            let saved = state.ideas.playbooks().iter().find(|p| p.slug == "test-template").unwrap();
+            assert_eq!(saved.hypothesis_template, hypothesis);
+            assert_eq!(saved.duration_label, duration);
+            assert_eq!(saved.steps[0].title, title);
+        }
     }
 
     #[test]

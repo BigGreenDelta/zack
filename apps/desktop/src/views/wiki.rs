@@ -377,7 +377,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
             row()
                 .key(format!("wiki-home-p-{}", node.doc.slug))
                 .role("link")
-                .label(node.doc.display_title())
+                .label(&node.doc.title)
                 .focusable(true)
                 .press_on_return()
                 .w_full()
@@ -389,7 +389,7 @@ fn project_card(section: &model::Section, data: Option<&crate::api::Snapshot>) -
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx))
                 .child(icon(&icons::WIKI, 12.0, text_3()))
-                .child(label(node.doc.display_title(), META, text_2()).truncate().grow(1.0).min_w(0.0))
+                .child(label(&node.doc.title, META, text_2()).truncate().grow(1.0).min_w(0.0))
                 .children((sub_count > 0).then(|| label(format!("+{sub_count}"), KEY, text_3()))),
         );
     }
@@ -415,7 +415,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
         col()
             .key(format!("wiki-recent-{}", doc.slug))
             .role("link")
-            .label(doc.display_title())
+            .label(&doc.title)
             .focusable(true)
             .press_on_return()
             .grow(1.0)
@@ -433,7 +433,7 @@ fn recent_tile(state: &State, doc: &model::DocItem, data: Option<&crate::api::Sn
             .focus_ring(2.0, 2.0, strom().alpha(0.7))
             .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx)),
     )
-    .child(label(doc.display_title(), TITLE, text_1()).w_full().wrap().max_lines(2))
+    .child(label(&doc.title, TITLE, text_1()).w_full().wrap().max_lines(2))
     .children((doc.kind.as_deref() == Some("playbook") || doc.stale).then(|| {
         // The web's chips beside a recent page: a playbook, and one past its review period.
         row()
@@ -643,7 +643,7 @@ fn rows(state: &State) -> El {
             let mut r = row()
                 .key(format!("doc-pin-{}", doc.slug))
                 .role("link")
-                .label(doc.display_title())
+                .label(&doc.title)
                 .w_full()
                 .h(ROW)
                 .px(10.0)
@@ -653,7 +653,7 @@ fn rows(state: &State) -> El {
                 .hover_fill(fill_1())
                 .on_press_tx(move |s: &mut State, tx| s.wiki_open(&open, tx))
                 .child(icon(&icons::PIN, 12.0, strom()))
-                .child(label(doc.display_title(), if active { META_STRONG } else { META }, if active { text_1() } else { text_2() }).truncate().grow(1.0).min_w(0.0));
+                .child(label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() }).truncate().grow(1.0).min_w(0.0));
             if active {
                 r = lit(r);
             }
@@ -761,7 +761,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     let mut item = row()
         .key(format!("doc-{slug}"))
         .role("treeitem")
-        .label(doc.display_title())
+        .label(&doc.title)
         .a11y_selected(active)
         .focusable(focused == Some(doc.slug.as_str()))
         .press_on_return()
@@ -833,7 +833,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-add-{slug}"))
                 .role("button")
-                .label(messages::desktop_wiki_add_subpage_for(doc.display_title()))
+                .label(messages::desktop_wiki_add_subpage_for(&doc.title))
                 .help(messages::desktop_wiki_new_subpage())
                 .size(24.0, 24.0)
                 .center()
@@ -845,7 +845,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .child(
             el().key(format!("doc-menu-{slug}"))
                 .role("button")
-                .label(messages::desktop_wiki_page_actions(doc.display_title()))
+                .label(messages::desktop_wiki_page_actions(&doc.title))
                 .help(messages::desktop_wiki_more())
                 .size(24.0, 24.0)
                 .center()
@@ -860,7 +860,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
     item = item
         .child(chevron)
         .child(
-            label(doc.display_title(), if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
+            label(&doc.title, if active { META_STRONG } else { META }, if active { text_1() } else { text_2() })
                 .truncate()
                 .grow(1.0)
                 .shrink()
@@ -1376,8 +1376,6 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
         meta.push_str(&format!(" · {rel}"));
     }
 
-    let default_title = page.doc.default_title();
-    let placeholder = default_title.unwrap_or_else(messages::desktop_wiki_untitled);
     content = content.child(
         col()
             .w_full()
@@ -1385,14 +1383,14 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .pb(18.0)
             .gap(8.0)
             .child(if state.wiki.locked {
-                label(if page.title.text.is_empty() { placeholder } else { &page.title.text }, PAGE, text_1()).key("wiki-title").wrap().w_full()
+                label(if page.title.text.is_empty() { messages::desktop_wiki_untitled() } else { &page.title.text }, PAGE, text_1()).key("wiki-title").wrap().w_full()
             } else {
                 text_input(&page.title, PAGE)
                     .key("wiki-title")
                     .label(messages::errors_field_timeline_title())
                     .w_full()
                     .color(text_1())
-                    .placeholder(placeholder, if default_title.is_some() { text_1() } else { text_3() })
+                    .placeholder(messages::desktop_wiki_untitled(), text_3())
                     .on_edit(title_edit)
                     .on_input_change(|s: &mut State, tx: &mut Tx| s.wiki_title_changed(tx))
                     .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
@@ -1648,12 +1646,17 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                     second.push_str(&format!(" · {}", version.title));
                 }
                 let when = ago(Some(&version.at)).unwrap_or_else(|| model::edited_at(&version.at));
-                let mut first = rune::rich(
-                    if current { format!("{when}{}", messages::desktop_wiki_current_suffix()) } else { when.clone() },
-                    if current { vec![rune::Span::new(when.len(), when.len() + messages::desktop_wiki_current_suffix().len()).color(text_3())] } else { vec![] },
-                )
+                let caption = if current { messages::desktop_wiki_current_version(&when) } else { when.clone() };
+                let spans = if current {
+                    caption.find(&when).into_iter().map(|start| {
+                        rune::Span::new(start, start + when.len()).color(text_1())
+                    }).collect()
+                } else {
+                    vec![]
+                };
+                let mut first = rune::rich(caption, spans)
                 .font(TextStyle::new(14.5, 550.0).lh(20.0))
-                .color(text_1())
+                .color(if current { text_3() } else { text_1() })
                 .truncate();
                 first = first.help(model::edited_at(&version.at));
                 let dot = if current {

@@ -961,6 +961,7 @@ fn conclude_experiment_dialog(
 }
 
 fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32, f32)) -> El {
+    let language = state.workspace_language();
     let title = match &draft.editing_slug {
         Some(_) => messages::desktop_idea_dialogs_edit_template(&draft.name.text),
         None => messages::desktop_idea_dialogs_create_template().into(),
@@ -994,7 +995,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                                 &step.title,
                                 &format!("pb-step-title-{idx}"),
                                 messages::desktop_idea_dialogs_task_title(),
-                                if step.preset_title { messages::desktop_ideas_first_step() } else { messages::desktop_idea_dialogs_task_title() },
+                                messages::desktop_idea_dialogs_task_title(),
                             )
                                 .grow(1.0)
                                 .min_w(0.0)
@@ -1074,7 +1075,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
             .gap(6.0)
             .child(label(messages::desktop_idea_dialogs_duration_display(), EYEBROW, text_3()))
             .child(
-                input(&draft.duration_label, "pb-duration-label", messages::desktop_idea_dialogs_duration(), messages::desktop_idea_dialogs_seven_days())
+                input(&draft.duration_label, "pb-duration-label", messages::desktop_idea_dialogs_duration(), &draft.default_duration_label(language))
                     .on_edit(|s: &mut State| &mut s.ideas.playbook_dialog.as_mut().unwrap().duration_label)
                     .on_input_change(|s: &mut State, _| {
                         if let Some(draft) = &mut s.ideas.playbook_dialog {
