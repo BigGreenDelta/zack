@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { textLimit } from "@zack/core/text-limits";
+import { fieldLimits, textLimit } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
@@ -1623,7 +1623,7 @@ function ComposerForm({
                 key={index}
                 aria-label={`Option ${index + 1}`}
                 placeholder={`Option ${index + 1}`}
-                maxLength={120}
+                maxLength={fieldLimits.answerOption}
                 value={answer}
                 onChange={(event) => {
                   const next = [...answers];

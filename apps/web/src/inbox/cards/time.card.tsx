@@ -1,5 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { opQuery } from "../../lib/api";
 import { useTaskActions } from "../../tasks/actions";
 import { useTimeSettings } from "../../time/actions";
@@ -160,7 +161,7 @@ function useCards(items: InboxItem[]): Card[] {
         {
           label: text.submitted.reject.label,
           placeholder: text.submitted.reject.placeholder,
-          maxLength: 600,
+          maxLength: fieldLimits.timeRejectNote,
           run: (note) =>
             actions.run({
               name: "time.reject",

@@ -35,6 +35,7 @@ import {
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp, idempotencyKey } from "./define.ts";
@@ -777,6 +778,20 @@ function tookOverHandoff(ctx: OpContext, row: Request) {
   );
 }
 
+/**
+ * The card's keys an answer names: each as collection/NAME, or a bare name
+ * that only one collection on the card has. Null when one is not offered.
+ */
+function offeredKeys(offered: string[], chosen: string[]) {
+  const picked: string[] = [];
+  for (const key of chosen) {
+    const hits = offered.filter((k) => k === key || k.endsWith(`/${key}`));
+    if (hits.length !== 1) return null;
+    picked.push(hits[0]);
+  }
+  return picked;
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -784,11 +799,15 @@ const answer = defineOp({
   positional: ["id", "reply"],
   input: z.strictObject({
     id: recordId,
-    reply: line(240, "One option or short free text.").optional(),
+    reply: line(
+      fieldLimits.requestReply,
+      "One option or short free text.",
+    ).optional(),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
+    // collection/NAME, as long as key.request allows.
     approvedKeys: z
-      .array(line(80))
+      .array(line(161))
       .max(64)
       .optional()
       .describe(
@@ -822,17 +841,18 @@ const answer = defineOp({
     } else if (row.handoff && row.targetId)
       conflict("Use request.decide to review an agent handoff.");
     const review = row.approval?.review;
+    const approved =
+      review && approvedKeys && offeredKeys(review.keys, approvedKeys);
     if (
       approvedKeys &&
-      (!review ||
+      (!approved ||
         verdict !== "yes" ||
-        approvedKeys.some((k) => !review.keys.includes(k)) ||
-        new Set(approvedKeys).size !== approvedKeys.length)
+        new Set(approved).size !== approved.length)
     )
       validation("Choose only keys offered on this card.");
     const keySelection = review
       ? verdict === "yes"
-        ? review.keys.filter((k) => !approvedKeys || approvedKeys.includes(k))
+        ? review.keys.filter((k) => !approved || approved.includes(k))
         : []
       : undefined;
     if (row.approval) {
@@ -1775,7 +1795,7 @@ const returnHandoff = defineOp({
   positional: ["id", "reason"],
   input: z.strictObject({
     id: recordId,
-    reason: line(300, "Why you return it."),
+    reason: line(fieldLimits.requestReturnReason, "Why you return it."),
   }),
   async handler(ctx, { id, reason }) {
     const row = await requestById(ctx, id, true);
@@ -2032,7 +2052,10 @@ const stop = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    reason: line(240, "Why it is no longer needed.").optional(),
+    reason: line(
+      fieldLimits.requestStopReason,
+      "Why it is no longer needed.",
+    ).optional(),
   }),
   async handler(ctx, { id, reason }) {
     // A key request is known to its asker by its own id (key.request,
@@ -2165,7 +2188,7 @@ export const capabilityProfile = defineOp({
   input: z.strictObject({
     agent: actorRef,
     description: line(
-      200,
+      fieldLimits.agentProfile,
       "In your own words, what this agent can reach and do.",
     ),
     tags: tagList,

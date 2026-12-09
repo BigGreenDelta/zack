@@ -85,7 +85,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .gap(8.0)
         .items_end()
         .child(
-            super::compose_fields::message(&panel.input, "comment-input", "Kommentar schreiben …", 44.0, 1500)
+            super::compose_fields::message(&panel.input, "comment-input", "Kommentar schreiben …", 44.0)
                 .grow(1.0)
                 .min_w(0.0)
                 .on_edit(|state: &mut State| &mut state.panel.as_mut().unwrap().input)

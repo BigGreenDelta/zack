@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { toast } from "../ui/Toast";
@@ -15,10 +16,24 @@ export const minutesText = (minutes: number) =>
       ? `${minutes / 60} ${minutes === 60 ? "Stunde" : "Stunden"}`
       : `${minutes} ${minutes === 1 ? "Minute" : "Minuten"}`;
 
+type Item = Card["items"][number];
+/** Where a key lives, in words: „praxis“, or someone's own keys. */
+const collection = (item: Item) =>
+  item.personal ? `den eigenen von ${item.owner.name}` : `„${item.bundle}“`;
+/** The reference the server offers on the card: collection/NAME. */
+const ref = (item: Item, key: string) => `${item.bundle}/${key}`;
+/** Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“". */
+function fromCollections(items: { item: Item; keys: string[] }[]) {
+  const parts = items.filter((p) => p.keys.length);
+  return parts
+    .map((p) => `${listNames(p.keys)} aus ${collection(p.item)}`)
+    .join(" und ");
+}
+
 /**
- * Full: "Dein Agent @funke möchte SPEECH_KEY und SEARCH_KEY 10 Minuten lang nutzen."
+ * Full: "Dein Agent @funke möchte DATABASE_URL und SPEECH_KEY aus „praxis“ 10 Minuten lang nutzen."
  * Short (card title, the chip already says whose agent and the line below says how long):
- * "@funke möchte SPEECH_KEY und SEARCH_KEY nutzen."
+ * "@funke möchte 3 Schlüssel aus „praxis“ nutzen."
  */
 export function keySentence(
   card: Card,
@@ -28,7 +43,9 @@ export function keySentence(
 ) {
   const all = card.items.flatMap((i) => i.keys);
   const keys =
-    short && all.length > 2 ? `${all.length} Schlüssel` : listNames(all);
+    short && all.length > 2
+      ? `${all.length} Schlüssel${card.items.length === 1 ? ` aus ${collection(card.items[0])}` : ""}`
+      : fromCollections(card.items.map((item) => ({ item, keys: item.keys })));
   const time = short ? "" : ` ${minutesText(card.minutes)} lang`;
   if (card.agent.kind !== "agent")
     return `${card.person.id === me ? "Du möchtest" : `${card.person.name} möchte`} ${keys}${time} nutzen.`;
@@ -66,34 +83,40 @@ export async function outcome(batch: string, agent: string, next?: string) {
 
 /**
  * When each key's time starts: at this approval for keys this person
- * decides alone, after the bundle owner's for the others. `ticked` limits
- * it to the keys still chosen on the card.
+ * decides alone, after the collection owner's for the others. `ticked`
+ * limits it to the keys still chosen on the card (as collection/NAME, or a
+ * bare name on cards from before collections).
  */
 export function keyTiming(card: Card, ticked?: string[]) {
   const time = minutesText(card.minutes);
-  const chosen = (keys: string[]) =>
-    ticked ? keys.filter((k) => ticked.includes(k)) : keys;
-  const now = card.items.filter((i) => !i.next).flatMap((i) => chosen(i.keys));
-  const later = new Map<string, string[]>();
+  const chosen = (item: Item) =>
+    ticked
+      ? item.keys.filter(
+          (k) => ticked.includes(ref(item, k)) || ticked.includes(k),
+        )
+      : item.keys;
+  // Several collections on one card: say which key comes from where.
+  const named = (parts: Item[]) =>
+    card.items.length > 1
+      ? fromCollections(parts.map((item) => ({ item, keys: chosen(item) })))
+      : listNames(parts.flatMap(chosen));
+  const now = card.items.filter((i) => !i.next && chosen(i).length);
+  const later = new Map<string, Item[]>();
   for (const i of card.items)
-    if (i.next && chosen(i.keys).length)
-      later.set(i.next.name, [
-        ...(later.get(i.next.name) ?? []),
-        ...chosen(i.keys),
-      ]);
+    if (i.next && chosen(i).length)
+      later.set(i.next.name, [...(later.get(i.next.name) ?? []), i]);
   if (!later.size) return `Gilt ${time} ab deiner Freigabe.`;
   if (!now.length && later.size === 1) {
     const [name] = later.keys();
     return `Gilt ${time}, sobald auch ${name} freigibt, denn es ist die Sammlung von ${name}.`;
   }
+  const count = now.flatMap(chosen).length;
   const parts = [
     ...(now.length
-      ? [
-          `${listNames(now)} ${now.length > 1 ? "gelten" : "gilt"} ab deiner Freigabe`,
-        ]
+      ? [`${named(now)} ${count > 1 ? "gelten" : "gilt"} ab deiner Freigabe`]
       : []),
     ...[...later].map(
-      ([name, keys]) => `${listNames(keys)} erst, wenn auch ${name} freigibt`,
+      ([name, items]) => `${named(items)} erst, wenn auch ${name} freigibt`,
     ),
   ];
   return `Je ${time}: ${parts.join(", ")}.`;
@@ -115,13 +138,39 @@ export function keyFacts(card: Card) {
     facts.push({
       name: item.personal
         ? `${item.owner.name}s eigene Schlüssel`
-        : item.bundle,
+        : `Sammlung ${item.bundle}`,
       value: `${listNames(item.keys)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
     });
   if (card.machine) facts.push({ name: "Rechner", value: card.machine });
   if (card.task !== null)
     facts.push({ name: "Aufgabe", value: `Z-${card.task}` });
   return facts;
+}
+
+/**
+ * The checkboxes, one group per collection: "praxis" over DATABASE_URL and
+ * STRIPE_KEY. The value is what the server offered (collection/NAME, or a
+ * bare name on cards from before collections); the box shows the name.
+ */
+export function keyGroups(card: Card, offered: string[]) {
+  const groups = card.items.map((item) => ({
+    heading: item.personal
+      ? `${item.owner.name}s eigene Schlüssel`
+      : `Sammlung ${item.bundle}`,
+    choices: item.keys.flatMap((key) => {
+      const value = [ref(item, key), key].find((v) => offered.includes(v));
+      return value ? [{ value, label: key }] : [];
+    }),
+  }));
+  const placed = groups.flatMap((g) => g.choices.map((c) => c.value));
+  const rest = offered.filter((v) => !placed.includes(v));
+  // Anything the card does not explain stays visible under its full name.
+  if (rest.length)
+    groups.push({
+      heading: "Weitere",
+      choices: rest.map((value) => ({ value, label: value })),
+    });
+  return groups.filter((g) => g.choices.length);
 }
 
 /**
@@ -186,6 +235,7 @@ export function keyReviewCard({
       legend: "Welche Schlüssel",
       choices: review.keys,
       values,
+      groups: keyGroups(card, review.keys),
       recommended: null,
       toggle,
     },
@@ -204,7 +254,7 @@ export function keyReviewCard({
         label: "Mit Nachricht ablehnen",
         placeholder: `Nachricht an ${agent}`,
         note: `${agent} liest sie mit der Ablehnung.`,
-        maxLength: 240,
+        maxLength: fieldLimits.requestReply,
         undo: "none",
         run: (note) => decide({ verdict: "no", reply: note }),
       },

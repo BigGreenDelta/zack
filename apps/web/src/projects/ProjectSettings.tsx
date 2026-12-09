@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useId, useState } from "react";
 import { errorText } from "../lib/api";
 import { useProjects } from "../shell/data";
@@ -124,7 +125,7 @@ function SettingsForm({
         <Input
           id={nameId}
           value={name}
-          maxLength={120}
+          maxLength={fieldLimits.projectName}
           aria-invalid={error ? true : undefined}
           onChange={(event) => {
             setName(event.target.value);

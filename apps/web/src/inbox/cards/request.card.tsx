@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { errorText, op, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
@@ -468,7 +469,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             ? [
                 {
                   ...text.change,
-                  maxLength: 240,
+                  maxLength: fieldLimits.requestReply,
                   run: (note) =>
                     answer(
                       row,
@@ -627,7 +628,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ...text.secret,
         note: destination,
         secret: true,
-        maxLength: 8192,
+        maxLength: fieldLimits.credential,
         undo: "none" as const,
         // Straight to the server: the raw value never lives in a cache.
         run: async (credential: string) => {
@@ -691,7 +692,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                           placeholder: "Ergebnis der Übergabe",
                         }
                       : text.reply),
-                    maxLength: 240,
+                    maxLength: fieldLimits.requestReply,
                     run: (value: string) =>
                       answer(
                         row,
@@ -704,7 +705,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                     {
                       label: "Zurückgeben",
                       placeholder: "Grund für die Rückgabe",
-                      maxLength: 300,
+                      maxLength: fieldLimits.requestReturnReason,
                       undo: "none" as const,
                       run: (reason: string) =>
                         actions.run({

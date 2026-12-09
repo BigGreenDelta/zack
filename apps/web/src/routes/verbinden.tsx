@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { type Access, accessLabels, accessLevels } from "@zack/core/access";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { ApiError, errorText, op, opQuery } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -307,7 +308,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
             <Input
               id={nameId}
               value={agentName}
-              maxLength={60}
+              maxLength={fieldLimits.connectionName}
               placeholder={data.suggestedName}
               onChange={(event) => setAgentName(event.target.value)}
             />

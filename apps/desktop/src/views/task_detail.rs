@@ -254,7 +254,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
         let caption = format!("Option {}", index + 1);
         form = form.child(
             input(field, &format!("panel-option-{index}"), &caption, &caption)
-                .max_len(120)
+                .max_len(crate::text_limits::ANSWER_OPTION)
                 .on_edit(move |state: &mut State| {
                     &mut state
                         .panel

@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -93,11 +94,15 @@ export function ConnectDialog({
             name="label"
             placeholder="z. B. öffnet die Tür zu"
             required
-            maxLength={60}
+            maxLength={fieldLimits.linkLabel}
           />
         </Field>
         <Field label="Notiz">
-          <Textarea name="note" maxLength={800} placeholder="Optional" />
+          <Textarea
+            name="note"
+            maxLength={fieldLimits.linkNote}
+            placeholder="Optional"
+          />
         </Field>
         <div className="asse-form-actions">
           <Button variant="ghost" onClick={close}>

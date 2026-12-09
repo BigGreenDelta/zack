@@ -13,6 +13,7 @@ import {
   stamp,
   taskRef,
 } from "../ops/fields.ts";
+import { fieldLimits } from "../text-limits.ts";
 import {
   entryActor,
   frozenTime,
@@ -197,7 +198,12 @@ const reject = defineOp({
   positional: ["actor", "week"],
   input: z.strictObject({
     ...personWeek,
-    note: z.string().trim().min(1).max(600).describe("Reason for rejection."),
+    note: z
+      .string()
+      .trim()
+      .min(1)
+      .max(fieldLimits.timeRejectNote)
+      .describe("Reason for rejection."),
   }),
   handler: (ctx, { actor, week, note }) =>
     decide(ctx, actor, week, "rejected", note),
@@ -221,7 +227,7 @@ const invoiceRef = z
   .string()
   .trim()
   .min(1)
-  .max(120)
+  .max(fieldLimits.invoiceRef)
   .describe("Invoice reference.");
 const ids = z
   .array(recordId)
