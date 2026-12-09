@@ -926,14 +926,6 @@ const create = defineOp({
   async handler(ctx, { notDuplicateOf, ...input }) {
     const checked = new Set((notDuplicateOf ?? []).map(taskNo));
     const agent = ctx.actor.kind === "agent";
-    // A draft asked for stays a draft and keeps the default assignee.
-    if (
-      agent &&
-      input.confirmed &&
-      input.assignee === undefined &&
-      input.status !== "draft"
-    )
-      await whoDoesIt(ctx);
     const hints = (task: Task) =>
       agent
         ? [
@@ -974,25 +966,6 @@ const create = defineOp({
     };
   },
 });
-
-/**
- * An agent's confirmed task names who does it: left out, it would land on the
- * agent's own list even when it is the person's commitment.
- */
-async function whoDoesIt(ctx: RunContext): Promise<never> {
-  const self = `assignee "${ctx.actor.handle}"`;
-  const [person] = ctx.actor.ownerId
-    ? await ctx.db
-        .select({ handle: s.actor.handle })
-        .from(s.actor)
-        .where(eq(s.actor.id, ctx.actor.ownerId))
-    : [];
-  validation(
-    person
-      ? `assignee: A confirmed task says who does it. What @${person.handle} committed to: assignee "${person.handle}". Work @${person.handle} gave you: ${self}. Nothing created.`
-      : `assignee: A confirmed task says who does it: a person's handle, or ${self} for your own work. Nothing created.`,
-  );
-}
 
 const choiceLine =
   /^\s*(?:[-*•]\s*)?(?:(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\b|[A-D]\s*[:)])/i;

@@ -23,7 +23,7 @@ import { recipientLanguage } from "../src/language.ts";
 import { manualBytes, renderManual } from "../src/manual.ts";
 import { operations } from "../src/ops/index.ts";
 import { formatResult } from "../src/output.ts";
-import { recordRule, standingBlock, taskRule } from "../src/rules.ts";
+import { standingBlock, taskRule } from "../src/rules.ts";
 import { groupedAddress } from "../src/tools.ts";
 
 const start = new Date("2026-12-09T08:30:00Z");
@@ -315,13 +315,9 @@ describe("the manual", () => {
     expect(await primeAs(owner)).not.toHaveProperty("manual");
   });
 
-  it("says when work has a task, that recording asks nobody, and whose handle a commitment takes", async () => {
+  it("says when work has a task and how it ends, in the same words as the standing block", async () => {
     const { manual } = await primeAs(agent);
     expect(manual).toContain(taskRule);
-    expect(manual).toContain(recordRule);
-    expect(manual).toContain(
-      `your person's commitment → \`--confirmed --assignee ${owner.handle}\`; work they gave you → \`--confirmed --assignee takt\``,
-    );
     // The standing block, in both copies, says the same.
     expect(
       cliStandingBlock({ url: "https://z.test", handle: "takt" }),
