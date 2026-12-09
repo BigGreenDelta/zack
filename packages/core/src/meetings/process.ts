@@ -528,9 +528,7 @@ async function deliverCards(
     title: late
       ? formatMeetingAddendum(meeting.title, ownerLanguage)
       : meeting.title,
-    meta: late
-      ? { late: true, meetingTitle: meeting.title }
-      : { meetingTitle: meeting.title },
+    meta: late ? { late: true } : {},
   });
   const push = ctx.push ?? configuredPush;
   if (push)

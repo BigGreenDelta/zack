@@ -75,7 +75,7 @@ function Pinnwand() {
               {task.priority === "high" && (
                 <span
                   role="img"
-                  aria-label={t("webTasks.highPriority")}
+                  aria-label={t("webViews.highPriority")}
                   className="edge-glut absolute top-5 bottom-5 left-0 w-[3px] rounded-full"
                 />
               )}

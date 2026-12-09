@@ -41,6 +41,7 @@ beforeAll(async () => {
       { kind: "agent", name: "Other", handle: "other", ownerId: owner.id },
     ])
     .returning();
+  await callOp(ctx(owner), "language.set", { language: "de", workspace: true });
 }, 30_000);
 afterAll(async () => {
   await database?.close();

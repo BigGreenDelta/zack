@@ -18,7 +18,7 @@ import { z } from "zod";
 import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
-import { languageOfActor } from "../language.ts";
+import { workspaceLanguage } from "../language.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -124,14 +124,8 @@ async function scopeChanged(ctx: RunContext, task: Task, run: Run) {
   );
 }
 
-async function runLanguage(ctx: RunContext, run: Run): Promise<Language> {
-  const [agent] = await ctx.db
-    .select({ ownerId: s.actor.ownerId, language: s.actor.language })
-    .from(s.actor)
-    .where(eq(s.actor.id, run.agentId))
-    .limit(1);
-  if (agent?.ownerId) return languageOfActor(ctx.db, agent.ownerId);
-  return languageOfActor(ctx.db, ctx.actor);
+async function runLanguage(ctx: RunContext, _run?: Run): Promise<Language> {
+  return workspaceLanguage(ctx.db);
 }
 
 const uncertaintyFor = (language: Language) =>
@@ -1155,7 +1149,8 @@ const acknowledge = defineOp({
     return ctx.audit.update("task", task, {
       uncertainRunId: null,
       blocker:
-        task.blocker === uncertainty ||
+        task.blocker === uncertaintyFor("en") ||
+        task.blocker === uncertaintyFor("de") ||
         task.blocker === task.previousRun?.summary
           ? null
           : undefined,

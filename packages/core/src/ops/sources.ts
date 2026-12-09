@@ -29,7 +29,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, workspaceLanguage } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -429,10 +429,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         if (notFiled.length) meta.heldBack = notFiledNote(notFiled);
         if (alreadyThere.length) meta.alreadyThere = alreadyThere;
         if (drafts.length > 7) {
-          const sourceLanguage = await languageOfActor(
-            ctx.db,
-            source.createdBy,
-          );
+          const sourceLanguage = await workspaceLanguage(db);
           meta.furtherMentions = t(
             sourceLanguage,
             "serverErrors.sourceFurtherMentions",
@@ -807,12 +804,12 @@ const voice = defineOp({
       .where(eq(s.source.voiceFileId, fileId));
     if (existing) return existing.task;
     const project = input.project ? await getProject(ctx, input.project) : null;
-    const speakerLanguage = await languageOfActor(ctx.db, ctx.actor);
-    const date = formatDate(speakerLanguage, ctx.now, {
+    const wsLanguage = await workspaceLanguage(ctx.db);
+    const date = formatDate(wsLanguage, ctx.now, {
       dateStyle: "medium",
       timeZone: ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin",
     });
-    const memoTitle = t(speakerLanguage, "serverErrors.voiceMemoTitle", {
+    const memoTitle = t(wsLanguage, "serverErrors.voiceMemoTitle", {
       date,
     });
     const configured = !!transcriberFor(ctx);

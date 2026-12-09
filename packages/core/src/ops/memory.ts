@@ -34,7 +34,7 @@ import {
   formatDigestTitle,
   formatNoticeEntry,
 } from "../inbox-copy.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, workspaceLanguage } from "../language.ts";
 import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
@@ -814,11 +814,10 @@ async function writeFactCheck(
     await checked();
     return "supported";
   }
-  const docOwnerId = await docEffectiveOwnerId(run, doc);
-  const ownerLanguage = await languageOfActor(run.db, docOwnerId);
+  const wsLanguage = await workspaceLanguage(run.db);
   const reason = guarded({ reason: result.reason, passage: result.passage })
     ? result.reason
-    : t(ownerLanguage, "serverInbox.factFlagUnverified");
+    : t(wsLanguage, "serverInbox.factFlagUnverified");
   const flag = async (why = reason) => {
     await checked(clipLine(why, 300));
     await run.audit.flush(`Flagged an unchecked fact on ${doc.slug}.`);
@@ -846,7 +845,7 @@ async function writeFactCheck(
       ref: result.ref,
     })
   )
-    return flag(t(ownerLanguage, "serverInbox.factFlagUnquoted"));
+    return flag(t(wsLanguage, "serverInbox.factFlagUnquoted"));
   const standMd =
     stand.slice(0, at) + result.replacement + stand.slice(at + passage.length);
   await createDocSuggestion(

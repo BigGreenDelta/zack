@@ -36,7 +36,7 @@ import {
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { formatRequestWithdrawn } from "../inbox-copy.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, workspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -984,13 +984,13 @@ const answer = defineOp({
     if (review && keySelection)
       await applyKeyReview(ctx, row, keySelection, text ?? undefined);
     if (row.handoff) {
-      const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+      const wsLanguage = await workspaceLanguage(ctx.db);
       await taskReceipt(
         ctx,
         row,
         credential
-          ? t(ownerLanguage, "serverInbox.handoffSecretDone", { id })
-          : t(ownerLanguage, "serverInbox.handoffDone", { text: text ?? "" }),
+          ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
+          : t(wsLanguage, "serverInbox.handoffDone", { text: text ?? "" }),
       );
     }
     if (row.clarify && selections && row.taskId) {
@@ -1013,12 +1013,12 @@ const answer = defineOp({
           clarifications: [...previous, ...answered].slice(-6),
           updatedAt: ctx.now.toISOString(),
         });
-        const actorLanguage = await languageOfActor(ctx.db, ctx.actor);
+        const wsLanguage = await workspaceLanguage(ctx.db);
         for (const entry of answered)
           await ctx.audit.insert("comment", {
             taskId: linked.id,
             authorId: ctx.actor.id,
-            body: t(actorLanguage, "serverInbox.clarifiedComment", {
+            body: t(wsLanguage, "serverInbox.clarifiedComment", {
               question: entry.question,
               answer: entry.answer,
             }),
@@ -1943,8 +1943,13 @@ const returnHandoff = defineOp({
       forbidden("Only the released recipient can return this handoff.");
     if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
     const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+    const wsLanguage = await workspaceLanguage(ctx.db);
+    const reasonText = requestText(reason);
     const blocker = t(ownerLanguage, "serverInbox.handoffReturned", {
-      reason: requestText(reason),
+      reason: reasonText,
+    });
+    const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
+      reason: reasonText,
     });
     const returned = await ctx.audit.update("request", row, {
       answer: reason,
@@ -1964,7 +1969,7 @@ const returnHandoff = defineOp({
       question: { ...row.question, blocker },
     });
     await queueRequestOutcome(ctx, returned);
-    await taskReceipt(ctx, row, blocker);
+    await taskReceipt(ctx, row, receipt);
     await notifyOwner(ctx, returned, true);
     return presentation(returned, ctx.now);
   },
@@ -2013,13 +2018,13 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
-    const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+    const wsLanguage = await workspaceLanguage(ctx.db);
     await taskReceipt(
       ctx,
       row,
       credential
-        ? t(ownerLanguage, "serverInbox.handoffSecretDone", { id })
-        : t(ownerLanguage, "serverInbox.handoffDoneEvidence", {
+        ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
+        : t(wsLanguage, "serverInbox.handoffDoneEvidence", {
             result,
             evidence,
           }),
@@ -2156,11 +2161,11 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  const ownerLanguage = await languageOfActor(ctx.db, row.ownerId);
+  const wsLanguage = await workspaceLanguage(ctx.db);
   await taskReceipt(
     ctx,
     row,
-    t(ownerLanguage, "serverInbox.handoffWithdrawn", {
+    t(wsLanguage, "serverInbox.handoffWithdrawn", {
       by: withdrawal.by,
       reason: withdrawal.reason,
     }),

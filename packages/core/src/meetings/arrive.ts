@@ -5,7 +5,7 @@ import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit, type Entity } from "../events.ts";
-import { languageOfActor } from "../language.ts";
+import { workspaceLanguage } from "../language.ts";
 import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
@@ -515,11 +515,11 @@ export async function arriveIn(
       arrivedAt: meeting.arrivedAt ?? ctx.now.toISOString(),
     });
   }
-  const ownerLanguage = await languageOfActor(ctx.db, meeting.ownerId);
+  const wsLanguage = await workspaceLanguage(ctx.db);
   const sections = [
     ...fresh.filter((document) => document.kind === "transcript"),
     ...fresh.filter((document) => document.kind === "notes"),
-  ].map((doc) => section(doc, ownerLanguage));
+  ].map((doc) => section(doc, wsLanguage));
   let source = meeting.sourceId
     ? (
         await ctx.db
@@ -536,7 +536,7 @@ export async function arriveIn(
     source = await ctx.audit.insert("source", {
       kind: "transcript",
       title: meeting.title,
-      text: sourceText(meeting, sections, ownerLanguage),
+      text: sourceText(meeting, sections, wsLanguage),
       occurredAt: meeting.startedAt,
       projectId: meeting.projectId,
       status: "held",

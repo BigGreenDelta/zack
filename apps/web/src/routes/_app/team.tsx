@@ -210,7 +210,7 @@ function PersonBlock({
       <div className="flex flex-col gap-4">
         <EnabledPersonTimer handle={person.handle} />
         <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
-        <Group label={t("webTasks.blocked")} tasks={work.blocked} tone="warn" />
+        <Group label={t("webViews.blocked")} tasks={work.blocked} tone="warn" />
         {/* Nothing running and nothing stuck: what comes next is the answer. */}
         <Group label={t("webRoutes.teamNext")} tasks={lead} />
         {rest.length + work.review.length > 0 && (
@@ -271,7 +271,7 @@ function AgentLine({ agent, work }: { agent: Actor; work: Work }) {
               work.doing[0] === now
                 ? t("webRoutes.teamNow")
                 : work.blocked[0] === now
-                  ? t("webTasks.blocked")
+                  ? t("webViews.blocked")
                   : t("webRoutes.teamNext")
             }
             tone={now.blocker ? "warn" : undefined}
@@ -356,7 +356,7 @@ function TaskLine({
         {task.priority === "high" && !task.blocker && (
           <span
             role="img"
-            aria-label={t("webTasks.highPriority")}
+            aria-label={t("webViews.highPriority")}
             className="edge-glut h-3.5 w-[3px] shrink-0 rounded-full"
           />
         )}

@@ -447,13 +447,14 @@ export function describe(
     case "run.finish":
     case "run.cancel": {
       const id = event.entity === "task" ? row.id : row.taskId;
+      const op = event.op;
       const runKey = {
         "run.start": "webHistory.runStart",
         "run.heartbeat": "webHistory.runHeartbeat",
         "run.finish": "webHistory.runFinish",
         "run.cancel": "webHistory.runCancel",
       } as const;
-      const base = viaTask(id, (r) => t(runKey[event.op], { ref: r }));
+      const base = viaTask(id, (r) => t(runKey[op], { ref: r }));
       const runNote =
         event.op === "run.finish"
           ? (excerpt(after?.evidence, 96, language) ??

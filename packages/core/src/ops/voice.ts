@@ -13,7 +13,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
 import { getFile } from "../files.ts";
-import { languageOfActor } from "../language.ts";
+import { languageOfActor, workspaceLanguage } from "../language.ts";
 import type { OpContext } from "./define.ts";
 import { checkText } from "./fields.ts";
 
@@ -105,13 +105,14 @@ export async function processVoice(ctx: OpContext, source: Source) {
   }
 
   const speakerLanguage = await languageOfActor(ctx.db, source.createdBy);
+  const wsLanguage = await workspaceLanguage(ctx.db);
   let { text } = source;
   if (!text) {
     const provider = transcriberFor(ctx);
     if (!provider) {
       await save(
         { status: "untranscribed", error: null },
-        t(speakerLanguage, "serverErrors.voiceUnavailable"),
+        t(wsLanguage, "serverErrors.voiceUnavailable"),
       );
       return;
     }
@@ -122,7 +123,7 @@ export async function processVoice(ctx: OpContext, source: Source) {
       ).trim();
       if (!text) throw new Error("Empty transcript.");
     } catch {
-      const failedMessage = t(speakerLanguage, "serverErrors.voiceFailed");
+      const failedMessage = t(wsLanguage, "serverErrors.voiceFailed");
       await save({ status: "failed", error: failedMessage }, failedMessage);
       return;
     }

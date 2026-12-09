@@ -36,8 +36,8 @@ export type TimeBudgetData = {
 };
 
 export type TimeRunawayData = {
-  reason: "cutoff" | "long";
-  cutoffTime: string;
+  reason: "cutoff" | "long_run" | "both" | "long";
+  cutoffTime: string | null;
   elapsedMinutes: number;
   label?: string;
   since?: string;
@@ -178,7 +178,9 @@ export function formatTimeBudget(data: TimeBudgetData, language: Language) {
 export function formatTimeRunaway(data: TimeRunawayData, language: Language) {
   const title =
     data.reason === "cutoff"
-      ? t(language, "serverInbox.runawayCutoffTitle", { time: data.cutoffTime })
+      ? t(language, "serverInbox.runawayCutoffTitle", {
+          time: data.cutoffTime ?? "",
+        })
       : t(language, "serverInbox.runawayLongTitle");
   const label = data.label || t(language, "serverPush.timerFallbackLabel");
   const body =
@@ -331,7 +333,7 @@ export function localizeInboxRow<
     const baseTitle =
       typeof meta?.meetingTitle === "string"
         ? meta.meetingTitle
-        : (row.title ?? "").replace(/^Nachtrag:\s*/, "");
+        : (row.title ?? "").replace(/^(?:Nachtrag|Addendum):\s*/, "");
     return {
       ...row,
       meetingLate,
