@@ -2294,7 +2294,7 @@ fn week_strip_card(state: &State) -> El {
         let mut cell = col()
             .key(format!("week-day-cell-{idx}"))
             .role("button")
-            .label(messages::desktop_time_weekday_cell(short_weekday(idx), day_num))
+            .label(messages::desktop_time_weekday_cell(day_num, short_weekday(idx)))
             .focusable(true)
             .press_on_return()
             .grow(1.0)
@@ -2334,7 +2334,7 @@ fn week_strip_card(state: &State) -> El {
                     .children(is_missing_past.then(|| bead(glut(), 6.0))),
             );
         if let Some(h) = holiday {
-            cell = cell.child(label(h.display_name(crate::i18n::lang()), KEY, text_3()).truncate());
+            cell = cell.child(label(h.display_name(crate::i18n::lang()), KEY, text_3()).wrap().min_w(0.0));
         } else if let Some(a) = absence {
             cell = cell.child(label(absence_kind_label(&a.kind), KEY, strom()).truncate());
         } else if has_target && cap > 0 {
