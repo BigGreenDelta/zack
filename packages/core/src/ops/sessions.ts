@@ -14,6 +14,7 @@ import { forbidden } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
 
+import { visibleAgentSignal } from "./request-access.ts";
 import { receiveSessionSignals, recordReceipt } from "./session-delivery.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -124,7 +125,14 @@ export async function visibleSessions(ctx: OpContext) {
         })
         .from(sessionWake)
         .innerJoin(agentSignal, eq(sessionWake.cursor, agentSignal.cursor))
-        .where(inArray(sessionWake.sessionId, ids))
+        .where(
+          and(
+            inArray(sessionWake.sessionId, ids),
+            ctx.actor.kind === "agent"
+              ? await visibleAgentSignal(ctx)
+              : undefined,
+          ),
+        )
         .orderBy(desc(sessionWake.at))
         .limit(100)
     : [];

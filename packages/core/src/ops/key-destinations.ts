@@ -29,7 +29,7 @@ export function machineName(
   return parts.at(-1)?.trim() || null;
 }
 
-function shortMachineName(host: string) {
+export function shortMachineName(host: string) {
   return isIP(host) || !/^[a-z0-9_][a-z0-9_.-]*$/.test(host)
     ? host
     : host.split(".", 1)[0];

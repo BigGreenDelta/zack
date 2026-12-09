@@ -1118,7 +1118,10 @@ const transcribe = defineOp({
 
 export const sourceOps = [ingest, voice, transcribe, list, get, retry] as const;
 
-export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
+export function startJobs(
+  jobs: ((db: Db) => Promise<void>)[],
+  ctx: Pick<OpContext, "db" | "background">,
+) {
   for (const job of jobs) {
     const pending = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(
       () => job(ctx.db),

@@ -54,6 +54,7 @@ import { actorRef, getActor, human, recordId, stamp } from "./fields.ts";
 export { harnessName };
 
 import { availableHandle, publicActor } from "./people.ts";
+import { reopenInstallationHandoffs } from "./requests.ts";
 import { visibleSessions } from "./sessions.ts";
 
 /** Default approval span in days; `null` means until someone disconnects. */
@@ -846,6 +847,7 @@ export async function disconnect(
   await ctx.audit.update("agent_connection", connection, {
     revokedAt: stamp(ctx),
   });
+  await reopenInstallationHandoffs(ctx, connection.id);
   const [owner] = await ctx.db
     .select()
     .from(s.actor)

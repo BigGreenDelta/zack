@@ -50,5 +50,6 @@ ALTER TABLE "session_wake" ADD CONSTRAINT "session_wake_cursor_agent_signal_curs
 CREATE UNIQUE INDEX "harness_session_connection_id_harness_session_index" ON "harness_session" USING btree ("connection_id","harness","session");--> statement-breakpoint
 CREATE INDEX "session_signal_session_id_at_index" ON "session_signal" USING btree ("session_id","at");--> statement-breakpoint
 CREATE INDEX "session_signal_batch_index" ON "session_signal" USING btree ("batch");--> statement-breakpoint
-CREATE INDEX "session_wake_session_id_at_index" ON "session_wake" USING btree ("session_id","at");--> statement-breakpoint
+CREATE INDEX "session_wake_session_id_at_index" ON "session_wake" USING btree ("session_id","at");
+--> statement-breakpoint
 UPDATE "actor" SET "wake_after" = coalesce((SELECT max("cursor") FROM "agent_signal" WHERE "agent_id" = "actor"."id"), 0);

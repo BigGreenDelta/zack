@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import {
   actor,
   event,
@@ -8,7 +9,8 @@ import {
   request,
 } from "../db/schema.ts";
 import type { RunContext } from "./define.ts";
-import { keyRef, visibleBundle } from "./key-bundles.ts";
+import { keyRef, personOf, visibleBundle } from "./key-bundles.ts";
+import { keyRefFor, mayLearn, storedKeyRef } from "./recipients.ts";
 
 const iso = (value: string) => new Date(value).toISOString();
 type Wanted = { bundleId?: string; name: string };
@@ -29,7 +31,7 @@ export async function relatedKeyActivity(
   }: { exceptBatch?: string; exceptRequest?: string } = {},
 ) {
   const names = [...new Set(wanted.map((item) => item.name))];
-  if (!names.length) return null;
+  if (!names.length || !(await isAreaOn(ctx.db, "keys"))) return null;
   const asked = (bundleId: string, name: string) =>
     wanted.some(
       (item) =>
@@ -90,7 +92,7 @@ export async function relatedKeyActivity(
     )
     .orderBy(desc(keyLease.createdAt));
   const handoffs = await ctx.db
-    .select({ row: request, agent: actor.handle })
+    .select({ row: request, asker: actor })
     .from(request)
     .innerJoin(actor, eq(actor.id, request.requesterId))
     .where(
@@ -110,28 +112,39 @@ export async function relatedKeyActivity(
       ),
     )
     .orderBy(desc(request.createdAt));
-  const others = [
-    ...leases
-      .filter(({ bundle }) => visibleBundle(ctx, bundle))
-      .flatMap(({ lease, bundle, agent }) =>
-        lease.requested
-          .filter((name) => names.includes(name))
-          .map((name) => ({
-            agent,
-            key: keyRef(bundle, name),
-            request: lease.batchId,
-            at: iso(lease.createdAt),
-            state: lease.stage === "ready" ? "approved" : "pending",
-          })),
-      ),
-    ...handoffs.map(({ row, agent }) => ({
-      agent,
-      key: row.handoff?.key ?? "",
+  // Each entry passes the one check of what this asker may learn: its
+  // collection (personal relative to who wrote it) and its task.
+  const others = [];
+  for (const { lease, bundle, agent } of leases)
+    if (
+      visibleBundle(ctx, bundle) &&
+      (await mayLearn(ctx.db, ctx.actor, { taskId: lease.context.taskId }))
+    )
+      for (const name of lease.requested.filter((n) => names.includes(n)))
+        others.push({
+          agent,
+          key: keyRef(bundle, name),
+          request: lease.batchId,
+          at: iso(lease.createdAt),
+          state: lease.stage === "ready" ? "approved" : "pending",
+        });
+  for (const { row, asker } of handoffs) {
+    const ref = storedKeyRef(row.handoff?.key ?? "", personOf(asker));
+    if (
+      !(await mayLearn(ctx.db, ctx.actor, {
+        key: { collection: ref.collection, writer: personOf(asker) },
+        taskId: row.taskId,
+      }))
+    )
+      continue;
+    others.push({
+      agent: asker.handle,
+      key: keyRefFor(ctx.actor, ref.collection, ref.name),
       request: row.id,
       at: iso(row.createdAt),
       state: "pending",
-    })),
-  ];
+    });
+  }
   const unique = [
     ...new Map(
       others.map((item) => [`${item.agent}|${item.key}|${item.request}`, item]),

@@ -18,8 +18,6 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { managedSignalMachine } from "../agent-signals.ts";
-import { readAreas } from "../areas.ts";
-import { visibleRequest } from "../db/record-areas.ts";
 import {
   actor,
   agentConnection,
@@ -38,8 +36,12 @@ import { forbidden, found } from "../errors.ts";
 import { currentMachine } from "./agent-machines.ts";
 import { defineOp } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
-import { authorizedRelease } from "./handoff-consent.ts";
-import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
+import { activeRecipient } from "./recipients.ts";
+import {
+  closedQuestionUpdate,
+  keyBatchRef,
+  visibleAgentSignal,
+} from "./request-access.ts";
 import { visibleSessions } from "./sessions.ts";
 
 const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
@@ -145,9 +147,11 @@ export const receiveSessionSignals = defineOp({
     );
     const taskId =
       task === undefined ? undefined : (await getTask(ctx, task)).id;
-    const visible = visibleRequest(await readAreas(ctx.db));
+    if (!(await activeRecipient(ctx, ctx.actor.id)))
+      return { id: null, events: [], known: false, enabled: false };
     const match = and(
       or(
+        sql`${agentSignal.connectionId} is not null`,
         isNull(agentSignal.machine),
         machine ? eq(agentSignal.machine, machine) : undefined,
       ),
@@ -200,12 +204,7 @@ export const receiveSessionSignals = defineOp({
             ),
           ),
       ),
-      requestTaskVisibility(ctx, agentSignal.taskId),
-      sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.now, agentSignal.requestId)})`,
-      visible
-        ? sql`not exists (select 1 from ${requestRow} where ${requestRow.id} = ${agentSignal.requestId} and not (${visible}))`
-        : undefined,
-      eq(agentSignal.agentId, ctx.actor.id),
+      await visibleAgentSignal(ctx),
       request
         ? or(
             eq(agentSignal.requestId, request),
@@ -244,6 +243,7 @@ export const receiveSessionSignals = defineOp({
     const pending = await ctx.db
       .select({
         signal: agentSignal,
+        closed: closedQuestionUpdate(ctx.now),
         previous: sessionSignal.status,
         previousBatch: sessionSignal.batch,
         keyBatch: keyBatchRef,
@@ -307,6 +307,7 @@ export const receiveSessionSignals = defineOp({
       .select({
         subject: sessionSubject.subject,
         machine: harnessSession.machine,
+        connectionId: harnessSession.connectionId,
         sessionId: sessionSubject.sessionId,
         state: harnessSession.state,
       })
@@ -371,14 +372,18 @@ export const receiveSessionSignals = defineOp({
       sender,
       previous,
       previousBatch,
+      closed,
       keyBatch,
     } of pending) {
       const binding =
         map.get(signal.requestId ?? "") ??
         map.get(keyBatch) ??
         map.get(signal.taskId ?? "");
-      const bound =
-        !signal.machine || binding?.machine === signal.machine
+      const bound = signal.connectionId
+        ? binding?.connectionId === signal.connectionId
+          ? binding
+          : undefined
+        : !signal.machine || binding?.machine === signal.machine
           ? binding
           : undefined;
       if (target.state === "replacing" || bound?.state === "replacing")
@@ -387,11 +392,16 @@ export const receiveSessionSignals = defineOp({
       if (listener) {
         if (origin && origin.connectionId !== ctx.connectionId) continue;
       } else {
-        const idle = signal.machine
-          ? sessions.find(
-              (row) => row.machine === signal.machine && row.state === "idle",
-            )
-          : fallback;
+        const idle =
+          signal.connectionId || signal.machine
+            ? sessions.find(
+                (row) =>
+                  row.state === "idle" &&
+                  (signal.connectionId
+                    ? row.connectionId === signal.connectionId
+                    : row.machine === signal.machine),
+              )
+            : fallback;
         if (
           (origin ?? idle ?? (mode !== "runner" ? target : undefined))?.id !==
           session
@@ -399,16 +409,20 @@ export const receiveSessionSignals = defineOp({
           continue;
       }
       if (mode === "runner" && target.state === "busy") continue;
-      const reason = start
-        ? null
-        : !enabled
-          ? "Waking disabled"
-          : daily.n >= 20
-            ? "Daily wake limit"
-            : recent
-              ? "Session wake limit"
-              : null;
+      const reason = closed
+        ? "Question closed"
+        : start
+          ? null
+          : !enabled
+            ? "Waking disabled"
+            : daily.n >= 20
+              ? "Daily wake limit"
+              : recent
+                ? "Session wake limit"
+                : null;
+      const status = closed ? "closed" : reason ? "deferred" : "claimed";
       const item = {
+        at: signal.at,
         cursor: signal.cursor,
         kind: signal.kind,
         hop: signal.hop,
@@ -443,7 +457,7 @@ export const receiveSessionSignals = defineOp({
           cursor: signal.cursor,
           at: ctx.now.toISOString(),
           mode,
-          status: reason ? "deferred" : "claimed",
+          status,
           reason,
         });
       }
@@ -451,7 +465,7 @@ export const receiveSessionSignals = defineOp({
         sessionId: session,
         batch: id,
         at: ctx.now.toISOString(),
-        status: reason ? "deferred" : "claimed",
+        status,
         reason,
       };
       await ctx.db
@@ -505,6 +519,41 @@ export const recordReceipt = defineOp({
       failed: ["claimed", "handed", "queueing"],
       uncertain: ["claimed", "handed"],
     }[status];
+    if (status === "handed" || status === "queueing") {
+      const rows = await ctx.db
+        .select({
+          id: sessionSignal.cursor,
+          allowed: sql<boolean>`(${await visibleAgentSignal(ctx)} and not ${closedQuestionUpdate(ctx.now)})`,
+        })
+        .from(sessionSignal)
+        .innerJoin(agentSignal, eq(agentSignal.cursor, sessionSignal.cursor))
+        .where(
+          and(
+            eq(sessionSignal.batch, batch),
+            eq(sessionSignal.status, "claimed"),
+            inArray(sessionSignal.sessionId, own),
+          ),
+        );
+      if (rows.some((row) => !row.allowed)) {
+        // No handoff yet. Release the entire batch so its remaining visible cursors can be routed afresh.
+        await ctx.db
+          .update(sessionWake)
+          .set({ status: "recovered" })
+          .where(
+            and(eq(sessionWake.id, batch), eq(sessionWake.status, "claimed")),
+          );
+        await ctx.db
+          .delete(sessionSignal)
+          .where(
+            and(
+              eq(sessionSignal.batch, batch),
+              eq(sessionSignal.status, "claimed"),
+              inArray(sessionSignal.sessionId, own),
+            ),
+          );
+        return { status, accepted: false };
+      }
+    }
     const [logged] = await ctx.db
       .update(sessionWake)
       .set({ status, reason: reason ?? null })

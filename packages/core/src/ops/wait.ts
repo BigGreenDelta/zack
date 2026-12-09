@@ -1,14 +1,11 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { readAreas } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
-import { visibleRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
-import { authorizedRelease } from "./handoff-consent.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
-import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
+import { keyBatchRef, visibleAgentSignal } from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(
@@ -65,8 +62,6 @@ export async function waitForAgentEvents(
     seconds,
     () => true,
     async () => {
-      // Run approvals and key reviews stay hidden while their area is off.
-      const hidden = visibleRequest(await readAreas(ctx.db));
       return ctx.db
         .select({
           cursor: agentSignal.cursor,
@@ -108,11 +103,8 @@ export async function waitForAgentEvents(
         )
         .where(
           and(
-            eq(agentSignal.agentId, ctx.actor.id),
+            await visibleAgentSignal({ ...ctx, now: ctx.clock?.() ?? ctx.now }),
             gt(agentSignal.cursor, since),
-            requestTaskVisibility(ctx, agentSignal.taskId),
-            sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.clock?.() ?? ctx.now, agentSignal.requestId)})`,
-            hidden && sql`(${request.id} is null or ${hidden})`,
           ),
         )
         .orderBy(asc(agentSignal.cursor))

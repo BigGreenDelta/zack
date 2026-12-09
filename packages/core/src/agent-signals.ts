@@ -5,6 +5,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNull,
   ne,
@@ -32,9 +33,15 @@ import {
   worker,
 } from "./db/schema.ts";
 import { renderRequestCopy } from "./inbox-copy.ts";
-import { isPersonal, keyRef } from "./ops/key-bundles.ts";
+import { isPersonal, keyRef, personOf } from "./ops/key-bundles.ts";
 import { keyRequesterStatus } from "./ops/key-reviews.ts";
-import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
+import { activeRecipient, mayLearn, storedKeyRef } from "./ops/recipients.ts";
+import {
+  closedQuestionUpdate,
+  keyBatchRef,
+  keyReviewBatch,
+  visibleAgentSignal,
+} from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
 
 function outcomeData(requestRow: typeof request.$inferSelect) {
@@ -69,6 +76,7 @@ export function unreadRequestFollowUps(
   agentId: string,
   requestId: string,
   since: number,
+  connectionId?: string,
 ) {
   return db
     .select({
@@ -83,6 +91,7 @@ export function unreadRequestFollowUps(
         eq(agentSignal.requestId, requestId),
         eq(agentSignal.kind, "request_follow_up"),
         gt(agentSignal.cursor, since),
+        sql`(${agentSignal.connectionId} is null or ${agentSignal.connectionId} = ${connectionId ?? null})`,
       ),
     )
     .orderBy(asc(agentSignal.cursor));
@@ -90,15 +99,21 @@ export function unreadRequestFollowUps(
 
 /** An explicitly addressed signal may only enter a managed run on that machine. */
 export function managedSignalMachine(db: Db, workerId: string | SQLWrapper) {
-  return or(
-    isNull(agentSignal.machine),
-    exists(
-      db
-        .select({ id: worker.id })
-        .from(worker)
-        .where(
-          and(eq(worker.id, workerId), eq(worker.machine, agentSignal.machine)),
-        ),
+  return and(
+    isNull(agentSignal.connectionId),
+    or(
+      isNull(agentSignal.machine),
+      exists(
+        db
+          .select({ id: worker.id })
+          .from(worker)
+          .where(
+            and(
+              eq(worker.id, workerId),
+              eq(worker.machine, agentSignal.machine),
+            ),
+          ),
+      ),
     ),
   );
 }
@@ -117,6 +132,8 @@ export async function wakeTaskSession(
     run.endedAt
   )
     return;
+  const recipient = await activeRecipient({ db, now }, run.agentId);
+  if (!recipient) return;
   const focused = run.waitingRequestId;
   // A key wait may name either the batch or one of its reviews.
   const review =
@@ -144,7 +161,8 @@ export async function wakeTaskSession(
     .leftJoin(request, eq(request.id, agentSignal.requestId))
     .where(
       and(
-        eq(agentSignal.agentId, run.agentId),
+        await visibleAgentSignal({ db, now, via: "api", actor: recipient }),
+        sql`not ${closedQuestionUpdate(now)}`,
         eq(agentSignal.taskId, run.taskId),
         managedSignalMachine(db, run.workerId),
         gt(agentSignal.cursor, run.listenAfter),
@@ -269,25 +287,32 @@ async function keyWaiters(db: Db, row: Record<string, unknown>, at: string) {
         personal ? eq(keyLease.personId, bundle.ownerId) : undefined,
       ),
     );
-  const handoffs = await db
+  const candidates = await db
     .select({
       id: request.id,
       requesterId: request.requesterId,
       taskId: request.taskId,
+      key: sql<string>`${request.handoff}->>'key'`,
+      asker: actor,
     })
     .from(request)
     .innerJoin(actor, eq(actor.id, request.requesterId))
     .where(
       and(
-        sql`${request.handoff}->>'key' in (${name}, ${ref})`,
+        sql`${request.handoff}->>'key' is not null`,
+        sql`(${request.handoff}->>'key' = ${name} or split_part(${request.handoff}->>'key', '/', 2) = ${name})`,
         isNull(request.answeredAt),
         isNull(request.stoppedAt),
         isNull(request.fallbackAt),
         gt(request.deadline, at),
-        personal ? eq(actor.ownerId, bundle.ownerId) : undefined,
       ),
     );
-  return { ref, leases, handoffs };
+  // A hand-over's key as its asker named it: `personal` is the asker's own.
+  const handoffs = candidates.filter((item) => {
+    const wanted = storedKeyRef(item.key, personOf(item.asker));
+    return wanted.collection === null || wanted.collection === bundle.name;
+  });
+  return { ref, collection: bundle.name, leases, handoffs };
 }
 
 /** Project addressed facts inside the audit transaction, while the assignee is known. */
@@ -309,7 +334,10 @@ export async function addressAgentChanges(
     : undefined;
   const by = sender ? `@${sender.handle}` : "Zack";
   const agentSender = sender && sender.kind === "agent";
-  type Signal = typeof agentSignal.$inferInsert & { chain?: string };
+  type Signal = typeof agentSignal.$inferInsert & {
+    chain?: string;
+    key?: { collection: string | null; writer: string | null };
+  };
   const signals = new Map<string, Signal>();
   /**
    * One signal per receiver per cause: the first fact recorded for a cause
@@ -327,14 +355,17 @@ export async function addressAgentChanges(
       cause?: string;
       outcomeText?: string;
       machine?: string | null;
+      connectionId?: string | null;
       chain?: string;
+      /** The key this signal names, for the recipient check. */
+      key?: { collection: string | null; writer: string | null };
     } = {},
   ) {
     if (
       typeof agentId !== "string" ||
       // An agent hears about its own act only as an outcome, or when the
-      // act was addressed to its session on another machine.
-      (agentId === entry.actorId && kind !== "outcome" && !options.machine)
+      // act was addressed to its installation on another machine.
+      (agentId === entry.actorId && kind !== "outcome" && !options.connectionId)
     )
       return;
     const signal: Signal = {
@@ -346,7 +377,10 @@ export async function addressAgentChanges(
       message: wakeText(message),
       outcomeText: options.outcomeText,
       machine: options.machine ?? null,
+      connectionId: options.connectionId ?? null,
+      at: entry.at,
       chain: options.chain,
+      key: options.key,
     };
     const key = options.batchKey
       ? `${agentId}|${options.batchKey}`
@@ -360,10 +394,26 @@ export async function addressAgentChanges(
     if (!row) continue;
     const before = change.before;
     if (change.entity === "request") {
-      const machine = (row.handoff as { machine?: string } | null)?.machine;
-      const fromMachine = (row.handoff as { fromMachine?: string } | null)
-        ?.fromMachine;
+      const handoff = row.handoff as {
+        machine?: string;
+        connectionId?: string;
+        fromMachine?: string;
+        fromConnectionId?: string;
+        form?: string;
+      } | null;
+      // Target-side signals go to the addressed installation, asker-side
+      // ones back to the one that asked.
+      const toTarget = {
+        machine: handoff?.machine,
+        connectionId: handoff?.connectionId,
+      };
+      const toAsker = {
+        machine: handoff?.fromMachine,
+        connectionId: handoff?.fromConnectionId,
+      };
+      const question = handoff?.form === "question";
       const withdrawn = row.stoppedAt && !before?.stoppedAt && !row.answeredAt;
+      const expired = row.fallbackAt && !before?.fallbackAt && !row.answeredAt;
       const thread = (row.handoff as { thread?: HandoffTurn[] } | null)?.thread;
       const settled =
         entry.op === "request.answer" &&
@@ -384,20 +434,24 @@ export async function addressAgentChanges(
           change.id,
           "settled",
           `@${settled.by} settled request ${change.id}: ${settled.text.slice(0, 300)} · no more work is needed`,
-          { machine },
+          toTarget,
         );
+      // A question ends in the feed, never on a card: withdrawn or expired,
+      // its released receiver hears it is settled.
       if (
-        withdrawn &&
+        (withdrawn || (question && expired)) &&
         before?.targetId &&
         ["once", "standing", "preset"].includes(String(before.decision))
       )
         add(
           before.targetId,
-          null,
+          question ? row.taskId : null,
           change.id,
-          "withdrawn",
-          "Handoff withdrawn. No work is needed.",
-          { machine },
+          question ? "settled" : "withdrawn",
+          question
+            ? `Question ${change.id} ${withdrawn ? "withdrawn by its asker" : "expired unanswered"} · no more work is needed`
+            : "Handoff withdrawn. No work is needed.",
+          toTarget,
         );
       // The asker's own final reply needs no outcome back to itself.
       if (
@@ -458,7 +512,7 @@ export async function addressAgentChanges(
                     ),
                   )
                 : undefined,
-              machine: fromMachine,
+              ...toAsker,
             },
           );
         }
@@ -474,7 +528,7 @@ export async function addressAgentChanges(
           change.id,
           "handoff",
           "Handoff released · read request.list",
-          { machine },
+          toTarget,
         );
     } else if (change.entity === "task") {
       if (row.assignmentTakenAt && !before?.assignmentTakenAt)
@@ -560,12 +614,15 @@ export async function addressAgentChanges(
       if (!waiters) continue;
       const cause = `key:${waiters.ref}`;
       const message = `${waiters.ref} stored (version ${row.version}) by ${by}`;
+      // Each recipient passes the key check (mayLearn) before it hears.
+      const key = { collection: waiters.collection, writer: null };
       for (const { lease, assignee } of waiters.leases) {
         const text = `${message} · read key.status ${lease.batchId}`;
         add(lease.requesterId, lease.context.taskId, null, "key", text, {
           cause,
+          key,
         });
-        add(assignee, lease.context.taskId, null, "key", text, { cause });
+        add(assignee, lease.context.taskId, null, "key", text, { cause, key });
       }
       for (const item of waiters.handoffs)
         add(
@@ -574,7 +631,7 @@ export async function addressAgentChanges(
           item.id,
           "key",
           `${message} · your hand-over ${item.id} asked for it · read key.get ${waiters.ref}`,
-          { cause },
+          { cause, key },
         );
     } else if (
       !before &&
@@ -629,25 +686,32 @@ export async function addressAgentChanges(
     }
   }
   const capped: Signal[] = [];
-  for (const { chain, ...signal } of signals.values()) {
-    const agent = await db.query.actor.findFirst({
-      where: and(eq(actor.id, signal.agentId), eq(actor.kind, "agent")),
-      columns: { id: true, ownerId: true },
-    });
-    if (!agent) continue;
+  for (const { chain, key, ...signal } of signals.values()) {
+    // Only an active agent that may learn what the signal names hears it.
+    const agent = await activeRecipient(
+      { db, now: new Date(entry.at) },
+      signal.agentId,
+    );
+    if (
+      agent?.kind !== "agent" ||
+      !(await mayLearn(db, agent, { key, taskId: signal.taskId }))
+    )
+      continue;
     if (chain && agentSender && entry.actorId) {
-      // The acting agent's latest signal on this task: its hop plus one.
+      // The hop travels with the cause: one more than the highest hop that
+      // reached the acting agent on this chain since a person last acted.
+      const since = await lastPersonAct(db, chain);
       const [last] = await db
-        .select({ hop: agentSignal.hop })
+        .select({ hop: sql<number | null>`max(${agentSignal.hop})` })
         .from(agentSignal)
         .where(
           and(
             eq(agentSignal.agentId, entry.actorId),
             eq(agentSignal.taskId, chain),
+            gt(agentSignal.hop, 0),
+            since ? gte(agentSignal.at, since) : undefined,
           ),
-        )
-        .orderBy(desc(agentSignal.cursor))
-        .limit(1);
+        );
       signal.hop = (last?.hop ?? 0) + 1;
       if (signal.hop > signalHopCap || (await chainStopped(db, chain))) {
         capped.push({ ...signal, chain, ownerId: agent.ownerId } as Signal);
