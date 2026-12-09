@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useEffect, useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { timeAgo } from "../tasks/model";
@@ -169,7 +170,7 @@ function NewToken({
         <Input
           autoFocus
           value={name}
-          maxLength={120}
+          maxLength={fieldLimits.displayName}
           placeholder="Wofür? z. B. Laptop, CI"
           aria-label="Name des Tokens"
           onChange={(event) => {

@@ -32,6 +32,7 @@ import {
   meetingEvents,
   meetingVisible,
 } from "../meetings/visibility.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
   actorRef,
@@ -186,7 +187,7 @@ const connect = defineOp({
     provider,
     serviceAccountKey: z
       .string()
-      .max(20_000)
+      .max(fieldLimits.credential)
       .optional()
       .describe("Google only: the JSON key file's full text."),
     admin: z
@@ -568,14 +569,14 @@ const search = defineOp({
     query: z
       .string()
       .trim()
-      .max(200)
+      .max(fieldLimits.meetingQuery)
       .optional()
       .describe("Words to find in transcripts, notes and summaries."),
     participant: actorRef.optional().describe("Handle of a participant."),
     person: z
       .string()
       .trim()
-      .max(120)
+      .max(fieldLimits.displayName)
       .optional()
       .describe(
         "Name of a participant who is not in Zack, such as a customer.",
@@ -730,13 +731,11 @@ const wordingInput = z
       title: z
         .string()
         .trim()
-        .max(200)
         .optional()
         .describe("Task title as the team will see it."),
       body: z
         .string()
         .trim()
-        .max(4000)
         .nullable()
         .optional()
         .describe("Task text, or an update's note, as the team will see it."),
@@ -887,7 +886,7 @@ const add = defineOp({
   mcp: "code-only",
   positional: ["title"],
   input: z.strictObject({
-    title: z.string().trim().min(1).max(200).describe("What the meeting was."),
+    title: z.string().trim().min(1).describe("What the meeting was."),
     text: z
       .string()
       .trim()

@@ -93,7 +93,6 @@ function Wording({
         <Input
           aria-label={proposal.kind === "task" ? text.title : text.decision}
           value={title}
-          maxLength={200}
           disabled={disabled}
           onChange={(event) => {
             setTitle(event.target.value);
@@ -105,7 +104,6 @@ function Wording({
         <Textarea
           aria-label={proposal.kind === "task" ? text.body : text.note}
           value={body}
-          maxLength={4000}
           disabled={disabled}
           onChange={(event) => {
             setBody(event.target.value);

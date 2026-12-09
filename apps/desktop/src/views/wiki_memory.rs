@@ -8,10 +8,6 @@ use super::*;
 use crate::wiki::Page;
 use crate::wiki::memory::{self, Batch, ENTRY_KINDS, Memory, View};
 
-const STAND_MAX: usize = 1800;
-const NOTES_MAX: usize = 4000;
-const ENTRY_MAX: usize = 1500;
-
 // ── Small pieces ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,7 +163,9 @@ fn imported_field(s: &mut State) -> &mut TextEdit {
     &mut s.wiki.spare
 }
 
-fn area(value: &TextEdit, key: &str, caption: &str, hint: &str, max: usize, mono: bool) -> rune::El {
+/// A person's Stand, agent notes and facts have no length cap on the server
+/// (packages/core/src/text-limits.ts), so these fields do not cap them either.
+fn area(value: &TextEdit, key: &str, caption: &str, hint: &str, mono: bool) -> rune::El {
     well(
         text_input(value, if mono { MONO } else { BODY })
             .key(key)
@@ -177,14 +175,13 @@ fn area(value: &TextEdit, key: &str, caption: &str, hint: &str, max: usize, mono
             .padding(12.0)
             .radius(12.0)
             .color(text_1())
-            .max_len(max)
             .return_inserts_newline(true),
     )
     .placeholder(hint, text_3())
 }
 
-fn counter(text: &str, max: usize) -> El {
-    label(format!("{} / {max} Zeichen", chars(text)), META, text_3())
+fn counter(text: &str) -> El {
+    label(format!("{} Zeichen", chars(text)), META, text_3())
 }
 
 // ── Above the body ───────────────────────────────────────────────────────────────────────────
@@ -408,7 +405,7 @@ fn stand(page: &Page) -> El {
                 .gap(8.0)
                 .pt(4.0)
                 .child(
-                    area(edit, "wiki-stand-input", "Stand", "Kurz und klar für Menschen: Was ist der aktuelle Stand?", STAND_MAX, false)
+                    area(edit, "wiki-stand-input", "Stand", "Kurz und klar für Menschen: Was ist der aktuelle Stand?", false)
                         .on_edit(stand_field),
                 )
                 .child(
@@ -416,7 +413,7 @@ fn stand(page: &Page) -> El {
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(counter(&edit.text, STAND_MAX).grow(1.0))
+                        .child(counter(&edit.text).grow(1.0))
                         .child(button("wiki-stand-cancel", "Abbrechen", false, |s, _| {
                             if let Some(page) = s.wiki.page.as_mut() {
                                 page.mem.stand = None;
@@ -467,13 +464,13 @@ fn notes(page: &Page) -> El {
     let mut inner = col().w_full().gap(8.0).pt(10.0).border_sides([1.0, 0.0, 0.0, 0.0], line());
     inner = match &page.mem.notes {
         Some(edit) => inner
-            .child(area(edit, "wiki-notes-input", "Agenten-Notizen", "IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …", NOTES_MAX, true).on_edit(notes_field))
+            .child(area(edit, "wiki-notes-input", "Agenten-Notizen", "IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …", true).on_edit(notes_field))
             .child(
                 row()
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(counter(&edit.text, NOTES_MAX).grow(1.0))
+                    .child(counter(&edit.text).grow(1.0))
                     .child(button("wiki-notes-cancel", "Abbrechen", false, |s, _| {
                         if let Some(page) = s.wiki.page.as_mut() {
                             page.mem.notes = None;
@@ -660,11 +657,11 @@ fn entry_form(form: &memory::EntryForm) -> El {
         .child(
             row().w_full().gap(8.0).center_y().flex_wrap().child(kinds).child(
                 el().grow(1.0).min_w(200.0).child(
-                    input(&form.source, "wiki-entry-source", "Quelle", "Quelle (z. B. Meeting 08.12., Mail von …)").max_len(200).on_edit(source_field),
+                    input(&form.source, "wiki-entry-source", "Quelle", "Quelle (z. B. Meeting 08.12., Mail von …)").max_len(crate::text_limits::FACT_SOURCE).on_edit(source_field),
                 ),
             ),
         )
-        .child(area(&form.text, "wiki-entry-text", "Eintrag", "Was hat sich ergeben?", ENTRY_MAX, false).min_h(64.0).on_edit(entry_field))
+        .child(area(&form.text, "wiki-entry-text", "Eintrag", "Was hat sich ergeben?", false).min_h(64.0).on_edit(entry_field))
         .child(
             row()
                 .w_full()
@@ -1102,7 +1099,7 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
         if let (true, Some((_, _, edit))) = (is_editing, editing) {
             let (id, slug) = (entry.id.clone(), page.slug.clone());
             text_col = text_col
-                .child(area(edit, &format!("wiki-import-edit-{}", entry.id), "Eintrag", "", ENTRY_MAX, false).min_h(64.0).on_edit(imported_field))
+                .child(area(edit, &format!("wiki-import-edit-{}", entry.id), "Eintrag", "", false).min_h(64.0).on_edit(imported_field))
                 .child(
                     row()
                         .gap(6.0)

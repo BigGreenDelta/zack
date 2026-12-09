@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commandTree, parseInput } from "../../cli/src/commands.ts";
+import { keysHelp } from "../../cli/src/keys.ts";
 import { manualText } from "../../cli/src/standing-block.ts";
 import { focusedWaitCommand } from "../../cli/src/wait.ts";
 import { agentPageChars, agentPageSlug } from "../src/agent-page.ts";
@@ -102,6 +103,13 @@ async function checkNamed(manual: string) {
       if (wait) {
         expect(names.has(`${wait.family}.wait`), span).toBe(true);
         named.push(`${wait.family}.wait`);
+        continue;
+      }
+      // The CLI runs `zack keys run` itself and fetches with key.fetch.
+      if (args[0] === "keys" && args[1] === "run") {
+        expect(keysHelp.run, span).toBeDefined();
+        expect(names.has("key.fetch"), span).toBe(true);
+        named.push("key.fetch");
         continue;
       }
       const command = commands.find((cmd) =>

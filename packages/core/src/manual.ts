@@ -123,8 +123,15 @@ function builtIn(input: ManualInput) {
     areas.has("asse") &&
       has("asset.overview") &&
       "Products and contacts: `zack asset overview`.",
-    has("secret.get") &&
-      "Keys: `zack secret get <ref>` with the `secret://` reference from a request's answer; never copy a value into text.",
+    (has("key.fetch") || has("secret.get")) &&
+      `Keys: ${[
+        has("key.fetch") &&
+          "`zack keys run <collection> -- <program>` runs a project with its environment",
+        has("secret.get") &&
+          "`zack secret get <ref>` reads a `secret://` answer",
+      ]
+        .filter(Boolean)
+        .join("; ")}; never copy a value into text.`,
   ].filter(Boolean);
   if (more.length) holds.push(`- ${more.join(" ")}`);
 

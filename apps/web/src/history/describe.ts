@@ -749,10 +749,44 @@ function describeKey(
   facts: KeyFacts,
   lookup: Lookup,
 ): Description {
-  const keys = names(facts.names);
-  const personal = facts.bundle?.startsWith("personal-")
+  // A person's own collection is stored as personal-<person id>; a project
+  // may still be called personal-abteilung.
+  const rest = facts.bundle?.startsWith("personal-")
     ? facts.bundle.slice("personal-".length)
     : null;
+  const personal =
+    rest &&
+    (rest === lookup.me ||
+      lookup.actor(rest) ||
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rest))
+      ? rest
+      : null;
+  // The server names keys with their collection (praxis/DATABASE_URL),
+  // since two projects may each have a DATABASE_URL.
+  const from = (collection: string) =>
+    collection !== "personal"
+      ? `„${collection}“`
+      : !personal || personal === lookup.me
+        ? "deinen eigenen Schlüsseln"
+        : `den eigenen Schlüsseln von ${lookup.actor(personal)?.name ?? "jemandem"}`;
+  const refs = (list: string[]) => {
+    const groups = new Map<string, string[]>();
+    for (const ref of list) {
+      const at = ref.indexOf("/");
+      const collection = at < 0 ? "" : ref.slice(0, at);
+      groups.set(collection, [
+        ...(groups.get(collection) ?? []),
+        ref.slice(at + 1),
+      ]);
+    }
+    if (!groups.size) return names([]);
+    return [...groups]
+      .map(([collection, keys]) =>
+        collection ? `${names(keys)} aus ${from(collection)}` : names(keys),
+      )
+      .join(" und ");
+  };
+  const keys = refs(facts.names);
   const bundle = personal
     ? personal === lookup.me
       ? "deine eigenen Schlüssel"
@@ -836,7 +870,7 @@ function describeKey(
           text: `hat die Anfrage${whom ? ` von ${whom}` : ""} nach ${keys} abgelehnt`,
         };
       return {
-        text: `hat ${names(selections.map(String))}${whom ? ` für ${whom}` : ""}${until} freigegeben`,
+        text: `hat ${refs(selections.map(String))}${whom ? ` für ${whom}` : ""}${until} freigegeben`,
       };
     }
     case "sweep":

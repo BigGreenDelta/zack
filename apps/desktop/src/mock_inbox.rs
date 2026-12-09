@@ -88,12 +88,13 @@ pub fn fragen(mock: &mut Mock) {
         task(74, "Texte für den Hafenblick-Workshop gegenlesen", "Drei Seiten Einladung und Ablauf. Mir geht es vor allem um den Ton im zweiten Absatz.", Status::Todo, "mara", mine, "hafenblick"),
         task(75, "Messdaten aus dem Pilot auswerten", "Die Rohdaten liegen im Projektordner. Eine Seite Zusammenfassung reicht.", Status::Draft, "codex-mara", mine, "lichtpunkt"),
         task(76, "Fix", "siehe oben", Status::Draft, "claude-robin", mine, "lichtpunkt"),
-        task(77, "Navigation der Startseite umbauen", "Für Z-71: Menüpunkte zusammenlegen.", Status::Draft, "claude-robin", None, "lichtpunkt"),
-        task(78, "Bildgrößen für Lichtpunkt prüfen", "Für Z-71: alle Bilder unter 200 KB.", Status::Draft, "claude-robin", None, "lichtpunkt"),
-        task(79, "Notizen aus dem Hafenblick-Gespräch ordnen", "Für das Angebot: was zugesagt wurde.", Status::Draft, "claude-robin", None, "hafenblick"),
+        task(77, "Navigation der Startseite umbauen", "Für Z-71: Menüpunkte zusammenlegen.", Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
+        task(78, "Bildgrößen für Lichtpunkt prüfen", "Für Z-71: alle Bilder unter 200 KB.", Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
+        task(79, "Notizen aus dem Hafenblick-Gespräch ordnen", "Für das Angebot: was zugesagt wurde.", Status::Draft, "claude-robin", Some("claude-robin"), "hafenblick"),
         task(80, "Testkonto für Lantern Chat anlegen", "Für den Abgleich der Nachrichten.", Status::Draft, "scout-robin", Some("claude-robin"), "werkstatt"),
     ];
-    // A harvest: two drafts claude-robin pulled from a workshop transcript, naming nobody.
+    // A harvest: two drafts claude-robin pulled from a workshop transcript. Taken from a source,
+    // they wait for the person, as one card (a burst of that source).
     for (num, title) in [(81, "Raumplan für den Workshop festlegen"), (82, "Teilnehmerliste an Hafenblick schicken")] {
         let mut draft = task(num, title, "Aus dem Gespräch vom Montag.", Status::Draft, "claude-robin", None, "hafenblick");
         draft.source_id = Some("transkript-workshop".into());
@@ -129,6 +130,7 @@ pub fn fragen(mock: &mut Mock) {
         week_actor: None,
         week_note: None,
         time_entry_id: None,
+        ..Default::default()
     };
     let find = |num: u32| tasks.iter().find(|t| t.num == num);
     let mut asked = item("in-r1", InboxKind::Request, None, "claude-robin", ago(12));
@@ -233,4 +235,175 @@ pub fn fragen(mock: &mut Mock) {
             resolved_at: None,
         }],
     );
+}
+
+/// Tonight's case, made up: one agent proposed 25 and then 20 drafts in two goes, a second
+/// agent three, a third one single draft; two questions, a key request and the day's wiki
+/// digest wait. Under Notiert: the agent's own notes, a task its own agent put on the list,
+/// an ended key grant and a withdrawn question. The pile is eight cards, not 54 rows.
+pub fn stapel(mock: &mut Mock) {
+    fragen(mock);
+    let me_id = mock.data.me.id.clone();
+    mock.data.actors.push(Actor {
+        id: "lotse-jonas".into(),
+        handle: "lotse-jonas".into(),
+        name: "lotse-jonas".into(),
+        kind: "agent".into(),
+        owner_id: Some("jonas".into()),
+        role: "member".into(),
+        ..Actor::default()
+    });
+    let actors = mock.data.actors.clone();
+    let kind_of = |id: &str| actors.iter().find(|a| a.id == id).map(|a| a.kind.clone());
+    let draft = |num: u32, title: String, creator: &str, assignee: &str| Task {
+        id: format!("s{num}"),
+        num,
+        title,
+        preview: Some("Aus dem Gespräch mit Hafenblick.".into()),
+        status: Status::Draft,
+        creator_id: Some(creator.into()),
+        creator: Some(creator.into()),
+        creator_kind: kind_of(creator),
+        assignee_id: Some(assignee.into()),
+        assignee: Some(if assignee == me_id { "robin".into() } else { assignee.into() }),
+        assignee_kind: kind_of(assignee),
+        project_id: Some("hafenblick".into()),
+        project: Some("hafenblick".into()),
+        ..Task::default()
+    };
+    let row = |id: String, kind: InboxKind, task: Option<Task>, from: &str, created: String| InboxItem {
+        id,
+        kind,
+        task,
+        from: Some(from.into()),
+        from_kind: kind_of(from),
+        created_at: Some(created),
+        ..Default::default()
+    };
+    // Only what this case needs: the pile of `fragen` without its question cards on top.
+    mock.data.inbox.retain(|item| matches!(item.id.as_str(), "in-r1" | "in-77" | "in-78" | "in-79" | "in-80"));
+    let topics = ["Raumplan", "Teilnehmerliste", "Einladung", "Catering", "Technik", "Moderation", "Protokoll", "Nachfassen"];
+    let push = |mock: &mut Mock, num: u32, title: String, creator: &str, minutes: i64| {
+        let task = draft(num, title, creator, &me_id);
+        mock.data.tasks.push(task.clone());
+        mock.data.inbox.push(row(format!("in-{num}"), InboxKind::Draft, Some(task), creator, ago(minutes)));
+    };
+    // First go: 25 drafts within half an hour, three hours ago.
+    for n in 0..25u32 {
+        push(mock, 300 + n, format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1), "claude-robin", 210 - i64::from(n));
+    }
+    // Second go, after a long pause: 20 more.
+    for n in 0..20u32 {
+        push(mock, 330 + n, format!("Angebotsdetail {} prüfen", n + 1), "claude-robin", 60 - i64::from(n));
+    }
+    // A second agent: three drafts.
+    for (n, title) in ["Messplan für den Pilot", "Sensoren bestellen", "Termin mit der Werkstatt"].into_iter().enumerate() {
+        push(mock, 360 + n as u32, title.into(), "codex-mara", 45 - n as i64);
+    }
+    // A third agent: one draft, an ordinary card.
+    push(mock, 370, "Fotos vom Workshop sortieren".into(), "lotse-jonas", 30);
+    // The second question.
+    let mut second = row("in-r6".into(), InboxKind::Request, None, "scout-robin", ago(18));
+    let mut request: Request = serde_json::from_value(json!({
+        "state": "pending",
+        "question": {
+            "question": "Soll ich die Testnachrichten an das ganze Team schicken?",
+            "activity": "Ich bereite den Versand vor.",
+            "blocker": "Der Versand wartet auf deine Antwort.",
+            "options": ["Nur an mich", "An das ganze Team"],
+            "recommended": "Nur an mich",
+            "reason": "So stört der Test niemanden.",
+            "fallback": "Ich schicke sie nur an dich."
+        }
+    })).unwrap_or_default();
+    request.id = "r6".into();
+    request.from = Some("scout-robin".into());
+    request.owner_id = me_id.clone();
+    request.created_at = ago(18);
+    request.deadline = hence(6);
+    second.request = Some(Box::new(request));
+    mock.data.inbox.push(second);
+    // A key request: two keys of a shared collection, one of them applies only after its
+    // owner agrees too.
+    let mut keys = row("in-k1".into(), InboxKind::Request, None, "scout-robin", ago(12));
+    let mut request: Request = serde_json::from_value(json!({
+        "state": "pending",
+        "question": { "question": "Schlüssel für den Lantern-Testversand", "options": [] },
+        "approval": { "review": {
+            "batch": "kb-1",
+            "stage": "person",
+            "keys": ["lantern-test/LANTERN_TEST_TOKEN", "lantern-webhooks/LANTERN_WEBHOOK_SECRET"],
+            "card": {
+                "agent": { "id": "scout-robin", "handle": "scout-robin", "name": "scout-robin", "kind": "agent" },
+                "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" },
+                "reason": "Testnachrichten an das Lantern-Testkonto schicken",
+                "minutes": 30,
+                "machine": "werkstatt-mac",
+                "items": [
+                    { "bundle": "lantern-test", "purpose": "Testumgebung von Lantern Chat", "personal": false,
+                      "keys": ["LANTERN_TEST_TOKEN"], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } },
+                    { "bundle": "lantern-webhooks", "purpose": "Webhooks der Werkstatt", "personal": false,
+                      "keys": ["LANTERN_WEBHOOK_SECRET"], "owner": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" },
+                      "next": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" } }
+                ]
+            }
+        } }
+    })).unwrap_or_default();
+    request.id = "k1".into();
+    request.from = Some("scout-robin".into());
+    request.owner_id = me_id.clone();
+    request.created_at = ago(12);
+    request.deadline = hence(2);
+    keys.request = Some(Box::new(request));
+    mock.data.inbox.push(keys);
+    // Today's wiki digest: four lines, one already settled.
+    let line = |id: &str, kind: &str, label: &str, slug: &str, resolved: bool| DigestLine {
+        id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        reference: slug.into(),
+        action_id: slug.into(),
+        resolved,
+        resolution: resolved.then(|| "applied".into()),
+    };
+    let mut digest = row("in-d1".into(), InboxKind::MemoryDigest, None, "claude-robin", ago(240));
+    digest.kind_name = "memory_digest".into();
+    digest.digest = Some(Digest {
+        day: Some(chrono::Local::now().format("%Y-%m-%d").to_string()),
+        lines: vec![
+            line("d-1", "doc_suggestion", "Neuer Stand für „Workshop-Ablauf“ von @claude-robin übernehmen?", "workshop-ablauf", false),
+            line("d-2", "doc_draft", "Entwurf „Angebotsvorlage“ von @claude-robin freigeben?", "angebotsvorlage", false),
+            line("d-3", "stale_doc", "Stimmt „Preisliste 2026“ noch?", "preisliste-2026", false),
+            line("d-4", "dormant_project", "Lichtpunkt ruht seit drei Wochen. Aufwecken?", "lichtpunkt", false),
+            line("d-5", "doc_suggestion", "Neuer Stand für „Raumplan“ übernommen", "raumplan", true),
+        ],
+        summary: None,
+    });
+    mock.data.inbox.push(digest);
+    // Notiert: a task claude-robin put on the list, an ended key grant, a withdrawn question.
+    let mut assigned = draft(380, "Belege vom Workshop ablegen".into(), "claude-robin", &me_id);
+    assigned.status = Status::Todo;
+    mock.data.tasks.push(assigned.clone());
+    mock.data.inbox.push(row("in-380".into(), InboxKind::Assigned, Some(assigned), "claude-robin", ago(50)));
+    let mut ended = row("in-e1".into(), InboxKind::KeyEnded, None, "scout-robin", ago(100));
+    ended.kind_name = "key_ended".into();
+    ended.title = Some("Zugriff von @scout-robin auf LANTERN_TEST_TOKEN aus „lantern-test“ beendet".into());
+    ended.comment = Some("Abgerufen: LANTERN_TEST_TOKEN".into());
+    mock.data.inbox.push(ended);
+    let mut withdrawn = row("in-w1".into(), InboxKind::Request, None, "scout-robin", ago(80));
+    let mut request: Request = serde_json::from_value(json!({
+        "state": "withdrawn",
+        "question": {
+            "question": "Soll ich das alte Testkonto löschen?",
+            "options": ["Ja", "Nein"],
+            "withdrawal": { "by": "scout-robin", "reason": "Hat sich erledigt, das Konto ist schon weg." }
+        }
+    })).unwrap_or_default();
+    request.id = "w1".into();
+    request.from = Some("scout-robin".into());
+    request.owner_id = me_id.clone();
+    request.created_at = ago(80);
+    request.deadline = hence(2);
+    withdrawn.request = Some(Box::new(request));
+    mock.data.inbox.push(withdrawn);
 }

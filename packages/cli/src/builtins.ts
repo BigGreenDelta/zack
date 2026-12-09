@@ -10,9 +10,10 @@ export const builtins = {
   },
   keys: {
     usage:
-      "keys set NAME [--bundle NAME] | keys import FILE [--bundle NAME] [--overwrite] | keys run <names…> -- <program> | keys run NAME --file PATH | keys reveal NAME",
-    summary: "Store a key privately or run a program with approved values.",
-    example: "zack keys set SEARCH_KEY",
+      "keys run <collection | collection/NAME | NAME…> -- <program> | keys set [COLLECTION/]NAME | keys import FILE --collection COLLECTION [--overwrite] | keys run [COLLECTION/]NAME --file PATH | keys reveal [COLLECTION/]NAME",
+    summary:
+      "One collection per project: run a project with its environment, or store a key privately.",
+    example: "zack keys run praxis -- bun run dev",
   },
   hook: {
     usage: "hook install | hook remove | hook <event> <harness>",

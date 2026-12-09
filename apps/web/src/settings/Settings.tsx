@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useId, useState, useSyncExternalStore } from "react";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/auth-client";
@@ -126,7 +127,7 @@ function SettingsForm({ close }: { close: () => void }) {
           <Input
             id={nameId}
             value={name}
-            maxLength={120}
+            maxLength={fieldLimits.displayName}
             autoComplete="name"
             onChange={(event) => {
               setName(event.target.value);

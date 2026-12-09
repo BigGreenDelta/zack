@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
@@ -244,7 +245,7 @@ function RunDetails({ run }: { run: AgentRun }) {
             name="answer"
             aria-label="Antwort für diese Sitzung"
             placeholder="Antwort ohne Zugangsdaten"
-            maxLength={500}
+            maxLength={fieldLimits.runAnswer}
             required
           />
           <Button size="sm" type="submit" disabled={respond.isPending}>

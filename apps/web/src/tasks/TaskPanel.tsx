@@ -1,4 +1,5 @@
 import { Link, useSearch } from "@tanstack/react-router";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type CSSProperties,
   type ReactNode,
@@ -1258,7 +1259,7 @@ function OptionsForm({
           aria-label={`Option ${index + 1}`}
           placeholder={`Option ${index + 1}`}
           value={option}
-          maxLength={120}
+          maxLength={fieldLimits.answerOption}
           onChange={(event) => {
             const next = [...options];
             next[index] = event.target.value;

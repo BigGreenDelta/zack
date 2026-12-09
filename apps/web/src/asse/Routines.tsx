@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { opQuery } from "../lib/api";
+import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { statusLabel, taskId } from "../tasks/model";
@@ -320,7 +321,7 @@ function RoutineForm({
       <Field label="Aufgabentitel">
         <Input
           required
-          maxLength={120}
+          maxLength={inputLimit("title", me.kind)}
           name="title"
           defaultValue={routine?.title}
           placeholder="Was soll regelmäßig passieren?"
@@ -329,7 +330,7 @@ function RoutineForm({
       <Field label="Beschreibung">
         <Textarea
           name="body"
-          maxLength={800}
+          maxLength={inputLimit("body", me.kind)}
           defaultValue={routine?.body ?? ""}
           placeholder="Was gehört dazu?"
         />

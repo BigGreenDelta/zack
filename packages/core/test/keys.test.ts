@@ -19,7 +19,7 @@ import { personalName } from "../src/ops/key-bundles.ts";
 
 /** Every way a fetch without a usable grant explains itself. */
 const noGrant =
-  /No grant|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
+  /No grant|Unknown key|still waits|was withdrawn|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor, member: Actor, agent: Actor;
@@ -228,10 +228,10 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     if (!forwarded) throw new Error("Missing forwarded card.");
     await a("request.answer", { id: forwarded.id, verdict: "no" });
     expect((await b("key.status", { id: sensitive.id })).refused).toEqual([
-      "PAY_KEY",
+      "finance/PAY_KEY",
     ]);
     expect((await m("key.status", { id: sensitive.id })).summary).toContain(
-      "Refused: PAY_KEY.",
+      "Refused: finance/PAY_KEY.",
     );
     const mixed = await ask(names);
     const [all] = await cards(mixed.id);
@@ -245,11 +245,13 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       (c) => c.ownerId === owner.id,
     );
     if (!ownerPart) throw new Error("Missing owner card.");
-    expect(ownerPart.approval?.review?.keys).toEqual(["PAY_KEY"]);
+    expect(ownerPart.approval?.review?.keys).toEqual(["finance/PAY_KEY"]);
     await a("request.answer", { id: ownerPart.id, verdict: "yes" });
     const summary = await b("key.status", { id: mixed.id });
-    expect(summary.approved.sort()).toEqual(names.slice(0, 4).sort());
-    expect(summary.refused).toEqual(["LEDGER_KEY"]);
+    // key.status names each key with its collection.
+    const bare = (refs: string[]) => refs.map((r) => r.split("/")[1]).sort();
+    expect(bare(summary.approved)).toEqual(names.slice(0, 4).sort());
+    expect(bare(summary.refused)).toEqual(["LEDGER_KEY"]);
     const cmd = [
       process.execPath,
       "-e",
@@ -298,7 +300,9 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     );
     const used = summary.items.find((i) => i.bundle === "finance");
     if (!used) throw new Error("Missing grant for finance.");
-    expect((await a("key.end", { id: used.id })).rotate).toEqual(["PAY_KEY"]);
+    expect((await a("key.end", { id: used.id })).rotate).toEqual([
+      "finance/PAY_KEY",
+    ]);
     await expect(b("key.fetch", { names: ["PAY_KEY"] })).rejects.toThrow(
       noGrant,
     );
@@ -312,7 +316,7 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
     ).rejects.toThrow("people");
     await m("key.rule", { bundle: "staging", maxMinutes: 5 });
     const automatic = await ask(["sprache"]);
-    expect(automatic.approved).toEqual(["SPEECH_KEY"]);
+    expect(automatic.approved).toEqual(["staging/SPEECH_KEY"]);
     expect(await cards(automatic.id)).toHaveLength(0);
     expect(
       (await a("key.leases", { bundle: "staging" })).some(
@@ -338,7 +342,12 @@ it("keeps agent consent personal, sends only necessary owner cards and injects p
       (
         await a("key.revoke", { bundle: "staging", group: "Entwicklung" })
       ).rotate.sort(),
-    ).toEqual(names.slice(0, 3).sort());
+    ).toEqual(
+      names
+        .slice(0, 3)
+        .map((n) => `staging/${n}`)
+        .sort(),
+    );
     await expect(b("key.fetch", { names: ["sprache"] })).rejects.toThrow(
       noGrant,
     );
@@ -529,7 +538,7 @@ it("vouches once when the agent's person owns one part and limits a second owner
   const third = await provisionActor(database.db, user),
     t = client(third);
   await m("key.create", {
-    bundle: "personal-service",
+    bundle: "member-service",
     purpose: "Personal builds",
     variables: ["PERSONAL_SERVICE"],
   });
@@ -553,7 +562,9 @@ it("vouches once when the agent's person owns one part and limits a second owner
   if (!first) throw new Error("Missing first card");
   await m("request.answer", { id: first, verdict: "yes" });
   const part = await t("key.status", { id: order.id });
-  expect(part.items.map((i) => i.requested)).toEqual([["SHARED_SERVICE"]]);
+  expect(part.items.map((i) => i.requested)).toEqual([
+    ["shared-service/SHARED_SERVICE"],
+  ]);
   const second = part.items[0].reviewId;
   if (!second) throw new Error("Missing second card");
   await t("request.answer", { id: second, verdict: "yes" });
@@ -583,7 +594,7 @@ it("vouches once when the agent's person owns one part and limits a second owner
   ).rejects.toThrow(noGrant);
 });
 
-it("shows a key screen its access and grants, keeps names unique and personal bundles private", async () => {
+it("shows a key screen its access and grants, keeps names unique per collection and personal bundles private", async () => {
   now = new Date(+now + 3600000);
   const [user] = await database.db
     .insert(schema.user)
@@ -600,13 +611,16 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
   });
   await m("key.set", { name: "SCREEN_KEY", credential: "demo-screen-value" });
   await a("key.set", { name: "OWNER_ONLY_KEY", credential: "demo-owner-only" });
-  await expect(
-    m("key.set", {
-      name: "SCREEN_KEY",
-      bundle: "personal",
-      credential: "demo-duplicate",
-    }),
-  ).rejects.toThrow("already exists in bundle screen-tools");
+  // A name is unique within its collection only: a person's own collection
+  // may hold a name a shared one has, and then a bare name is ambiguous.
+  await a("key.set", {
+    name: "personal/SCREEN_KEY",
+    credential: "demo-own-screen",
+  });
+  await expect(a("key.versions", { name: "SCREEN_KEY" })).rejects.toThrow(
+    "SCREEN_KEY is in screen-tools and personal. Name one: screen-tools/SCREEN_KEY or personal/SCREEN_KEY.",
+  );
+  expect(await m("key.versions", { name: "SCREEN_KEY" })).toHaveLength(1);
   // History is as private as the bundle: on every channel (feed, CLI, MCP
   // and the changes prime reports) another person's own keys stay unnamed.
   const mine = personalName(fourth.id);
@@ -623,7 +637,7 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
   );
   const own = await a("history.list", { limit: 100 });
   expect(
-    own.find((e) => e.keys?.names.includes("OWNER_ONLY_KEY")),
+    own.find((e) => e.keys?.names.includes("personal/OWNER_ONLY_KEY")),
   ).toBeTruthy();
   const seen = await m("key.overview", {});
   const names = seen.bundles.flatMap((x) => x.keys.map((k) => k.name));
@@ -632,7 +646,7 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
   expect(JSON.stringify(seen)).not.toContain("demo-");
   await expect(
     b("key.request", { name: "OWNER_ONLY_KEY", reason: "Peek", minutes: 1 }),
-  ).rejects.toThrow("Unknown key name OWNER_ONLY_KEY");
+  ).rejects.toThrow("Unknown key OWNER_ONLY_KEY.");
 
   const refused = await b("key.request", {
     name: "SCREEN_KEY",
@@ -669,7 +683,7 @@ it("shows a key screen its access and grants, keeps names unique and personal bu
 
   const history = await m("history.list", { entity: "key_lease" });
   const entry = history.find((e) => e.keys && e.undoable === false);
-  expect(entry?.keys?.names).toContain("SCREEN_KEY");
+  expect(entry?.keys?.names).toContain("screen-tools/SCREEN_KEY");
   if (!entry) throw new Error("Missing key history");
   await expect(m("history.revert", { id: entry.id })).rejects.toThrow(
     "cannot be undone",
@@ -731,10 +745,15 @@ it("tells the approving person what was fetched and lets an agent withdraw a pen
   await a("sweep", {});
   // The approver learns what the agent fetched, not only the bundle owner;
   // an ended grant is a record, not a card that waits.
-  expect(await roleOf(m, "ROLE_KEY beendet")).toBe("record");
-  expect(await roleOf(a, "ROLE_KEY beendet")).toBe("record");
+  expect(await roleOf(m, "ROLE_KEY aus")).toBe("record");
+  expect(await roleOf(a, "ROLE_KEY aus")).toBe("record");
   const note = (await rows(m)).find((row) => row.kind === "key_ended");
   expect(note?.card).toBe(`key_ended:${note?.id}`);
+  // The note says which collection the keys came from.
+  expect(note?.meta).toMatchObject({
+    collection: "role-tools",
+    fetched: ["ROLE_KEY"],
+  });
   expect(JSON.stringify(note)).not.toContain("demo-role-value");
   // Each note is its recipient's. Reading it is an event of its own: the
   // member's history shows it, the owner's does not, nor the other way round.
@@ -769,7 +788,9 @@ it("tells the approving person what was fetched and lets an agent withdraw a pen
   const after = await b("key.status", { id: pending.id });
   expect(after.approved).toEqual([]);
   expect(after.pending).toEqual([]);
-  expect(after.summary).toContain("Withdrawn: ROLE_KEY, ROLE_SPARE.");
+  expect(after.summary).toContain(
+    "Withdrawn: role-tools/ROLE_KEY, role-tools/ROLE_SPARE.",
+  );
   await expect(
     b("request.stop", { id: pending.id, reason: "Again" }),
   ).rejects.toThrow("withdrawn");

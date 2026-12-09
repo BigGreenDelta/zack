@@ -31,6 +31,7 @@ import { Audit } from "../events.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
+import { fieldLimits } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import {
   defineOp,
@@ -622,7 +623,11 @@ const ingest = defineOp({
       .describe("Transcript or thread text."),
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
-    instruction: z.string().trim().max(4000).optional(),
+    instruction: z
+      .string()
+      .trim()
+      .max(fieldLimits.sourceInstruction)
+      .optional(),
     extract: z
       .enum(["server", "agent"])
       .optional()

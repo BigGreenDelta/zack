@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { fieldLimits } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -88,9 +89,16 @@ function Form({
   const saved = useRef<Saved>(new Map());
   useEffect(() => () => pasted.current.clear(), []);
 
-  // Where each name lives already, among the bundles I can see.
+  // A name is unique within its collection only: another project may have
+  // its own DATABASE_URL. So only the chosen collection can already have it.
+  const into =
+    target === NEW
+      ? undefined
+      : target
+        ? overview.bundles.find((b) => b.name === target)
+        : personal;
   const holder = (key: string) =>
-    overview.bundles.find((b) => b.keys.some((k) => k.name === key));
+    into?.keys.some((k) => k.name === key) ? into : undefined;
   const holderOf = holder(name);
 
   const onPaste = (
@@ -113,7 +121,8 @@ function Form({
   };
 
   const bundleName = async () => {
-    if (target !== NEW) return target || undefined;
+    // Always name the collection: the same name may live in several.
+    if (target !== NEW) return target || "personal";
     const slug = bundleSlug(fresh.name);
     if (!slug) throw new Error("Gib der neuen Sammlung einen Namen.");
     return slug;
@@ -176,6 +185,7 @@ function Form({
                     run: () =>
                       op("key.import", {
                         entries: entries(replaced),
+                        bundle,
                         overwrite: true,
                       }),
                   },
@@ -190,7 +200,7 @@ function Form({
           `${listNames([...fresh, ...replaced].map((e) => e.name))} gespeichert.`,
         );
         await client.invalidateQueries({ queryKey: ["op"] });
-        onDone(null, bundle ?? personal?.name ?? "");
+        onDone(null, bundle === "personal" ? (personal?.name ?? "") : bundle);
         return;
       }
       const key = normalizeName(name);
@@ -229,7 +239,7 @@ function Form({
       input.value = "";
       toast(`${key} gespeichert.`);
       await client.invalidateQueries({ queryKey: ["op"] });
-      onDone(key, bundle ?? personal?.name ?? "");
+      onDone(key, bundle === "personal" ? (personal?.name ?? "") : bundle);
     } catch (failure) {
       setError(
         failure instanceof Error && !("code" in failure)
@@ -352,7 +362,7 @@ function Form({
               type="password"
               autoComplete="new-password"
               spellCheck={false}
-              maxLength={8192}
+              maxLength={fieldLimits.credential}
               placeholder="Wert einfügen"
               onPaste={(event) => onPaste(event, "value")}
               onChange={(event) => {
@@ -392,7 +402,7 @@ function Form({
         <div className="flex gap-2 max-sm:flex-col">
           <Input
             value={fresh.name}
-            maxLength={60}
+            maxLength={fieldLimits.slug}
             placeholder="Name, z. B. Staging"
             aria-label="Name der neuen Sammlung"
             onChange={(event) =>
@@ -402,7 +412,7 @@ function Form({
           />
           <Input
             value={fresh.purpose}
-            maxLength={160}
+            maxLength={fieldLimits.keyPurpose}
             placeholder="Wofür, z. B. Sprach- und Suchtests"
             aria-label="Wofür die Sammlung ist"
             onChange={(event) =>
