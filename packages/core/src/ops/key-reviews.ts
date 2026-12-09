@@ -177,7 +177,7 @@ async function card(
       `${part.bundle}: ${part.keys.join(", ")}${part.next ? `. Geht danach an @${part.next.handle}` : ""}`;
     if (part.prior)
       values[`schluessel-${i + 1}`] +=
-        `; schon freigegeben für @${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · ${part.prior.names.join(", ")} · ${part.prior.until}`;
+        `; schon freigegeben für @${part.prior.handle} · ${part.prior.machine ?? "jeder Rechner"} · Freigabe ${part.prior.id} · ${part.prior.until}`;
   }
   if (removed.length) values.entfernt = removed.join(", ");
   const approval = freezeApproval({
@@ -397,6 +397,7 @@ export async function applyKeyReview(
           ...extensionTerms(source),
           reusedId: existing.id,
           reviewId: null,
+          ...(note ? { context: { ...lease.context, note } } : {}),
         });
         continue;
       }

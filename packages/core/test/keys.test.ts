@@ -1508,11 +1508,17 @@ it("freezes an extension card for eight matching collections", async () => {
   now = new Date(+now + 3 * 3600_000);
   const reviewer = client(member);
   const names = Array.from({ length: 8 }, (_, i) => `wide-extension-${i}`);
-  for (const bundle of names)
+  for (const [index, bundle] of names.entries())
     await reviewer("key.create", {
       bundle,
       purpose: "Fixture",
-      variables: ["FIXTURE_KEY"],
+      variables:
+        index === 0
+          ? Array.from(
+              { length: 56 },
+              (_, n) => `KEY_${"A".repeat(73)}${String(n).padStart(3, "0")}`,
+            )
+          : ["FIXTURE_KEY"],
     });
   const a = client(agent, (await installation(agent, "amber-box")).id);
   const b = client(
