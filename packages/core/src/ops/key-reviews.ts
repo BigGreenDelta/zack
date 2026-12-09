@@ -25,6 +25,7 @@ import {
   standing,
   visibleBundle,
 } from "./key-bundles.ts";
+import { relatedKeyActivity, relatedSummary } from "./key-related.ts";
 import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
@@ -457,7 +458,7 @@ export const ask = defineOp({
   name: "key.request",
   kind: "write",
   summary:
-    "Ask once for a collection, collection/NAME, or a unique NAME. Give reason and minutes from final approval. Use request.wait, then zack keys run. Never print a value.",
+    "Ask once for a collection, collection/NAME or unique NAME; minutes count from final approval. Then request.wait and zack keys run. Never print a value.",
   positional: ["name"],
   input: z.strictObject({
     name: requestLine(161).optional(),
@@ -567,6 +568,20 @@ export const ask = defineOp({
       });
     }
     await advance(ctx, batchId, ctx.actor);
-    return status(ctx, batchId);
+    const result = await status(ctx, batchId);
+    const related = await relatedKeyActivity(
+      ctx,
+      [...selected].flatMap(([bundle, keys]) =>
+        [...keys].map((name) => ({ bundleId: bundle.id, name })),
+      ),
+      { exceptBatch: batchId },
+    );
+    return related
+      ? {
+          ...result,
+          related,
+          summary: `${result.summary} ${relatedSummary(related, batchId)}`,
+        }
+      : result;
   },
 });

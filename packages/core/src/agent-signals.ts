@@ -19,6 +19,7 @@ import {
   agentRun,
   agentSignal,
   event,
+  type HandoffTurn,
   keyBundle,
   keyLease,
   request,
@@ -214,7 +215,9 @@ export async function wakeTaskSession(
 export const signalHopCap = 8;
 
 const shortText = (value: unknown, max = 300) => {
-  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
@@ -252,7 +255,11 @@ async function keyWaiters(db: Db, row: Record<string, unknown>, at: string) {
       ),
     );
   const handoffs = await db
-    .select({ id: request.id, requesterId: request.requesterId, taskId: request.taskId })
+    .select({
+      id: request.id,
+      requesterId: request.requesterId,
+      taskId: request.taskId,
+    })
     .from(request)
     .innerJoin(actor, eq(actor.id, request.requesterId))
     .where(
@@ -291,12 +298,12 @@ export async function addressAgentChanges(
       c.after,
   );
   if (!relevant.length) return;
-  const sender =
-    entry.actorId &&
-    (await db.query.actor.findFirst({
-      where: eq(actor.id, entry.actorId),
-      columns: { kind: true, handle: true, ownerId: true },
-    }));
+  const sender = entry.actorId
+    ? await db.query.actor.findFirst({
+        where: eq(actor.id, entry.actorId),
+        columns: { kind: true, handle: true, ownerId: true },
+      })
+    : undefined;
   const by = sender ? `@${sender.handle}` : "Zack";
   const agentSender = sender && sender.kind === "agent";
   type Signal = typeof agentSignal.$inferInsert & { chain?: string };
@@ -354,6 +361,28 @@ export async function addressAgentChanges(
       const fromMachine = (row.handoff as { fromMachine?: string } | null)
         ?.fromMachine;
       const withdrawn = row.stoppedAt && !before?.stoppedAt && !row.answeredAt;
+      const thread = (row.handoff as { thread?: HandoffTurn[] } | null)?.thread;
+      const settled =
+        entry.op === "request.answer" &&
+        row.answeredAt !== before?.answeredAt &&
+        thread?.at(-1)?.final
+          ? thread.at(-1)
+          : undefined;
+      // The asker or an owner settled the thread: the receiver stops.
+      if (
+        settled &&
+        settled.side !== "receiver" &&
+        row.targetId &&
+        ["once", "standing", "preset"].includes(String(row.decision))
+      )
+        add(
+          row.targetId,
+          row.taskId,
+          change.id,
+          "settled",
+          `@${settled.by} settled request ${change.id}: ${settled.text.slice(0, 300)} · no more work is needed`,
+          { machine },
+        );
       if (
         withdrawn &&
         before?.targetId &&
@@ -367,11 +396,13 @@ export async function addressAgentChanges(
           "Handoff withdrawn. No work is needed.",
           { machine },
         );
+      // The asker's own final reply needs no outcome back to itself.
       if (
-        (row.answeredAt !== before?.answeredAt && row.answeredAt) ||
-        (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
-        (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
-        entry.op === "request.return"
+        settled?.side !== "asker" &&
+        ((row.answeredAt !== before?.answeredAt && row.answeredAt) ||
+          (row.fallbackAt !== before?.fallbackAt && row.fallbackAt) ||
+          (row.stoppedAt !== before?.stoppedAt && row.stoppedAt) ||
+          entry.op === "request.return")
       ) {
         const batch = keyReviewBatch(row.approval);
         if (batch && typeof row.requesterId === "string") {
@@ -687,7 +718,7 @@ async function recordCappedChain(
     chain?: string;
     ownerId?: string | null;
   })[],
-  sender: { handle: string; ownerId: string | null } | "" | null | undefined,
+  sender: { handle: string; ownerId: string | null } | undefined,
 ) {
   const chain = capped[0].chain;
   if (!chain || (await chainStopped(db, chain))) return;
@@ -706,8 +737,9 @@ async function recordCappedChain(
     );
   const owners = [
     ...new Set(
-      [...capped.map((signal) => signal.ownerId), sender && sender.ownerId]
-        .filter((id): id is string => typeof id === "string"),
+      [...capped.map((signal) => signal.ownerId), sender?.ownerId].filter(
+        (id): id is string => typeof id === "string",
+      ),
     ),
   ];
   await db.insert(event).values({

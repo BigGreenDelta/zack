@@ -8,6 +8,7 @@ import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { taskIsRecord } from "./records.ts";
+import { canSeeRequestTask } from "./request-access.ts";
 import { rejectCredential } from "./request-text.ts";
 
 export const taskRef = z
@@ -80,7 +81,7 @@ export const options = z
     (value) => new Set(value).size === value.length,
     "Answer options must be distinct.",
   )
-  .describe("Two to four distinct answer choices.");
+  .describe("Two to four distinct choices.");
 
 const textLimitLabels: Record<TextField, string> = {
   title: "Title",
@@ -368,6 +369,14 @@ export async function addComment(
       .where(and(eq(s.actor.handle, handle), isNull(s.actor.disabledAt)));
     if (!recipient) mentions?.unresolved.push(handle);
     else if (recipient.id !== ctx.actor.id) {
+      // A mention signals an agent; one that cannot see the task cannot act on it.
+      if (
+        recipient.kind === "agent" &&
+        !(await canSeeRequestTask({ ...ctx, actor: recipient }, task.id))
+      )
+        validation(
+          `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
+        );
       await notify(ctx, task, "mention", recipient.id, comment.id);
       mentions?.notified.push(handle);
     }

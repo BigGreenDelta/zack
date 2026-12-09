@@ -48,7 +48,7 @@ import {
 
 const commentAdd = defineOp({
   name: "comment.add",
-  summary: "Comment on a task.",
+  summary: "Comment on a task; @handle signals that agent.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({

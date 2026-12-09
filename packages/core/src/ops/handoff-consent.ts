@@ -10,7 +10,12 @@ export function grantExpiry(ctx: OpContext) {
   ).toISOString();
 }
 
-/** Check consent at launch. A launched run keeps it through delivery and finish unless someone stops the work or revokes the grant. */
+/**
+ * A question (form question) needs no release across owners while the
+ * receiving agent takes questions from the workspace
+ * (`capabilityProfile.questions`, the default) and its owner is not on
+ * "everything with approval"; "approval" there holds even the owner's own
+ * agents' questions. Check consent at launch. A launched run keeps it through delivery and finish unless someone stops the work or revokes the grant. */
 export function authorizedRelease(
   now: Date,
   id: SQLWrapper | string,
@@ -34,7 +39,8 @@ export function authorizedRelease(
       and (consent.handoff->>'capability' is null or recipient.capability_profile->'tags' ? (consent.handoff->>'capability'))
       and (
         (consent.decision='once' and owner.id=coalesce(consent.reviewer_id,consent.owner_id))
-        or (coalesce(owner.autonomy_preset,'safe') <> 'approval' and (
+        or (coalesce(owner.autonomy_preset,'safe') <> 'approval' and not (
+          consent.handoff->>'form'='question' and coalesce(recipient.capability_profile->>'questions','')='approval') and (
           (owner.id=consent.owner_id and (consent.decision='preset' or (
             consent.decision='standing' and recipient.capability_profile->'allowed' ? (consent.handoff->>'capability')
             and nullif(recipient.capability_profile->'allowedUntil'->>(consent.handoff->>'capability'),'')::timestamptz > ${at})))
@@ -43,6 +49,9 @@ export function authorizedRelease(
             and exists (select 1 from jsonb_array_elements(recipient.capability_profile->'shared') g
               where g->>'ownerId'=consent.owner_id::text and g->>'tag'=consent.handoff->>'capability'
                 and nullif(g->>'expiresAt','')::timestamptz > ${at}))
+          -- A question across owners, under the receiving agent's default rule.
+          or (consent.decision='preset' and owner.id=consent.reviewer_id and consent.handoff->>'form'='question'
+            and coalesce(recipient.capability_profile->>'questions','workspace')='workspace')
         ))
       )
   )`;

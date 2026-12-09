@@ -15,6 +15,8 @@ export function readyWorker(ctx: Pick<OpContext, "now">, agentId: SQLWrapper) {
 export async function deliverWorkTask(ctx: RunContext, row: Request) {
   if (
     !row.handoff ||
+    // A question is answered in its thread, never as a task.
+    row.handoff.form === "question" ||
     !row.targetId ||
     !row.decision ||
     row.decision === "denied" ||
