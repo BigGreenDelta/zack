@@ -13,12 +13,18 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { agentCommentRule } from "../rules.ts";
-import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
   actorRef,
@@ -244,14 +250,15 @@ export async function notifyIdeaInbox(
       idea_draft: "Neue Idee zur Prüfung",
       idea_suggestion: "Änderungsvorschlag zu Idee",
     };
-    ctx.afterCommit.push((db) =>
-      sendPush(db, push, params.actorId as string, {
+    ctx.afterCommit.push(async (db) => {
+      if (!(await isAreaOn(db, "ideas"))) return;
+      await sendPush(db, push, params.actorId as string, {
         title: titles[params.kind],
         body: `I-${params.ideaNum} · ${params.ideaTitle}`,
         path: `/ideen/I-${params.ideaNum}`,
         tag: `zack-idea-${params.ideaNum}-${params.kind}`,
-      }),
-    );
+      });
+    });
   }
   return ctx.audit.insert("inbox_item", {
     actorId: params.actorId,
@@ -412,6 +419,7 @@ const ideaCreate = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     title: z.string().trim().min(1).max(140).describe("Short idea title."),
     summary: shortText.describe("Optional 1–2 sentence problem pitch."),
     briefForWhom: shortText.describe("Für wen?"),
@@ -665,7 +673,7 @@ const ideaStageOp = defineOp({
 const ideaDecide = defineOp({
   name: "idea.decide",
   summary:
-    "Human decision with reason. Parking also needs learning and revisit trigger.",
+    "Human decision: bauen, geparkt or verworfen. Reason, learning and revisit trigger are optional.",
   kind: "write",
   positional: ["id", "decision"],
   input: z.strictObject({
@@ -675,7 +683,8 @@ const ideaDecide = defineOp({
       .describe("Decision: bauen, geparkt or verworfen."),
     reason: z
       .enum(s.ideaDecisionReason.enumValues)
-      .describe("Decision reason (required for every decision)."),
+      .optional()
+      .describe("Optional decision reason."),
     failedAssumption: z
       .string()
       .trim()
@@ -718,23 +727,14 @@ const ideaDecide = defineOp({
   ) {
     human(ctx);
     const existing = await getIdea(ctx, id);
-    if (decision === "geparkt" || decision === "verworfen") {
-      if (!learning?.trim())
-        validation(
-          "Record what was learned or can be reused when parking or dropping an idea.",
-        );
-      if (decision === "geparkt" && !revisitTrigger?.trim())
-        validation(
-          "Provide a revisit trigger ('wieder ansehen, wenn …') when parking an idea.",
-        );
-    }
     const updated = await ctx.audit.update("idea", existing, {
       stage: decision,
       draft: false,
-      decisionReason: reason,
-      decisionFailedAssumption: failedAssumption ?? null,
-      decisionLearning: learning ?? null,
-      revisitTrigger: decision === "geparkt" ? (revisitTrigger ?? null) : null,
+      // Left empty is null, never an empty string that reads like content.
+      decisionReason: reason ?? null,
+      decisionFailedAssumption: failedAssumption || null,
+      decisionLearning: learning || null,
+      revisitTrigger: decision === "geparkt" ? revisitTrigger || null : null,
       revisitOn: decision === "geparkt" ? (revisitOn ?? null) : null,
       decidedAt: stamp(ctx),
       decidedBy: ctx.actor.id,
@@ -1059,7 +1059,7 @@ const ideaPromote = defineOp({
       .enum(s.ideaDecisionReason.enumValues)
       .optional()
       .describe(
-        "Decision reason (required when promotion creates a bauen decision).",
+        "Optional decision reason when promotion creates a bauen decision.",
       ),
     learning: z
       .string()
@@ -1131,8 +1131,6 @@ const ideaPromote = defineOp({
     const resolvedReason = enteringBauen
       ? (input.reason ?? null)
       : (input.reason ?? existing.decisionReason ?? null);
-    if (!resolvedReason)
-      validation("Provide a decision reason when promoting an idea to Bauen.");
 
     // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
     // refuse conflicting requests with a clear message naming the promoted project.
@@ -1216,10 +1214,9 @@ const ideaPromote = defineOp({
             ? existing.promotedSlug
             : (input.slug ?? null),
           decisionReason: resolvedReason,
-          decisionLearning: enteringBauen
-            ? (input.learning ?? null)
-            : input.learning !== undefined
-              ? input.learning
+          decisionLearning:
+            enteringBauen || input.learning !== undefined
+              ? input.learning || null
               : existing.decisionLearning,
           decisionFailedAssumption: enteringBauen
             ? null
@@ -1323,6 +1320,7 @@ const ideaCommentAdd = defineOp({
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     id: ideaRef,
     text: z.string().trim().min(1).describe(agentCommentRule),
   }),
@@ -3100,6 +3098,7 @@ const playbookStepSchema = z.strictObject({
 
 const playbookList = defineOp({
   name: "playbook.list",
+  mcp: "code-only",
   summary: "List built-in and custom playbooks.",
   kind: "read",
   input: z.strictObject({
@@ -3128,6 +3127,7 @@ const playbookList = defineOp({
 
 const playbookGet = defineOp({
   name: "playbook.get",
+  mcp: "code-only",
   summary: "Read test criteria and task templates.",
   kind: "read",
   positional: ["slug"],

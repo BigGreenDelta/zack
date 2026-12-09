@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { readAreas } from "../areas.ts";
 import type { NextCall } from "../contract.ts";
+import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
 import { getFile } from "../files.ts";
@@ -170,13 +172,27 @@ function templatePlan(
   );
 }
 
-function taskGraphPlan(
+async function taskGraphPlan(
   ctx: RunContext,
   plan: Deletion,
   tasks: Task[],
   deps: Awaited<ReturnType<typeof taskDependencies>>,
   timeline: (typeof s.timelineEntry.$inferSelect)[],
 ) {
+  const areas = await readAreas(ctx.db);
+  if (!areas.runner) {
+    const receipts = await ctx.db.query.workerDelivery.findMany({
+      where: inArray(s.workerDelivery.taskId, ids(tasks)),
+    });
+    for (const row of receipts)
+      await requireRecordChange(
+        ctx.db,
+        async () => areas,
+        "worker_delivery",
+        row,
+        null,
+      );
+  }
   plan.remove(
     "inbox_item",
     deps.inbox.filter((item) => item.requestId),
@@ -242,6 +258,12 @@ function childFirst<T extends { id: string; parentId: string | null }>(
 }
 
 async function docsPlan(ctx: RunContext, plan: Deletion, documents: Doc[]) {
+  plan.remove(
+    "doc_pin",
+    await ctx.db.query.docPin.findMany({
+      where: inArray(s.docPin.docId, ids(documents)),
+    }),
+  );
   plan.remove(
     "doc_version",
     await ctx.db.query.docVersion.findMany({
@@ -391,7 +413,7 @@ const projectDelete = defineOp({
       counted("timeline entries", ids(timeline)),
       counted("time entries", ids(time)),
       counted("timesheet template rows", templateRefs),
-      ...projectDependencyCounts(portfolio),
+      ...(await projectDependencyCounts(ctx, portfolio)),
     ].filter(({ count }) => count > 0);
     if (!input.content && blockers.length)
       blocked("Choose what to do with the project's content.", blockers, [
@@ -453,7 +475,7 @@ const projectDelete = defineOp({
       ];
       plan.remove("time_entry", time);
       templatePlan(ctx, plan, deps.templates, ids(tasks), projectIds);
-      taskGraphPlan(
+      await taskGraphPlan(
         ctx,
         plan,
         tasks,
@@ -648,7 +670,7 @@ const taskDelete = defineOp({
       });
     else plan.remove("time_entry", time);
     templatePlan(ctx, plan, deps.templates, [task.id], []);
-    taskGraphPlan(ctx, plan, [task], deps, deps.timeline);
+    await taskGraphPlan(ctx, plan, [task], deps, deps.timeline);
     return plan.finish(`Deleted task ${taskLabel(task)}.`, {
       entity: "task",
       id: task.id,
@@ -762,7 +784,7 @@ const clientDelete = defineOp({
       },
     );
     plan.add("kept", "time_entry", ids(time));
-    for (const group of projectDependencyCounts(portfolio))
+    for (const group of await projectDependencyCounts(ctx, portfolio))
       plan.include("kept", group);
     plan.remove("client", [client], ({ name }) => name);
     return plan.finish(`Deleted client ${client.name}.`, {
@@ -952,15 +974,24 @@ const tagDelete = defineOp({
   input: z.strictObject({ tag: z.string().min(1).max(120), dryRun }),
   async handler(ctx, { tag, dryRun }) {
     human(ctx);
+    const areas = await readAreas(ctx.db);
     const [tasks, time, ideas, assets] = await Promise.all([
       ctx.db.query.task.findMany({ where: sql`${tag} = any(${s.task.tags})` }),
-      ctx.db.query.timeEntry.findMany({
-        where: sql`${tag} = any(${s.timeEntry.tags})`,
-      }),
-      ctx.db.query.idea.findMany({ where: sql`${tag} = any(${s.idea.tags})` }),
-      ctx.db.query.asset.findMany({
-        where: sql`${tag} = any(${s.asset.tags})`,
-      }),
+      areas.time
+        ? ctx.db.query.timeEntry.findMany({
+            where: sql`${tag} = any(${s.timeEntry.tags})`,
+          })
+        : [],
+      areas.ideas
+        ? ctx.db.query.idea.findMany({
+            where: sql`${tag} = any(${s.idea.tags})`,
+          })
+        : [],
+      areas.asse
+        ? ctx.db.query.asset.findMany({
+            where: sql`${tag} = any(${s.asset.tags})`,
+          })
+        : [],
     ]);
     if (time.length) owner(ctx);
     await protectTime(ctx, time);
@@ -1022,11 +1053,28 @@ const runDelete = defineOp({
     checkRuns([run]);
     const plan = new Deletion(ctx, run.id, input.dryRun);
     const requests = await ctx.db.query.request.findMany({
-      where: eq(s.request.runId, run.id),
+      where: or(
+        eq(s.request.runId, run.id),
+        eq(s.request.recoveryRunId, run.id),
+      ),
     });
     plan.add("moved", "requests detached from run", ids(requests), async () => {
       for (const row of requests)
-        await ctx.audit.update("request", row, { runId: null }, true);
+        await ctx.audit.update(
+          "request",
+          row,
+          {
+            runId: null,
+            ...(row.recoveryRunId === run.id
+              ? {
+                  recoveryRunId: null,
+                  closedAt: ctx.now.toISOString(),
+                  answeredAt: ctx.now.toISOString(),
+                }
+              : {}),
+          },
+          true,
+        );
     });
     plan.remove("agent_run", [run]);
     return plan.finish("Deleted completed run.");

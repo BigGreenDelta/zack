@@ -2,10 +2,12 @@ import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { manifest, operations } from "@zack/core";
 import { groupedMcpManifest } from "@zack/core/mcp";
 import { describe, expect, it } from "vitest";
-import { bundledDocs } from "../../core/src/docs.ts";
+import { bundledDocs, readSetupPage } from "../../core/src/docs.ts";
 import { groupedTools } from "../../core/src/tools.ts";
 import { builtins, isBuiltin } from "./builtins.ts";
 import { commandTree, parseInput } from "./commands.ts";
+import { upcomingSkillOperations } from "./skill-set-allowlist.ts";
+import { focusedWaitCommand } from "./wait.ts";
 
 const docs = bundledDocs();
 const commands = commandTree(manifest);
@@ -62,7 +64,8 @@ function checkRest(opName: string, input: unknown, context: string) {
 }
 
 it("validates the fenced setup requests", async () => {
-  const setup = docs.get("setup")?.markdown ?? "";
+  // The curl paths live on their own page, served at /setup/http.md.
+  const setup = readSetupPage("http") ?? "";
   const restBlock = setup.split("## REST path")[1] ?? "";
   const requests = [
     ...restBlock.matchAll(
@@ -142,22 +145,26 @@ describe.each([...docs.values()])(
         /`(?:ZACK_URL=\S+ )?zack ([^`\n]+)`/g,
       )) {
         const parts = words(example);
+        if (focusedWaitCommand(parts[0], parts.slice(1))) continue;
         if (parts[0] === "--help" || parts[0] === "--version") continue;
         if (
           isBuiltin(parts[0], parts[1]) &&
-          !commands.some(
-            ({ path }) =>
-              path.length > 1 && path.every((part, i) => parts[i] === part),
-          )
+          (parts[0] === "keys" ||
+            !commands.some(
+              ({ path }) =>
+                path.length > 1 && path.every((part, i) => parts[i] === part),
+            ))
         ) {
           const { usage } = builtins[parts[0]];
           const flags = new Set(usage.match(/--[a-z][a-z-]*/g));
-          for (const flag of parts.filter((part) => part.startsWith("--")))
+          for (const flag of parts
+            .slice(0, parts.includes("--") ? parts.indexOf("--") : parts.length)
+            .filter((part) => part.startsWith("--")))
             expect(
               flags.has(flag),
               `${name}: Unknown CLI flag in zack ${example}.`,
             ).toBe(true);
-          if (parts[0] === "skills")
+          if (parts[0] === "skills" && parts[1] !== "--list")
             expect(
               usage.split(" ")[1].split("|"),
               `${name}: Unknown skills subcommand.`,
@@ -178,7 +185,14 @@ describe.each([...docs.values()])(
           async () => "",
         );
         const op = ops.get(command.op.name);
-        const parsed = op?.input.safeParse(input);
+        const idSchema = command.op.input.properties?.id;
+        const values =
+          input.id === "<id>" &&
+          typeof idSchema === "object" &&
+          idSchema.format === "uuid"
+            ? { ...input, id: "00000000-0000-4000-8000-000000000001" }
+            : input;
+        const parsed = op?.input.safeParse(values);
         checkGuideName(command.op.name, input);
         if (parsed && !parsed.success)
           throw new Error(`${name}: zack ${example}: ${parsed.error.message}`);
@@ -209,9 +223,11 @@ describe.each([...docs.values()])(
         !["slack", "extraction", "setup"].includes(name)
       ) {
         for (const [, opName] of markdown.matchAll(/`([a-z]+\.[a-z_]+)`/g))
-          expect(ops.has(opName), `${name}: Unknown operation ${opName}.`).toBe(
-            true,
-          );
+          expect(
+            ops.has(opName) ||
+              (name === "skill" && upcomingSkillOperations.has(opName)),
+            `${name}: Unknown operation ${opName}.`,
+          ).toBe(true);
       }
     });
   },

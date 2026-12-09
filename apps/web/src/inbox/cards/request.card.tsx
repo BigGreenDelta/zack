@@ -1,0 +1,762 @@
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import type { OpOutput } from "@zack/core";
+import { useState } from "react";
+import { errorText, op, opQuery } from "../../lib/api";
+import { useActors, useMe } from "../../shell/data";
+import { useOpenTask } from "../../shell/shell-state";
+import { useTaskActions } from "../../tasks/actions";
+import { taskId } from "../../tasks/model";
+import { toast } from "../../ui/Toast";
+import type { Card, CardEnv, CardOption, CardType } from "../contract";
+import { deliveryLine } from "../delivery";
+import { keyReviewCard } from "../KeyReview";
+import type { InboxItem } from "../model";
+import { TaskDetail } from "../TaskDetail";
+import { useSelection } from "../useSelection";
+
+/**
+ * What agents ask of a person: questions, approvals ("Freigabe"), short
+ * takeovers, clarifications, handoff reviews and harness prompts. The rows of
+ * `inbox.list` only point at a request; the request itself comes from
+ * `request.list`. An approval shows exactly what is approved, from the record
+ * the approval is bound to. All German text of these cards is in this file.
+ */
+
+type Request = OpOutput<"request.list">["requests"][number];
+
+const text = {
+  eyebrow: {
+    ask: "Frage an dich",
+    approval: "Freigabe",
+    action: "Kurz übernehmen",
+    clarify: "Auftrag klären",
+    handoff: "Übergabe prüfen",
+    prompt: "Sitzung wartet",
+    settled: "Anfrage",
+  },
+  yes: ["Freigeben", "Ja"],
+  no: ["Nein", undefined],
+  change: {
+    label: "Ändern",
+    placeholder: "Was soll sich ändern?",
+  },
+  reply: { label: "Senden", placeholder: "Etwas anderes …" },
+  secret: { label: "Zugangsdaten übergeben", placeholder: "Wert einfügen" },
+  done: "Erledigt",
+  seen: "Gesehen",
+  once: ["Einmal erlauben", undefined],
+  deny: ["Ablehnen", undefined],
+  recommended: "Empfohlen",
+  undo: {
+    approved: "Freigegeben",
+    denied: "Abgelehnt",
+    change: "Änderung erbeten",
+    done: "Erledigt",
+    seen: "Gesehen",
+  },
+  facts: { kind: "Art der Aktion", target: "Ziel" },
+  kinds: {
+    "move-money": "Geld bewegen",
+    "send-external": "Extern senden",
+    delete: "Löschen",
+    other: "Sonstige Aktion",
+    "run-task": "Aufgabe per Runner starten",
+  },
+  why: {
+    ask: (who: string, meanwhile?: string) =>
+      `${who} wartet auf deine Antwort.${meanwhile ? ` Währenddessen: ${meanwhile}` : ""}`,
+    approval: (who: string) =>
+      `${who} will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich.`,
+    action: (who: string) => `${who} braucht kurz deine Hände.`,
+    clarify: (who: string) =>
+      `${who} braucht eine Entscheidung, bevor es weitergeht.`,
+    handoff: (who: string) => `${who} übergibt dir diese Aufgabe zur Prüfung.`,
+    prompt: (who: string) =>
+      `${who}: eine Sitzung läuft. Nichts wartet auf dich.`,
+  },
+  detail: {
+    why: "Warum du das siehst",
+    current: "Die Frage jetzt",
+    question: "Die Frage",
+    reason: "Warum gefragt",
+    blocker: "Was blockiert ist",
+    activity: "Was der Agent währenddessen tut",
+    fallback: "Ohne Antwort",
+    deadline: "Bis",
+    task: "Aufgabe",
+  },
+  loading: "Die Anfrage wird geladen …",
+  loadFailed: "Die Anfrage konnte nicht geladen werden.",
+  retry: "Erneut laden",
+  destination: {
+    slot: (slot: string) => `Die Zugangsdaten gehen nur an: ${slot}`,
+    private: (from: string) =>
+      `Der Wert wird verschlüsselt für @${from} hinterlegt. @${from} holt ihn einmal innerhalb einer Stunde ab, danach ist er weg.`,
+  },
+  noPayload: "Bitte lass die Freigabe erneut anfragen.",
+  expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
+  expiredHandoff: (fallback: string) => `Frist abgelaufen · ${fallback}`,
+  allowed: (to: string | null) => `Erlaubt · wartet auf @${to}`,
+  waitingFor: (to: string | null) => `Wartet auf Freigabe für @${to}.`,
+  terminal: "Bitte antworte im Terminal.",
+  fallbackApplied: (fallback: string) =>
+    `Ersatz angewendet · ${fallback} Du kannst noch antworten.`,
+  until: (at: string, fallback: string) =>
+    `Ohne Antwort bis ${at} · ${fallback}`,
+  stepOf: (step: number, of: number) => `Frage ${step} von ${of}`,
+  verdicts: { yes: "Freigegeben", change: "Änderung erbeten", no: "Abgelehnt" },
+  settled: {
+    closed: "Geschlossen · Aufgabe im Papierkorb",
+    stopped: "Übergabe gestoppt oder Lieferung gesperrt.",
+    answer: "Antwort",
+    evidence: "Beleg",
+    credential: "Zugangsdaten",
+    close: "Zurück zum Stapel",
+  },
+  from: "@",
+};
+
+const date = new Intl.DateTimeFormat("de-DE", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "Europe/Berlin",
+});
+const fullDate = (at: string) => date.format(new Date(at));
+
+function groupKey(item: InboxItem) {
+  return item.requestId ? item.card : null;
+}
+
+function handoffLines(row: Request) {
+  if (!row.handoff) return [];
+  return [
+    row.to ? `@${row.from} → @${row.to}` : "",
+    row.handoff.capability ? `Fähigkeit · ${row.handoff.capability}` : "",
+    `Fertig, wenn · ${row.handoff.evidenceNeeded}`,
+    `Ergebnis · ${row.handoff.form === "credential" ? "Zugangsdaten" : "Text"}`,
+  ].filter(Boolean);
+}
+
+function promptLines(row: Request) {
+  const prompt = row.prompt;
+  if (!prompt) return [];
+  return [
+    `${prompt.harness} · ${prompt.machine}`,
+    prompt.cwd,
+    `Sitzung ${prompt.session}`,
+  ];
+}
+
+function settledLines(row: Request) {
+  return [
+    row.closedAt ? text.settled.closed : "",
+    row.question.withdrawal
+      ? `Zurückgezogen von @${row.question.withdrawal.by} · ${row.question.withdrawal.reason}`
+      : row.stoppedAt
+        ? text.settled.stopped
+        : "",
+    row.verdict ? text.verdicts[row.verdict] : "",
+    row.question.multiple
+      ? row.selections?.join(" · ")
+      : row.answer
+        ? `${text.settled.answer} · ${row.answer}`
+        : "",
+    ...(row.clarify ?? []).map(
+      (item, index) => `${item.question} · ${row.selections?.[index]}`,
+    ),
+    row.evidence ? `${text.settled.evidence} · ${row.evidence}` : "",
+    row.credentialRef
+      ? `${text.settled.credential} · ${row.credentialRef}`
+      : "",
+    row.answeredAt ? fullDate(row.answeredAt) : "",
+  ].filter(Boolean);
+}
+
+function RequestDetail({
+  row,
+  why,
+  current,
+}: {
+  row: Request;
+  why: string;
+  current?: string;
+}) {
+  const q = row.question;
+  const parts: [string, string | null | undefined][] = [
+    [text.detail.why, why],
+    [text.detail.current, current],
+    [text.detail.question, q.question],
+    [text.detail.reason, q.reason],
+    [text.detail.blocker, q.blocker],
+    [text.detail.activity, q.activity],
+    [text.detail.fallback, q.fallback],
+    [text.detail.deadline, fullDate(row.deadline)],
+  ];
+  return (
+    <div className="grid gap-4">
+      <dl className="grid gap-3 text-[15px] leading-[22px]">
+        {parts.map(([name, value]) =>
+          value ? (
+            <div key={name} className="grid gap-0.5">
+              <dt className="text-meta font-semibold text-text-2">{name}</dt>
+              <dd className="break-words whitespace-pre-line text-text">
+                {value}
+              </dd>
+            </div>
+          ) : null,
+        )}
+      </dl>
+      {row.task != null && <TaskDetail num={row.task} />}
+    </div>
+  );
+}
+
+function useCards(items: InboxItem[], env: CardEnv): Card[] {
+  const me = useMe();
+  const actors = useActors();
+  const actions = useTaskActions();
+  const client = useQueryClient();
+  const openTask = useOpenTask();
+  const navigate = useNavigate();
+  const selection = useSelection();
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  // Unticked keys per key request; every key starts ticked.
+  const [unticked, setUnticked] = useState<Record<string, string[]>>({});
+
+  const rows = items.filter((item) => item.requestId);
+  const open = useQuery({
+    ...opQuery("request.list", { open: true, limit: 50 }),
+    enabled: rows.length > 0,
+    refetchInterval: 30_000,
+  });
+  const focusId = env.focus;
+  const focusInStack = rows.some((item) => item.requestId === focusId);
+  // Every request the Inbox points at that the first page of open ones does
+  // not hold (more than 50 open, or one that arrived a moment ago) is loaded
+  // by its id, so none turns into a bare "Gesehen".
+  const listed = new Set((open.data?.requests ?? []).map((row) => row.id));
+  const missing = [
+    ...new Set([
+      ...rows.map((item) => item.requestId as string),
+      ...(focusId ? [focusId] : []),
+    ]),
+  ].filter((id) => !listed.has(id));
+  // By id, not behind the open list: a direct link with no Inbox row, and a
+  // list that failed, still get their request. With a list on its way, wait
+  // for it first so one page does not turn into many lookups.
+  const singles = useQueries({
+    queries: missing.map((id) => ({
+      ...opQuery("request.list", { id }),
+      enabled: rows.length === 0 || !open.isPending,
+    })),
+  });
+  const byId = new Map<string, Request>(
+    [
+      ...(open.data?.requests ?? []),
+      ...singles.flatMap((query) => query.data?.requests ?? []),
+    ].map((row) => [row.id, row]),
+  );
+  /** Still on its way, as opposed to confirmed missing or failed. */
+  const lookup = (id: string) => singles[missing.indexOf(id)];
+  const unresolved = (id: string) =>
+    !byId.has(id) &&
+    ((rows.length > 0 && open.isPending) || lookup(id)?.isPending !== false);
+  /** The lookup itself failed: that says nothing about the request. */
+  const failed = (id: string) => !byId.has(id) && !!lookup(id)?.isError;
+  const retry = (id: string): CardOption => ({
+    label: text.retry,
+    step: true,
+    run: async () => {
+      await lookup(id)?.refetch();
+    },
+  });
+
+  const answer = (
+    row: Request,
+    input: Partial<Parameters<typeof op<"request.answer">>[1]>,
+    undoLabel: string,
+  ) =>
+    actions.run({
+      name: "request.answer",
+      input: { id: row.id, ...input },
+      undoLabel,
+    });
+  const dismiss = (item: InboxItem): CardOption => ({
+    label: text.seen,
+    run: () =>
+      actions.run({
+        name: "inbox.clear",
+        input: { id: item.id, action: "seen" },
+        undoLabel: text.undo.seen,
+      }),
+  });
+
+  const cards: Card[] = [];
+  for (const item of rows) {
+    if (!item.requestId) continue;
+    const row = byId.get(item.requestId);
+    const key = item.card;
+    if (item.action === "withdrawn" || row?.question.withdrawal) {
+      cards.push({
+        key,
+        type: "request",
+        at: item.createdAt,
+        eyebrow: "Zurückgezogen",
+        title: row?.question.withdrawal
+          ? `Zurückgezogen · ${row.question.question} · @${row.question.withdrawal.by}: ${row.question.withdrawal.reason}`
+          : (item.title ?? "Zurückgezogen"),
+        options: [dismiss(item)],
+        items: [item],
+      });
+      continue;
+    }
+    if (!row) {
+      // Not loaded yet: the card is there, waiting for its text. Only a
+      // request the server confirms is gone becomes a plain "Gesehen".
+      cards.push({
+        key,
+        type: "request",
+        at: item.createdAt,
+        eyebrow: text.eyebrow.settled,
+        title: item.title ?? text.eyebrow.settled,
+        project: item.project ?? undefined,
+        body: unresolved(item.requestId)
+          ? text.loading
+          : failed(item.requestId)
+            ? text.loadFailed
+            : undefined,
+        options: unresolved(item.requestId)
+          ? []
+          : failed(item.requestId)
+            ? [retry(item.requestId)]
+            : [dismiss(item)],
+        items: [item],
+      });
+      continue;
+    }
+    if (row.state === "answered") {
+      if (row.handoff?.returnedAt) {
+        const senderId = row.handoff.returnedBy?.at(-1);
+        const sender = senderId ? actors.byId.get(senderId) : undefined;
+        cards.push({
+          key,
+          type: "request",
+          at: item.createdAt,
+          eyebrow: "Zurückgegeben",
+          from: sender && { handle: sender.handle, kind: sender.kind },
+          title: `Zurückgegeben · ${row.question.question} · ${row.answer ?? row.question.blocker}`,
+          open:
+            row.task == null ? undefined : () => openTask(row.task as number),
+          options: [dismiss(item)],
+          items: [item],
+        });
+      }
+      continue;
+    }
+    const q = row.question;
+    const handoffMine =
+      !!row.handoff && !!row.to && (row.reviewerId ?? row.ownerId) === me.id;
+    const tookOver = !!row.handoff?.recoveredRunId && row.targetId === me.id;
+    const expired = row.state === "fallback";
+    const kind = row.approval
+      ? "approval"
+      : row.action
+        ? "action"
+        : row.clarify
+          ? "clarify"
+          : row.handoff && row.to && !tookOver
+            ? "handoff"
+            : row.prompt
+              ? "prompt"
+              : "ask";
+    const why = tookOver
+      ? "Du hast diese Übergabe übernommen."
+      : text.why[kind](row.from, q.activity);
+    const base = {
+      key,
+      type: "request",
+      due: row.deadline,
+      at: row.createdAt,
+      eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
+      chip: kind === "approval" ? ("gold" as const) : undefined,
+      why,
+      project: item.project ?? undefined,
+      detail: <RequestDetail row={row} why={why} />,
+      from: { handle: row.from, kind: "agent" as const },
+      meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
+      open: row.task == null ? undefined : () => openTask(row.task as number),
+      items: [item],
+    };
+    const lines = (...parts: (string | null | undefined | false)[]) =>
+      parts.filter(Boolean).join("\n") || undefined;
+    const reply = (label: string): CardOption => ({
+      label,
+      tone: "primary",
+      swipe: "right",
+      run: () => answer(row, { reply: label }, label),
+    });
+
+    const review = row.approval?.review;
+    if (kind === "approval" && review?.card && !expired) {
+      const off = unticked[row.id] ?? [];
+      cards.push(
+        keyReviewCard({
+          base,
+          review,
+          card: review.card,
+          me: me.id,
+          values: review.keys.filter((name) => !off.includes(name)),
+          toggle: (name) =>
+            setUnticked({
+              ...unticked,
+              [row.id]: off.includes(name)
+                ? off.filter((n) => n !== name)
+                : [...off, name],
+            }),
+          answer: (input) =>
+            actions.run({
+              name: "request.answer",
+              input: { id: row.id, ...input },
+            }),
+        }),
+      );
+    } else if (kind === "approval") {
+      const payload = row.approval?.payload;
+      const facts = payload
+        ? [
+            { name: text.facts.target, value: payload.target },
+            { name: text.facts.kind, value: text.kinds[payload.kind] },
+            ...payload.values.map(({ name, value }) => ({
+              name,
+              value: JSON.stringify(value),
+            })),
+          ]
+        : undefined;
+      cards.push({
+        ...base,
+        title: payload?.target ?? text.eyebrow.approval,
+        body: !payload ? text.noPayload : undefined,
+        ask: expired ? text.expiredApproval : undefined,
+        facts: expired ? undefined : facts,
+        options: expired
+          ? [dismiss(item)]
+          : [
+              ...(payload
+                ? [
+                    {
+                      label: text.yes[0] as string,
+                      hint: text.yes[1],
+                      tone: "primary" as const,
+                      swipe: "right" as const,
+                      // What is approved may be acted on at once: a bare swipe only arms it.
+                      arm: true,
+                      run: () =>
+                        answer(row, { verdict: "yes" }, text.undo.approved),
+                    },
+                  ]
+                : []),
+              {
+                label: text.no[0] as string,
+                tone: "danger" as const,
+                swipe: "left" as const,
+                run: () => answer(row, { verdict: "no" }, text.undo.denied),
+              },
+            ],
+        replies:
+          payload && !expired
+            ? [
+                {
+                  ...text.change,
+                  maxLength: 240,
+                  run: (note) =>
+                    answer(
+                      row,
+                      { verdict: "change", reply: note },
+                      text.undo.change,
+                    ),
+                },
+              ]
+            : undefined,
+      });
+    } else if (kind === "action") {
+      cards.push({
+        ...base,
+        title: q.question,
+        body: lines(q.activity, q.blocker, row.action?.where),
+        options: [reply(text.done)],
+      });
+    } else if (kind === "clarify" && row.clarify) {
+      const clarify = row.clarify;
+      const chosen = picked[row.id] ?? [];
+      const step = Math.min(chosen.length, clarify.length - 1);
+      const current = clarify[step];
+      const last = step === clarify.length - 1;
+      cards.push({
+        ...base,
+        question: true,
+        detail: (
+          <RequestDetail
+            row={row}
+            why={text.why.clarify(row.from)}
+            current={`${current.question}\n${current.options.join(" · ")}`}
+          />
+        ),
+        title: current.question,
+        body: lines(q.question, q.activity),
+        ask:
+          clarify.length > 1
+            ? text.stepOf(step + 1, clarify.length)
+            : undefined,
+        options: [...current.options]
+          .sort(
+            (a, b) =>
+              Number(b === current.recommended) -
+              Number(a === current.recommended),
+          )
+          .map((choice) => ({
+            label: choice,
+            hint: choice === current.recommended ? text.recommended : undefined,
+            tone: choice === current.recommended ? "primary" : undefined,
+            swipe: choice === current.recommended ? "right" : undefined,
+            step: !last,
+            run: last
+              ? () =>
+                  answer(
+                    row,
+                    { selections: [...chosen, choice] },
+                    deliveryLine(row.from, row),
+                  )
+              : async () =>
+                  setPicked({ ...picked, [row.id]: [...chosen, choice] }),
+          })),
+        back:
+          step > 0
+            ? () => {
+                setPicked({ ...picked, [row.id]: chosen.slice(0, -1) });
+                return true;
+              }
+            : undefined,
+      });
+    } else if (kind === "handoff") {
+      const decide = (
+        decision: "once" | "always" | "deny",
+        undoLabel: string,
+      ) =>
+        actions
+          .run({
+            name: "request.decide",
+            input: { id: row.id, decision },
+            undoLabel: undefined,
+          })
+          .then(() => toast(undoLabel));
+      cards.push({
+        ...base,
+        title: q.question,
+        body: lines(
+          q.activity,
+          q.blocker,
+          ...handoffLines(row),
+          expired && text.expiredHandoff(q.fallback),
+          !expired && row.decision && text.allowed(row.to),
+          !expired && !row.decision && !handoffMine && text.waitingFor(row.to),
+        ),
+        options:
+          expired || row.decision || !handoffMine
+            ? [dismiss(item)]
+            : [
+                {
+                  label: text.once[0] as string,
+                  tone: "primary",
+                  swipe: "right",
+                  arm: true,
+                  undo: "none",
+                  run: () => decide("once", text.undo.approved),
+                },
+                {
+                  label: text.deny[0] as string,
+                  tone: "danger",
+                  swipe: "left",
+                  arm: true,
+                  undo: "none",
+                  run: () => decide("deny", text.undo.denied),
+                },
+                ...(row.handoff?.shared &&
+                row.handoff.form === "text" &&
+                row.handoff.capability &&
+                me.autonomyPreset !== "approval"
+                  ? [
+                      {
+                        label: "Bis Mitternacht erlauben",
+                        hint: row.handoff.capability,
+                        arm: true,
+                        undo: "none" as const,
+                        run: () => decide("always", text.undo.approved),
+                      },
+                    ]
+                  : []),
+              ],
+      });
+    } else if (tookOver && expired) {
+      cards.push({
+        ...base,
+        title: q.question,
+        body: text.expiredHandoff(q.fallback),
+        options: [dismiss(item)],
+      });
+    } else if (q.multiple) {
+      cards.push({
+        ...base,
+        question: true,
+        title: q.question,
+        body: lines(q.blocker, q.reason),
+        ...selection(key, q.options, q.recommended, (values) =>
+          answer(row, { selections: values }, deliveryLine(row.from, row)),
+        ),
+      });
+    } else {
+      const terminalOnly = !!row.prompt && (!row.prompt.interactive || expired);
+      // A credential is asked for by the request itself (its credential form):
+      // then the card has one private field and nothing else to type into,
+      // and says where the value goes before it is sent.
+      const credentialAsked = !row.prompt && row.handoff?.form === "credential";
+      const destination = row.handoff?.slot
+        ? text.destination.slot(row.handoff.slot)
+        : text.destination.private(row.from);
+      const secretReply = {
+        ...text.secret,
+        note: destination,
+        secret: true,
+        maxLength: 8192,
+        undo: "none" as const,
+        // Straight to the server: the raw value never lives in a cache.
+        run: async (credential: string) => {
+          try {
+            await op("request.answer", { id: row.id, credential });
+            await client.invalidateQueries({ queryKey: ["op"] });
+          } catch (error) {
+            toast.error(errorText(error));
+            throw error;
+          }
+        },
+      };
+      cards.push({
+        ...base,
+        question: !terminalOnly && q.options.length > 0,
+        title: q.question,
+        eyebrow: row.recoveryRunId
+          ? "Verlorener Lauf"
+          : tookOver
+            ? "Übergabe übernommen"
+            : base.eyebrow,
+        body: lines(
+          !tookOver && q.blocker,
+          ...handoffLines(row),
+          q.reason,
+          credentialAsked && destination,
+          ...promptLines(row),
+          terminalOnly && text.terminal,
+        ),
+        ask: terminalOnly
+          ? undefined
+          : expired
+            ? text.fallbackApplied(q.fallback)
+            : text.until(fullDate(row.deadline), q.fallback),
+        options: terminalOnly
+          ? !row.prompt?.interactive && row.state === "pending"
+            ? [reply(text.seen)]
+            : [dismiss(item)]
+          : [...q.options]
+              .sort(
+                (a, b) =>
+                  Number(b === q.recommended) - Number(a === q.recommended),
+              )
+              .map((option) => ({
+                label: option,
+                hint: option === q.recommended ? text.recommended : undefined,
+                tone: option === q.recommended ? "primary" : undefined,
+                swipe: option === q.recommended ? "right" : undefined,
+                run: () =>
+                  answer(row, { reply: option }, deliveryLine(row.from, row)),
+              })),
+        replies: terminalOnly
+          ? undefined
+          : [
+              credentialAsked
+                ? secretReply
+                : {
+                    ...(tookOver
+                      ? {
+                          label: "Liefern",
+                          placeholder: "Ergebnis der Übergabe",
+                        }
+                      : text.reply),
+                    maxLength: 240,
+                    run: (value: string) =>
+                      answer(
+                        row,
+                        { reply: value },
+                        deliveryLine(row.from, row),
+                      ),
+                  },
+              ...(tookOver
+                ? [
+                    {
+                      label: "Zurückgeben",
+                      placeholder: "Grund für die Rückgabe",
+                      maxLength: 300,
+                      undo: "none" as const,
+                      run: (reason: string) =>
+                        actions.run({
+                          name: "request.return",
+                          input: { id: row.id, reason },
+                        }),
+                    },
+                  ]
+                : []),
+            ],
+      });
+    }
+  }
+
+  // A request opened from a link that is no longer in the inbox: shown as it ended.
+  const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
+  if (settled)
+    cards.push({
+      key: `request:${settled.id}`,
+      type: "request",
+      at: settled.createdAt,
+      eyebrow: text.eyebrow.settled,
+      from: { handle: settled.from, kind: "agent" },
+      group: settled.question.withdrawal ? "noted" : undefined,
+      title: settled.question.withdrawal
+        ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
+        : settled.question.question,
+      body: settledLines(settled).join("\n") || undefined,
+      options: [
+        {
+          label: text.settled.close,
+          step: true,
+          run: async () => {
+            await navigate({ to: "/inbox", search: {} });
+          },
+        },
+      ],
+      items: [],
+    });
+  // A link to a request outside the Inbox: a card while it loads, or fails.
+  if (focusId && !focusInStack && !byId.has(focusId))
+    cards.push({
+      key: `request:${focusId}`,
+      type: "request",
+      at: new Date(0).toISOString(),
+      eyebrow: text.eyebrow.settled,
+      title: text.eyebrow.settled,
+      body: failed(focusId) ? text.loadFailed : text.loading,
+      options: failed(focusId) ? [retry(focusId)] : [],
+      items: [],
+    });
+  return cards;
+}
+
+export const cardType: CardType = { id: "request", groupKey, useCards };

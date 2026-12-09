@@ -30,7 +30,7 @@ type Status = OpOutput<"meeting.status">;
 type Platform = Status["platforms"][number];
 
 const jobName: Record<string, string> = {
-  "meeting.read": "Meeting zusammenfassen, Aufgaben finden und abgleichen",
+  "meeting.extract": "Meeting zusammenfassen, Aufgaben finden und abgleichen",
 };
 
 const stateLabel: Record<string, string> = {

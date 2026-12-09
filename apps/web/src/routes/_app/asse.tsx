@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { AssetDetailSheet } from "../../asse/AssetDetail";
 import { AssetsList } from "../../asse/AssetsList";
-import { PortfolioMap } from "../../asse/Map";
 import { Overview } from "../../asse/Overview";
 import { RoutinesPage } from "../../asse/Routines";
 import { WinWall } from "../../asse/Wins";
@@ -10,25 +9,27 @@ import { opQuery } from "../../lib/api";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
 import { asseTabHint, terms } from "../../shell/terms";
+import { areaViews } from "../../shell/views";
 import { Button } from "../../ui/Button";
 import { IconPlus } from "../../ui/icons";
-import { PageTabs } from "../../ui/PageTabs";
+import { ViewSwitcher } from "../../ui/ViewSwitcher";
 
-export const asseTabs = [
-  ["ueberblick", "Überblick"],
-  ["produkte", "Produkte"],
-  ["kontakte", "Kontakte"],
-  ["hebel", "Hebel"],
-  ["erfolge", "Erfolge"],
-  ["karte", "Karte"],
-] as const;
-type Tab = (typeof asseTabs)[number][0] | "routinen";
+const tabLabel = {
+  ueberblick: "Überblick",
+  produkte: "Produkte",
+  kontakte: "Kontakte",
+  hebel: "Hebel",
+  erfolge: "Erfolge",
+} as const;
+type View = keyof typeof tabLabel;
+const views: readonly View[] = [...areaViews.asse.tabs, ...areaViews.asse.more];
+type Tab = View | "routinen";
 type Search = { tab?: Tab; ass?: string; erfolg?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute("/_app/asse")({
   validateSearch: ({ tab, ass, erfolg }: Record<string, unknown>): Search => ({
-    tab: tab === "routinen" ? tab : asseTabs.find(([key]) => key === tab)?.[0],
+    tab: tab === "routinen" ? tab : views.find((key) => key === tab),
     ass: typeof ass === "string" && uuid.test(ass) ? ass : undefined,
     erfolg:
       typeof erfolg === "string" && uuid.test(erfolg) ? erfolg : undefined,
@@ -40,7 +41,7 @@ export const Route = createFileRoute("/_app/asse")({
 function PortfolioPage() {
   const { tab = "ueberblick", ass, erfolg, t } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { data: map, isError: mapError } = useQuery(opQuery("asset.map", {}));
+  const { data: map } = useQuery(opQuery("asset.map", {}));
   const select = (ass?: string) =>
     void navigate({
       search: (previous) => ({ ...previous, ass, t: undefined }),
@@ -73,13 +74,13 @@ function PortfolioPage() {
           }
           meta={terms.asse}
           tabs={
-            <PageTabs
+            <ViewSwitcher
+              views={areaViews.asse}
               label="Asse"
-              tabs={asseTabs.map(([id, label]) => ({
-                id,
-                label,
+              describe={(id) => ({
+                label: tabLabel[id],
                 hint: asseTabHint[id],
-              }))}
+              })}
               value={active}
               onChange={(id) =>
                 void navigate({
@@ -105,9 +106,6 @@ function PortfolioPage() {
           )}
           {tab === "erfolge" && (
             <WinWall focus={erfolg} map={map} capture={capture} />
-          )}
-          {tab === "karte" && (
-            <PortfolioMap map={map} isError={mapError} open={select} />
           )}
           {tab === "routinen" && <RoutinesPage openTask={openTask} />}
         </div>

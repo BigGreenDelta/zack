@@ -1,9 +1,11 @@
 import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
+import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
-import { enqueue, processingMeta, startJobs, zackAi } from "../ops/sources.ts";
+import { enqueue, processingMeta, startJobs } from "../ops/sources.ts";
 import { meetingSettings } from "./settings.ts";
 import { meetingAudience } from "./visibility.ts";
 
@@ -116,7 +118,7 @@ export async function systemWrite<T>(
   const result = await writeTransaction(env.db, async (db) => {
     const at = env.now.toISOString();
     const bootstrap = new Audit(db, { actorId: null, via: "system", op, at });
-    const actor = await zackAi(db, bootstrap);
+    const actor = await ensureAiActor(db, bootstrap);
     const audit = new Audit(db, { actorId: actor.id, via: "system", op, at });
     ctx = { ...env, db, actor, via: "system", audit, afterCommit };
     const value = await run(ctx);
@@ -214,6 +216,8 @@ function section(document: MeetingDocument) {
  * source pipeline (`source.ingest`'s worker), never a second path.
  */
 export async function receiveMeeting(env: MeetingEnv, arrival: MeetingArrival) {
+  // The Meetings area is off: automatic intake pauses, nothing is stored.
+  if (!(await isAreaOn(env.db, "meetings"))) return undefined;
   const participants = await resolveParticipants(env.db, arrival.participants);
   return systemWrite(env, "meeting.receive", async (ctx) => {
     if (arrival.connection !== undefined) {

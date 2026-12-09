@@ -95,7 +95,8 @@ export function WeekGrid({
         ),
     ),
   ];
-  const capacity = data.capacitySeconds.reduce((sum, item) => sum + item, 0);
+  // A target shows only when the person set target hours.
+  const target = data.target?.reduce((sum, item) => sum + item, 0) ?? null;
   const owner = me.role === "owner";
   const mayEdit =
     !review &&
@@ -373,10 +374,13 @@ export function WeekGrid({
         <div className="mb-2 flex items-center justify-between gap-2 text-meta">
           <h2 className="font-semibold">Wochensumme</h2>
           <span className="font-mono text-text-2">
-            {duration(data.totalSeconds)} / {duration(capacity)} Std.
+            {duration(data.totalSeconds)}
+            {target !== null && ` / ${duration(target)}`} Std.
           </span>
         </div>
-        <CapacityBar seconds={data.totalSeconds} capacity={capacity} />
+        {target !== null && (
+          <CapacityBar seconds={data.totalSeconds} capacity={target} />
+        )}
         {!review &&
           (!actor || actor === me.handle) &&
           (data.state === "open" || data.state === "rejected") && (

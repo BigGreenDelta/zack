@@ -19,7 +19,10 @@ import {
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
+import { handToAgent } from "../ai/handoff.ts";
 import { createExtractor, type ExtractionResult } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/run.ts";
+import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -27,7 +30,13 @@ import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
-import { defineOp, type OpContext, type RunContext } from "./define.ts";
+import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
+import {
+  defineOp,
+  idempotencyKey,
+  type OpContext,
+  type RunContext,
+} from "./define.ts";
 import {
   body,
   checkText,
@@ -53,27 +62,7 @@ import {
 
 type Source = typeof s.source.$inferSelect;
 const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
-const systemHandle = "zack-ki";
-const systemName = "Zack KI";
-const aiIdentity = sql`(${s.actor.kind} = 'agent' and ${s.actor.name} = ${systemName} and ${s.actor.ownerId} is null)`;
 const activeJobs = new Set<string>();
-
-/** The "Zack KI" agent that authors what the server extracts on its own. */
-export async function zackAi(db: Db, audit: Audit) {
-  const [found] = await db.select().from(s.actor).where(aiIdentity).limit(1);
-  if (found) return found;
-  const [existing] = await db
-    .select({ id: s.actor.id })
-    .from(s.actor)
-    .where(eq(s.actor.handle, systemHandle));
-  const created = await audit.insert("actor", {
-    handle: existing ? `${systemHandle}-${randomUUID()}` : systemHandle,
-    name: systemName,
-    kind: "agent",
-  });
-  await audit.flush("KI-Autor eingerichtet.");
-  return created;
-}
 
 /** The agent turn a source was ingested for: its drafts become that turn's buttons. */
 type AgentOrigin = { sessionId: string; turnId: string; requesterId: string };
@@ -153,6 +142,7 @@ async function processSource(ctx: OpContext, source: Source) {
       metaString(current, "processingAttempt") !== attempt
     )
       return;
+    if (current.meta?.slackJobId && !(await isAreaOn(ctx.db, "slack"))) return;
     if (current.kind === "voice") await processVoice(ctx, current);
     else await extractSource(ctx, current, attempt);
   } finally {
@@ -164,7 +154,11 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
   // Meetings use the same worker with their own rules for what is created.
   if (await loadMeeting(ctx.db, source))
     return extractMeeting(ctx, source, attempt);
-  async function finish(result?: ExtractionResult, error?: string) {
+  async function finish(
+    result?: ExtractionResult,
+    error?: string,
+    handoff = false,
+  ) {
     const afterCommit: ((db: Db) => Promise<void>)[] = [];
     const events = await writeTransaction(ctx.db, async (db) => {
       const [current] = await db
@@ -178,6 +172,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         return [];
       // A stopped turn gets no drafts: Stop and this result serialise on the
       // session row, so a turn reported stopped never gains drafts later.
+      if (current.meta?.slackJobId && !(await isAreaOn(db, "slack"))) return [];
       const origin = agentOrigin(current.meta);
       if (origin) {
         const [session] = await db
@@ -261,7 +256,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             return true;
           });
 
-        const ideaDrafts = [...(result.ideas ?? [])]
+        const areas = await readAreas(db);
+        const ideaDrafts = (areas.ideas ? [...(result.ideas ?? [])] : [])
           .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
           .filter((draft) => {
             if (!hasEvidence(normalizedSource, draft.evidence)) return false;
@@ -277,7 +273,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           string,
           NonNullable<ExtractionResult["wins"]>[number]
         >();
-        if (source.kind === "transcript")
+        if (areas.asse && source.kind === "transcript")
           for (const win of result.wins ?? []) {
             const key = normalizeEvidence(win.evidence);
             if (
@@ -287,8 +283,9 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               suggestedWins.set(key, win);
           }
         let aiActor: { id: string } | undefined;
-        if (drafts.length || ideaDrafts.length || suggestedWins.size)
-          aiActor = await zackAi(db, audit);
+        if (drafts.length || ideaDrafts.length || suggestedWins.size) {
+          aiActor = await ensureAiActor(db, audit);
+        }
         for (const win of suggestedWins.values()) {
           const project =
             (win.project ? projectBySlug.get(win.project) : undefined) ??
@@ -527,6 +524,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
           });
         await audit.flush("Quelle in der Timeline erfasst.");
       }
+      if (!result && handoff) await handToAgent(run, current, error ?? "");
       await audit.update("source", current, {
         status: result ? "ready" : "failed",
         error: error ?? null,
@@ -543,7 +541,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
 
   try {
     const { projects, ...work } = await catalog(ctx.db, ctx.now);
-    const extractor = ctx.extractor ?? createExtractor(process.env);
+    const extractor = ctx.extractor ?? createExtractor(ctx.db);
     const result = await extractBatches(extractor, {
       source,
       ...work,
@@ -556,13 +554,13 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
     });
     await finish(result);
   } catch (error) {
-    await finish(
-      undefined,
-      error instanceof OpError &&
-        error.message.startsWith("KI nicht konfiguriert")
-        ? error.message
-        : "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
-    );
+    if (error instanceof AiUnavailable)
+      await finish(undefined, error.message, error.persistent);
+    else
+      await finish(
+        undefined,
+        "KI-Auswertung fehlgeschlagen. Bitte erneut versuchen.",
+      );
   }
 }
 
@@ -581,6 +579,7 @@ const ingest = defineOp({
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
+    idempotencyKey: idempotencyKey.optional(),
     kind: z
       .enum(["transcript", "slack", "mail", "manual"])
       .describe("Source type."),
@@ -594,12 +593,23 @@ const ingest = defineOp({
     project: projectRef.optional(),
     occurredAt: datetime.optional(),
     instruction: z.string().trim().max(4000).optional(),
+    extract: z
+      .enum(["server", "agent"])
+      .optional()
+      .describe(
+        "Use 'agent' to store raw source without server LLM and queue a task for a connected agent to file via doc.import.",
+      ),
+    // Not z.json(): its recursive $defs do not survive grouping into the
+    // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
-      .record(z.string(), z.json())
+      .record(z.string(), z.unknown())
       .optional()
       .describe("Source metadata."),
   }),
-  async handler(ctx, { project, occurredAt, instruction, meta, ...input }) {
+  async handler(
+    ctx,
+    { project, occurredAt, instruction, extract, meta, ...input },
+  ) {
     const slackJobId =
       ctx.via === "slack" && typeof meta?.slackJobId === "string"
         ? meta.slackJobId
@@ -641,19 +651,54 @@ const ingest = defineOp({
       "timelineSuggestions",
     ])
       delete metadata[key];
+    const agentMode = extract === "agent";
     const source = await ctx.audit.insert("source", {
       ...input,
       projectId,
+      status: agentMode ? "ready" : "processing",
       meta: {
         ...metadata,
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        ...processingMeta(ctx),
+        ...(agentMode ? { awaitingIntake: true } : processingMeta(ctx)),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    if (agentMode) {
+      // Queue a small task for a connected agent to distill this meeting through doc.import.
+      const ownerId =
+        ctx.actor.kind === "agent" && ctx.actor.ownerId
+          ? ctx.actor.ownerId
+          : ctx.actor.id;
+      const [connectedAgent] = await ctx.db
+        .select({ handle: s.actor.handle })
+        .from(s.actor)
+        .where(
+          and(
+            eq(s.actor.kind, "agent"),
+            eq(s.actor.ownerId, ownerId),
+            isNull(s.actor.disabledAt),
+          ),
+        )
+        .limit(1);
+      const task = await createTask(ctx, {
+        title: `Quelle einpflegen: ${input.title}`.slice(0, 100),
+        body: `- Quelle \`${source.id}\` mit \`source.get ${source.id} --text true\` lesen.\n- Verlauf-Einträge, Stand-Vorschläge und Aufgaben-Entwürfe gebündelt über \`doc.import --source-id ${source.id}\` einreichen.`,
+        project,
+        assignee: connectedAgent?.handle ?? null,
+        weight: "easy",
+        tags: ["meeting-intake"],
+        confirmed: true,
+      });
+      return {
+        id: source.id,
+        title: source.title,
+        status: source.status,
+        intakeTask: task.num,
+      };
+    }
     enqueue(ctx, source);
     return { id: source.id, title: source.title, status: source.status };
   },
@@ -795,16 +840,19 @@ const draftCounts = {
 };
 const sourceTasks = eq(s.task.sourceId, s.source.id);
 
+const listedStatuses = s.sourceStatus.enumValues.filter(
+  (status) => status !== "held",
+) as [Status, ...Status[]];
+type Status = (typeof s.sourceStatus.enumValues)[number];
+
 const list = defineOp({
   name: "source.list",
   summary: "List previously ingested sources.",
   kind: "read",
   input: z.strictObject({
     project: projectRef.optional(),
-    status: z
-      .enum(s.sourceStatus.enumValues)
-      .optional()
-      .describe("Processing status."),
+    // "processing" also finds a meeting's source held for a later document.
+    status: z.enum(listedStatuses).optional().describe("Processing status."),
     limit,
   }),
   async handler(ctx, { project, status, limit }) {
@@ -826,7 +874,11 @@ const list = defineOp({
       .where(
         and(
           parent ? eq(s.source.projectId, parent.id) : undefined,
-          status ? eq(s.source.status, status) : undefined,
+          status === "processing"
+            ? inArray(s.source.status, ["processing", "held"])
+            : status
+              ? eq(s.source.status, status)
+              : undefined,
           sourceVisible(ctx.actor.ownerId ?? ctx.actor.id),
         ),
       )
@@ -864,7 +916,55 @@ const get = defineOp({
     return found(row, "Source");
   },
 });
-export const sourceOps = [ingest, voice, list, get, retry] as const;
+/**
+ * Dictation for any text field: the words of a recording you just uploaded,
+ * nothing created. The recording is removed afterwards; only the text stays,
+ * wherever the caller puts it.
+ */
+const transcribe = defineOp({
+  name: "source.transcribe",
+  summary:
+    "Turn your own uploaded audio file into text, for dictating into a field. Creates nothing and removes the file.",
+  kind: "write",
+  // A web field helper; an agent already has the words it would dictate.
+  mcp: "code-only",
+  positional: ["fileId"],
+  input: z.strictObject({
+    fileId: recordId.describe("ID of your uploaded audio file."),
+  }),
+  async handler(ctx, { fileId }) {
+    const provider = transcriberFor(ctx);
+    if (!provider)
+      validation(
+        "Transcription is not configured on this server.",
+        "Ask the owner to set a transcription key (Mistral, OpenAI or Cloudflare).",
+      );
+    const [file] = await ctx.db
+      .select()
+      .from(s.file)
+      .where(and(eq(s.file.id, fileId), isNull(s.file.deletedAt)));
+    const audio = found(file, "File");
+    if (audio.createdBy !== ctx.actor.id)
+      forbidden("Only your own recording can be transcribed.");
+    if (!audio.size || !audioFormat(audio))
+      validation(
+        "Choose an audio file in WebM, MP4, M4A, MP3, WAV, Ogg or FLAC format.",
+      );
+    let text: string;
+    try {
+      text = (await provider.transcribe(audio)).trim();
+    } catch {
+      throw new OpError("internal", "Transcription failed. Try again.");
+    }
+    await ctx.db
+      .update(s.file)
+      .set({ deletedAt: stamp(ctx) })
+      .where(eq(s.file.id, fileId));
+    return { text };
+  },
+});
+
+export const sourceOps = [ingest, voice, transcribe, list, get, retry] as const;
 
 export function startJobs(jobs: ((db: Db) => Promise<void>)[], ctx: OpContext) {
   for (const job of jobs) {

@@ -4,7 +4,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import type { ManifestEntry } from "./contract.ts";
-import { OpError, operationHint } from "./errors.ts";
+import { maxLengthMessage, OpError, operationHint } from "./errors.ts";
 import { formatDeletion } from "./output.ts";
 import { agentBodyRule, agentCommentRule } from "./rules.ts";
 
@@ -23,7 +23,8 @@ const groups = {
   file: "Uploaded attachments",
   tag: "Task, time, idea and Asse tags",
   history: "Audit history",
-  people: "People and API tokens",
+  people: "People, invitations and API tokens",
+  connection: "Agent connections (Code Mode and CLI only)",
   push: "Web Push devices",
   worker: "Worker machines and task assignment",
   run: "Agent execution leases and results",
@@ -36,7 +37,8 @@ const groups = {
   asset: "Portfolio products, contacts and levers",
   link: "Portfolio connections",
   win: "Portfolio proof points",
-  request: "Questions and replies. See docs.get requests",
+  request: "Questions to people, hand-overs between agents, and their answers.",
+  key: "Request one or several keys by service or variable name, reason and minutes. Use zack keys run locally.",
   routine: "Recurring tasks and run evidence",
   meeting: "Meetings, their tasks, briefings and search",
 };
@@ -45,7 +47,7 @@ export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
-  if (["actor", "agent", "token", "person"].includes(namespace))
+  if (["actor", "agent", "token", "person", "invite"].includes(namespace))
     return ["people", name];
   if (name === "me") return ["people", "me"];
   if (name === "sweep") return ["task", "sweep"];
@@ -58,6 +60,7 @@ export function groupedAddress(name: string) {
 type Field = {
   type?: string;
   description?: string;
+  maxLength?: number;
   enum?: unknown[];
   items?: Field;
   properties?: Fields;
@@ -116,6 +119,7 @@ export function errorText(error: unknown) {
 function properties(op: ManifestEntry) {
   const { credential: _credential, ...fields } = (op.input.properties ??
     {}) as Fields;
+  if (op.name === "key.import") delete fields.entries;
   return fields;
 }
 
@@ -238,7 +242,7 @@ const sharedFieldHelp = [
 ] as const;
 const sharedDescriptions = new Set<string>(sharedFieldHelp);
 
-export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule}`;
+export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
   return Object.fromEntries(
@@ -384,6 +388,16 @@ export function groupedTools(
           }
           const result = await schema["~standard"].validate(value);
           if (result.issues) {
+            if (
+              typeof value === "string" &&
+              field.maxLength !== undefined &&
+              value.length > field.maxLength
+            ) {
+              invalid.push(
+                `${key}: ${maxLengthMessage(field.maxLength, value.length)}`,
+              );
+              continue;
+            }
             const descriptor = publicField(field);
             const expected =
               descriptor.enum?.join(" | ") ??

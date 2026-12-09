@@ -47,6 +47,15 @@ export default defineConfig({
     },
     nitro({
       plugins: [resolve(import.meta.dirname, "src/server/startup.server.ts")],
+      // Mails load their chrome and fonts from here, from any mail client.
+      routeRules: {
+        "/mail/**": {
+          headers: {
+            "access-control-allow-origin": "*",
+            "cache-control": "public, max-age=86400",
+          },
+        },
+      },
       hooks: {
         compiled: async ({ options }) => {
           const docs = resolve(options.output.serverDir, "docs");
@@ -56,7 +65,13 @@ export default defineConfig({
             /^[a-z][a-z0-9-]*\.md$/.test(file),
           );
           await Promise.all([
-            ...[...guides, "integrations", "agents/skill"].map((file) =>
+            ...[
+              ...guides,
+              "integrations",
+              "agents",
+              "setup",
+              "slack-manifest.yaml",
+            ].map((file) =>
               cp(resolve(sourceDocs, file), resolve(docs, file), {
                 recursive: true,
               }),

@@ -1,20 +1,32 @@
-import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   extractBatches,
   hasEvidence,
   normalizeEvidence,
 } from "../ai/batches.ts";
 import type { ExtractionResult } from "../ai/index.ts";
+import { AiUnavailable } from "../ai/run.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { OpError } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { ensureAiActor } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
-import { catalog, startJobs, zackAi } from "../ops/sources.ts";
+import { catalog, startJobs } from "../ops/sources.ts";
 import { createTask } from "../ops/tasks.ts";
 import { configuredPush, sendPush } from "../push.ts";
-import { meetingJobs, meetingModel } from "./model.ts";
+import { meetingModel } from "./model.ts";
 import { deciders } from "./visibility.ts";
 
 type Source = typeof s.source.$inferSelect;
@@ -94,7 +106,7 @@ export async function extractMeeting(
 ) {
   const meeting = await loadMeeting(ctx.db, source);
   const model = meeting
-    ? await meetingModel(ctx.db, meetingJobs.read, ctx.now, ctx.extractor)
+    ? meetingModel(ctx.db, ctx.extractor)
     : { reason: "Meeting nicht gefunden." };
   let reason = "reason" in model ? model.reason : undefined;
   let result: ExtractionResult | undefined;
@@ -132,7 +144,7 @@ export async function extractMeeting(
       });
     } catch (error) {
       reason =
-        error instanceof OpError
+        error instanceof OpError || error instanceof AiUnavailable
           ? error.message
           : "Die KI-Auswertung ist fehlgeschlagen.";
     }
@@ -219,14 +231,21 @@ async function handToAgent(ctx: RunContext, meeting: Meeting, reason: string) {
     const title = meeting.restricted
       ? "Vertrauliches Meeting auswerten"
       : `Meeting auswerten: ${meeting.title}`;
-    const task = await createTask(ctx, {
-      title: Array.from(title).slice(0, 80).join(""),
-      body: `Lies das Meeting mit meeting.get (text: true) und reiche das Ergebnis mit meeting.submit ein. ID: ${meeting.id}`,
-      assignee: null,
-      weight: "easy",
-      confirmed: true,
-      status: "todo",
-    });
+    const task = await createTask(
+      ctx,
+      {
+        title: Array.from(title).slice(0, 80).join(""),
+        body: `Lies das Meeting mit meeting.get (text: true) und reiche das Ergebnis mit meeting.submit ein. ID: ${meeting.id}`,
+        assignee: null,
+        weight: "easy",
+        confirmed: true,
+        status: "todo",
+      },
+      // Like the AI core's hand-over (ai/handoff.ts): confirmed by the server,
+      // so it is open for any agent, but the work goes to meeting.submit as
+      // proposals, never as one draft per item.
+      meeting.sourceId ? { id: meeting.sourceId, draft: false } : undefined,
+    );
     fields.meta = { ...meeting.meta, agentTask: task.num, agentReason: reason };
   } else fields.meta = { ...meeting.meta, agentReason: reason };
   await ctx.audit.update("meeting", meeting, fields);
@@ -244,7 +263,7 @@ export function realDate(value: string | null | undefined) {
 
 /**
  * Turns an extraction into proposals. Nothing here becomes real: a task, a
- * comment on an existing task or a decision on the timeline exists only after
+ * comment on an existing task or a decision in the Verlauf exists only after
  * a person accepts it (meeting.accept). Every proposal keeps a stable key (its
  * quote, or the task it updates), so a re-run never brings back what was
  * accepted or discarded, and a reworded title is the same proposal.
@@ -538,11 +557,11 @@ export async function decideProposals(
   rows: (typeof s.meetingProposal.$inferSelect)[],
   accept: boolean,
 ) {
-  const ai = await zackAi(ctx.db, ctx.audit);
+  const ai = await ensureAiActor(ctx.db, ctx.audit);
   const day = shortDate(meeting.startedAt);
   const name = Array.from(meeting.title).slice(0, 80).join("");
   const done: { id: string; kind: string; task: number | null }[] = [];
-  const decisions: string[] = [];
+  const decisions: (typeof s.meetingProposal.$inferSelect)[] = [];
   const touched = new Set<string>(
     Array.isArray(meeting.meta.touched)
       ? (meeting.meta.touched as string[])
@@ -611,7 +630,7 @@ export async function decideProposals(
         num = task.num;
       }
     }
-    if (accept && row.kind === "decision") decisions.push(row.payload.title);
+    if (accept && row.kind === "decision") decisions.push(row);
     await ctx.audit.update("meeting_proposal", row, {
       state: accept ? "accepted" : "discarded",
       payload,
@@ -625,43 +644,57 @@ export async function decideProposals(
   if (decisions.length || touched.size)
     current = await ctx.audit.update("meeting", meeting, {
       summary: {
-        decisions: [...(meeting.summary?.decisions ?? []), ...decisions].slice(
-          -5,
-        ),
+        decisions: [
+          ...(meeting.summary?.decisions ?? []),
+          ...decisions.map((row) => row.payload.title),
+        ].slice(-5),
         open: meeting.summary?.open ?? [],
       },
       meta: { ...meeting.meta, touched: [...touched] },
     });
-  if (decisions.length) await publishDecisions(ctx, current, ai.id);
+  await fileDecisions(ctx, current, decisions);
   await settleCards(ctx, current, accept);
   return done;
 }
 
-/** Accepted decisions go on the project timeline, once per meeting; restricted meetings stay off it. */
-async function publishDecisions(
+/**
+ * Accepted decisions go into the project page's Verlauf (the wiki's memory,
+ * like doc.remember), one entry each with the quote they rest on. A
+ * restricted meeting, a meeting without a project and a project without a
+ * page keep them on the meeting entry only.
+ */
+async function fileDecisions(
   ctx: RunContext,
   meeting: Meeting,
-  authorId: string,
+  rows: (typeof s.meetingProposal.$inferSelect)[],
 ) {
-  if (meeting.restricted || !meeting.sourceId) return;
-  const values = {
-    title: Array.from(meeting.title).slice(0, 100).join(""),
-    body: (meeting.summary?.decisions ?? []).join(" · ").slice(0, 300) || null,
-  };
-  const [entry] = await ctx.db
-    .select()
-    .from(s.timelineEntry)
-    .where(eq(s.timelineEntry.sourceId, meeting.sourceId));
-  if (entry) await ctx.audit.update("timeline", entry, values);
-  else
-    await ctx.audit.insert("timeline", {
-      ...values,
-      kind: "meeting",
-      level: 2,
-      projectId: meeting.projectId,
-      sourceId: meeting.sourceId,
+  if (!rows.length || meeting.restricted || !meeting.projectId) return;
+  const [page] = await ctx.db
+    .select({ id: s.doc.id })
+    .from(s.doc)
+    .where(
+      and(
+        eq(s.doc.projectId, meeting.projectId),
+        isNull(s.doc.archivedAt),
+        eq(s.doc.draft, false),
+      ),
+    )
+    .orderBy(
+      sql`case when ${s.doc.kind} = 'entity' then 0 else 1 end`,
+      desc(s.doc.updatedAt),
+    )
+    .limit(1);
+  if (!page) return;
+  for (const row of rows)
+    await ctx.audit.insert("doc_entry", {
+      docId: page.id,
       at: meeting.startedAt,
-      actorId: authorId,
+      kind: "decision",
+      text: row.payload.title,
+      source: `meeting:${meeting.startedAt.slice(0, 10)}`,
+      sourceRef: meeting.id,
+      quote: Array.from(row.payload.evidence).slice(0, 500).join("") || null,
+      actorId: ctx.actor.id,
     });
 }
 

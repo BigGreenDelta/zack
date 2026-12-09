@@ -1,0 +1,775 @@
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { type Call, runKey } from "../../cli/src/keys.ts";
+import { zackProvider } from "../src/code/zack.ts";
+import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
+import {
+  type Actor,
+  callOp,
+  EventBus,
+  type OpContext,
+  provisionActor,
+  schema,
+} from "../src/index.ts";
+import { personalName } from "../src/ops/key-bundles.ts";
+
+/** Every way a fetch without a usable grant explains itself. */
+const noGrant =
+  /No grant|still waits|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
+
+let database: Awaited<ReturnType<typeof createTestDb>>;
+let owner: Actor, member: Actor, agent: Actor;
+let dir: string;
+let now = new Date();
+const trace: unknown[] = [];
+const pushes: string[] = [];
+const jobs: Promise<void>[] = [];
+const bus = new EventBus();
+bus.subscribe((event) => trace.push(event));
+function client(actor: Actor): Call {
+  const ctx = (): OpContext => ({
+    db: database.db,
+    actor,
+    via: "api",
+    now,
+    bus,
+    background: (job) => jobs.push(job),
+    push: {
+      publicKey: "demo",
+      origin: "https://broker.example.test",
+      async send(_, payload) {
+        pushes.push(payload);
+        return 201;
+      },
+    },
+  });
+  return (name, input) => {
+    trace.push(name);
+    const result = callOp(ctx(), name, input);
+    result.then(
+      (data) => {
+        if (!["key.fetch", "key.reveal"].includes(name)) trace.push(data);
+      },
+      (error) => trace.push(String(error)),
+    );
+    return result;
+  };
+}
+beforeAll(async () => {
+  database = await createTestDb();
+  dir = await mkdtemp(join(process.cwd(), ".keys-demo-"));
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
+  const [a, b] = await database.db
+    .insert(schema.user)
+    .values(
+      ["keeper", "reader"].map((id) => ({
+        id,
+        name: id,
+        email: `${id}@example.test`,
+      })),
+    )
+    .returning();
+  owner = await provisionActor(database.db, a);
+  member = await provisionActor(database.db, b);
+  await expect(client(owner)("key.list", {})).rejects.toMatchObject({
+    code: "area_disabled",
+  });
+  await enableTestAreas(database.db);
+  await client(member)("agent.create", { handle: "reader-agent" });
+  [agent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "reader-agent"));
+  await client(owner)("push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/demo-keys",
+    p256dh: "a".repeat(87),
+    auth: "b".repeat(22),
+    device: "demo",
+  });
+}, 30000);
+afterAll(async () => {
+  await Promise.all(jobs);
+  await database?.close();
+  if (dir) await rm(dir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+async function captureDatabase() {
+  const tables = await database.db.execute<{ tablename: string }>(
+    sql`select tablename from pg_tables where schemaname='public'`,
+  );
+  for (const { tablename } of tables.rows)
+    trace.push(
+      (
+        await database.db.execute(
+          sql`select * from ${sql.identifier(tablename)}`,
+        )
+      ).rows,
+    );
+}
+it("withdraws a replaced public key until a workspace owner verifies the new fingerprint", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(agent);
+  const ssh = () =>
+    `ssh-ed25519 ${Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), randomBytes(32)]).toString("base64")}`;
+  const first = ssh(),
+    second = ssh();
+  await expect(
+    m("key.ssh-register", { publicKey: "-----BEGIN PRIVATE KEY-----" }),
+  ).rejects.toThrow("Private keys");
+  await expect(b("key.ssh-register", { publicKey: first })).rejects.toThrow(
+    "person",
+  );
+  const pending = await m("key.ssh-register", {
+    publicKey: `${first} ignored comment`,
+  });
+  expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([]);
+  await a("request.answer", { id: pending.requestId, verdict: "yes" });
+  expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([
+    first,
+  ]);
+  await m("key.ssh-register", { publicKey: second });
+  expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([]);
+});
+
+it("keeps agent consent personal, sends only necessary owner cards and injects precisely the accepted names", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(agent);
+  const canary = `sk-demo-${randomBytes(24).toString("hex")}`;
+  const names = [
+    "SPEECH_KEY",
+    "INDEX_KEY",
+    "BUILD_KEY",
+    "PAY_KEY",
+    "LEDGER_KEY",
+  ];
+  const values = names.map((_, i) => canary + i);
+  await a("key.create", {
+    bundle: "staging",
+    purpose: "Staging languages",
+    variables: names.slice(0, 3),
+    aliases: { sprache: "SPEECH_KEY" },
+    lowRisk: true,
+  });
+  await a("key.create", {
+    bundle: "finance",
+    purpose: "Test payments",
+    variables: names.slice(3),
+    alwaysAsk: true,
+  });
+  await a("key.import", {
+    entries: names.map((name, i) => ({ name, credential: values[i] })),
+  });
+  await a("key.group", { name: "Entwicklung", members: [member.handle] });
+  await a("key.grant", { bundle: "staging", group: "Entwicklung" });
+  await a("key.grant", { bundle: "finance", role: "member" });
+  const ask = (names: string[]) =>
+    b("key.request", {
+      names,
+      reason: "Test fake_payment_provider",
+      minutes: 5,
+    });
+  async function cards(batch: string) {
+    return (await database.db.select().from(schema.request)).filter(
+      (r) => r.approval?.review?.batch === batch,
+    );
+  }
+  const stdout = vi
+    .spyOn(process.stdout, "write")
+    .mockImplementation(() => true);
+  const stderr = vi
+    .spyOn(process.stderr, "write")
+    .mockImplementation(() => true);
+  const logs = [
+    vi.spyOn(console, "log"),
+    vi.spyOn(console, "error"),
+    vi.spyOn(console, "warn"),
+  ];
+  try {
+    const basic = await ask(["sprache"]);
+    const [first] = await cards(basic.id);
+    expect(first.ownerId).toBe(member.id);
+    expect(
+      (
+        await database.db.query.inboxItem.findFirst({
+          where: eq(schema.inboxItem.requestId, first.id),
+        })
+      )?.actorId,
+    ).toBe(member.id);
+    await expect(
+      a("request.answer", { id: first.id, verdict: "yes" }),
+    ).rejects.toThrow("addressed");
+    await expect(b("key.fetch", { names: ["sprache"] })).rejects.toThrow(
+      noGrant,
+    );
+    await m("request.answer", { id: first.id, verdict: "yes" });
+    expect(await cards(basic.id)).toHaveLength(1);
+    const local = join(dir, "one");
+    await runKey(b, ["sprache"], [], local);
+    expect((await stat(local)).mode & 0o777).toBe(0o600);
+    expect(digest(await readFile(local, "utf8"))).toBe(digest(values[0]));
+    const sensitive = await ask(["PAY_KEY"]);
+    const [personal] = await cards(sensitive.id);
+    expect(JSON.stringify(personal.approval)).toContain(
+      `Geht danach an @${owner.handle}`,
+    );
+    expect(await cards(sensitive.id)).toHaveLength(1);
+    await m("request.answer", { id: personal.id, verdict: "yes" });
+    const forwarded = (await cards(sensitive.id)).find(
+      (c) => c.ownerId === owner.id,
+    );
+    if (!forwarded) throw new Error("Missing forwarded card.");
+    await a("request.answer", { id: forwarded.id, verdict: "no" });
+    expect((await b("key.status", { id: sensitive.id })).refused).toEqual([
+      "PAY_KEY",
+    ]);
+    expect((await m("key.status", { id: sensitive.id })).summary).toContain(
+      "Refused: PAY_KEY.",
+    );
+    const mixed = await ask(names);
+    const [all] = await cards(mixed.id);
+    expect(all.approval?.review?.keys).toHaveLength(5);
+    await m("request.answer", {
+      id: all.id,
+      verdict: "yes",
+      approvedKeys: names.filter((n) => n !== "LEDGER_KEY"),
+    });
+    const ownerPart = (await cards(mixed.id)).find(
+      (c) => c.ownerId === owner.id,
+    );
+    if (!ownerPart) throw new Error("Missing owner card.");
+    expect(ownerPart.approval?.review?.keys).toEqual(["PAY_KEY"]);
+    await a("request.answer", { id: ownerPart.id, verdict: "yes" });
+    const summary = await b("key.status", { id: mixed.id });
+    expect(summary.approved.sort()).toEqual(names.slice(0, 4).sort());
+    expect(summary.refused).toEqual(["LEDGER_KEY"]);
+    const cmd = [
+      process.execPath,
+      "-e",
+      "const h=require('node:crypto').createHash('sha256'); for(const n of process.argv.slice(2)) h.update(process.env[n]); console.log(process.env.SPEECH_KEY); process.exit(!process.env.LEDGER_KEY&&h.digest('hex')===process.argv[1]?0:1)",
+      digest(values.slice(0, 4).join("")),
+      ...names.slice(0, 4),
+    ];
+    expect(await runKey(b, names.slice(0, 4), cmd)).toBe(0);
+    expect(
+      stdout.mock.calls.map(([chunk]) => chunk.toString()).join(""),
+    ).toContain("[hidden]");
+    await a("key.set", { name: "SPEECH_KEY", credential: `${canary}\0` });
+    await expect(runKey(b, ["sprache"], cmd)).rejects.toThrow(
+      /^A value contains a NUL byte/,
+    );
+    await a("key.set", { name: "SPEECH_KEY", credential: values[0] });
+    await expect(b("key.fetch", { names: ["LEDGER_KEY"] })).rejects.toThrow(
+      noGrant,
+    );
+    await expect(
+      b("key.reveal", { name: "SPEECH_KEY", intent: "reveal" }),
+    ).rejects.toThrow("person");
+    expect(
+      (await m("key.reveal", { name: "SPEECH_KEY", intent: "copy" })).value,
+    ).toBe(values[0]);
+    const ctx: OpContext = { actor: agent, via: "mcp", db: database.db, now };
+    trace.push(
+      await callOp(ctx, "key.fetch", { names: ["SPEECH_KEY"] }),
+      await callOp(ctx, "key.reveal", { name: "SPEECH_KEY", intent: "copy" }),
+    );
+    const provider = zackProvider(
+      agent.id,
+      async () => ({ ...ctx, via: "api" }),
+      false,
+    );
+    const fetchMethod = provider.methods.find((i) => i.name === "key.fetch");
+    if (!fetchMethod) throw new Error("Missing Code Mode method.");
+    trace.push(
+      await fetchMethod.invoke(
+        { names: ["SPEECH_KEY"] },
+        {
+          signal: new AbortController().signal,
+          expiresAt: performance.now() + 10000,
+        },
+      ),
+    );
+    const used = summary.items.find((i) => i.bundle === "finance");
+    if (!used) throw new Error("Missing grant for finance.");
+    expect((await a("key.end", { id: used.id })).rotate).toEqual(["PAY_KEY"]);
+    await expect(b("key.fetch", { names: ["PAY_KEY"] })).rejects.toThrow(
+      noGrant,
+    );
+    now = new Date(+now + 6 * 60000);
+    await a("sweep", {});
+    await expect(b("key.fetch", { names: ["SPEECH_KEY"] })).rejects.toThrow(
+      noGrant,
+    );
+    await expect(
+      b("key.rule", { bundle: "staging", maxMinutes: 5 }),
+    ).rejects.toThrow("people");
+    await m("key.rule", { bundle: "staging", maxMinutes: 5 });
+    const automatic = await ask(["sprache"]);
+    expect(automatic.approved).toEqual(["SPEECH_KEY"]);
+    expect(await cards(automatic.id)).toHaveLength(0);
+    expect(
+      (await a("key.leases", { bundle: "staging" })).some(
+        (r) => r.lease.automatic,
+      ),
+    ).toBe(true);
+    await b("key.fetch", { names: ["sprache"] });
+    await a("key.grant", { bundle: "staging", person: member.handle });
+    await a("key.grant", { bundle: "staging", role: "member" });
+    const direct = await a("key.revoke", {
+      bundle: "staging",
+      person: member.handle,
+    });
+    expect(direct.remainingAccess).toEqual([
+      { person: member.handle, via: ["role member", "group Entwicklung"] },
+    ]);
+    const role = await a("key.revoke", { bundle: "staging", role: "member" });
+    expect(role.remainingAccess).toContainEqual({
+      person: member.handle,
+      via: ["group Entwicklung"],
+    });
+    expect(
+      (
+        await a("key.revoke", { bundle: "staging", group: "Entwicklung" })
+      ).rotate.sort(),
+    ).toEqual(names.slice(0, 3).sort());
+    await expect(b("key.fetch", { names: ["sprache"] })).rejects.toThrow(
+      noGrant,
+    );
+    await a("key.list", {});
+    await a("key.get", { name: "sprache" });
+    await a("key.versions", { name: "SPEECH_KEY" });
+    await a("history.list", {});
+    await a("prime", {});
+    await a("search", { query: canary });
+    await a("inbox.list", {});
+    const exported = await a("time.export", {
+      kind: "detailed",
+      format: "csv",
+      from: "2026-01-01",
+      to: "2026-01-02",
+    });
+    const csv = await database.db.query.file.findFirst({
+      where: eq(schema.file.id, exported.fileId),
+    });
+    trace.push(csv?.data?.toString("utf8"));
+    await Promise.all(jobs);
+    await captureDatabase();
+    expect(pushes.length).toBeGreaterThan(0);
+    expect(
+      JSON.stringify([
+        trace,
+        pushes,
+        stdout.mock.calls.map(([chunk]) => chunk.toString()),
+        stderr.mock.calls.map(([chunk]) => chunk.toString()),
+        logs.map((s) => s.mock.calls),
+      ]),
+    ).not.toContain(canary);
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+    for (const spy of logs) spy.mockRestore();
+  }
+}, 30000);
+
+it("binds encrypted versions to their workspace and name, rewraps without rewriting data and erases retained versions", async () => {
+  const a = client(owner),
+    b = client(agent);
+  for (const name of [
+    "PERL5OPT",
+    "RUBYOPT",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "GLIBC_TUNABLES",
+    "GCONV_PATH",
+    "PROMPT_COMMAND",
+    "NPM_CONFIG_PREFIX",
+  ]) {
+    await expect(
+      a("key.set", { name, credential: "fixture" }),
+    ).rejects.toMatchObject({ code: "validation" });
+  }
+  const legacy = await database.db
+    .insert(schema.keyBundle)
+    .values({
+      name: "legacy-tools",
+      ownerId: owner.id,
+      purpose: "Old project",
+      machines: [],
+      variables: ["RUBYOPT"],
+    })
+    .returning();
+  await database.db.insert(schema.keyVersion).values({
+    bundleId: legacy[0].id,
+    name: "RUBYOPT",
+    version: 1,
+    ciphertext: "fixture",
+    wrapped: "fixture",
+  });
+  expect(await a("key.erase", { name: "RUBYOPT" })).toEqual({
+    erased: "RUBYOPT",
+    versions: 1,
+  });
+  const k = "ROTATION_KEY";
+  const value = `unit-${randomBytes(24).toString("hex")}`;
+  await b("key.set", { name: "NEW_AGENT_KEY", credential: "fixture-only" });
+  await expect(
+    b("key.set", { name: "NEW_AGENT_KEY", credential: "different" }),
+  ).rejects.toThrow("new keys");
+  for (let i = 1; i <= 4; i++)
+    await a("key.set", { name: k, credential: value + i });
+  expect((await a("key.versions", { name: k })).map((v) => v.version)).toEqual([
+    4, 3, 2,
+  ]);
+  await a("key.restore", { name: k, version: 2 });
+  const current = await database.db.query.keyVersion.findFirst({
+    where: eq(schema.keyVersion.version, 5),
+  });
+  if (!current) throw new Error("Missing test version");
+  const old = process.env.ZACK_REQUEST_SECRET_KEY;
+  if (!old) throw new Error("Missing test wrapping key.");
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", old);
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", "bad");
+  await expect(a("key.rewrap", {})).rejects.toThrow(
+    "ZACK_PREVIOUS_REQUEST_SECRET_KEY",
+  );
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", old);
+  expect((await a("key.rewrap", {})).rewrapped).toBeGreaterThan(2);
+  vi.stubEnv("ZACK_PREVIOUS_REQUEST_SECRET_KEY", "");
+  const fresh = await database.db.query.keyVersion.findFirst({
+    where: eq(schema.keyVersion.id, current.id),
+  });
+  expect(fresh?.ciphertext).toBe(current.ciphertext);
+  expect(fresh?.wrapped).not.toBe(current.wrapped);
+  expect((await a("key.reveal", { name: k, intent: "reveal" })).value).toBe(
+    `${value}2`,
+  );
+  const space = (await database.db.select().from(schema.keyWorkspace))[0];
+  await database.db
+    .update(schema.keyWorkspace)
+    .set({ identity: crypto.randomUUID() });
+  await expect(a("key.reveal", { name: k, intent: "reveal" })).rejects.toThrow(
+    "authenticate",
+  );
+  await database.db
+    .update(schema.keyWorkspace)
+    .set({ identity: space.identity });
+  await database.db
+    .update(schema.keyVersion)
+    .set({ version: 10 })
+    .where(eq(schema.keyVersion.id, current.id));
+  await expect(a("key.reveal", { name: k, intent: "reveal" })).rejects.toThrow(
+    "authenticate",
+  );
+  const archived = (await a("key.get", { name: k })).bundle;
+  await a("key.archive", { bundle: archived });
+  expect((await a("key.erase", { name: k, bundle: archived })).versions).toBe(
+    3,
+  );
+  expect(
+    await database.db.query.keyVersion.findFirst({
+      where: eq(schema.keyVersion.name, k),
+    }),
+  ).toBeUndefined();
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", "bad");
+  await expect(a("key.list", {})).rejects.toThrow("32 random bytes");
+  vi.stubEnv("ZACK_REQUEST_SECRET_KEY", old);
+});
+
+it("counts denied private attempts across calls and rolls back a partially invalid import", async () => {
+  const b = client(agent),
+    a = client(owner);
+  now = new Date(+now + 3600000);
+  await a("key.create", {
+    bundle: "rollback",
+    purpose: "Import verification",
+    variables: ["UNSAVED_KEY"],
+  });
+  await expect(
+    a("key.import", {
+      entries: [
+        { name: "UNSAVED_KEY", credential: "demo-unsaved" },
+        { name: "NEW_AGENT_KEY", credential: "demo-denied" },
+      ],
+    }),
+  ).rejects.toThrow("archived");
+  expect(
+    await database.db.query.keyVersion.findFirst({
+      where: eq(schema.keyVersion.name, "UNSAVED_KEY"),
+    }),
+  ).toBeUndefined();
+  for (let i = 0; i < 30; i++)
+    await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
+      noGrant,
+    );
+  await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
+    "Too many",
+  );
+  now = new Date(+now + 61000);
+  await expect(b("key.fetch", { names: ["MISSING_KEY"] })).rejects.toThrow(
+    noGrant,
+  );
+});
+
+it("vouches once when the agent's person owns one part and limits a second owner to their own part", async () => {
+  now = new Date(+now + 3600000);
+  const m = client(member),
+    b = client(agent);
+  const [user] = await database.db
+    .insert(schema.user)
+    .values({ id: "third", name: "third", email: "third@example.test" })
+    .returning();
+  const third = await provisionActor(database.db, user),
+    t = client(third);
+  await m("key.create", {
+    bundle: "personal-service",
+    purpose: "Personal builds",
+    variables: ["PERSONAL_SERVICE"],
+  });
+  await t("key.create", {
+    bundle: "shared-service",
+    purpose: "Shared builds",
+    variables: ["SHARED_SERVICE"],
+  });
+  await m("key.set", { name: "PERSONAL_SERVICE", credential: "demo-personal" });
+  await t("key.set", { name: "SHARED_SERVICE", credential: "demo-shared" });
+  const order = await b("key.request", {
+    names: ["PERSONAL_SERVICE", "SHARED_SERVICE"],
+    reason: "Build",
+    minutes: 1,
+    machine: "bench",
+  });
+  await expect(t("key.status", { id: order.id })).rejects.toThrow(
+    "unavailable",
+  );
+  const first = order.items[0].reviewId;
+  if (!first) throw new Error("Missing first card");
+  await m("request.answer", { id: first, verdict: "yes" });
+  const part = await t("key.status", { id: order.id });
+  expect(part.items.map((i) => i.requested)).toEqual([["SHARED_SERVICE"]]);
+  const second = part.items[0].reviewId;
+  if (!second) throw new Error("Missing second card");
+  await t("request.answer", { id: second, verdict: "yes" });
+  await expect(
+    b("key.fetch", { names: ["SHARED_SERVICE"], machine: "another" }),
+  ).rejects.toThrow(noGrant);
+  const received = await b("key.fetch", {
+    names: ["SHARED_SERVICE", "PERSONAL_SERVICE"],
+    machine: "bench",
+  });
+  expect(Object.keys(received.values ?? {}).sort()).toEqual([
+    "PERSONAL_SERVICE",
+    "SHARED_SERVICE",
+  ]);
+  const cards = (await database.db.select().from(schema.request)).filter(
+    (r) => r.approval?.review?.batch === order.id,
+  );
+  expect(cards.map((r) => r.ownerId).sort()).toEqual(
+    [member.id, third.id].sort(),
+  );
+  await t("key.update", {
+    bundle: "shared-service",
+    purpose: "Restricted builds",
+  });
+  await expect(
+    b("key.fetch", { names: ["SHARED_SERVICE"], machine: "bench" }),
+  ).rejects.toThrow(noGrant);
+});
+
+it("shows a key screen its access and grants, keeps names unique and personal bundles private", async () => {
+  now = new Date(+now + 3600000);
+  const [user] = await database.db
+    .insert(schema.user)
+    .values({ id: "fourth", name: "fourth", email: "fourth@example.test" })
+    .returning();
+  const fourth = await provisionActor(database.db, user);
+  const a = client(fourth),
+    m = client(member),
+    b = client(agent);
+  await m("key.create", {
+    bundle: "screen-tools",
+    purpose: "Screen tests",
+    variables: ["SCREEN_KEY"],
+  });
+  await m("key.set", { name: "SCREEN_KEY", credential: "demo-screen-value" });
+  await a("key.set", { name: "OWNER_ONLY_KEY", credential: "demo-owner-only" });
+  await expect(
+    m("key.set", {
+      name: "SCREEN_KEY",
+      bundle: "personal",
+      credential: "demo-duplicate",
+    }),
+  ).rejects.toThrow("already exists in bundle screen-tools");
+  // History is as private as the bundle: on every channel (feed, CLI, MCP
+  // and the changes prime reports) another person's own keys stay unnamed.
+  const mine = personalName(fourth.id);
+  for (const view of [
+    await m("history.list", { limit: 100 }),
+    await m("history.list", { entity: "key_bundle", limit: 100 }),
+    await m("history.list", { entity: "key_version", limit: 100 }),
+  ]) {
+    expect(JSON.stringify(view)).not.toContain("OWNER_ONLY_KEY");
+    expect(JSON.stringify(view)).not.toContain(mine);
+  }
+  expect(JSON.stringify(await m("prime", { since: "last" }))).not.toContain(
+    "OWNER_ONLY_KEY",
+  );
+  const own = await a("history.list", { limit: 100 });
+  expect(
+    own.find((e) => e.keys?.names.includes("OWNER_ONLY_KEY")),
+  ).toBeTruthy();
+  const seen = await m("key.overview", {});
+  const names = seen.bundles.flatMap((x) => x.keys.map((k) => k.name));
+  expect(names).toContain("SCREEN_KEY");
+  expect(names).not.toContain("OWNER_ONLY_KEY");
+  expect(JSON.stringify(seen)).not.toContain("demo-");
+  await expect(
+    b("key.request", { name: "OWNER_ONLY_KEY", reason: "Peek", minutes: 1 }),
+  ).rejects.toThrow("Unknown key name OWNER_ONLY_KEY");
+
+  const refused = await b("key.request", {
+    name: "SCREEN_KEY",
+    reason: "Screen test",
+    minutes: 5,
+  });
+  const card = refused.items[0].reviewId;
+  if (!card) throw new Error("Missing card");
+  await m("request.answer", {
+    id: card,
+    verdict: "no",
+    reply: "Use the staging key",
+  });
+  expect(JSON.stringify(await b("key.status", { id: refused.id }))).toContain(
+    "Use the staging key",
+  );
+  await expect(b("key.fetch", { names: ["SCREEN_KEY"] })).rejects.toThrow(
+    "with this note: Use the staging key",
+  );
+
+  const order = await b("key.request", {
+    name: "SCREEN_KEY",
+    reason: "Screen test",
+    minutes: 5,
+  });
+  const approve = order.items[0].reviewId;
+  if (!approve) throw new Error("Missing card");
+  await m("request.answer", { id: approve, verdict: "yes" });
+  const live = (await m("key.overview", {})).bundles.find(
+    (x) => x.name === "screen-tools",
+  );
+  expect(live?.grants.map((g) => g.names)).toEqual([["SCREEN_KEY"]]);
+  expect(live?.grants[0].until).toBeTruthy();
+
+  const history = await m("history.list", { entity: "key_lease" });
+  const entry = history.find((e) => e.keys && e.undoable === false);
+  expect(entry?.keys?.names).toContain("SCREEN_KEY");
+  if (!entry) throw new Error("Missing key history");
+  await expect(m("history.revert", { id: entry.id })).rejects.toThrow(
+    "cannot be undone",
+  );
+
+  await m("key.create", {
+    bundle: "screen-moved",
+    purpose: "Moved screen tests",
+    variables: ["SCREEN_SPARE"],
+  });
+  await m("key.move", { name: "SCREEN_KEY", to: "screen-moved" });
+  await expect(b("key.fetch", { names: ["SCREEN_KEY"] })).rejects.toThrow(
+    noGrant,
+  );
+  const moved = await m("key.overview", {});
+  expect(
+    moved.bundles
+      .find((x) => x.name === "screen-moved")
+      ?.keys.map((k) => k.name),
+  ).toContain("SCREEN_KEY");
+  expect(
+    await m("key.reveal", { name: "SCREEN_KEY", intent: "reveal" }),
+  ).toMatchObject({ value: "demo-screen-value" });
+});
+
+it("tells the approving person what was fetched and lets an agent withdraw a pending key request", async () => {
+  now = new Date(+now + 3600000);
+  const a = client(owner),
+    m = client(member),
+    b = client(agent);
+  await a("key.create", {
+    bundle: "role-tools",
+    purpose: "Role tests",
+    variables: ["ROLE_KEY", "ROLE_SPARE"],
+  });
+  await a("key.set", { name: "ROLE_KEY", credential: "demo-role-value" });
+  await a("key.set", { name: "ROLE_SPARE", credential: "demo-role-spare" });
+  // The member may use the bundle through a role, so no owner step follows.
+  await a("key.grant", { bundle: "role-tools", role: "member" });
+  const rows = (who: Call) =>
+    who("inbox.list", { includeAllKinds: true, cleared: true });
+  const inbox = async (who: Call, requestId: string | null | undefined) =>
+    (await rows(who)).find((row) => row.requestId === requestId);
+  const roleOf = async (who: Call, match: string) =>
+    (await rows(who)).find((row) => JSON.stringify(row).includes(match))?.role;
+
+  const used = await b("key.request", {
+    name: "ROLE_KEY",
+    reason: "Role test",
+    minutes: 5,
+  });
+  const card = used.items[0].reviewId;
+  if (!card) throw new Error("Missing card");
+  expect((await inbox(m, card))?.role).toBe("blocker");
+  await m("request.answer", { id: card, verdict: "yes" });
+  expect((await inbox(m, card))?.role).toBe("record");
+  await b("key.fetch", { names: ["ROLE_KEY"] });
+  now = new Date(+now + 6 * 60000);
+  await a("sweep", {});
+  // The approver learns what the agent fetched, not only the bundle owner;
+  // an ended grant is a record, not a card that waits.
+  expect(await roleOf(m, "ROLE_KEY beendet")).toBe("record");
+  expect(await roleOf(a, "ROLE_KEY beendet")).toBe("record");
+  const note = (await rows(m)).find((row) => row.kind === "key_ended");
+  expect(note?.card).toBe(`key_ended:${note?.id}`);
+  expect(JSON.stringify(note)).not.toContain("demo-role-value");
+  // Each note is its recipient's. Reading it is an event of its own: the
+  // member's history shows it, the owner's does not, nor the other way round.
+  if (!note) throw new Error("Missing note");
+  await m("inbox.clear", { id: note.id, action: "read" });
+  const history = async (who: Call) =>
+    JSON.stringify(await who("history.list", { limit: 100 }));
+  expect(await history(m)).toContain("deines Agenten");
+  expect(await history(a)).not.toContain("deines Agenten");
+  expect(await history(m)).not.toContain("(Agent von");
+
+  const pending = await b("key.request", {
+    names: ["ROLE_KEY", "ROLE_SPARE"],
+    reason: "Second role test",
+    minutes: 5,
+  });
+  const open = pending.items[0].reviewId;
+  if (!open) throw new Error("Missing card");
+  expect((await inbox(m, open))?.role).toBe("blocker");
+  const withdrawn = await b("request.stop", {
+    id: pending.id,
+    reason: "The tests run without keys now",
+  });
+  expect(withdrawn.id).toBe(open);
+  expect((await inbox(m, open))?.role).toBe("record");
+  await expect(
+    m("request.answer", { id: open, verdict: "yes" }),
+  ).rejects.toThrow("withdrawn");
+  await expect(b("key.fetch", { names: ["ROLE_KEY"] })).rejects.toThrow(
+    noGrant,
+  );
+  const after = await b("key.status", { id: pending.id });
+  expect(after.approved).toEqual([]);
+  expect(after.pending).toEqual([]);
+  expect(after.summary).toContain("Withdrawn: ROLE_KEY, ROLE_SPARE.");
+  await expect(
+    b("request.stop", { id: pending.id, reason: "Again" }),
+  ).rejects.toThrow("withdrawn");
+});

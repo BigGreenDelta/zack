@@ -55,7 +55,7 @@ pub fn team(state: &State, look: Look) -> El {
             .min_h(0.0)
             .child(header("Team", Some(lede), Some(browser_button())))
             .child(scroller("team-grid").gap(14.0)
-                .children(super::task_detail::run_section(state, state.active_runs.as_ref(), true))
+                .children(state.area_on("runner").then(|| super::task_detail::run_section(state, state.active_runs.as_ref(), true)).flatten())
                 .child(row().w_full().px(8.0).gap(16.0).items_start().child(left).child(right))),
     )
 }
@@ -132,7 +132,8 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
                     .child(label(format!("{open} offen"), META_STRONG, text_1()))
                     .child(label(format!("· {backlog} im Backlog"), META, text_2())),
             )),
-    );
+    )
+    .children(super::time::person_timer(state, &person.handle));
     let group = |title: &str, color: Color, list: Vec<&Task>, limit: usize, card: El| -> El {
         if list.is_empty() {
             return card;

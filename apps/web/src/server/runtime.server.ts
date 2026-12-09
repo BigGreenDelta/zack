@@ -6,12 +6,15 @@ import {
   createDb,
   EventBus,
   meetingTick,
+  registerMailer,
   resumeSources,
   schema,
   sendWorkNotices,
+  settleStale,
 } from "@zack/core";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { webMailer } from "./mail.server";
 import { workNotifier } from "./runner-delivery.server";
 import { slackConfig } from "./slack/config";
 import { scanSlack } from "./slack/worker";
@@ -25,6 +28,7 @@ function createRuntime() {
   const connection = createDb(url);
   const { db } = connection;
   const bus = new EventBus();
+  registerMailer(webMailer());
   const candidates = [
     fileURLToPath(new URL("./migrations/", import.meta.url)),
     fileURLToPath(new URL("../migrations/", import.meta.url)),
@@ -40,6 +44,10 @@ function createRuntime() {
   let slackTimer: ReturnType<typeof setInterval> | undefined;
   const ready = connection.migrate(folder).then(() => {
     const resume = () => {
+      // Reservations a crashed process left open stay booked (unknown outcome).
+      void settleStale(db).catch(() =>
+        console.error("Could not settle open AI reservations."),
+      );
       void resumeSources({ db, bus }).catch(() =>
         console.error("Could not resume Zack source extraction."),
       );

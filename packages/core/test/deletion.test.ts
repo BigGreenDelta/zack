@@ -178,7 +178,12 @@ it("protects invoiced time, cascades dependencies, leaves other projects alone, 
     billable: true,
     description: "Billed",
   });
-  await op("time.invoice", { ids: [entry.id], ref: "INVOICE-DELETE" });
+  const { revision } = await op("time.invoice_draft", { ids: [entry.id] });
+  await op("time.invoice", {
+    ids: [entry.id],
+    ref: "INVOICE-DELETE",
+    revision,
+  });
   const input = { slug: "cascade", content: "delete" as const };
   await expect(op("project.delete", input)).rejects.toMatchObject({
     code: "conflict",
@@ -276,7 +281,7 @@ it("hard-deletes an unused invite and restores it, while revoking a former membe
     weight: "big",
     title: "Pending approval",
   });
-  await op("task.status", { id: review.num, status: "done" });
+  await op("task.status", { id: review.num, status: "review" });
   expect(await op("inbox.list", { includeAllKinds: true })).toContainEqual(
     expect.objectContaining({ kind: "approval", task: review.num }),
   );
@@ -407,6 +412,7 @@ it("protects client detachment, supports undo, and forbids project and client de
   await op("request.answer", { id: approval.id, verdict: "yes" });
   const otherDraft = await callOp(ctx(agent), "task.create", {
     title: draft.title,
+    allowDuplicate: true,
   });
   for (const input of [
     { id: otherDraft.num },

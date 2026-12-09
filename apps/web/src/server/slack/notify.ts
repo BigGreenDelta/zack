@@ -1,12 +1,23 @@
-import { type Actor, canSeeRequestTask, invokeOp, schema } from "@zack/core";
+import {
+  type Actor,
+  canSeeRequestTask,
+  inboxRoleSql,
+  invokeOp,
+  isAreaOn,
+  requestArea,
+  schema,
+  taskIsRecord,
+} from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
-import { eq, sql } from "drizzle-orm";
+import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
 import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime } from "./conversation";
 import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
-import { once, postOnce } from "./outbox";
+import { once, postOnce, RetryLater } from "./outbox";
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
 const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
@@ -15,8 +26,24 @@ const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
   timeZone: tz(),
 });
 
+const queuedCreator = alias(schema.actor, "queued_creator");
+const queuedAssignee = alias(schema.actor, "queued_assignee");
+
 /** Queues one DM job per new inbox item or resolved blocker; the job id dedupes. */
 export async function scanNotifications(runtime: Runtime) {
+  // An agent's own record waits for nobody, so it is never queued.
+  const records = runtime.db
+    .select({ id: schema.inboxItem.id })
+    .from(schema.inboxItem)
+    .innerJoin(schema.task, eq(schema.task.id, schema.inboxItem.taskId))
+    .innerJoin(queuedCreator, eq(queuedCreator.id, schema.task.creatorId))
+    .leftJoin(queuedAssignee, eq(queuedAssignee.id, schema.task.assigneeId))
+    .where(
+      and(
+        isNull(schema.inboxItem.clearedAt),
+        sql`${inboxRoleSql(schema.inboxItem, schema.task, queuedCreator, queuedAssignee)} = 'record'`,
+      ),
+    );
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
     select case
@@ -30,6 +57,7 @@ export async function scanNotifications(runtime: Runtime) {
     where i.cleared_at is null
       and i.created_at > now() - interval '2 hours'
       and a.kind = 'human' and a.disabled_at is null
+      and i.id not in (${records})
     on conflict do nothing`);
   await runtime.db.execute(sql`
     insert into ${schema.slackJob} (id, payload)
@@ -72,6 +100,7 @@ export async function runNotify(
   let lines: string[] = [];
   let buttons: Button[] = [];
   let options: string[] = [];
+  let multiple: string[] | undefined;
   let itemId: string | undefined;
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
@@ -127,6 +156,7 @@ export async function runNotify(
         .where(eq(schema.request.id, item.requestId));
       if (
         !row ||
+        row.stoppedAt ||
         row.answeredAt ||
         ((row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now())
       )
@@ -143,6 +173,8 @@ export async function runNotify(
         ))
       )
         return true;
+      const area = requestArea(row);
+      if (area && !(await isAreaOn(db, area))) throw new RetryLater(30);
       requestId = row.id;
       const [author, target] = await Promise.all([
         actorById(runtime, row.requesterId),
@@ -176,14 +208,15 @@ export async function runNotify(
           escapeSlack(row.approval.payload.target),
         ];
       } else if (row.action) options = ["Erledigt"];
-      else if (row.handoff && target) {
+      else if (row.handoff && target?.kind === "agent") {
         handoffDecisions = ["once", "deny"];
         const labels = {
           once: "Einmal erlauben",
           deny: "Ablehnen",
         };
         options = handoffDecisions.map((decision) => labels[decision]);
-      } else options = q.options;
+      } else if (q.multiple) multiple = q.options;
+      else options = q.options;
     } else {
       [task] = item.taskId
         ? await db
@@ -263,6 +296,8 @@ export async function runNotify(
           ];
           break;
         case "draft":
+          // An agent's own record waits for nobody: listed in Zack, not sent.
+          if (await taskIsRecord(db, task)) return true;
           lines = [`*Entwurf*${from}: ${ref}`];
           buttons = [
             {
@@ -310,7 +345,8 @@ export async function runNotify(
         case "answer":
           if (task.answer || !task.options?.length) return true;
           lines = [`*Frage an dich*${from}: ${ref}`];
-          options = task.options.slice(0, 4);
+          if (task.multiple) multiple = task.options;
+          else options = task.options.slice(0, 4);
           break;
         case "expiry":
           lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
@@ -379,6 +415,17 @@ export async function runNotify(
         ).id,
       );
     const group = crypto.randomUUID();
+    if (multiple) {
+      const action = await createAction(db, {
+        kind: "inbox",
+        actorId: recipient.id,
+        op: requestId ? "request.answer" : "task.answer",
+        input: { id: requestId ?? task?.num },
+        label: "Auswahl gesendet",
+        meta: { ...meta, group, options: multiple },
+      });
+      actions.push(action.id);
+    }
     for (const [index, option] of options.entries())
       actions.push(
         (
@@ -424,6 +471,27 @@ export async function runNotify(
       type: "section",
       text: { type: "mrkdwn", text: lines.join("\n") },
     });
+    if (multiple)
+      blocks.push({
+        type: "actions",
+        block_id: `act:${state.group}`,
+        elements: [
+          {
+            type: "checkboxes",
+            action_id: "zack:choices",
+            options: multiple.map((value) => ({
+              text: { type: "plain_text", text: value.slice(0, 75) },
+              value,
+            })),
+          },
+          {
+            type: "button",
+            action_id: "zack:submit-choices",
+            text: { type: "plain_text", text: "Auswahl senden" },
+            value: ids[0],
+          },
+        ],
+      });
     if (options.length)
       blocks.push({
         type: "actions",
@@ -487,8 +555,22 @@ type TaskCard = {
   priority: string;
   blocker?: string | null;
 };
-type InboxCard = { kind: string; task: number | null; title: string | null };
+type InboxCard = {
+  kind: string;
+  task: number | null;
+  title: string | null;
+  requestId: string | null;
+  from?: string | null;
+  card: string;
+  role: "blocker" | "record";
+};
 const inboxLabel: Record<string, string> = {
+  request: "Frage",
+  time_submitted: "Stundenzettel",
+  experiment_due: "Experiment",
+  idea_revisit: "Idee",
+  idea_draft: "Idee",
+  idea_suggestion: "Vorschlag",
   assigned: "neu",
   draft: "Entwurf",
   expiry: "läuft ab",
@@ -496,9 +578,10 @@ const inboxLabel: Record<string, string> = {
   approval: "Freigabe",
   suggestion: "Vorschlag",
   mention: "erwähnt",
+  memory_digest: "Wiki",
 };
 
-async function today(runtime: Runtime, actor: Actor) {
+export async function today(runtime: Runtime, actor: Actor) {
   const ctx = {
     ...runtime,
     actor,
@@ -512,15 +595,15 @@ async function today(runtime: Runtime, actor: Actor) {
       statuses: ["doing", "todo"],
       limit: 15,
     }) as Promise<TaskCard[]>,
+    // The same listing as the web Inbox, so the digest counts its pile.
     invokeOp(ctx, "inbox.list", {
-      limit: 50,
       includeAllKinds: true,
     }) as Promise<InboxCard[]>,
   ]);
   return { tasks, inbox };
 }
 
-function todayBlocks(
+export function todayBlocks(
   config: SlackConfig,
   { tasks, inbox }: Awaited<ReturnType<typeof today>>,
 ) {
@@ -538,7 +621,8 @@ function todayBlocks(
         : "*Heute*\nNichts auf deiner Liste.",
     },
   });
-  const waiting = inbox.filter((item) => item.task);
+  // The cards in the person's pile (inbox-cards.ts), one line each.
+  const waiting = waitingCards(inbox);
   blocks.push({
     type: "section",
     text: {
@@ -546,10 +630,19 @@ function todayBlocks(
       text: waiting.length
         ? `*Wartet auf dich (${waiting.length})*\n${waiting
             .slice(0, 8)
-            .map(
-              (item) =>
-                `• ${inboxLabel[item.kind] ?? item.kind}: ${mrkdwnTask(config, { num: item.task as number, title: item.title ?? "" })}`,
-            )
+            .map(({ rows }) => {
+              const [item] = rows;
+              // A burst of drafts is one line for the whole batch.
+              if (isBurstCard(item.card))
+                return `• ${rows.length} Entwürfe von @${item.from}: <${config.appUrl}/inbox|im Posteingang durchsehen>`;
+              const label = inboxLabel[item.kind] ?? item.kind;
+              const title = escapeSlack(item.title ?? label);
+              if (item.task != null)
+                return `• ${label}: ${mrkdwnTask(config, { num: item.task, title: item.title ?? "" })}`;
+              if (item.requestId)
+                return `• ${label}: <${config.appUrl}/inbox?r=${item.requestId}|${title}>`;
+              return `• ${label}: <${config.appUrl}/inbox|${title}>`;
+            })
             .join("\n")}`
         : "*Posteingang*\nLeer.",
     },
@@ -572,7 +665,7 @@ export async function runDigest(
   const data = await today(runtime, actor);
   await postOnce(runtime.db, client, job.id, {
     channel,
-    text: `Heute ${data.tasks.length} Aufgaben, ${data.inbox.length} im Posteingang.`,
+    text: `Heute ${data.tasks.length} Aufgaben, ${waitingCards(data.inbox).length} im Posteingang.`,
     blocks: [
       ...todayBlocks(config, data),
       {

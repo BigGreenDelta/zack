@@ -10,6 +10,28 @@ import { ArtifactFrame } from "./artifact";
 import { blockKind } from "./extensions";
 import { type MermaidResult, renderMermaid } from "./mermaid";
 
+/** Languages offered in the picker; any other fence language is kept. */
+const languages = [
+  "bash",
+  "css",
+  "diff",
+  "go",
+  "html",
+  "java",
+  "js",
+  "json",
+  "jsx",
+  "md",
+  "php",
+  "py",
+  "rust",
+  "sql",
+  "swift",
+  "ts",
+  "tsx",
+  "yaml",
+];
+
 /** Text that stops changing for `delay` ms. */
 function useSettled(value: string, delay: number) {
   const [settled, setSettled] = useState(value);
@@ -91,6 +113,7 @@ function Mermaid({ source, onEdit }: { source: string; onEdit: () => void }) {
 export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
   const kind = blockKind(node.attrs.language);
   const [showSource, setShowSource] = useState(false);
+  const [copied, setCopied] = useState(false);
   const inside = useEditorState({
     editor,
     selector: ({ editor: current }) => {
@@ -108,8 +131,63 @@ export function CodeBlockView({ node, editor, getPos }: NodeViewProps) {
 
   if (kind === "code")
     return (
-      <NodeViewWrapper as="pre" className="wiki-code">
-        <NodeViewContent<"code"> as="code" />
+      <NodeViewWrapper className="wiki-code-block group/code relative">
+        <div
+          contentEditable={false}
+          className="absolute top-1.5 right-1.5 z-[1] flex items-center gap-1 opacity-0 transition-opacity duration-150 select-none group-hover/code:opacity-100 group-focus-within/code:opacity-100 pointer-coarse:opacity-100"
+        >
+          <select
+            aria-label="Sprache"
+            value={node.attrs.language ?? ""}
+            disabled={!editor.isEditable}
+            onChange={(event) => {
+              const pos = getPos();
+              if (typeof pos !== "number") return;
+              editor
+                .chain()
+                .command(({ tr }) => {
+                  tr.setNodeMarkup(pos, undefined, {
+                    ...node.attrs,
+                    language: event.target.value || null,
+                  });
+                  return true;
+                })
+                .run();
+            }}
+            className="select-capsule h-7 text-[12px]"
+          >
+            <option value="">Ohne Sprache</option>
+            {languages.map((language) => (
+              <option key={language} value={language}>
+                {language}
+              </option>
+            ))}
+            {node.attrs.language &&
+              !languages.includes(node.attrs.language) && (
+                <option value={node.attrs.language}>
+                  {node.attrs.language}
+                </option>
+              )}
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard.writeText(node.textContent).then(
+                () => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1400);
+                },
+                () => {},
+              );
+            }}
+            className="press h-7 rounded-full bg-fill-2 px-2.5 text-[12px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
+          >
+            {copied ? "Kopiert" : "Kopieren"}
+          </button>
+        </div>
+        <pre className="wiki-code">
+          <NodeViewContent<"code"> as="code" />
+        </pre>
       </NodeViewWrapper>
     );
 

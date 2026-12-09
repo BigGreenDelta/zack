@@ -5,7 +5,7 @@ import { errorText, opKey, opWithEvents } from "../lib/api";
 import { completeTick } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
-import { type Status, type TaskCard, taskId } from "./model";
+import { dueLabel, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
 type TaskRef = Pick<TaskCard, "num" | "title"> &
@@ -16,7 +16,10 @@ type UndoEntry = {
   /** The ops of one action, in the order they ran; undone newest first. */
   events: string[];
   toastId?: string | number;
+  /** Who made it: a caller that must undo exactly its own write (`tagged`). */
+  tag?: object;
 };
+let activeTag: object | undefined;
 /** Most recent undoable action last. Shared by every list, the panel and `Z`. */
 const undoStack: UndoEntry[] = [];
 
@@ -72,7 +75,7 @@ export function useTaskActions() {
       void client.invalidateQueries({ queryKey: opKey("comment.list") });
     };
 
-    const undoEntry = async (entry: UndoEntry) => {
+    const undoEntry = async (entry: UndoEntry): Promise<boolean> => {
       const index = undoStack.indexOf(entry);
       if (index >= 0) undoStack.splice(index, 1);
       if (entry.toastId !== undefined) toast.dismiss(entry.toastId);
@@ -80,8 +83,10 @@ export function useTaskActions() {
         for (const id of [...entry.events].reverse())
           await mutateAsync({ name: "history.revert", input: { id } });
         toast("Rückgängig gemacht.");
+        return true;
       } catch (error) {
         toast.error(errorText(error));
+        return false;
       } finally {
         refresh(entry.num);
       }
@@ -96,6 +101,8 @@ export function useTaskActions() {
       inline,
       chain = [],
     }) => {
+      // Read before the first await: the caller's tag, if it set one.
+      const tag = activeTag;
       await client.cancelQueries({ queryKey: opKey("task.list") });
       const restore =
         patch && task
@@ -118,7 +125,7 @@ export function useTaskActions() {
         throw error;
       } finally {
         if (undoLabel && events.length) {
-          const entry: UndoEntry = { num: task?.num, events };
+          const entry: UndoEntry = { num: task?.num, events, tag };
           undoStack.push(entry);
           // A later step failed: the earlier writes stand and can be undone.
           entry.toastId = undoToast(
@@ -135,31 +142,112 @@ export function useTaskActions() {
       const timer = client.getQueryData<
         import("@zack/core").OpOutput<"time.status">
       >(opKey("time.status", {}))?.entry;
-      const next =
-        status === "done" && task.weight === "big" ? "review" : status;
+      // A person's status change is final; only agents' big work waits for review.
       return quiet(
         run({
           task,
           name: "task.status",
           input: { id: task.num, status },
-          patch: { status: next },
+          patch: { status },
           undoLabel:
-            next === "review"
-              ? "Zur Freigabe geschickt"
-              : next === "done" && timer?.task?.num === task.num
-                ? `${label} · Timer gestoppt`
-                : label,
+            status === "done" && timer?.task?.num === task.num
+              ? `${label} · Timer gestoppt`
+              : label,
         }),
       );
     };
 
     return {
       run,
+      /** Runs `start` so that every write it starts carries `tag`. */
+      tagged: <T>(tag: object, start: () => T): T => {
+        activeTag = tag;
+        try {
+          return start();
+        } finally {
+          activeTag = undefined;
+        }
+      },
+      /** Undoes exactly the writes made under `tag`; false when nothing was undone. */
+      undoTag: async (tag: object) => {
+        const entries = undoStack.filter((entry) => entry.tag === tag);
+        let all = entries.length > 0;
+        for (const entry of entries.toReversed())
+          all = (await undoEntry(entry)) && all;
+        return all;
+      },
       setStatus,
       complete: (task: TaskRef) => {
         completeTick();
+        if (task.status === "review") {
+          return quiet(
+            run({
+              task,
+              name: "task.approve",
+              input: { id: task.num },
+              patch: { status: "done" },
+              undoLabel:
+                client.getQueryData<
+                  import("@zack/core").OpOutput<"time.status">
+                >(opKey("time.status", {}))?.entry?.task?.num === task.num
+                  ? "Freigegeben · Timer gestoppt"
+                  : "Freigegeben",
+            }),
+          );
+        }
         return setStatus(task, "done", "Erledigt");
       },
+      plan: (task: TaskRef, on: string | null) =>
+        quiet(
+          run({
+            task,
+            name: "todo.plan",
+            input: { id: task.num, on },
+            patch: {
+              plannedOn: on,
+              status: on
+                ? task.status === "doing"
+                  ? "doing"
+                  : "todo"
+                : "backlog",
+              ...(on ? { expiresAt: null } : {}),
+            },
+            undoLabel: on
+              ? `Eingeplant für ${dueLabel(on)}`
+              : "Tagesplanung entfernt",
+          }),
+        ),
+      extend: (
+        task: TaskRef & { dueOn?: string | null; expiresAt?: string | null },
+      ) => {
+        if (task.dueOn) return Promise.resolve();
+        const nextExpiry = new Date(
+          Math.max(Date.now(), Date.parse(task.expiresAt ?? "") || 0) +
+            7 * 86_400_000,
+        ).toISOString();
+        return quiet(
+          run({
+            task,
+            name: "task.extend",
+            input: { id: task.num },
+            patch: { expiresAt: nextExpiry },
+            undoLabel: "7 Tage behalten",
+          }),
+        );
+      },
+      // One click, no reason needed; a reason given becomes a comment.
+      restore: (
+        task: TaskRef,
+        reason = "",
+        status: "todo" | "backlog" = "backlog",
+      ) =>
+        run({
+          task,
+          name: "task.restore",
+          input: { id: task.num, ...(reason ? { reason } : {}), status },
+          patch: { status },
+          undoLabel: "Zurückgeholt",
+        }),
       claim: (task: TaskRef) =>
         quiet(
           run({
@@ -262,13 +350,17 @@ export function useTaskActions() {
             undoLabel: "Blocker aufgehoben",
           }),
         ),
-      answer: (task: TaskRef, answer: string) =>
+      answer: (task: TaskRef, answer: string | string[]) =>
         quiet(
           run({
             task,
             name: "task.answer",
-            input: { id: task.num, answer },
-            patch: { answer },
+            input: Array.isArray(answer)
+              ? { id: task.num, selections: answer }
+              : { id: task.num, answer },
+            patch: {
+              answer: Array.isArray(answer) ? answer.join(" · ") : answer,
+            },
             undoLabel: "Beantwortet",
           }),
         ),

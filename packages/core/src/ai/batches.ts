@@ -8,8 +8,16 @@ import {
 const chunkSize = 60_000;
 const overlap = 1_500;
 
+/**
+ * Comparable form of a quote or source. A delimiter the model saw escaped
+ * (`wrap` writes "‹/data>") counts as the original "</data>".
+ */
 export function normalizeEvidence(text: string) {
-  return text.toLowerCase().replace(/\s+/gu, " ").trim();
+  return text
+    .replace(/‹(\s*\/?\s*data\b)/giu, "<$1")
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 export function hasEvidence(normalizedSource: string, quote?: string) {

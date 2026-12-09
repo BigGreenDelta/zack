@@ -81,18 +81,6 @@ function DecisionForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (decision === "geparkt" || decision === "verworfen") {
-      if (!learning.trim()) {
-        setError(
-          "Halte kurz fest, was wir gelernt haben oder wiederverwenden können.",
-        );
-        return;
-      }
-      if (decision === "geparkt" && !revisitTrigger.trim()) {
-        setError("Nenne einen konkreten Auslöser („Wieder ansehen, wenn …“).");
-        return;
-      }
-    }
     setBusy(true);
     try {
       if (decision === "bauen") {
@@ -140,9 +128,11 @@ function DecisionForm({
           decision,
           reason,
           failedAssumption: failedAssumption.trim() || undefined,
-          learning: learning.trim(),
+          learning: learning.trim() || undefined,
           revisitTrigger:
-            decision === "geparkt" ? revisitTrigger.trim() : undefined,
+            decision === "geparkt"
+              ? revisitTrigger.trim() || undefined
+              : undefined,
           revisitOn:
             decision === "geparkt" && revisitOn ? revisitOn : undefined,
         },
@@ -305,7 +295,7 @@ function DecisionForm({
               htmlFor="decision-learning"
               className="text-eyebrow font-medium text-text-3"
             >
-              Was haben wir gelernt / was lässt sich wiederverwenden? *
+              Was haben wir gelernt / was lässt sich wiederverwenden? (optional)
             </label>
             <Textarea
               id="decision-learning"
@@ -323,7 +313,7 @@ function DecisionForm({
                   htmlFor="decision-revisit-trigger"
                   className="text-eyebrow font-medium text-text-3"
                 >
-                  Wieder ansehen, wenn … *
+                  Wieder ansehen, wenn … (optional)
                 </label>
                 <Input
                   id="decision-revisit-trigger"

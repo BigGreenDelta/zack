@@ -8,8 +8,12 @@ import {
   sql,
 } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
+import { addressAgentChanges } from "./agent-signals.ts";
+
+import { readAreas } from "./areas.ts";
 import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
+import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
 import { eventAudience } from "./meetings/visibility.ts";
@@ -39,6 +43,7 @@ export class EventBus {
 
 const tables = {
   actor: s.actor,
+  workspace_area: s.workspaceArea,
   removed_login: s.removedLogin,
   api_token: s.apiToken,
   project: s.project,
@@ -48,6 +53,7 @@ const tables = {
   task_link: s.taskLink,
   doc: s.doc,
   doc_version: s.docVersion,
+  doc_pin: s.docPin,
   timeline: s.timelineEntry,
   source: s.source,
   file: s.file,
@@ -58,6 +64,11 @@ const tables = {
   time_settings: s.timeSettings,
   time_entry: s.timeEntry,
   time_week: s.timeWeek,
+  time_preference: s.timePreference,
+  time_runaway_alert: s.timeRunawayAlert,
+  time_favourite: s.timeFavourite,
+  time_absence: s.timeAbsence,
+  time_suggestion_dismissal: s.timeSuggestionDismissal,
   idea: s.idea,
   assumption: s.assumption,
   experiment: s.experiment,
@@ -75,6 +86,16 @@ const tables = {
   portfolio_suggestion: s.portfolioSuggestion,
   routine: s.routine,
   routine_run: s.routineRun,
+  doc_entry: s.docEntry,
+  doc_link: s.docLink,
+  doc_suggestion: s.docSuggestion,
+  memory_settings: s.memorySettings,
+  memory_digest: s.memoryDigest,
+  memory_import: s.memoryImport,
+  memory_upkeep_run: s.memoryUpkeepRun,
+  agent_connection: s.agentConnection,
+  workspace_setting: s.workspaceSetting,
+  ai_tier: s.aiTier,
   request: s.request,
   request_secret: s.requestSecret,
   meeting: s.meeting,
@@ -83,6 +104,13 @@ const tables = {
   calendar_event: s.calendarEvent,
   meeting_setting: s.meetingSetting,
   meeting_proposal: s.meetingProposal,
+  key_access: s.keyAccess,
+  key_version: s.keyVersion,
+  key_group: s.keyGroup,
+  key_bundle: s.keyBundle,
+  key_lease: s.keyLease,
+  ssh_registration: s.sshRegistration,
+  invitation: s.invitation,
 };
 export type Entity = keyof typeof tables;
 type Insert<E extends Entity> = InferInsertModel<(typeof tables)[E]>;
@@ -91,7 +119,7 @@ type Identifiable = AnyPgTable & { id: AnyPgColumn };
 
 const revertibleFields = {
   task: new Set(["title", "body", "priority", "tags"]),
-  doc: new Set(["title", "bodyMd"]),
+  doc: new Set(["title", "standMd", "agentNotes", "bodyMd"]),
   idea: new Set([
     "title",
     "summary",
@@ -104,12 +132,21 @@ const revertibleFields = {
     "tags",
   ]),
 };
-const bookkeepingFields = new Set(["updatedAt", "updatedBy"]);
+const bookkeepingFields = new Set(["updatedAt", "updatedBy", "lastActivityAt"]);
 
 function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (!row) return null;
+  if (entity === "ssh_registration") {
+    const { publicKey: _key, ...rest } = row;
+    return rest;
+  }
   if (entity === "api_token") {
     const { lastUsedAt: _lastUsedAt, ...rest } = row;
+    return rest;
+  }
+  if (entity === "project") {
+    // Activity time moves after each op and on every later write; reverts ignore it.
+    const { lastActivityAt: _lastActivityAt, ...rest } = row;
     return rest;
   }
   if (entity === "push_subscription") return { id: row.id };
@@ -122,6 +159,10 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     } = row;
     return rest;
   }
+  if (entity === "key_version") {
+    const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;
+    return metadata;
+  }
   if (entity === "request_secret") {
     const { sealed: _sealed, ...rest } = row;
     return rest;
@@ -131,6 +172,11 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
     const { secret, ...rest } = row;
     return { ...rest, secret: secret ? "[versiegelt]" : null };
   }
+  // A restored invitation must not revive its link: send it again instead.
+  if (entity === "invitation") {
+    const { tokenHash: _tokenHash, ...rest } = row;
+    return rest;
+  }
   if (entity === "file") {
     const { data: _data, ...rest } = row;
     return rest;
@@ -138,8 +184,43 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   return row;
 }
 
+const activityEntities = new Set<string>([
+  "project",
+  "task",
+  "comment",
+  "timeline",
+  "time_entry",
+  "source",
+  "doc",
+  "doc_entry",
+  "doc_suggestion",
+]);
+
 export class Audit {
   private changes: s.Change[] = [];
+  /** Rows this operation touched that can belong to a project, for project activity. */
+  readonly touched = {
+    projects: new Set<string>(),
+    tasks: new Set<string>(),
+    docs: new Set<string>(),
+    /** Projects this operation put to sleep, such as reverting a wake. */
+    slept: new Set<string>(),
+  };
+  private areas?: ReturnType<typeof readAreas>;
+
+  private guard(
+    entity: Entity,
+    before: s.Snapshot | null,
+    after: s.Snapshot | null,
+  ) {
+    return requireRecordChange(
+      this.db,
+      () => (this.areas ??= readAreas(this.db)),
+      entity,
+      before,
+      after,
+    );
+  }
   readonly events: LiveEvent[] = [];
   readonly eventIds: string[] = [];
 
@@ -160,10 +241,18 @@ export class Audit {
     values: Insert<E>,
   ): Promise<Row<E>> {
     const table: AnyPgTable = tables[entity];
+    const assignment =
+      entity === "task" && "assigneeId" in values && values.assigneeId
+        ? {
+            assignedBy:
+              "creatorId" in values ? values.creatorId : this.identity.actorId,
+          }
+        : {};
     const [row] = await this.db
       .insert(table)
-      .values({ createdAt: this.identity.at, ...values })
+      .values({ createdAt: this.identity.at, ...values, ...assignment })
       .returning();
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
     return row as Row<E>;
   }
@@ -175,11 +264,23 @@ export class Audit {
     irreversible = false,
   ): Promise<Row<E>> {
     const table: Identifiable = tables[entity];
+    const assignment =
+      entity === "task" &&
+      "assigneeId" in values &&
+      values.assigneeId !== undefined &&
+      "assigneeId" in before &&
+      values.assigneeId !== before.assigneeId
+        ? {
+            assignedBy: values.assigneeId ? this.identity.actorId : null,
+            assignmentTakenAt: null,
+          }
+        : {};
     const [after] = await this.db
       .update(table)
-      .set(values)
+      .set({ ...values, ...assignment })
       .where(eq(table.id, String(before.id)))
       .returning();
+    await this.guard(entity, before, after);
     this.remember(entity, before, after, irreversible);
     return after as Row<E>;
   }
@@ -190,6 +291,7 @@ export class Audit {
     irreversible = false,
   ) {
     const table: Identifiable = tables[entity];
+    await this.guard(entity, before, null);
     await this.db.delete(table).where(eq(table.id, String(before.id)));
     if (irreversible) {
       this.changes.push({
@@ -217,6 +319,18 @@ export class Audit {
     after: s.Snapshot | null,
     irreversible = false,
   ) {
+    const row = after ?? before;
+    if (row && activityEntities.has(entity)) {
+      if (entity === "project") {
+        this.touched.projects.add(String(row.id));
+        if (after?.dormantAt && !before?.dormantAt)
+          this.touched.slept.add(String(row.id));
+      } else if (typeof row.projectId === "string")
+        this.touched.projects.add(row.projectId);
+      else if (typeof row.taskId === "string")
+        this.touched.tasks.add(row.taskId);
+      else if (typeof row.docId === "string") this.touched.docs.add(row.docId);
+    }
     this.changes.push({
       entity,
       id: String((after ?? before)?.id),
@@ -252,6 +366,7 @@ export class Audit {
         revertsId,
       })
       .returning();
+    await addressAgentChanges(this.db, record);
     this.eventIds.push(record.id);
     if (record.entity !== "idea_round_vote") {
       const wake = [
@@ -311,7 +426,30 @@ export class Audit {
 
   async reverse(change: s.Change, actorKind: Row<"actor">["kind"]) {
     const { entity, id } = change;
+    if (
+      entity === "request" &&
+      !change.before?.stoppedAt &&
+      change.after?.stoppedAt &&
+      !change.after.answeredAt
+    )
+      conflict("This request was withdrawn. Create a new request if needed.");
     if (change.irreversible) return;
+    await this.guard(entity, change.after, change.before);
+    if (
+      entity === "key_version" ||
+      entity === "key_access" ||
+      entity === "key_group" ||
+      entity === "key_bundle" ||
+      entity === "key_lease" ||
+      entity === "ssh_registration" ||
+      (entity === "request" &&
+        [change.before, change.after].some((row) =>
+          Boolean(
+            (row?.approval as { resource?: string } | undefined)?.resource,
+          ),
+        ))
+    )
+      conflict("Manage key access through key operations.");
     if (
       entity === "request" &&
       change.after?.consumedAt &&
@@ -401,6 +539,28 @@ export class Audit {
           taskId: null,
           skipped: "reverted",
         });
+      } else if (entity === "doc_version") {
+        // Versions are history; undoing the change they record keeps them.
+      } else if (entity === "doc_entry") {
+        await this.update("doc_entry", current as Row<"doc_entry">, {
+          reviewState: "reverted",
+        });
+      } else if (entity === "doc_suggestion") {
+        if (!actual?.resolvedAt)
+          await this.update(
+            "doc_suggestion",
+            current as Row<"doc_suggestion">,
+            {
+              resolvedAt: this.identity.at,
+              resolution: "reverted",
+            },
+          );
+      } else if (entity === "doc") {
+        // A page is archived, never deleted: its history and links stay.
+        if (!actual?.archivedAt)
+          await this.update("doc", current as Row<"doc">, {
+            archivedAt: this.identity.at,
+          });
       } else {
         await assertNoDependents(this.db, entity, id);
         await this.db.delete(table).where(eq(table.id, id));
@@ -409,6 +569,7 @@ export class Audit {
       return;
     }
     const [row] = await this.db.insert(table).values(before).returning(columns);
+    await this.guard(entity, null, row);
     this.remember(entity, null, row);
   }
 }
@@ -515,17 +676,21 @@ function sameSnapshot(left: unknown, right: unknown): boolean {
   );
 }
 
-export function publicSnapshot(value: s.Snapshot | null, money = false) {
+export function publicSnapshot(
+  value: s.Snapshot | null,
+  money = false,
+  entity?: string,
+) {
   if (!value) return null;
-  const {
-    tokenHash: _tokenHash,
-    text: _sourceText,
-    email: _emailBlock,
-    ...data
-  } = value;
+  const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
+  const data =
+    !entity || entity === "source"
+      ? (({ text: _sourceText, ...clean }) => clean)(rest)
+      : rest;
   if (money) return data;
   const {
     hourlyRateCents: _hourly,
+    budgetCents: _budgetCents,
     rateCents: _rate,
     costRateCents: _cost,
     defaultRateCents: _default,
@@ -534,6 +699,11 @@ export function publicSnapshot(value: s.Snapshot | null, money = false) {
     importRateCents: _importRate,
     importCostRateCents: _importCost,
     invoiceAmountCents: _invoiceAmount,
+    aiBudgetCents: _aiBudget,
+    aiTierModels: _aiPins,
+    aiNotices: _aiNotices,
+    aiProblem: _aiProblem,
+    aiProblemAt: _aiProblemAt,
     ...visible
   } = data;
   return visible;

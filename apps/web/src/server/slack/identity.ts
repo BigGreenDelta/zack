@@ -1,4 +1,4 @@
-import { type Actor, type Db, schema } from "@zack/core";
+import { type Actor, type Db, isAreaOn, schema } from "@zack/core";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { SlackApiError, type SlackClient, type SlackUser } from "./client";
 import type { SlackConfig } from "./config";
@@ -44,6 +44,7 @@ function usable(user: SlackUser, config: SlackConfig, team?: string) {
 }
 
 async function remember(db: Db, actor: Actor, slackUserId: string) {
+  if (!(await isAreaOn(db, "slack"))) return;
   // One Slack user per human and one human per Slack user.
   await db
     .delete(schema.slackMember)

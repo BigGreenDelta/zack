@@ -17,6 +17,7 @@ const roots = {
   "claude-code": ".claude/skills",
   codex: ".codex/skills",
   cursor: ".cursor/skills",
+  gemini: ".gemini/skills",
 };
 export const skillClients = Object.keys(roots) as (keyof typeof roots)[];
 const marker = ".zack-skill.json";
@@ -241,3 +242,13 @@ export async function changeSkills(
     }),
   );
 }
+
+export type SkillClient = keyof typeof roots;
+/**
+ * Installs or refreshes Zack's skill for the given clients from `url`. The one
+ * entry point for `zack connect`, `zack skills install` and local services.
+ */
+export const refreshSkills = (
+  url: string,
+  clients: readonly SkillClient[] = skillClients,
+) => changeSkills("install", url, clients);

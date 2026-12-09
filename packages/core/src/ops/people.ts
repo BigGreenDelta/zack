@@ -1,6 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { levelOf, requireAccess } from "../access.ts";
+import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
+import type { OpKind } from "../contract.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -63,6 +66,32 @@ export async function currentWriteActor(ctx: OpContext, db: Db) {
   return current;
 }
 
+/**
+ * The writer and its access, both read under the write lock: a disconnect or
+ * downgrade that committed while the request waited applies to this write.
+ */
+export async function currentWriter(
+  ctx: OpContext,
+  db: Db,
+  name: string,
+  kind: OpKind,
+  aboutItself = false,
+) {
+  const actor = await currentWriteActor(ctx, db);
+  if (!ctx.currentScopes) {
+    if (!aboutItself) requireAccess(ctx, name, kind);
+    return { actor, scopes: ctx.scopes };
+  }
+  const scopes = await ctx.currentScopes(db);
+  if (!scopes)
+    throw new OpError(
+      "unauthorized",
+      "This agent is not connected to Zack (disconnected, expired or not yet approved).",
+    );
+  if (!aboutItself) requireAccess({ ...ctx, scopes }, name, kind);
+  return { actor, scopes };
+}
+
 export async function actorForUser(db: Db, userId: string) {
   const [actor] = await db
     .select()
@@ -101,6 +130,11 @@ export async function provisionActor(
   db: Db,
   user: { id: string; email: string; name: string; emailVerified?: boolean },
   bus?: EventBus,
+  /**
+   * Whether the address may still sign in, asked under the write lock: an
+   * invitation withdrawn a moment ago must not create a person.
+   */
+  admit?: (tx: Db) => Promise<boolean>,
 ) {
   const existing = await actorForUser(db, user.id);
   if (existing && !existing.removedAt) return existing;
@@ -109,6 +143,8 @@ export async function provisionActor(
       forbidden("This person has been removed from the workspace.");
     const concurrent = await actorForUser(tx, user.id);
     if (concurrent) return { actor: concurrent, events: [] };
+    if (admit && !(await admit(tx)))
+      forbidden("This address may not sign in to the workspace.");
     const [invite] = await tx
       .select()
       .from(s.actor)
@@ -127,6 +163,7 @@ export async function provisionActor(
       .from(s.actor)
       .where(eq(s.actor.kind, "human"))
       .limit(1);
+    if (!first) await initializeAreas(tx);
     const handle = await availableHandle(
       user.email.split("@")[0],
       async (handle) =>
@@ -135,6 +172,13 @@ export async function provisionActor(
         })),
     );
     const now = new Date().toISOString();
+    // The person is in now; their invitation link has done its job, however
+    // they signed in.
+    if (invite)
+      await tx
+        .update(s.invitation)
+        .set({ tokenHash: null })
+        .where(eq(s.invitation.actorId, invite.id));
     const [actor] = invite
       ? await tx
           .update(s.actor)
@@ -221,11 +265,33 @@ const color = z
   .describe("Display color.");
 const me = defineOp({
   name: "me",
-  summary: "Show my authenticated actor.",
+  summary: "Show my actor and, as an agent, my access.",
   kind: "read",
   input: z.strictObject({}),
   async handler(ctx) {
-    return publicActor(ctx.actor, await isTimeOwner(ctx));
+    return {
+      ...publicActor(
+        ctx.actor,
+        (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx)),
+      ),
+      ...(ctx.scopes
+        ? {
+            connection: {
+              id: ctx.connectionId ?? null,
+              access: levelOf(ctx.scopes),
+              scopes: ctx.scopes,
+              capabilities: ctx.connectionId
+                ? ((
+                    await ctx.db
+                      .select({ capabilities: s.agentConnection.capabilities })
+                      .from(s.agentConnection)
+                      .where(eq(s.agentConnection.id, ctx.connectionId))
+                  )[0]?.capabilities ?? [])
+                : [],
+            },
+          }
+        : {}),
+    };
   },
 });
 const list = defineOp({
@@ -263,7 +329,7 @@ const list = defineOp({
       )
       .orderBy(s.actor.handle);
     const actors = await (limit === undefined ? rows : rows.limit(limit));
-    const money = await isTimeOwner(ctx);
+    const money = (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx));
     return actors.map((actor) => publicActor(actor, money));
   },
 });
@@ -303,7 +369,13 @@ const update = defineOp({
       values.hourlyRateCents !== undefined ||
       values.costRateCents !== undefined ||
       values.dailyCapacityMinutes !== undefined;
-    if (timeFields) await timeOwner(ctx);
+    const time = await isAreaOn(ctx.db, "time");
+    if (timeFields) {
+      if (!time) throw areaDisabled("time");
+      await timeOwner(ctx);
+    }
+    if (values.slackUserId !== undefined && !(await isAreaOn(ctx.db, "slack")))
+      throw areaDisabled("slack");
     const timeOnly =
       timeFields &&
       newHandle === undefined &&
@@ -333,7 +405,7 @@ const update = defineOp({
     });
     if (disabled && actor.kind === "agent")
       await rerouteUnavailableHandoffs(ctx, actor.id);
-    return publicActor(updated, await isTimeOwner(ctx));
+    return publicActor(updated, time && (await isTimeOwner(ctx)));
   },
 });
 const agent = defineOp({

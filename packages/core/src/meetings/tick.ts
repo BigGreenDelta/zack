@@ -1,4 +1,5 @@
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
+import { isAreaOn } from "../areas.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { Audit, Entity } from "../events.ts";
@@ -26,12 +27,16 @@ export async function meetingTick(env: MeetingEnv) {
       .limit(1);
     if (!connected) return;
     const now = env.now.getTime();
-    if (now - lastGoogle >= googleEvery) {
-      lastGoogle = now;
-      await syncGoogle(env);
+    // With the Meetings area off, nothing arrives and no briefing goes out;
+    // retention still purges old transcripts.
+    if (await isAreaOn(env.db, "meetings")) {
+      if (now - lastGoogle >= googleEvery) {
+        lastGoogle = now;
+        await syncGoogle(env);
+      }
+      await settleMeetings(env);
+      await sendBriefings(env);
     }
-    await settleMeetings(env);
-    await sendBriefings(env);
     if (now - lastPurge >= purgeEvery) {
       lastPurge = now;
       await purgeTranscripts(env);

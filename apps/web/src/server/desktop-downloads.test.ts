@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { desktopDownloadLabel } from "../lib/desktop-release";
 import {
   desktopInstaller,
   desktopRelease,
@@ -48,6 +49,78 @@ describe("desktop downloads", () => {
       `'https://downloads.example/releases/${mac.file}'`,
     );
     expect(script).toContain(`'${mac.sha256}' | /usr/bin/shasum`);
+  });
+
+  it("shows the product version separately from the updater version", async () => {
+    vi.stubEnv("ZACK_DOWNLOADS_URL", "https://downloads.example/releases");
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        ...manifest,
+        version: "0.1.42",
+        productVersion: "0.5.0",
+      }),
+    );
+    expect(
+      (await desktopRelease())?.platforms["macos-universal"]?.version,
+    ).toBe("0.5.0");
+  });
+
+  it("keeps the previous Mac download and only advertises builds published for a platform", async () => {
+    vi.stubEnv("ZACK_DOWNLOADS_URL", "https://downloads.example/releases");
+    const linux = {
+      ...mac,
+      file: "Zack-0.1.42-linux-x64.tar.gz",
+      version: "0.1.42",
+      productVersion: "0.5.0",
+      date: "2026-12-09T10:00:00Z",
+    };
+    const windows = { ...linux, file: "Zack-0.1.42-windows-x64.zip" };
+    const before = {
+      platforms: {
+        "macos-universal": {
+          ...mac,
+          version: manifest.version,
+          date: manifest.date,
+        },
+        "linux-x64": linux,
+        "windows-x64": windows,
+      },
+    };
+    const fetchManifest = vi.fn(async () => Response.json(before));
+    vi.stubGlobal("fetch", fetchManifest);
+
+    const linuxBuild = (await desktopRelease())?.platforms["linux-x64"];
+    expect(linuxBuild).toMatchObject({
+      version: "0.5.0",
+      date: linux.date,
+      url: `https://downloads.example/releases/${linux.file}`,
+    });
+    expect(desktopDownloadLabel(linuxBuild?.version)).toBe(
+      "Desktop-App herunterladen · 0.5.0",
+    );
+    const macBuild = (await desktopRelease())?.platforms["macos-universal"];
+    expect(desktopDownloadLabel(macBuild?.version)).toBe(
+      "Desktop-App herunterladen · 0.1.0",
+    );
+    expect(await (await desktopInstaller()).text()).toContain(mac.file);
+
+    const nextMac = {
+      ...linux,
+      file: "Zack-0.1.43-macos-universal.zip",
+      version: "0.1.43",
+    };
+    fetchManifest.mockImplementation(async () =>
+      Response.json({
+        platforms: { ...before.platforms, "macos-universal": nextMac },
+      }),
+    );
+    expect(
+      (await desktopRelease())?.platforms["macos-universal"]?.version,
+    ).toBe("0.5.0");
+    expect(await (await desktopInstaller()).text()).toContain(nextMac.file);
+    expect((await desktopRelease())?.platforms["linux-x64"]).toEqual(
+      linuxBuild,
+    );
   });
 
   it("uses the Windows archive and verifies it before installing Zack.exe", async () => {

@@ -12,6 +12,7 @@ import {
   type CodeProvider,
   type CodeResult,
   codeLimits,
+  codeTimeout,
 } from "./contract.ts";
 
 type Pending = {
@@ -21,6 +22,14 @@ type Pending = {
 };
 
 const engine = newQuickJSWASMModuleFromVariant(variant);
+
+// Script time is this thread's CPU time, in milliseconds. Time the process
+// spends waiting for a core on a busy machine is not the program's work and
+// must not end it; the wall-clock deadline still bounds the whole run.
+function scriptClock() {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+}
 
 export async function executeCode(
   source: string,
@@ -72,20 +81,23 @@ export async function executeCode(
     using runtime = wasm.newRuntime();
     runtime.setMemoryLimit(codeLimits.heap);
     runtime.setMaxStackSize(codeLimits.stack);
-    let slice = performance.now();
+    let slice = scriptClock();
     let cpu = 0;
     const runGuest = <T>(action: () => T) => {
-      slice = performance.now();
+      slice = scriptClock();
       try {
         return action();
       } finally {
-        cpu += performance.now() - slice;
+        cpu += scriptClock() - slice;
       }
     };
     runtime.setInterruptHandler(() => {
-      const now = performance.now();
-      if (now < deadline && cpu + now - slice < codeLimits.cpu) return false;
-      fail("limit", "Code execution timed out.");
+      if (
+        performance.now() < deadline &&
+        cpu + scriptClock() - slice < codeLimits.cpu
+      )
+        return false;
+      fail("limit", codeTimeout);
       return true;
     });
 
@@ -108,7 +120,7 @@ export async function executeCode(
     using bridge = vm.newFunction("call", (name, input) => {
       if (reply.error) return vm.undefined;
       if (++calls > codeLimits.calls) {
-        fail("limit", "Program exceeds 64 operation calls.");
+        fail("limit", `Program exceeds ${codeLimits.calls} operation calls.`);
         return vm.undefined;
       }
       const operation = vm.getString(name);
@@ -212,7 +224,7 @@ export async function executeCode(
     using result = evaluation.value;
     while (!reply.error) {
       if (performance.now() >= deadline || cpu >= codeLimits.cpu)
-        return fail("limit", "Code execution timed out.");
+        return fail("limit", codeTimeout);
       const jobs = runGuest(() => runtime.executePendingJobs());
       if (jobs.error) {
         jobs.error.dispose();
@@ -220,7 +232,7 @@ export async function executeCode(
       }
       if (reply.error) return reply;
       if (performance.now() >= deadline || cpu >= codeLimits.cpu)
-        return fail("limit", "Code execution timed out.");
+        return fail("limit", codeTimeout);
       const state = vm.getPromiseState(result);
       if (state.type === "rejected") {
         state.error.dispose();

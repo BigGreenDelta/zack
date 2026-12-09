@@ -20,6 +20,26 @@ export type AlleSearch = {
   prio?: Priority;
   status?: StatusFilter;
   tag?: string;
+  /** Made by a person, or noted by an agent. */
+  urheber?: Origin;
+  /** Only tasks with a blocker. */
+  blockiert?: true;
+  /** Order of the list; absent = by priority. */
+  ordnung?: Sort;
+};
+
+export type Origin = "mensch" | "agent";
+export type Sort = "prio" | "faellig" | "geaendert";
+export const origins: Origin[] = ["mensch", "agent"];
+export const sorts: Sort[] = ["prio", "faellig", "geaendert"];
+export const sortLabel: Record<Sort, string> = {
+  prio: "Wichtigkeit",
+  faellig: "Fälligkeit",
+  geaendert: "Zuletzt geändert",
+};
+export const originLabel: Record<Origin, string> = {
+  mensch: "Von Menschen",
+  agent: "Von Agents notiert",
 };
 
 /** Person filter value for "nobody assigned". */
@@ -28,7 +48,7 @@ export const NOBODY = "niemand";
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const weights: Weight[] = ["big", "hard", "easy"];
 const priorities: Priority[] = ["high", "mid", "low"];
-const statuses: StatusFilter[] = [...openStatuses, "done", "alle"];
+const statuses: StatusFilter[] = [...openStatuses, "done", "trash", "alle"];
 
 const pick = <T extends string>(value: unknown, allowed: readonly T[]) =>
   allowed.includes(value as T) ? (value as T) : undefined;
@@ -45,6 +65,10 @@ export function parseAlleSearch(search: Record<string, unknown>): AlleSearch {
     prio: pick(search.prio, priorities),
     status: pick(search.status, statuses),
     tag: text(search.tag, /^.{1,60}$/),
+    urheber: pick(search.urheber, origins),
+    blockiert:
+      search.blockiert === true || search.blockiert === "1" ? true : undefined,
+    ordnung: pick(search.ordnung, sorts),
   };
   if (result.projekt) result.ebene = undefined;
   return Object.fromEntries(
@@ -60,6 +84,9 @@ export const filterKeys = [
   "prio",
   "status",
   "tag",
+  "urheber",
+  "blockiert",
+  "ordnung",
 ] as const satisfies readonly (keyof AlleSearch)[];
 
 /** The `task.list` input for a set of filters. */
@@ -73,6 +100,20 @@ export function toTaskFilter(search: AlleSearch): TaskFilter {
     ...(search.gewicht ? { weight: search.gewicht } : {}),
     ...(search.prio ? { priority: search.prio } : {}),
     ...(search.tag ? { tag: search.tag } : {}),
+    ...(search.urheber
+      ? { creatorKind: search.urheber === "agent" ? "agent" : "human" }
+      : {}),
+    ...(search.blockiert ? { blocked: true } : {}),
+    ...(search.ordnung
+      ? {
+          sort:
+            search.ordnung === "faellig"
+              ? "due"
+              : search.ordnung === "geaendert"
+                ? "changed"
+                : "priority",
+        }
+      : {}),
     statuses:
       search.status === "alle"
         ? [...openStatuses, "done"]

@@ -1,0 +1,107 @@
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { opQuery } from "../lib/api";
+import { useProjects } from "../shell/data";
+import { timeAgo } from "../tasks/model";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { IconArchive } from "../ui/icons";
+import { useWikiActions } from "./actions";
+import { type DocItem, parseTime } from "./model";
+
+export const archiveQuery = opQuery("doc.list", { limit: 500, archived: true });
+
+/**
+ * Archived pages, each with the subpages archived together with it, newest
+ * first; "Wiederherstellen" brings them back (`doc.restore`).
+ */
+export function useArchived() {
+  const { data = [] } = useQuery(archiveQuery);
+  return useMemo(() => {
+    const archived = data.filter((doc) => doc.archivedAt);
+    const byId = new Map(archived.map((doc) => [doc.id, doc]));
+    // A subpage archived with its parent comes back with it: list only the top.
+    const tops = archived.filter((doc) => {
+      const parent = doc.parentId ? byId.get(doc.parentId) : undefined;
+      return !parent || parent.archivedAt !== doc.archivedAt;
+    });
+    const below = (top: DocItem) => {
+      let count = 0;
+      const walk = (id: string) => {
+        for (const doc of archived)
+          if (doc.parentId === id && doc.archivedAt === top.archivedAt) {
+            count++;
+            walk(doc.id);
+          }
+      };
+      walk(top.id);
+      return count;
+    };
+    return tops
+      .map((doc) => ({ doc, children: below(doc) }))
+      .sort(
+        (a, b) =>
+          parseTime(b.doc.archivedAt ?? "") - parseTime(a.doc.archivedAt ?? ""),
+      );
+  }, [data]);
+}
+
+/** "Archiv (n)" at the end of the page tree, opening the list. */
+export function ArchiveLink({ count }: { count: number }) {
+  const entries = useArchived();
+  const [open, setOpen] = useState(false);
+  const { bySlug } = useProjects();
+  const actions = useWikiActions();
+  const [busy, setBusy] = useState<string | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="press flex h-8 items-center gap-1.5 rounded-full px-2.5 text-meta font-medium text-text-3 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
+      >
+        <IconArchive size={14} />
+        Archiv ({count})
+      </button>
+      <Dialog open={open} onOpenChange={setOpen} title="Archiv">
+        <ul className="flex flex-col overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
+          {entries.map(({ doc, children }) => (
+            <li
+              key={doc.id}
+              className="flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[14.5px] font-medium text-text">
+                  {doc.title || "Ohne Titel"}
+                </span>
+                <span className="block truncate text-[12.5px] text-text-3">
+                  {(doc.project && bySlug.get(doc.project)?.name) ||
+                    "Allgemein"}
+                  {children > 0 &&
+                    ` · mit ${children} ${children === 1 ? "Unterseite" : "Unterseiten"}`}
+                  {" · archiviert "}
+                  <span suppressHydrationWarning>
+                    {timeAgo(
+                      new Date(parseTime(doc.archivedAt ?? "")).toISOString(),
+                    )}
+                  </span>
+                </span>
+              </span>
+              <Button
+                size="sm"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy(doc.slug);
+                  await actions.restorePage(doc.slug);
+                  setBusy(null);
+                }}
+              >
+                {busy === doc.slug ? "Stellt her …" : "Wiederherstellen"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    </>
+  );
+}

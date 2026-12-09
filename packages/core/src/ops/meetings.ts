@@ -13,7 +13,7 @@ import {
   serviceAccountKey,
 } from "../meetings/google.ts";
 import { meetingHealth } from "../meetings/health.ts";
-import { meetingJobs, meetingModel } from "../meetings/model.ts";
+import { meetingJob, meetingModel } from "../meetings/model.ts";
 import {
   applyResult,
   decideProposals,
@@ -116,12 +116,7 @@ const status = defineOp({
       .from(s.meeting)
       .where(and(liveMeeting, meetingVisible(viewer(ctx))))
       .groupBy(s.meeting.provider);
-    const model = await meetingModel(
-      ctx.db,
-      meetingJobs.read,
-      ctx.now,
-      ctx.extractor,
-    );
+    const model = meetingModel(ctx.db, ctx.extractor);
     const waitingForAgent = await ctx.db
       .select({ count: sql<number>`count(*)`.mapWith(Number) })
       .from(s.meeting)
@@ -155,7 +150,7 @@ const status = defineOp({
       }),
       // Budget, spend per job and the model in use are shown by the AI core.
       model: {
-        jobs: Object.values(meetingJobs),
+        jobs: [meetingJob],
         problem: "reason" in model ? model.reason : null,
         waitingForAgent: waitingForAgent[0]?.count ?? 0,
       },
@@ -694,7 +689,7 @@ async function pick(
 const accept = defineOp({
   name: "meeting.accept",
   summary:
-    "Accept a meeting's proposals: tasks are created, notes go on existing tasks, decisions go to the summary and the project timeline. Default: all open proposals that are yours.",
+    "Accept a meeting's proposals: tasks are created, notes go on existing tasks, decisions go to the summary and the project page's Verlauf. Default: all open proposals that are yours.",
   kind: "write",
   mcp: "code-only",
   positional: ["id"],
@@ -749,7 +744,6 @@ const file = defineOp({
     const meeting = await visibleMeeting(ctx, input.id);
     const project = input.project ? await getProject(ctx, input.project) : null;
     const projectId = project?.id ?? null;
-    const old = meeting.projectId;
     await ctx.audit.update("meeting", meeting, {
       projectId,
       meta: { ...meeting.meta, filedBy: ctx.actor.id },
@@ -771,13 +765,6 @@ const file = defineOp({
         .from(s.source)
         .where(eq(s.source.id, meeting.sourceId));
       if (source) await ctx.audit.update("source", source, { projectId });
-      const entries = await ctx.db
-        .select()
-        .from(s.timelineEntry)
-        .where(eq(s.timelineEntry.sourceId, meeting.sourceId));
-      const moved = entries.find((entry) => entry.projectId === old);
-      if (moved && !entries.some((entry) => entry.projectId === projectId))
-        await ctx.audit.update("timeline", moved, { projectId });
     }
     return { id: meeting.id, project: project?.slug ?? null };
   },
@@ -911,11 +898,16 @@ async function removeSource(ctx: RunContext, meeting: Meeting) {
         : {}),
     });
   }
+  // Decisions filed in the Verlauf stay, without the words they quoted.
   const entries = await ctx.db
     .select()
-    .from(s.timelineEntry)
-    .where(eq(s.timelineEntry.sourceId, sourceId));
-  for (const entry of entries) await ctx.audit.remove("timeline", entry);
+    .from(s.docEntry)
+    .where(eq(s.docEntry.sourceRef, meeting.id));
+  for (const entry of entries) {
+    if (!entry.quote) continue;
+    await ctx.audit.update("doc_entry", entry, { quote: null });
+    await scrubHistory(ctx.db, "doc_entry", entry.id, "quote", ctx.audit);
+  }
   await ctx.db
     .update(s.portfolioSuggestion)
     .set({ sourceId: null })
@@ -941,7 +933,7 @@ async function removeSource(ctx: RunContext, meeting: Meeting) {
 const remove = defineOp({
   name: "meeting.delete",
   summary:
-    "Delete a meeting everywhere: transcript, quotes, proposals, timeline entries and cards. Accepted tasks stay. Participants or the owner.",
+    "Delete a meeting everywhere: transcript, quotes, proposals and cards. Accepted tasks and decisions stay. Participants or the owner.",
   kind: "write",
   mcp: "code-only",
   positional: ["id"],

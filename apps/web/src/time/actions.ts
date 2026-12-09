@@ -6,12 +6,13 @@ import { toast, undoToast } from "../ui/Toast";
 import { defaultZone } from "./model";
 
 export const timerKey = opKey("time.status", {});
-export function useTimeSettings() {
-  const config = useQuery(opQuery("time.settings", {})).data;
+export function useTimeSettings(enabled = true) {
+  const config = useQuery({ ...opQuery("time.settings", {}), enabled }).data;
   return { config, zone: config?.timezone ?? defaultZone };
 }
 const timeScopes = [
   "time.status",
+  "time.phrase",
   "time.active",
   "time.list",
   "time.week",
@@ -19,7 +20,15 @@ const timeScopes = [
   "time.audit",
   "time.overview",
   "time.invoices",
+  "time.invoice_draft",
   "time.settings",
+  "time.preferences",
+  "time.favourites",
+  "time.holidays",
+  "time.absence_list",
+  "time.balance",
+  "time.budgets",
+  "time.suggest_day",
   "client.list",
   "task.get",
   "task.list",
@@ -29,6 +38,29 @@ const timeScopes = [
   "project.list",
   "actor.list",
 ] as const;
+/** The writes the time pages batch: copied or suggested entries and approvals. */
+type StepName = "time.add" | "time.approve";
+export type Step = {
+  [N in StepName]: { name: N; input: OpInput<N> };
+}[StepName];
+
+/** What one step of a batch did: its result, or why the server refused it. */
+export type Outcome =
+  | { ok: true; data: unknown }
+  | { ok: false; reason: string };
+
+async function revert(events: string[], refresh: () => void) {
+  try {
+    for (const id of [...events].reverse())
+      await opWithEvents("history.revert", { id });
+    toast("Rückgängig gemacht.");
+  } catch (error) {
+    toast.error(errorText(error));
+  } finally {
+    refresh();
+  }
+}
+
 export function useTimeWrite() {
   const client = useQueryClient();
   const running = useRef(false);
@@ -62,19 +94,7 @@ export function useTimeWrite() {
         }
         const result = await opWithEvents(name, input);
         if (label && result.events.length)
-          undoToast(label, () => {
-            void (async () => {
-              try {
-                for (const id of [...result.events].reverse())
-                  await opWithEvents("history.revert", { id });
-                toast("Rückgängig gemacht.");
-              } catch (error) {
-                toast.error(errorText(error));
-              } finally {
-                refresh();
-              }
-            })();
-          });
+          undoToast(label, () => void revert(result.events, refresh));
         return result.data;
       } catch (error) {
         rollback?.();
@@ -87,5 +107,55 @@ export function useTimeWrite() {
     },
     [client, refresh],
   );
-  return { write, busy };
+  /**
+   * Several writes as one step: one toast, one undo. Failed steps are
+   * reported, not fatal; a label function sees each step's outcome.
+   */
+  const writeAll = useCallback(
+    async (
+      steps: Step[],
+      label:
+        | string
+        | ((done: number, failed: number, outcomes: Outcome[]) => string),
+    ) => {
+      if (running.current)
+        return { done: 0, failed: [] as string[], outcomes: [] as Outcome[] };
+      running.current = true;
+      setBusy(true);
+      const events: string[] = [];
+      const failed: string[] = [];
+      const outcomes: Outcome[] = [];
+      try {
+        for (const step of steps) {
+          try {
+            const result = await opWithEvents(step.name, step.input as never);
+            events.push(...result.events);
+            outcomes.push({ ok: true, data: result.data });
+          } catch (error) {
+            const reason = errorText(error);
+            failed.push(reason);
+            outcomes.push({ ok: false, reason });
+          }
+        }
+        const done = steps.length - failed.length;
+        const text =
+          typeof label === "function"
+            ? label(done, failed.length, outcomes)
+            : failed.length
+              ? `${label} · ${failed.length} gesperrt`
+              : label;
+        if (events.length) undoToast(text, () => void revert(events, refresh));
+        // Nothing new was written, but the label says what happened instead.
+        else if (done && typeof label === "function") toast(text);
+        else if (failed[0]) toast.error(failed[0]);
+        return { done, failed, outcomes };
+      } finally {
+        running.current = false;
+        setBusy(false);
+        refresh();
+      }
+    },
+    [refresh],
+  );
+  return { write, writeAll, busy };
 }

@@ -8,6 +8,7 @@ export const timezone = (ctx: OpContext) =>
   ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin";
 const secondsPerDay = 86400;
 const formatters = new Map<string, Intl.DateTimeFormat>();
+const clockFormatters = new Map<string, Intl.DateTimeFormat>();
 export function dayAt(at: string | number | Date, zone: string) {
   let formatter = formatters.get(zone);
   if (!formatter) {
@@ -20,6 +21,35 @@ export function dayAt(at: string | number | Date, zone: string) {
     formatters.set(zone, formatter);
   }
   return formatter.format(new Date(at));
+}
+export function localDateTime(at: string | number | Date, zone: string) {
+  let formatter = clockFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    clockFormatters.set(zone, formatter);
+  }
+  return formatter.format(new Date(at)).replace(" ", "T");
+}
+export function localInstant(day: string, hhmm: string, zone: string) {
+  const target = `${day}T${hhmm.length === 5 ? `${hhmm}:00` : hhmm}`;
+  const utc = Math.floor(Date.parse(`${target}Z`) / 1000);
+  let lower = utc - secondsPerDay;
+  let upper = utc + secondsPerDay;
+  while (lower < upper) {
+    const middle = Math.floor((lower + upper) / 2);
+    if (localDateTime(middle * 1000, zone) < target) lower = middle + 1;
+    else upper = middle;
+  }
+  return lower * 1000;
 }
 export function plusDays(day: string, days: number) {
   return new Date(Date.parse(day) + days * secondsPerDay * 1000)

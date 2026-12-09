@@ -1,9 +1,10 @@
 import { z } from "zod";
+import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { OpError } from "../errors.ts";
 import { body, title } from "../ops/fields.ts";
 import { timelineFields } from "../ops/projects.ts";
-import { AnthropicExtractor, defaultModel } from "./anthropic.ts";
+import { assemblePrompt } from "./prompt.ts";
+import { type AiContext, runJob } from "./run.ts";
 
 const shortBody = body.max(400).refine((text) => {
   const lines = text
@@ -16,7 +17,8 @@ const shortBody = body.max(400).refine((text) => {
   return (
     text
       .trim()
-      .split(/[.!?]+(?:\s+|$)/u)
+      // "15. Dezember" or "2.3" does not end a sentence.
+      .split(/(?<!\d)[.!?]+(?:\s+|$)/u)
       .filter(Boolean).length <= 2
   );
 }, "Use at most two short sentences or three short bullets.");
@@ -25,7 +27,8 @@ export const extractionResultSchema = z.strictObject({
   tasks: z.array(
     z.strictObject({
       title: title.max(80),
-      body: shortBody.nullable().optional(),
+      // A body that breaks the length rule is dropped, not the whole result.
+      body: shortBody.nullable().optional().catch(null),
       assignee: z
         .string()
         .nullable()
@@ -212,25 +215,33 @@ export class FakeExtractor implements Extractor {
   }
 }
 
-let factory: ((env: NodeJS.ProcessEnv) => Extractor) | undefined;
-export function registerExtractor(implementation: NonNullable<typeof factory>) {
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** Extraction through the AI module: model per job, budget, data rule, schema. */
+export class AiExtractor implements Extractor {
+  constructor(private ai: AiContext) {}
+  async extract(input: ExtractionInput) {
+    const { job, instructions, data } = assemblePrompt(
+      input,
+      input.source.text,
+    );
+    const { value } = await runJob(
+      {
+        ...this.ai,
+        sourceId: uuid.test(input.source.id) ? input.source.id : undefined,
+      },
+      job,
+      { instructions, data, schema: extractionResultSchema },
+    );
+    return value;
+  }
+}
+
+let factory: ((db: Db) => Extractor) | undefined;
+/** Replaces the extractor for this process (Slack replay). */
+export function registerExtractor(implementation: typeof factory) {
   factory = implementation;
 }
-export function createExtractor(env: NodeJS.ProcessEnv): Extractor {
-  if (env.ANTHROPIC_API_KEY)
-    return (
-      factory?.(env) ??
-      new AnthropicExtractor(
-        env.ANTHROPIC_API_KEY,
-        env.ZACK_MODEL || defaultModel,
-      )
-    );
-  return {
-    async extract() {
-      throw new OpError(
-        "validation",
-        "KI nicht konfiguriert. ANTHROPIC_API_KEY fehlt.",
-      );
-    },
-  };
+export function createExtractor(db: Db): Extractor {
+  return factory?.(db) ?? new AiExtractor({ db });
 }

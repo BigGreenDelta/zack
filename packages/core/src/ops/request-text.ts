@@ -1,16 +1,31 @@
 import { z } from "zod";
-import { validation } from "../errors.ts";
+import { maxLengthMessage, validation } from "../errors.ts";
 
 // Reject obvious copied credentials before they reach any audited field.
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|:\/\/[^\s/:@]+:[^\s/@]+@/i;
 
+// A wake-up still needs to reach the worker when the source text belongs in a private channel.
+export function wakeText(value: string) {
+  return credential.test(value)
+    ? "Update received. Review the source privately before continuing."
+    : value;
+}
+
 export function requestText(value: string) {
   if (credential.test(value))
     validation(
-      "Possible credential in request text. Use the private credential field.",
+      "Possible credential in request text. Use zack keys set or the private credential field.",
     );
   return value;
+}
+
+/** The same guard for agent-written task, comment and timeline text. */
+export function rejectCredential(value: string, field: string) {
+  if (credential.test(value))
+    validation(
+      `Possible credential in ${field}. Remove it; store it with the private credential field or secret.get and refer to it by name.`,
+    );
 }
 
 export function requestLine(max: number, description?: string) {
@@ -18,7 +33,9 @@ export function requestLine(max: number, description?: string) {
     .string()
     .trim()
     .min(1)
-    .max(max)
-    .regex(/^[^\r\n]+$/, "Use one short line.");
+    .max(max, {
+      error: ({ input }) => `${maxLengthMessage(max, String(input).length)}.`,
+    })
+    .regex(/^[^\r\n]+$/, "Use one line without line breaks.");
   return description ? shape.describe(description) : shape;
 }

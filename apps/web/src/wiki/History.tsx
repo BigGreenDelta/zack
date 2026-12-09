@@ -60,8 +60,9 @@ export function useRestoreVersion({
         slug,
         version: id,
       });
-      client.setQueryData(docQuery(slug).queryKey, doc);
-      onRestored(doc);
+      const detail = await op("doc.get", { slug });
+      client.setQueryData(docQuery(slug).queryKey, detail);
+      onRestored(detail);
       refreshHistory(doc.id);
       if (events.length)
         undoToast("Version wiederhergestellt", () => void undo(doc.id, events));
@@ -84,44 +85,25 @@ export function History({
   open,
   onOpenChange,
   slug,
-  docId,
   onPreview,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   slug: string;
-  docId: string;
   onPreview: (version: VersionPreview) => void;
 }) {
   const client = useQueryClient();
   const { byHandle } = useActors();
   const { data: versions } = useQuery({ ...historyQuery(slug), enabled: open });
-  // Each save is an audit event carrying the document as it was then.
-  const events = opQuery("history.list", {
-    entity: "doc",
-    entityId: docId,
-    limit: 500,
-  });
-  useQuery({ ...events, enabled: open });
   const [loading, setLoading] = useState<string | null>(null);
 
   const preview = async (version: DocVersion) => {
     setLoading(version.id);
     try {
-      const list = await client.query(events);
-      const at = parseTime(version.at);
-      const saved = list.find(
-        (event) =>
-          parseTime(event.at) === at &&
-          typeof (event.after as { bodyMd?: unknown } | null)?.bodyMd ===
-            "string",
+      const saved = await client.query(
+        opQuery("doc.version", { slug, version: version.id }),
       );
-      const bodyMd = (saved?.after as { bodyMd?: string } | null)?.bodyMd;
-      if (bodyMd === undefined) {
-        toast.error("Diese Fassung lässt sich nicht anzeigen.");
-        return;
-      }
-      onPreview({ ...version, bodyMd });
+      onPreview({ ...version, title: saved.title, bodyMd: saved.bodyMd });
       onOpenChange(false);
     } catch (error) {
       toast.error(errorText(error));

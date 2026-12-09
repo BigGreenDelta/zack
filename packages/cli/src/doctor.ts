@@ -3,15 +3,18 @@ import {
   type Credentials,
   fetchApi,
   getConfig,
+  getCredentials,
   invoke,
   normalizeUrl,
   RemoteError,
   refreshManifest,
 } from "./client.ts";
+import { detectHarnesses } from "./connect.ts";
+import { inspectConnection } from "./connect-install.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 import { inspectRunner } from "./runner-service.ts";
-import { inspectSkills } from "./skills.ts";
+import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
 export async function doctor() {
@@ -28,6 +31,17 @@ export async function doctor() {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
+  try {
+    checks.push(...(await inspectConnection(await detectHarnesses())));
+  } catch {
+    checks.push({
+      name: "connected harnesses",
+      advisory: true,
+      ok: false,
+      detail: "Could not read the Zack setup ledger or harness settings.",
+      fix: "Check config syntax and permissions, then rerun zack doctor.",
+    });
+  }
   const runner = await inspectRunner();
   if (runner) {
     const local = runner.local;
@@ -102,24 +116,23 @@ export async function doctor() {
   }
   if (reachable && url) {
     try {
-      const states = await inspectSkills(url);
+      const states = await inspectSkillSet(url);
+      const advisory = states.find((row) => row.advisory)?.advisory;
       const issues = states.filter(
-        ({ state }) =>
-          state === "outdated" ||
-          state === "unmanaged" ||
-          state === "other host",
+        ({ state }) => state === "outdated" || state === "unmanaged",
       );
-      const current = states.some(({ state }) => state === "current");
+      const current = states.some(
+        ({ state }) => state === "current" || state === "modified",
+      );
       checks.push({
         name: "skills",
         advisory: true,
         ok: current && !issues.length,
-        detail: states
-          .map(({ client, state }) => `${client}: ${state}`)
-          .join(", "),
-        fix: issues.some(
-          ({ state }) => state === "unmanaged" || state === "other host",
-        )
+        detail: [
+          states.map(({ client, state }) => `${client}: ${state}`).join(", "),
+          ...(advisory ? [advisory] : []),
+        ].join(" · "),
+        fix: issues.some(({ state }) => state === "unmanaged")
           ? "Move conflicting skills or select a client with zack skills install --client <client>."
           : issues.length
             ? "Run zack skills update."
@@ -137,20 +150,38 @@ export async function doctor() {
       });
     }
   }
-  if (!config.token)
+  let credentials: Credentials | null = null;
+  try {
+    credentials = reachable ? await getCredentials() : null;
+  } catch {
+    // Reported as a missing credential below.
+  }
+  if (!config.token && !config.connected)
     add(
       "token",
-      "Zack token missing.",
+      "Not connected.",
       3,
-      "Set ZACK_TOKEN or run zack login --url <origin> in your terminal.",
+      "Run zack connect and send your human the approval link.",
     );
-  if (!reachable || !url || !config.token) return { checks, actor, exit };
-
-  const credentials: Credentials = { url, token: config.token };
+  else if (reachable && !credentials)
+    add(
+      "token",
+      "This connection was disconnected or expired.",
+      3,
+      "Run zack connect and send your human the approval link.",
+    );
+  if (!reachable || !url || !credentials) return { checks, actor, exit };
   try {
     actor = await invoke(credentials, "me", {});
-    const who = actor as { handle: string; kind: string };
-    add("token", `${who.handle} (${who.kind})`);
+    const who = actor as {
+      handle: string;
+      kind: string;
+      connection?: { access: string };
+    };
+    add(
+      "token",
+      `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
+    );
   } catch (error) {
     const auth =
       error instanceof RemoteError &&
@@ -160,7 +191,7 @@ export async function doctor() {
       auth ? "Token rejected." : "Could not verify the token.",
       auth ? 3 : 6,
       auth
-        ? `Run zack login --url ${url} with an active token. Update ZACK_TOKEN if it is set.`
+        ? "Run zack connect and send your human the approval link. Update ZACK_TOKEN if it is set."
         : "Check the Zack API and retry zack doctor.",
     );
     return { checks, actor, exit };

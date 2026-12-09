@@ -87,6 +87,7 @@ export const shortcuts = {
   "task.assign": { keys: ["a"], label: "Zuweisen", group: "Aufgabe" },
   "task.priority": { keys: ["p"], label: "Priorität", group: "Aufgabe" },
   "task.project": { keys: ["[Shift]+#"], label: "Projekt", group: "Aufgabe" },
+  "task.plan": { keys: ["d"], label: "Für Tag einplanen", group: "Aufgabe" },
   "task.today": { keys: ["h"], label: "In Heute holen", group: "Aufgabe" },
   "task.extend": { keys: ["v"], label: "Verlängern", group: "Aufgabe" },
   "task.drop": { keys: ["w"], label: "Weg damit", group: "Aufgabe" },
@@ -106,16 +107,24 @@ export const shortcuts = {
     group: "Aufgabe",
   },
 
-  "inbox.accept": { keys: ["ArrowRight"], label: "Annehmen", group: "Inbox" },
-  "inbox.later": {
-    keys: ["ArrowLeft"],
-    label: "Später oder überspringen",
+  "inbox.option": {
+    keys: ["1", "2", "3", "4"],
+    label: "Option der Karte wählen",
     group: "Inbox",
   },
-  "inbox.pass": { keys: ["ArrowUp"], label: "Weitergeben", group: "Inbox" },
-  "inbox.drop": {
-    keys: ["ArrowDown"],
-    label: "Zurückgeben, verwerfen oder weg",
+  "inbox.decide": {
+    keys: ["ArrowRight", "ArrowLeft"],
+    label: "Ja (→) oder Nein / nicht jetzt (←)",
+    group: "Inbox",
+  },
+  "inbox.move": {
+    keys: ["ArrowDown", "j", "ArrowUp", "k"],
+    label: "Nächste / vorige Karte",
+    group: "Inbox",
+  },
+  "inbox.card": {
+    keys: ["Enter", "d", "r", "o"],
+    label: "Karte: Details (Enter, D), eigene Antwort (R), öffnen (O)",
     group: "Inbox",
   },
 
@@ -153,7 +162,7 @@ export const shortcuts = {
   },
   "wiki.new": {
     keys: ["n"],
-    label: "Neues Dokument (im Wiki)",
+    label: "Neue Seite (im Wiki)",
     group: "Wiki",
   },
   "wiki.save": {
@@ -169,7 +178,7 @@ export const shortcuts = {
       "$mod+Shift+ArrowRight",
       "$mod+Shift+ArrowLeft",
     ],
-    label: "Dokument verschieben, ein- oder ausrücken",
+    label: "Seite im Baum verschieben, ein- oder ausrücken",
     group: "Wiki",
   },
 } as const satisfies Record<string, ShortcutDef>;

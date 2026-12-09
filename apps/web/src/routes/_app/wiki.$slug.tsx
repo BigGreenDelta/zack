@@ -23,8 +23,15 @@ export const Route = createFileRoute("/_app/wiki/$slug")({
   notFoundComponent: () => (
     <WikiLayout>
       {() => (
-        <div className="mx-auto max-w-[760px] px-10 pt-24 text-body text-text-2">
-          Dieses Dokument gibt es nicht oder es wurde archiviert.
+        <div className="mx-auto flex max-w-[680px] flex-col items-start gap-3 px-8 pt-24 text-body text-text-2">
+          Diese Seite gibt es nicht (mehr). Vielleicht wurde sie archiviert oder
+          umbenannt.
+          <a
+            href="/wiki"
+            className="press rounded-full bg-fill-2 px-4 py-2 text-meta font-medium text-text outline-none hover-fine:bg-fill-3 focus-visible:outline-solid"
+          >
+            Zur Wiki-Startseite
+          </a>
         </div>
       )}
     </WikiLayout>

@@ -6,7 +6,7 @@ import { Button } from "./Button";
 import { cx } from "./cx";
 import { IconClose } from "./icons";
 import { usePhone } from "./media";
-import { takePanel } from "./Toast";
+import { takeModal, takePanel } from "./Toast";
 
 type DialogProps = {
   open: boolean;
@@ -64,6 +64,7 @@ export function Dialog({
   placement = "center",
 }: DialogProps) {
   useScope("modal", open);
+  useEffect(() => (open ? takeModal() : undefined), [open]);
   return (
     <Base.Root open={open} onOpenChange={onOpenChange}>
       <Base.Portal>

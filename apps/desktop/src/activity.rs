@@ -21,6 +21,10 @@ pub struct Activity {
 impl Edit {
     pub fn undo_caption(&self) -> Option<String> {
         let (num, action) = match self {
+            Self::Area(_, name, enabled) => {
+                return Some(format!("{name} {}", if *enabled { "eingeschaltet" } else { "ausgeschaltet" }));
+            }
+
             Self::Status(task, status, _) => (
                 task.num,
                 match status {
@@ -71,7 +75,8 @@ impl Edit {
                 }
                 .into(),
             ),
-            Self::Answer(task, _) => (task.num, "Beantwortet".into()),
+            // Where the answer went and what happens next: the one who asked hears it.
+            Self::Answer(task, answer) => (task.num, crate::requests::answered_task(task, answer)),
             Self::Comment(task, _) => (task.num, "Kommentiert".into()),
             Self::Suggestion(task, _, apply) => (
                 task.num,
@@ -116,6 +121,14 @@ impl Edit {
             ),
             Self::Extend(task) => (task.num, "Verlängert".into()),
             Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
+            Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
+            Self::Records(items) => {
+                return Some(if items.len() == 1 {
+                    "1 Eintrag festgeschrieben".into()
+                } else {
+                    format!("{} Einträge festgeschrieben", items.len())
+                });
+            }
             _ => return None,
         };
         Some(format!("{action} · Z-{num}"))
@@ -135,6 +148,11 @@ impl State {
         if let Some(caption) = caption {
             self.notice(caption, true);
         }
+    }
+
+    /// The id of the newest undo entry.
+    pub fn last_undo(&self) -> Option<u64> {
+        self.activity.undo.last().map(|(id, _)| *id)
     }
 
     pub fn undo_last(&mut self, tx: &mut Tx) {
@@ -173,13 +191,13 @@ impl State {
                 !events.is_empty() || inverse.is_some()
             }
             Undo::Wiki(action) => action.forget_event(id),
-            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) => true,
+            Undo::Mock | Undo::ProjectMock(_) | Undo::GraphMock(_) | Undo::TimeMock => true,
         });
         self.sync_undo();
     }
 
-    /// The receipt the running undo was started for (the newest one when none runs).
-    fn settle_undo(&mut self, remaining: Option<Undo>, done: bool) {
+    /// The receipt the running undo was started for (the newest one when none runs); its id.
+    fn settle_undo(&mut self, remaining: Option<Undo>, done: bool) -> Option<u64> {
         let remaining_was_some = remaining.is_some();
         let id = self.activity.running.take().or_else(|| self.activity.undo.last().map(|(id, _)| *id));
         if let Some(at) = self.activity.undo.iter().position(|(receipt, _)| Some(*receipt) == id) {
@@ -192,6 +210,7 @@ impl State {
             }
         }
         self.sync_undo();
+        id
     }
 
     /// An undo failed: its receipt stays, cut down to `remaining` when part of it went through.
@@ -200,7 +219,12 @@ impl State {
     }
 
     pub fn finish_undo(&mut self, remaining: Option<Undo>) {
-        self.settle_undo(remaining, true);
+        let id = self.settle_undo(remaining, true);
+        // The answer was taken back: what its receipt said no longer holds, whatever the next
+        // refresh brings.
+        if id.is_some() && self.inbox_ui.receipt.as_ref().is_some_and(|r| r.undo == id) {
+            self.inbox_ui.receipt = None;
+        }
         if self.error.is_none() {
             self.notice("Rückgängig gemacht.", false);
         } else {
