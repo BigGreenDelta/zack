@@ -332,7 +332,7 @@ describe("timeline entries in search", () => {
       title: "Gespräch Bürogemeinschaft",
       body: "Die Bürogemeinschaft teilt sich künftig den Laminierer.",
       kind: "call",
-      at: start,
+      at: start.toISOString(),
       actorId: nela.id,
     });
     await as(nela)("project.create", { name: "Schlummerhaus", tier: "firma" });
@@ -344,7 +344,7 @@ describe("timeline entries in search", () => {
     });
     await database.db
       .update(schema.project)
-      .set({ dormantAt: start })
+      .set({ dormantAt: start.toISOString() })
       .where(eq(schema.project.slug, "schlummerhaus"));
     const { timeline } = await as(takt)("search", { query: "Laminierer" });
     expect(timeline).toEqual([

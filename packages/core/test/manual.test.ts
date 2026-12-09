@@ -521,7 +521,7 @@ describe("names for a per-turn hook", () => {
       {
         slug: "alte-ablage",
         title: "Alte Ablage",
-        fadedAt: new Date(),
+        fadedAt: start.toISOString(),
         createdBy: owner.id,
         updatedBy: owner.id,
       },
