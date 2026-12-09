@@ -1,4 +1,4 @@
-use crate::i18n::messages;
+use crate::i18n::{messages, short_weekday};
 use super::*;
 use crate::{
     State, Submitted,
@@ -26,6 +26,7 @@ pub fn shell_timer(state: &State) -> El {
     if let (None, Some((since, last))) = (state.time.timer.as_ref(), state.time_idle_since()) {
         let what = entry_label(&last).to_string();
         let last_id = last.id.clone();
+        let reminder = messages::desktop_time_timer_idle_since(&since);
         return tile(
             row()
                 .key("shell-timer-reminder")
@@ -45,11 +46,11 @@ pub fn shell_timer(state: &State) -> El {
                 .child(
                     row()
                         .role("button")
-                        .label(messages::desktop_time_timer_idle_since(&since))
+                        .label(&reminder)
                         .focusable(true)
                         .press_on_return()
                         .on_press_tx(State::time_open_quick_start)
-                        .child(label(messages::desktop_time_timer_idle_since(&since), META, text_1()).truncate()),
+                        .child(label(reminder, META, text_1()).min_w(0.0).wrap()),
                 )
                 .child(label(&what, KEY, text_3()).truncate()),
         )

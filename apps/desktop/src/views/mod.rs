@@ -45,7 +45,7 @@ pub use sheets::due_options;
 pub use sheets::{palette_entries, pick_options, run_palette};
 
 use crate::{
-    State, icons,
+    State, i18n, icons,
     state::Screen,
     theme::{self, *},
 };
@@ -274,19 +274,11 @@ pub fn empty(caption: &str, key: &str) -> El {
         .child(label(caption, LEDE, text_2()))
 }
 
-const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-const SHORT_DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const MONTHS: [&str; 12] = [
-    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
-    "November", "Dezember",
-];
-
 pub fn long_date(date: NaiveDate) -> String {
-    format!(
-        "{}, {}. {}",
-        WEEKDAYS[date.weekday().num_days_from_monday() as usize],
+    i18n::messages::desktop_dates_long_date(
         date.day(),
-        MONTHS[date.month0() as usize]
+        i18n::month_name(date.month()),
+        i18n::full_weekday(date.weekday()),
     )
 }
 
@@ -299,12 +291,19 @@ pub fn due_label(due: &str) -> Option<(String, bool)> {
     let date = NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()?;
     let days = (date - today_date()).num_days();
     Some(match days {
-        ..0 => (format!("{}.{}.", date.day(), date.month()), true),
-        0 => ("Heute".into(), true),
-        1 => ("Morgen".into(), false),
-        2..=6 => (SHORT_DAYS[date.weekday().num_days_from_monday() as usize].into(), false),
-        _ => (format!("{}.{}.", date.day(), date.month()), false),
+        ..0 => (formatted_due_date(date), true),
+        0 => (i18n::messages::dates_today().into(), true),
+        1 => (i18n::messages::dates_tomorrow().into(), false),
+        2..=6 => (i18n::short_weekday(date.weekday().num_days_from_monday() as usize).into(), false),
+        _ => (formatted_due_date(date), false),
     })
+}
+
+fn formatted_due_date(date: NaiveDate) -> String {
+    match i18n::lang() {
+        i18n::Lang::En => date.format("%-d/%-m").to_string(),
+        i18n::Lang::De => date.format("%-d.%-m.").to_string(),
+    }
 }
 
 /// "vor 3 Minuten" style ages for comments and cards.
@@ -312,13 +311,11 @@ pub fn ago(at: Option<&str>) -> Option<String> {
     let at = crate::api::parse_time(at?)?;
     let minutes = (chrono::Utc::now() - at).num_minutes().max(0);
     Some(match minutes {
-        0 => "gerade eben".into(),
-        1 => "vor 1 Minute".into(),
-        2..=59 => format!("vor {minutes} Minuten"),
-        60..=119 => "vor 1 Stunde".into(),
-        120..=1439 => format!("vor {} Stunden", minutes / 60),
-        1440..=2879 => "gestern".into(),
-        _ => format!("vor {} Tagen", minutes / 1440),
+        0 => i18n::messages::dates_just_now().into(),
+        1..=59 => i18n::messages::desktop_dates_minutes_ago(minutes),
+        60..=1439 => i18n::messages::desktop_dates_hours_ago(minutes / 60),
+        1440..=2879 => i18n::messages::desktop_dates_yesterday_lower().into(),
+        _ => i18n::messages::desktop_dates_days_ago(minutes / 1440),
     })
 }
 

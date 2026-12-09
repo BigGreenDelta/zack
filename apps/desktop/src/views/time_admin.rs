@@ -1,4 +1,4 @@
-use crate::i18n::messages;
+use crate::i18n::{messages, month_name, short_weekday};
 use super::*;
 use super::time::{
     capacity_bar, checkbox, entry_line, modal_shell, quiet, range_picker, task_choice_widget,
@@ -1635,7 +1635,7 @@ fn invoice_block(state: &State, client: &str) -> El {
         .children(b.draft_error.as_ref().map(|e| label(e, META, glut()).wrap().role("status")))
 }
 
-/// messages::desktop_time_choose_billing_items(): the picked client's open entries, page by page.
+/// "Einzelne Leistungen auswählen": the picked client's open entries, page by page.
 fn entries_fold(state: &State) -> El {
     let b = &state.time.billing;
     let currency = billing_currency(state);
@@ -1968,7 +1968,7 @@ fn budgets_section(state: &State) -> Option<El> {
         }
         let mut detail = detail.join(" · ");
         if pb.monthly {
-            detail.push_str(&messages::desktop_time_month_suffix(month_name(&pb.period)));
+            detail.push_str(&messages::desktop_time_month_suffix(month_name(pb.period.get(5..7).and_then(|month| month.parse().ok()).unwrap_or(12))));
         }
         let slug = pb.slug.clone();
         let mut head = row()
@@ -2007,24 +2007,7 @@ fn budgets_section(state: &State) -> Option<El> {
     Some(col().key("billing-budgets").w_full().gap(8.0).child(label(messages::desktop_time_budgets(), TITLE, text_1()).px(4.0)).child(list))
 }
 
-fn month_name(period: &str) -> &'static str {
-    match period.get(5..7) {
-        Some("01") => messages::desktop_time_january(),
-        Some("02") => messages::desktop_time_february(),
-        Some("03") => messages::desktop_time_march(),
-        Some("04") => messages::desktop_time_april(),
-        Some("05") => messages::desktop_time_may(),
-        Some("06") => messages::desktop_time_june(),
-        Some("07") => messages::desktop_time_july(),
-        Some("08") => messages::desktop_time_august(),
-        Some("09") => messages::desktop_time_september(),
-        Some("10") => messages::desktop_time_october(),
-        Some("11") => messages::desktop_time_november(),
-        _ => messages::desktop_time_december(),
-    }
-}
-
-/// messages::desktop_time_invoiced_time(): each invoice with its proof and the way to undo it.
+/// "Abgerechnete Zeiten": each invoice with its proof and the way to undo it.
 fn past_invoices(state: &State) -> El {
     let b = &state.time.billing;
     let zone = state.time_zone();

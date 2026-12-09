@@ -1,6 +1,7 @@
 //! The wiki's data and the pure rules on it, as `apps/web/src/wiki/model.ts` has them: the tree
 //! of sections, free slugs, and sort values for a move.
 
+use crate::i18n::{messages, month_name};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -482,11 +483,6 @@ pub fn parse_time(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     crate::api::parse_time(value).or_else(|| crate::api::parse_time(&format!("{value}00")))
 }
 
-const MONTHS: [&str; 12] = [
-    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
-    "November", "Dezember",
-];
-
 /// `7. Dezember, 19:10`, with the year when it is not this year.
 pub fn edited_at(value: &str) -> String {
     use chrono::Datelike;
@@ -495,9 +491,9 @@ pub fn edited_at(value: &str) -> String {
     };
     let now = chrono::Local::now();
     let day = if at.year() == now.year() {
-        format!("{}. {}", at.day(), MONTHS[at.month0() as usize])
+        messages::desktop_dates_short_with_month(at.day(), month_name(at.month()))
     } else {
-        format!("{}. {} {}", at.day(), MONTHS[at.month0() as usize], at.year())
+        messages::desktop_dates_named_date(at.day(), month_name(at.month()), at.year())
     };
     format!("{day}, {}", at.format("%H:%M"))
 }

@@ -1,4 +1,4 @@
-use crate::i18n::messages;
+use crate::i18n::{messages, short_weekday};
 use super::*;
 use super::time::{capacity_bar, modal_shell, quiet, task_choice_widget, time_section};
 use crate::{
@@ -688,7 +688,7 @@ pub fn calendar_view(state: &State) -> El {
             day_col = day_col.child(lane_row);
         }
 
-        // Empty week: show one dashed ghost block at 10:00 on the first weekday (messages::desktop_time_drag_here())
+        // Empty week: show one dashed ghost block at 10:00 on the first weekday ("Hier ziehen")
         if entries.is_empty() && day_idx == 0 {
             let g_date = day.date.clone();
             day_col = day_col.child(
