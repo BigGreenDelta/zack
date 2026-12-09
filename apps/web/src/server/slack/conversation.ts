@@ -66,6 +66,7 @@ export type TurnPayload = {
   files?: SlackFile[];
   botUser?: string;
   retry?: number;
+  cardReply?: true;
 };
 
 const shared = globalThis as typeof globalThis & {

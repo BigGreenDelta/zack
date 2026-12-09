@@ -348,7 +348,7 @@ function eventPlan(
       root !== event.ts &&
       (await notificationThread(db, channel, String(root)))
     )
-      return turn;
+      return { ...turn, payload: { ...turn.payload, cardReply: true } };
     const known = await hasSession(db, key);
     if (stopWords.test(text.replace(/<@[A-Z0-9]+>/g, "")) && known) {
       const actor = await identify(config, team, String(event.user));

@@ -749,27 +749,6 @@ it.each([true, false])(
   },
 );
 
-it("attributes a stored request follow-up to its verified sender", async () => {
-  const request = await callOp(ctx(other, 1), "request.ask", {
-    activity: "Testing a fixture.",
-    blocker: "The scope is unclear.",
-    question: "Which scope?",
-    options: ["One", "All"],
-    recommended: "One",
-    reason: "It is enough.",
-    fallback: "Pause.",
-    deadline: at(300).toISOString(),
-  });
-  const reply = "Which fixtures are covered?";
-  await recordRequestFollowUp(ctx(owner, 2), request.id, reply);
-  expect(
-    await callOp(ctx(other, 3), "request.wait", { id: request.id, seconds: 0 }),
-  ).toMatchObject({
-    state: "pending",
-    followUp: { question: reply, actorId: owner.id },
-  });
-});
-
 it("delivers both follow-ups when the second arrives after a worker wake was queued", async () => {
   const worker = await machine({}, other);
   const item = await task("Follow-up fixture", other.handle);
@@ -844,6 +823,54 @@ it("delivers both follow-ups when the second arrives after a worker wake was que
       { question: "Should I include the fixture?", actorId: owner.id },
     ],
   });
+});
+
+it("delivers an earlier follow-up for A while the run waits on B", async () => {
+  const worker = await machine({}, other);
+  const item = await task("Cross-request fixture", other.handle);
+  const run = await callOp(ctx(other, 1), "run.start", {
+    task: item.num,
+    executor: "fixture",
+    runner: worker.workerId,
+    ...workerId(worker),
+  });
+  const turn = {
+    id: run.id,
+    runner: run.runner,
+    turnLeaseId: run.turnLeaseId ?? undefined,
+  };
+  await callOp(ctx(other, 2), "run.heartbeat", { ...turn, launch: true });
+  const ask = (instruction: string) =>
+    callOp(ctx(other, 3), "request.takeover", {
+      task: item.num,
+      instruction,
+      where: "Task",
+      deadline: at(300).toISOString(),
+    });
+  const a = await ask("First decision");
+  const b = await ask("Second decision");
+  await recordRequestFollowUp(ctx(owner, 4), a.id, "Earlier question for A");
+  await recordRequestFollowUp(ctx(owner, 5), b.id, "Later question for B");
+  const waiting = {
+    outcome: "needs_input",
+    externalRef: "cross-request-session",
+    waitingRequestId: b.id,
+    evidence: "Waiting for B",
+  } as const;
+  await callOp(ctx(other, 6), "run.finish", { ...turn, ...waiting });
+  const first = await callOp(ctx(other, 7), "run.continue", {
+    id: run.id,
+    runner: run.runner,
+  });
+  expect(first.answer).toContain("Earlier question for A");
+  const next = { ...turn, turnLeaseId: first.turnLeaseId ?? undefined };
+  await callOp(ctx(other, 8), "run.heartbeat", { ...next, launch: true });
+  await callOp(ctx(other, 9), "run.finish", { ...next, ...waiting });
+  const second = await callOp(ctx(other, 10), "run.continue", {
+    id: run.id,
+    runner: run.runner,
+  });
+  expect(second.answer).toContain("Later question for B");
 });
 
 it("resumes a suspended session on its assignee's human comment", async () => {

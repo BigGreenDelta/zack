@@ -1034,6 +1034,8 @@ pub fn slack_thread_answered_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn slack_thread_answered() -> &'static str { slack_thread_answered_in(lang()) }
 pub fn slack_thread_approval_in(l: Lang) -> &'static str { match l { Lang::En => "Open the card in Zack and use its approval buttons to make an explicit decision.", Lang::De => "Öffne die Karte in Zack und entscheide ausdrücklich über die Freigabe mit den Schaltflächen." } }
 pub fn slack_thread_approval() -> &'static str { slack_thread_approval_in(lang()) }
+pub fn slack_thread_approval_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Zack passed on your reply. Use the approval buttons on the card in Zack to decide.", Lang::De => "Zack hat deine Nachricht weitergeleitet. Entscheide mit den Schaltflächen auf der Karte in Zack." } }
+pub fn slack_thread_approval_follow_up() -> &'static str { slack_thread_approval_follow_up_in(lang()) }
 pub fn slack_thread_buttons_in(l: Lang) -> &'static str { match l { Lang::En => "Use the buttons on the original message to make your choice.", Lang::De => "Nutze die Schaltflächen in der ursprünglichen Nachricht, um deine Auswahl zu treffen." } }
 pub fn slack_thread_buttons() -> &'static str { slack_thread_buttons_in(lang()) }
 pub fn slack_thread_chat_refusal_in(l: Lang) -> &'static str { match l { Lang::En => "Tell me what you want to do in Zack and include the task or wiki page if you have it.", Lang::De => "Sag mir, was du in Zack tun möchtest, und nenne die Aufgabe oder Wiki-Seite, falls du sie kennst." } }
@@ -1063,5 +1065,7 @@ pub fn slack_thread_sent_in(l: Lang) -> &'static str { match l { Lang::En => "Za
 pub fn slack_thread_sent() -> &'static str { slack_thread_sent_in(lang()) }
 pub fn slack_thread_sent_late_in(l: Lang) -> &'static str { match l { Lang::En => "The deadline had passed. Zack recorded your reply as the answer.", Lang::De => "Die Frist war abgelaufen. Zack hat deine Nachricht als Antwort erfasst." } }
 pub fn slack_thread_sent_late() -> &'static str { slack_thread_sent_late_in(lang()) }
+pub fn slack_thread_task_approval_follow_up_in(l: Lang) -> &'static str { match l { Lang::En => "Zack added your reply to the task. Use the buttons on the card to decide.", Lang::De => "Zack hat deine Nachricht zur Aufgabe hinzugefügt. Entscheide mit den Schaltflächen auf der Karte." } }
+pub fn slack_thread_task_approval_follow_up() -> &'static str { slack_thread_task_approval_follow_up_in(lang()) }
 pub fn slack_thread_terminal_in(l: Lang) -> &'static str { match l { Lang::En => "Use the button to acknowledge the alert. Answer the prompt in the original terminal.", Lang::De => "Bestätige den Hinweis mit der Schaltfläche. Antworte auf die Frage im ursprünglichen Terminal." } }
 pub fn slack_thread_terminal() -> &'static str { slack_thread_terminal_in(lang()) }

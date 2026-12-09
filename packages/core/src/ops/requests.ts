@@ -1184,10 +1184,7 @@ export async function recordRequestFollowUp(
   const run =
     row.runId &&
     (await ctx.db.query.agentRun.findFirst({
-      where: and(
-        eq(agentRun.id, row.runId),
-        eq(agentRun.waitingRequestId, row.id),
-      ),
+      where: eq(agentRun.id, row.runId),
     }));
   if (run) await wakeTaskSession(ctx.db, run, ctx.now);
   ctx.deferred?.push(() =>

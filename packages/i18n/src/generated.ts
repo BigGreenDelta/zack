@@ -494,6 +494,7 @@ export const en = (h: Helpers) => ({
   "shell.unread": "unread",
   "slackThread.answered": "This request has been answered.",
   "slackThread.approval": "Open the card in Zack and use its approval buttons to make an explicit decision.",
+  "slackThread.approvalFollowUp": "Zack passed on your reply. Use the approval buttons on the card in Zack to decide.",
   "slackThread.buttons": "Use the buttons on the original message to make your choice.",
   "slackThread.chatRefusal": "Tell me what you want to do in Zack and include the task or wiki page if you have it.",
   "slackThread.clarify": "Reply with one exact option per question, one per line, or choose in your Zack Inbox.",
@@ -508,6 +509,7 @@ export const en = (h: Helpers) => ({
   "slackThread.recommended": (p: { option: string | number }) => `Recommended: ${p.option}`,
   "slackThread.sent": "Zack recorded your reply as the answer.",
   "slackThread.sentLate": "The deadline had passed. Zack recorded your reply as the answer.",
+  "slackThread.taskApprovalFollowUp": "Zack added your reply to the task. Use the buttons on the card to decide.",
   "slackThread.terminal": "Use the button to acknowledge the alert. Answer the prompt in the original terminal.",
 });
 
@@ -1004,6 +1006,7 @@ export const de = (h: Helpers) => ({
   "shell.unread": "ungelesen",
   "slackThread.answered": "Diese Anfrage ist beantwortet.",
   "slackThread.approval": "Öffne die Karte in Zack und entscheide ausdrücklich über die Freigabe mit den Schaltflächen.",
+  "slackThread.approvalFollowUp": "Zack hat deine Nachricht weitergeleitet. Entscheide mit den Schaltflächen auf der Karte in Zack.",
   "slackThread.buttons": "Nutze die Schaltflächen in der ursprünglichen Nachricht, um deine Auswahl zu treffen.",
   "slackThread.chatRefusal": "Sag mir, was du in Zack tun möchtest, und nenne die Aufgabe oder Wiki-Seite, falls du sie kennst.",
   "slackThread.clarify": "Antworte mit genau einer Option pro Frage und Zeile oder wähle im Zack-Eingang.",
@@ -1018,5 +1021,6 @@ export const de = (h: Helpers) => ({
   "slackThread.recommended": (p: { option: string | number }) => `Empfohlen: ${p.option}`,
   "slackThread.sent": "Zack hat deine Nachricht als Antwort erfasst.",
   "slackThread.sentLate": "Die Frist war abgelaufen. Zack hat deine Nachricht als Antwort erfasst.",
+  "slackThread.taskApprovalFollowUp": "Zack hat deine Nachricht zur Aufgabe hinzugefügt. Entscheide mit den Schaltflächen auf der Karte.",
   "slackThread.terminal": "Bestätige den Hinweis mit der Schaltfläche. Antworte auf die Frage im ursprünglichen Terminal.",
 });

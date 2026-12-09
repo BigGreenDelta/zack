@@ -107,6 +107,7 @@ export async function runNotify(
   let task: typeof schema.task.$inferSelect | undefined;
   let requestId: string | undefined;
   let replyCard = false;
+  let numberedOptions = false;
   let requestSections: string[] = [];
   let threadHint: PlainKey | undefined;
   let handoffDecisions: ("once" | "deny")[] = [];
@@ -153,7 +154,9 @@ export async function runNotify(
     )
       return true;
     itemId = item.id;
-    replyCard = !!item.requestId || item.kind === "approval";
+    replyCard =
+      !!item.requestId || item.kind === "approval" || item.kind === "answer";
+    numberedOptions = !!item.requestId || item.kind === "answer";
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
       const [row] = await db
@@ -239,7 +242,9 @@ export async function runNotify(
           ...row.clarify.map((question) =>
             [
               `*${escapeSlack(question.question)}*`,
-              ...question.options.map(escapeSlack),
+              ...question.options.map(
+                (option, index) => `${index + 1}. ${escapeSlack(option)}`,
+              ),
             ].join("\n"),
           ),
         );
@@ -458,6 +463,7 @@ export async function runNotify(
     actions?: string[];
     group?: string;
     replyCard?: boolean;
+    numberedOptions?: boolean;
   } | null;
   if (!state?.actions) {
     const actions: string[] = [];
@@ -510,13 +516,15 @@ export async function runNotify(
           })
         ).id,
       );
-    state = { actions, group, replyCard };
+    state = { actions, group, replyCard, numberedOptions };
     await db
       .update(schema.slackJob)
       .set({ state })
       .where(eq(schema.slackJob.id, job.id));
   }
   const ids = state.actions ?? [];
+  const optionLabel = (label: string, index: number) =>
+    (state?.numberedOptions ? `${index + 1}. ${label}` : label).slice(0, 75);
   const blocks: Block[] = [];
   if (buttons.length) {
     const button = buttons[0];
@@ -553,8 +561,8 @@ export async function runNotify(
           {
             type: "checkboxes",
             action_id: "zack:choices",
-            options: multiple.map((value) => ({
-              text: { type: "plain_text", text: value.slice(0, 75) },
+            options: multiple.map((value, index) => ({
+              text: { type: "plain_text", text: optionLabel(value, index) },
               value,
             })),
           },
@@ -572,7 +580,7 @@ export async function runNotify(
         block_id: `act:${state.group}`,
         elements: options.map((option, index) => ({
           type: "button",
-          text: { type: "plain_text", text: option.slice(0, 75) },
+          text: { type: "plain_text", text: optionLabel(option, index) },
           action_id: index ? `zack:yes:${index}` : "zack:yes",
           value: ids[index],
         })),

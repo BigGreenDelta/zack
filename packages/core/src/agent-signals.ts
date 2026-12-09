@@ -122,10 +122,9 @@ export async function wakeTaskSession(
         or(
           and(
             eq(agentSignal.kind, "request_follow_up"),
+            // The follow-up cursor belongs to the run, including requests
+            // other than the one the worker is currently waiting on.
             eq(request.runId, run.id),
-            run.waitingRequestId
-              ? eq(request.id, run.waitingRequestId)
-              : undefined,
           ),
           options.followUpsOnly || run.waitingRequestId
             ? undefined
@@ -155,13 +154,7 @@ export async function wakeTaskSession(
         ),
       ),
     )
-    .orderBy(
-      desc(sql`${agentSignal.kind} = 'request_follow_up'`),
-      asc(
-        sql`case when ${agentSignal.kind} = 'request_follow_up' then ${agentSignal.cursor} end`,
-      ),
-      desc(agentSignal.cursor),
-    )
+    .orderBy(asc(agentSignal.cursor))
     .limit(1);
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
