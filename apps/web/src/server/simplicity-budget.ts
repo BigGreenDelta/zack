@@ -268,6 +268,13 @@ function memberSettings() {
   // Look through layout divs. Footer actions and version text do not add panels.
   const sections: string[] = [];
   function visit(node: ts.Node) {
+    // A panel behind `me.role === "owner" &&` is not a member's section.
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      /\brole\s*===\s*"owner"$/.test(node.left.getText())
+    )
+      return;
     const opening = ts.isJsxElement(node) ? node.openingElement : node;
     if (
       ts.isJsxOpeningElement(opening) ||

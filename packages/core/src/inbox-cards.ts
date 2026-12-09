@@ -16,7 +16,8 @@
  * request, a blocker while it waits for this person and a record once
  * granted, declined, withdrawn or expired; the note that a grant ended
  * (`key_ended`, what was fetched) is a record of its own, like
- * `agent_connected`.
+ * `agent_connected`. A meeting is one card whose proposals live on the
+ * meeting entry: a blocker while any wait for this person, else a record.
  *
  * Pure and free of database imports, so the browser loads the same file.
  */
@@ -40,6 +41,10 @@ export type InboxRowFacts = {
   portfolioSuggestionId?: string | null;
   week?: string | null;
   memoryDigestId?: string | null;
+  /** A meeting's card: whether Zack asks to read it, how many proposals wait. */
+  meetingId?: string | null;
+  meetingState?: string | null;
+  meetingProposals?: number | null;
   /** The handle of whoever made the thing the row is about. */
   from?: string | null;
   sourceId?: string | null;
@@ -103,6 +108,9 @@ export function inboxCardKey(row: InboxRowFacts) {
   if (row.kind === "key_ended") return `key_ended:${row.id}`;
   if (row.kind === "doc_change") return `doc_change:${row.id}`;
   if (row.requestId) return `request:${row.requestId}`;
+  // A meeting is one card however many proposals it carries.
+  if (row.kind === "meeting" && row.meetingId)
+    return `meeting:${row.meetingId}`;
   if (row.portfolioSuggestionId)
     return `portfolio:${row.portfolioSuggestionId}`;
   if (taskKinds.has(row.kind) && (row.task != null || row.idea != null)) {
@@ -224,6 +232,12 @@ export function inboxRowRole(
   if (row.kind === "memory_digest")
     return row.digestOpen ? "blocker" : "record";
   if (row.requestId) return requestRole(request, viewerId, now);
+  // A meeting waits while Zack asks whether to read it or while proposals
+  // are open for this person; a settled meeting is a record.
+  if (row.kind === "meeting")
+    return row.meetingState === "asking" || row.meetingProposals
+      ? "blocker"
+      : "record";
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
     if (row.task == null && row.idea == null) return "record";

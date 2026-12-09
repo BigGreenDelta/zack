@@ -179,7 +179,14 @@ export const areaEntities = {
   runner: ["agent_run", "worker", "worker_delivery"],
   slack: [],
   privat: [],
-  meetings: [],
+  meetings: [
+    "meeting",
+    "meeting_proposal",
+    "meeting_series",
+    "meeting_connection",
+    "meeting_setting",
+    "meet_space",
+  ],
   hub: [],
   profile: [],
   keys: [

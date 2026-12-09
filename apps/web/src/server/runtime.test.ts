@@ -25,6 +25,7 @@ vi.mock("@zack/core", () => {
       }
     },
     ensureAgentPage: vi.fn(),
+    meetingTick: async () => undefined,
     registerMailer: vi.fn(),
     resumeSources: async () => undefined,
     schema: { actor: {} },
