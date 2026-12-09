@@ -252,6 +252,29 @@ export class ConnectFiles {
     after: string,
   ) {
     path = await connectFilePath(path);
+    const previous = this.ledger.entries.find(
+      (entry) => entry.id === id && entry.path === path,
+    );
+    if (previous) {
+      const range = textRange(before, previous);
+      if (!range) return "kept" as const;
+      const prefix = before.slice(0, range.offset);
+      const suffix = before.slice(range.offset + previous.length);
+      if (
+        !after.startsWith(prefix) ||
+        !after.endsWith(suffix) ||
+        after.length < prefix.length + suffix.length
+      )
+        throw new Error("Codex changed unrelated configuration.");
+      await this.replaceOwned(
+        previous,
+        before,
+        range.offset,
+        previous.length,
+        after.slice(prefix.length, after.length - suffix.length),
+      );
+      return "added" as const;
+    }
     let offset = 0;
     while (offset < before.length && before[offset] === after[offset]) offset++;
     const length = after.length - before.length;

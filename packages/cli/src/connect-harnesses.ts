@@ -136,7 +136,7 @@ export async function installMcp(
         if (current && !files.ledger.entries.some((entry) => entry.id === id))
           state = "kept";
         else {
-          let appendable = true;
+          let appendable = !current || raw.includes("# zack connect: MCP");
           if (!current) {
             try {
               parseToml(raw + stanza);
