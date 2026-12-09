@@ -6,10 +6,11 @@ import "../asse/asse.css";
 import { useT } from "../i18n";
 import { CommandPalette } from "../keyboard/CommandPalette";
 import { HelpOverlay } from "../keyboard/HelpOverlay";
-import { useShortcut } from "../keyboard/registry";
+import { useActiveScope, useShortcut } from "../keyboard/registry";
 import {
   type AlleView,
   alleViews,
+  bindTaskCopy,
   type ShortcutId,
 } from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
@@ -29,7 +30,7 @@ import {
   IconPlus,
   IconToday,
 } from "../ui/icons";
-import { undoVisibleToast } from "../ui/Toast";
+import { toast, undoVisibleToast } from "../ui/Toast";
 import { useAreaOn, usePlaceVisible } from "./areas";
 import { useInboxCount } from "./data";
 import { allNav, type NavItem } from "./nav";
@@ -48,6 +49,13 @@ function GlobalShortcuts() {
   const shell = useShell();
   const actions = useTaskActions();
   const newTask = useNewTask();
+  const scope = useActiveScope();
+  const t = useT();
+  const selected = shell.selected;
+  useEffect(() => {
+    if (!selected || scope !== "app") return;
+    return bindTaskCopy(selected, () => toast(t("webWiki.kopiert")));
+  }, [scope, selected, t]);
   const visible = usePlaceVisible();
   const both = { scope: "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {
@@ -229,6 +237,46 @@ function useKeyboardInset() {
 export function AppShell({ children }: { children: ReactNode }) {
   useLiveInvalidation();
   useKeyboardInset();
+  // Browsers can restart click counting when navigation replaces the target.
+  useEffect(() => {
+    let source: { path: string; time: number; x: number; y: number } | null =
+      null;
+    const capture = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        !event.detail ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      )
+        return;
+      const previous = source;
+      source = null;
+      if (
+        previous &&
+        previous.path !== location.pathname &&
+        target.closest("[data-task]") &&
+        event.timeStamp - previous.time <= 500 &&
+        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 5
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (target.closest("a[href]"))
+        source = {
+          path: location.pathname,
+          time: event.timeStamp,
+          x: event.clientX,
+          y: event.clientY,
+        };
+    };
+    document.addEventListener("click", capture, true);
+    return () => document.removeEventListener("click", capture, true);
+  }, []);
   const [more, setMore] = useState(false);
   const ideas = useAreaOn("ideas");
   const asse = useAreaOn("asse");
