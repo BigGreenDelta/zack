@@ -6,7 +6,7 @@ export type TranscriptEvent = {
   prompt?: string;
   answer?: string;
   edit?: boolean;
-  task?: string;
+  usedZack?: boolean;
 };
 type Row = {
   type?: string;
@@ -18,6 +18,7 @@ type Row = {
   text?: string;
   message_text?: string;
   arguments?: string;
+  input?: { command?: string };
   command?: string[];
   status?: string;
   toolCalls?: Row[];
@@ -52,6 +53,25 @@ function edit(row: Row) {
   );
 }
 
+function usedZack(row: Row) {
+  if (/^mcp__zack__/.test(row.name ?? "")) return true;
+  if (
+    !["Bash", "exec_command", "shell_command", "run_shell_command"].includes(
+      row.name ?? "",
+    )
+  )
+    return false;
+  const args = row.arguments
+    ? (JSON.parse(row.arguments) as { cmd?: string; command?: string })
+    : row.input;
+  const command =
+    args && ("cmd" in args ? (args.cmd ?? args.command) : args.command);
+  return (
+    typeof command === "string" &&
+    /(?:^|[;&|\n])\s*(?:[^\s;&|]*\/)?zack(?:\s|$)/u.test(command)
+  );
+}
+
 function content(row: Row) {
   return typeof row.content === "string"
     ? row.content
@@ -73,18 +93,18 @@ function classify(row: Row, harness: Harness): TranscriptEvent {
     return {};
   }
   if (message.type === "function_call" || message.type === "custom_tool_call")
-    return { edit: edit(message) };
+    return { edit: edit(message), usedZack: usedZack(message) };
   const status = message.role ?? row.type;
-  if (status === "assistant" || status === "gemini")
+  if (status === "assistant" || status === "gemini") {
+    const tools = Array.isArray(message.content)
+      ? message.content.filter((part) => part.type === "tool_use")
+      : (message.toolCalls ?? []);
     return {
       answer: content(message),
-      edit:
-        (Array.isArray(message.content) &&
-          message.content.some(
-            (part) => part.type === "tool_use" && edit(part),
-          )) ||
-        message.toolCalls?.some(edit),
+      edit: tools.some(edit),
+      usedZack: tools.some(usedZack),
     };
+  }
   if (status === "user" && !(harness === "claude-code" && row.type !== "user"))
     return { prompt: content(message) };
   return {};

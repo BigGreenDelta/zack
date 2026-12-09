@@ -33,7 +33,7 @@ export const pageThresholds: Thresholds = {
 export const workThresholds: Thresholds = { ...pageThresholds, title: 0.6 };
 
 /** How much of the new body is compared. */
-const bodySample = 1200;
+export const bodySample = 1200;
 
 /**
  * The condition that a row's title or body reads like `input`, and the score
@@ -55,6 +55,7 @@ export function nearDuplicateSql(
     ? sql<number>`similarity(${body}, ${sample})`
     : sql<number>`0`;
   return {
+    titleScore,
     match: or(
       and(sql`${title} % ${name}`, sql`${titleScore} >= ${limits.title}`),
       compareBody
@@ -99,4 +100,36 @@ export function differentLabels(a: string, b: string) {
   const left = labels(a);
   const right = labels(b);
   return !!left && !!right && left !== right;
+}
+
+/** Recognize attribution and quotes, including Markdown block quote lines. */
+const citation =
+  /^\s*>|["„“”»«]|\b(?:jour fixe|meeting|besprechung|protokoll|notizen|transkript|quelle|source|laut)\b/iu;
+
+const sentences = (text: string) =>
+  text
+    .split(/\n+/u)
+    .flatMap((line) =>
+      /^\s*[>"„»]/u.test(line) ? [line] : line.split(/(?<=[.!?])\s+/u),
+    )
+    .map((part) => part.replace(/\s+/gu, " ").trim())
+    .filter(Boolean);
+
+/** Drop verifiably shared source text before comparing what the tasks describe. */
+export function withoutSharedSource(a: string, b: string) {
+  const key = (sentence: string) => sentence.toLowerCase();
+  const left = sentences(a);
+  const right = sentences(b);
+  const theirs = new Set(right.map(key));
+  const shared = new Set(
+    left
+      .filter(
+        (sentence) => theirs.has(key(sentence)) && citation.test(sentence),
+      )
+      .map(key),
+  );
+  if (!shared.size) return;
+  const keep = (parts: string[]) =>
+    parts.filter((sentence) => !shared.has(key(sentence))).join(" ");
+  return [keep(left), keep(right)] as const;
 }
