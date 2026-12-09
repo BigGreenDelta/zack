@@ -292,6 +292,7 @@ export async function waitForAgent(
           ? [
               {
                 ...event,
+                message: receipt.message,
                 sender: receipt.sender,
                 possiblySeen: receipt.possiblySeen,
               },

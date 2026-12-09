@@ -18,7 +18,6 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { managedSignalMachine } from "../agent-signals.ts";
 import {
   actor,
   agentConnection,
@@ -34,12 +33,11 @@ import {
   worker,
 } from "../db/schema.ts";
 import { forbidden, found } from "../errors.ts";
-import { currentMachine } from "./agent-machines.ts";
 import { defineOp } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import { activeRecipient, readableSignals } from "./recipients.ts";
 import { closedQuestionUpdate, keyBatchRef } from "./request-access.ts";
-import { visibleSessions } from "./sessions.ts";
+import { registeredSessions } from "./sessions.ts";
 
 const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
 
@@ -64,7 +62,7 @@ export const receiveSessionSignals = defineOp({
   ) {
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
-    const sessions = await visibleSessions(ctx);
+    const sessions = await registeredSessions(ctx);
     // A standalone CLI listener has no harness identity. Its reservation is
     // owned by its authenticated connection just like a registered session's.
     const listener = !registered && mode === "wait";
@@ -98,7 +96,6 @@ export const receiveSessionSignals = defineOp({
       "Session",
     );
     const session = target.id;
-    const machine = listener ? await currentMachine(ctx) : target.machine;
     const start = mode === "start";
     const [connection] = await ctx.db
       .select()
@@ -147,11 +144,6 @@ export const receiveSessionSignals = defineOp({
     if (!(await activeRecipient(ctx.db, ctx.actor.id)))
       return { id: null, events: [], known: false, enabled: false };
     const match = and(
-      or(
-        sql`${agentSignal.connectionId} is not null`,
-        isNull(agentSignal.machine),
-        machine ? eq(agentSignal.machine, machine) : undefined,
-      ),
       mode !== "wait" ? gt(agentSignal.cursor, ctx.actor.wakeAfter) : undefined,
       notExists(
         ctx.db
@@ -161,7 +153,7 @@ export const receiveSessionSignals = defineOp({
             and(
               eq(agentRun.agentId, ctx.actor.id),
               eq(agentRun.taskId, agentSignal.taskId),
-              managedSignalMachine(ctx.db, agentRun.workerId),
+              isNull(agentSignal.connectionId),
               eq(agentSignal.kind, "task"),
               gt(agentSignal.cursor, agentRun.listenAfter),
               isNull(agentRun.endedAt),
@@ -195,7 +187,7 @@ export const receiveSessionSignals = defineOp({
             and(
               eq(requestRow.id, agentSignal.requestId),
               inArray(agentSignal.kind, ["request_follow_up", "outcome"]),
-              managedSignalMachine(ctx.db, agentRun.workerId),
+              isNull(agentSignal.connectionId),
               isNull(agentRun.endedAt),
               eq(agentRun.agentId, ctx.actor.id),
             ),
@@ -308,7 +300,6 @@ export const receiveSessionSignals = defineOp({
     const bindings = await ctx.db
       .select({
         subject: sessionSubject.subject,
-        machine: harnessSession.machine,
         connectionId: harnessSession.connectionId,
         sessionId: sessionSubject.sessionId,
         state: harnessSession.state,
@@ -381,11 +372,8 @@ export const receiveSessionSignals = defineOp({
         map.get(signal.requestId ?? "") ??
         map.get(keyBatch) ??
         map.get(signal.taskId ?? "");
-      const bound = signal.connectionId
-        ? binding?.connectionId === signal.connectionId
-          ? binding
-          : undefined
-        : !signal.machine || binding?.machine === signal.machine
+      const bound =
+        !signal.connectionId || binding?.connectionId === signal.connectionId
           ? binding
           : undefined;
       if (target.state === "replacing" || bound?.state === "replacing")
@@ -394,16 +382,13 @@ export const receiveSessionSignals = defineOp({
       if (listener) {
         if (origin && origin.connectionId !== ctx.connectionId) continue;
       } else {
-        const idle =
-          signal.connectionId || signal.machine
-            ? sessions.find(
-                (row) =>
-                  row.state === "idle" &&
-                  (signal.connectionId
-                    ? row.connectionId === signal.connectionId
-                    : row.machine === signal.machine),
-              )
-            : fallback;
+        const idle = signal.connectionId
+          ? sessions.find(
+              (row) =>
+                row.state === "idle" &&
+                row.connectionId === signal.connectionId,
+            )
+          : fallback;
         if (
           (origin ?? idle ?? (mode !== "runner" ? target : undefined))?.id !==
           session
@@ -423,6 +408,10 @@ export const receiveSessionSignals = defineOp({
                 ? "Session wake limit"
                 : null;
       const status = closed ? "closed" : reason ? "deferred" : "claimed";
+      const message =
+        signal.kind === "blocker"
+          ? "A dependency was completed. Read the blocked task."
+          : signal.message;
       const item = {
         at: signal.at,
         cursor: signal.cursor,
@@ -431,10 +420,7 @@ export const receiveSessionSignals = defineOp({
         sender,
         task: signal.taskId,
         request: signal.requestId,
-        message:
-          signal.message.length > 1800
-            ? signal.message.slice(0, 1800) + "…"
-            : signal.message,
+        message: message.length > 1800 ? `${message.slice(0, 1800)}…` : message,
         possiblySeen:
           previous === "claimed" ||
           previous === "uncertain" ||

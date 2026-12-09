@@ -3,7 +3,6 @@ import {
   asc,
   desc,
   eq,
-  exists,
   gt,
   gte,
   inArray,
@@ -12,7 +11,6 @@ import {
   notExists,
   notInArray,
   or,
-  type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import type { Db } from "./db/index.ts";
@@ -29,7 +27,6 @@ import {
   sessionSignal,
   task,
   taskLink,
-  worker,
 } from "./db/schema.ts";
 import { renderRequestCopy } from "./inbox-copy.ts";
 import type { OpContext } from "./ops/define.ts";
@@ -106,27 +103,6 @@ export async function unreadRequestFollowUps(
   );
 }
 
-/** An explicitly addressed signal may only enter a managed run on that machine. */
-export function managedSignalMachine(db: Db, workerId: string | SQLWrapper) {
-  return and(
-    isNull(agentSignal.connectionId),
-    or(
-      isNull(agentSignal.machine),
-      exists(
-        db
-          .select({ id: worker.id })
-          .from(worker)
-          .where(
-            and(
-              eq(worker.id, workerId),
-              eq(worker.machine, agentSignal.machine),
-            ),
-          ),
-      ),
-    ),
-  );
-}
-
 export async function wakeTaskSession(
   db: Db,
   run: typeof agentRun.$inferSelect,
@@ -176,7 +152,7 @@ export async function wakeTaskSession(
         eq(agentSignal.agentId, run.agentId),
         sql`not ${closedQuestionUpdate(now)}`,
         eq(agentSignal.taskId, run.taskId),
-        managedSignalMachine(db, run.workerId),
+        isNull(agentSignal.connectionId),
         gt(agentSignal.cursor, run.listenAfter),
         notExists(receipts),
         notExists(

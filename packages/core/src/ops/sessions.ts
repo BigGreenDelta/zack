@@ -15,6 +15,7 @@ import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
 
 import { readableSignals } from "./recipients.ts";
+import { requestTaskVisibility } from "./request-access.ts";
 import { receiveSessionSignals, recordReceipt } from "./session-delivery.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -84,12 +85,18 @@ const touch = defineOp({
   },
 });
 
-export async function visibleSessions(ctx: OpContext) {
+export async function registeredSessions(ctx: OpContext) {
   const cutoff = new Date(ctx.now.getTime() - 24 * 3600000).toISOString();
   const rows = await ctx.db
     .select({ session: harnessSession, taskNum: task.num })
     .from(harnessSession)
-    .leftJoin(task, eq(harnessSession.taskId, task.id))
+    .leftJoin(
+      task,
+      and(
+        eq(harnessSession.taskId, task.id),
+        requestTaskVisibility(ctx, task.id),
+      ),
+    )
     .innerJoin(
       agentConnection,
       eq(harnessSession.connectionId, agentConnection.id),
@@ -109,7 +116,16 @@ export async function visibleSessions(ctx: OpContext) {
       ),
     )
     .orderBy(desc(harnessSession.lastSeen));
-  const ids = rows.map((row) => row.session.id);
+  return rows.map(({ session, taskNum }) => ({
+    ...session,
+    taskNum,
+    taskId: taskNum === null ? null : session.taskId,
+  }));
+}
+
+export async function visibleSessions(ctx: OpContext) {
+  const rows = await registeredSessions(ctx);
+  const ids = rows.map((row) => row.id);
   const candidates = ids.length
     ? await ctx.db
         .select({
@@ -131,24 +147,32 @@ export async function visibleSessions(ctx: OpContext) {
         .orderBy(desc(sessionWake.at))
         .limit(100)
     : [];
-  const visible =
-    ctx.actor.kind === "agent"
-      ? await readableSignals(ctx, candidates)
-      : candidates;
-  const receipts = visible.map(
-    ({ key: _key, connectionId: _connection, taskId, requestId, ...row }) => ({
-      ...row,
-      task: taskId,
-      request: requestId,
-    }),
+  const visible = new Set(
+    (await readableSignals(ctx, candidates)).map((row) => row.id),
+  );
+  const receipts = candidates.flatMap(
+    ({
+      key: _key,
+      connectionId: _connection,
+      taskId,
+      requestId,
+      kind,
+      ...row
+    }) => {
+      if (visible.has(row.id))
+        return [{ ...row, kind, task: taskId, request: requestId }];
+      // Owners can diagnose their installation's delivery without learning the signal subject.
+      return ctx.actor.kind === "human"
+        ? [{ ...row, kind: "update", task: null, request: null }]
+        : [];
+    },
   );
   const reasonCodes: Record<string, string> = {
     "Waking disabled": "disabled",
     "Daily wake limit": "daily",
     "Session wake limit": "interval",
   };
-  return rows.map(({ session, taskNum }) => ({
-    taskNum,
+  return rows.map((session) => ({
     ...session,
     wakes: receipts
       .filter((row) => row.sessionId === session.id)
