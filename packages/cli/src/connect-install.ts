@@ -95,7 +95,11 @@ async function applyBlock(files: ConnectFiles, harness: Harness) {
 const skillClient = (harness: Harness) =>
   harness === "antigravity" ? "gemini" : harness;
 
-async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
+async function installSkills(
+  ledger: ConnectLedger,
+  harnesses: Harness[],
+  deadline?: number,
+) {
   const done = new Map<string, SkillSetClientResult>();
   const result: SkillSetClientResult[] = [];
   for (const harness of harnesses) {
@@ -120,6 +124,7 @@ async function installSkills(ledger: ConnectLedger, harnesses: Harness[]) {
           only: ["zack"],
           checkServer: false,
           root,
+          deadline,
         });
         if (!owned && skill.state === "installed") {
           ledger.skills.push({ harness, root });
@@ -165,7 +170,7 @@ export async function installConnection(
     const files = new ConnectFiles(ledger);
     ledger.harnesses = [...new Set([...ledger.harnesses, ...harnesses])];
     await saveConnectLedger(ledger);
-    const skills = await installSkills(ledger, harnesses);
+    const skills = await installSkills(ledger, harnesses, options.deadline);
     const mcp: Awaited<ReturnType<typeof installMcp>>[] = [];
     const hooks: Partial<Record<Harness, HookStatus>> = {};
     const changes: string[] = changedIdentity

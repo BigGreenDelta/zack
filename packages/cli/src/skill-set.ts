@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import { fetchApi } from "./client.ts";
+import { fetchApi, ProfileBusy, withOwnedLock } from "./client.ts";
 import { embeddedSkillSet } from "./embedded-skills.ts";
 import { mkdir, rename, rm, rmdir, writeFile } from "./home-fs.ts";
 
@@ -56,6 +56,8 @@ export type SkillSetOptions = {
   bundle?: BundledSkillSet;
   /** Skip the optional server version advisory check. */
   checkServer?: boolean;
+  /** Setup retries if another process still holds the skill lock. */
+  deadline?: number;
 };
 
 export type SkillSetClientResult = {
@@ -790,17 +792,7 @@ export async function changeSkillSet(
           return { client, path: configuredRoot, state: "missing" };
 
         const lock = join(realRoot, ".zack-skill.lock");
-        try {
-          await mkdir(lock);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST")
-            throw new Error(
-              `Another skill command holds ${lock}. If it stopped, remove that empty lock directory and retry.`,
-            );
-          throw error;
-        }
-
-        try {
+        const apply = async (): Promise<SkillSetClientResult> => {
           let existing = await readLedger(realRoot);
           let migratedLegacy = false;
           if (!existing) {
@@ -1068,10 +1060,11 @@ export async function changeSkillSet(
             files: [...installedPaths, ...updatedPaths],
             advisory: serverAdvisory?.message,
           };
-        } finally {
-          await rm(lock, { recursive: true, force: true });
-        }
+        };
+        return await withOwnedLock(lock, apply, options.deadline ?? Date.now());
       } catch (error) {
+        if (error instanceof ProfileBusy && options.deadline !== undefined)
+          throw error;
         return {
           client,
           path: configuredRoot,

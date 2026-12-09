@@ -19,6 +19,7 @@ import {
   profile,
   RemoteError,
   readProfile,
+  revokePreviousGrants,
   storeTokens,
   withProfileLock,
   writeProfile,
@@ -206,7 +207,7 @@ async function startDevice(
   // A late approval can still reach the server until it expires. A new
   // client and display name keep it from replacing this request's grant.
   const replacesLiveRequest =
-    (profileData.url === url && !!profileData.approvedCode) ||
+    (profileData.url === url && !!profileData.oauth) ||
     ((profileData.pending?.origin ?? profileData.url) === url &&
       !!profileData.pending &&
       profileData.pending.expiresAt > Date.now());
@@ -433,6 +434,19 @@ export async function login(options: {
         `${profile()}:${saved.oauth?.clientId}`
       )
         return { state: "superseded" };
+      if (current.previousGrants?.length) {
+        const retired = await withProfileLock(async () => {
+          const latest = await readProfile();
+          if (
+            latest.url !== options.url ||
+            latest.approvedCode !== options.finish
+          )
+            return false;
+          await revokePreviousGrants(latest, options.budget);
+          return true;
+        }, options.budget?.deadline);
+        if (!retired) return { state: "superseded" };
+      }
       return connected;
     }
     if (
@@ -642,24 +656,37 @@ async function waitForApproval(
             state: "interrupted",
           }) as const,
       );
-      if (polled.state === "approved")
+      if (polled.state === "approved") {
+        const replacing =
+          current.url &&
+          current.oauth &&
+          (current.url !== url || current.oauth.clientId !== pending.clientId)
+            ? { url: current.url, oauth: current.oauth }
+            : undefined;
+        const previousGrants = replacing
+          ? [...(current.previousGrants ?? []), replacing]
+          : current.previousGrants;
+        const finishRequired = bound || !!previousGrants?.length;
         await storeTokens(
           {
             ...current,
             url,
+            oauth: replacing ? undefined : current.oauth,
+            previousGrants,
             name: current.pending.name ?? current.name,
             start: current.pending.origin
               ? current.pending.start
               : current.start,
             can: current.pending.origin ? current.pending.can : current.can,
             pending: undefined,
-            approvedCode: bound ? pending.userCode : undefined,
+            approvedCode: finishRequired ? pending.userCode : undefined,
           },
           pending.clientId,
           polled.tokens,
           AbortSignal.timeout(saveTimeout),
         );
-      else if (polled.state !== "pending")
+        return { ...polled, finishRequired };
+      } else if (polled.state !== "pending")
         await writeProfile({ ...current, pending: undefined });
       return polled;
     }, pollBy).catch((error: unknown) => {
@@ -667,7 +694,7 @@ async function waitForApproval(
       throw error;
     });
     if (result.state === "approved") {
-      if (bound)
+      if (bound || ("finishRequired" in result && result.finishRequired))
         return { state: "approved", origin: url, code: pending.userCode };
       const connected = await currentConnection(url, true);
       if (!connected)

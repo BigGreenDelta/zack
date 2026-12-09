@@ -1,6 +1,6 @@
 import { formatResult } from "@zack/core/output";
 import { docImportExample } from "@zack/core/rules";
-import { ProfileBusy, profile } from "./client.ts";
+import { PreviousRevokePending, ProfileBusy, profile } from "./client.ts";
 import {
   type connectFlags,
   finishConnect,
@@ -73,13 +73,20 @@ export async function connectCommand(
     if (
       !flags.url ||
       !flags.finish ||
-      !(budget?.signal.aborted || error instanceof ProfileBusy)
+      !(
+        budget?.signal.aborted ||
+        error instanceof ProfileBusy ||
+        error instanceof PreviousRevokePending
+      )
     )
       return false;
     const next =
       finishCommand(flags.url, flags.finish) +
       (flags.start ? ` --start ${flags.start}` : "");
-    const summary = "Zack saved the approval. Setup still needs time.";
+    const summary =
+      error instanceof PreviousRevokePending
+        ? "Zack saved the new approval but could not disconnect the previous connection."
+        : "Zack saved the approval. Setup still needs time.";
     console.log(
       json
         ? JSON.stringify({

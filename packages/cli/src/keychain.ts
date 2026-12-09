@@ -88,15 +88,19 @@ export async function keychainGet(account: string, signal?: AbortSignal) {
   return null;
 }
 
-export async function keychainDelete(account: string) {
+export async function keychainDelete(account: string, signal?: AbortSignal) {
   if (process.platform === "darwin")
-    await run("security", [
-      "delete-generic-password",
-      "-s",
-      service,
-      "-a",
-      account,
-    ]);
+    await run(
+      "security",
+      ["delete-generic-password", "-s", service, "-a", account],
+      undefined,
+      signal,
+    );
   else if (process.platform === "linux")
-    await run("secret-tool", ["clear", "service", service, "account", account]);
+    await run(
+      "secret-tool",
+      ["clear", "service", service, "account", account],
+      undefined,
+      signal,
+    );
 }
