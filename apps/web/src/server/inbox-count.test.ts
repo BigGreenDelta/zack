@@ -7,7 +7,11 @@ import {
   provisionActor,
   schema,
 } from "@zack/core";
-import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import {
+  isBurstCard,
+  waitingCards,
+  waitingCount,
+} from "@zack/core/inbox-cards";
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -997,8 +1001,8 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   expect(seen.size).toBeGreaterThanOrEqual(32);
 
   // A plain call lists every kind (a list without its requests made agents
-  // conclude nothing waited); only a person's own token over plain REST, how
-  // desktop builds from before 2026-12-08 call, keeps the narrow default.
+  // conclude nothing waited); only the exact call desktop builds from before
+  // 2026-12-08 make ({limit: 500}, a person's token, plain REST) stays narrow.
   const cliRows = await callOp(
     { ...context(owner), via: "cli" },
     "inbox.list",
@@ -1019,7 +1023,15 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   const oldDesktopRows = await callOp(
     { ...context(owner), via: "api" },
     "inbox.list",
+    { limit: 500 },
+  );
+  const personApiRows = await callOp(
+    { ...context(owner), via: "api" },
+    "inbox.list",
     { limit: 15 },
+  );
+  expect(personApiRows.some((row) => row.requestId === approvalReq.id)).toBe(
+    true,
   );
   // An agent over plain REST gets every kind.
   await db.insert(schema.inboxItem).values({
@@ -1041,6 +1053,108 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
   expect(apiRows.some((row) => row.requestId === approvalReq.id)).toBe(true);
   expect(oldDesktopRows.some((row) => row.kind === "request")).toBe(false);
   expect(narrowRows.some((row) => row.kind === "request")).toBe(false);
+});
+
+it("counts waiting cards past the limit, and reads a full sample of records on to the next card", async () => {
+  const { db } = database;
+  const [user] = await db
+    .insert(schema.user)
+    .values({ id: "pile", name: "Robin Albrecht", email: "pile@example.test" })
+    .returning();
+  const person = await provisionActor(db, user);
+  const base = Date.parse("2026-06-10T08:00:00Z");
+  const at = (minutes: number) =>
+    new Date(base + minutes * 60_000).toISOString();
+  // Three open questions: three waiting cards.
+  for (let i = 1; i <= 3; i++) {
+    const [request] = await db
+      .insert(schema.request)
+      .values({
+        ownerId: person.id,
+        requesterId: helper.id,
+        question: question(`Frage ${i}`),
+        deadline: later,
+        createdAt: at(i),
+      })
+      .returning();
+    await db.insert(schema.inboxItem).values({
+      actorId: person.id,
+      kind: "request",
+      requestId: request.id,
+      createdAt: at(i),
+    });
+  }
+  // A settled meeting on 50 rows (one record card), then an older notice.
+  const [meeting] = await db
+    .insert(schema.meeting)
+    .values({
+      ownerId: person.id,
+      provider: "upload",
+      externalId: "pile-meeting",
+      title: "Abgeschlossenes Treffen",
+      startedAt: at(0),
+      state: "ready",
+    })
+    .returning();
+  for (let i = 1; i <= 50; i++)
+    await db.insert(schema.inboxItem).values({
+      actorId: person.id,
+      kind: "meeting",
+      meetingId: meeting.id,
+      createdAt: at(100 + i),
+    });
+  await db.insert(schema.inboxItem).values({
+    actorId: person.id,
+    kind: "notice",
+    title: "Älterer Hinweis",
+    createdAt: at(50),
+  });
+  const list = (input: { limit?: number; cursor?: string }) =>
+    callOp(context(person), "inbox.list", { includeAllKinds: true, ...input });
+
+  // Two of three waiting cards fit; every surface still counts three.
+  const two = await list({ limit: 2 });
+  expect(waitingCards(two)).toHaveLength(2);
+  expect(waitingCount(two)).toBe(3);
+  expect(two.at(-1)?.hasMore).toBe(true);
+  // One row hidden while its write is in flight keeps the rest counted.
+  expect(waitingCount(two.slice(1))).toBe(2);
+  expect(waitingCount(await list({}))).toBe(3);
+
+  // One slot for records: the first 40 rows are all the meeting's. The page
+  // shows the whole meeting and knows the notice comes after it.
+  const four = await list({ limit: 4 });
+  expect(four.filter((row) => row.meetingId === meeting.id)).toHaveLength(50);
+  expect(four.some((row) => row.kind === "notice")).toBe(false);
+  expect(four.at(-1)?.hasMore).toBe(true);
+  const rest = await list({ limit: 4, cursor: four.at(-1)?.card });
+  expect(rest.map((row) => row.kind)).toEqual(["notice"]);
+
+  // A takeover past its deadline (request.wait gave the agent its fallback)
+  // waits for nobody, in the SQL that picks waiting rows and in the role.
+  const [takeover] = await db
+    .insert(schema.request)
+    .values({
+      ownerId: person.id,
+      requesterId: helper.id,
+      question: question("DNS-Eintrag setzen"),
+      action: { where: "Domainanbieter, Bereich DNS" },
+      deadline: at(4),
+      fallbackAt: at(4),
+      createdAt: at(4),
+    })
+    .returning();
+  await db.insert(schema.inboxItem).values({
+    actorId: person.id,
+    kind: "request",
+    requestId: takeover.id,
+    createdAt: at(200),
+  });
+  const three = await list({ limit: 3 });
+  expect(three.some((row) => row.waitingLeft)).toBe(false);
+  const all = await list({});
+  expect(all.find((row) => row.requestId === takeover.id)?.role).toBe("record");
+  expect(waitingCount(all)).toBe(3);
 });
 
 it("S8: settling the last waiting line of a mixed digest keeps unread hints and Wake in Notiert until dismissed", async () => {

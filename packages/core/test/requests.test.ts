@@ -527,6 +527,47 @@ it("sends a single deep-link push and a single reminder for a risky fallback", a
   );
 });
 
+it("pushes a harness prompt only when it can be answered here", async () => {
+  const hour = 14;
+  const messages: string[] = [];
+  const push = {
+    origin: "https://zack.example.test",
+    publicKey: "test",
+    async send(_subscription: unknown, payload: string) {
+      messages.push(payload);
+      return 201;
+    },
+  };
+  await callOp({ ...ctx(owner, hour), push }, "push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/terminal-prompt",
+    p256dh: "A".repeat(87),
+    auth: "B".repeat(22),
+    device: "Prompt push fixture",
+  });
+  const jobs: Promise<void>[] = [];
+  const background = (job: Promise<void>) => {
+    jobs.push(job);
+  };
+  const prompt = (key: string, choices?: string[]) =>
+    callOp({ ...ctx(requester, hour), push, background }, "request.prompt", {
+      harness: "claude",
+      machine: "werkstatt",
+      cwd: "/repo",
+      session: `s-${key}`,
+      key: key.repeat(64),
+      label: "Darf ich die Tests starten?",
+      ...(choices ? { choices } : {}),
+    });
+  // Terminal-only: noted in the Inbox, nothing to answer here, no push.
+  await prompt("c");
+  await Promise.all(jobs);
+  expect(messages).toHaveLength(0);
+  // With choices it waits for the person: pushed (to every device).
+  await prompt("d", ["Ja", "Nein"]);
+  await Promise.all(jobs);
+  expect(messages.length).toBeGreaterThan(0);
+});
+
 it("enforces owner action policy on the actual run dispatch inputs", async () => {
   const hour = 15;
   const project = "policy-run";

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import { waitingCards } from "@zack/core/inbox-cards";
+import { waitingCount } from "@zack/core/inbox-cards";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { isRecord } from "./classify";
@@ -90,5 +90,5 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
  * count them.
  */
 export function usePileCount(items: InboxItem[]) {
-  return waitingCards(items).length;
+  return waitingCount(items);
 }

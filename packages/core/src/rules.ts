@@ -57,7 +57,7 @@ export const zackLine =
  * request, and clicking through the web app instead of calling Zack.
  */
 export const sessionRule =
-  'Your person\'s instruction in this session is their approval for that step. Wait on a filed request and show its url; never ask the person to type "done". Use Zack through these tools, the CLI or REST, never by driving its web app in a browser.';
+  'Your person\'s instruction in this session approves that step, subject to the configured action policy. Wait on a filed request and show its url; never ask the person to type "done". Use Zack through these tools, the CLI or REST, never its web app.';
 
 /**
  * The block an agent adds to its always-loaded instructions when Zack cannot

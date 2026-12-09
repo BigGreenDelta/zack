@@ -498,6 +498,20 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       // The instruction is the title, where to do it the line under it; one
       // click releases the agent either way, nobody types "done" in a chat.
       const where = row.action?.where || q.blocker;
+      // Past its deadline the agent went on with its fallback: nothing to do.
+      if (expired) {
+        cards.push({
+          ...base,
+          title: q.question,
+          ask: t("inbox.settledExpired", {
+            at: fullDate(row.fallbackAt ?? row.deadline),
+            agent: row.from,
+            fallback: q.fallback,
+          }),
+          options: [dismiss(item)],
+        });
+        continue;
+      }
       cards.push({
         ...base,
         title: q.question,
@@ -824,6 +838,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       items: [],
     });
   // A link to a request outside the Inbox: a card while it loads, or fails.
+  // One the server does not return (gone, or for someone else) says only
+  // that, the same way for both, and leads back to the pile.
   if (focusId && !focusInStack && !byId.has(focusId))
     cards.push({
       key: `request:${focusId}`,
@@ -831,8 +847,24 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: new Date(0).toISOString(),
       eyebrow: text.eyebrow.settled,
       title: text.eyebrow.settled,
-      body: failed(focusId) ? text.loadFailed : text.loading,
-      options: failed(focusId) ? [retry(focusId)] : [],
+      body: failed(focusId)
+        ? text.loadFailed
+        : unresolved(focusId)
+          ? text.loading
+          : t("inbox.linkMissing"),
+      options: failed(focusId)
+        ? [retry(focusId)]
+        : unresolved(focusId)
+          ? []
+          : [
+              {
+                label: text.settled.close,
+                step: true,
+                run: async () => {
+                  await navigate({ to: "/inbox", search: {} });
+                },
+              },
+            ],
       items: [],
     });
   return cards;

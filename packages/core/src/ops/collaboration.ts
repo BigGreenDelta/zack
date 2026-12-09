@@ -336,7 +336,8 @@ export async function listInbox(
         or ${s.request.closedAt} is not null
         or ${s.request.answeredAt} is not null then false
       when ${s.request.approval} is not null then not ${requestExpired}
-      when ${s.request.action} is not null or ${s.request.clarify} is not null then true
+      when ${s.request.action} is not null then not ${requestExpired}
+      when ${s.request.clarify} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
         then not (${requestExpired} or ${s.request.decision} is not null or coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId})
       when ${requestTookOver} and ${requestExpired} then false
@@ -632,15 +633,34 @@ export async function listInbox(
   if (remainingWaiting.length <= cardLimit) {
     const needCursorScan = Boolean(cursor && !cursorInWaiting);
     const slots = cardLimit - remainingWaiting.length;
-    const recordRowLimit = needCursorScan
-      ? undefined
-      : Math.max((slots + 1) * 2 + 20, 40);
-    const recordCardsRaw = inboxCards(
-      stampRows(await queryRows(sql`not (${waitingSql})`, recordRowLimit)),
-    );
     const waitingByKey = new Map(
       waitingCardsList.map((card) => [card.key, card]),
     );
+    let recordRowLimit = needCursorScan
+      ? undefined
+      : Math.max((slots + 1) * 2 + 20, 40);
+    const readRecords = async (rowLimit?: number) =>
+      stampRows(await queryRows(sql`not (${waitingSql})`, rowLimit));
+    let recordRows = await readRecords(recordRowLimit);
+    // A full sample may end inside a card of this page or before the next
+    // card: read on until the last row read belongs to a card past the page.
+    while (
+      recordRowLimit !== undefined &&
+      recordRows.length === recordRowLimit
+    ) {
+      const pageKeys = new Set(waitingByKey.keys());
+      let taken = 0;
+      for (const row of recordRows) {
+        if (pageKeys.has(row.card)) continue;
+        if (taken === slots) break;
+        pageKeys.add(row.card);
+        taken += 1;
+      }
+      if (!pageKeys.has(recordRows[recordRows.length - 1].card)) break;
+      recordRowLimit *= 2;
+      recordRows = await readRecords(recordRowLimit);
+    }
+    const recordCardsRaw = inboxCards(recordRows);
     const recordCardsList: typeof waitingCardsList = [];
     for (const card of recordCardsRaw) {
       const existing = waitingByKey.get(card.key);
@@ -665,6 +685,9 @@ export async function listInbox(
 
   const allRemaining = [...remainingWaiting, ...remainingRecords];
   const hasMore = allRemaining.length > cardLimit;
+  // Waiting cards past `limit`: every count of the pile adds them
+  // (inbox-cards.ts waitingCount), so a pile of 300 is not reported as 200.
+  const waitingLeft = Math.max(0, remainingWaiting.length - cardLimit);
   const selectedCards = allRemaining.slice(0, cardLimit);
   // Every row of a card shares the card's role; waiting cards come first.
   const out = selectedCards.flatMap((card) =>
@@ -679,6 +702,7 @@ export async function listInbox(
       }) => ({
         ...row,
         role: card.role,
+        ...(waitingLeft ? { waitingLeft } : {}),
         ...(undefined as { hasMore?: boolean } | undefined),
       }),
     ),
@@ -717,16 +741,21 @@ const inboxList = defineOp({
   }),
   // Everything that waits on the person, unless a caller opts out: a plain
   // call that silently left out every request made agents conclude nothing
-  // waited. Only a person's own token over plain REST without the flag (how
-  // installed desktop builds from before 2026-12-08 call) keeps the narrow
-  // list they can read; agents always get everything, and today's desktop and
-  // web pass includeAllKinds: true.
+  // waited. One exception keeps the narrow list it can read: exactly the call
+  // installed desktop builds from before 2026-12-08 make, `{limit: 500}` with
+  // a person's token over plain REST (api.rs from 3824c056 to cac27b42 sends
+  // no other field and no client header to match).
   handler: (ctx, input) =>
     listInbox(ctx, {
       ...input,
       includeAllKinds:
         input.includeAllKinds ??
-        !(ctx.via === "api" && ctx.actor.kind === "human"),
+        !(
+          ctx.via === "api" &&
+          ctx.actor.kind === "human" &&
+          Object.keys(input).length === 1 &&
+          input.limit === 500
+        ),
     }),
 });
 const inboxClear = defineOp({

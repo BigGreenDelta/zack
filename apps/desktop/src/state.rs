@@ -319,9 +319,12 @@ impl Model {
 
     /// How many cards wait for the person: what the rail, the Dock badge and the header count.
     /// The server's answer for every row (`waitingCards` in `inbox-cards.ts`): the cards whose
-    /// role is `blocker`, a submitted week included, exactly what the web, push and `prime` count.
+    /// role is `blocker`, a submitted week included, plus those past the server's limit
+    /// (`waitingCount`), exactly what the web, push and `prime` count.
     pub fn waiting(&self) -> usize {
-        self.data.as_ref().map_or(0, |data| data.inbox.iter().filter(|item| !item.is_record()).count())
+        self.data.as_ref().map_or(0, |data| {
+            data.inbox.iter().filter(|item| !item.is_record()).count() + data.waiting_left
+        })
     }
 
     /// What blocks nobody ("Notiert"): grouped by sender, then project, oldest first. Time
@@ -410,6 +413,16 @@ impl Model {
                 }
             }
         }
+        // A request a link opened (`link_card`) stays until it is answered or listed.
+        if let Some(previous) = &self.data {
+            let kept: Vec<_> = previous
+                .inbox
+                .iter()
+                .filter(|item| item.id.starts_with("link:") && !snapshot.inbox.iter().any(|new| new.card == item.card))
+                .cloned()
+                .collect();
+            snapshot.inbox.extend(kept);
+        }
         self.skipped
             .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
         self.restore(Some(snapshot));
@@ -470,6 +483,28 @@ impl Model {
 
     pub fn move_task(&mut self, id: &str, status: Status) {
         self.update_task(id, |task| task.status = status);
+    }
+
+    /// A request a link opened that waits but is not among the loaded cards (past the server's
+    /// limit, say): the ordinary card, answered like any other. Returns its card id.
+    pub fn link_card(&mut self, request: crate::requests::Request) -> String {
+        let id = format!("link:{}", request.id);
+        let item = InboxItem {
+            id: id.clone(),
+            kind: crate::api::InboxKind::Request,
+            card: format!("request:{}", request.id),
+            kind_name: "request".into(),
+            from: request.from.clone(),
+            from_kind: Some("agent".into()),
+            created_at: Some(request.created_at.clone()),
+            request: Some(Box::new(request)),
+            ..InboxItem::default()
+        };
+        if let Some(data) = &mut self.data {
+            data.inbox.retain(|other| other.id != id);
+            data.inbox.push(item);
+        }
+        id
     }
 
     pub fn remove_card(&mut self, id: &str) {

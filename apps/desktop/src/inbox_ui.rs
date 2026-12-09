@@ -412,17 +412,28 @@ impl State {
     }
 
     pub fn linked_loaded(&mut self, id: String, result: crate::api::Result<crate::api::Loaded>) {
-        let Some((wanted, slot)) = self.inbox_ui.linked.as_mut() else { return };
-        if *wanted != id {
+        if self.inbox_ui.linked.as_ref().is_none_or(|(wanted, _)| *wanted != id) {
             return;
         }
-        *slot = Some(result.and_then(|loaded| match loaded {
+        let result = result.and_then(|loaded| match loaded {
             crate::api::Loaded::Requests(rows, _) => rows
                 .into_iter()
                 .find(|r| r.id == id)
                 .ok_or_else(|| crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
             _ => Err(crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
-        }));
+        });
+        // One that still waits is its ordinary card, on top and open, with its answers.
+        if let Some(request) = result.as_ref().ok().filter(|r| crate::requests::waits(r)) {
+            let card = self.model.link_card(request.clone());
+            self.inbox_ui.linked = None;
+            self.bring_card(&card);
+            self.inbox_ui.open = Some(card);
+            self.inbox_ui.detail = None;
+            return;
+        }
+        if let Some((_, slot)) = self.inbox_ui.linked.as_mut() {
+            *slot = Some(result);
+        }
     }
 
     /// "Durchsehen" (and "Zuklappen"): a harvest's drafts shown in place under Notiert, as on

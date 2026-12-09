@@ -4,7 +4,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { waitingCards } from "./inbox-cards.ts";
+import { waitingCount } from "./inbox-cards.ts";
 import { languageOfActor } from "./language.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
@@ -155,12 +155,12 @@ export async function sendPush(
   // from the same listing the web and Slack use. Loaded lazily: the listing
   // lives with the operations, which send pushes themselves.
   const { listInbox } = await import("./ops/collaboration.ts");
-  const unread = waitingCards(
+  const unread = waitingCount(
     await listInbox(
       { db, actor: person, now: new Date() },
       { includeAllKinds: true },
     ),
-  ).length;
+  );
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {

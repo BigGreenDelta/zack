@@ -177,7 +177,7 @@ function ownAgentDraft(row: InboxRowFacts, viewerId: string) {
   );
 }
 
-function requestRole(
+export function requestRole(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
   now: Date,
@@ -195,7 +195,9 @@ function requestRole(
   const tookOver =
     !!request.handoff?.recoveredRunId && request.targetId === viewerId;
   if (request.approval) return expired ? "record" : "blocker";
-  if (request.action || request.clarify) return "blocker";
+  // A takeover past its deadline: the agent went on with its fallback.
+  if (request.action) return expired ? "record" : "blocker";
+  if (request.clarify) return "blocker";
   if (request.handoff && request.targetId && !tookOver)
     // A hand-over waits only for the person who reviews it, until decided.
     return expired ||
@@ -374,4 +376,17 @@ export function waitingCards<T extends { card: string; role: InboxRole }>(
   rows: readonly T[],
 ) {
   return inboxCards(rows).filter((card) => card.role === "blocker");
+}
+
+/**
+ * How many cards wait for the person: those in these rows, plus the waiting
+ * cards `inbox.list` left out past its `limit` (`waitingLeft`, on every row).
+ */
+export function waitingCount<
+  T extends { card: string; role: InboxRole; waitingLeft?: number },
+>(rows: readonly T[]) {
+  return (
+    waitingCards(rows).length +
+    rows.reduce((left, row) => Math.max(left, row.waitingLeft ?? 0), 0)
+  );
 }

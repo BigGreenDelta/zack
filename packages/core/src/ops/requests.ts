@@ -36,6 +36,7 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { requestRole } from "../inbox-cards.ts";
 import {
   formatRequestWithdrawn,
   type RequestCopy,
@@ -305,10 +306,13 @@ export async function notifyOwner(
       const current = await db.query.inboxItem.findFirst({
         where: and(eq(inboxItem.id, delivery.id), isNull(inboxItem.clearedAt)),
       });
+      // Only what waits for the person pushes, as the badge counts it: a
+      // terminal-only harness prompt is noted, not pushed.
       if (
         !current ||
         current.actorId !== recipientId ||
-        current.action !== delivery.action
+        current.action !== delivery.action ||
+        requestRole(row, recipientId, ctx.now) !== "blocker"
       )
         return;
       await sendPush(db, push, recipientId, (language) => ({

@@ -750,6 +750,29 @@ pub fn annahme(mock: &mut Mock) {
         }));
     }
 
+    // 4b. Two takeovers outside the loaded pile, reachable by their link: one still waits, one
+    // ran out and the agent went on with its fallback.
+    for (n, state) in [(7, "pending"), (8, "fallback")] {
+        let expired = state == "fallback";
+        mock.handoffs.settled.push(json!({
+            "id": format!("5d1e2f30-7a4b-4c5d-8e6f-00000000000{n}"),
+            "createdAt": ago(500),
+            "deadline": if expired { ago(30) } else { hence(24) },
+            "fallbackAt": expired.then(|| ago(30)),
+            "ownerId": me_id,
+            "requesterId": "claude-robin",
+            "from": "claude-robin",
+            "state": state,
+            "question": {
+                "question": "DNS-Eintrag beim Domainanbieter setzen",
+                "activity": "Bitte übernimm kurz.",
+                "blocker": "Domainanbieter, Bereich DNS",
+                "fallback": "Ich lasse die alte Domain aktiv."
+            },
+            "action": { "where": "Domainanbieter, Bereich DNS" }
+        }));
+    }
+
     // 5. Thirty drafts @notes-robin made from meeting notes: Robin's own agent, so Notiert.
     for n in 1..=30u32 {
         let draft = task(600 + n, &format!("Aus den Meeting-Notizen {n}"), Status::Draft, "notes-robin", &me_id);

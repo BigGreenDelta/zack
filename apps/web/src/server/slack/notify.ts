@@ -10,7 +10,11 @@ import {
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
-import { isBurstCard, waitingCards } from "@zack/core/inbox-cards";
+import {
+  isBurstCard,
+  waitingCards,
+  waitingCount,
+} from "@zack/core/inbox-cards";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -737,7 +741,7 @@ export function todayBlocks(
     text: {
       type: "mrkdwn",
       text: waiting.length
-        ? `*Wartet auf dich (${waiting.length})*\n${waiting
+        ? `*Wartet auf dich (${waitingCount(inbox)})*\n${waiting
             .slice(0, 8)
             .map(({ rows }) => {
               const [item] = rows;
@@ -774,7 +778,7 @@ export async function runDigest(
   const data = await today(runtime, actor);
   await postOnce(runtime.db, client, job.id, {
     channel,
-    text: `Heute ${data.tasks.length} Aufgaben, ${waitingCards(data.inbox).length} im Posteingang.`,
+    text: `Heute ${data.tasks.length} Aufgaben, ${waitingCount(data.inbox)} im Posteingang.`,
     blocks: [
       ...todayBlocks(config, data),
       {

@@ -45,7 +45,7 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
-import { waitingCards } from "../inbox-cards.ts";
+import { waitingCards, waitingCount } from "../inbox-cards.ts";
 import {
   languageOfActor,
   resolvedActorLanguage,
@@ -302,9 +302,10 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         ] = await Promise.all([
           listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
           // The same cards the person's pile shows; records never count.
-          listInbox({ ...ctx, db }, { includeAllKinds: true }).then(
-            waitingCards,
-          ),
+          listInbox({ ...ctx, db }, { includeAllKinds: true }).then((rows) => ({
+            cards: waitingCards(rows),
+            count: waitingCount(rows),
+          })),
           db
             .select({
               slug: s.project.slug,
@@ -458,11 +459,17 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               }),
             ),
           ...(tasks.length > 20 ? { moreTasks: true } : {}),
-          inbox: inbox.reduce<Record<string, number>>((counts, card) => {
-            const { kind } = card.rows[0];
-            counts[kind] = (counts[kind] ?? 0) + 1;
-            return counts;
-          }, {}),
+          inbox: inbox.cards.reduce<Record<string, number>>(
+            (counts, card) => {
+              const { kind } = card.rows[0];
+              counts[kind] = (counts[kind] ?? 0) + 1;
+              return counts;
+            },
+            // Waiting cards past the listing's limit, of any kind.
+            inbox.count > inbox.cards.length
+              ? { more: inbox.count - inbox.cards.length }
+              : {},
+          ),
           projects,
           ...(brief ? { brief } : {}),
           ...(areas.ideas
@@ -502,7 +509,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                       areas,
                       getManifest,
                       tasks,
-                      waiting: inbox.length,
+                      waiting: inbox.count,
                       answers: requests.length,
                       handoffs: handoffs.length,
                       projects,

@@ -1067,6 +1067,9 @@ pub fn linked(state: &State) -> Option<El> {
             if let Some(status) = requests::settled_status(request) {
                 card = card.child(label(status, BODY, strom()).wrap());
             }
+            for line in requests::settled_lines(request) {
+                card = card.child(label(line, BODY, text_1()).wrap());
+            }
             if let Some(num) = request.task {
                 let task = format!("Z-{num}");
                 let line = match &request.task_title {
@@ -1566,5 +1569,18 @@ pub mod scenes {
     pub fn annahme_settled(state: &mut State) {
         annahme(state);
         follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000001");
+    }
+
+    /// The link of a takeover that waits but is not among the loaded cards: read by its id, it
+    /// is the ordinary card, on top and open.
+    pub fn annahme_unloaded(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000007");
+    }
+
+    /// The link of a takeover that ran out: what the agent did instead, nothing to answer.
+    pub fn annahme_expired(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000008");
     }
 }

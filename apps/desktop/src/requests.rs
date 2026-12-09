@@ -207,6 +207,8 @@ pub struct Request {
     pub prompt: Option<Prompt>,
     pub decision: Option<String>,
     pub answer: Option<String>,
+    /// The options picked: of a multiple choice, or one per clarification.
+    pub selections: Option<Vec<String>>,
     /// The asking agent's handle.
     pub from: Option<String>,
     /// The agent a handoff goes to.
@@ -417,6 +419,7 @@ pub fn until(request: &Request) -> Option<String> {
         Form::Approval if request.expired() => {
             Some("Freigabe abgelaufen. Der Schritt bleibt angehalten.".into())
         }
+        Form::Action if request.expired() => settled_status(request),
         Form::Handoff | Form::Clarify | Form::Action | Form::Approval if fallback.is_empty() => None,
         _ if request.terminal_only() => None,
         _ if request.expired() => Some(format!(
@@ -929,7 +932,8 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
         out.push(no);
         return (out, vec![Field::Decline]);
     }
-    if request.took_over(me) && expired {
+    // A takeover past its deadline: the agent went on with its fallback.
+    if (request.took_over(me) || request.action.is_some()) && expired {
         return (vec![seen()], vec![]);
     }
     match request.form() {
@@ -1186,6 +1190,16 @@ impl Sender {
     }
 }
 
+/// Whether a request read by its id still asks for an answer in Zack: pending, not taken back,
+/// closed or stopped, and not a prompt only its terminal can answer.
+pub fn waits(request: &Request) -> bool {
+    request.state == RequestState::Pending
+        && request.question.withdrawal.is_none()
+        && request.closed_at.is_none()
+        && request.stopped_at.is_none()
+        && !request.terminal_only()
+}
+
 /// How a request that no longer waits ended, for a link that opens it: done, can't, answered,
 /// expired with what the agent did instead, withdrawn, or closed with its task.
 pub fn settled_status(request: &Request) -> Option<String> {
@@ -1219,6 +1233,23 @@ pub fn settled_status(request: &Request) -> Option<String> {
         return Some(m::inbox_settled_expired(&agent, &at, &request.question.fallback));
     }
     None
+}
+
+/// What an answered request said, under its status on a link: the verdict, then the answer or
+/// the options picked, as the web's settled card lists them. A takeover's status says it all.
+pub fn settled_lines(request: &Request) -> Vec<String> {
+    use crate::i18n::messages as m;
+    if request.action.is_some() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = request.verdict.as_deref().map(m::inbox_settled_verdict).into_iter().collect();
+    let picked = request.selections.as_deref().unwrap_or_default();
+    match request.clarify.as_deref().filter(|c| !c.is_empty()) {
+        Some(clarify) => lines.extend(clarify.iter().zip(picked).map(|(c, p)| format!("{} · {p}", c.question))),
+        None if request.question.multiple && !picked.is_empty() => lines.push(picked.join(" · ")),
+        None => lines.extend(request.answer.as_deref().filter(|a| !a.is_empty()).map(m::inbox_settled_reply)),
+    }
+    lines
 }
 
 /// The text of a system notification for a new blocker: the question itself, not the kind.
