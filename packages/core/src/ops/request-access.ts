@@ -5,6 +5,13 @@ import type { OpContext } from "./define.ts";
 
 import { authorizedRelease } from "./handoff-consent.ts";
 
+export const keyBatchRef = sql<string>`${request.approval}->'review'->>'batch'`;
+
+export function keyReviewBatch(approval: unknown) {
+  const card = approval as typeof request.$inferSelect.approval;
+  return card?.resource === "key-review" ? card.review?.batch : undefined;
+}
+
 /** Central seam for private-task scope. Every request audience also needs task access. */
 export function requestTaskVisibility(
   _ctx: Pick<OpContext, "actor">,

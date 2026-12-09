@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type Call, runKey } from "../../cli/src/keys.ts";
+import { latestSignal } from "../src/agent-signals.ts";
 import { zackProvider } from "../src/code/zack.ts";
 import { createTestDb, enableTestAreas } from "../src/db/testing.ts";
 import {
@@ -22,7 +23,7 @@ const noGrant =
   /No grant|Unknown key|still waits|was withdrawn|was ended|ended because|expired|was refused|approved for machine|no longer valid|no access/;
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let owner: Actor, member: Actor, agent: Actor;
+let owner: Actor, member: Actor, agent: Actor, proofAgent: Actor;
 let dir: string;
 let now = new Date();
 const trace: unknown[] = [];
@@ -84,6 +85,11 @@ beforeAll(async () => {
     .select()
     .from(schema.actor)
     .where(eq(schema.actor.handle, "reader-agent"));
+  await client(member)("agent.create", { handle: "key-proof" });
+  [proofAgent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, "key-proof"));
   await client(owner)("push.subscribe", {
     endpoint: "https://fcm.googleapis.com/fcm/send/demo-keys",
     p256dh: "a".repeat(87),
@@ -136,6 +142,171 @@ it("withdraws a replaced public key until a workspace owner verifies the new fin
   ]);
   await m("key.ssh-register", { publicKey: second });
   expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([]);
+});
+
+it("waits on the batch through both reviewers and leaves one unread partial decision", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(proofAgent);
+  const cursor = await latestSignal(database.db, proofAgent.id);
+  const bundle = "wait-fixture";
+  await a("key.create", {
+    bundle,
+    purpose: "Batch wait fixture",
+    variables: ["KEEP_KEY", "OMIT_KEY"],
+  });
+  const asked = await b("key.request", {
+    name: bundle,
+    reason: "Test",
+    minutes: 5,
+  });
+  const id = asked.id;
+  expect(asked.summary).toContain(`zack request wait ${id} --until-answered`);
+  expect(await b("request.wait", { id, seconds: 0 })).toEqual(asked);
+  await expect(m("request.wait", { id, seconds: 0 })).rejects.toMatchObject({
+    code: "not_found",
+  });
+  const first = asked.items[0].reviewId;
+  if (!first) throw new Error("Missing first review");
+  await m("request.answer", { id: first, verdict: "yes" });
+  expect(
+    (await b("request.wait", { since: cursor, seconds: 0 })).events,
+  ).toEqual([]);
+  expect((await b("prime", {})).requests ?? []).not.toContainEqual(
+    expect.objectContaining({ id }),
+  );
+  const second = (await b("key.status", { id })).items[0].reviewId;
+  if (!second) throw new Error("Missing second review");
+  const waiting = b("request.wait", { id, seconds: 10 });
+  await a("request.answer", {
+    id: second,
+    verdict: "yes",
+    approvedKeys: ["KEEP_KEY"],
+    reply: "Use the test endpoint.",
+  });
+  const decided = await waiting;
+  expect(decided).toEqual(await b("key.status", { id }));
+  expect(decided).toMatchObject({
+    id,
+    pending: [],
+    approved: [`${bundle}/KEEP_KEY`],
+    refused: [`${bundle}/OMIT_KEY`],
+    notes: ["Use the test endpoint."],
+  });
+  expect(
+    (await b("request.wait", { since: cursor, seconds: 0 })).events,
+  ).toMatchObject([{ kind: "outcome", requestId: id, outcome: decided }]);
+  expect((await b("prime", {})).requests).toContainEqual(decided);
+  await b("request.ack", { id, outcome: "answered" });
+  expect((await b("prime", {})).requests ?? []).not.toContainEqual(
+    expect.objectContaining({ id }),
+  );
+});
+
+it("returns refused, withdrawn and expired batches from the focused wait", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(proofAgent);
+  const bundle = "wait-terminal";
+  await a("key.create", {
+    bundle,
+    purpose: "Wait fixture",
+    variables: ["PENDING_KEY"],
+  });
+  const ask = () =>
+    b("key.request", { name: bundle, reason: "Test", minutes: 5 });
+  const refused = await ask();
+  await m("request.answer", {
+    id: refused.items[0].reviewId,
+    verdict: "no",
+    reply: "Use no credentials.",
+  });
+  const withdrawn = await ask();
+  await b("request.stop", { id: withdrawn.id, reason: "Done" });
+  const expired = await ask();
+  const before = now;
+  try {
+    now = new Date(+now + 86400001);
+    for (const [result, state] of [
+      [refused, "refused"],
+      [withdrawn, "withdrawn"],
+      [expired, "expired"],
+    ] as const) {
+      // The refusal is checked before its review window elapses.
+      if (state === "refused" || state === "withdrawn") now = before;
+      else now = new Date(+before + 86400001);
+      const { id } = result;
+      const value = await b("request.wait", { id, seconds: 0 });
+      expect(value).toEqual(await b("key.status", { id }));
+      expect(value).toMatchObject({ pending: [], items: [{ state }] });
+    }
+    expect((await b("prime", {})).requests).toContainEqual(
+      expect.objectContaining({ id: expired.id }),
+    );
+    await b("request.ack", { id: expired.id, outcome: "answered" });
+    expect((await b("prime", {})).requests ?? []).not.toContainEqual(
+      expect.objectContaining({ id: expired.id }),
+    );
+  } finally {
+    now = before;
+  }
+});
+
+it("lets only the requesting agent end the whole decided batch and returns fetched names", async () => {
+  const a = client(owner),
+    m = client(member),
+    b = client(proofAgent);
+  await m("agent.create", { handle: "other-reader" });
+  const sibling = await database.db.query.actor.findFirst({
+    where: eq(schema.actor.handle, "other-reader"),
+  });
+  if (!sibling) throw new Error("Missing second agent");
+  const names = ["return-east", "return-west"];
+  for (const bundle of names) {
+    await a("key.create", {
+      bundle,
+      purpose: "Return fixture",
+      variables: ["USED_KEY", "UNUSED_KEY"],
+    });
+    await a("key.import", {
+      bundle,
+      entries: [{ name: "USED_KEY", credential: `test-${bundle}` }],
+    });
+    await a("key.grant", { bundle, person: member.handle });
+  }
+  const asked = await b("key.request", { names, reason: "Test", minutes: 5 });
+  await m("request.answer", { id: asked.items[0].reviewId, verdict: "yes" });
+  for (const bundle of names)
+    await b("key.fetch", { names: [`${bundle}/USED_KEY`] });
+  const id = asked.id;
+  await expect(
+    client(sibling)("request.stop", { id, reason: "Done" }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  await expect(m("request.stop", { id, reason: "Done" })).rejects.toThrow(
+    "key.end",
+  );
+  const rotate = names.map((bundle) => `${bundle}/USED_KEY`);
+  expect(await b("request.stop", { id, reason: "Tests finished" })).toEqual({
+    id,
+    rotate,
+  });
+  expect(await b("request.stop", { id })).toEqual({ id, rotate });
+  for (const name of rotate)
+    await expect(b("key.fetch", { names: [name] })).rejects.toThrow(
+      "was ended",
+    );
+  expect((await b("key.status", { id })).items).toMatchObject([
+    { state: "revoked" },
+    { state: "revoked" },
+  ]);
+  const notices = await database.db
+    .select()
+    .from(schema.inboxItem)
+    .where(eq(schema.inboxItem.kind, "key_ended"));
+  for (const bundle of names)
+    expect(
+      notices.filter((entry) => entry.meta?.bundle === bundle),
+    ).toHaveLength(2);
 });
 
 it("keeps agent consent personal, sends only necessary owner cards and injects precisely the accepted names", async () => {
@@ -747,7 +918,9 @@ it("tells the approving person what was fetched and lets an agent withdraw a pen
   // an ended grant is a record, not a card that waits.
   expect(await roleOf(m, "ROLE_KEY aus")).toBe("record");
   expect(await roleOf(a, "ROLE_KEY aus")).toBe("record");
-  const note = (await rows(m)).find((row) => row.kind === "key_ended");
+  const note = (await rows(m)).find(
+    (row) => row.kind === "key_ended" && row.meta?.bundle === "role-tools",
+  );
   expect(note?.card).toBe(`key_ended:${note?.id}`);
   // The note says which collection the keys came from.
   expect(note?.meta).toMatchObject({

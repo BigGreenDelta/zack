@@ -5,6 +5,17 @@ import { configuredPush, sendPush } from "../push.ts";
 import type { RunContext } from "./define.ts";
 import { collectionOf, isPersonal } from "./key-bundles.ts";
 
+export async function endKeyGrant(
+  ctx: RunContext,
+  bundle: typeof keyBundle.$inferSelect,
+  lease: typeof keyLease.$inferSelect,
+) {
+  if (lease.revokedAt) return;
+  const at = ctx.now.toISOString();
+  await ctx.audit.update("key_lease", lease, { revokedAt: at, remindedAt: at });
+  await rotationReminder(ctx, bundle, lease, ctx.actor.id);
+}
+
 /**
  * A grant whose values were fetched has ended (it expired, was ended, its
  * access was withdrawn, or the request was withdrawn). Both people who let
