@@ -185,7 +185,13 @@ export async function installConnection(
         );
       }
       try {
-        const status = await installHooks(files, harness, signal);
+        const status = await installHooks(
+          files,
+          harness,
+          signal,
+          undefined,
+          !changedIdentity,
+        );
         hooks[harness] = status;
         changes.push(`${harness} hooks · ${status.text}`);
       } catch {
@@ -197,19 +203,35 @@ export async function installConnection(
     signal?.throwIfAborted();
     if (ledger.harnesses.every((harness) => hooks[harness])) {
       ledger.hooksVersion = embeddedVersion;
+      ledger.skillsAttempt = embeddedVersion;
+      ledger.reportPending = true;
       await saveConnectLedger(ledger);
     }
     return { skills, mcp, changes, hooks };
   }, options.deadline);
 }
 
+function refreshDue(ledger: ConnectLedger) {
+  const retry = ledger.refreshRetry;
+  return (
+    ledger.hooksVersion !== embeddedVersion &&
+    (!retry ||
+      retry.version !== embeddedVersion ||
+      (retry.attempts < 3 && Date.now() >= retry.after))
+  );
+}
+function reportDue(ledger: ConnectLedger) {
+  return ledger.reportPending && Date.now() >= (ledger.reportAfter ?? 0);
+}
 // Hook and one-shot command processes must not wait on a harness trust probe.
 export async function scheduleHookRefresh() {
   const ledger = await readConnectLedger();
   if (
     !ledger ||
     ledger.profile !== profile() ||
-    ledger.hooksVersion === embeddedVersion
+    (!refreshDue(ledger) &&
+      !reportDue(ledger) &&
+      ledger.skillsAttempt === embeddedVersion)
   )
     return;
   const child = spawn(
@@ -227,46 +249,109 @@ export async function scheduleHookRefresh() {
   child.unref();
 }
 
-export async function updateStandingBlocks(onlyIfOutdated = false) {
+export async function updateStandingBlocks(
+  onlyIfOutdated = false,
+  hooksOnly = false,
+) {
   const due = (ledger: ConnectLedger | null) =>
     ledger &&
     ledger.profile === profile() &&
-    (!onlyIfOutdated || ledger.hooksVersion !== embeddedVersion);
+    (!onlyIfOutdated ||
+      refreshDue(ledger) ||
+      (!hooksOnly &&
+        (reportDue(ledger) || ledger.skillsAttempt !== embeddedVersion)));
   if (!due(await readConnectLedger())) return;
   return withConnectLock(async () => {
     const ledger = await readConnectLedger();
     if (!ledger || !due(ledger)) return;
-    const files = new ConnectFiles(ledger);
-    for (const entry of ledger.entries.filter(
-      ({ id }) => id === "standing block",
-    )) {
-      const block = findStandingBlock((await readLocal(entry.path)) ?? "");
-      if (block.state === "present" && block.version !== standingVersion)
-        await files.replaceBlock(
-          entry.path,
-          block.text,
-          standingBlock(ledger.identity),
+    if (!onlyIfOutdated || refreshDue(ledger)) {
+      const files = new ConnectFiles(ledger);
+      let complete = true;
+      for (const entry of ledger.entries.filter(
+        ({ id }) => id === "standing block",
+      )) {
+        try {
+          const block = findStandingBlock((await readLocal(entry.path)) ?? "");
+          if (block.state === "present" && block.version !== standingVersion)
+            await files.replaceBlock(
+              entry.path,
+              block.text,
+              standingBlock(ledger.identity),
+            );
+        } catch {
+          complete = false;
+        }
+      }
+      for (const harness of ledger.harnesses) {
+        const paths = new Set(
+          ledger.entries
+            .filter(
+              (e) =>
+                e.id.startsWith(`hook ${harness} `) &&
+                !e.id.includes(" trust "),
+            )
+            .map((e) => e.path),
         );
+        for (const path of paths) {
+          try {
+            await installHooks(files, harness, undefined, path);
+          } catch {
+            complete = false;
+          }
+        }
+      }
+      if (complete) {
+        ledger.hooksVersion = embeddedVersion;
+        delete ledger.refreshRetry;
+        ledger.reportPending = true;
+      } else {
+        const previous = ledger.refreshRetry;
+        ledger.refreshRetry = {
+          version: embeddedVersion,
+          attempts:
+            (previous?.version === embeddedVersion ? previous.attempts : 0) + 1,
+          after: Date.now() + 60000,
+        };
+      }
+      await saveConnectLedger(ledger);
     }
-    for (const { harness, root } of ledger.skills)
-      await installConnectSkill(skillClient(harness), root, true);
-    const hooks: Partial<Record<Harness, HookStatus["state"]>> = {};
-    for (const harness of ledger.harnesses) {
-      if (ledger.entries.some(({ id }) => id.startsWith(`hook ${harness} `)))
-        hooks[harness] = (await installHooks(files, harness)).state;
+    if (hooksOnly) return;
+    if (!onlyIfOutdated || ledger.skillsAttempt !== embeddedVersion) {
+      ledger.skillsAttempt = embeddedVersion;
+      await saveConnectLedger(ledger);
+      for (const { harness, root } of ledger.skills) {
+        await installConnectSkill(skillClient(harness), root, true).catch(
+          () => undefined,
+        );
+      }
     }
-    ledger.hooksVersion = embeddedVersion;
+    if (!reportDue(ledger)) return;
+    ledger.reportAfter = Date.now() + 30000;
     await saveConnectLedger(ledger);
-    // Diagnostics are best effort and do not hold the setup lock over network I/O.
     void (async () => {
       const credentials = await getCredentials();
       if (!credentials || credentials.url !== ledger.identity.url) return;
       const { reportHooks } = await import("./connect.ts");
-      await reportHooks(
-        credentials,
-        await invoke(credentials, "me", {}),
-        hooks,
-      );
+      if (
+        !(await reportHooks(
+          credentials,
+          await invoke(credentials, "me", {}),
+          {},
+        ))
+      )
+        return;
+      await withConnectLock(async () => {
+        const latest = await readConnectLedger();
+        if (
+          latest?.reportAfter !== ledger.reportAfter ||
+          latest?.hooksVersion !== ledger.hooksVersion ||
+          !latest
+        )
+          return;
+        delete latest.reportPending;
+        delete latest.reportAfter;
+        await saveConnectLedger(latest);
+      }, Date.now() + 5000);
     })().catch(() => undefined);
   });
 }
@@ -291,6 +376,8 @@ export async function removeConnection(onlyHooks = false) {
     const messages = await files.remove(
       ({ id }) => !onlyHooks || id.startsWith("hook "),
     );
+    ledger.harnesses = [];
+    delete ledger.refreshRetry;
     if (!onlyHooks) {
       if (ledger.runnerProfiles?.includes(profile())) {
         if (await removeConnectedRunner())
@@ -368,7 +455,12 @@ export async function inspectConnection(harnesses: Harness[]) {
     const trust: HookStatus | null = !installed
       ? null
       : harness === "codex"
-        ? await inspectCodexTrust(hookEntries(harness))
+        ? await inspectCodexTrust(
+            hookEntries(harness),
+            undefined,
+            entries[0]?.path,
+            entries,
+          )
         : { state: "ready", text: "installed" };
     const cursorAdvice =
       harness === "cursor" &&

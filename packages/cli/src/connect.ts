@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { capabilityLimit, type HookState } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
@@ -917,14 +917,22 @@ export async function reportHooks(
     ledger.identity.url !== credentials.url
   )
     return;
+  const codexPath = ledger.entries.find(
+    (e) => e.id === "hook codex session-start",
+  )?.path;
   const wakeCheck = {
-    version: embeddedVersion,
+    version: ledger.hooksVersion ?? "unknown",
     machine: hostname().slice(0, 120),
     runnerExpected:
       (await runnerInstalled()) ||
       (ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile())),
     ...(ledger.harnesses.includes("codex") && {
-      daemon: await codexDaemonRunning(await localWakeExecutable("codex")),
+      daemon: await codexDaemonRunning(
+        await localWakeExecutable("codex"),
+        codexPath
+          ? { env: { ...process.env, CODEX_HOME: dirname(codexPath) } }
+          : {},
+      ),
     }),
   };
   if (
@@ -934,12 +942,15 @@ export async function reportHooks(
     connection.wakeCheck.runnerExpected === wakeCheck.runnerExpected &&
     connection.wakeCheck.daemon === wakeCheck.daemon
   )
-    return;
-  await invoke(credentials, "connection.update", {
+    return true;
+  return invoke(credentials, "connection.update", {
     id: connection.id,
     ...(Object.keys(changed).length && { hooks: changed }),
     wakeCheck,
-  }).catch(() => undefined);
+  }).then(
+    () => true,
+    () => false,
+  );
 }
 
 /**

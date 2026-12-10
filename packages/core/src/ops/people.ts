@@ -1,8 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { InstalledHooks, WakeCheck } from "../access.ts";
-import { levelOf, requireAccess } from "../access.ts";
+import { harnessHooks, levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
 import type { OpKind } from "../contract.ts";
@@ -326,6 +325,13 @@ const me = defineOp({
             where: eq(s.actor.id, ctx.actor.ownerId),
           })
         : ctx.actor;
+    const connection =
+      ctx.connectionId && ctx.scopes
+        ? await ctx.db.query.agentConnection.findFirst({
+            columns: { capabilities: true, hooks: true },
+            where: eq(s.agentConnection.id, ctx.connectionId),
+          })
+        : undefined;
     return {
       workspaceLanguage: workspace,
       recipientLanguage: resolvedActorLanguage(
@@ -342,18 +348,9 @@ const me = defineOp({
               id: ctx.connectionId ?? null,
               access: levelOf(ctx.scopes),
               scopes: ctx.scopes,
-              ...((ctx.connectionId
-                ? (
-                    await ctx.db
-                      .select({
-                        capabilities: s.agentConnection.capabilities,
-                        hooks: sql<InstalledHooks>`${s.agentConnection.hooks} - 'wakeCheck'`,
-                        wakeCheck: sql<WakeCheck | null>`${s.agentConnection.hooks}->'wakeCheck'`,
-                      })
-                      .from(s.agentConnection)
-                      .where(eq(s.agentConnection.id, ctx.connectionId))
-                  )[0]
-                : undefined) ?? { capabilities: [], hooks: {} }),
+              capabilities: connection?.capabilities ?? [],
+              hooks: harnessHooks(connection?.hooks ?? {}),
+              wakeCheck: connection?.hooks.wakeCheck ?? null,
             },
           }
         : {}),

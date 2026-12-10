@@ -133,8 +133,12 @@ export type InstalledHooks = Partial<
 >;
 export function harnessHooks({
   wakeCheck: _probe,
+  workerId: _worker,
   ...hooks
-}: InstalledHooks & { wakeCheck?: WakeCheck }): InstalledHooks {
+}: InstalledHooks & {
+  wakeCheck?: WakeCheck;
+  workerId?: string;
+}): InstalledHooks {
   return hooks;
 }
 

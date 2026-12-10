@@ -360,7 +360,7 @@ export async function wakeLocalSessions(
     throw error;
   });
   if (!ids.length) return;
-  const recent = await api("session.list", { waiting: true });
+  const { sessions: recent } = await api("session.list", { waiting: true });
   const localIds = new Set(ids);
   for (const { id, state, lastSeen } of recent) {
     if (

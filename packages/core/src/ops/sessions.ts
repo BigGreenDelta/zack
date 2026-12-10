@@ -262,12 +262,15 @@ const list = defineOp({
   input: z.strictObject({ waiting: z.boolean().optional() }),
   async handler(ctx, { waiting }) {
     const rows = await visibleSessions(ctx, waiting);
-    const wake =
-      waiting || !rows.length ? undefined : await connectionWakeStatus(ctx);
-    return rows.map((row) => ({
-      ...row,
-      wakeStatus: wake?.get(row.connectionId)?.reason ?? null,
-    }));
+    const wake = await connectionWakeStatus(ctx);
+    return {
+      sessions: rows,
+      connections: Array.from(wake, ([id, { client, reason }]) => ({
+        id,
+        client,
+        wakeStatus: reason,
+      })),
+    };
   },
 });
 export const sessionOps = [touch, list] as const;

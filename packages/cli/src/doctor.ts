@@ -20,7 +20,7 @@ import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
-export async function wakeLines(credentials: Credentials) {
+async function wakeLines(credentials: Credentials) {
   const rows = (await invoke(
     credentials,
     "connection.list",

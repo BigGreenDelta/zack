@@ -109,7 +109,7 @@ async function registeredSession(
   const sessions = (await invoke(credentials, "session.list", {
     waiting: true,
   })) as OpOutput<"session.list">;
-  const target = sessions.find(
+  const target = sessions.sessions.find(
     (row) =>
       row.connectionId === identity.connection?.id &&
       (resume?.harness === "t3"

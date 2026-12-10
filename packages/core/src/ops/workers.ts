@@ -111,6 +111,21 @@ const pulse = defineOp({
       .select()
       .from(s.worker)
       .where(eq(s.worker.id, workerId));
+    if (existing && existing.agentId !== ctx.actor.id)
+      forbidden("This worker belongs to another agent.");
+    if (ctx.connectionId)
+      await ctx.db
+        .update(s.agentConnection)
+        .set({
+          hooks: sql`jsonb_set(${s.agentConnection.hooks}, '{workerId}', to_jsonb(${workerId}::text))`,
+        })
+        .where(
+          and(
+            eq(s.agentConnection.id, ctx.connectionId),
+            eq(s.agentConnection.agentId, ctx.actor.id),
+            sql`${s.agentConnection.hooks}->>'workerId' is distinct from ${workerId}`,
+          ),
+        );
     if (!existing) {
       const registered = await ctx.audit.insert("worker", {
         ...metadata,
@@ -122,8 +137,6 @@ const pulse = defineOp({
       if (registered.harnesses.length) await routeWorkerNeeds(ctx);
       return registered;
     }
-    if (existing.agentId !== ctx.actor.id)
-      forbidden("This worker belongs to another agent.");
     if (existing.state === "disconnected") return existing;
     const onlineSince = online(ctx, existing)
       ? existing.onlineSince

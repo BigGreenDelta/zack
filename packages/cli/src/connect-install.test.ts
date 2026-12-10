@@ -4,6 +4,7 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -606,3 +607,64 @@ it.skipIf(process.platform !== "linux")(
     );
   },
 );
+
+it("refreshes the recorded settings after environment changes, preserves Codex bytes and stops after removal", async () => {
+  const { installConnection, updateStandingBlocks, removeConnection } =
+    await import("./connect-install.ts");
+  const { ConnectFiles, readConnectLedger, saveConnectLedger } = await import(
+    "./connect-ledger.ts"
+  );
+  const custom = join(home, "custom");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", custom);
+  vi.stubEnv("CODEX_HOME", join(home, "custom-codex"));
+  await installConnection(identity, ["gemini", "claude-code", "codex"]);
+  const ledger = (await readConnectLedger())!;
+  // Recreate the owned definitions present before the idle hook shipped.
+  await new ConnectFiles(ledger).remove(
+    (e) => e.id === "hook claude-code idle wake",
+  );
+  ledger.hooksVersion = "old";
+  await saveConnectLedger(ledger);
+  const claude = join(custom, "settings.json"),
+    codex = join(home, "custom-codex/hooks.json");
+  const trusted = await readFile(codex, "utf8");
+  const prior = process.argv[1];
+  const alias = join(home, "zack-link");
+  await symlink(prior, alias);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+  vi.stubEnv("CODEX_HOME", undefined);
+  const gemini = ledger.entries.find((e) =>
+    e.id.startsWith("hook gemini "),
+  )!.path;
+  await writeFile(gemini, "{");
+  try {
+    process.argv[1] = alias;
+    for (let i = 1; i <= 3; i++) {
+      await updateStandingBlocks(true);
+      const current = (await readConnectLedger())!;
+      expect(current.refreshRetry?.attempts).toBe(i);
+      current.refreshRetry!.after = 0;
+      await saveConnectLedger(current);
+    }
+    await updateStandingBlocks(true);
+    expect((await readConnectLedger())?.refreshRetry?.attempts).toBe(3);
+    expect(await readFile(claude, "utf8")).toContain("__zack-idle-claude");
+    expect(await readFile(codex, "utf8")).toBe(trusted);
+    await expect(
+      readFile(join(home, ".claude/settings.json")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(gemini, "{}");
+    const changed = (await readFile(claude, "utf8")).replace(
+      "__zack-idle-claude",
+      "locally-edited",
+    );
+    await writeFile(claude, changed);
+    await removeConnection(true);
+    const removed = await readFile(claude, "utf8");
+    expect(removed).toContain("locally-edited");
+    await updateStandingBlocks();
+    expect(await readFile(claude, "utf8")).toBe(removed);
+  } finally {
+    process.argv[1] = prior;
+  }
+});

@@ -1,11 +1,11 @@
 import { execFile, spawn } from "node:child_process";
 import { readFile, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { HookState } from "@zack/core/access";
-import { findNodeAtLocation, parseTree } from "jsonc-parser";
+import { findNodeAtLocation, getNodeValue, parseTree } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { directory, profile } from "./client.ts";
 import {
@@ -291,8 +291,10 @@ export async function installHooks(
   files: ConnectFiles,
   harness: Harness,
   signal?: AbortSignal,
+  recordedPath?: string,
+  preserveCodex = !!recordedPath,
 ): Promise<HookStatus> {
-  const path = hookPaths[harness]();
+  const path = recordedPath ?? hookPaths[harness]();
   const hooks = hookEntries(harness);
   if (harness === "cursor")
     await files.json("hook cursor version", path, ["version"], 1);
@@ -305,28 +307,20 @@ export async function installHooks(
     );
   const scope = harness === "antigravity" ? "zack" : "hooks";
   const changed: string[] = [];
-  for (const { event, group, id, command } of hooks) {
-    let definition = group;
-    // Keep an already-installed twelve-second Codex definition trusted, too.
-    if (harness === "codex" && (id === "session-start" || id === "stop")) {
-      const prior = {
-        ...group,
-        hooks: [{ type: "command", timeout: 12, command }],
-      };
-      if (
-        files.ledger.entries.some(
-          (entry) =>
-            entry.id === `hook codex ${id}` &&
-            entry.json?.hash === entryHash(prior),
-        )
+  for (const { event, group, id } of hooks) {
+    if (
+      preserveCodex &&
+      harness === "codex" &&
+      files.ledger.entries.some(
+        (entry) => entry.path === path && entry.id === `hook codex ${id}`,
       )
-        definition = prior;
-    }
+    )
+      continue;
     const state = await files.json(
       `hook ${harness} ${id}`,
       path,
       [scope, event],
-      definition,
+      group,
       true,
     );
     changed.push(state);
@@ -343,7 +337,9 @@ export async function installHooks(
   // person's review go again, each exactly as the ledger recorded it; one
   // that changed since stays.
   await files.remove(({ id }) => id.startsWith("hook codex trust "));
-  return inspectCodexTrust(hooks, signal);
+  return recordedPath
+    ? { state: "unknown", text: "installed" }
+    : inspectCodexTrust(hooks, signal, path, files.ledger.entries);
 }
 
 /** Whether a harness will run Zack's hooks, and the words for it. */
@@ -376,10 +372,25 @@ function codexTrust(
 export async function inspectCodexTrust(
   hooks: ReturnType<typeof hookEntries>,
   signal?: AbortSignal,
+  path = hookPaths.codex(),
+  receipts: ConnectFiles["ledger"]["entries"] = [],
 ) {
-  const path = hookPaths.codex();
+  const tree = parseTree((await readLocal(path)) ?? "{}");
+  if (tree)
+    hooks = hooks.map((hook) => {
+      const owned = receipts.find(
+        (e) => e.id === `hook codex ${hook.id}` && e.path === path,
+      )?.json;
+      const node =
+        owned &&
+        findNodeAtLocation(tree, owned.path)?.children?.find(
+          (child) => entryHash(getNodeValue(child)) === owned.hash,
+        );
+      const command = node && getNodeValue(node)?.hooks?.[0]?.command;
+      return typeof command === "string" ? { ...hook, command } : hook;
+    });
   return codexTrust(
-    await codexHooks(signal),
+    await codexHooks(path, signal),
     hooks,
     await realpath(path).catch(() => path),
   );
@@ -434,11 +445,15 @@ type CodexHook = {
   enabled: boolean;
 };
 /** Codex's own view of the hooks and their trust, or null if it cannot answer. */
-async function codexHooks(signal?: AbortSignal): Promise<CodexHook[] | null> {
+async function codexHooks(
+  path: string,
+  signal?: AbortSignal,
+): Promise<CodexHook[] | null> {
   const binary = await codexBinary(undefined, signal);
   return new Promise((resolve) => {
     const child = spawn(binary, ["app-server"], {
       stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, CODEX_HOME: dirname(path) },
       // Codex starts its state databases first; a loaded machine needs time.
       timeout: 20_000,
       signal,
