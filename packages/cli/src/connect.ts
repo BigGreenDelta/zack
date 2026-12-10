@@ -26,6 +26,11 @@ import {
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { installConnection, localMemoryInventory } from "./connect-install.ts";
+import {
+  readConnectLedger,
+  saveConnectLedger,
+  withConnectLock,
+} from "./connect-ledger.ts";
 import { embeddedVersion } from "./embedded.ts";
 import {
   antigravityHome,
@@ -947,15 +952,28 @@ async function setUpRunner(
       detail: "Not a personal computer (CI, container or no user session).",
     };
   try {
-    const status = await inspectRunner(budget?.signal);
-    if (status?.installed)
-      return { state: "current", detail: "Already installed." };
-    await manageRunner("install", { origin, ...budget });
-    return {
-      state: "installed",
-      detail:
-        "Tasks assigned to this agent start by themselves (one at a time).",
-    };
+    return await withConnectLock(async () => {
+      const ledger = await readConnectLedger();
+      if (
+        !ledger ||
+        ledger.profile !== profile() ||
+        ledger.identity.url !== origin
+      )
+        throw new Error("Connect setup changed.");
+      const status = await inspectRunner(budget?.signal);
+      if (status?.installed)
+        return { state: "current" as const, detail: "Already installed." };
+      ledger.runnerProfiles = [
+        ...new Set([...(ledger.runnerProfiles ?? []), profile()]),
+      ];
+      await saveConnectLedger(ledger);
+      await manageRunner("install", { origin, ...budget });
+      return {
+        state: "installed" as const,
+        detail:
+          "Tasks assigned to this agent start by themselves (one at a time).",
+      };
+    }, budget?.deadline);
   } catch (error) {
     return {
       state: "failed",

@@ -11,6 +11,7 @@ import {
   saveJson,
 } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { withConnectLock } from "./connect-ledger.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
 import { type RunnerStatus, workerCredentials } from "./managed-runner.ts";
@@ -127,7 +128,7 @@ async function managerStatus(signal?: AbortSignal) {
 
 export async function inspectRunner(signal?: AbortSignal) {
   const local: RunnerStatus | null = await readJson(serviceStatePath());
-  const installed = !!(await readJson(receiptPath()));
+  const installed = (await readJson(receiptPath()))?.installed === true;
   if (!installed && !local) return null;
   const manager = installed
     ? await managerStatus(signal).catch(
@@ -146,7 +147,7 @@ export async function inspectRunner(signal?: AbortSignal) {
   return { installed, running, manager, local };
 }
 
-async function install(signal?: AbortSignal) {
+async function install(installedByConnect: boolean, signal?: AbortSignal) {
   const serviceEnv =
     process.platform === "linux" ? await linuxServiceEnv() : process.env;
   const command = (file: string, args: string[], timeout?: number) =>
@@ -160,6 +161,8 @@ async function install(signal?: AbortSignal) {
     "runner",
     "start",
   ];
+  if (installedByConnect)
+    await saveJson(receiptPath(), { installed: false, installedByConnect });
   let boot: string;
   switch (process.platform) {
     case "linux": {
@@ -294,7 +297,7 @@ async function install(signal?: AbortSignal) {
       );
   }
   signal?.throwIfAborted();
-  await saveJson(receiptPath(), { installed: true, boot });
+  await saveJson(receiptPath(), { installed: true, boot, installedByConnect });
   const desktop =
     config.desktop &&
     (await desktopChecks(config.desktop, workerHome(), signal));
@@ -307,17 +310,21 @@ async function install(signal?: AbortSignal) {
 
 async function remove() {
   switch (process.platform) {
-    case "linux":
+    case "linux": {
+      const env = await linuxServiceEnv();
       if (
         await readFile(join(systemdDirectory(), unit()), "utf8").catch(
           () => undefined,
         )
       ) {
-        await exec("systemctl", ["--user", "disable", "--now", unit()]);
+        await exec("systemctl", ["--user", "disable", "--now", unit()], {
+          env,
+        });
         await rm(join(systemdDirectory(), unit()), { force: true });
-        await exec("systemctl", ["--user", "daemon-reload"]);
+        await exec("systemctl", ["--user", "daemon-reload"], { env });
       }
       break;
+    }
     case "darwin":
       if (
         await exec("launchctl", ["print", `${guiTarget()}/${label()}`]).then(
@@ -341,6 +348,12 @@ async function remove() {
   await rm(receiptPath(), { force: true });
 }
 
+export async function removeConnectedRunner() {
+  if (!(await readJson(receiptPath()))?.installedByConnect) return false;
+  await remove();
+  return true;
+}
+
 export async function manageRunner(
   action: string,
   saved?: { origin: string; signal?: AbortSignal; deadline?: number },
@@ -357,7 +370,7 @@ export async function manageRunner(
   }
   if (action === "status") return inspectRunner();
   if (action === "remove") {
-    await remove();
+    await withConnectLock(remove);
     return { installed: false };
   }
   if (action !== "install")
@@ -390,5 +403,7 @@ export async function manageRunner(
   // Disconnect is terminal for this worker ID. An explicit install enrolls it again.
   if (status?.local?.state === "disconnected")
     await rm(join(workerHome(), "id"), { force: true });
-  return install(saved?.signal);
+  return saved
+    ? install(true, saved.signal)
+    : withConnectLock(() => install(false));
 }

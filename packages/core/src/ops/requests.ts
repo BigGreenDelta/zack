@@ -125,7 +125,7 @@ import {
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
 import { cardNext, requestLine as line, requestText } from "./request-text.ts";
-import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
+import { outcomeCursor, waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
 
@@ -1495,6 +1495,7 @@ async function persistFallback(ctx: RunContext, row: Request) {
 }
 
 type RequestWaitRow = ReturnType<typeof presentation> & {
+  outcomeCursor: number | null;
   followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
   followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
 };
@@ -1521,7 +1522,13 @@ async function settleWaitDeadline(
       !row.fallbackAt && state(row, now) === "fallback"
         ? await persistFallback({ ...ctx, db, now, audit }, row)
         : row;
-    return { result: presentation(updated, now), events: audit.events };
+    return {
+      result: {
+        ...presentation(updated, now),
+        outcomeCursor: await outcomeCursor({ ...ctx, db }, id),
+      },
+      events: audit.events,
+    };
   });
   const jobs = ctx.afterCommit.splice(0);
   const publish = (db = ctx.db) => {
@@ -1615,14 +1622,35 @@ const wait = defineOp({
         ctx,
         seconds,
         (event) => related.has(event.id) || event.op === "sweep",
-        async () => {
-          const batch = found((await readKeyRequest()) ?? undefined, "Request");
-          for (const item of batch.items) {
-            related.add(item.id);
-            if (item.reviewId) related.add(item.reviewId);
-          }
-          return batch;
-        },
+        () =>
+          writeTransaction(ctx.db, async (db) => {
+            const batch = found(
+              (await keyRequesterStatus(
+                db,
+                id,
+                ctx.actor.id,
+                now(),
+                ctx.origin,
+              )) ?? undefined,
+              "Request",
+            );
+            for (const item of batch.items) {
+              related.add(item.id);
+              if (item.reviewId) related.add(item.reviewId);
+            }
+            return {
+              ...batch,
+              ...(batch.pending.length
+                ? {}
+                : {
+                    outcomeCursor: await outcomeCursor(
+                      { ...ctx, db },
+                      id,
+                      true,
+                    ),
+                  }),
+            };
+          }),
         (batch) =>
           batch.pending.length ? Date.parse(batch.deadline) - +now() : 0,
       );
@@ -1631,20 +1659,29 @@ const wait = defineOp({
       ctx,
       seconds,
       (event) => event.entity === "request" && event.id === id,
-      async (): Promise<RequestWaitRow> => {
-        const row = await requestById(ctx, id);
-        // The released receiver of a hand-over waits for the asker's replies too.
-        const role = await handoffRole(ctx, row);
-        if (role !== "asker" && role !== "receiver")
-          forbidden("Only the requester can wait for this answer.");
-        const current: RequestWaitRow = presentation(row, now());
-        const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
-        if (followUps.length) {
-          current.followUp = followUps[0];
-          current.followUps = followUps;
-        }
-        return current;
-      },
+      () =>
+        writeTransaction(ctx.db, async (db): Promise<RequestWaitRow> => {
+          const snapshot = { ...ctx, db };
+          const row = await requestById(snapshot, id);
+          // The released receiver of a hand-over waits for the asker's replies too.
+          const role = await handoffRole(snapshot, row);
+          if (role !== "asker" && role !== "receiver")
+            forbidden("Only the requester can wait for this answer.");
+          const current: RequestWaitRow = {
+            ...presentation(row, now()),
+            outcomeCursor: await outcomeCursor(snapshot, id),
+          };
+          const followUps = await unreadRequestFollowUps(
+            snapshot,
+            id,
+            since ?? 0,
+          );
+          if (followUps.length) {
+            current.followUp = followUps[0];
+            current.followUps = followUps;
+          }
+          return current;
+        }),
       (row) =>
         row.state === "pending" &&
         row.status !== "rejected" &&

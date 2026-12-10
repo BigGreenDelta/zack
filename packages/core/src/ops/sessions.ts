@@ -16,7 +16,11 @@ import { defineOp, type OpContext } from "./define.ts";
 
 import { readableSignals } from "./recipients.ts";
 import { requestTaskVisibility } from "./request-access.ts";
-import { receiveSessionSignals, recordReceipt } from "./session-delivery.ts";
+import {
+  pendingDispatch,
+  receiveSessionSignals,
+  recordReceipt,
+} from "./session-delivery.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 const touch = defineOp({
@@ -39,10 +43,11 @@ const touch = defineOp({
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/)
       .optional(),
-    receive: z.enum(["start", "stop"]).optional(),
+    receive: z.enum(["start", "stop", "automatic"]).optional(),
+    dispatch: z.uuid().optional(),
     state: z.enum(["busy", "idle", "ended"]),
   }),
-  async handler(ctx, { receive, ...input }) {
+  async handler(ctx, { receive, dispatch, ...input }) {
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
     const lastSeen = ctx.now.toISOString();
@@ -55,7 +60,11 @@ const touch = defineOp({
           harnessSession.harness,
           harnessSession.session,
         ],
-        set: { ...input, lastSeen },
+        set: {
+          ...input,
+          lastSeen,
+          generation: sql`${harnessSession.generation} + 1`,
+        },
       })
       .returning({ id: harnessSession.id });
     const [waiting] =
@@ -75,13 +84,41 @@ const touch = defineOp({
             .orderBy(desc(request.createdAt))
             .limit(1)
         : [];
-    const batch = receive
-      ? await receiveSessionSignals.run(ctx, { session: row.id, mode: receive })
-      : undefined;
+    // A daemon can start its hook after the queue process exited. Acknowledge its
+    // pending dispatch after the hook writes its response. Until then retries of
+    // SessionStart also suppress manual recovery.
+    let automatic = receive === "automatic";
+    let dispatchId: string | null = null;
+    if (receive === "start" || automatic) {
+      const expected = await pendingDispatch(ctx, row.id, dispatch);
+      if (expected) {
+        automatic = true;
+        dispatchId = expected.id;
+      }
+    }
+    const batch =
+      receive && receive !== "automatic" && !automatic
+        ? await receiveSessionSignals.run(ctx, {
+            session: row.id,
+            mode: receive,
+          })
+        : automatic
+          ? {
+              id: null,
+              events: [],
+              known: true,
+              enabled: ctx.actor.wakeEnabled,
+            }
+          : undefined;
     // A hook can time out after the HTTP response and before stdout reaches the harness.
     if (batch?.id)
       await recordReceipt.run(ctx, { batch: batch.id, status: "uncertain" });
-    return { ...row, waiting: waiting?.id ?? null, batch };
+    return {
+      ...row,
+      waiting: waiting?.id ?? null,
+      batch,
+      dispatch: dispatchId,
+    };
   },
 });
 
@@ -238,7 +275,9 @@ export async function recordSessionSubjects(
         taskId = change.after.taskId;
       if (
         change.entity === "key_lease" &&
-        typeof change.after?.batchId === "string"
+        !change.before &&
+        change.after?.requesterId === ctx.actor.id &&
+        typeof change.after.batchId === "string"
       )
         subjects.add(change.after.batchId);
       if (change.entity === "task" || change.entity === "request")

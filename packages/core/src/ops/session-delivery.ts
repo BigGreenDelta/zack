@@ -3,7 +3,6 @@ import {
   and,
   asc,
   count,
-  desc,
   eq,
   exists,
   getTableColumns,
@@ -32,14 +31,62 @@ import {
   sessionWake,
   worker,
 } from "../db/schema.ts";
-import { forbidden, found } from "../errors.ts";
-import { defineOp } from "./define.ts";
+import { forbidden, found, validation } from "../errors.ts";
+import { defineOp, type OpContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import { activeRecipient, readableSignals } from "./recipients.ts";
 import { closedQuestionUpdate, keyBatchRef } from "./request-access.ts";
 import { registeredSessions } from "./sessions.ts";
 
+/**
+ * Stored receipt              Holder and next action (all writes take the domain lock)
+ * pending (no receipt)       session.receive reserves only readable, routed cursors.
+ * claimed (reserved)          Receiving installation owns this generation until lease expiry.
+ * handed / queueing           Its dispatcher is launching. Input acceptance is unknown.
+ * delivered / queued          Harness accepted the turn / queue entry. Never resend.
+ * failed_before_input         Caller failed before launch, or dispatcher proved input was unsent.
+ *                            Safe to retry automatically after lease. Legacy failed is uncertain.
+ * uncertain                   Possible consumption. Only a manual start recovers, with cursor.
+ * expired launching           Becomes uncertain. An expired reservation can be acquired by any
+ *                            eligible consumer. Reassignment invalidates the entire old batch.
+ * released                    Generation/visibility check failed before launch. Route afresh.
+ * deferred / closed           Owner/budget deferral waits for manual start. Closed needs no turn.
+ * awaitingStart               Dispatch ID returned by session.touch and cleared by the start hook,
+ *                            including when SessionStart follows a successful runner receipt.
+ */
 const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
+
+export async function pendingDispatch(
+  ctx: OpContext,
+  session: string,
+  dispatch?: string,
+) {
+  const [expected] = await ctx.db
+    .select({ id: sessionWake.id })
+    .from(sessionWake)
+    .where(
+      and(
+        eq(sessionWake.sessionId, session),
+        eq(sessionWake.awaitingStart, true),
+        or(
+          inArray(sessionWake.status, ["queued", "delivered"]),
+          gt(sessionWake.at, claimCutoff(ctx.now)),
+        ),
+        dispatch ? eq(sessionWake.id, dispatch) : undefined,
+      ),
+    )
+    .orderBy(sessionWake.at, sessionWake.id)
+    .limit(1);
+  return expected;
+}
+
+// A stored key and installation alone can have
+// multiple outstanding batches filed from different native sessions.
+function storedKeyBatch(
+  signal: typeof agentSignal.$inferSelect & { keyBatchId?: string | null },
+) {
+  return signal.kind === "key" ? signal.keyBatchId : undefined;
+}
 
 export const receiveSessionSignals = defineOp({
   name: "session.receive",
@@ -62,6 +109,10 @@ export const receiveSessionSignals = defineOp({
   ) {
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
+    if (mode === "wait" && focus && !cursors)
+      validation(
+        "A focused listener must claim the outcome cursors returned by the read.",
+      );
     const sessions = await registeredSessions(ctx);
     // A standalone CLI listener has no harness identity. Its reservation is
     // owned by its authenticated connection just like a registered session's.
@@ -102,28 +153,36 @@ export const receiveSessionSignals = defineOp({
       .from(agentConnection)
       .where(eq(agentConnection.id, target.connectionId));
     const enabled = ctx.actor.wakeEnabled && connection.wakeEnabled;
-    if (start) {
-      // Some daemon-owned hooks inherit no environment from the sender.
-      // A runner handoff arriving concurrently with SessionStart is automatic.
-      const [inFlight] = await ctx.db
-        .select({ id: sessionWake.id })
-        .from(sessionWake)
-        .where(
-          and(
-            eq(sessionWake.sessionId, session),
-            inArray(sessionWake.mode, ["runner", "wait"]),
-            inArray(sessionWake.status, [
-              "claimed",
-              "handed",
-              "queueing",
-              "queued",
-            ]),
-            gt(sessionWake.at, new Date(+ctx.now - 60000).toISOString()),
+    if (start && (await pendingDispatch(ctx, session)))
+      return { id: null, events: [], known: true, enabled };
+    // A lost process cannot prove that a launch consumed no input.
+    const expired = await ctx.db
+      .update(sessionWake)
+      .set({ status: "uncertain", awaitingStart: false })
+      .where(
+        and(
+          inArray(
+            sessionWake.sessionId,
+            ctx.db
+              .select({ id: harnessSession.id })
+              .from(harnessSession)
+              .where(eq(harnessSession.connectionId, ctx.connectionId)),
           ),
-        )
-        .limit(1);
-      if (inFlight) return { id: null, events: [], known: true, enabled };
-    }
+          inArray(sessionWake.status, ["handed", "queueing"]),
+          lte(sessionWake.at, claimCutoff(ctx.now)),
+        ),
+      )
+      .returning({ id: sessionWake.id });
+    if (expired.length)
+      await ctx.db
+        .update(sessionSignal)
+        .set({ status: "uncertain" })
+        .where(
+          inArray(
+            sessionSignal.batch,
+            expired.map((row) => row.id),
+          ),
+        );
     const workers = await ctx.db
       .select({ machine: worker.machine })
       .from(worker)
@@ -186,8 +245,9 @@ export const receiveSessionSignals = defineOp({
           .where(
             and(
               eq(requestRow.id, agentSignal.requestId),
+              // A managed run owns the outcomes of requests it filed, including
+              // those addressed to its asking installation.
               inArray(agentSignal.kind, ["request_follow_up", "outcome"]),
-              isNull(agentSignal.connectionId),
               isNull(agentRun.endedAt),
               eq(agentRun.agentId, ctx.actor.id),
             ),
@@ -218,28 +278,13 @@ export const receiveSessionSignals = defineOp({
       taskId ? eq(agentSignal.taskId, taskId) : undefined,
       cursors ? inArray(agentSignal.cursor, cursors) : undefined,
     );
-    // Several historical outcomes may exist (fallback, later answer). A focused
-    // wait represents only the latest outcome, even when it was already claimed.
-    const focusedRows =
-      request && focus === "outcome"
-        ? await readableSignals(
-            ctx,
-            await ctx.db
-              .select()
-              .from(agentSignal)
-              .where(match)
-              .orderBy(desc(agentSignal.cursor)),
-          )
-        : undefined;
-    if (focusedRows && !focusedRows.length)
-      return { id: null, events: [], known: false, enabled };
     const candidates = await ctx.db
       .select({
         ...getTableColumns(agentSignal),
         closed: closedQuestionUpdate(ctx.now),
         previous: sessionSignal.status,
         previousBatch: sessionSignal.batch,
-        keyBatch: keyBatchRef,
+        reviewBatch: sql<string | null>`${keyBatchRef}`,
         // Existing takeover outcomes predate sender attribution. A request
         // has one final answer, whose signer is recorded in its audit event.
         sender: sql<
@@ -257,23 +302,18 @@ export const receiveSessionSignals = defineOp({
       .where(
         and(
           match,
-          focusedRows
-            ? eq(agentSignal.cursor, focusedRows[0].cursor)
-            : undefined,
           or(
             isNull(sessionSignal.cursor),
             start
               ? inArray(sessionSignal.status, [
                   "deferred",
                   "failed",
+                  "failed_before_input",
                   "uncertain",
                 ])
               : undefined,
             and(
-              inArray(
-                sessionSignal.status,
-                start ? ["claimed", "handed"] : ["claimed"],
-              ),
+              inArray(sessionSignal.status, ["claimed", "failed_before_input"]),
               lte(sessionSignal.at, claimCutoff(ctx.now)),
             ),
           ),
@@ -289,11 +329,10 @@ export const receiveSessionSignals = defineOp({
       const known =
         (request || taskId) &&
         (
-          focusedRows ??
-          (await readableSignals(
+          await readableSignals(
             ctx,
             await ctx.db.select().from(agentSignal).where(match),
-          ))
+          )
         ).length;
       return { id: null, events: [], known: !!known, enabled };
     }
@@ -313,6 +352,20 @@ export const receiveSessionSignals = defineOp({
     const map = new Map(bindings.map((row) => [row.subject, row]));
     const midnight = new Date(ctx.now);
     midnight.setUTCHours(0, 0, 0, 0);
+    const automaticBudget = and(
+      inArray(sessionWake.mode, ["runner", "stop", "wait"]),
+      inArray(sessionWake.status, [
+        "recovered",
+        "claimed",
+        "handed",
+        "failed",
+        "failed_before_input",
+        "delivered",
+        "uncertain",
+        "queueing",
+        "queued",
+      ]),
+    );
     const [daily] = await ctx.db
       .select({ n: count() })
       .from(sessionWake)
@@ -321,17 +374,7 @@ export const receiveSessionSignals = defineOp({
         and(
           eq(agentSignal.agentId, ctx.actor.id),
           gte(sessionWake.at, midnight.toISOString()),
-          inArray(sessionWake.mode, ["runner", "stop", "wait"]),
-          inArray(sessionWake.status, [
-            "recovered",
-            "claimed",
-            "handed",
-            "failed",
-            "delivered",
-            "uncertain",
-            "queueing",
-            "queued",
-          ]),
+          automaticBudget,
         ),
       );
     const [recent] = await ctx.db
@@ -341,17 +384,7 @@ export const receiveSessionSignals = defineOp({
         and(
           eq(sessionWake.sessionId, session),
           gt(sessionWake.at, new Date(+ctx.now - 60000).toISOString()),
-          inArray(sessionWake.mode, ["runner", "stop", "wait"]),
-          inArray(sessionWake.status, [
-            "recovered",
-            "claimed",
-            "handed",
-            "failed",
-            "delivered",
-            "uncertain",
-            "queueing",
-            "queued",
-          ]),
+          automaticBudget,
         ),
       )
       .limit(1);
@@ -365,13 +398,21 @@ export const receiveSessionSignals = defineOp({
       previous,
       previousBatch,
       closed,
-      keyBatch,
+      reviewBatch,
       ...signal
     } of pending) {
+      const batchSubject = storedKeyBatch(signal);
       const binding =
+        map.get(batchSubject ?? "") ??
         map.get(signal.requestId ?? "") ??
-        map.get(keyBatch) ??
+        map.get(reviewBatch ?? "") ??
         map.get(signal.taskId ?? "");
+      if (
+        batchSubject &&
+        binding &&
+        binding.connectionId !== signal.connectionId
+      )
+        continue;
       const bound =
         !signal.connectionId || binding?.connectionId === signal.connectionId
           ? binding
@@ -380,8 +421,10 @@ export const receiveSessionSignals = defineOp({
         continue;
       const origin = sessions.find((row) => row.id === bound?.sessionId);
       if (listener) {
-        if (origin && origin.connectionId !== ctx.connectionId) continue;
+        if (bound && bound.connectionId !== ctx.connectionId) continue;
       } else {
+        if (signal.connectionId && target.connectionId !== signal.connectionId)
+          continue;
         const idle = signal.connectionId
           ? sessions.find(
               (row) =>
@@ -389,11 +432,13 @@ export const receiveSessionSignals = defineOp({
                 row.connectionId === signal.connectionId,
             )
           : fallback;
-        if (
-          (origin ?? idle ?? (mode !== "runner" ? target : undefined))?.id !==
-          session
-        )
-          continue;
+        // A retired session no longer has a launch target. Its installation
+        // can collect its pinned updates on the next manual opening.
+        const eligible =
+          bound && !origin
+            ? start && bound.connectionId === target.connectionId && target
+            : (origin ?? idle ?? (mode !== "runner" ? target : undefined));
+        if (!eligible || eligible.id !== session) continue;
       }
       if (mode === "runner" && target.state === "busy") continue;
       const reason = closed
@@ -420,11 +465,10 @@ export const receiveSessionSignals = defineOp({
         sender,
         task: signal.taskId,
         request: signal.requestId,
+        batch: batchSubject ?? reviewBatch ?? null,
+        key: signal.key,
         message: message.length > 1800 ? `${message.slice(0, 1800)}…` : message,
-        possiblySeen:
-          previous === "claimed" ||
-          previous === "uncertain" ||
-          previous === "handed",
+        possiblySeen: previous === "uncertain" || previous === "failed",
       };
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
       if (reservations >= 16 || bytes + size > 16384) break;
@@ -432,7 +476,7 @@ export const receiveSessionSignals = defineOp({
       if (
         previousBatch &&
         previous &&
-        ["claimed", "handed", "uncertain"].includes(previous)
+        ["claimed", "handed", "failed", "uncertain"].includes(previous)
       )
         recovered.add(previousBatch);
       let id = batches.get(reason);
@@ -442,6 +486,7 @@ export const receiveSessionSignals = defineOp({
         await ctx.db.insert(sessionWake).values({
           id,
           sessionId: session,
+          generation: target.generation,
           cursor: signal.cursor,
           at: ctx.now.toISOString(),
           mode,
@@ -484,30 +529,70 @@ export const recordReceipt = defineOp({
     batch: recordId,
     status: z.enum([
       "delivered",
+      "started",
       "failed",
+      "failed_before_input",
       "uncertain",
       "queueing",
       "queued",
       "handed",
     ]),
     reason: z.string().max(4096).optional(),
+    expectStart: z.boolean().optional(),
   }),
-  async handler(ctx, { batch, status, reason }) {
+  async handler(ctx, { batch, status: disposition, reason, expectStart }) {
+    const status =
+      disposition === "failed" ? "failed_before_input" : disposition;
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
     const own = ctx.db
       .select({ id: harnessSession.id })
       .from(harnessSession)
       .where(eq(harnessSession.connectionId, ctx.connectionId));
+    if (status === "started") {
+      const [ack] = await ctx.db
+        .update(sessionWake)
+        .set({ awaitingStart: false })
+        .where(
+          and(
+            eq(sessionWake.id, batch),
+            inArray(sessionWake.sessionId, own),
+            eq(sessionWake.awaitingStart, true),
+          ),
+        )
+        .returning({ id: sessionWake.id });
+      return { status, accepted: !!ack };
+    }
     const from = {
       handed: ["claimed"],
       queueing: ["claimed"],
       queued: ["queueing", "queued"],
-      delivered: ["claimed", "handed", "queueing", "queued", "uncertain"],
-      failed: ["claimed", "handed", "queueing"],
-      uncertain: ["claimed", "handed"],
+      delivered: ["handed", "queueing", "queued", "uncertain"],
+      failed_before_input:
+        disposition === "failed_before_input"
+          ? ["claimed", "handed", "queueing"]
+          : ["claimed"],
+      uncertain: ["claimed", "handed", "queueing"],
     }[status];
     if (status === "handed" || status === "queueing") {
+      const [reservation] = await ctx.db
+        .select({
+          generation: sessionWake.generation,
+          current: harnessSession.generation,
+          mode: sessionWake.mode,
+          harness: harnessSession.harness,
+          state: harnessSession.state,
+        })
+        .from(sessionWake)
+        .innerJoin(harnessSession, eq(harnessSession.id, sessionWake.sessionId))
+        .where(
+          and(
+            eq(sessionWake.id, batch),
+            eq(harnessSession.connectionId, ctx.connectionId),
+            eq(sessionWake.status, "claimed"),
+          ),
+        );
+      if (!reservation) return { status, accepted: false };
       const rows = await ctx.db
         .select({
           ...getTableColumns(agentSignal),
@@ -523,13 +608,18 @@ export const recordReceipt = defineOp({
           ),
         );
       if (
+        reservation.generation !== reservation.current ||
+        reservation.state === "replacing" ||
+        (expectStart && reservation.harness === "listener") ||
+        ((reservation.mode === "runner" || expectStart) &&
+          reservation.state === "busy") ||
         rows.some((row) => row.closed) ||
         (await readableSignals(ctx, rows)).length !== rows.length
       ) {
         // No handoff yet. Release the entire batch so its remaining visible cursors can be routed afresh.
         await ctx.db
           .update(sessionWake)
-          .set({ status: "recovered" })
+          .set({ status: "released" })
           .where(
             and(eq(sessionWake.id, batch), eq(sessionWake.status, "claimed")),
           );
@@ -547,7 +637,18 @@ export const recordReceipt = defineOp({
     }
     const [logged] = await ctx.db
       .update(sessionWake)
-      .set({ status, reason: reason ?? null })
+      .set({
+        status,
+        reason: reason ?? null,
+        ...(status === "handed" || status === "queueing"
+          ? {
+              awaitingStart: sql`${sessionWake.mode} = 'runner' or ${!!expectStart}`,
+              at: ctx.now.toISOString(),
+            }
+          : status === "failed_before_input"
+            ? { awaitingStart: false }
+            : {}),
+      })
       .where(
         and(
           eq(sessionWake.id, batch),

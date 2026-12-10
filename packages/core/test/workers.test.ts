@@ -988,11 +988,25 @@ it("delivers the fallback and late answer once each in order", async () => {
     fallback: "Save a draft",
     deadline: at(10).toISOString(),
   });
-  await callOp(ctx(requester, 11), "request.wait", { id: ask.id, seconds: 0 });
+  const firstResult = await callOp(ctx(requester, 11), "request.wait", {
+    id: ask.id,
+    seconds: 0,
+  });
   await callOp(ctx(owner, 12), "request.answer", {
     id: ask.id,
     reply: "Table",
   });
+  const lateResult = await callOp(ctx(requester, 13), "request.wait", {
+    id: ask.id,
+    seconds: 0,
+  });
+  if (
+    !("outcomeCursor" in firstResult) ||
+    !firstResult.outcomeCursor ||
+    !("outcomeCursor" in lateResult)
+  )
+    throw new Error("Missing outcome cursor");
+  expect(lateResult.outcomeCursor).toBeGreaterThan(firstResult.outcomeCursor);
   const waiting = {
     outcome: "needs_input",
     externalRef: "outcome-history",

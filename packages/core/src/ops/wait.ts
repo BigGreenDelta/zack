@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
 import type { LiveEvent } from "../contract.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
@@ -7,6 +7,28 @@ import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
 import { keyBatchRef } from "./request-access.ts";
+
+/** The result and cursor share a snapshot. Key decisions point to the review
+ * card that settled the public batch, including cards no longer on its leases. */
+export async function outcomeCursor(
+  ctx: RunContext,
+  id: string,
+  keyBatch = false,
+) {
+  const rows = await ctx.db
+    .select(getTableColumns(agentSignal))
+    .from(agentSignal)
+    .innerJoin(request, eq(request.id, agentSignal.requestId))
+    .where(
+      and(
+        eq(agentSignal.agentId, ctx.actor.id),
+        eq(agentSignal.kind, "outcome"),
+        keyBatch ? eq(keyBatchRef, id) : eq(request.id, id),
+      ),
+    )
+    .orderBy(desc(agentSignal.cursor));
+  return (await readableSignals(ctx, rows))[0]?.cursor ?? null;
+}
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(

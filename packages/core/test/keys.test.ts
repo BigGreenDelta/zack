@@ -198,7 +198,9 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
     approvedKeys: ["KEEP_KEY"],
     reply: "Use the test endpoint.",
   });
-  const decided = await waiting;
+  const final = await waiting;
+  if (!("pending" in final)) throw new Error("Expected a key batch");
+  const { outcomeCursor, ...decided } = final;
   expect(decided).toEqual(await b("key.status", { id }));
   expect(decided).toMatchObject({
     id,
@@ -208,7 +210,14 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
     notes: ["Use the test endpoint."],
   });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
-    events: [{ kind: "outcome", requestId: id, outcome: decided }],
+    events: [
+      {
+        cursor: outcomeCursor,
+        kind: "outcome",
+        requestId: id,
+        outcome: decided,
+      },
+    ],
   });
   expect((await b("prime", {})).requests).toContainEqual(decided);
   await b("request.ack", { id, outcome: "answered" });
@@ -441,7 +450,12 @@ it("returns refused, withdrawn and expired batches from the focused wait", async
       if (state === "refused" || state === "withdrawn") now = before;
       else now = new Date(+before + 86400001);
       const { id } = result;
-      const value = await b("request.wait", { id, seconds: 0 });
+      const final = await b("request.wait", { id, seconds: 0 });
+      if (!("pending" in final)) throw new Error("Expected a key batch");
+      const { outcomeCursor, ...value } = final;
+      expect(
+        outcomeCursor === null || Number.isSafeInteger(outcomeCursor),
+      ).toBe(true);
       expect(value).toEqual(await b("key.status", { id }));
       expect(value).toMatchObject({ pending: [], items: [{ state }] });
     }

@@ -57,6 +57,7 @@ export type ConnectLedger = {
   schema: 1;
   identity: StandingIdentity;
   profile: string;
+  runnerProfiles?: string[];
   harnesses: Harness[];
   skills: { harness: Harness; root: string }[];
   entries: Entry[];

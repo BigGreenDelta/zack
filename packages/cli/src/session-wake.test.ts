@@ -13,7 +13,13 @@ it.skipIf(process.platform === "win32")(
     const cwd = await mkdtemp(join(tmpdir(), "wake-stubs-"));
     vi.stubEnv("XDG_STATE_HOME", cwd);
     vi.stubEnv("PATH", cwd);
-    const sessions = ["codex", "claude-code", "claude-code"] as const;
+    const sessions = [
+      "codex",
+      "claude-code",
+      "claude-code",
+      "claude-code",
+      "gemini",
+    ] as const;
     const ids = await Promise.all(
       sessions.map(async (harness, index) => {
         const id = randomUUID();
@@ -35,10 +41,14 @@ fi
     await writeFile(
       join(cwd, "claude"),
       `#!/bin/sh
+if [ "$2" = 3 ]; then /bin/cat >/dev/null; exit 1; fi
 if [ "$2" = 1 ]; then exec /bin/sleep 120; fi
 `,
       { mode: 0o700 },
     );
+    await writeFile(join(cwd, "gemini"), "#!/missing-fixture-interpreter\n", {
+      mode: 0o700,
+    });
     const receipts: string[] = [];
     const api = vi.fn(async (name, args) => {
       if (name === "session.list")
@@ -59,6 +69,10 @@ if [ "$2" = 1 ]; then exec /bin/sleep 120; fi
       "uncertain",
       "handed",
       "delivered",
+      "handed",
+      "uncertain",
+      "handed",
+      "failed_before_input",
     ]);
   },
 );

@@ -12,11 +12,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { harnesses } from "./hook-events.ts";
 import { standingBlock } from "./standing-block.ts";
 
-const race = vi.hoisted(() => ({ path: "", remaining: 0 }));
+const race = vi.hoisted(() => ({ path: "", remaining: 0, simulateBus: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    stat: async (...args: Parameters<typeof fs.stat>) =>
+      race.simulateBus && args[0] === `/run/user/${process.getuid?.()}/bus`
+        ? { uid: process.getuid?.(), isSocket: () => true }
+        : fs.stat(...args),
     writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
       await fs.writeFile(...args);
       if (
@@ -60,6 +64,7 @@ beforeEach(async () => {
   vi.resetModules();
 }, 30_000);
 afterEach(async () => {
+  race.simulateBus = false;
   vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
 });
@@ -548,3 +553,49 @@ it("refuses setup when its files are outside the test home", async () => {
   );
   expect((await harnessFiles()).size).toBe(0);
 });
+
+it.skipIf(process.platform !== "linux")(
+  "removes the user unit only when this connect profile installed it",
+  async () => {
+    const { installConnection, removeConnection } = await import(
+      "./connect-install.ts"
+    );
+    const { readConnectLedger, saveConnectLedger } = await import(
+      "./connect-ledger.ts"
+    );
+    const unit = ".config/systemd/user/zack-runner-default.service";
+    await fixture(unit, "[Unit]\n");
+    const bin = join(home, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "systemctl"),
+      '#!/bin/sh\necho "$@ $DBUS_SESSION_BUS_ADDRESS" >> "$HOME/manager-calls"\n',
+      { mode: 0o700 },
+    );
+    vi.stubEnv("PATH", bin);
+    race.simulateBus = true;
+    vi.stubEnv("XDG_RUNTIME_DIR", undefined);
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
+    await installConnection(identity, []);
+    await removeConnection();
+    expect(await readFile(join(home, unit), "utf8")).toContain("[Unit]");
+    await installConnection(identity, []);
+    const ledger = await readConnectLedger();
+    if (!ledger) throw new Error("Missing connect ledger");
+    vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+    await fixture(
+      "state/zack/runner/default/service.json",
+      JSON.stringify({ installed: true, installedByConnect: true }),
+    );
+    await saveConnectLedger({ ...ledger, runnerProfiles: ["default"] });
+    await removeConnection(true);
+    expect(await readFile(join(home, unit), "utf8")).toContain("[Unit]");
+    await removeConnection();
+    await expect(readFile(join(home, unit))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readFile(join(home, "manager-calls"), "utf8")).toContain(
+      `disable --now zack-runner-default.service unix:path=/run/user/${process.getuid?.()}/bus`,
+    );
+  },
+);
