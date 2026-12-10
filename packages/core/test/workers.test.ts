@@ -1136,11 +1136,12 @@ it("dispatches only the released same-owner handoff with its frozen instructions
     answer: "Ergebnis geprüft.",
     evidence: "Prüfprotokoll gespeichert.",
   });
-  expect(
+  const receipts = JSON.stringify(
     await callOp(ctx(owner, 6), "comment.list", { id: origin.num }),
-  ).toContainEqual(
-    expect.objectContaining({ body: expect.stringContaining("Prüfprotokoll") }),
   );
+  expect(receipts).toContain(handover.id);
+  expect(receipts).not.toContain("Prüfprotokoll");
+  expect(receipts).not.toContain("Ergebnis geprüft.");
   const stopped = await callOp(ctx(other, 7), "request.handoff", input);
   await callOp(ctx(owner, 8), "request.stop", { id: stopped.id });
   expect((await queue()).tasks.map((item) => item.num)).not.toContain(

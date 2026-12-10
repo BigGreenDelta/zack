@@ -1262,11 +1262,13 @@ it("keeps cross-owner standing consent on the receiving profile, scoped to owner
     id: pending.id,
     ...payload,
   });
-  expect(
-    (await callOp(ctx(outsider, hour), "comment.list", { id: item.num })).some(
-      (c) => c.body.includes(payload.evidence),
-    ),
-  ).toBe(true);
+  // The receipt names the request; result and evidence stay in it.
+  const receipts = (
+    await callOp(ctx(outsider, hour), "comment.list", { id: item.num })
+  ).map((c) => c.body);
+  expect(receipts.join(" ")).toContain(pending.id);
+  expect(receipts.join(" ")).not.toContain(payload.evidence);
+  expect(receipts.join(" ")).not.toContain(payload.result);
   const automatic = await callOp(
     ctx(requester, hour),
     "request.handoff",
@@ -1420,8 +1422,11 @@ it("escalates an unmatched need once, returns a claimed handoff with its reason 
   const comments = await callOp(ctx(outsider, hour), "comment.list", {
     id: item.num,
   });
-  expect(comments.map((c) => c.body).join(" ")).toMatch(/Wieder verfügbar/);
-  expect(comments.map((c) => c.body).join(" ")).toMatch(/Zugang fehlt/);
+  // Receipts name each request; the answer and the reason stay in them.
+  const bodies = comments.map((c) => c.body).join(" ");
+  expect(bodies).toContain(open.id);
+  expect(bodies).toContain(routed.id);
+  expect(bodies).not.toMatch(/Wieder verfügbar|Zugang fehlt/);
   await callOp(ctx(owner, hour), "actor.update", {
     handle: requester.handle,
     disabled: false,

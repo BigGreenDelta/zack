@@ -396,6 +396,8 @@ export async function addressAgentChanges(
       chained?: boolean;
       /** The stored key this signal names (`collection/NAME`). */
       key?: string;
+      /** The key.request batch a stored-key signal answers. */
+      keyBatchId?: string;
     } = {},
   ) {
     if (
@@ -417,6 +419,7 @@ export async function addressAgentChanges(
       at: entry.at,
       chained: options.chained,
       key: options.key,
+      keyBatchId: options.keyBatchId,
     };
     const key = options.batchKey
       ? `${agentId}|${options.batchKey}`
@@ -659,9 +662,11 @@ export async function addressAgentChanges(
           "key",
           `${message} · read key.status ${lease.batchId}`,
           {
-            cause: `${cause}|${lease.context.askedFrom ?? ""}`,
+            // One signal per batch: a batch is one filing session.
+            cause: `${cause}|${lease.batchId}`,
             key,
             connectionId: lease.context.askedFrom ?? null,
+            keyBatchId: lease.batchId,
           },
         );
       for (const item of waiters.handoffs)
