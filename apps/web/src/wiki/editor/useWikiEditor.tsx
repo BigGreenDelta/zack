@@ -17,6 +17,7 @@ import { useLanguage, useT } from "../../i18n";
 import { useWorkspaceLanguage } from "../../shell/data";
 import { usePhone } from "../../ui/media";
 import { BlockHandle } from "./BlockHandle";
+import { blockBoundary } from "./blocks";
 import {
   LinkBar,
   LinkEditor,
@@ -234,8 +235,12 @@ export function useWikiEditor(
         }),
         FileHandler.configure({
           onDrop: (e, files, pos) =>
-            void insertFiles(e, files, pos, (d) =>
-              callbacks.current.onUploads(d),
+            void insertFiles(
+              e,
+              files,
+              blockBoundary(e.state.doc, pos),
+              (d) => callbacks.current.onUploads(d),
+              true,
             ),
           onPaste: (e, files) =>
             void insertFiles(e, files, undefined, (d) =>
@@ -272,7 +277,6 @@ export function useWikiEditor(
           "aria-label": t("webWiki.textDerSeite"),
           "aria-multiline": "true",
           role: "textbox",
-          "data-file-drop": "editor",
         },
         handleClick: (_view, _pos, event) => {
           const link = (event.target as HTMLElement).closest("a");
