@@ -306,10 +306,12 @@ export async function recordSessionSubjects(
         (change.entity === "request" && !change.before) ||
         (change.entity === "task" &&
           ((change.after?.askedBy === ctx.actor.id &&
+            Array.isArray(change.after.options) &&
+            change.after.options.length > 0 &&
             JSON.stringify(change.after.options) !==
               JSON.stringify(change.before?.options)) ||
-            (change.after?.status === "blocked" &&
-              change.before?.status !== "blocked")))
+            (typeof change.after?.blocker === "string" &&
+              !change.before?.blocker)))
       )
         subjects.add(change.id);
     }
