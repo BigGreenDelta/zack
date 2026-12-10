@@ -6,10 +6,12 @@ import {
   OpError,
   schema as s,
 } from "@zack/core";
+import { t } from "@zack/i18n";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { deviceHolder, getAuth } from "./auth.server";
 import { getRuntime } from "./runtime.server";
 
+// Keep the historical wire messages recognized by clients. The web error view localizes them.
 function authError(error: unknown): never {
   const body =
     error && typeof error === "object" && "body" in error
@@ -17,17 +19,11 @@ function authError(error: unknown): never {
       : undefined;
   const code = body?.error;
   if (code === "expired_token")
-    throw new OpError(
-      "conflict",
-      "Dieser Link ist abgelaufen. Lass den Agent einen neuen schicken.",
-    );
+    throw new OpError("conflict", t("de", "errors.grantExpired"));
   if (code === "invalid_request" || code === "invalid_signature")
-    throw new OpError(
-      "not_found",
-      "Diese Anfrage gibt es nicht (mehr). Lass den Agent einen neuen Link schicken.",
-    );
+    throw new OpError("not_found", t("de", "errors.grantGone"));
   if (code === "access_denied")
-    throw new OpError("forbidden", "Diese Anfrage gehört jemand anderem.");
+    throw new OpError("forbidden", t("de", "errors.grantForeign"));
   throw error;
 }
 
@@ -37,18 +33,9 @@ function clientName(
   return client?.name?.trim().slice(0, 80) || null;
 }
 
-const taken =
-  "Diesen Link hat schon jemand anderes geöffnet. Nur diese Person kann ihn bestätigen.";
-const gone = () =>
-  new OpError(
-    "not_found",
-    "Diese Anfrage gibt es nicht (mehr). Lass den Agent einen neuen Link schicken.",
-  );
-const expired = () =>
-  new OpError(
-    "conflict",
-    "Dieser Link ist abgelaufen. Lass den Agent einen neuen schicken.",
-  );
+const taken = t("de", "errors.grantTaken");
+const gone = () => new OpError("not_found", t("de", "errors.grantGone"));
+const expired = () => new OpError("conflict", t("de", "errors.grantExpired"));
 
 export async function dropClientGrants(
   db: Db,
@@ -134,7 +121,7 @@ export async function createGrants(
   };
   const describe = async (row: typeof s.deviceCode.$inferSelect) => {
     if (!row.oauthClientId)
-      throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
+      throw new OpError("not_found", t("de", "errors.grantMissing"));
     const found = await client(row.oauthClientId);
     return {
       clientId: row.oauthClientId,
@@ -160,21 +147,19 @@ export async function createGrants(
     if (row.expiresAt < new Date()) throw expired();
     if (row.status !== "pending" || !row.userId) throw gone();
     if (row.userId !== userId)
-      throw new OpError("forbidden", "Diese Anfrage gehört jemand anderem.");
+      throw new OpError("forbidden", t("de", "errors.grantForeign"));
     return row;
   };
   async function authorizationRequest(query: string): Promise<DeviceRequest> {
     const raw = query.replace(/^\?/, "");
     const { secret } = await auth.$context;
     if (!(await verifyOAuthQueryParams(raw, secret)))
-      throw new OpError(
-        "not_found",
-        "Diese Anfrage ist ungültig oder abgelaufen. Starte die Verbindung im Agent neu.",
-      );
+      throw new OpError("not_found", t("de", "errors.grantInvalid"));
     const params = new URLSearchParams(raw);
     const clientId = params.get("client_id") ?? "";
     const found = await client(clientId);
-    if (!found) throw new OpError("not_found", "Unbekannter Client.");
+    if (!found)
+      throw new OpError("not_found", t("de", "errors.grantUnknownClient"));
     const exp = Number(params.get("exp"));
     const verified = URL.parse(clientId);
     return {
@@ -257,10 +242,7 @@ export async function createGrants(
       },
       authorizationRequest,
       async decideAuthorization() {
-        throw new OpError(
-          "forbidden",
-          "Diese Anfrage bestätigst du im Browser: Öffne dort den Link deines Agents.",
-        );
+        throw new OpError("forbidden", t("de", "errors.grantConfirmInBrowser"));
       },
       revoke,
     };
@@ -278,14 +260,13 @@ export async function createGrants(
         .catch(authError);
       const row = await deviceRow(userCode);
       if (!row?.oauthClientId)
-        throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
+        throw new OpError("not_found", t("de", "errors.grantMissing"));
       if (row.userId !== me?.user.id) throw new OpError("forbidden", taken);
       return describe(row);
     },
     async decideDevice(userCode, decision) {
       const row = await deviceRow(userCode);
-      if (!row)
-        throw new OpError("not_found", "Diese Anfrage gibt es nicht (mehr).");
+      if (!row) throw new OpError("not_found", t("de", "errors.grantMissing"));
       if (decision.approve) {
         // The person's choice replaces what the agent asked for.
         await db

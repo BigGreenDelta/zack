@@ -36,6 +36,7 @@ export async function cliArtifact(artifact: string) {
       "manifest.json",
     ].includes(artifact)
   )
+    // i18n-ignore: stable agent or HTTP protocol text
     return new Response("CLI artifact unavailable.", { status: 404 });
   try {
     const bytes = await readFile(resolve(directory(), artifact));
@@ -52,12 +53,14 @@ export async function cliArtifact(artifact: string) {
       },
     });
   } catch {
+    // i18n-ignore: stable agent or HTTP protocol text
     return new Response("CLI artifact unavailable.", { status: 404 });
   }
 }
 
 export function installer(origin: string, type: "sh" | "ps1") {
   const manifest = distribution();
+  // i18n-ignore: stable agent or HTTP protocol text
   if (!manifest) return new Response("CLI build unavailable.", { status: 503 });
   const url = `${origin}${manifest.bundle}`;
   const script =
