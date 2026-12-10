@@ -1041,6 +1041,7 @@ pub fn switch(state: &State) -> El {
     };
     row()
         .key("inbox-switch")
+        .w_full()
         .px(16.0)
         .pb(14.0)
         .gap(6.0)

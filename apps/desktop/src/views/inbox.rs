@@ -41,6 +41,23 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     if state.inbox_ui.gallery {
         return gallery(state, look, head);
     }
+    // An agent waits on a card behind the pile: one quiet line beside the tabs (it takes no
+    // height from the card), F or a click brings it forward.
+    let mut switch = cards::switch(state);
+    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert) {
+        let id = waiting.id.clone();
+        let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
+        switch = switch.child(
+            row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
+                .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
+                .hover_fill(fill_2())
+                .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
+                .child(label(crate::i18n::messages::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
+                .child(keycap("F"))
+                .child(label(crate::i18n::messages::inbox_waiting_forward(), META_STRONG, text_2()))
+                .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),
+        );
+    }
     let mut column = col()
         .key("inbox")
         .w_full()
@@ -48,7 +65,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(head)
-        .child(cards::switch(state));
+        .child(switch);
     if state.inbox_ui.notiert {
         return wrap(column.child(cards::records(state, look)));
     }
@@ -59,21 +76,6 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     // Where the last answer went, right above the next card.
     if let Some(receipt) = cards::receipt(state) {
         column = column.child(receipt);
-    }
-    // An agent waits on a card behind the pile: one quiet line, F or a click brings it forward.
-    if let Some(waiting) = state.model.waiting_behind() {
-        let id = waiting.id.clone();
-        let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
-        column = column.child(
-            row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
-                .w_full().min_h(40.0).px(18.0).pb(12.0).gap(10.0).center_y()
-                .hover_fill(fill_2())
-                .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
-                .child(label(crate::i18n::messages::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
-                .child(keycap("F"))
-                .child(label(crate::i18n::messages::inbox_waiting_forward(), META_STRONG, text_2()))
-                .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),
-        );
     }
     column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
