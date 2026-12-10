@@ -37,7 +37,7 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { requestRole } from "../inbox-cards.ts";
+import { requestRole, takenOver } from "../inbox-cards.ts";
 import {
   formatRequestWithdrawn,
   type RequestCopy,
@@ -963,16 +963,6 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
     );
     await clearInbox(ctx, row.id, true);
   }
-}
-
-/** A person took a lost hand-over's run over themselves. */
-function takenOver(row: Request) {
-  return (
-    !!row.targetId &&
-    row.reviewerId === row.targetId &&
-    row.decision === "once" &&
-    !!row.handoff?.recoveredRunId
-  );
 }
 
 function tookOverHandoff(ctx: OpContext, row: Request) {

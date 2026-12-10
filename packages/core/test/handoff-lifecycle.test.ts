@@ -644,3 +644,32 @@ it("keeps a lost-run recovery past its deadline a record", async () => {
     }),
   ).rejects.toThrow(/closed or invalid/);
 });
+
+it("reads a takeover by the one test request.answer uses", async () => {
+  const { owner, row } = await fixture();
+  // Aimed at the person and carrying a lost run, but decided standing, not
+  // taken over on a recovery card: request.answer takes no reply to it.
+  await database.db
+    .update(schema.request)
+    .set({
+      targetId: owner.id,
+      reviewerId: owner.id,
+      decision: "standing",
+      handoff: { ...row.handoff, recoveredRunId: randomUUID() } as never,
+    })
+    .where(eq(schema.request.id, row.id));
+  await database.db
+    .insert(schema.inboxItem)
+    .values({ actorId: owner.id, kind: "request", requestId: row.id });
+  const at = ctx(owner, 10);
+  const inbox = await callOp(at, "inbox.list", { includeAllKinds: true });
+  expect(
+    inbox.filter((item) => item.requestId === row.id).map((r) => r.role),
+  ).toEqual(["record"]);
+  expect(await countWaitingInbox(at)).toBe(waitingCount(inbox));
+  const listed = await callOp(at, "request.list", { id: row.id });
+  expect(listed.requests[0]?.asksYou).toBe(false);
+  await expect(
+    callOp(at, "request.answer", { id: row.id, reply: "Erledigt" }),
+  ).rejects.toThrow();
+});

@@ -299,7 +299,8 @@ async function inboxReader(
   const viewerId = ctx.actor.id;
   const taskRecord = recordSql(s.task, creator, assignee);
   const requestExpired = sql`(${s.request.fallbackAt} is not null or ${s.request.deadline} <= ${nowIso})`;
-  const requestTookOver = sql`(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId})`;
+  // inbox-cards.ts takenOver, by this viewer.
+  const requestTookOver = sql`(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once')`;
   const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
   const digestWaits = sql`exists (
     select 1 from jsonb_array_elements(coalesce(${s.memoryDigest.lines}, '[]'::jsonb)) line

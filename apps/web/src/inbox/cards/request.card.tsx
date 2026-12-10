@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
+import { takenOver } from "@zack/core/inbox-cards";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDate, type Language, type Translate } from "@zack/i18n";
@@ -453,7 +454,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const q = row.question;
     const handoffMine =
       !!row.handoff && !!row.to && (row.reviewerId ?? row.ownerId) === me.id;
-    const tookOver = !!row.handoff?.recoveredRunId && row.targetId === me.id;
+    const tookOver = takenOver(row) && row.targetId === me.id;
     const expired = row.state === "fallback";
     const kind = row.approval
       ? "approval"

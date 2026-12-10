@@ -1360,7 +1360,7 @@ it("shows a waiting card whole past 200 waiting cards, and badges the pile witho
     .values(
       tasks.map((task, i) => ({
         actorId: person.id,
-        kind: "assigned",
+        kind: "assigned" as const,
         taskId: task.id,
         createdAt: at(10 + i),
       })),
@@ -1401,7 +1401,7 @@ it("shows a waiting card whole past 200 waiting cards, and badges the pile witho
     .values(
       Array.from({ length: 5 }, (_, i) => ({
         actorId: person.id,
-        kind: "notice",
+        kind: "notice" as const,
         title: `Hinweis ${i}`,
         createdAt: at(500 + i),
       })),

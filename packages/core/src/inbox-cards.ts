@@ -183,6 +183,26 @@ function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
 }
 
 /**
+ * A person took a lost hand-over's run over themselves ("Take over
+ * yourself" on its recovery card): they are its target and its reviewer, and
+ * it was decided once. request.answer, the sweep, Slack, the role and the
+ * web card read this one test (the desktop mirrors it in `taken_over`).
+ */
+export function takenOver(
+  request: Pick<
+    InboxRequestFacts,
+    "targetId" | "reviewerId" | "decision" | "handoff"
+  >,
+) {
+  return (
+    !!request.targetId &&
+    request.reviewerId === request.targetId &&
+    request.decision === "once" &&
+    !!request.handoff?.recoveredRunId
+  );
+}
+
+/**
  * A draft one of this person's own agents made waits for nobody: the agent
  * files what it wants to suggest, the person looks when they like. It is one
  * bundled line under Notiert, never in the pile or a count, so thirty drafts
@@ -218,8 +238,7 @@ export function requestRole(
   // person, the sending owner of a hand-over) reads it and is asked nothing.
   if ((request.reviewerId ?? request.ownerId) !== viewerId) return "record";
   const expired = !!request.fallbackAt || Date.parse(request.deadline) <= +now;
-  const tookOver =
-    !!request.handoff?.recoveredRunId && request.targetId === viewerId;
+  const tookOver = takenOver(request) && request.targetId === viewerId;
   if (request.approval) return expired ? "record" : "blocker";
   // A takeover past its deadline: the agent went on with its fallback.
   if (request.action) return expired ? "record" : "blocker";
