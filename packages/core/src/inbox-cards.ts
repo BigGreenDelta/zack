@@ -80,7 +80,7 @@ export type InboxRequestFacts = {
     recoveredRunId?: string | null;
     capability?: string | null;
     ownerNotifiedAt?: string | null;
-    slot?: string | null;
+    form?: string | null;
   } | null;
   /** The lost run a recovery question is about. */
   recoveryRunId?: string | null;
@@ -246,9 +246,15 @@ export function requestRole(
   if (request.handoff && request.targetId && !tookOver)
     // A hand-over waits for the person who reviews it, until decided.
     return expired || request.decision ? "record" : "blocker";
-  // Past its deadline, request.answer takes none of these: a delivery into
-  // a slot or of a run the person took over, a recovery of a lost run.
-  if (expired && (tookOver || request.handoff?.slot || request.recoveryRunId))
+  // Past its deadline, request.answer takes none of these: a credential
+  // (its card offers only the private field), a delivery of a run the
+  // person took over, a recovery of a lost run.
+  if (
+    expired &&
+    (tookOver ||
+      request.handoff?.form === "credential" ||
+      request.recoveryRunId)
+  )
     return "record";
   // Offered by its tag, it waits for an agent to claim it; the owner is asked
   // only once nobody did (escalated, `ownerNotifiedAt`).

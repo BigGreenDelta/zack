@@ -300,7 +300,7 @@ async function inboxReader(
   const taskRecord = recordSql(s.task, creator, assignee);
   const requestExpired = sql`(${s.request.fallbackAt} is not null or ${s.request.deadline} <= ${nowIso})`;
   // inbox-cards.ts takenOver, by this viewer.
-  const requestTookOver = sql`(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once')`;
+  const requestTookOver = sql`coalesce(coalesce(${s.request.handoff}->>'recoveredRunId', '') <> '' and ${s.request.targetId} = ${viewerId} and ${s.request.reviewerId} = ${s.request.targetId} and ${s.request.decision} = 'once', false)`;
   const requestWithdrawn = sql`(${s.request.question}->'withdrawal' is not null and ${s.request.question}->'withdrawal' <> 'null'::jsonb)`;
   const digestWaits = sql`exists (
     select 1 from jsonb_array_elements(coalesce(${s.memoryDigest.lines}, '[]'::jsonb)) line
@@ -338,7 +338,7 @@ async function inboxReader(
       when ${s.request.clarify} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
         then not (${requestExpired} or ${s.request.decision} is not null)
-      when ${requestExpired} and (${requestTookOver} or coalesce(${s.request.handoff}->>'slot', '') <> '' or ${s.request.recoveryRunId} is not null) then false
+      when ${requestExpired} and (${requestTookOver} or ${s.request.handoff}->>'form' = 'credential' or ${s.request.recoveryRunId} is not null) then false
       when coalesce(${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
       when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
       when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false

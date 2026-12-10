@@ -5,9 +5,9 @@ import { takenOver } from "@zack/core/inbox-cards";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDate, type Language, type Translate } from "@zack/i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n";
-import { errorText, op, opQuery } from "../../lib/api";
+import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
@@ -239,6 +239,26 @@ export function rowCardKey(
     : item.card;
 }
 
+/**
+ * A card waits only if the viewer can do something on it the server accepts.
+ * A request card that does not wait (its row's role, or the request read
+ * since says `asksYou: false`) has one action, "Gesehen" (`seen`): nothing
+ * on it is sent to the request, also not by "Alle abhaken" or a key. Its rows
+ * count as records at once, before the Inbox is read again.
+ */
+export function asRecord(card: Card, seen: CardOption): Card {
+  return {
+    ...card,
+    waiting: undefined,
+    question: false,
+    selection: undefined,
+    replies: undefined,
+    back: undefined,
+    options: [seen],
+    items: card.items.map((item) => ({ ...item, role: "record" as const })),
+  };
+}
+
 function settledLines(row: Request, t: Translate, language: Language) {
   return [
     row.closedAt ? text.settled.closed : "",
@@ -349,6 +369,18 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ...singles.flatMap((query) => query.data?.requests ?? []),
     ].map((row) => [row.id, renderRequestCopy(row, language)]),
   );
+  // A request read since the Inbox was (a takeover that expired meanwhile)
+  // that no longer asks: its row is drawn as a record at once (`asRecord`),
+  // and the Inbox is read again so counts and order follow.
+  const outdated = rows.some(
+    (item) =>
+      item.role === "blocker" &&
+      byId.get(item.requestId as string)?.asksYou === false,
+  );
+  useEffect(() => {
+    if (outdated)
+      void client.invalidateQueries({ queryKey: opKey("inbox.list") });
+  }, [outdated, client]);
   /** Still on its way, as opposed to confirmed missing or failed. */
   const lookup = (id: string) => singles[missing.indexOf(id)];
   const unresolved = (id: string) =>
@@ -394,8 +426,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
     const key = rowCardKey(item, focusId, row);
+    const waits = item.role === "blocker" && row?.asksYou !== false;
+    const add = (card: Card) =>
+      cards.push(waits ? card : asRecord(card, dismiss(item)));
     if (item.action === "withdrawn" || row?.question.withdrawal) {
-      cards.push({
+      add({
         key,
         type: "request",
         at: item.createdAt,
@@ -411,7 +446,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     if (!row) {
       // Not loaded yet: the card is there, waiting for its text. Only a
       // request the server confirms is gone becomes a plain "Gesehen".
-      cards.push({
+      add({
         key,
         type: "request",
         at: item.createdAt,
@@ -436,7 +471,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       if (row.handoff?.returnedAt) {
         const senderId = row.handoff.returnedBy?.at(-1);
         const sender = senderId ? actors.byId.get(senderId) : undefined;
-        cards.push({
+        add({
           key,
           type: "request",
           at: item.createdAt,
@@ -470,11 +505,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
-    // An agent is stopped on this until the person acts: it goes first.
-    const waits = row.asksYou;
     const base = {
       key,
       type: "request",
+      // An agent is stopped on this until the person acts: it goes first.
       waiting: waits ? `@${row.from}` : undefined,
       due: row.deadline,
       // The Inbox row's arrival, as the server slices the pile (`cardOrder`).
@@ -509,7 +543,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
 
     const review = kind === "approval" && !expired && keyCard(row, base);
     if (review) {
-      cards.push(review);
+      add(review);
     } else if (kind === "approval") {
       const payload = row.approval?.payload;
       const facts = payload
@@ -522,7 +556,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             })),
           ]
         : undefined;
-      cards.push({
+      add({
         ...base,
         title: payload?.target ?? text.eyebrow.approval,
         body: !payload ? text.noPayload : undefined,
@@ -574,7 +608,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const where = row.action?.where || q.blocker;
       // Past its deadline the agent went on with its fallback: nothing to do.
       if (expired) {
-        cards.push({
+        add({
           ...base,
           title: q.question,
           ask: t("inbox.settledExpired", {
@@ -586,7 +620,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         });
         continue;
       }
-      cards.push({
+      add({
         ...base,
         title: q.question,
         body: lines(where && t("inbox.takeoverWhere", { where })),
@@ -621,7 +655,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const step = Math.min(chosen.length, clarify.length - 1);
       const current = clarify[step];
       const last = step === clarify.length - 1;
-      cards.push({
+      add({
         ...base,
         question: true,
         detail: (
@@ -679,7 +713,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             undoLabel: undefined,
           })
           .then(() => toast(undoLabel));
-      cards.push({
+      add({
         ...base,
         title: q.question,
         body: lines(
@@ -727,14 +761,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
               ],
       });
     } else if (tookOver && expired) {
-      cards.push({
+      add({
         ...base,
         title: q.question,
         body: text.expiredHandoff(q.fallback),
         options: [dismiss(item)],
       });
     } else if (q.multiple) {
-      cards.push({
+      add({
         ...base,
         question: true,
         title: q.question,
@@ -769,7 +803,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           }
         },
       };
-      cards.push({
+      add({
         ...base,
         question: !terminalOnly && q.options.length > 0,
         title: q.question,
