@@ -23,6 +23,7 @@ import { translateError } from "../lib/errors";
 import { playSound } from "../settings/sound";
 import { useAreaOn } from "../shell/areas";
 import { useMe, useProjects } from "../shell/data";
+import { readDropped, useFileTaker } from "../shell/file-places";
 import { useShell } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -66,7 +67,9 @@ async function readTranscript(
   t: Translate,
 ): Promise<Picked | string> {
   if (!isTranscriptFile(file.name)) return t("webSources.nurTxtMdVtt");
-  const text = plainTranscript(file.name, await file.text());
+  const read = await readDropped(file);
+  if (read === null) return t("fileDrop.unreadable");
+  const text = plainTranscript(file.name, read);
   if (!text.trim()) return t("webSources.dieDateiIstLeer");
   if (text.length > maxTranscriptLength) return t("webSources.dieDateiIstZu");
   return {
@@ -80,97 +83,53 @@ async function readTranscript(
 const sourcesQuery = opQuery("source.list", { limit: 5 });
 
 /**
- * The transcript drop: a file dropped anywhere outside the wiki editor (or
- * picked through the palette, Heute, `T`) opens a small dialog, then
- * `source.ingest`. A quiet toast follows the source until drafts exist or
- * the extraction failed.
+ * Takes a transcript or audio file dropped on a page that means "import a
+ * transcript" (Today, Meetings): audio goes to the composer as a voice note,
+ * a transcript opens the dialog, anything else is refused with the reason.
+ */
+export function useTranscriptPage() {
+  const t = useT();
+  const { openComposer } = useShell();
+  useFileTaker("page", {
+    hint: {
+      icon: <IconTranscript size={26} className="text-strom" />,
+      title: t("webSources.transkriptOderAudioAblegen"),
+      detail: t("webSources.txtMdVttSrt"),
+    },
+    take: async ([dropped]) => {
+      if (audioFormat({ name: dropped.name, mime: dropped.type })) {
+        playSound("drop");
+        setState({ open: false, file: null });
+        openComposer({ audio: dropped });
+        return;
+      }
+      const picked = await readTranscript(dropped, t);
+      if (typeof picked === "string") {
+        playSound("error");
+        toast.error(picked);
+      } else {
+        playSound("drop");
+        setState({ open: true, file: picked });
+      }
+    },
+  });
+}
+
+/**
+ * The transcript dialog (palette, Today, `T`, or a file dropped on a page
+ * that takes transcripts), then `source.ingest`. A quiet toast follows the
+ * source until drafts exist or the extraction failed.
  */
 export function TranscriptDrop() {
   const t = useT();
   const dialog = useDropState();
   const { open, file } = dialog;
   const { openComposer } = useShell();
-  const [hover, setHover] = useState(false);
   const [watching, setWatching] = useState<string[]>([]);
   useShortcut("transcript", openTranscript);
 
-  useEffect(() => {
-    let depth = 0;
-    const carriesFiles = (event: DragEvent) =>
-      event.dataTransfer?.types.includes("Files") ?? false;
-    const inEditor = (event: DragEvent) =>
-      event.target instanceof Element &&
-      event.target.closest('[data-file-drop="editor"]') !== null;
-    const enter = (event: DragEvent) => {
-      if (!carriesFiles(event)) return;
-      depth++;
-      setHover(!inEditor(event));
-    };
-    const over = (event: DragEvent) => {
-      if (!carriesFiles(event) || inEditor(event)) {
-        if (carriesFiles(event)) setHover(false);
-        return;
-      }
-      // Without this the browser would open the dropped file instead.
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-      setHover(true);
-    };
-    const leave = (event: DragEvent) => {
-      if (!carriesFiles(event)) return;
-      depth = Math.max(0, depth - 1);
-      if (depth === 0) setHover(false);
-    };
-    const drop = async (event: DragEvent) => {
-      depth = 0;
-      setHover(false);
-      if (!carriesFiles(event) || inEditor(event)) return;
-      event.preventDefault();
-      const dropped = event.dataTransfer?.files[0];
-      if (!dropped) return;
-      if (audioFormat({ name: dropped.name, mime: dropped.type })) {
-        setState({ open: false, file: null });
-        openComposer({ audio: dropped });
-        return;
-      }
-      const picked = await readTranscript(dropped, t);
-      if (typeof picked === "string") toast.error(picked);
-      else setState({ open: true, file: picked });
-    };
-    window.addEventListener("dragenter", enter);
-    window.addEventListener("dragover", over);
-    window.addEventListener("dragleave", leave);
-    window.addEventListener("drop", drop);
-    return () => {
-      window.removeEventListener("dragenter", enter);
-      window.removeEventListener("dragover", over);
-      window.removeEventListener("dragleave", leave);
-      window.removeEventListener("drop", drop);
-    };
-  }, [openComposer, t]);
-
   return (
     <>
-      <div
-        aria-hidden="true"
-        className={cx(
-          "pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-[rgb(3_4_10/0.55)] transition-opacity duration-150 ease-[var(--ease-out)]",
-          hover ? "opacity-100" : "opacity-0",
-        )}
-      >
-        <div
-          className={cx(
-            "glass-sheet rim flex flex-col items-center gap-2 rounded-[28px] px-14 py-10 shadow-[0_0_0_2px_var(--color-strom),0_0_60px_rgb(111_157_255/0.35)] transition-transform duration-200 ease-[var(--ease-out)]",
-            hover ? "scale-100" : "scale-[0.97]",
-          )}
-        >
-          <IconTranscript size={26} className="text-strom" />
-          <p className="text-panel font-semibold text-text">
-            {t("webSources.transkriptOderAudioAblegen")}
-          </p>
-          <p className="text-body text-text-2">{t("webSources.txtMdVttSrt")}</p>
-        </div>
-      </div>
       <Dialog
         open={open}
         onOpenChange={(next) =>
@@ -248,6 +207,9 @@ function TranscriptForm({
     if (file) setTitle(file.title);
   }, [file?.name]);
 
+  // A file dropped anywhere on the open dialog replaces the one picked.
+  useFileTaker("transcript", { take: ([dropped]) => void pick(dropped, true) });
+
   const pick = async (chosen: File | undefined, dropped = false) => {
     if (!chosen || busy) return;
     if (audioFormat({ name: chosen.name, mime: chosen.type })) {
@@ -319,7 +281,11 @@ function TranscriptForm({
   };
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4 px-6 pt-5 pb-6">
+    <form
+      onSubmit={submit}
+      data-file-drop="transcript"
+      className="flex flex-col gap-4 px-6 pt-5 pb-6"
+    >
       <input
         ref={picker}
         type="file"
@@ -356,15 +322,6 @@ function TranscriptForm({
           type="button"
           disabled={busy}
           onClick={() => picker.current?.click()}
-          onDragOver={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            void pick(event.dataTransfer.files[0], true);
-          }}
           className="press flex h-32 flex-col items-center justify-center gap-1 rounded-[18px] border border-dashed border-white/25 bg-well text-meta text-text-2 outline-none transition-colors duration-150 hover-fine:border-strom hover-fine:bg-[rgb(111_157_255/0.08)] focus-visible:outline-solid"
         >
           <IconTranscript size={22} className="mb-1 text-text-2" />

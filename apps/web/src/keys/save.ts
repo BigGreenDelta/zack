@@ -3,7 +3,7 @@ import { errorText } from "../lib/api";
 
 /** The steps of one form that went through, by id, with what they did. */
 export type Saved = Map<string, string>;
-type Step = { id: string; done: string; run: () => Promise<unknown> };
+export type Step = { id: string; done: string; run: () => Promise<unknown> };
 
 /**
  * Run the steps of one save in order and remember each that went through,

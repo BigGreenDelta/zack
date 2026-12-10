@@ -17,6 +17,7 @@ import { meetingReason } from "../../meetings/reasons";
 import { setupSteps } from "../../meetings/setup";
 import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
+import { useTranscriptPage } from "../../sources/TranscriptDrop";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { cx } from "../../ui/cx";
@@ -92,6 +93,7 @@ function useRefresh() {
 /** `/meetings`: what is connected, the rules, whether the model runs, recent meetings. */
 function MeetingsPage() {
   const t = useT();
+  useTranscriptPage();
   const me = useMe();
   const owner = me.role === "owner";
   const { data: status } = useQuery(statusQuery);
