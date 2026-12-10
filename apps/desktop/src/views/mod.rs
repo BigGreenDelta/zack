@@ -16,7 +16,7 @@ pub(crate) mod inbox_cards;
 mod lists;
 pub(crate) mod task_drag;
 mod markdown;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod history;
 mod panel;
 mod sheets;
@@ -657,6 +657,15 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
     {
         main = main.child(pill(state, look));
+    }
+    if (state.model.screen.lists_tasks() || state.model.screen == Screen::Team)
+        && state.panel.is_none()
+        && !state.lists.selection.ids.is_empty()
+        && !state.heute_routines_shown()
+        && !state.graph_active()
+        && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
+    {
+        main = main.children(context::selection_bar(state));
     }
     let mut root = window(state, look, el().key("zack").w_full().h_full()).child(
         row()
