@@ -158,7 +158,7 @@ function useCards(items: InboxItem[]): Card[] {
         record(
           item,
           t("webInbox.weekReturned"),
-          `${t("webInbox.week", { week: weekNumber(item.week ?? "") })} · ${item.weekNote ?? t("webInbox.weekReturnedFallback")}`,
+          item.title ?? t("webInbox.weekReturned"),
           [markRead(item)],
           () => void navigate({ to: "/zeit", search: { week } }),
         ),

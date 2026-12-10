@@ -24,7 +24,8 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
-import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
+import { type Leave, StackCard } from "./StackCard";
+import type { Swipe, Velocity } from "./useInboxSwipe";
 
 /** Cards drawn: the top one and two hinted behind it. */
 const VISIBLE = 3;
@@ -275,7 +276,7 @@ export function Stack({
     if (option.rows?.length && option.rows.length < card.items.length)
       return decidePart(card, option.rows, option.undo, run);
     playSound("clear");
-    if (option.swipe) leave(card, option.swipe, velocity);
+    if (option.swipe && !inList) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
     arrange([card.key, ...rest.map((c) => c.key)]);
@@ -383,27 +384,33 @@ export function Stack({
     return !(option.rows?.length && option.rows.length < card.items.length);
   };
 
-  const skip = (dir: Swipe, velocity?: Velocity) => {
-    const card = current();
+  const skip = (dir: Swipe, velocity?: Velocity, card = current()) => {
     if (!card || queueRef.current.length < 2) return false;
-    leave(card, dir, velocity);
+    if (!inList) leave(card, dir, velocity);
     skipped.current.add(card.key);
     keep([...queueRef.current.filter((c) => c.key !== card.key), card]);
-    return true;
+    return !inList;
   };
 
   /** A swipe or an arrow key: right is yes, left is no or not now. */
   const direct = (dir: Swipe, velocity?: Velocity, target?: Card) => {
-    const card = current();
-    // A swipe belongs to the card it was made on; if that card is no longer
-    // the one in front (it is leaving, or another came up), it springs back.
+    const rowSwipe = inList && !!target;
+    const card = rowSwipe
+      ? queueRef.current.find((entry) => entry.key === target.key)
+      : current();
     if (!card || (target && target.key !== card.key)) return false;
     const option = card.options.find((entry) => entry.swipe === dir);
     if (!option)
-      return view === "stack" && dir === "left" ? skip(dir, velocity) : false;
+      return dir === "left" && (view === "stack" || rowSwipe)
+        ? skip(dir, velocity, card)
+        : false;
     if (option.arm && armed?.key !== `${card.key}:${option.label}`) {
       setArmed({ key: `${card.key}:${option.label}`, label: option.label });
       return false;
+    }
+    if (rowSwipe && option.step) {
+      setSelectedKey(card.key);
+      setOpened(card.key);
     }
     return choose(card, option, velocity);
   };
@@ -667,6 +674,8 @@ export function Stack({
         <List
           cards={queue}
           selected={selectedCard?.key}
+          armed={armed}
+          onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
           onOpen={(key) => {
             setSelectedKey(key);
             setOpened(key);

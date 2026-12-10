@@ -1,3 +1,4 @@
+import { motion, useMotionValue, useTransform } from "motion/react";
 import { useEffect, useRef } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
@@ -7,6 +8,12 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Kbd } from "../ui/Kbd";
 import type { Card } from "./contract";
+import {
+  COMMIT_X,
+  type Swipe,
+  useInboxSwipe,
+  type Velocity,
+} from "./useInboxSwipe";
 
 /**
  * The same cards as the stack, one line each, in the same order: for seeing
@@ -17,11 +24,15 @@ export function List({
   cards,
   selected,
   onOpen,
+  onSwipe,
+  armed,
 }: {
   cards: Card[];
   /** The key of the selected card. */
   selected: string | undefined;
   onOpen: (key: string) => void;
+  onSwipe: (card: Card, dir: Swipe, velocity: Velocity) => boolean;
+  armed: { key: string; label: string } | null;
 }) {
   const t = useT();
   const refs = useRef(new Map<string, HTMLLIElement>());
@@ -44,6 +55,11 @@ export function List({
             else refs.current.delete(card.key);
           }}
           onClick={() => onOpen(card.key)}
+          onSwipe={(dir, velocity) => onSwipe(card, dir, velocity)}
+          canSkip={cards.length > 1}
+          armed={
+            armed?.key.startsWith(`${card.key}:`) ? armed.label : undefined
+          }
         />
       ))}
     </ul>
@@ -55,11 +71,17 @@ function Row({
   selected,
   liRef,
   onClick,
+  onSwipe,
+  canSkip,
+  armed,
 }: {
   card: Card;
   selected: boolean;
   liRef: (element: HTMLLIElement | null) => void;
   onClick: () => void;
+  onSwipe: (dir: Swipe, velocity: Velocity) => boolean;
+  canSkip: boolean;
+  armed?: string;
 }) {
   const t = useT();
   const language = useLanguage();
@@ -68,14 +90,53 @@ function Row({
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
   const right = card.options.find((option) => option.swipe === "right");
   const left = card.options.find((option) => option.swipe === "left");
+  const leftLabel =
+    left?.label ?? (right && canSkip ? t("webInbox.next") : undefined);
+  const x = useMotionValue(0);
+  const showRight = useTransform(x, [24, COMMIT_X], [0, 1]);
+  const showLeft = useTransform(x, [-24, -COMMIT_X], [0, 1]);
+  const swipe = useInboxSwipe({
+    x,
+    enabled: (dir) => !!(dir === "right" ? right : leftLabel),
+    onSwipe,
+  });
+  const swipeable = !!(left || right);
   return (
-    <li ref={liRef} aria-current={selected || undefined}>
-      <button
+    <li ref={liRef} aria-current={selected || undefined} className="relative">
+      {right && (
+        <motion.span
+          aria-hidden="true"
+          style={{ opacity: showRight }}
+          className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2 text-meta font-medium text-minze"
+        >
+          {right.label}
+        </motion.span>
+      )}
+      {leftLabel && (
+        <motion.span
+          aria-hidden="true"
+          style={{ opacity: showLeft }}
+          className={cx(
+            "pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2 text-meta font-medium",
+            left?.tone === "danger" ? "text-glut" : "text-text-2",
+          )}
+        >
+          {leftLabel}
+        </motion.span>
+      )}
+      <motion.button
+        style={{ x }}
+        {...(swipeable && swipe)}
+        onPointerDown={(event) => {
+          if (swipeable && event.pointerType === "touch")
+            swipe.onPointerDown(event);
+        }}
         type="button"
         onClick={onClick}
         className={cx(
           "press flex min-h-14 w-full items-center gap-3 rounded-card px-3.5 py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-strom",
           selected ? "glass-lit" : "hover-fine:bg-fill-1",
+          swipeable && "relative touch-pan-y select-none",
         )}
       >
         <span className="grid size-[30px] shrink-0 place-items-center">
@@ -100,6 +161,14 @@ function Row({
             )}
             {timeAgo(card.at, undefined, language)}
           </span>
+          {armed && (
+            <span
+              role="status"
+              className="block truncate text-meta text-text-2"
+            >
+              {armed} · {t("webInbox.again")}
+            </span>
+          )}
         </span>
         {selected && (right || left) && (
           <span className="hidden shrink-0 items-center gap-3 text-meta text-text-2 sm:flex">
@@ -129,7 +198,7 @@ function Row({
         >
           {card.eyebrow}
         </Chip>
-      </button>
+      </motion.button>
     </li>
   );
 }

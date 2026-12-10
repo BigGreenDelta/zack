@@ -7,21 +7,18 @@ import {
 } from "motion/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { cx } from "../ui/cx";
-import { useDragEscape } from "../ui/useDragEscape";
+import {
+  COMMIT_X,
+  type Swipe,
+  snapBack,
+  useInboxSwipe,
+  type Velocity,
+} from "./useInboxSwipe";
 
-export type Velocity = { x: number; y: number };
-/** A swipe is sideways only: right chooses the card's swipe option, left moves on. */
-export type Swipe = "right" | "left";
 export type Leave = { dir: Swipe; velocity: Velocity };
 
-/** The release spring when a swipe does not commit: fast, a touch of bounce. */
-const snapBack = { type: "spring", duration: 0.4, bounce: 0.2 } as const;
 /** How the cards behind settle into place: no bounce. */
 const settle = { type: "spring", duration: 0.45, bounce: 0 } as const;
-/** Distance that commits a swipe without a flick. */
-const COMMIT_X = 120;
-/** A flick commits from this speed (px/s) after a short distance. */
-const FLICK = 600;
 
 const stampPlace: Record<Swipe, string> = {
   // On the trailing edge, which stays on screen while the card moves.
@@ -104,12 +101,6 @@ export function StackCard({
     right: useTransform(x, [24, COMMIT_X], [0, 1]),
     left: useTransform(x, [-24, -COMMIT_X], [0, 1]),
   };
-  const drag = useRef<{
-    id: number;
-    sx: number;
-    sy: number;
-    moved: boolean;
-  } | null>(null);
   const latest = useRef({ onGone, labels });
   latest.current = { onGone, labels };
 
@@ -148,38 +139,13 @@ export function StackCard({
     };
   }, [leave, opacity, reduced, x, y]);
 
-  const enabled = (dir: Swipe) => !!latest.current.labels[dir];
-  const springHome = () => {
-    drag.current = null;
-    animate(x, 0, snapBack);
-    animate(y, 0, snapBack);
-  };
-  const watchEscape = useDragEscape(springHome);
-
-  const release = (pointerId: number) => {
-    const state = drag.current;
-    if (!state || state.id !== pointerId) return;
-    drag.current = null;
-    if (!state.moved) {
-      onTap();
-      return;
-    }
-    const ox = x.get();
-    const velocity = { x: x.getVelocity(), y: y.getVelocity() };
-    const dir: Swipe = ox > 0 ? "right" : "left";
-    const flick =
-      Math.sign(velocity.x) === Math.sign(ox) &&
-      Math.abs(velocity.x) > FLICK &&
-      Math.abs(ox) > 24;
-    if (
-      enabled(dir) &&
-      (Math.abs(ox) > COMMIT_X || flick) &&
-      onSwipe(dir, velocity)
-    )
-      return;
-    animate(x, 0, { ...snapBack, velocity: velocity.x });
-    animate(y, 0, { ...snapBack, velocity: velocity.y });
-  };
+  const { onPointerDown, ...swipe } = useInboxSwipe({
+    x,
+    y,
+    enabled: (dir) => !!latest.current.labels[dir],
+    onSwipe,
+    onTap,
+  });
 
   return (
     <motion.div
@@ -202,38 +168,17 @@ export function StackCard({
         style={{ x, y, rotate, opacity }}
         aria-hidden={depth > 0 || !!leave || undefined}
         inert={depth > 0 || !!leave || undefined}
+        {...swipe}
         onPointerDown={(event) => {
-          if (!interactive || event.button !== 0) return;
           if (
+            !interactive ||
             (event.target as Element).closest(
               "button, a, input, [data-portfolio-review]",
             )
           )
             return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          x.stop();
-          y.stop();
-          drag.current = {
-            id: event.pointerId,
-            sx: event.clientX - x.get(),
-            sy: event.clientY - y.get(),
-            moved: false,
-          };
-          watchEscape(event);
+          onPointerDown(event);
         }}
-        onPointerMove={(event) => {
-          const state = drag.current;
-          if (!state || state.id !== event.pointerId) return;
-          let dx = event.clientX - state.sx;
-          const dy = event.clientY - state.sy;
-          if (!state.moved && Math.hypot(dx, dy) > 6) state.moved = true;
-          // A side that does nothing on this card gives way, but only a little.
-          if (!enabled(dx > 0 ? "right" : "left")) dx *= 0.2;
-          x.set(dx);
-          y.set(dy * 0.15);
-        }}
-        onPointerUp={(event) => release(event.pointerId)}
-        onPointerCancel={springHome}
         className={cx(
           // No backdrop blur: the card moves under the finger every frame.
           "rim relative h-full touch-pan-y overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",

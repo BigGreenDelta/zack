@@ -1,11 +1,13 @@
 import { createServerOnlyFn } from "@tanstack/react-start";
-import { getRequestHeaders } from "@tanstack/react-start/server";
+import { getRequestHeaders, getRequestUrl } from "@tanstack/react-start/server";
 import {
   type Envelope,
   invokeOp,
   normalizeOpError,
   operations,
+  workspaceLanguage,
 } from "@zack/core";
+import { readRequestLanguage } from "../i18n/request";
 import { sessionIdentity } from "../server/auth.server";
 import { getRuntime } from "../server/runtime.server";
 
@@ -28,7 +30,8 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
         // i18n-ignore: internal protocol envelope, translated by error code
         error: { code: "forbidden", message: "Only read operations." },
       };
-    const identity = await sessionIdentity(getRequestHeaders());
+    const headers = getRequestHeaders();
+    const identity = await sessionIdentity(headers);
     if (!identity || identity.actor.disabledAt)
       return {
         ok: false,
@@ -36,10 +39,19 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
         error: { code: "unauthorized", message: "Sign in to continue." },
       };
     const { db, bus } = await getRuntime();
+    const readerLanguage =
+      name === "inbox.list"
+        ? readRequestLanguage(
+            headers,
+            getRequestUrl().searchParams.get("lang"),
+            identity.actor.language,
+            await workspaceLanguage(db),
+          )
+        : undefined;
     return {
       ok: true,
       data: await invokeOp(
-        { db, bus, ...identity, via: "ui", now: new Date() },
+        { db, bus, ...identity, via: "ui", now: new Date(), readerLanguage },
         name,
         input,
       ),

@@ -670,7 +670,7 @@ fn time_record(state: &State, item: &crate::api::InboxItem) -> El {
         InboxKind::TimeRejected => {
             let week = item.week.clone().unwrap_or_default();
             (
-                messages::desktop_time_week_note(item.week_note.clone().unwrap_or_else(|| messages::desktop_time_review_and_resubmit().into()), week_number(&week)),
+                item.title.clone().unwrap_or_else(|| messages::web_inbox_week_returned().into()),
                 vec![open_zeit(Some(week)), read(&format!("inbox-time-read-{}", item.id))],
             )
         }
@@ -3341,7 +3341,6 @@ pub fn scene_inbox(state: &mut State) {
                 time_week_id: Some("tw-jonas-prev".into()),
                 week: Some(week),
                 week_actor: Some("jonas".into()),
-                week_note: None,
                 time_entry_id: None,
                 request: None,
                 ..Default::default()
@@ -3364,7 +3363,6 @@ pub fn scene_inbox(state: &mut State) {
             time_week_id: None,
             week: None,
             week_actor: None,
-            week_note: None,
             time_entry_id: None,
             request: None,
             ..Default::default()

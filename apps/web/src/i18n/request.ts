@@ -1,7 +1,6 @@
 import { createIsomorphicFn, createServerOnlyFn } from "@tanstack/react-start";
 import {
   deleteCookie,
-  getCookie,
   getRequestHeaders,
   getRequestUrl,
   setCookie,
@@ -24,11 +23,6 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   if (asked === "auto") deleteCookie("zack_lang_force", { path: "/" });
   else if (isLanguage(asked))
     setCookie("zack_lang_force", asked, { path: "/", sameSite: "lax" });
-  const forced = isLanguage(asked)
-    ? asked
-    : asked === "auto"
-      ? null
-      : getCookie("zack_lang_force");
   let own: string | null | undefined;
   let workspace: string | undefined;
   try {
@@ -43,15 +37,30 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   } catch {
     // Not signed in, or the database is not ready: fall through to the browser.
   }
-  return resolveLanguage({
-    forced,
-    own,
-    workspace,
-    browser:
-      getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
-  });
+  return readRequestLanguage(getRequestHeaders(), asked, own, workspace);
 });
 
 export const requestLanguage = createIsomorphicFn()
   .server(() => resolveOnServer())
   .client(() => documentLanguage());
+
+export function readRequestLanguage(
+  headers: Headers,
+  asked: string | null,
+  own?: string | null,
+  workspace?: string,
+): Language {
+  const cookies = headers.get("cookie") ?? "";
+  return resolveLanguage({
+    forced: isLanguage(asked)
+      ? asked
+      : asked === "auto"
+        ? null
+        : /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.exec(cookies)?.[1],
+    own,
+    workspace,
+    browser:
+      /(?:^|;\s*)zack_lang=(en|de)(?:;|$)/.exec(cookies)?.[1] ??
+      headers.get("accept-language"),
+  });
+}

@@ -1,3 +1,4 @@
+import type { Language } from "@zack/i18n";
 import { z } from "zod";
 import type { Extractor } from "../ai/index.ts";
 import type { MemoryModel } from "../ai/memory.ts";
@@ -51,6 +52,7 @@ export type OpContext = {
   /** Check credential validity using the transaction that holds the write lock. */
   revalidateCredential?: (db: Db) => Promise<Actor | null>;
   origin?: string;
+  readerLanguage?: Language;
   /**
    * Set when a person approves a change an agent prepared. The event records
    * it, so the content never counts as the person's own words.
