@@ -17,6 +17,7 @@ import {
   accessLabels,
   accessLevels,
   capabilityLimit,
+  harnessHooks,
   hookHarnesses,
   hookStates,
   levelOf,
@@ -57,6 +58,7 @@ export { harnessName };
 import { availableHandle, publicActor } from "./people.ts";
 import { reopenInstallationHandoffs } from "./requests.ts";
 import { visibleSessions } from "./sessions.ts";
+import { connectionWakeStatus } from "./wake-status.ts";
 
 /** Default approval span in days; `null` means until someone disconnects. */
 // One approval per machine: a connection lasts until disconnected; a machine
@@ -492,7 +494,7 @@ async function connect<T>(
     expiresAt: expiry(ctx, days),
     wakeEnabled: earlier?.wakeEnabled ?? true,
     capabilities: earlier?.capabilities ?? [],
-    hooks: earlier?.hooks ?? {},
+    hooks: harnessHooks(earlier?.hooks ?? {}),
   });
   if (!replaces && earlier && earlier.agentId === agent.id) {
     await ctx.db
@@ -628,7 +630,7 @@ function view(
     access: levelOf(row.scopes),
     scopes: row.scopes,
     capabilities: row.capabilities,
-    hooks: row.hooks,
+    hooks: harnessHooks(row.hooks),
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
     expiresAt: row.expiresAt,
@@ -697,7 +699,9 @@ const list = defineOp({
       ).map((person) => [person.id, person]),
     );
     const sessions = await visibleSessions(ctx);
+    const wake = await connectionWakeStatus(ctx);
     return rows.map(({ connection, agent, client, pairing }) => ({
+      wakeStatus: wake.get(connection.id)?.reason ?? null,
       sessions: sessions.filter((row) => row.connectionId === connection.id),
       ...view(
         connection,
@@ -742,6 +746,14 @@ const update = defineOp({
       .describe(
         `What the agent can do from this machine, in plain words (e.g. ${suggestedCapabilities.slice(0, 3).join(", ")}). Replaces the list.`,
       ),
+    wakeCheck: z
+      .strictObject({
+        version: z.string().max(80),
+        refreshFailed: z.boolean().optional(),
+        runnerExpected: z.boolean(),
+        daemon: z.boolean().optional(),
+      })
+      .optional(),
     wakeEnabled: z.boolean().optional(),
     agentWakeEnabled: z.boolean().optional(),
     workFrom: z
@@ -769,6 +781,7 @@ const update = defineOp({
       capabilities,
       workFrom,
       hooks,
+      wakeCheck,
       wakeEnabled,
       agentWakeEnabled,
     },
@@ -800,10 +813,13 @@ const update = defineOp({
       !capabilities &&
       !workFrom &&
       !hooks &&
+      !wakeCheck &&
       wakeEnabled === undefined &&
       agentWakeEnabled === undefined
     )
       validation("Pass access, days, capabilities, workFrom or hooks.");
+    if (wakeCheck && !own)
+      forbidden("Only this installation can report its wake status.");
     if (workFrom || agentWakeEnabled !== undefined) {
       const [agent] = await ctx.db
         .select()
@@ -820,14 +836,26 @@ const update = defineOp({
       expiresAt: span === undefined ? undefined : expiry(ctx, span),
       capabilities: capabilities && [...new Set(capabilities)],
       wakeEnabled,
-      hooks: hooks && { ...connection.hooks, ...hooks },
+      hooks:
+        hooks || wakeCheck
+          ? {
+              ...(wakeCheck && hooks
+                ? {
+                    workerId: connection.hooks.workerId,
+                    resume: connection.hooks.resume,
+                  }
+                : connection.hooks),
+              ...hooks,
+              ...(wakeCheck && { wakeCheck }),
+            }
+          : undefined,
     });
     return {
       id,
       access: levelOf(updated.scopes),
       expiresAt: updated.expiresAt,
       capabilities: updated.capabilities,
-      hooks: updated.hooks,
+      hooks: harnessHooks(updated.hooks),
       wakeEnabled: updated.wakeEnabled,
       agentWakeEnabled,
       ...(workFrom ? { workFrom } : {}),

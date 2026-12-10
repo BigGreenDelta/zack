@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { capabilityLimit, type HookState } from "@zack/core/access";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { capabilityLimit } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
@@ -25,7 +26,11 @@ import {
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
-import { installConnection, localMemoryInventory } from "./connect-install.ts";
+import {
+  installConnection,
+  localMemoryInventory,
+  observeWake,
+} from "./connect-install.ts";
 import {
   readConnectLedger,
   saveConnectLedger,
@@ -45,6 +50,7 @@ import {
   inspectRunner,
   linuxServiceEnv,
   manageRunner,
+  runnerInstalled,
 } from "./runner-service.ts";
 
 /**
@@ -885,23 +891,44 @@ async function declare(
  */
 export async function reportHooks(
   credentials: Credentials,
-  actor: unknown,
-  hooks: Partial<Record<Harness, HookState | undefined>>,
+  actor?: unknown,
+  installed?: Awaited<ReturnType<typeof installConnection>>["hooks"],
 ) {
-  const connection = (actor as { connection?: unknown } | null)?.connection as
-    | { id?: string; hooks?: Partial<Record<string, HookState>> }
-    | null
-    | undefined;
-  const changed = Object.fromEntries(
-    Object.entries(hooks).filter(
-      ([harness, state]) => state && connection?.hooks?.[harness] !== state,
-    ),
+  actor ??= await invoke(credentials, "me", {});
+  const connection = (actor as import("@zack/core").OpOutput<"me">)?.connection;
+  if (!connection?.id) return;
+  const ledger = await readConnectLedger();
+  if (
+    !ledger ||
+    ledger.profile !== profile() ||
+    ledger.identity.url !== credentials.url
+  )
+    return;
+  const rows = await Promise.all(
+    ledger.harnesses.map((h) => observeWake(ledger, h, installed?.[h])),
   );
-  if (!connection?.id || !Object.keys(changed).length) return;
-  await invoke(credentials, "connection.update", {
+  const hooks = Object.fromEntries(
+    rows.filter((r) => r.hooks).map((r) => [r.name, r.hooks]),
+  );
+  const daemon = rows.find((r) => r.name === "codex")?.daemon;
+  const wakeCheck = {
+    version: ledger.hooksVersion ?? "unknown",
+    refreshFailed:
+      ledger.refreshRetry?.version === embeddedVersion &&
+      ledger.refreshRetry.attempts >= 3,
+    runnerExpected:
+      ledger.runnerExpected ??
+      ((await runnerInstalled()) ||
+        !!ledger.runnerProfiles?.includes(profile())),
+    ...(daemon !== undefined && { daemon }),
+  };
+  const snapshot = { hooks, wakeCheck };
+  const current = { hooks: connection.hooks, wakeCheck: connection.wakeCheck };
+  if (isDeepStrictEqual(snapshot, current)) return true;
+  return !!(await invoke(credentials, "connection.update", {
     id: connection.id,
-    hooks: changed,
-  }).catch(() => undefined);
+    ...snapshot,
+  }).catch(() => false));
 }
 
 /**
@@ -1002,10 +1029,12 @@ export async function finishConnect(
     credentials.cacheKey === `${profile()}:${current.oauth?.clientId}`;
   const ownsOptions = ownsProfile(saved);
   const cli: ConnectReport["cli"] = { version: embeddedVersion };
+  let replaced = false;
   const updateCli = async () => {
     signal?.throwIfAborted();
     try {
       const result = await update(url, signal);
+      replaced = result.updated;
       cli.version = result.version;
       if (result.note) cli.note = result.note;
       else if (result.command) cli.note = `Update with: ${result.command}`;
@@ -1033,30 +1062,36 @@ export async function finishConnect(
   const person = Array.isArray(people)
     ? people.find((row) => row.id === actor.ownerId)?.name
     : undefined;
-  const install = () =>
-    installConnection(
-      {
-        url,
-        handle: actor.handle,
-        person: typeof person === "string" ? person : undefined,
-      },
-      harnesses,
-      {
-        signal,
-        deadline,
-        beforeWrite: options.approval
-          ? async () => {
-              const current = await readProfile();
-              if (
-                !ownsProfile(current) ||
-                current.approvedCode !== options.approval
-              )
-                throw new SetupSuperseded();
-              await updateCli();
-            }
-          : undefined,
-      },
+  const install = async (): Promise<
+    Awaited<ReturnType<typeof installConnection>>
+  > => {
+    if (options.approval) {
+      const current = await readProfile();
+      if (!ownsProfile(current) || current.approvedCode !== options.approval)
+        throw new SetupSuperseded();
+      await updateCli();
+    }
+    const identity = {
+      url,
+      handle: actor.handle,
+      person: typeof person === "string" ? person : undefined,
+    };
+    if (!replaced)
+      return installConnection(identity, harnesses, { signal, deadline });
+    // The parent retains its profile lock and cancellation deadline across the handover.
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        process.argv[1],
+        "__zack-install-connection",
+        JSON.stringify({ identity, harnesses, deadline }),
+        "--profile",
+        profile(),
+      ],
+      { signal },
     );
+    return JSON.parse(stdout);
+  };
   const { skills, mcp, changes, hooks } = options.approval
     ? await withProfileLock(install, deadline)
     : await install();
@@ -1082,15 +1117,16 @@ export async function finishConnect(
     harnesses,
     ownsOptions ? saved.can : undefined,
   );
-  await reportHooks(
-    credentials,
-    actor,
-    Object.fromEntries(
-      Object.entries(hooks).map(([harness, status]) => [harness, status.state]),
-    ),
-  );
-  signal?.throwIfAborted();
   const runner = await setUpRunner(options.runner ?? true, url, options.budget);
+  await withConnectLock(async () => {
+    const ledger = await readConnectLedger();
+    if (ledger && ledger.profile === profile() && ledger.identity.url === url) {
+      ledger.runnerExpected = runner.state !== "skipped";
+      await saveConnectLedger(ledger);
+    }
+  }, deadline);
+  await reportHooks(credentials, actor, hooks);
+  signal?.throwIfAborted();
   if (runner.state === "installed" || runner.state === "current") {
     runner.detail +=
       " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";

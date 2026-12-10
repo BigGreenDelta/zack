@@ -171,8 +171,9 @@ export function readResult(raw: unknown, branch?: string): RunResult {
   };
 }
 
-export function childEnvironment() {
+export function childEnvironment(autoUpdate = true) {
   const env = { ...process.env };
+  if (!autoUpdate) env.ZACK_RUNNER_IMMUTABLE = "1";
   // The runner owns Zack writes. Don't expose a token from the runner's environment.
   delete env.ZACK_TOKEN;
   delete env.CLAUDECODE;

@@ -1,15 +1,14 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { profile, saveJson } from "./client.ts";
+import { dirname, join } from "node:path";
+import { backgroundCli, getCredentials, profile, saveJson } from "./client.ts";
 import {
   codexReview,
   cursorHasFileAllowlist,
   cursorMcpAdvice,
   type HookStatus,
-  hookEntries,
   hookPaths,
-  inspectCodexTrust,
+  inspectWakeHooks,
   installHooks,
   installMcp,
   instructionPath,
@@ -26,6 +25,7 @@ import {
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
+import { embeddedVersion } from "./embedded.ts";
 import { rm } from "./home-fs.ts";
 import {
   antigravityHome,
@@ -41,6 +41,7 @@ import {
   readHookIdentity,
 } from "./hook-runtime.ts";
 import { removeConnectedRunner } from "./runner-service.ts";
+import { codexDaemonRunning, localWakeExecutable } from "./session-wake.ts";
 import {
   changeSkillSet,
   installConnectSkill,
@@ -131,14 +132,12 @@ export async function installConnection(
   identity: StandingIdentity,
   harnesses: Harness[],
   options: {
-    beforeWrite?: () => Promise<void>;
     signal?: AbortSignal;
     deadline?: number;
   } = {},
 ) {
   const { signal } = options;
   return withConnectLock(async () => {
-    await options.beforeWrite?.();
     signal?.throwIfAborted();
     const ledger = (await readConnectLedger()) ?? newLedger(identity);
     const previousProfile = ledger.profile;
@@ -185,7 +184,13 @@ export async function installConnection(
         );
       }
       try {
-        const status = await installHooks(files, harness, signal);
+        const status = await installHooks(
+          files,
+          harness,
+          signal,
+          undefined,
+          !changedIdentity,
+        );
         hooks[harness] = status;
         changes.push(`${harness} hooks · ${status.text}`);
       } catch {
@@ -195,18 +200,24 @@ export async function installConnection(
       }
     }
     signal?.throwIfAborted();
+    if (ledger.harnesses.every((harness) => hooks[harness])) {
+      ledger.hooksVersion = embeddedVersion;
+      delete ledger.refreshRetry;
+      ledger.skillsAttempt = embeddedVersion;
+      ledger.reportAfter = 0;
+      await saveConnectLedger(ledger);
+    }
     return { skills, mcp, changes, hooks };
   }, options.deadline);
 }
 
-export async function updateStandingBlocks() {
-  return withConnectLock(async () => {
-    const ledger = await readConnectLedger();
-    if (!ledger) return;
-    const files = new ConnectFiles(ledger);
-    for (const entry of ledger.entries.filter(
-      ({ id }) => id === "standing block",
-    )) {
+async function refreshHooks(ledger: ConnectLedger) {
+  const files = new ConnectFiles(ledger);
+  let complete = true;
+  for (const entry of ledger.entries.filter(
+    ({ id }) => id === "standing block",
+  )) {
+    try {
       const block = findStandingBlock((await readLocal(entry.path)) ?? "");
       if (block.state === "present" && block.version !== standingVersion)
         await files.replaceBlock(
@@ -214,14 +225,99 @@ export async function updateStandingBlocks() {
           block.text,
           standingBlock(ledger.identity),
         );
+    } catch {
+      complete = false;
     }
-    if (ledger.profile === profile()) {
-      for (const harness of ledger.harnesses) {
-        if (ledger.entries.some(({ id }) => id.startsWith(`hook ${harness} `)))
-          await installHooks(files, harness).catch(() => undefined);
+  }
+  for (const harness of ledger.harnesses) {
+    for (const [path, entries] of recordedHooks(ledger, harness)) {
+      try {
+        if ((await Promise.all(entries.map(ledgerEntryPresent))).some(Boolean))
+          await installHooks(files, harness, undefined, path);
+      } catch {
+        complete = false;
       }
     }
-  });
+  }
+  if (complete) {
+    ledger.hooksVersion = embeddedVersion;
+    delete ledger.refreshRetry;
+  } else {
+    const previous = ledger.refreshRetry;
+    ledger.refreshRetry = {
+      version: embeddedVersion,
+      attempts:
+        (previous?.version === embeddedVersion ? previous.attempts : 0) + 1,
+      after: Date.now() + 60000,
+    };
+  }
+}
+
+function refreshDue(ledger: ConnectLedger) {
+  const retry = ledger.refreshRetry;
+  return retry?.version === embeddedVersion
+    ? retry.attempts < 3 && Date.now() >= retry.after
+    : ledger.hooksVersion !== embeddedVersion;
+}
+function reportDue(ledger: ConnectLedger) {
+  return ledger.reportAfter !== undefined && Date.now() >= ledger.reportAfter;
+}
+export async function updateStandingBlocks(
+  onlyIfOutdated = false,
+  mode: "all" | "hooks" | "background" = "all",
+) {
+  const due = (ledger: ConnectLedger | null) =>
+    ledger?.profile === profile() &&
+    (!onlyIfOutdated ||
+      refreshDue(ledger) ||
+      (mode !== "hooks" &&
+        (reportDue(ledger) || ledger.skillsAttempt !== embeddedVersion)));
+  if (!due(await readConnectLedger())) return;
+  if (mode === "background")
+    return backgroundCli("__zack-refresh-blocks", "--if-outdated");
+  const snapshot = await withConnectLock(
+    async () => {
+      const ledger = await readConnectLedger();
+      if (!ledger || !due(ledger)) return;
+      if (!onlyIfOutdated || refreshDue(ledger)) {
+        await refreshHooks(ledger);
+        ledger.reportAfter = 0;
+        await saveConnectLedger(ledger);
+      }
+      if (mode === "hooks") return;
+      if (!onlyIfOutdated || ledger.skillsAttempt !== embeddedVersion) {
+        ledger.skillsAttempt = embeddedVersion;
+        await saveConnectLedger(ledger);
+        for (const { harness, root } of ledger.skills) {
+          await installConnectSkill(skillClient(harness), root, true).catch(
+            () => undefined,
+          );
+        }
+      }
+      if (!reportDue(ledger)) return;
+      ledger.reportAfter = Date.now() + 30000;
+      await saveConnectLedger(ledger);
+      return ledger;
+    },
+    onlyIfOutdated ? Date.now() : Date.now() + 20000,
+  );
+  if (!snapshot) return;
+  const credentials = await getCredentials().catch(() => null);
+  if (!credentials || credentials.url !== snapshot.identity.url) return;
+  const { reportHooks } = await import("./connect.ts");
+  const quiet = { ...credentials, skipUpdate: true };
+  if (!(await reportHooks(quiet).catch(() => false))) return;
+  await withConnectLock(async () => {
+    const current = await readConnectLedger();
+    if (!current || current.reportAfter !== snapshot.reportAfter) return;
+    delete current.reportAfter;
+    const empty =
+      !current.entries.length &&
+      !current.skills.length &&
+      !current.harnesses.length &&
+      !current.runnerProfiles?.length;
+    await saveConnectLedger(empty ? null : current);
+  }, Date.now() + 5000);
 }
 
 async function clearHookCache(name: string) {
@@ -244,7 +340,11 @@ export async function removeConnection(onlyHooks = false) {
     const messages = await files.remove(
       ({ id }) => !onlyHooks || id.startsWith("hook "),
     );
+    ledger.harnesses = [];
+    ledger.reportAfter = 0;
+    delete ledger.refreshRetry;
     if (!onlyHooks) {
+      ledger.runnerExpected = false;
       if (ledger.runnerProfiles?.includes(profile())) {
         if (await removeConnectedRunner())
           messages.push("Removed the runner service installed by connect.");
@@ -274,16 +374,44 @@ export async function removeConnection(onlyHooks = false) {
         await saveJson(hookIdentityPath(ledger.profile), {});
       else await rm(hookIdentityPath(ledger.profile), { force: true });
     }
-    await saveConnectLedger(
-      onlyHooks ||
-        ledger.runnerProfiles?.length ||
-        ledger.entries.length ||
-        ledger.skills.length
-        ? ledger
-        : null,
-    );
+    await saveConnectLedger(ledger);
     return messages;
   });
+}
+
+function* recordedHooks(ledger: ConnectLedger | null, harness: Harness) {
+  const entries =
+    ledger?.entries.filter(
+      (e) => e.id.startsWith(`hook ${harness} `) && e.json?.array,
+    ) ?? [];
+  for (const path of new Set(entries.map((e) => e.path)))
+    yield [path, entries.filter((e) => e.path === path)] as const;
+}
+
+export async function observeWake(
+  ledger: ConnectLedger | null,
+  harness: Harness,
+  cached?: HookStatus,
+) {
+  let trust: HookStatus | undefined, daemon: boolean | undefined;
+  for (const [path, entries] of recordedHooks(ledger, harness)) {
+    const state =
+      cached && path === hookPaths[harness]()
+        ? cached
+        : await inspectWakeHooks(harness, path, entries).catch(() => undefined);
+    if (!state) continue;
+    if (state.state !== "ready") {
+      if (!trust || trust.state === "unknown") trust = state;
+      continue;
+    }
+    trust = state;
+    if (harness !== "codex") break;
+    daemon = await codexDaemonRunning(await localWakeExecutable("codex"), {
+      env: { ...process.env, CODEX_HOME: dirname(path) },
+    });
+    if (daemon) break;
+  }
+  return { name: harness, trust, daemon, hooks: trust?.state };
 }
 
 export async function inspectConnection(harnesses: Harness[]) {
@@ -299,14 +427,7 @@ export async function inspectConnection(harnesses: Harness[]) {
       block.state === "present"
         ? `standing block v${block.version}`
         : `standing block ${block.state}`;
-    const entries =
-      ledger?.entries.filter(
-        ({ id }) =>
-          id.startsWith(`hook ${harness} `) && !id.includes(" trust "),
-      ) ?? [];
-    const hooks = await Promise.all(
-      entries.map((entry) => ledgerEntryPresent(entry).catch(() => false)),
-    );
+    const { trust, daemon } = await observeWake(ledger, harness);
     const skill = (
       await Promise.all([
         stat(join(skillRoot(harness), "zack", "SKILL.md")).catch(() => null),
@@ -316,13 +437,6 @@ export async function inspectConnection(harnesses: Harness[]) {
       ])
     ).some((item) => item?.isFile());
     const mcp = await mcpPresent(harness).catch(() => false);
-    const installed =
-      hooks.length >= hookEntries(harness).length && hooks.every(Boolean);
-    const trust: HookStatus | null = !installed
-      ? null
-      : harness === "codex"
-        ? await inspectCodexTrust(hookEntries(harness))
-        : { state: "ready", text: "installed" };
     const cursorAdvice =
       harness === "cursor" &&
       !(await cursorHasFileAllowlist().catch(() => false));
@@ -337,11 +451,11 @@ export async function inspectConnection(harnesses: Harness[]) {
     result.push({
       name: harness,
       hooks: trust?.state,
+      daemon,
       advisory: true,
       ok:
         block.state === "present" &&
         block.version === standingVersion &&
-        installed &&
         trust?.state === "ready" &&
         mcp &&
         skill &&
@@ -352,7 +466,7 @@ export async function inspectConnection(harnesses: Harness[]) {
           ? `Repair Zack's markers in ${path}.`
           : trust && trust.state !== "ready"
             ? codexReview
-            : !installed ||
+            : !trust ||
                 !mcp ||
                 !skill ||
                 !identity?.handle ||

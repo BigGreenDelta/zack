@@ -29,7 +29,7 @@ import {
   waitForT3,
 } from "./executor.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
-import { streamEvents } from "./local.ts";
+import { executableClaim, streamEvents } from "./local.ts";
 
 const workPath = () => join(directory, `work-${profile()}.json`);
 type WorkConfig = {
@@ -625,7 +625,9 @@ export async function work(
     console.error(`Zack runner listening (${executor}).`);
   const api: WorkApi = (name, input) =>
     invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
+  let activity: Awaited<ReturnType<typeof executableClaim>>;
   try {
+    if (!options.dryRun) activity = await executableClaim();
     return await dispatch(
       api,
       options,
@@ -653,6 +655,7 @@ export async function work(
       },
     );
   } finally {
+    activity?.close();
     claim?.close();
   }
 }

@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import type { OpKind } from "./contract.ts";
 import { OpError } from "./errors.ts";
 
@@ -78,6 +79,19 @@ export function permits(
   );
 }
 
+/** Reason this login reads wait results directly instead of claiming session deliveries. */
+export function listenerMode(
+  kind: string,
+  connectionId: string | null | undefined,
+  scopes: readonly string[] | undefined,
+) {
+  if (kind !== "agent" || !connectionId)
+    return "Listener mode · no agent connection";
+  if (!permits(scopes, { kind: "write" }))
+    return "Listener mode · read-only agent connection";
+  return null;
+}
+
 /**
  * Operations only the signed-in app can use: the web app on a browser session,
  * or the desktop app on its app session (`ctx.app`), never a token a person
@@ -121,6 +135,22 @@ export const hookHarnesses = {
 export const hookStates = ["ready", "review", "unknown"] as const;
 export type HookState = (typeof hookStates)[number];
 
+type HarnessHooks = Partial<Record<keyof typeof hookHarnesses, HookState>>;
+export type ConnectionHooks = HarnessHooks & {
+  wakeCheck?: {
+    version: string;
+    refreshFailed?: boolean;
+    runnerExpected: boolean;
+    daemon?: boolean;
+  };
+  workerId?: string;
+  resume?: ("cursor" | "gemini" | "antigravity")[];
+};
+export function harnessHooks(value: ConnectionHooks) {
+  const { wakeCheck, workerId, resume, ...hooks } = value;
+  return hooks;
+}
+
 /**
  * The one access check for anything an agent does: operations and the file
  * upload endpoint. Read-only MCP and the connection's level both apply.
@@ -139,3 +169,6 @@ export function requireAccess(
       "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
     );
 }
+
+export const wakeModeText = (state: string) =>
+  t("en", "agentsConnect.wakeMode", { state });

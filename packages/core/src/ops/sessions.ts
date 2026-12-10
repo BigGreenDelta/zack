@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { listenerMode } from "../access.ts";
 import {
   agentConnection,
   agentSignal,
@@ -13,7 +14,6 @@ import {
 import { forbidden } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
-
 import { readableSignals } from "./recipients.ts";
 import { keyReviewBatch, requestTaskVisibility } from "./request-access.ts";
 import {
@@ -21,6 +21,7 @@ import {
   receiveSessionSignals,
   recordReceipt,
 } from "./session-delivery.ts";
+import { connectionWakeStatus, wakeGuidance } from "./wake-status.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 const touch = defineOp({
@@ -137,6 +138,8 @@ const touch = defineOp({
     return {
       ...row,
       waiting: waiting?.id ?? null,
+      guidance:
+        waiting && receive === "stop" ? await wakeGuidance(ctx) : undefined,
       batch,
       dispatch: dispatchId,
     };
@@ -260,7 +263,19 @@ const list = defineOp({
   kind: "read",
   mcp: "code-only",
   input: z.strictObject({ waiting: z.boolean().optional() }),
-  handler: (ctx, { waiting }) => visibleSessions(ctx, waiting),
+  async handler(ctx, { waiting }) {
+    const rows = await visibleSessions(ctx, waiting);
+    const wake = await connectionWakeStatus(ctx);
+    return {
+      sessions: rows,
+      listenerMode: listenerMode(ctx.actor.kind, ctx.connectionId, ctx.scopes),
+      connections: Array.from(wake, ([id, { client, reason }]) => ({
+        id,
+        client,
+        wakeStatus: reason,
+      })),
+    };
+  },
 });
 export const sessionOps = [touch, list] as const;
 
