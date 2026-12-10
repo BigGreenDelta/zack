@@ -335,6 +335,10 @@ function Now({
   const [switching, setSwitching] = useState(false);
   const entry = timer?.entry ?? null;
   const reminder = useReminder();
+  const idle = Boolean(timer && !entry);
+  useEffect(() => {
+    if (idle && window.innerWidth > 760) line.current?.focus();
+  }, [idle, line]);
   if (!timer) return null;
   if (!entry)
     return (
@@ -342,7 +346,6 @@ function Now({
         handle={line}
         day={day}
         large
-        autoFocus={typeof window !== "undefined" && window.innerWidth > 760}
         placeholder={
           reminder
             ? t("webTime.seitLaeuftNichtsWoran", { reminder })
