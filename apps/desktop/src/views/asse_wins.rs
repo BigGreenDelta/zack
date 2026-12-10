@@ -147,31 +147,14 @@ pub fn win_card(
 fn win_actions(id: &str, hero: bool) -> super::context::Actions {
     let id = id.to_owned();
     super::context::Actions::new(move |s| {
-        let Some(win) = s
-            .asse
-            .wins
-            .as_ref()
-            .and_then(|(_, r)| r.as_ref().ok())
-            .into_iter()
-            .flatten()
-            .chain(
-                s.asse
-                    .overview
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .into_iter()
-                    .flat_map(|o| o.latest_wins.iter().chain(&o.pinned_wins)),
-            )
-            .chain(
-                s.asse
-                    .detail
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .into_iter()
-                    .flat_map(|d| &d.wins),
-            )
-            .find(|w| w.id == id)
-        else {
+        let win = if s.asse.detail_id.is_some() {
+            s.asse.detail.as_ref().and_then(|r| r.as_ref().ok()).and_then(|d| d.wins.iter().find(|w| w.id == id))
+        } else if s.asse.tab == Tab::Erfolge {
+            s.asse.wins.as_ref().and_then(|(_, r)| r.as_ref().ok()).and_then(|wins| wins.iter().find(|w| w.id == id))
+        } else {
+            s.asse.overview.as_ref().and_then(|r| r.as_ref().ok()).and_then(|o| o.latest_wins.iter().chain(&o.pinned_wins).find(|w| w.id == id))
+        };
+        let Some(win) = win else {
             return vec![];
         };
         let edit = win.clone();

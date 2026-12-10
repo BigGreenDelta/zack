@@ -14,6 +14,7 @@ pub(super) struct Item {
     title: String,
     shortcut: Option<String>,
     danger: bool,
+    disabled: bool,
     run: Run,
 }
 
@@ -24,8 +25,14 @@ impl Item {
             title: title.into(),
             shortcut: None,
             danger: false,
+            disabled: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn identified(mut self, id: impl Into<String>) -> Self {
@@ -58,11 +65,11 @@ impl Actions {
         Self(Rc::new(build))
     }
 
-    pub fn handler(&self, title: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
+    pub fn handler(&self, id: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
         let actions = self.clone();
-        let title = title.into();
+        let id = id.into();
         move |s, tx| {
-            if let Some(item) = (actions.0)(s).into_iter().find(|item| item.key() == title) {
+            if let Some(item) = (actions.0)(s).into_iter().find(|item| !item.disabled && item.key() == id) {
                 (item.run)(s, tx);
             }
         }
@@ -73,6 +80,7 @@ impl Actions {
         with_menu(element, move |s| {
             (actions.0)(s)
                 .into_iter()
+                .filter(|item| !item.disabled)
                 .map(|mut item| {
                     item.run = Rc::new(actions.handler(item.key().to_owned()));
                     item
@@ -82,7 +90,13 @@ impl Actions {
     }
 
     pub fn available(&self, state: &State, id: &str) -> bool {
-        (self.0)(state).iter().any(|i| i.key() == id)
+        (self.0)(state).iter().any(|i| !i.disabled && i.key() == id)
+    }
+
+    pub fn buttons(&self, state: &State) -> Vec<El> {
+        (self.0)(state).into_iter().map(|item| {
+            ghost(item.key(), &item.title, None, self.handler(item.key())).disabled(item.disabled)
+        }).collect()
     }
 
     pub fn button(&self, state: &State, key: &str, title: &str, icon: Option<&'static Icon>) -> El {
@@ -495,104 +509,61 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     assert!(state.undo.is_none());
 }
 
+#[cfg(test)]
+fn scene_runtime(scene: fn(&mut State)) -> rune::Runtime<State> {
+    use crate::{api::Api, mock::Mock};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.replace(mock.snapshot().unwrap());
+    state.mock = Some(mock);
+    scene(&mut state);
+    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt
+}
+
+#[cfg(test)]
+fn press_focused(rt: &mut rune::Runtime<State>, target: &str, key: Key) {
+    rt.update(|_, tx| tx.focus(target, true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key, mods: Default::default() });
+    rt.frame(0.);
+}
+
 #[test]
-fn object_menus_follow_the_focused_object_and_keep_delete_last() {
-    use crate::api::Api;
-    type Scene = fn(&mut State);
-    let cases: [(Scene, &str, Vec<&str>); 2] = [
-        (
-            super::meetings::scenes::list,
-            "meeting-row-m-weekly",
-            vec![
-                messages::capture_open(),
-                messages::desktop_meetings_delete(),
-            ],
-        ),
-        (
-            super::meetings::scenes::list,
-            "meeting-row-m-verwaist",
-            vec![messages::desktop_meetings_delete()],
-        ),
-    ];
-    for (scene, target, expected) in cases {
-        let mut state = State::new();
-        let mut mock = crate::mock::Mock::new();
-        state.model.replace(mock.snapshot().unwrap());
-        state.mock = Some(mock);
-        scene(&mut state);
-        let mut rt =
-            rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
-        rt.frame(0.);
-        rt.update(|_, tx| tx.focus(target, true));
-        rt.frame(0.);
-        rt.key(KeyEvent {
-            key: Key::ContextMenu,
-            mods: Default::default(),
-        });
-        rt.frame(0.);
-        let menu = rt
-            .state
-            .context
-            .as_ref()
-            .unwrap_or_else(|| panic!("{target}"));
-        let titles: Vec<_> = menu.items.iter().map(|item| item.title.as_str()).collect();
-        for title in expected {
-            assert!(titles.contains(&title), "{target}: {titles:?}");
-        }
-        assert!(menu.items.iter().rev().skip(1).all(|item| !item.danger));
-        if target.ends_with("verwaist") {
-            assert_eq!(titles.len(), 1);
-        }
-        rt.update(|s, tx| {
-            assert!(key(
-                s,
-                &KeyEvent {
-                    key: Key::Escape,
-                    mods: Default::default()
-                },
-                tx
-            ));
-        });
+fn keyboard_menu_respects_meeting_permissions_and_restores_focus() {
+    let mut rt = scene_runtime(super::meetings::scenes::list);
+    for (target, orphan) in [("meeting-row-m-weekly", false), ("meeting-row-m-verwaist", true)] {
+        press_focused(&mut rt, target, Key::ContextMenu);
+        let items = &rt.state.context.as_ref().unwrap().items;
+        assert_eq!(items.len() == 1, orphan);
+        assert_eq!(items.iter().any(|i| i.title == messages::capture_open()), !orphan);
+        let (last, rest) = items.split_last().unwrap();
+        assert_eq!(last.title, messages::desktop_meetings_delete());
+        assert!(last.danger && rest.iter().all(|i| !i.danger));
+        rt.update(|s, tx| { key(s, &KeyEvent { key: Key::Escape, mods: Default::default() }, tx); });
         rt.frame(0.);
         assert!(rt.state.context.is_none());
         rt.update(|_, tx| assert_eq!(tx.focused(), Some(target)));
     }
 }
 
+#[test]
+fn collection_sheet_menu_accepts_keyboard_focus() {
+    let mut rt = scene_runtime(super::keys::scenes::bundle);
+    press_focused(&mut rt, "key-sheet-row-LANTERN_REGION", Key::ContextMenu);
+    assert!(rt.state.context.is_some());
+    rt.update(|_, tx| assert_eq!(tx.focused(), Some("context-0")));
+}
 
 #[test]
 fn routine_history_button_and_menu_invoke_the_same_live_action() {
-    use crate::{api::Api, mock::Mock};
-    let mut state = State::new();
-    let mut mock = Mock::new();
-    state.model.replace(mock.snapshot().unwrap());
-    state.mock = Some(mock);
-    super::asse::scene_routinen(&mut state);
-    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
-    rt.frame(0.);
-    rt.update(|_, tx| tx.focus("asse-routine-runs-r-1", true));
-    rt.frame(0.);
-    rt.key(KeyEvent {
-        key: Key::Enter,
-        mods: Default::default(),
-    });
+    let mut rt = scene_runtime(super::asse::scene_routinen);
+    press_focused(&mut rt, "asse-routine-runs-r-1", Key::Enter);
     assert!(rt.state.asse.expanded_runs.contains("r-1"));
-    rt.frame(0.);
-    rt.update(|_, tx| tx.focus("asse-routine-r-1", true));
-    rt.frame(0.);
-    rt.key(KeyEvent {
-        key: Key::ContextMenu,
-        mods: Default::default(),
-    });
+    press_focused(&mut rt, "asse-routine-r-1", Key::ContextMenu);
     rt.update(|s, tx| {
-        let index = s
-            .context
-            .as_ref()
-            .unwrap()
-            .items
-            .iter()
-            .position(|i| i.title == messages::desktop_asse_all_runs())
-            .unwrap();
+        let index = s.context.as_ref().unwrap().items.iter().position(|i| i.title == messages::desktop_asse_all_runs()).unwrap();
         pick(s, index, tx);
     });
     assert!(!rt.state.asse.expanded_runs.contains("r-1"));
@@ -600,21 +571,9 @@ fn routine_history_button_and_menu_invoke_the_same_live_action() {
 
 #[test]
 fn removed_meeting_task_cannot_be_opened_from_a_stale_menu() {
-    use crate::{api::Api, mock::Mock};
-    let mut state = State::new();
-    let mut mock = Mock::new();
-    state.model.replace(mock.snapshot().unwrap());
-    state.mock = Some(mock);
-    super::meetings::scenes::one(&mut state);
-    let task = state.meetings.one.as_ref().unwrap().as_ref().unwrap().tasks[0].num;
-    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
-    rt.frame(0.);
-    rt.update(|_, tx| tx.focus(format!("meeting-task-{task}"), true));
-    rt.frame(0.);
-    rt.key(KeyEvent {
-        key: Key::ContextMenu,
-        mods: Default::default(),
-    });
+    let mut rt = scene_runtime(super::meetings::scenes::one);
+    let task = rt.state.meetings.one.as_ref().unwrap().as_ref().unwrap().tasks[0].num;
+    press_focused(&mut rt, &format!("meeting-task-{task}"), Key::ContextMenu);
     assert!(rt.state.context.is_some());
     rt.update(|s, tx| {
         let m = s.meetings.one.as_mut().unwrap().as_mut().unwrap();

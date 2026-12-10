@@ -398,10 +398,8 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
 
 fn routine_actions(routine: &Routine, compact: bool) -> super::context::Actions {
     let id = routine.id.clone();
-
-    let scope = routine.asset_id.clone();
     super::context::Actions::new(move |state| {
-        let Some(routine) = routine_by_id(state, &id) else {
+        let Some(routine) = routine_by_id(state, &id, compact) else {
             return vec![];
         };
         let paused = routine.paused_at.is_some();
@@ -429,25 +427,13 @@ fn routine_actions(routine: &Routine, compact: bool) -> super::context::Actions 
                 },
             ));
         }
-        let edit = id.clone();
-        let scope = scope.clone();
-        items.push(super::context::Item::new(
-            messages::desktop_asse_edit(),
-            move |s, tx| {
-                if let Some(routine) = routine_by_id(s, &edit).cloned() {
-                    if compact {
-                        s.show_heute_routines(tx);
-                    }
-                    let scope = if s.asse.detail_id.is_some() {
-                        scope.clone()
-                    } else {
-                        None
-                    };
-                    s.open_routine_form(Some(&routine), scope, tx);
-                }
-            },
-        ));
-        if routine_by_id(state, &id).is_some_and(|r| r.total > 0) {
+        let edit = routine.clone();
+        let scope = state.asse.detail_id.clone();
+        items.push(super::context::Item::new(messages::desktop_asse_edit(), move |s, tx| {
+            if compact { s.show_heute_routines(tx); }
+            s.open_routine_form(Some(&edit), scope.clone(), tx);
+        }));
+        if routine.total > 0 {
             let id = id.clone();
             items.push(super::context::Item::new(
                 messages::desktop_asse_all_runs(),
@@ -466,30 +452,15 @@ fn routine_actions(routine: &Routine, compact: bool) -> super::context::Actions 
     })
 }
 
-fn routine_by_id<'a>(s: &'a State, id: &str) -> Option<&'a Routine> {
-    s.asse
-        .routines
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .into_iter()
-        .flatten()
-        .chain(
-            s.asse
-                .detail_routines
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .into_iter()
-                .flatten(),
-        )
-        .chain(
-            s.asse
-                .overview
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .into_iter()
-                .flat_map(|o| &o.routines),
-        )
-        .find(|r| r.id == id)
+fn routine_by_id<'a>(s: &'a State, id: &str, compact: bool) -> Option<&'a Routine> {
+    let list = if compact {
+        &s.asse.overview.as_ref()?.as_ref().ok()?.routines
+    } else if s.asse.detail_id.is_some() {
+        s.asse.detail_routines.as_ref()?.as_ref().ok()?
+    } else {
+        s.asse.routines.as_ref()?.as_ref().ok()?
+    };
+    list.iter().find(|r| r.id == id)
 }
 
 fn run_list(runs: &[RoutineRun]) -> El {

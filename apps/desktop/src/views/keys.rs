@@ -1267,6 +1267,42 @@ fn reveal(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
 }
 
 /// Standing access: the responsible person, people, roles and groups; give and take it.
+fn access_actions(name: String, subject: Subject, button_id: String) -> super::context::Actions {
+    super::context::Actions::new(move |s| {
+        let Some(b) = s.keys.bundle(&name) else {
+            return vec![];
+        };
+        let exists = match &subject {
+            Subject::Person(h) => b
+                .access
+                .people
+                .iter()
+                .any(|p| p.handle == *h && p.id != b.owner.id),
+            Subject::Role(r) => b.access.roles.contains(r),
+            Subject::Group(g) => b.access.groups.contains(g),
+        };
+        if !exists || !b.mine {
+            return vec![];
+        }
+        let (name, subject) = (name.clone(), subject.clone());
+        vec![
+            super::context::Item::new(messages::desktop_keys_revoke(), move |s, tx| {
+                s.keys_submit(
+                    KeysEdit::Revoke {
+                        bundle: name.clone(),
+                        from: subject.clone(),
+                    },
+                    Action::Write,
+                    tx,
+                )
+            })
+            .identified(button_id.clone())
+            .disabled(s.pending.is_some())
+            .danger(),
+        ]
+    })
+}
+
 fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     let Some(overview) = state.keys.overview() else { return el() };
     let mut list = col().w_full().gap(2.0);
@@ -1286,23 +1322,10 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     }
     let busy = state.pending.is_some();
     for (id, caption, subject) in rows {
-        let name = bundle.name.clone();
-        let actions = super::context::Actions::new(move |s| {
-            let Some(b) = s.keys.bundle(&name) else { return vec![] };
-            let exists = match &subject {
-                Subject::Person(h) => b.access.people.iter().any(|p| p.handle == *h && p.id != b.owner.id),
-                Subject::Role(r) => b.access.roles.contains(r),
-                Subject::Group(g) => b.access.groups.contains(g),
-            };
-            if !exists || !b.mine || s.pending.is_some() { return vec![] }
-            let (name, subject) = (name.clone(), subject.clone());
-            vec![super::context::Item::new(messages::desktop_keys_revoke(), move |s,tx| {
-                s.keys_submit(KeysEdit::Revoke { bundle: name.clone(), from: subject.clone() }, Action::Write, tx)
-            }).danger()]
-        });
+        let actions = access_actions(bundle.name.clone(), subject, format!("key-revoke-{id}"));
         let entry = row().key(format!("key-access-{id}")).focusable(bundle.mine).w_full().min_h(36.0).gap(8.0).center_y()
             .child(label(&caption, BODY, text_1()).grow(1.0).truncate())
-            .children(bundle.mine.then(|| actions.button(state, &format!("key-revoke-{id}"), messages::desktop_keys_revoke(), None)));
+            .children(actions.buttons(state));
         list = list.child(actions.menu(entry));
     }
     if !bundle.mine {
@@ -1335,6 +1358,42 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
 }
 
 /// Live grants on a key: who, which names, until when; end one early.
+fn grant_actions(b: String, n: String, gid: String) -> super::context::Actions {
+    super::context::Actions::new(move |s| {
+        let Some(b) = s.keys.bundle(&b).filter(|b| b.keys.iter().any(|key| key.name == n)) else { return vec![] };
+        let Some(g) = b
+            .grants
+            .iter()
+            .find(|g| g.id == gid && g.names.contains(&n) && self::live(g))
+        else {
+            return vec![];
+        };
+        let mut items = Vec::new();
+        if g.can_extend {
+            let id = gid.clone();
+            items.push(
+                super::context::Item::new(messages::key_extensions_also_for(), move |s, _| {
+                    s.keys.extending = (s.keys.extending.as_deref() != Some(&id)).then(|| id.clone());
+                })
+                .identified(format!("key-extend-{gid}"))
+                .disabled(s.pending.is_some()),
+            );
+        }
+        if b.mine || s.model.data.as_ref().is_some_and(|d| d.me.id == g.person.id) {
+            let id = gid.clone();
+            items.push(
+                super::context::Item::new(messages::desktop_keys_end(), move |s, tx| {
+                    s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)
+                })
+                .identified(format!("key-end-{gid}"))
+                .disabled(s.pending.is_some())
+                .danger(),
+            );
+        }
+        items
+    })
+}
+
 fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
     let live: Vec<&Grant> = bundle.grants.iter().filter(|g| g.names.contains(&key.name) && live(g)).collect();
     let mut list = col().w_full().gap(2.0);
@@ -1349,35 +1408,14 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             list_names(&grant.names),
             until(grant.until.as_deref().unwrap_or_default()),
         );
-        let id = grant.id.clone();
-        let (b, n, gid) = (bundle.name.clone(), key.name.clone(), id.clone());
-        let actions = super::context::Actions::new(move |s| {
-            let Some(b) = s.keys.bundle(&b) else { return vec![] };
-            let Some(g) = b.grants.iter().find(|g| g.id == gid && g.names.contains(&n) && self::live(g)) else { return vec![] };
-            if s.pending.is_some() { return vec![] }
-            let mut items = Vec::new();
-            if g.can_extend {
-                let id = gid.clone();
-                items.push(super::context::Item::new(messages::key_extensions_also_for(), move |s,_| {
-                    s.keys.extending = (s.keys.extending.as_deref() != Some(&id)).then(|| id.clone());
-                }));
-            }
-            if b.mine || s.model.data.as_ref().is_some_and(|d| d.me.id == g.person.id) {
-                let id = gid.clone();
-                items.push(super::context::Item::new(messages::desktop_keys_end(), move |s,tx| {
-                    s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)
-                }).danger());
-            }
-            items
-        });
+        let actions = grant_actions(bundle.name.clone(), key.name.clone(), grant.id.clone());
         let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
         let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
                 .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
                 .child(label(line, META, text_3()).wrap()))
             .focusable(true)
-            .children(grant.can_extend.then(|| actions.button(state, &format!("key-extend-{id}"), messages::key_extensions_also_for(), None)))
-            .children((bundle.mine || grant.person.id == me).then(|| actions.button(state, &format!("key-end-{id}"), messages::desktop_keys_end(), None)));
+            .children(actions.buttons(state));
         list = list.child(actions.menu(release));
         if grant.can_extend && state.keys.extending.as_deref() == Some(grant.id.as_str()) {
             list = list.child(extension_choices(state, grant));
@@ -1403,6 +1441,40 @@ fn extension_choices(state: &State, grant: &Grant) -> El {
 }
 
 /// The retained older values; one comes back as the newest version.
+fn version_actions(b: String, n: String, v: u32) -> super::context::Actions {
+    super::context::Actions::new(move |s| {
+        if !s
+            .keys
+            .bundle(&b)
+            .is_some_and(|b| b.mine && b.keys.iter().any(|k| k.name == n && k.version != v))
+            || !s
+                .keys
+                .versions
+                .get(&(b.clone(), n.clone()))
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|vs| vs.iter().any(|item| item.version == v))
+        {
+            return vec![];
+        }
+        let (b, n) = (b.clone(), n.clone());
+        vec![
+            super::context::Item::new(messages::desktop_keys_restore(), move |s, tx| {
+                s.keys_submit(
+                    KeysEdit::Restore {
+                        bundle: b.clone(),
+                        name: n.clone(),
+                        version: v,
+                    },
+                    Action::Write,
+                    tx,
+                )
+            })
+            .identified(format!("key-restore-{v}"))
+            .disabled(s.pending.is_some()),
+        ]
+    })
+}
+
 fn versions(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> Option<El> {
     let list = state.keys.versions.get(&(bundle.name.clone(), key.name.clone()))?.as_ref().ok()?;
     let older: Vec<&Version> = list.iter().filter(|v| v.version != key.version).collect();
@@ -1411,18 +1483,11 @@ fn versions(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> Option<El> {
     }
     let mut rows = col().w_full().gap(2.0);
     for version in older {
-        let (b, n, v) = (bundle.name.clone(), key.name.clone(), version.version);
-        let actions = super::context::Actions::new(move |s| {
-            if s.pending.is_some() || !s.keys.bundle(&b).is_some_and(|b| b.mine && b.keys.iter().any(|k| k.name == n && k.version != v))
-                || !s.keys.versions.get(&(b.clone(),n.clone())).and_then(|r| r.as_ref().ok()).is_some_and(|vs| vs.iter().any(|item| item.version == v)) { return vec![] }
-            let (b,n) = (b.clone(),n.clone());
-            vec![super::context::Item::new(messages::desktop_keys_restore(), move |s,tx| {
-                s.keys_submit(KeysEdit::Restore { bundle: b.clone(), name: n.clone(), version: v }, Action::Write, tx)
-            })]
-        });
+        let v = version.version;
+        let actions = version_actions(bundle.name.clone(), key.name.clone(), v);
         rows = rows.child(actions.menu(row().key(format!("key-version-{v}")).focusable(true).w_full().min_h(36.0).gap(8.0).center_y()
             .child(label(messages::desktop_keys_version(ago(Some(&version.created_at)).unwrap_or_default(), v), BODY, text_2()).grow(1.0))
-            .child(actions.button(state, &format!("key-restore-{v}"), messages::desktop_keys_restore(), None))));
+            .children(actions.buttons(state))));
     }
     Some(part(messages::desktop_keys_previous_values(), Some(messages::desktop_keys_restore_help().into()), rows))
 }
@@ -1730,5 +1795,44 @@ mod tests {
         assert!(match_bundle(&praxis, "gibt-es-nicht").is_none());
         praxis.purpose.clear();
         assert!(match_bundle(&praxis, "lokal").is_none());
+    }
+}
+
+
+#[test]
+fn sheet_actions_follow_live_grant_permissions_access_and_versions() {
+    use crate::{api::Api, mock::Mock};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.replace(mock.snapshot().unwrap());
+    state.mock = Some(mock);
+    scenes::key(&mut state);
+    let b = "lantern-test";
+    let n = "LANTERN_TEST_TOKEN";
+    let bundle = state.keys.bundle(b).unwrap();
+    let key = key_actions(bundle, bundle.keys.iter().find(|k| k.name == n).unwrap());
+    assert!(key.available(&state, "move-personal"));
+    state.pending = Some(crate::Pending { before: None, submitted: Submitted::None, caption: None, finish_sound: None });
+    assert!(!key.available(&state, "move-personal"));
+    state.pending = None;
+    let grant = grant_actions(b.into(), n.into(), "grant-1".into());
+    let access = access_actions(b.into(), Subject::Group("werkstatt".into()), "revoke".into());
+    let version = version_actions(b.into(), n.into(), 1);
+    let set_permissions = |s: &mut State, mine, extend| {
+        let bundle = s.keys.overview.as_mut().unwrap().as_mut().unwrap().bundles.iter_mut().find(|item| item.name == b).unwrap();
+        bundle.mine = mine;
+        bundle.grants[0].person.id = "other".into();
+        bundle.grants[0].can_extend = extend;
+    };
+    set_permissions(&mut state, true, true);
+    for (actions, id) in [(&grant, "key-extend-grant-1"), (&grant, "key-end-grant-1"), (&access, "revoke"), (&version, "key-restore-1")] {
+        assert!(actions.available(&state, id), "{id}");
+    }
+    let extend = grant.handler("key-extend-grant-1");
+    set_permissions(&mut state, false, false);
+    extend(&mut state, &mut Tx::default());
+    assert!(state.keys.extending.is_none());
+    for (actions, id) in [(&grant, "key-extend-grant-1"), (&grant, "key-end-grant-1"), (&access, "revoke"), (&version, "key-restore-1")] {
+        assert!(!actions.available(&state, id), "{id}");
     }
 }
