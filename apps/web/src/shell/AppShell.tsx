@@ -14,6 +14,7 @@ import {
   type ShortcutId,
 } from "../keyboard/shortcuts";
 import { useLiveInvalidation } from "../lib/api";
+import { undoWhileSaving } from "../projects/placement";
 import { SettingsDialog } from "../settings/Settings";
 import { TranscriptDrop } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
@@ -68,6 +69,8 @@ function GlobalShortcuts() {
   useShortcut(
     "undo",
     () => {
+      // A project move still being written is undone once it is saved.
+      if (undoWhileSaving()) return;
       if (!undoVisibleToast()) actions.undo();
     },
     { scope: ["app", "panel"] },
