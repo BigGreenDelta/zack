@@ -1194,25 +1194,44 @@ it("S19 copies week totals with required descriptions", async () => {
   }
 });
 
-it("words the week-approval card in the owner's own language", async () => {
-  // The workspace is German; an owner who chose English gets English.
+it("words week cards for whoever reads them, cards stored before too", async () => {
+  // Submitted while everyone reads the German workspace: stored in German.
+  await callOp(ctx(member), "time.add", {
+    project: "time-test",
+    date: "2026-03-30",
+    duration: 30,
+  });
+  await callOp(ctx(member), "time.submit", { week: "2026-03-30" });
+  const title = async (as: Parameters<typeof ctx>[0], kind: string) =>
+    (await callOp(ctx(as), "inbox.list", { includeAllKinds: true })).find(
+      (item) => item.kind === kind && item.week === "2026-03-30",
+    )?.title;
+  expect(await title(undefined, "time_submitted")).toBe(
+    "Woche von Member freigeben",
+  );
+  // The owner chooses English afterwards: the same card reads English.
   await callOp(ctx(), "language.set", { language: "en" });
   try {
-    await callOp(ctx(member), "time.add", {
-      project: "time-test",
-      date: "2026-03-30",
-      duration: 30,
-    });
-    await callOp(ctx(member), "time.submit", { week: "2026-03-30" });
-    expect(
-      await callOp(ctx(), "inbox.list", { includeAllKinds: true }),
-    ).toContainEqual(
-      expect.objectContaining({
-        title: "Approve Member’s week",
-        week: "2026-03-30",
-      }),
+    expect(await title(undefined, "time_submitted")).toBe(
+      "Approve Member’s week",
     );
   } finally {
     await callOp(ctx(), "language.set", { language: null });
+  }
+  await callOp(ctx(), "time.reject", {
+    actor: member.handle,
+    week: "2026-03-30",
+    note: "Check billing",
+  });
+  expect(await title(member, "time_rejected")).toBe(
+    "Woche vom 30. März 2026 abgelehnt",
+  );
+  await callOp(ctx(member), "language.set", { language: "en" });
+  try {
+    expect(await title(member, "time_rejected")).toBe(
+      "Week of 30 Mar 2026 rejected",
+    );
+  } finally {
+    await callOp(ctx(member), "language.set", { language: null });
   }
 });

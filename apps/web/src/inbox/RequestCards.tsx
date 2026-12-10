@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { renderRequestCopy } from "@zack/core/inbox-copy";
+import { renderRequestCopy, renderSshApproval } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useState } from "react";
 import { AutonomyLabel } from "../agents/Autonomy";
@@ -39,7 +39,9 @@ export function RequestLog({ task }: { task?: number }) {
   const format = useFormat();
   const fullDate = (at: string) => format.date(at, dateTime);
   const rows =
-    data?.requests.map((row) => renderRequestCopy(row, language)) ?? [];
+    data?.requests.map((row) =>
+      renderSshApproval(renderRequestCopy(row, language), language),
+    ) ?? [];
   if (!rows.length)
     return task === undefined ? (
       <p className="text-text-2">{t("webInbox.noOpenRequests")}</p>

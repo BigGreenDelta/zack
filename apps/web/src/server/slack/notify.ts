@@ -12,14 +12,18 @@ import {
   schema,
   taskIsRecord,
 } from "@zack/core";
-import { createAction } from "@zack/core/agent";
+import { createAction, statusLabel } from "@zack/core/agent";
 import {
   isBurstCard,
   requestRole,
   waitingCards,
   waitingCount,
 } from "@zack/core/inbox-cards";
-import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
+import {
+  renderRequestCopy,
+  renderSshApproval,
+  requestOptionLabel,
+} from "@zack/core/inbox-copy";
 import { formatDate, type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -128,6 +132,10 @@ export async function runNotify(
   let handoffDecisions: ("once" | "deny")[] = [];
   /** How a reply value reads on its button, where that differs from the value. */
   const optionText = new Map<string, string>();
+  // A DM to one person, worded in the recipient's language: read once.
+  let recipientLanguage: Promise<Language> | undefined;
+  const languageOf = (who: Actor) =>
+    (recipientLanguage ??= languageOfActor(db, who));
 
   if (typeof payload.event === "string") {
     const [event] = await db
@@ -144,7 +152,7 @@ export async function runNotify(
     if (!task || !recipient || recipient.id === event.actorId) return true;
     if (["done", "trash", "draft"].includes(task.status)) return true;
     const by = await actorById(runtime, event.actorId);
-    const language = await languageOfActor(db, recipient);
+    const language = await languageOf(recipient);
     lines = [
       t(language, "serverSlack.unblocked", {
         ...byWhom(by),
@@ -213,8 +221,11 @@ export async function runNotify(
         actorById(runtime, row.requesterId),
         actorById(runtime, row.targetId),
       ]);
-      const language = await languageOfActor(db, recipient);
-      const q = renderRequestCopy(row, language).question;
+      const language = await languageOf(recipient);
+      const q = renderSshApproval(
+        renderRequestCopy(row, language),
+        language,
+      ).question;
       recoveryRunId = row.recoveryRunId;
       const deadline = requestDeadline(language, row.deadline);
       lines = [
@@ -369,7 +380,7 @@ export async function runNotify(
         )
           return true;
       }
-      const language = await languageOfActor(db, recipient);
+      const language = await languageOf(recipient);
       const from = { ...byWhom(by), task: mrkdwnTask(config, task) };
       const id = task.num;
       switch (item.kind) {
@@ -526,8 +537,7 @@ export async function runNotify(
   }
   const slackUser = await slackUserFor(db, client, config, recipient);
   if (!slackUser) return true;
-  // A DM to one person: worded in the recipient's language.
-  const language = await languageOfActor(db, recipient);
+  const language = await languageOf(recipient);
   // Post and recover in the DM channel itself; history does not take a user id.
   const channel = await client.openDm(slackUser);
 
@@ -944,16 +954,6 @@ export async function publishHome(
   return true;
 }
 
-const statusLabel: Record<string, PlainKey> = {
-  draft: "serverSlack.statusDraft",
-  backlog: "serverSlack.statusBacklog",
-  todo: "serverSlack.statusTodo",
-  doing: "serverSlack.statusDoing",
-  review: "serverSlack.statusReview",
-  done: "serverSlack.statusDone",
-  trash: "serverSlack.statusTrash",
-};
-
 /** Compact cards for shared Zack links, only for people mapped to Zack. */
 export async function runUnfurl(
   runtime: Runtime,
@@ -999,9 +999,7 @@ export async function runUnfurl(
           body: string | null;
         };
         const facts = [
-          Object.hasOwn(statusLabel, task.status)
-            ? t(language, statusLabel[task.status])
-            : task.status,
+          statusLabel(task.status, language),
           task.assignee
             ? `@${task.assignee}`
             : t(language, "serverSlack.unassigned"),

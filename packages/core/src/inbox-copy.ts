@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
 import type {
   MemoryDigestLine,
@@ -346,7 +346,12 @@ export function localizeInboxRow<
     digestLines: MemoryDigestLine[] | null;
     digestSummary: string | null;
   },
->(row: Row, language: Language): Row & { meetingLate: boolean } {
+>(
+  row: Row,
+  language: Language,
+  /** A week card's week and the person whose week it is. */
+  week?: { week: string | null; name: string | null },
+): Row & { meetingLate: boolean } {
   const meta = asObject(row.meta);
   const meetingLate =
     row.kind === "meeting" &&
@@ -440,6 +445,24 @@ export function localizeInboxRow<
       };
     }
   }
+
+  // Week cards keep their stored title; it is worded here, older rows too.
+  if (row.kind === "time_submitted" && week?.name)
+    return {
+      ...row,
+      meetingLate,
+      title: t(language, "serverInbox.timeWeekApproveTitle", {
+        name: week.name,
+      }),
+    };
+  if (row.kind === "time_rejected" && week?.week)
+    return {
+      ...row,
+      meetingLate,
+      title: t(language, "serverInbox.timeWeekRejectedTitle", {
+        week: formatDayMonthYear(language, `${week.week}T12:00:00Z`),
+      }),
+    };
 
   if (
     row.kind === "time_budget" &&
@@ -750,6 +773,57 @@ export function renderRequestCopy<T extends RequestCopyRow>(
             answer ?? "",
           )
         : q.blocker,
+    },
+  };
+}
+
+type SshApprovalRow = {
+  question: Question;
+  approval: {
+    resource?: string;
+    payload?: {
+      target: string;
+      values: { name: string; value: string | number | boolean }[];
+    };
+  } | null;
+};
+
+/**
+ * An SSH key approval (`key.ssh-register`) worded for the person reading it.
+ * The stored request and its bound payload keep the text they were written
+ * with; only what is drawn changes (`target`, the `pruefung` instruction, the
+ * activity and the fallback). Agents read the stored text (`request.list`).
+ */
+export function renderSshApproval<T extends SshApprovalRow>(
+  row: T,
+  language: Language,
+): T {
+  const approval = row.approval;
+  if (approval?.resource !== "ssh" || !approval.payload) return row;
+  const person = approval.payload.values.find((v) => v.name === "person");
+  const target = t(language, "serverInbox.keyApprovalTarget", {
+    target: `SSH @${person?.value ?? ""}`,
+  });
+  const check = t(language, "serverInbox.sshFingerprintCheck");
+  return {
+    ...row,
+    approval: {
+      ...approval,
+      payload: {
+        ...approval.payload,
+        target,
+        values: approval.payload.values.map((value) =>
+          value.name === "pruefung"
+            ? { name: t(language, "serverInbox.sshCheckName"), value: check }
+            : value,
+        ),
+      },
+    },
+    question: {
+      ...row.question,
+      question: target,
+      activity: check,
+      fallback: t(language, "serverInbox.keyApprovalFallback"),
     },
   };
 }

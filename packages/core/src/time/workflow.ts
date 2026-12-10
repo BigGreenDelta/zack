@@ -1,9 +1,7 @@
-import { formatDayMonthYear, t } from "@zack/i18n";
 import { and, desc, eq, isNotNull, isNull, max, sum } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
-import { languageOfActor } from "../language.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { blocked, counted, Deletion, dryRun } from "../ops/deletion.ts";
 import {
@@ -121,17 +119,12 @@ const submit = defineOp({
           isNull(s.actor.disabledAt),
         ),
       );
-    // Each owner's card is worded in that owner's language.
     for (const owner of owners)
       await ctx.audit.insert("inbox_item", {
         kind: "time_submitted",
         actorId: owner.id,
         timeWeekId: saved.id,
-        title: t(
-          await languageOfActor(ctx.db, owner.id),
-          "serverInbox.timeWeekApproveTitle",
-          { name: person.name },
-        ),
+        title: `Woche von ${person.name} freigeben`,
       });
     return saved;
   },
@@ -169,17 +162,13 @@ async function decide(
     decidedAt: state === "open" ? null : stamp(ctx),
   });
   await clearWeekCards(ctx, old.id, state);
-  if (state === "rejected") {
-    const language = await languageOfActor(ctx.db, person.id);
+  if (state === "rejected")
     await ctx.audit.insert("inbox_item", {
       kind: "time_rejected",
       actorId: person.id,
       timeWeekId: saved.id,
-      title: t(language, "serverInbox.timeWeekRejectedTitle", {
-        week: formatDayMonthYear(language, `${week}T12:00:00Z`),
-      }),
+      title: `Woche vom ${week} abgelehnt`,
     });
-  }
   return saved;
 }
 const approve = defineOp({

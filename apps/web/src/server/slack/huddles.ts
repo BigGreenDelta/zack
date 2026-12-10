@@ -277,7 +277,8 @@ export async function runHuddleShare(
   const { actor } = await lookup(payload.user).catch(() => ({
     actor: undefined,
   }));
-  // The replies go to the person who shared the canvas, in a DM.
+  // The replies, and the meeting this DM creates, are the sharer's: their
+  // language for the fallback title and unknown participants too.
   const language = await slackLanguage(runtime.db, actor);
   const reply = (key: PlainKey) =>
     client
@@ -288,8 +289,6 @@ export async function runHuddleShare(
     return;
   }
   if (!actor) return;
-  // The meeting itself is shared: worded in the workspace language.
-  const shared = await resolvedWorkspaceLanguage(runtime.db);
   for (const id of payload.files.slice(0, 3)) {
     let text: string | undefined;
     try {
@@ -307,7 +306,7 @@ export async function runHuddleShare(
     }
     const heading = /^#\s+(.+)$/mu.exec(text)?.[1]?.trim();
     const sharedAt = new Date(Number(payload.ts) * 1000);
-    const title = (heading || t(shared, "serverSlack.huddleNotes")).slice(
+    const title = (heading || t(language, "serverSlack.huddleNotes")).slice(
       0,
       200,
     );
@@ -315,7 +314,7 @@ export async function runHuddleShare(
       client,
       payload.team,
       [payload.user],
-      shared,
+      language,
     );
     await receiveMeeting(
       { db: runtime.db, bus: runtime.bus, now: new Date(), extractor },
