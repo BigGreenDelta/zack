@@ -2050,6 +2050,17 @@ pub mod scenes {
         open(state, "architektur");
     }
 
+    /// A page as people write them: tables with links in their cells, a large diagram between
+    /// paragraphs, callouts, lists and code (`mock-wiki-formatting.md`).
+    pub fn formatting(state: &mut State) {
+        open(state, "architektur");
+        if let Some(page) = &mut state.wiki.page {
+            let mut doc = page.doc.clone();
+            doc.body_md = include_str!("mock-wiki-formatting.md").to_string();
+            page.apply_server(doc);
+        }
+    }
+
     pub fn editing(state: &mut State) {
         open(state, "architektur");
         if let Some(page) = &mut state.wiki.page {
@@ -2096,6 +2107,16 @@ pub mod scenes {
         open(state, "farnquadrat-handbuch");
         if let Some(page) = &mut state.wiki.page {
             page.mem.notes_open = true;
+        }
+    }
+
+    /// An agent's suggestion whose reason runs longer than a line.
+    pub fn memory_long(state: &mut State) {
+        memory(state);
+        if let Some(sug) = state.wiki.page.as_mut().and_then(|p| p.mem.data.suggestions.as_mut()).and_then(|s| s.first_mut()) {
+            sug.reason = Some(
+                "Stand aus neueren Einträgen zu Preis, Stripe, Funnel und Fahrerhaus-Regeln zusammengefasst; der alte Stand nannte noch den Testmodus".into(), // i18n-ignore: demo content
+            );
         }
     }
 

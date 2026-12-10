@@ -195,9 +195,9 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: shade(0.42),
+        code_block_bg: theme::pick(shade(0.42), Color::WHITE.alpha(0.05), contrast().alpha(0.045)),
         link: strom(),
-        quote_bar: strom(),
+        quote_bar: text_3(),
         marker: Some(text_3()),
     };
     let mut field = text_input(edit, DOC_BODY)
@@ -330,9 +330,9 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
         code_bg: contrast().alpha(0.08),
-        code_block_bg: shade(0.42),
+        code_block_bg: theme::pick(shade(0.42), Color::WHITE.alpha(0.05), contrast().alpha(0.045)),
         link: strom(),
-        quote_bar: strom(),
+        quote_bar: text_3(),
         marker: Some(text_3()),
     };
     let code_style = CodeBlockStyle::new().padding(14.0, 12.0).spacing(8.0);
@@ -638,7 +638,7 @@ fn tbar_icon(key: String, name: &str, press: impl Fn(&mut State, &mut Tx) + 'sta
 
 fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El) {
     let (h, widget) = match embed {
-        Embed::Table { rows, has_header, .. } => render_table(page, eid, rows, *has_header),
+        Embed::Table { rows, has_header, .. } => render_table(page, eid, rows, *has_header, state.wiki.reading_w.get()),
         Embed::Image { alt, src, width } => render_image(state, page, eid, alt, src, *width),
         Embed::File { name, src } => render_file(eid, name, src),
         Embed::Callout { kind, body } => render_callout(page, eid, *kind, body),
@@ -650,32 +650,49 @@ fn render_embed(state: &State, page: &Page, eid: u64, embed: &Embed) -> (f32, El
     (h, col().key(format!("wiki-emb-slot-{eid}")).w_full().child(widget))
 }
 
-fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -> (f32, El) {
+/// A cell's inner padding: Notion's 8 × 10, text from the top.
+const CELL_PAD: (f32, f32) = (10.0, 8.0);
+
+fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool, reading_w: f32) -> (f32, El) {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let active = match page.doc_editor.active_cell {
         Some((id, r, c)) if id == eid => Some((r, c)),
         _ => None,
     };
 
+    // Rows are as tall as their tallest cell, measured as the cell will set it: the open cell
+    // in its Markdown, the others as they read. The slot in the page must match exactly, or
+    // the table runs into the text below it.
+    let grid_w = (reading_w - 30.0).max(120.0);
+    let text_w = (grid_w / cols as f32 - CELL_PAD.0 * 2.0 - 1.0).max(24.0);
     let row_heights: Vec<f32> = rows
         .iter()
-        .map(|cells| {
-            let max_lines = cells
-                .iter()
-                .map(|c| {
-                    let hard = c.split('\n').count();
-                    let approx_wrap = (c.chars().count() / (54 / cols).max(12)) + 1;
-                    hard.max(approx_wrap)
+        .enumerate()
+        .map(|(r_idx, cells)| {
+            let font = if has_header && r_idx == 0 { CELL_HEAD } else { CELL_BODY };
+            let tallest = (0..cols)
+                .map(|c_idx| {
+                    let raw = cells.get(c_idx).map(String::as_str).unwrap_or("");
+                    let raw = page.doc_editor.cell_edits.get(&(eid, r_idx, c_idx)).map_or(raw, |e| e.text.as_str());
+                    if raw.is_empty() {
+                        return font.line_height;
+                    }
+                    let h = if active == Some((r_idx, c_idx)) {
+                        rune::text::measure(raw, &[], font, Some(text_w)).1
+                    } else {
+                        let (shown, spans, ..) = super::markdown::inline(raw);
+                        rune::text::measure(&shown, &spans, font, Some(text_w)).1
+                    };
+                    h.max(font.line_height)
                 })
-                .max()
-                .unwrap_or(1)
-                .clamp(1, 8);
-            (max_lines as f32 * 20.0 + 18.0).max(40.0)
+                .fold(0.0f32, f32::max);
+            (tallest + CELL_PAD.1 * 2.0).ceil().max(36.0)
         })
         .collect();
-    let grid_h: f32 = row_heights.iter().sum::<f32>() + 4.0;
+    let grid_h: f32 = row_heights.iter().sum::<f32>() + 2.0;
     let bar_h = if active.is_some() { 38.0 } else { 0.0 };
-    let foot_h = 30.0;
+    // "+ Zeile" and "+" for a column only while the table is being edited, as in Notion.
+    let foot_h = if active.is_some() { 30.0 } else { 0.0 };
     let total_h = bar_h + grid_h + foot_h + 12.0;
 
     let mut wrap = col().key(format!("wiki-table-{eid}")).w_full().py(6.0).gap(6.0);
@@ -775,7 +792,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
         wrap = wrap.child(bar);
     }
 
-    let mut grid = col().grow(1.0).min_w(0.0).radius(12.0).border(1.0, line_strong()).clip_rounded(12.0);
+    let mut grid = col().grow(1.0).min_w(0.0).radius(8.0).border(1.0, line_strong()).clip_rounded(8.0);
     let total_rows = rows.len();
     for (r_idx, cells) in rows.iter().enumerate() {
         let is_head = has_header && r_idx == 0;
@@ -784,7 +801,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             .w_full()
             .h(rh)
             .items_stretch()
-            .fill(if is_head { contrast().alpha(0.07) } else { Color::TRANSPARENT });
+            .fill(if is_head { contrast().alpha(0.04) } else { Color::TRANSPARENT });
         if r_idx > 0 {
             r_el = r_el.border_sides([1.0, 0.0, 0.0, 0.0], line());
         }
@@ -797,14 +814,35 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
                 .grow(1.0)
                 .w(0.0)
                 .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .justify_center();
+                .px(CELL_PAD.0)
+                .py(CELL_PAD.1);
             if c_idx > 0 {
                 cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], line());
             }
             if is_focused {
                 cell = cell.fill(strom().alpha(0.08));
+            }
+            if !is_focused {
+                // Read as text; a press opens the cell's Markdown for editing.
+                let font = if is_head { CELL_HEAD } else { CELL_BODY };
+                let color = if is_head { text_1() } else { text_2() };
+                let shown = col()
+                    .key(format!("wiki-cell-{eid}-{r_idx}-{c_idx}"))
+                    .role("button")
+                    .label(messages::desktop_wiki_editor_table_cell(c_idx + 1, r_idx + 1))
+                    .focusable(true)
+                    .w_full()
+                    .grow(1.0)
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(page) = &mut s.wiki.page {
+                            page.doc_editor.active_cell = Some((eid, r_idx, c_idx));
+                            page.doc_editor.cell_edit_mut(eid, r_idx, c_idx);
+                            tx.focus_when_shown(format!("wiki-cell-{eid}-{r_idx}-{c_idx}"), true);
+                        }
+                    })
+                    .child(super::markdown::cell(&edit_ref.text, font, color));
+                r_el = r_el.child(cell.child(shown));
+                continue;
             }
             let input = text_input(edit_ref, if is_head { CELL_HEAD } else { CELL_BODY })
                 .key(format!("wiki-cell-{eid}-{r_idx}-{c_idx}"))
@@ -879,7 +917,11 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
         grid = grid.child(r_el);
     }
 
-    // Right edge `+` column button alongside the grid.
+    // Right edge `+` column button alongside the grid; its room stays, so columns keep their width.
+    if active.is_none() {
+        wrap = wrap.child(row().w_full().gap(6.0).items_stretch().child(grid).child(el().w(24.0).h(grid_h)));
+        return (total_h, wrap);
+    }
     let add_col = el()
         .key(format!("wiki-table-add-col-{eid}"))
         .role("button")
@@ -1310,11 +1352,12 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
     } else {
         match rune_mermaid::try_prepare_drawing(code, &diagram_style(), rune_mermaid::Hover::Off, strom()) {
             Ok(model) => {
+                // As tall as it draws: a cut-off height lets a big diagram run over the text below.
                 let drawing = model.draw(|_| Vec::new());
-                let dh = drawing.size[1].clamp(90.0, 520.0);
+                let dh = drawing.size[1].ceil().max(40.0);
                 (
                     dh + 8.0,
-                    col().key("wiki-mermaid").w_full().items_center().py(4.0).child(drawing.el),
+                    col().key("wiki-mermaid").w_full().h(dh + 8.0).items_center().py(4.0).clip_rounded(4.0).child(drawing.el),
                 )
             }
             Err(error) => {
@@ -1337,7 +1380,8 @@ fn render_mermaid(page: &Page, eid: u64, code: &str) -> (f32, El) {
         }
     };
 
-    let total_h = 28.0 + body_h + 36.0;
+    // Header, gap, body, the card's padding and the slot's own: exactly what is drawn.
+    let total_h = 28.0 + 8.0 + body_h + 12.0 * 2.0 + 5.0 * 2.0;
     let card = tile(col().key(format!("wiki-emb-mmd-{eid}")).w_full().padding(12.0).gap(8.0).radius(14.0))
         .child(header)
         .child(content);
