@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
+import { opKey, opQuery } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
 import { playSound } from "../settings/sound";
@@ -308,10 +309,18 @@ export function Stack({
         await rollback(step);
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
       })
-      // The card stays out until the server's own list has been read again.
+      // The card stays out until the server's own lists have been read again:
+      // the Inbox, and the requests a linked card (`?r=`) is drawn from, so an
+      // answered link turns straight into its settled card, not the old
+      // question or a loading card.
       .finally(() =>
-        client
-          .invalidateQueries({ queryKey: shellQueries.inbox.queryKey })
+        Promise.all([
+          client.invalidateQueries({ queryKey: shellQueries.inbox.queryKey }),
+          client.invalidateQueries({ queryKey: opKey("request.list") }),
+          focus && card.key === `request:${focus}`
+            ? client.query(opQuery("request.list", { id: focus }))
+            : undefined,
+        ])
           .catch(() => undefined)
           .finally(() => setPendingKey(card.key, false)),
       );
