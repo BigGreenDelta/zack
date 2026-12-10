@@ -1092,7 +1092,8 @@ export async function finishConnect(
   signal?.throwIfAborted();
   const runner = await setUpRunner(options.runner ?? true, url, options.budget);
   if (runner.state === "installed" || runner.state === "current") {
-    runner.detail += " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";
+    runner.detail +=
+      " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";
   }
   signal?.throwIfAborted();
   const prime = await invoke(credentials, "prime", { since: "last" }).catch(
