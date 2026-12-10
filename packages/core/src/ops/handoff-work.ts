@@ -1,4 +1,14 @@
-import { and, eq, gt, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  isNotNull,
+  isNull,
+  or,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -111,20 +121,33 @@ export function releasedHandoff(now: Date, runId?: string) {
   )`;
 }
 
-export function pendingWorkRequest(
+/** A delivered answer belongs to this run only if its receiver delivered it during the run. */
+export function handoffRunRequest(
   ctx: RunContext,
-  taskId: string,
+  run: Pick<
+    typeof s.agentRun.$inferSelect,
+    "taskId" | "agentId" | "firstLaunchedAt" | "createdAt"
+  >,
   requestId: string,
 ) {
   return ctx.db.query.request.findFirst({
     where: and(
-      workRequestFor(taskId),
       eq(s.request.id, requestId),
-      eq(s.request.targetId, ctx.actor.id),
-      gt(s.request.deadline, ctx.now.toISOString()),
-      isNull(s.request.answeredAt),
+      workRequestFor(run.taskId),
+      eq(s.request.targetId, run.agentId),
       isNull(s.request.closedAt),
       isNull(s.request.stoppedAt),
+      isNull(s.request.fallbackAt),
+      or(
+        and(
+          isNull(s.request.answeredAt),
+          gt(s.request.deadline, ctx.now.toISOString()),
+        ),
+        and(
+          isNotNull(s.request.evidence),
+          gte(s.request.answeredAt, run.firstLaunchedAt ?? run.createdAt),
+        ),
+      ),
     ),
   });
 }

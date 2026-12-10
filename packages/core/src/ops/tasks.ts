@@ -82,7 +82,7 @@ import {
   taskParties,
   type Who,
 } from "./records.ts";
-import { closeTaskRequests } from "./requests.ts";
+import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
 import {
   inheritedStand,
   ownerAssignee,
@@ -1385,6 +1385,31 @@ const update = defineOp({
     // An emptied body is null, never an empty string that reads as text.
     if (body != null && !body.trim()) body = null;
     if (body === task.body) body = undefined;
+    const prose = [
+      title === undefined ? undefined : `Title: ${title}`,
+      body === undefined ? undefined : `Description: ${body ?? "(clear)"}`,
+      options === undefined
+        ? undefined
+        : `Options: ${options?.join("\n") || "(clear)"}`,
+      fields.tags === undefined
+        ? undefined
+        : `Tags: ${fields.tags.join(", ") || "(clear)"}`,
+    ].filter((line) => line !== undefined);
+    if (prose.length) {
+      const { status } = await recordTaskRunText(
+        ctx,
+        task.id,
+        prose.join("\n"),
+      );
+      if (status) {
+        title = undefined;
+        body = undefined;
+        options = undefined;
+        delete fields.tags;
+        delete fields.multiple;
+        await addComment(ctx, task, { body: status });
+      }
+    }
     const change: Partial<typeof s.task.$inferInsert> = { ...fields };
     let suggestedSide: NonNullable<Task["side"]> | undefined;
     if (project !== undefined || side !== undefined) {
@@ -1547,9 +1572,11 @@ const setStatus = defineOp({
         (task.status === "doing" && ["todo", "backlog"].includes(status)))
     )
       requireStand(ctx, task);
+    const privateNote =
+      note && (await recordTaskRunText(ctx, task.id, note)).status;
     const result = await transition(ctx, task, status);
-    if (note) await addComment(ctx, result, { body: note });
-    if (note && result.playbookDocId)
+    if (note) await addComment(ctx, result, { body: privateNote || note });
+    if (note && !privateNote && result.playbookDocId)
       await recordPlaybookLearning(ctx, result, note);
     return result;
   },
@@ -1716,8 +1743,12 @@ const decline = defineOp({
     const note = reason || undefined;
     checkText(ctx, "declineReason", note);
     const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+    const privateNote =
+      note && (await recordTaskRunText(ctx, task.id, note)).status;
     const comment = note
-      ? t(wsLanguage, "serverErrors.taskDeclinedNote", { note })
+      ? t(wsLanguage, "serverErrors.taskDeclinedNote", {
+          note: privateNote || note,
+        })
       : t(wsLanguage, "serverErrors.taskDeclined");
     checkText(ctx, "comment", comment);
     const changed =
@@ -1753,15 +1784,19 @@ const block = defineOp({
     checkText(ctx, "comment", text);
     // Your own task waits while blocked: the next one starts from its Stand.
     if (task.assigneeId === ctx.actor.id) requireStand(ctx, task);
+    const { status } = await recordTaskRunText(ctx, task.id, text, {
+      blocked: true,
+    });
+    const blocker = status ?? text;
     const changed = await ctx.audit.update("task", task, {
-      blocker: text,
+      blocker,
       updatedAt: stamp(ctx),
     });
     const mentions = { notified: [] as string[], unresolved: [] as string[] };
     const comment = await addComment(
       ctx,
       changed,
-      { kind: "blocker", body: text },
+      { kind: "blocker", body: blocker },
       mentions,
     );
     // An unattended agent's problem must reach a person: unless a person

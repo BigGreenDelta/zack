@@ -369,7 +369,14 @@ export async function instructionsForDispatch(
     const row = await ctx.db.query.request.findFirst({
       where: workRequestFor(task.id),
     });
-    if (row?.handoff)
+    if (row?.handoff) {
+      const current = task.stand;
+      const notes =
+        current &&
+        row.handoff.thread?.findLast(
+          (turn) =>
+            turn.stand && turn.actorId === current.by && turn.at === current.at,
+        )?.stand;
       return {
         scope: assignment.scope,
         instructions: {
@@ -387,10 +394,11 @@ export async function instructionsForDispatch(
           answer: null,
           comments: [] as string[],
           edited: undefined as EditedText[] | undefined,
-          stand: task.stand ?? undefined,
+          stand: current ? { ...current, ...notes } : undefined,
           clarifications: task.clarifications ?? undefined,
         },
       };
+    }
   }
   if (!assignment.human || !assignment.scope)
     return { rejected: "assignment" as const };

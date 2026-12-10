@@ -39,6 +39,7 @@ import {
   inboxItem,
   keyBundle,
   request,
+  type StandNotes,
   task,
 } from "../db/schema.ts";
 import {
@@ -58,7 +59,7 @@ import {
 } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
-import { sessionRun } from "../run-fields.ts";
+import { runHandoffId, sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -78,7 +79,11 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
-import { deliverWorkTask, workRequestFor } from "./handoff-work.ts";
+import {
+  deliverWorkTask,
+  handoffRunRequest,
+  workRequestFor,
+} from "./handoff-work.ts";
 import { personOf } from "./key-bundles.ts";
 import { relatedKeyActivity } from "./key-related.ts";
 import { redactKeyReview } from "./key-review-privacy.ts";
@@ -481,6 +486,7 @@ export async function offerRecovery(
   ctx: RunContext,
   linked: typeof task.$inferSelect,
   run: typeof agentRun.$inferSelect,
+  handoff?: { requestId: string; status: string },
 ) {
   const agent = await ctx.db.query.actor.findFirst({
     where: eq(actor.id, run.agentId),
@@ -491,9 +497,12 @@ export async function offerRecovery(
   });
   if (!owner || !(await canSeeRequestTask({ ...ctx, actor: owner }, linked.id)))
     return;
-  const original = await ctx.db.query.request.findFirst({
-    where: workRequestFor(linked.id),
-  });
+  const original =
+    handoff &&
+    (await ctx.db.query.request.findFirst({
+      where: eq(request.id, handoff.requestId),
+    }));
+  const blocker = handoff?.status ?? linked.blocker;
   const agents = await ctx.db
     .select({ handle: actor.handle })
     .from(actor)
@@ -518,12 +527,12 @@ export async function offerRecovery(
     deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
     question: {
       generatedCopy: {
-        blocker: linked.blocker == null ? "recoveryBlocker" : undefined,
+        blocker: blocker == null ? "recoveryBlocker" : undefined,
         fallback: "recoveryFallback",
       },
       question: t("en", "serverInbox.recoveryQuestion"),
       activity: linked.title,
-      blocker: linked.blocker ?? t("en", "serverInbox.recoveryBlocker"),
+      blocker: blocker ?? t("en", "serverInbox.recoveryBlocker"),
       options: [...agents.map((item) => `@${item.handle}`), takeOverSelf],
       recommended: takeOverSelf,
       reason: "",
@@ -2642,6 +2651,104 @@ const deliver = defineOp({
   },
 });
 
+/** Write an active hand-over run's task text to its request and return safe task copy. */
+export async function recordTaskRunText(
+  ctx: RunContext,
+  taskId: string,
+  text: string,
+  { blocked = false, stand }: { blocked?: boolean; stand?: StandNotes } = {},
+) {
+  if (ctx.actor.kind !== "agent") return { runId: null };
+  const run = await ctx.db.query.agentRun.findFirst({
+    columns: {
+      id: true,
+      taskId: true,
+      agentId: true,
+      state: true,
+      scopeEventId: true,
+      createdAt: true,
+      firstLaunchedAt: true,
+    },
+    where: and(
+      eq(agentRun.taskId, taskId),
+      eq(agentRun.agentId, ctx.actor.id),
+      inArray(agentRun.state, ["running", "needs_input"]),
+      isNull(agentRun.endedAt),
+    ),
+    orderBy: [
+      desc(sql`${agentRun.state} = 'running'`),
+      desc(agentRun.createdAt),
+    ],
+  });
+  if (!run) return { runId: null };
+  const id = await runHandoffId(ctx, run);
+  if (!id) return { runId: run.state === "running" ? run.id : null };
+  const row = await handoffRunRequest(ctx, run, id);
+  if (!row?.handoff || !row.decision || row.decision === "denied")
+    conflict("This hand-over no longer accepts run updates.");
+  await appendHandoffRunText(ctx, row, text, { stand });
+  // Keep the private thread event separate from the task's public status event.
+  await ctx.audit.flush("Recorded a hand-over work update.");
+  const language = await resolvedWorkspaceLanguage(ctx.db);
+  return {
+    runId: run.id,
+    language,
+    status: t(
+      language,
+      blocked
+        ? "serverErrors.runHandoffBlocked"
+        : "serverErrors.runHandoffStandDone",
+      { id },
+    ),
+  };
+}
+
+async function appendHandoffRunText(
+  ctx: RunContext,
+  row: Request,
+  value: string,
+  {
+    wakeAsker = false,
+    stand,
+  }: { wakeAsker?: boolean; stand?: StandNotes } = {},
+) {
+  const handoff = found(row.handoff ?? undefined, "Hand-over");
+  const text = requestText(value);
+  await ctx.audit.update("request", row, {
+    handoff: {
+      ...handoff,
+      thread: [
+        ...(handoff.thread ?? []),
+        {
+          by: ctx.actor.handle,
+          actorId: ctx.actor.id,
+          at: ctx.now.toISOString(),
+          text,
+          ...(stand ? { stand } : {}),
+          side: "receiver",
+        },
+      ],
+    },
+  });
+  if (!wakeAsker) return;
+  await queueSignal(ctx.db, {
+    agentId: row.requesterId,
+    taskId: row.taskId,
+    requestId: row.id,
+    actorId: ctx.actor.id,
+    kind: "request_follow_up",
+    message: text,
+    connectionId: handoff.fromConnectionId ?? null,
+    at: ctx.now.toISOString(),
+  });
+  const askingRun =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: eq(agentRun.id, row.runId),
+    }));
+  if (askingRun) await wakeTaskSession(ctx.db, askingRun, ctx.now);
+}
+
 /**
  * The run's dispatch scope and current work link were checked by run.finish.
  * A cancellation ends that release for new actions, but the same run can
@@ -2663,26 +2770,18 @@ export async function finishHandoffWork(
 ) {
   if (!row.handoff || !row.decision || row.decision === "denied") return false;
   const credential = row.handoff.form === "credential";
-  if (followUps.length) {
-    await ctx.audit.update("request", row, {
-      handoff: {
-        ...row.handoff,
-        thread: [
-          ...(row.handoff.thread ?? []),
-          {
-            by: ctx.actor.handle,
-            actorId: ctx.actor.id,
-            at: ctx.now.toISOString(),
-            text: requestText(
-              followUps.map((text) => `Follow-up: ${text}`).join("\n"),
-            ),
-            side: "receiver",
-          },
-        ],
-      },
-    });
-  }
+  if (followUps.length)
+    await appendHandoffRunText(
+      ctx,
+      row,
+      followUps.map((text) => `Follow-up: ${text}`).join("\n"),
+      { wakeAsker: true },
+    );
   if (!completed) return false;
+  if (row.answeredAt) {
+    await taskReceipt(ctx, row, credential ? "secret" : "done", workTaskId);
+    return true;
+  }
   if (credential) {
     await returnHandoffWithReason(ctx, row.id, {
       key: "serverInbox.handoffPrivateChannel",

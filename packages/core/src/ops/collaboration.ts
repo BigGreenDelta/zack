@@ -21,6 +21,7 @@ import { localizeInboxRow } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
 import { meetingReference, meetingVisible } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
+import { runHandoffs } from "../run-fields.ts";
 import { assetUpdate } from "./assets.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
 import {
@@ -45,7 +46,7 @@ import {
 } from "./portfolio-fields.ts";
 import { recordSql } from "./records.ts";
 import { requestParticipant } from "./request-access.ts";
-
+import { recordTaskRunText } from "./requests.ts";
 import {
   getRoutine,
   routineSuggestionInput,
@@ -65,7 +66,8 @@ const commentAdd = defineOp({
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
     const task = await getTask(ctx, id);
-    const created = await addComment(ctx, task, { body: text });
+    const { status } = await recordTaskRunText(ctx, task.id, text);
+    const created = await addComment(ctx, task, { body: status ?? text });
     return created;
   },
 });
@@ -408,7 +410,10 @@ async function inboxReader(
         weekActor: weekPerson.handle,
         body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         status: s.task.status,
-        blocker: s.task.blocker,
+        blocker: sql<
+          string | null
+        >`case when ${s.request.recoveryRunId} is not null
+          then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
         >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
@@ -606,6 +611,8 @@ async function inboxReader(
               : null,
           // What the pile's order reads of the card (`cardOrder`); not listed.
           requestDeadline,
+          requestRecoveryRunId,
+          requestRecoveryBlocker: requestQuestion?.blocker,
           card: inboxCardKey(row),
           role: inboxRowRole(
             {
@@ -726,6 +733,27 @@ export async function listInbox(
   const selectedCards = allRemaining.slice(0, cardLimit);
   // 3. Each card on the page whole, whichever read found it.
   await reader.complete(selectedCards);
+  const recoveryIds = [
+    ...new Set(
+      selectedCards.flatMap((card) =>
+        card.rows.flatMap((row) => row.requestRecoveryRunId ?? []),
+      ),
+    ),
+  ];
+  const handoverRecoveries = new Set<string>();
+  if (recoveryIds.length) {
+    const runs = await ctx.db
+      .select({
+        id: s.agentRun.id,
+        taskId: s.agentRun.taskId,
+        scopeEventId: s.agentRun.scopeEventId,
+      })
+      .from(s.agentRun)
+      .where(inArray(s.agentRun.id, recoveryIds));
+    const handoff = await runHandoffs(ctx, runs);
+    for (const run of runs)
+      if (handoff(run).requestId) handoverRecoveries.add(run.id);
+  }
   // Every row of a card shares the card's role; waiting cards come first.
   const out = selectedCards.flatMap((card) =>
     card.rows.map(
@@ -736,9 +764,14 @@ export async function listInbox(
         creatorOwnerApproves: _approves,
         creatorDisabled: _disabled,
         requestDeadline: _deadline,
+        requestRecoveryRunId,
+        requestRecoveryBlocker,
         ...row
       }) => ({
         ...row,
+        ...(requestRecoveryRunId && handoverRecoveries.has(requestRecoveryRunId)
+          ? { blocker: requestRecoveryBlocker ?? null }
+          : {}),
         role: card.role,
         ...(waitingLeft ? { waitingLeft } : {}),
         ...(undefined as { hasMore?: boolean } | undefined),

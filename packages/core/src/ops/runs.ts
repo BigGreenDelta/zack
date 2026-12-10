@@ -51,7 +51,7 @@ import {
   type Task,
   taskRef,
 } from "./fields.ts";
-import { pendingWorkRequest, workRequestFor } from "./handoff-work.ts";
+import { handoffRunRequest, workRequestFor } from "./handoff-work.ts";
 import { keyBatchRef, keyReviewBatch } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
 import { requestText } from "./request-text.ts";
@@ -60,7 +60,7 @@ import {
   finishHandoffWork,
   offerRecovery,
 } from "./requests.ts";
-import { requireStand, taskStand } from "./task-stand.ts";
+import { requireStand, writeTaskStand } from "./task-stand.ts";
 import { createTask, transition } from "./tasks.ts";
 import {
   acceptsWork,
@@ -346,7 +346,12 @@ async function expireRun(
             : message,
         uncertainRunId: run.id,
       });
-      await offerRecovery(ctx, blocked, run);
+      await offerRecovery(
+        ctx,
+        blocked,
+        run,
+        handoffId ? { requestId: handoffId, status: message } : undefined,
+      );
     } else if (t3 || cancelled || timedOut || uncertain)
       await ctx.audit.update("task", queued, {
         blocker:
@@ -817,7 +822,7 @@ const finish = defineRunOp({
     });
     async function recordHandoffReport(completed = false) {
       if (!handoffId || (!completed && !followUps.length)) return false;
-      const work = await pendingWorkRequest(ctx, run.taskId, handoffId);
+      const work = await handoffRunRequest(ctx, run, handoffId);
       if (!work) return false;
       return finishHandoffWork(
         ctx,
@@ -869,7 +874,7 @@ const finish = defineRunOp({
       !(t3 && outcome === "blocked") &&
       (!!run.cancelRequestedAt ||
         !current ||
-        (!!run.workerId &&
+        (run.workerId &&
           (await workerById(ctx, run.workerId)).state !== "ready"));
     const requested = waitingRequestId
       ? await ctx.db.query.request.findFirst({
@@ -992,26 +997,32 @@ const finish = defineRunOp({
           task.stand.by !== ctx.actor.id)
       ) {
         const language = await runLanguage(ctx, run);
-        await taskStand.run(ctx, {
-          id: task.num,
-          goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
-          done: handoffId
-            ? t(language, "serverErrors.runHandoffStandDone", { id: handoffId })
-            : Array.from(evidence).slice(0, 110).join(""),
-          next: t(
-            language,
-            outcome === "done"
-              ? "serverErrors.runStandNextDone"
-              : "serverErrors.runStandNextBlocked",
-          ),
-          where: t(language, "serverErrors.runStandWhere", { id: run.id }),
-          open: t(
-            language,
-            outcome === "done"
-              ? "serverErrors.runStandOpenDone"
-              : "serverErrors.runStandOpenBlocked",
-          ),
-        });
+        await writeTaskStand(
+          ctx,
+          task,
+          {
+            goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
+            done: handoffId
+              ? t(language, "serverErrors.runHandoffStandDone", {
+                  id: handoffId,
+                })
+              : Array.from(evidence).slice(0, 110).join(""),
+            next: t(
+              language,
+              outcome === "done"
+                ? "serverErrors.runStandNextDone"
+                : "serverErrors.runStandNextBlocked",
+            ),
+            where: t(language, "serverErrors.runStandWhere", { id: run.id }),
+            open: t(
+              language,
+              outcome === "done"
+                ? "serverErrors.runStandOpenDone"
+                : "serverErrors.runStandOpenBlocked",
+            ),
+          },
+          run.id,
+        );
         task = await taskForRun(ctx, run);
       }
       requireStand(ctx, task, { runId: run.id });
@@ -1084,7 +1095,7 @@ const finish = defineRunOp({
           : "en";
       await ctx.audit.update("task", queued, {
         blocker: handoffId
-          ? handoffBlocker(language, handoffId, cancelled)
+          ? handoffBlocker(language, handoffId, state === "cancelled")
           : cancelled
             ? run.workerId
               ? t(language, "serverErrors.runCancelledCheckState")
