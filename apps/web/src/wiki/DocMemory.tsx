@@ -282,7 +282,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
             return (
               <div
                 key={sug.id}
-                className="rounded-[16px] bg-glut/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_111_74/0.34)]"
+                className="wiki-suggestion rounded-[16px] bg-glut/10 px-4 py-3 text-meta shadow-[inset_0_0_0_1px_rgb(255_111_74/0.34)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">

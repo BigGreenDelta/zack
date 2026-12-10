@@ -339,31 +339,28 @@ fn chips(page: &Page, m: &Memory) -> El {
 
 fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
     let who = if sug.author.is_empty() { messages::labels_weight_easy_hint().to_string() } else { name_of(state, &sug.author) };
-    let mut head = row().w_full().gap(8.0).center_y().flex_wrap().child(
-        row()
-            .grow(1.0)
-            .min_w(0.0)
-            .shrink()
-            .gap(0.0)
-            .child(
-                label(
-                    match sug.reason.as_deref().filter(|r| !r.is_empty()) {
-                        Some(reason) => messages::desktop_wiki_memory_suggested_by_with_reason(who, reason),
-                        None => messages::desktop_wiki_memory_suggested_by(who),
-                    },
-                    META_STRONG,
-                    text_1(),
-                )
-                .wrap(),
-            ),
-    );
+    // Who suggests it on the first line, beside the decision; why under it, wrapped in full.
+    let mut title = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .gap(2.0)
+        .child(label(messages::desktop_wiki_memory_suggested_by(who), META_STRONG, text_1()).w_full().wrap());
+    if let Some(reason) = sug.reason.as_deref().filter(|r| !r.is_empty()) {
+        title = title.child(label(reason, META, text_2()).w_full().wrap().key(format!("wiki-suggestion-reason-{}", sug.id)));
+    }
     let (apply, dismiss) = (sug.id.clone(), sug.id.clone());
-    head = head.child(
-        row()
-            .gap(6.0)
-            .child(button(&format!("wiki-suggestion-apply-{}", sug.id), messages::desktop_wiki_memory_accept(), true, move |s, tx| s.memory_resolve(&apply, true, tx)))
-            .child(button(&format!("wiki-suggestion-dismiss-{}", sug.id), messages::desktop_wiki_memory_discard(), false, move |s, tx| s.memory_resolve(&dismiss, false, tx))),
-    );
+    let head = row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(title)
+        .child(
+            row()
+                .gap(6.0)
+                .child(button(&format!("wiki-suggestion-apply-{}", sug.id), messages::desktop_wiki_memory_accept(), true, move |s, tx| s.memory_resolve(&apply, true, tx)))
+                .child(button(&format!("wiki-suggestion-dismiss-{}", sug.id), messages::desktop_wiki_memory_discard(), false, move |s, tx| s.memory_resolve(&dismiss, false, tx))),
+        );
     let mut card = col()
         .key(format!("wiki-suggestion-{}", sug.id))
         .w_full()
@@ -371,8 +368,8 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
         .py(12.0)
         .gap(2.0)
         .radius(16.0)
-        .fill(glut().alpha(0.08))
-        .border(1.0, glut().alpha(0.34))
+        .fill(if theme::plain() { fill_1() } else { glut().alpha(0.08) })
+        .border(1.0, if theme::plain() { line_strong() } else { glut().alpha(0.34) })
         .child(head);
     if let Some(title) = sug.title.as_deref().filter(|t| *t != page.doc.title) {
         card = card.child(boxed(messages::desktop_wiki_memory_proposed_title(), label(title, BODY, text_1()).wrap()));

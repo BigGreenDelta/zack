@@ -395,13 +395,14 @@ pub fn lit(e: El) -> El {
         .shadow(10.0, 30.0, shade(0.45))
 }
 
-/// Inputs.
+/// Inputs. The focus ring lies inside the field's edge, so a dialog or list that scrolls (and
+/// clips) never cuts it.
 pub fn well(e: El) -> El {
     if plain() {
         return e
             .fill(contrast().alpha(pick(0.0, 0.045, 0.035)))
             .border(1.0, line_strong())
-            .focus_ring(2.0, 2.0, strom().alpha(0.7));
+            .focus_ring(2.0, -2.0, strom().alpha(0.7));
     }
     e.fill(shade(0.34))
         .border(1.0, line_strong())
@@ -412,7 +413,7 @@ pub fn well(e: El) -> El {
             inset: true,
             ..Shadow::default()
         })
-        .focus_ring(2.0, 2.0, strom().alpha(0.7))
+        .focus_ring(2.0, -2.0, strom().alpha(0.7))
 }
 
 /// Brushed chrome for the one primary action. `size` places the texture as the web does

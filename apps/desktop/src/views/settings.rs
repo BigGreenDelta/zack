@@ -334,6 +334,9 @@ fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> E
     })
 }
 
+/// What a scrolling dialog keeps around its fields so their focus rings are not cut.
+pub(super) const FOCUS_ROOM: f32 = 5.0;
+
 pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
     let me = &state.model.data.as_ref().unwrap().me;
     let dirty = me.name != settings.name.text.trim() || me.handle != settings.handle.text.trim();
@@ -379,7 +382,8 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
         .max_h((height - 150.0).max(0.0))
         .shrink()
         .gap(16.0)
-        .padding(2.0)
+        // Room for a field's focus ring (2 pt out, 2 pt wide) inside the scroll's clip.
+        .padding(FOCUS_ROOM)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
@@ -564,6 +568,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .max_h((height - 150.0).max(0.0))
             .shrink()
             .gap(10.0)
+            .padding(FOCUS_ROOM)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(super::areas::view(state, data, false))
             .child(row().w_full().justify_end().gap(8.0)
@@ -580,13 +585,15 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .max_w(460.0)
             .min_h(0.0)
             .shrink()
-            .padding(20.0)
+            .py(20.0)
+            .px(20.0 - FOCUS_ROOM)
             .gap(12.0)
             .radius(24.0),
     )
     .child(
         row()
             .w_full()
+            .px(FOCUS_ROOM)
             .center_y()
             .child(label(title, PANEL, text_1()).grow(1.0))
             .child(round(

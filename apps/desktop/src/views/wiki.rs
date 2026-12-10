@@ -613,8 +613,8 @@ fn hits(state: &State) -> El {
 
 fn rows(state: &State) -> El {
     let sections = state.wiki.sections(state.model.data.as_ref());
-    let collapsed = state.wiki.shown_collapsed();
-    let visible = model::visible_rows(&sections, &collapsed);
+    let collapsed = &state.wiki.collapsed;
+    let visible = model::visible_rows(&sections, collapsed);
     let current = state.wiki.current();
     let focused = state.wiki.focused.as_deref().or(current).or(visible.first().map(|r| r.node.doc.slug.as_str()));
     let mut list = col()
@@ -707,7 +707,7 @@ fn rows(state: &State) -> El {
             .gap(1.0)
             .child(head);
         for row_ in visible.iter().filter(|r| r.section == index) {
-            block = block.child(tree_row(state, row_, current, focused, &collapsed));
+            block = block.child(tree_row(state, row_, current, focused, collapsed));
         }
         list = list.child(block);
     }
@@ -2050,6 +2050,17 @@ pub mod scenes {
         open(state, "architektur");
     }
 
+    /// A page as people write them: tables with links in their cells, a large diagram between
+    /// paragraphs, callouts, lists and code (`mock-wiki-formatting.md`).
+    pub fn formatting(state: &mut State) {
+        open(state, "architektur");
+        if let Some(page) = &mut state.wiki.page {
+            let mut doc = page.doc.clone();
+            doc.body_md = include_str!("mock-wiki-formatting.md").to_string();
+            page.apply_server(doc);
+        }
+    }
+
     pub fn editing(state: &mut State) {
         open(state, "architektur");
         if let Some(page) = &mut state.wiki.page {
@@ -2096,6 +2107,16 @@ pub mod scenes {
         open(state, "farnquadrat-handbuch");
         if let Some(page) = &mut state.wiki.page {
             page.mem.notes_open = true;
+        }
+    }
+
+    /// An agent's suggestion whose reason runs longer than a line.
+    pub fn memory_long(state: &mut State) {
+        memory(state);
+        if let Some(sug) = state.wiki.page.as_mut().and_then(|p| p.mem.data.suggestions.as_mut()).and_then(|s| s.first_mut()) {
+            sug.reason = Some(
+                "Stand aus neueren Einträgen zu Preis, Stripe, Funnel und Fahrerhaus-Regeln zusammengefasst; der alte Stand nannte noch den Testmodus".into(), // i18n-ignore: demo content
+            );
         }
     }
 

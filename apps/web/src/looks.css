@@ -178,6 +178,11 @@
 }
 
 @layer utilities {
+  /* A suggestion waits quietly for its person: a neutral box, not an alarm. */
+  :root[data-look] .wiki-suggestion {
+    background: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  }
   :where(:root[data-look]) .rim::before {
     content: none;
   }
@@ -218,6 +223,25 @@
   }
   :root[data-look] .bead {
     background: var(--h);
+    box-shadow: none;
+  }
+  /* The wiki like a notebook: flat code, flat blocks, a plain filled check. */
+  :root[data-look] :is(.wiki-code, .wiki-prose pre) {
+    background: var(--color-fill-1);
+    box-shadow: none;
+    border-radius: 8px;
+  }
+  :root[data-look] .wiki-block {
+    background-image: none;
+    background-color: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    border-radius: 10px;
+  }
+  :root[data-look] .wiki-prose input[type="checkbox"] {
+    border-radius: 4px;
+  }
+  :root[data-look] .wiki-prose input[type="checkbox"]:checked {
+    background: var(--color-strom);
     box-shadow: none;
   }
   :root[data-look] :is(.edge-glut, .edge-bernstein) {

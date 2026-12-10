@@ -323,7 +323,7 @@ fn join(text: &mut String, line: &str) {
 }
 
 /// Inline marks: **bold**, *italic*, ~~strike~~, `code`, [links](target) and escapes.
-fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, String)>, Vec<(usize, usize)>) {
+pub(super) fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, String)>, Vec<(usize, usize)>) {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut links = Vec::new();
@@ -407,6 +407,20 @@ fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, Stri
         rest = &rest[next..];
     }
     (text, spans, links, strikes)
+}
+
+/// A table cell's text as it reads: links, code and emphasis shown, not their Markdown. Not
+/// selectable, so a press on the cell (not on a link) starts editing it.
+pub(super) fn cell(source: &str, font: TextStyle, color: Color) -> El {
+    let (content, spans, links, strikes) = inline(source);
+    let mut el = rune::rich(content, spans).font(font).color(color).w_full().wrap();
+    if !strikes.is_empty() {
+        el = el.strikes(strikes.into_iter().map(|(a, b)| (a, b, Some(text_3()))));
+    }
+    for (range, target) in links {
+        el = el.link(rune::Link::new(range, target));
+    }
+    el.on_link(follow)
 }
 
 fn rich(source: &str, font: TextStyle, color: Color) -> El {
