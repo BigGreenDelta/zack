@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { t } from "@zack/i18n";
+import { type Language, t } from "@zack/i18n";
 import {
   and,
   asc,
@@ -718,6 +718,22 @@ const ask = defineOp({
   },
 });
 
+// Installed hooks have no owner language locally. Only their reserved,
+// non-interactive labels are generated copy. Pass all other questions through.
+function hookPromptLabel(label: string, language: Language) {
+  if (label === "zack:prompt:question")
+    return t(language, "runner.claudeQuestion");
+  if (label === "zack:prompt:open") return t(language, "runner.openSession");
+  const permission = /^zack:prompt:permission(?::([a-zA-Z0-9_]{1,60}))?$/.exec(
+    label,
+  );
+  return permission
+    ? t(language, "runner.permission", {
+        suffix: permission[1] ? ` (${permission[1]})` : "",
+      })
+    : label;
+}
+
 const reportPrompt = defineOp({
   name: "request.prompt",
   mcp: "code-only",
@@ -765,7 +781,10 @@ const reportPrompt = defineOp({
         },
         activity: t("en", "serverInbox.promptActivity"),
         blocker: `${location.harness} · ${location.machine}`,
-        question: label,
+        question:
+          !choices && label.startsWith("zack:prompt:")
+            ? hookPromptLabel(label, await languageOfActor(ctx.db, owner))
+            : label,
         options: choices ?? [],
         recommended: "",
         reason: "",

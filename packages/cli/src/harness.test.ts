@@ -48,6 +48,7 @@ it.each([undefined, "session-fixture"])(
         builtInHarnesses.codex,
         { command: process.execPath, prefix: [script] },
         {
+          ownerLanguage: "en",
           run: "turn",
           task: 1,
           cwd: folder,

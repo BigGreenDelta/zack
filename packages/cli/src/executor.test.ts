@@ -74,7 +74,7 @@ console.log(JSON.stringify({threadId: "test-thread", runId: "test-run", status: 
       { mode: 0o755 },
     );
     expect(
-      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000), "de"),
     ).toMatchObject({
       outcome: "done",
       bullets: ["Structured result"],
@@ -96,7 +96,7 @@ console.log(JSON.stringify({structured_output: {outcome: "blocked", bullets: [],
       { mode: 0o755 },
     );
     await start("claude");
-    await worker(folder);
+    await worker(folder, "en");
     const argumentsPath = join(folder, "claude-arguments");
     const readArgs = async () =>
       JSON.parse(await readFile(argumentsPath, "utf8"));
@@ -140,7 +140,7 @@ echo '[]'
     const api = (async (name: string, input: object) => {
       switch (name) {
         case "me":
-          return { kind: "agent" };
+          return { kind: "agent", recipientLanguage: "de" };
         case "run.list":
           return [
             {
@@ -201,7 +201,7 @@ exit 2
       { mode: 0o755 },
     );
     expect(
-      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000), "de"),
     ).toMatchObject({
       outcome: "blocked",
       evidence: expect.stringMatching(
@@ -228,6 +228,7 @@ sleep 30
       },
       folder,
       AbortSignal.timeout(2000),
+      "de",
     );
     expect(result).toMatchObject({
       outcome: "blocked",
@@ -260,7 +261,7 @@ echo '{"structured_output":{"outcome":"blocked","bullets":[],"evidence":"Fixture
       { mode: 0o755 },
     );
     await saveJson(join(folder, "job.json"), job);
-    await worker(folder);
+    await worker(folder, "en");
     expect(
       (await readFile(join(folder, "launched-commit"), "utf8")).trim(),
     ).toBe(baseCommit);

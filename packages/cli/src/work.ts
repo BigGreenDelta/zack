@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
+import { t } from "@zack/i18n";
 import {
   type Credentials,
   directory,
@@ -193,6 +194,7 @@ export async function dispatch(
   const actor = await api("me", {});
   if (actor.kind !== "agent")
     throw new RemoteError("forbidden", "zack work requires an agent token.");
+  const ownerLanguage = actor.recipientLanguage ?? "en";
   const results: OpOutput<"run.finish">[] = [];
   async function dispatchInput(task: Candidate, project: string, repo: string) {
     const checkout = await (execution.checkout ?? resolveCheckout)(
@@ -214,7 +216,7 @@ export async function dispatch(
       )
         await api(
           "request.takeover",
-          missingCheckout(task.num, task.previousRun),
+          missingCheckout(ownerLanguage, task.num, task.previousRun),
         );
       return null;
     }
@@ -297,7 +299,8 @@ export async function dispatch(
               ? (waiter.result ?? null)
               : {
                   ...t3Blocked(
-                    "hat nach dem Runner-Neustart keinen lokalen Warteprozess",
+                    ownerLanguage,
+                    "runner.t3WaiterLost",
                     ref,
                     runBranch(run),
                   ),
@@ -343,8 +346,7 @@ export async function dispatch(
               ...input,
               outcome: cancelled ? "cancelled" : "blocked",
               infrastructureFailure: "invalid-report",
-              evidence:
-                "Zack rejected the executor report. Inspect the worktree and agent session.",
+              evidence: t(ownerLanguage, "runner.executorRejected"),
             });
           });
           if (options.once) results.push(record);
@@ -417,9 +419,7 @@ export async function dispatch(
         checkout.baseCommit !== input.baseCommit
       ) {
         await execution.save(join(folder, "result.json"), {
-          ...blocked(
-            "The runner did not receive the requested repository and commit.",
-          ),
+          ...blocked(t(ownerLanguage, "runner.checkoutNotReceived")),
           infrastructureFailure: "launch",
         });
         track(task.num, monitor({ ...run, task: task.num }, folder));
@@ -452,6 +452,7 @@ export async function dispatch(
           job,
           folder,
           signal,
+          ownerLanguage,
           (running) => {
             waiter.running = running;
           },
@@ -462,10 +463,10 @@ export async function dispatch(
         continue;
       }
       try {
-        await execution.launch(job, folder);
+        await execution.launch(job, folder, ownerLanguage);
       } catch {
         await execution.save(join(folder, "result.json"), {
-          ...blocked("The local run worker could not start."),
+          ...blocked(t(ownerLanguage, "runner.workerLaunchFailed")),
           infrastructureFailure: "launch",
         });
       }

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { type Language, t } from "@zack/i18n";
 import { blocked, readResult, resultSchema } from "./executor.ts";
 
 export type T3Control = {
@@ -157,6 +158,7 @@ export async function stopT3Turn(
 export async function runT3Turn(
   call: T3Call,
   input: {
+    ownerLanguage: Language;
     projectId: string;
     task: number;
     lease: string;
@@ -221,9 +223,7 @@ export async function runT3Turn(
         signal.throwIfAborted();
         if (++staleReceipts > 3)
           return {
-            result: blocked(
-              "T3 hat keinen Status für den aktuellen Lauf bestätigt.",
-            ),
+            result: blocked(t(input.ownerLanguage, "runner.t3Unknown")),
             externalRef: threadId,
             unknown: true,
           };
@@ -235,14 +235,14 @@ export async function runT3Turn(
       runId = reply.runId || runId;
       if (reply.status === "waiting" && !reply.runId)
         return {
-          result: blocked("T3 hat keine ID für den wartenden Lauf gemeldet."),
+          result: blocked(t(input.ownerLanguage, "runner.t3NoId")),
           externalRef: threadId,
           unknown: true,
         };
       if (reply.status === "waiting")
         return {
           result: {
-            ...blocked("Die T3-Sitzung braucht eine Eingabe."),
+            ...blocked(t(input.ownerLanguage, "runner.t3NeedsInput")),
             outcome: "needs_input" as const,
           },
           externalRef: threadId,
@@ -250,13 +250,13 @@ export async function runT3Turn(
         };
       if (reply.status === "completed" && reply.output)
         return {
-          result: readResult(reply.output, input.branch),
+          result: readResult(input.ownerLanguage, reply.output, input.branch),
           externalRef: threadId,
           providerRunId: runId,
         };
       if (ended)
         return {
-          result: blocked("T3 hat den Lauf ohne Ergebnis beendet."),
+          result: blocked(t(input.ownerLanguage, "runner.t3NoResult")),
           externalRef: threadId,
           stopConfirmed: interrupted.includes(reply.status ?? ""),
         };
@@ -279,18 +279,18 @@ export async function runT3Turn(
       ))
     )
       return {
-        result: blocked("T3 hat den Stopp bestätigt."),
+        result: blocked(t(input.ownerLanguage, "runner.t3Stopped")),
         externalRef: threadId,
         stopConfirmed: true,
       };
     return {
-      result: blocked("T3 hat den Stopp nicht bestätigt."),
+      result: blocked(t(input.ownerLanguage, "runner.t3StopUnconfirmed")),
       externalRef: threadId,
       unknown: true,
     };
   }
   return {
-    result: blocked("Der T3-Lauf konnte nicht gestartet werden."),
+    result: blocked(t(input.ownerLanguage, "runner.t3LaunchFailed")),
     externalRef: threadId,
     stopConfirmed: true,
   };

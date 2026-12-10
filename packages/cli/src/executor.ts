@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import { readJson, saveJson } from "./client.ts";
 
 export type ExecutorName = "t3" | "claude" | "codex";
@@ -132,7 +133,11 @@ export function command(
 
 const line = (value: string, size: number) =>
   value.replace(/\s+/g, " ").trim().slice(0, size);
-export function readResult(raw: unknown, branch?: string): RunResult {
+export function readResult(
+  language: Language,
+  raw: unknown,
+  branch?: string,
+): RunResult {
   const segments =
     typeof raw === "string"
       ? JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -144,9 +149,7 @@ export function readResult(raw: unknown, branch?: string): RunResult {
     typeof segments.evidence !== "string" ||
     !segments.evidence.trim()
   )
-    return blocked(
-      "The executor did not provide a valid result with evidence.",
-    );
+    return blocked(t(language, "runner.invalidEvidence"));
   const url = typeof segments.pr === "string" ? URL.parse(segments.pr) : null;
   return {
     outcome: segments.outcome,
@@ -226,6 +229,7 @@ export async function checkoutBase(
 }
 
 export function missingCheckout(
+  language: Language,
   task: number,
   previous: { id: string; branch: string | null },
 ) {
@@ -233,8 +237,7 @@ export function missingCheckout(
     task,
     previousRunId: previous.id,
     where: previous.branch ?? "Repository",
-    instruction:
-      "Sichere die offenen Änderungen auf dem verlorenen Branch und stelle ihn im Repository des neuen Runners bereit.",
+    instruction: t(language, "runner.takeover"),
     deadline: new Date(Date.now() + 86400000).toISOString(),
   };
 }
@@ -255,19 +258,30 @@ function approvedBase(job: Job) {
   return job.baseCommit;
 }
 
-export function t3Blocked(reason: string, thread?: string, branch?: string) {
-  const subject = thread
-    ? `T3-Thread ${thread}`
+export function t3Blocked(
+  language: Language,
+  reason:
+    | "runner.t3Waiting"
+    | "runner.t3MissingCommit"
+    | "runner.t3WaitTimeout"
+    | "runner.t3NoReceipt"
+    | "runner.t3WaiterLost",
+  thread?: string,
+  branch?: string,
+) {
+  const target = thread
+    ? t(language, "serverErrors.runT3Thread", { ref: thread })
     : branch
-      ? `T3-Aufgabe ${branch}`
-      : "Der T3-Lauf";
-  return blocked(`${subject} ${reason}.`);
+      ? t(language, "serverErrors.runT3Task", { name: branch })
+      : t(language, "runner.t3Run");
+  return blocked(t(language, reason, { target }));
 }
 
 export async function waitForT3(
   job: Job,
   folder: string,
   signal: AbortSignal,
+  language: Language,
   onRunning?: (running: boolean) => void,
 ): Promise<RunResult> {
   const timeout = AbortSignal.timeout(
@@ -310,7 +324,7 @@ export async function waitForT3(
         : undefined;
     if (thread) await saveJson(join(folder, "external.json"), { id: thread });
     if (response?.status === "waiting" || waiter.code === 2)
-      return t3Blocked("wartet auf eine Eingabe", thread, job.branch);
+      return t3Blocked(language, "runner.t3Waiting", thread, job.branch);
     if (
       waiter.code === 0 &&
       response?.status === "completed" &&
@@ -319,21 +333,26 @@ export async function waitForT3(
       response.output &&
       typeof response.output === "object"
     ) {
-      const result = readResult(response.output, job.branch);
+      const result = readResult(language, response.output, job.branch);
       if (result.branch) {
-        const verified = await verifyCommit(result, job, base, deadline);
+        const verified = await verifyCommit(
+          result,
+          job,
+          base,
+          deadline,
+          language,
+        );
         return verified.outcome === result.outcome
           ? verified
-          : t3Blocked("hat keinen Commit auf dem Arbeitsbranch", thread);
+          : t3Blocked(language, "runner.t3MissingCommit", thread);
       }
     }
   } catch {
     // The local waiter cannot establish the outcome of a disconnected turn.
   }
   return t3Blocked(
-    timeout.aborted
-      ? "hat beim Warten das Zeitlimit erreicht"
-      : "hat kein bestätigtes Ergebnis vom ursprünglichen Warteprozess",
+    language,
+    timeout.aborted ? "runner.t3WaitTimeout" : "runner.t3NoReceipt",
     thread,
     job.branch,
   );
@@ -343,6 +362,7 @@ async function execute(
   job: Job,
   folder: string,
   signal: AbortSignal,
+  language: Language,
 ): Promise<RunResult> {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
@@ -360,7 +380,7 @@ async function execute(
     ]);
   } catch {
     return {
-      ...blocked("Could not check out the approved repository and commit."),
+      ...blocked(t(language, "runner.checkoutFailed")),
       infrastructureFailure: "launch",
     };
   }
@@ -412,16 +432,15 @@ async function execute(
       prompt,
       env,
     );
-    if (response.code !== 0)
-      return blocked(
-        "Claude exited before reporting a result. Check Claude Code authentication and permissions.",
-      );
+    if (response.code !== 0) return blocked(t(language, "runner.claudeExit"));
     const reply = JSON.parse(response.stdout);
     result = reply.is_error
-      ? blocked(
-          "Claude did not complete the run. Check the saved Claude session.",
-        )
-      : readResult(reply.structured_output ?? reply.result, job.branch);
+      ? blocked(t(language, "runner.claudeFailed"))
+      : readResult(
+          language,
+          reply.structured_output ?? reply.result,
+          job.branch,
+        );
   } else {
     const output = join(folder, "last.json");
     const common = await git(cwd, signal, [
@@ -458,13 +477,10 @@ async function execute(
       await saveJson(join(folder, "external.json"), {
         id: JSON.parse(started).thread_id,
       });
-    if (response.code !== 0)
-      return blocked(
-        "Codex exited before reporting a result. Check Codex authentication and sandbox permissions.",
-      );
-    result = readResult(await readFile(output, "utf8"), job.branch);
+    if (response.code !== 0) return blocked(t(language, "runner.codexExit"));
+    result = readResult(language, await readFile(output, "utf8"), job.branch);
   }
-  return verifyCommit(result, job, base, signal);
+  return verifyCommit(result, job, base, signal, language);
 }
 
 async function verifyCommit(
@@ -472,6 +488,7 @@ async function verifyCommit(
   job: Job,
   base: string,
   signal: AbortSignal,
+  language: Language,
 ) {
   if (result.outcome !== "done") return result;
   const commit = await git(job.repo, signal, [
@@ -481,21 +498,20 @@ async function verifyCommit(
   ]).catch(() => null);
   if (commit && commit !== base) return result;
   return {
-    ...blocked(
-      "No commit was found on the run branch. The worktree was kept for inspection.",
-    ),
+    ...blocked(t(language, "runner.noBranchCommit")),
     branch: job.branch,
   };
 }
 
-export async function worker(folder: string) {
+export async function worker(folder: string, language: Language) {
   const job: Job = await readJson(join(folder, "job.json"));
   if (!job || job.executor === "t3")
     throw new Error("Local worker state is missing or invalid.");
   const controller = new AbortController();
   const check = async () => {
     const control = await readJson(join(folder, "control.json"));
-    if (control?.cancelled) controller.abort(new Error("Run cancelled."));
+    if (control?.cancelled)
+      controller.abort(new Error(t(language, "runner.cancelled")));
     else if (
       Date.now() >=
       Math.min(
@@ -503,26 +519,26 @@ export async function worker(folder: string) {
         Date.parse(job.deadline) - 12_000,
       )
     )
-      controller.abort(new Error("The run lease or time limit ended."));
+      controller.abort(new Error(t(language, "runner.leaseEnded")));
   };
   const timer = setInterval(() => {
     void check().catch(() =>
-      controller.abort(new Error("Cannot read the run lease.")),
+      controller.abort(new Error(t(language, "runner.leaseUnreadable"))),
     );
   }, 1000);
   try {
     await check();
     let result: RunResult;
     try {
-      result = await execute(job, folder, controller.signal);
+      result = await execute(job, folder, controller.signal, language);
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       result = blocked(
         controller.signal.aborted
           ? controller.signal.reason.message
           : missing
-            ? "The executor or a required executable could not be found."
-            : "The executor failed or returned invalid JSON. Inspect the worktree and agent session.",
+            ? t(language, "runner.missingExecutable")
+            : t(language, "runner.executorFailed"),
       );
     }
     await saveJson(join(folder, "result.json"), result);
@@ -531,11 +547,15 @@ export async function worker(folder: string) {
   }
 }
 
-export async function launchWorker(job: Job, folder: string) {
+export async function launchWorker(
+  job: Job,
+  folder: string,
+  language: Language,
+) {
   await saveJson(join(folder, "job.json"), job);
   const child = spawn(
     process.execPath,
-    [process.argv[1], "__run-worker", folder],
+    [process.argv[1], "__run-worker", folder, language],
     {
       detached: true,
       stdio: "ignore",

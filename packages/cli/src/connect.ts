@@ -7,6 +7,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { capabilityLimit } from "@zack/core/access";
 import { isPairingCode, pairingRelayFallback } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
+import { type Language, t } from "@zack/i18n";
 import {
   type Credentials,
   fetchApi,
@@ -334,7 +335,7 @@ export type LoginResult =
   | { state: "declined" }
   | { state: "superseded" };
 type Actor = {
-  recipientLanguage: import("@zack/i18n").Language;
+  recipientLanguage: Language;
   handle: string;
   name?: string;
   ownerId?: string;
@@ -876,7 +877,9 @@ async function declare(
     | undefined;
   if (!connection?.id) return [];
   const current = connection.capabilities ?? [];
-  const shell = `Shell auf ${hostname()}`;
+  const shell = t(actor.recipientLanguage ?? "en", "connect.shellCapability", {
+    host: hostname(),
+  });
   const first = current.length
     ? []
     : [

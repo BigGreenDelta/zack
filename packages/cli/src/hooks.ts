@@ -194,10 +194,10 @@ export async function reportHook(harness: Harness, raw: string) {
   const label =
     event === "PermissionRequest" ||
     input.notification_type === "ToolPermission"
-      ? `Freigabe im Terminal erforderlich${tool ? ` (${tool})` : ""}`
+      ? `zack:prompt:permission${tool ? `:${tool}` : ""}`
       : isQuestion
-        ? "Claude hat eine Frage im Terminal"
-        : "Bitte öffne die wartende Sitzung";
+        ? "zack:prompt:question"
+        : "zack:prompt:open";
   const key = createHash("sha256")
     .update(
       JSON.stringify([
