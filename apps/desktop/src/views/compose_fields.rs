@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Pick, Picker,
@@ -52,12 +53,12 @@ pub fn fields(state: &State) -> El {
         data.and_then(|data| data.projects.iter().find(|project| &project.slug == slug))
     });
     let priority = match task.priority {
-        Some(crate::api::Priority::High) => "Hoch",
-        Some(crate::api::Priority::Low) => "Niedrig",
-        _ => "Mittel",
+        Some(crate::api::Priority::High) => messages::labels_priority_high(),
+        Some(crate::api::Priority::Low) => messages::labels_priority_low(),
+        _ => messages::labels_priority_mid(),
     };
-    let people = person.map_or("Niemand", |person| person.display());
-    let project_name = project.map_or("Kein Projekt", |project| project.name.as_str());
+    let people = person.map_or(messages::desktop_capture_nobody(), |person| person.display());
+    let project_name = project.map_or(messages::desktop_capture_no_project(), |project| project.name.as_str());
     let due = task
         .due_on
         .as_deref()
@@ -71,7 +72,7 @@ pub fn fields(state: &State) -> El {
             Field::Side,
             task.side
                 .as_deref()
-                .map(|side| if side == "sales" { "Sales" } else { "Produkt" }),
+                .map(|side| if side == "sales" { messages::labels_side_sales() } else { messages::labels_side_product() }),
         ),
         (
             Field::Weight,
@@ -123,7 +124,7 @@ pub fn fields(state: &State) -> El {
                     multiline(
                         &state.compose.body,
                         "composer-body",
-                        "Details (optional)",
+                        messages::desktop_capture_optional_details(),
                         76.0,
                     )
                     .on_edit(|state: &mut State| &mut state.compose.body)
@@ -143,8 +144,8 @@ pub fn fields(state: &State) -> El {
                     input(
                         &state.compose.due,
                         "compose-due-input",
-                        "Fällig am",
-                        crate::plan::DATE_HINT,
+                        messages::desktop_capture_due_on(),
+                        crate::plan::date_hint(),
                     )
                     .grow(1.0)
                     .max_len(crate::plan::DATE_WORDS)
@@ -153,7 +154,7 @@ pub fn fields(state: &State) -> El {
                 )
                 .child(ghost(
                     "compose-due-apply",
-                    "Übernehmen",
+                    messages::desktop_capture_apply(),
                     None,
                     State::apply_compose_due,
                 )),
@@ -163,7 +164,7 @@ pub fn fields(state: &State) -> El {
     let mut options = col().w_full().gap(6.0);
     if count > 0 {
         for (index, answer) in state.compose.answers.iter().enumerate() {
-            let name = format!("Option {}", index + 1);
+            let name = messages::desktop_capture_option_number(index + 1);
             options = options.child(
                 input(answer, &format!("compose-option-{index}"), &name, &name)
                     .max_len(crate::text_limits::ANSWER_OPTION)
@@ -176,7 +177,7 @@ pub fn fields(state: &State) -> El {
             .children((count < 4).then(|| {
                 ghost(
                     "compose-option-add",
-                    "Option hinzufügen",
+                    messages::desktop_capture_add_option(),
                     None,
                     |state, tx| {
                         let index = state.compose.answers.len();
@@ -189,7 +190,7 @@ pub fn fields(state: &State) -> El {
             }))
             .child(ghost(
                 "compose-option-clear",
-                "Antwortoptionen entfernen",
+                messages::desktop_capture_remove_answers(),
                 None,
                 |state, tx| {
                     state.compose.answers.clear();
@@ -200,7 +201,7 @@ pub fn fields(state: &State) -> El {
     } else {
         options = options.child(ghost(
             "compose-options",
-            "Antwortoptionen",
+            messages::desktop_capture_answers(),
             None,
             |state, tx| {
                 state.compose.answers = vec![TextEdit::default(), TextEdit::default()];

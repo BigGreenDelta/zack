@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     DraftId, State, Submitted,
     api::{self, Edit, HistoryEvent, Page, Task, TaskHit},
@@ -8,13 +9,15 @@ use serde_json::{Value, json};
 
 const RUN_WAKE: WakeKey = WakeKey::new(5);
 
-pub(crate) const STAND_FIELDS: [(&str, &str, &str); 5] = [
-    ("goal", "Ziel", "Wozu das Ganze?"),
-    ("done", "Erledigt", "Was ist schon fertig?"),
-    ("next", "Nächster Schritt", "Was kommt als Nächstes?"),
-    ("where", "Ablage", "Wo liegt es? Link oder Ordner"),
-    ("open", "Offen", "Was ist noch unklar?"),
-];
+pub(crate) fn stand_fields() -> [(&'static str, &'static str, &'static str); 5] {
+    [
+    ("goal", messages::desktop_task_detail_goal(), messages::desktop_task_detail_goal_prompt()),
+    ("done", messages::labels_status_done(), messages::desktop_task_detail_done_prompt()),
+    ("next", messages::desktop_task_detail_next_step(), messages::desktop_task_detail_next_step_prompt()),
+    ("where", messages::desktop_task_detail_location(), messages::desktop_task_detail_location_prompt()),
+    ("open", messages::desktop_task_detail_open_questions(), messages::desktop_task_detail_open_questions_prompt()),
+    ]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
@@ -279,7 +282,7 @@ impl State {
         }
         if current != inline.original {
             inline.error = Some(
-                "Der Text wurde inzwischen geändert. Dein Entwurf bleibt hier erhalten.".into(),
+                messages::desktop_task_detail_conflict().into(),
             );
             return;
         }
@@ -324,7 +327,7 @@ impl State {
             .filter(|choice| !choice.is_empty())
             .collect();
         if choices.len() == 1 {
-            self.error = Some("Mindestens zwei Antwortoptionen, oder keine.".into());
+            self.error = Some(messages::desktop_task_detail_answers_minimum().into());
             return;
         }
         let num = panel.task.num;
@@ -432,7 +435,7 @@ impl State {
                     revision.finish(panel, suggested);
                 }
                 if suggested {
-                    self.notice("Änderung vorgeschlagen.", false);
+                    self.notice(messages::desktop_task_detail_change_suggested(), false);
                 }
             }
             Submitted::PanelRun => {
@@ -441,7 +444,7 @@ impl State {
             }
             Submitted::PanelRevert(id) => {
                 self.forget_reverted_event(&id);
-                self.notice("Rückgängig gemacht.", false);
+                self.notice(messages::desktop_task_detail_undone(), false);
             }
             _ => {}
         }

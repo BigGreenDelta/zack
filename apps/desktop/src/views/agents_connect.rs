@@ -45,25 +45,19 @@ pub struct Connect {
     pub saving: Option<(String, String)>,
     pub armed_all: Option<f64>,
     /// An older or ended sign-in needs to be renewed before approving an agent.
-    pub reauth: Option<&'static str>,
+    pub reauth: Option<fn() -> &'static str>,
     next_poll: f64,
     refresh_until: f64,
 }
 
-/// The one sentence for a desktop that signed in before app sessions existed.
-pub const REAUTH: &str =
-    "Diese Anmeldung ist älter und darf keine Agents verbinden. Melde dich einmal neu an, dann geht es.";
-
-/// "12. Dez." as the web's `de-DE` day and short month.
+/// The local day and short month shown by the web's connection table.
 pub fn short_date(iso: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez.",
-    ];
     crate::api::parse_time(iso)
         .map(|at| {
             use chrono::Datelike;
             let at = at.with_timezone(&chrono::Local);
-            format!("{}. {}", at.day(), MONTHS[at.month0() as usize])
+            let month = if at.month() == 9 { messages::desktop_agents_connect_sept_short() } else { crate::i18n::short_month(at.month()) };
+            messages::desktop_dates_short_with_month(at.day(), month)
         })
         .unwrap_or_default()
 }
@@ -199,7 +193,7 @@ impl State {
         consent.browser = None;
         match entered(&consent.code.text) {
             Entered::Code(code) if code.len() < 6 => {
-                consent.error = Some("Gib den Code ein, den dein Agent dir geschickt hat.".into());
+                consent.error = Some(messages::desktop_agents_connect_enter_agent_code().into());
             }
             Entered::Code(code) => {
                 consent.stage = Stage::Loading(code.clone());
@@ -219,11 +213,11 @@ impl State {
         }
     }
 
-    fn reauth_for(&self, error: &ApiError) -> Option<&'static str> {
+    fn reauth_for(&self, error: &ApiError) -> Option<fn() -> &'static str> {
         if error.code == "unauthorized" {
-            Some(crate::i18n::messages::login_device_expired())
+            Some(messages::login_device_expired)
         } else {
-            self.app_refused(error).then_some(REAUTH)
+            self.app_refused(error).then_some(messages::desktop_agents_connect_reauth)
         }
     }
 
@@ -427,7 +421,7 @@ pub fn hero(state: &State) -> El {
             .key("agents-reauth")
             .items_center()
             .gap(8.0)
-            .child(label(sentence, META, glut()).wrap().max_w(460.0).role("status"))
+            .child(label(sentence(), META, glut()).wrap().max_w(460.0).role("status"))
             .child(ghost("agents-sign-in-again", messages::agents_connect_sign_in_again(), None, |s, tx| s.sign_out(tx)))
     });
     let enter = ghost("enter-code", messages::agents_connect_enter_code(), None, |s, tx| s.enter_code(tx))
@@ -468,7 +462,7 @@ pub fn hero(state: &State) -> El {
 /// The approval sheet: the code, then who, what and how long, then approve or decline.
 pub fn consent(state: &State) -> Option<El> {
     let consent = state.agents.connect.consent.as_ref()?;
-    let close = ghost("consent-close", "Schließen", None, |s, tx| {
+    let close = ghost("consent-close", messages::common_close(), None, |s, tx| {
         s.agents.connect.consent = None;
         tx.focus("enter-code", true);
     });
@@ -476,10 +470,10 @@ pub fn consent(state: &State) -> Option<El> {
     let error = consent.error.as_deref().map(|error| label(error, META, glut()).wrap().role("status"));
     sheet = match &consent.stage {
         Stage::Entering | Stage::Loading(_) => sheet
-            .child(label("Agent verbinden", TITLE, text_1()))
-            .child(line("Gib den Code oder den Link ein, den dein Agent dir geschickt hat."))
+            .child(label(messages::desktop_agents_connect_connect_agent(), TITLE, text_1()))
+            .child(line(messages::desktop_agents_connect_enter_agent_code_or_link()))
             .child(
-                input(&consent.code, "consent-code", "Code oder Link", "ABCD-EFGH")
+                input(&consent.code, "consent-code", messages::desktop_agents_connect_code_or_link(), "ABCD-EFGH") // i18n-ignore: example only shows approval code syntax
                     .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().code)
                     .on_submit(State::submit_code),
             )
@@ -491,7 +485,7 @@ pub fn consent(state: &State) -> Option<El> {
                     .justify_end()
                     .child(close)
                     .child(
-                        ghost("consent-next", "Weiter", None, State::submit_code)
+                        ghost("consent-next", messages::desktop_agents_connect_next(), None, State::submit_code)
                             .disabled(matches!(consent.stage, Stage::Loading(_))),
                     ),
             ),
@@ -500,18 +494,16 @@ pub fn consent(state: &State) -> Option<El> {
             let who = request
                 .as_ref()
                 .and_then(|request| request.client_name.as_deref())
-                .unwrap_or("Ein Agent");
+                .unwrap_or(messages::desktop_agents_connect_an_agent());
             let mut sheet = sheet
-                .child(label("Im Browser bestätigen", TITLE, text_1()))
-                .child(line(format!(
-                    "{who} verbindet sich über den Browser. Die Freigabe geht dort an ihn zurück, darum bestätigst du sie im Browser."
-                )));
+                .child(label(messages::desktop_agents_connect_confirm_browser(), TITLE, text_1()))
+                .child(line(messages::desktop_agents_connect_browser_explanation(who)));
             if let Some(request) = request {
                 let claimed = request
                     .verified_host
                     .as_ref()
-                    .map_or("Angabe des Agents, nicht geprüft".into(), |host| format!("geprüft: {host}"));
-                sheet = sheet.child(line(format!("Absender: {claimed}")));
+                    .map_or(messages::desktop_agents_connect_unverified_sender().into(), |host| messages::desktop_agents_connect_verified_sender(host));
+                sheet = sheet.child(line(messages::desktop_agents_connect_sender(claimed)));
             }
             sheet.child(
                 row()
@@ -519,68 +511,62 @@ pub fn consent(state: &State) -> Option<El> {
                     .gap(8.0)
                     .justify_end()
                     .child(close)
-                    .child(ghost("consent-browser", "Im Browser bestätigen", None, move |s, tx| {
+                    .child(ghost("consent-browser", messages::desktop_agents_connect_confirm_browser(), None, move |s, tx| {
                         s.open_url(&url, tx);
                         s.agents.connect.consent = None;
                     })),
             )
         }
         Stage::Failed(message) => sheet
-            .child(label("Das klappt so nicht", TITLE, text_1()))
+            .child(label(messages::desktop_agents_connect_cannot_connect(), TITLE, text_1()))
             .child(line(message.clone()))
             .child(row().w_full().justify_end().child(close)),
         Stage::Done { approved, handle } => sheet
-            .child(label(if *approved { "Verbunden" } else { "Abgelehnt" }, TITLE, text_1()))
+            .child(label(if *approved { messages::desktop_agents_connect_connected() } else { messages::desktop_agents_connect_declined() }, TITLE, text_1()))
             .child(line(if *approved {
-                format!(
-                    "Der Agent arbeitet jetzt als @{}. Er macht von selbst weiter.",
-                    handle.as_deref().unwrap_or("agent")
-                )
+                messages::desktop_agents_connect_agent_now_working(handle.as_deref().unwrap_or("agent"))
             } else {
-                "Der Agent bekommt keinen Zugang.".into()
+                messages::desktop_agents_connect_no_access().into()
             }))
             .child(row().w_full().justify_end().child(close)),
         Stage::Ready(code, request) if request.status != "pending" => sheet
-            .child(label("Schon entschieden", TITLE, text_1()))
-            .child(line(format!(
-                "Diese Anfrage wurde bereits {}.",
-                if request.status == "approved" { "bestätigt" } else { "abgelehnt" }
-            )))
-            .child(label(format!("Code {code}"), META, text_3()))
+            .child(label(messages::desktop_agents_connect_already_decided(), TITLE, text_1()))
+            .child(line(messages::desktop_agents_connect_request_decided(&request.status)))
+            .child(label(messages::desktop_agents_connect_code(code), META, text_3()))
             .child(row().w_full().justify_end().child(close)),
         Stage::Ready(code, request) => {
             let claimed = request
                 .verified_host
                 .as_ref()
-                .map_or("Angabe des Agents, nicht geprüft".into(), |host| format!("geprüft: {host}"));
+                .map_or(messages::desktop_agents_connect_unverified_sender().into(), |host| messages::desktop_agents_connect_verified_sender(host));
             let mut facts = col()
                 .gap(4.0)
-                .child(line(format!("Absender: {claimed}")));
+                .child(line(messages::desktop_agents_connect_sender(claimed)));
             if let Some(at) = ago(request.requested_at.as_deref()) {
-                facts = facts.child(line(format!(
-                    "Angefragt: {at}{}",
-                    request.ip.as_ref().map_or(String::new(), |ip| format!(" · von {ip}"))
-                )));
+                facts = facts.child(line(match request.ip.as_deref() {
+                    Some(ip) => messages::desktop_agents_connect_requested_from(ip, &at),
+                    None => messages::desktop_agents_connect_requested(&at),
+                }));
             }
             let shown = if code.len() > 4 { format!("{}-{}", &code[..4], &code[4..]) } else { code.clone() };
-            facts = facts.child(line(format!("Code: {shown}")));
+            facts = facts.child(line(messages::desktop_agents_connect_shown_code(shown)));
             if let Some(data) = &state.model.data {
-                facts = facts.child(line(format!("Für: {}", data.me.name)));
+                facts = facts.child(line(messages::desktop_agents_connect_for_person(&data.me.name)));
             }
             if request.replacement_agent.is_some() && consent.agent == request.replacement_agent {
                 facts = facts.child(line(messages::agents_connect_replaces_connection()));
             }
             let mut who = col()
                 .gap(6.0)
-                .child(label("Wer ist das?", META_STRONG, text_1()))
-                .child(super::time::checkbox("consent-new-agent", "Neuer Agent", consent.agent.is_none(), |s, _| {
+                .child(label(messages::desktop_agents_connect_who(), META_STRONG, text_1()))
+                .child(super::time::checkbox("consent-new-agent", messages::desktop_agents_connect_new_agent(), consent.agent.is_none(), |s, _| {
                     if let Some(consent) = &mut s.agents.connect.consent {
                         consent.agent = None;
                     }
                 }));
             if consent.agent.is_none() {
                 who = who.child(
-                    input(&consent.name, "consent-name", "Name des Agents", &request.suggested_name)
+                    input(&consent.name, "consent-name", messages::desktop_agents_connect_agent_name(), &request.suggested_name)
                         .max_len(crate::text_limits::CONNECTION_NAME)
                         .on_edit(|s: &mut State| &mut s.agents.connect.consent.as_mut().unwrap().name),
                 );
@@ -598,7 +584,7 @@ pub fn consent(state: &State) -> Option<El> {
                     },
                 ));
             }
-            let mut access = col().gap(6.0).child(label("Was darf er?", META_STRONG, text_1()));
+            let mut access = col().gap(6.0).child(label(messages::desktop_agents_connect_agent_access(), META_STRONG, text_1()));
             for level in ACCESS_LEVELS {
                 let (title, detail, _) = access_label(level);
                 access = access.child(
@@ -621,6 +607,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .iter()
                 .map(|(days, caption)| {
                     let days = *days;
+                    let caption = caption();
                     segment(
                         &format!("consent-days-{}", days.map_or("none".into(), |d| d.to_string())),
                         caption,
@@ -635,13 +622,10 @@ pub fn consent(state: &State) -> Option<El> {
                 })
                 .collect();
             sheet
-                .child(label("Agent verbinden?", TITLE, text_1()))
+                .child(label(messages::desktop_agents_connect_connect_question(), TITLE, text_1()))
                 .child(
                     label(
-                        format!(
-                            "{} möchte mit deinem Zack arbeiten.",
-                            request.client_name.as_deref().unwrap_or("Ein unbenannter Agent")
-                        ),
+                        messages::desktop_agents_connect_wants_access(request.client_name.as_deref().unwrap_or(messages::desktop_agents_connect_unnamed_agent())),
                         BODY,
                         text_1(),
                     )
@@ -650,7 +634,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .child(facts)
                 .child(
                     label(
-                        "Nicht von dir gestartet? Dann Ablehnen. Zack fragt nie nach Passwort oder Code im Chat.",
+                        messages::desktop_agents_connect_approval_warning(),
                         META,
                         bernstein(),
                     )
@@ -658,7 +642,7 @@ pub fn consent(state: &State) -> Option<El> {
                 )
                 .child(who)
                 .child(access)
-                .child(col().gap(6.0).child(label("Wie lange?", META_STRONG, text_1())).child(segments(spans)))
+                .child(col().gap(6.0).child(label(messages::desktop_agents_connect_how_long(), META_STRONG, text_1())).child(segments(spans)))
                 .children(error)
                 .child(
                     row()
@@ -667,15 +651,15 @@ pub fn consent(state: &State) -> Option<El> {
                         .justify_end()
                         .child(close)
                         .child(
-                            ghost("consent-decline", "Ablehnen", None, |s, tx| s.decide(false, tx))
+                            ghost("consent-decline", messages::desktop_agents_connect_decline(), None, |s, tx| s.decide(false, tx))
                                 .disabled(state.pending.is_some()),
                         )
                         .child(
-                            ghost("consent-approve", "Verbinden", None, |s, tx| s.decide(true, tx))
+                            ghost("consent-approve", messages::desktop_agents_connect_connect(), None, |s, tx| s.decide(true, tx))
                                 .disabled(state.pending.is_some()),
                         ),
                 )
-                .child(label("Jederzeit änderbar oder trennbar unter Agents.", META, text_3()))
+                .child(label(messages::desktop_agents_connect_manage_help(), META, text_3()))
         }
     };
     Some(sheet)
@@ -693,9 +677,13 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
                     }
                 }));
             }
-            for item in SUGGESTED_CAPABILITIES.iter().filter(|item| !items.iter().any(|other| other == *item)) {
-                let add = (*item).to_owned();
-                chips = chips.child(ghost(&format!("suggest-{item}"), &format!("+ {item}"), None, move |s, _| {
+            for (id, caption) in SUGGESTED_CAPABILITIES {
+                let item = caption(state.workspace_language());
+                if items.iter().any(|other| other == item) {
+                    continue;
+                }
+                let add = item.to_owned();
+                chips = chips.child(ghost(&format!("suggest-{id}"), &format!("+ {item}"), None, move |s, _| {
                     if let Some((_, items, _)) = &mut s.agents.connect.capabilities {
                         if items.len() < CAPABILITY_ITEMS {
                             items.push(add.clone());
@@ -708,7 +696,7 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
                 .gap(6.0)
                 .child(chips)
                 .child(
-                    input(text, "capability-text", "Was kann er noch?", "Was kann er noch?")
+                    input(text, "capability-text", messages::desktop_agents_connect_capability(), messages::desktop_agents_connect_capability())
                         .max_len(CAPABILITY_LENGTH)
                         .on_edit(|s: &mut State| &mut s.agents.connect.capabilities.as_mut().unwrap().2)
                         .on_submit(|s: &mut State, _| s.add_capability()),
@@ -717,16 +705,16 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
                     row()
                         .gap(8.0)
                         .justify_end()
-                        .child(ghost("capabilities-cancel", "Abbrechen", None, |s, _| {
+                        .child(ghost("capabilities-cancel", messages::desktop_agents_connect_cancel(), None, |s, _| {
                             s.agents.connect.capabilities = None
                         }))
-                        .child(ghost("capabilities-save", "Speichern", None, State::save_capabilities)),
+                        .child(ghost("capabilities-save", messages::settings_save(), None, State::save_capabilities)),
                 );
         }
     }
     let mut chips = super::agents::wrap_row();
     if conn.capabilities.is_empty() {
-        chips = chips.child(label("Kann: nichts angegeben", META, text_3()));
+        chips = chips.child(label(messages::desktop_agents_connect_no_capabilities(), META, text_3()));
     }
     for item in &conn.capabilities {
         chips = chips.child(chip(label(item, META, text_1())));
@@ -734,11 +722,11 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
     if editable {
         let (id, items) = (conn.id.clone(), conn.capabilities.clone());
         chips = chips.child(
-            ghost(&format!("capabilities-{}", conn.id), "Bearbeiten", None, move |s, tx| {
+            ghost(&format!("capabilities-{}", conn.id), messages::desktop_agents_connect_edit(), None, move |s, tx| {
                 s.agents.connect.capabilities = Some((id.clone(), items.clone(), TextEdit::default()));
                 tx.focus("capability-text", true);
             })
-            .label(format!("Was @{} kann, bearbeiten", conn.agent))
+            .label(messages::desktop_agents_connect_edit_capabilities(&conn.agent))
             .disabled(state.agents.connect.capabilities.is_some()),
         );
     }
@@ -751,30 +739,31 @@ pub fn connections(state: &State) -> El {
     let rows = match &state.agents.connect.connections {
         Some(Ok(rows)) => rows,
         Some(Err(error)) => return list.child(label(error.one_line(), META, glut()).wrap()),
-        None => return list.child(line("Verbindungen werden geladen …")),
+        None => return list.child(line(messages::desktop_agents_connect_load_connections())),
     };
     if rows.is_empty() {
-        return list.child(line("Noch nichts verbunden. Kopier oben den Prompt für deinen Agent."));
+        return list.child(line(messages::desktop_agents_connect_no_connections()));
     }
     let me = state.model.data.as_ref().map(|data| (data.me.handle.clone(), data.me.role == "owner"));
     let (me, owner) = me.unwrap_or_default();
     for conn in rows {
         let editable = conn.owner == me || owner;
-        let mut meta = String::new();
+        let mut facts = Vec::new();
         if let Some(host) = &conn.verified_host {
-            meta.push_str(&format!("{host} · "));
+            facts.push(host.clone());
         }
-        meta.push_str(&format!("verbunden {}", ago(Some(&conn.created_at)).unwrap_or_default()));
-        meta.push_str(&match ago(conn.last_used_at.as_deref()) {
-            Some(at) => format!(" · zuletzt {at}"),
-            None => " · noch nicht benutzt".into(),
-        });
+        facts.push(messages::desktop_agents_connect_connected_when(ago(Some(&conn.created_at)).unwrap_or_default()));
+        facts.push(ago(conn.last_used_at.as_deref()).map_or_else(
+            || messages::desktop_agents_connect_never_used().into(),
+            |at| messages::desktop_agents_connect_last_used(at),
+        ));
         if let Some(expires) = &conn.expires_at {
-            meta.push_str(&format!(" · bis {}", short_date(expires)));
+            facts.push(messages::desktop_agents_connect_expires(short_date(expires)));
         }
         if conn.owner != me {
-            meta.push_str(&format!(" · von @{}", conn.owner));
+            facts.push(messages::desktop_agents_connect_by_agent(&conn.owner));
         }
+        let meta = facts.join(" · ");
         let shown = state
             .agents
             .connect
@@ -817,14 +806,14 @@ pub fn connections(state: &State) -> El {
         let target = conn.clone();
         let work_from = super::time::checkbox(
             &format!("work-from-{}", conn.id),
-            "Startet auch Aufgaben, die andere ihm zuweisen",
+            messages::desktop_agents_connect_starts_others(),
             anyone,
             move |s, tx| {
                 let next = if anyone { "owner" } else { "anyone" };
                 let notice = if anyone {
-                    format!("@{} startet nur deine Aufgaben", target.agent)
+                    messages::desktop_agents_connect_start_only_yours(&target.agent)
                 } else {
-                    format!("@{} startet auch Aufgaben von anderen", target.agent)
+                    messages::desktop_agents_connect_start_others_too(&target.agent)
                 };
                 s.update_connection(&target, json!({"workFrom": next}), Some(notice), tx);
             },
@@ -857,8 +846,8 @@ pub fn connections(state: &State) -> El {
                     .child(segments(levels))
                     .child(el().grow(1.0))
                     .children(editable.then(|| {
-                        ghost(&format!("disconnect-{}", conn.id), "Trennen", None, move |s, tx| {
-                            s.disconnect(Some(target.id.clone()), format!("@{} getrennt", target.agent), tx)
+                        ghost(&format!("disconnect-{}", conn.id), messages::desktop_agents_connect_disconnect(), None, move |s, tx| {
+                            s.disconnect(Some(target.id.clone()), messages::desktop_agents_connect_agent_disconnected(&target.agent), tx)
                         })
                         .disabled(state.pending.is_some())
                     })),
@@ -872,11 +861,11 @@ pub fn connections(state: &State) -> El {
             row().child(
                 ghost(
                     "disconnect-all",
-                    &if armed { format!("Wirklich alle {mine} trennen?") } else { "Alle trennen".into() },
+                    &if armed { messages::desktop_agents_connect_confirm_disconnect_all(mine) } else { messages::desktop_agents_connect_disconnect_all().into() },
                     None,
                     |s, tx| {
                         if s.agents.connect.armed_all.take().is_some() {
-                            s.disconnect(None, "Alle deine Agents getrennt".into(), tx);
+                            s.disconnect(None, messages::desktop_agents_connect_disconnected_all().into(), tx);
                         } else {
                             let at = tx.clock() + 4.0;
                             s.agents.connect.armed_all = Some(at);

@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::api::graph::GraphEdit;
 
@@ -46,7 +47,7 @@ impl Mock {
             (true, Some(index)) => {
                 self.links.remove(index);
             }
-            (true, None) => return Err(ApiError::local("Verknüpfung nicht gefunden.")),
+            (true, None) => return Err(ApiError::local(messages::desktop_mock_projects_missing_link())),
             (false, Some(_)) => return Ok(Outcome::default()),
             (false, None) => self.links.push(link.clone()),
         }

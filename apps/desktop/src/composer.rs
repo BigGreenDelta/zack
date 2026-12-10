@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     State,
     api::{NewTask, Priority, Status},
@@ -17,12 +18,12 @@ pub enum Field {
 impl Field {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Person => "Wer",
-            Self::Project => "Projekt",
-            Self::Side => "Seite",
-            Self::Weight => "Gewicht",
-            Self::Priority => "Prio",
-            Self::Due => "Fällig",
+            Self::Person => messages::labels_field_assignee(),
+            Self::Project => messages::labels_field_project(),
+            Self::Side => messages::labels_field_side(),
+            Self::Weight => messages::labels_field_weight(),
+            Self::Priority => messages::labels_field_priority(),
+            Self::Due => messages::labels_field_due(),
         }
     }
 
@@ -283,7 +284,7 @@ pub fn options(state: &State, field: Field) -> Vec<(String, Option<String>)> {
     match field {
         Field::Person => {
             let hard = effective(state).weight.as_deref() == Some("hard");
-            let mut list = vec![("Niemand".into(), None)];
+            let mut list = vec![(messages::desktop_capture_nobody().into(), None)];
             if let Some(data) = data {
                 for agent in [false, true] {
                     list.extend(
@@ -293,11 +294,11 @@ pub fn options(state: &State, field: Field) -> Vec<(String, Option<String>)> {
                             .map(|a| {
                                 if agent && hard {
                                     (
-                                        format!("{} · Schwer: nur Menschen", a.display()),
+                                        messages::desktop_capture_assignee_hard(a.display()),
                                         Some("__disabled".into()),
                                     )
                                 } else if a.id == data.me.id {
-                                    (format!("{} (ich)", a.display()), Some(a.handle.clone()))
+                                    (messages::desktop_capture_assign_to_me(a.display()), Some(a.handle.clone()))
                                 } else {
                                     (a.display().into(), Some(a.handle.clone()))
                                 }
@@ -307,7 +308,7 @@ pub fn options(state: &State, field: Field) -> Vec<(String, Option<String>)> {
             }
             list
         }
-        Field::Project => [("Kein Projekt".into(), None)]
+        Field::Project => [(messages::desktop_capture_no_project().into(), None)]
             .into_iter()
             .chain(
                 data.into_iter()
@@ -315,20 +316,20 @@ pub fn options(state: &State, field: Field) -> Vec<(String, Option<String>)> {
                     .map(|p| (p.name.clone(), Some(p.slug.clone()))),
             )
             .collect(),
-        Field::Side => vec![entry("Sales", "sales"), entry("Produkt", "produkt")],
+        Field::Side => vec![entry(messages::labels_side_sales(), "sales"), entry(messages::labels_side_product(), "produkt")],
         Field::Weight => vec![
-            entry("Leicht", "easy"),
-            entry("Schwer", "hard"),
-            entry("Groß", "big"),
+            entry(messages::labels_weight_easy(), "easy"),
+            entry(messages::labels_weight_hard(), "hard"),
+            entry(messages::labels_weight_big(), "big"),
         ],
         Field::Priority => vec![
-            entry("Niedrig", "low"),
-            entry("Mittel", "mid"),
-            entry("Hoch", "high"),
+            entry(messages::labels_priority_low(), "low"),
+            entry(messages::labels_priority_mid(), "mid"),
+            entry(messages::labels_priority_high(), "high"),
         ],
         Field::Due => {
             let mut dates = crate::views::due_options();
-            dates.push(entry("Datum eingeben …", "__custom"));
+            dates.push(entry(messages::desktop_capture_enter_date(), "__custom"));
             dates
         }
     }

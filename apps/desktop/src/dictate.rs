@@ -3,6 +3,7 @@
 //! and the words land at the caret, with a space on each side where they would otherwise run
 //! together. One dictation at a time. Where the computer has no microphone the control is not
 //! there at all; it never sits on screen without working. Never in a field for a secret.
+use crate::i18n::messages;
 use crate::{
     State,
     requests::Field,
@@ -17,7 +18,6 @@ use std::sync::{
 
 const DICTATE_WAKE: WakeKey = WakeKey::new(42);
 /// The demo's transcript: invented words, so screenshots and tests never hold a real voice.
-pub const DEMO_TEXT: &str = "Angebot für die Werkstatt bis Freitag prüfen";
 
 /// The text field a dictation writes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +167,7 @@ impl State {
             });
             tx.wake_at_key(DICTATE_WAKE, tx.clock() + 0.1);
         } else {
-            self.error = Some("Das Mikrofon konnte nicht geöffnet werden.".into());
+            self.error = Some(messages::desktop_voice_mic_unavailable().into());
         }
     }
 
@@ -187,7 +187,7 @@ impl State {
                 Event::Done(result) => {
                     let Some(done) = self.dictate.active.take() else { break };
                     match result {
-                        Ok(text) if text.trim().is_empty() => self.error = Some("Nichts verstanden. Sprich es noch mal ein.".into()),
+                        Ok(text) if text.trim().is_empty() => self.error = Some(messages::desktop_voice_nothing_heard().into()),
                         Ok(text) => match self.dictation_field(done.spot) {
                             Some(field) => {
                                 insert(field, done.selection, &text);
@@ -207,13 +207,13 @@ impl State {
                                     Spot::ComposeBody => "composer-body".into(),
                                     Spot::Comment => "comment-input".into(),
                                     Spot::Inline(field) => field.key().into(),
-                                    Spot::Stand(index, _) => format!("stand-{}", crate::task_detail::STAND_FIELDS[index].0),
+                                    Spot::Stand(index, _) => format!("stand-{}", crate::task_detail::stand_fields()[index].0),
                                     Spot::Card(field) => field.key().into(),
                                 };
                                 tx.focus(key, true);
                             }
                             // The field closed while the words were being written down.
-                            None => self.error = Some("Das Feld ist inzwischen zu. Das Diktat ist verworfen.".into()),
+                            None => self.error = Some(messages::desktop_voice_field_closed().into()),
                         },
                         Err(error) => self.error = Some(error),
                     }
@@ -280,6 +280,6 @@ mod tests {
             state.poll_dictation(&mut tx);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(state.panel.as_ref().unwrap().input.text, format!("Notiz: {DEMO_TEXT}"));
+        assert_eq!(state.panel.as_ref().unwrap().input.text, "Notiz: Angebot für die Werkstatt bis Freitag prüfen");
     }
 }
