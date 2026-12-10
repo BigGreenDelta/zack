@@ -19,7 +19,8 @@ import { playSound } from "../settings/sound";
 import { useMe, useProjects } from "../shell/data";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
-import { useTaskActions } from "./actions";
+import { type ChainStep, useTaskActions } from "./actions";
+import { BatchRefusal } from "./batch";
 import { isoDate, type Side, type TaskCard } from "./model";
 
 /**
@@ -83,6 +84,14 @@ type Reason =
 
 /** What a drop would do: an operation, a refusal with its reason, or `null` when nothing would change (the target stays dark). */
 export type Verdict = { op: DropOp } | { refused: Reason } | null;
+
+function groupVerdict(verdicts: Verdict[]): Verdict {
+  return (
+    verdicts.find((v) => v && "op" in v) ??
+    verdicts.find((v) => v && "refused" in v) ??
+    null
+  );
+}
 
 const refuse = (refused: Reason): Verdict => ({ refused });
 
@@ -168,7 +177,12 @@ const TASK = Symbol("task");
 const LANDS = Symbol("lands");
 type Data = Record<string | symbol, unknown>;
 
-export const taskDragData = (task: DragTask): Data => ({ [TASK]: task });
+const MEMBERS = Symbol("members");
+export const taskDragData = (task: DragTask, members?: DragTask[]): Data => ({
+  [TASK]: task,
+  [MEMBERS]: members,
+});
+const membersOf = (data: Data) => data[MEMBERS] as DragTask[] | undefined;
 const taskOf = (data: Data) => data[TASK] as DragTask | undefined;
 export const isTaskDrag = (data: Data) => TASK in data;
 
@@ -259,8 +273,47 @@ export const liftable = (num: number) => !saving.has(num);
 function land(
   task: DragTask,
   verdict: Verdict,
-  { run, t }: Pick<TargetState, "run" | "t">,
+  { run, t, batch }: Pick<TargetState, "run" | "t" | "batch">,
+  group?: { task: DragTask; verdict: Verdict }[],
 ) {
+  if (group && group.length > 1 && batch) {
+    const jobs = group.map(({ task, verdict }) => (): ChainStep[] => {
+      const id = task.num;
+      if (!verdict) return [];
+      if ("refused" in verdict)
+        throw new BatchRefusal(reasonText(t, verdict.refused));
+      const { op } = verdict;
+      switch (op.op) {
+        case "release":
+          return [{ name: "task.release", input: { id } }];
+        case "assign":
+          return [
+            { name: "task.assign", input: { id, assignee: op.assignee } },
+          ];
+        case "plan":
+          return [{ name: "todo.plan", input: { id, on: op.on } }];
+        case "project":
+          return [{ name: "task.update", input: { id, project: op.slug } }];
+        case "side":
+          return [{ name: "task.update", input: { id, side: op.side } }];
+        case "backlog":
+          return [{ name: "task.status", input: { id, status: "backlog" } }];
+        case "status":
+          return [{ name: "task.status", input: { id, status: op.status } }];
+        case "complete":
+          return [
+            task.status === "review"
+              ? { name: "task.approve", input: { id } }
+              : { name: "task.status", input: { id, status: "done" } },
+          ];
+      }
+    });
+    for (const member of group) saving.add(member.task.num);
+    void batch(jobs).finally(() => {
+      for (const member of group) saving.delete(member.task.num);
+    });
+    return;
+  }
   if (!verdict) return;
   if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
   saving.add(task.num);
@@ -286,7 +339,7 @@ function useWho() {
 
 // The task being dragged, for targets that show themselves and lists that
 // keep its row mounted. One drag at a time.
-type Dragging = { task: DragTask; height: number };
+type Dragging = { task: DragTask; height: number; members?: DragTask[] };
 let dragging: Dragging | null = null;
 let hint: { text: string; refused: boolean; owner: object } | null = null;
 const listeners = new Set<() => void>();
@@ -420,6 +473,7 @@ const HELD_WIDTH = 320;
 function liftCopy(
   source: HTMLElement,
   origin: { clientX: number; clientY: number },
+  count: number,
 ) {
   putDown();
   const rect = source.getBoundingClientRect();
@@ -455,7 +509,9 @@ function liftCopy(
   });
   document.body.append(image);
   const show = () => {
-    caption.textContent = hint?.text ?? "";
+    caption.textContent = [count > 1 ? String(count) : "", hint?.text]
+      .filter(Boolean)
+      .join(" · ");
     caption.toggleAttribute("data-refused", Boolean(hint?.refused));
   };
   show();
@@ -508,7 +564,8 @@ export function bindTaskDrag(
   {
     hideSource = false,
     touch = true,
-  }: { hideSource?: boolean; touch?: boolean } = {},
+    members,
+  }: { hideSource?: boolean; touch?: boolean; members?: DragTask[] } = {},
 ) {
   watchDrags();
   const release = retainMainScroll();
@@ -516,19 +573,26 @@ export function bindTaskDrag(
   const stop = draggable({
     element,
     canDrag: ({ input }) =>
-      liftable(task.num) && grabbable(element, input.clientX, input.clientY),
-    getInitialData: () => taskDragData(task),
+      (!members || members.every((member) => liftable(member.num))) &&
+      liftable(task.num) &&
+      grabbable(element, input.clientX, input.clientY),
+    getInitialData: () => taskDragData(task, members),
     onGenerateDragPreview: ({ nativeSetDragImage, location }) => {
       disableNativeDragPreview({ nativeSetDragImage });
       liftCopy(
         element.querySelector<HTMLElement>("[data-task]") ?? element,
         location.initial.input,
+        members?.length ?? 1,
       );
     },
     onDragStart: () => {
       if (!lift) return;
       lift.source.style.opacity = hideSource ? "0" : "0.35";
-      dragging = { task, height: lift.source.getBoundingClientRect().height };
+      dragging = {
+        task,
+        members,
+        height: lift.source.getBoundingClientRect().height,
+      };
       emit();
     },
   });
@@ -548,9 +612,23 @@ export function useDropByKey() {
   const t = useT();
   const who = useWho();
   const runDefault = useRunDrop();
-  return (task: DragTask, target: TaskDrop, run: RunDrop = runDefault) => {
+  const { batch } = useTaskActions();
+  return (
+    task: DragTask,
+    target: TaskDrop,
+    run: RunDrop = runDefault,
+    members?: DragTask[],
+  ) => {
     if (liftable(task.num))
-      land(task, dropVerdict(task, target, who), { run, t });
+      land(
+        task,
+        dropVerdict(task, target, who),
+        { run, t, batch },
+        members?.map((member) => ({
+          task: member,
+          verdict: dropVerdict(member, target, who),
+        })),
+      );
   };
 }
 
@@ -610,6 +688,7 @@ type TargetState = {
   target: TaskDrop | null;
   who: Who;
   run: RunDrop;
+  batch?: ReturnType<typeof useTaskActions>["batch"];
   accepts?: (task: DragTask) => boolean;
   t: Translate;
 };
@@ -626,6 +705,8 @@ export function taskTarget(
     return dropVerdict(task, target, who);
   };
   const verdictOf = (data: Data) => {
+    const group = membersOf(data);
+    if (group?.length) return groupVerdict(group.map(verdictFor));
     const task = taskOf(data);
     return task ? verdictFor(task) : null;
   };
@@ -666,7 +747,15 @@ export function taskTarget(
       // Only the innermost target lands the drop. A refusal says why again
       // and writes nothing; a target that would change nothing stays quiet.
       if (task && location.current.dropTargets[0]?.element === self.element)
-        land(task, verdictFor(task), read());
+        land(
+          task,
+          verdictFor(task),
+          read(),
+          membersOf(source.data)?.map((member) => ({
+            task: member,
+            verdict: verdictFor(member),
+          })),
+        );
     },
   } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;
 }
@@ -686,6 +775,7 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   const t = useT();
   const who = useWho();
   const runDefault = useRunDrop();
+  const { batch } = useTaskActions();
   const [element, setElement] = useState<E | null>(null);
   const [over, setOver] = useState(false);
   const held = useDraggingTask();
@@ -693,6 +783,7 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
     target,
     who,
     run: run ?? runDefault,
+    batch,
     accepts,
     t,
   });
@@ -710,8 +801,12 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   }, [element, key]);
 
   const verdict =
-    held && target && (!accepts || accepts(held.task))
-      ? dropVerdict(held.task, target, who)
+    held && target
+      ? groupVerdict(
+          (held.members ?? [held.task]).map((task) =>
+            !accepts || accepts(task) ? dropVerdict(task, target, who) : null,
+          ),
+        )
       : null;
   const phase: DropPhase = !verdict
     ? "idle"

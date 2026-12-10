@@ -111,6 +111,9 @@ pub fn compare(
 
 #[derive(Default)]
 pub struct Lists {
+    pub team_owner: Option<String>,
+    pub trash_focused: bool,
+    pub selection: crate::task_selection::Selection,
     pub trash_open: bool,
     pub trash: Option<api::Result<Vec<Task>>>,
     pub restore: Option<(Task, TextEdit)>,
@@ -120,6 +123,8 @@ pub struct Lists {
 impl State {
     pub fn toggle_trash(&mut self, _: &mut Tx) {
         self.lists.trash_open = !self.lists.trash_open;
+        self.lists.trash_focused = self.lists.trash_open;
+        self.lists.selection = Default::default();
         if self.lists.trash_open {
             self.load(Page::Trash);
         } else {
@@ -149,7 +154,7 @@ impl State {
             return;
         }
         self.submit(
-            Edit::Restore(task.clone(), reason.into()),
+            Edit::Restore(task.clone(), reason.into(), Status::Backlog),
             Submitted::Restored,
             tx,
         );

@@ -431,7 +431,162 @@ pub(super) fn task_number(element: El, num: u32) -> El {
     })
 }
 
+fn selected_actions(num: u32) -> Actions {
+    Actions::new(move |state| {
+        let Some(task) = task_by_number(state, num) else {
+            return Vec::new();
+        };
+        if task.status == Status::Trash {
+            return [
+                ("task.backlog", Status::Backlog, messages::web_views_restore()),
+                ("task.today", Status::Todo, messages::web_views_to_today()),
+            ].into_iter().map(|(id, status, label)| {
+                let task = task.clone();
+                Item::new(label, move |s, tx| {
+                    s.submit(Edit::Restore(task.clone(), String::new(), status), Submitted::Restored, tx);
+                }).identified(id).shortcut(id)
+            }).collect();
+        }
+        let mut items = Vec::new();
+        for (id, next, label) in [
+            ("task.done", Status::Done, messages::labels_status_done()),
+            ("task.start", Status::Doing, messages::web_tasks_start()),
+            ("task.today", Status::Todo, messages::labels_status_todo()),
+            (
+                "task.backlog",
+                Status::Backlog,
+                messages::labels_status_backlog(),
+            ),
+            (
+                "list.deleteSelection",
+                Status::Trash,
+                messages::web_tasks_to_trash(),
+            ),
+        ] {
+            let task = task.clone();
+            items.push(
+                Item::new(label, move |s, tx| {
+                    s.submit(Edit::Status(task.clone(), next, None), Submitted::None, tx)
+                })
+                .identified(id)
+                .shortcut(id),
+            );
+        }
+        for (id, pick, label) in [
+            (
+                "task.plan",
+                crate::Pick::Plan(task.clone()),
+                messages::capture_plan_for(),
+            ),
+            (
+                "task.assign",
+                crate::Pick::Assign(task.clone()),
+                messages::capture_assign_to(),
+            ),
+            (
+                "task.project",
+                crate::Pick::Project(task.clone()),
+                messages::capture_choose_project(),
+            ),
+            (
+                "side",
+                crate::Pick::PanelSide(task.clone()),
+                messages::capture_choose_side(),
+            ),
+        ] {
+            let mut selected = state.selection_rows().into_iter()
+                .filter(|t| state.lists.selection.ids.contains(&t.num));
+            if id == "task.plan" && !selected.any(crate::plan::plannable) {
+                continue;
+            }
+            if id == "side" && !selected.any(|t| state.model.data.as_ref()
+                .and_then(|d| d.project(t)).is_some_and(|p| p.tier.as_deref() == Some("produkt"))) {
+                continue;
+            }
+            items.push(
+                Item::new(label, move |s, _| {
+                    s.picker = Some(crate::Picker {
+                        pick: pick.clone(),
+                        selected: 0,
+                    })
+                })
+                .identified(id),
+            );
+        }
+        items
+    })
+}
+
+pub(crate) fn selection_shortcut(state: &mut State, cursor: u32, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let num = match state.lists.selection.ids.first() {
+        Some(id) => *id,
+        None if crate::keys::hit(state, event, tx, "list.deleteSelection") => cursor,
+        None => return false,
+    };
+    let actions = selected_actions(num);
+    for item in (actions.build)(state) {
+        let id = item.key();
+        let triggered = id != "side" && crate::keys::hit(state, event, tx, id);
+        if triggered {
+            (item.run)(state, tx);
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn selection_bar(state: &State) -> Option<El> {
+    let order = state.selection_order();
+    let mut selected = order
+        .iter()
+        .filter(|id| state.lists.selection.ids.contains(id));
+    let num = *selected.next()?;
+    let count = 1 + selected.count();
+    let bar = floating_overlay(
+        row()
+            .key("selection-bar")
+            .gap(10.0)
+            .center_y()
+            .px(14.0)
+            .py(7.0)
+            .radius(15.0),
+    )
+    .child(label(
+        messages::task_selection_count(count),
+        META_STRONG,
+        text_1(),
+    ))
+    .child(ghost(
+        "selection-actions",
+        messages::web_tasks_actions(),
+        None,
+        move |s, tx| {
+            let items = (selected_actions(num).build)(s);
+            let point = tx
+                .press_point()
+                .map(|p| p.window())
+                .unwrap_or(PointerPress { x: 48.0, y: 72.0 });
+            show(s, point, items, "selection-actions".into(), tx);
+        },
+    ))
+    .child(ghost(
+        "selection-clear",
+        messages::task_selection_clear(),
+        None,
+        |s, _| s.lists.selection = Default::default(),
+    ));
+    Some(
+        row()
+            .pin(Some(0.0), None, Some(0.0), Some(80.0))
+            .justify_center()
+            .child(bar),
+    )
+}
+
 pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Item> {
+    if state.lists.selection.ids.len() > 1 && state.lists.selection.ids.contains(&num) {
+        return (selected_actions(num).build)(state);
+    }
     let mut items = vec![Item::new(messages::desktop_task_detail_open_task(), move |s, tx| {
         s.open_task(num, tx)
     })];

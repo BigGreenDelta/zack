@@ -21,6 +21,7 @@ import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
+import { SelectionContext, useTaskSelection } from "./useTaskSelection";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -80,6 +81,7 @@ type Ghost = { task: TaskCard; section: string; index: number };
  */
 export function TaskList({
   sections,
+  selectionKey,
   empty,
   emptyHint,
   hideAssignee = false,
@@ -95,6 +97,7 @@ export function TaskList({
   onMoveSide,
 }: {
   sections: TaskSection[];
+  selectionKey?: string;
   empty?: ReactNode;
   /** A quieter line under `empty`: what belongs here, how it gets here. */
   emptyHint?: ReactNode;
@@ -116,7 +119,7 @@ export function TaskList({
   /** Focus this task, or the remembered selection when null. */
   selectNum?: number | null;
   onSelectionFocused?: (num?: number) => void;
-  onMoveSide?: (task: TaskCard, side: Side) => void;
+  onMoveSide?: (task: TaskCard, side: Side, members?: TaskCard[]) => void;
 }) {
   const t = useT();
   const me = useMe();
@@ -318,14 +321,26 @@ export function TaskList({
   };
   useShortcut(
     "task.moveLeft",
-    act((task) => onMoveSide?.(task, "sales")),
+    act((task) =>
+      onMoveSide?.(
+        task,
+        "sales",
+        multi.ids.has(task.num) ? multi.selected : undefined,
+      ),
+    ),
     {
       enabled: keyboard && !!onMoveSide,
     },
   );
   useShortcut(
     "task.moveRight",
-    act((task) => onMoveSide?.(task, "produkt")),
+    act((task) =>
+      onMoveSide?.(
+        task,
+        "produkt",
+        multi.ids.has(task.num) ? multi.selected : undefined,
+      ),
+    ),
     {
       enabled: keyboard && !!onMoveSide,
     },
@@ -368,6 +383,16 @@ export function TaskList({
     on,
   );
 
+  const multi = useTaskSelection(
+    taskItems.flatMap((item) => (item.type === "task" ? [item.task] : [])),
+    selectedTask?.num ?? null,
+    (num) => {
+      setSelectedNum(num);
+      reveal(num);
+    },
+    keyboard,
+    selectionKey,
+  );
   if (!items.length)
     return (
       <>
@@ -386,6 +411,9 @@ export function TaskList({
       ? (element: HTMLDivElement | null) =>
           element
             ? bindTaskDrag(element, item.task, {
+                members: multi.ids.has(item.task.num)
+                  ? multi.selected
+                  : undefined,
                 hideSource: rowDrag.hideSource,
                 touch: false,
               })
@@ -448,54 +476,58 @@ export function TaskList({
     );
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: tracks focus on the row's interactive descendants.
-    <div
-      ref={listRef}
-      className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
-      onFocus={
-        onMoveSide
-          ? (event) => {
-              const row = event.target.closest<HTMLElement>("[data-task]");
-              if (row && event.currentTarget.contains(row))
-                setSelectedNum(Number(row.dataset.task));
-            }
-          : undefined
-      }
-    >
-      {virtual ? (
-        <div
-          className="relative w-full"
-          style={{ height: virtualizer.getTotalSize() }}
-        >
-          {virtualizer.getVirtualItems().map((row) => {
-            const item = items[row.index];
-            if (!item) return null;
-            return (
-              <div
-                key={row.key}
-                data-index={row.index}
-                ref={(element) => {
-                  virtualizer.measureElement(element);
-                  return dragRef(item)?.(element);
-                }}
-                className="absolute top-0 left-0 w-full pb-0.5"
-                style={{
-                  transform: `translateY(${row.start - scrollMargin}px)`,
-                }}
-              >
-                {render(item)}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        items.map((item) => (
-          <div key={item.key} ref={dragRef(item)}>
-            {render(item)}
+    <SelectionContext.Provider value={multi}>
+      <div
+        role="listbox"
+        aria-multiselectable="true"
+        ref={listRef}
+        className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
+        onFocus={
+          onMoveSide
+            ? (event) => {
+                const row = event.target.closest<HTMLElement>("[data-task]");
+                if (row && event.currentTarget.contains(row))
+                  setSelectedNum(Number(row.dataset.task));
+              }
+            : undefined
+        }
+      >
+        {virtual ? (
+          <div
+            className="relative w-full"
+            style={{ height: virtualizer.getTotalSize() }}
+          >
+            {virtualizer.getVirtualItems().map((row) => {
+              const item = items[row.index];
+              if (!item) return null;
+              return (
+                <div
+                  key={row.key}
+                  data-index={row.index}
+                  ref={(element) => {
+                    virtualizer.measureElement(element);
+                    return dragRef(item)?.(element);
+                  }}
+                  className="absolute top-0 left-0 w-full pb-0.5"
+                  style={{
+                    transform: `translateY(${row.start - scrollMargin}px)`,
+                  }}
+                >
+                  {render(item)}
+                </div>
+              );
+            })}
           </div>
-        ))
-      )}
-      {footer}
-    </div>
+        ) : (
+          items.map((item) => (
+            <div key={item.key} ref={dragRef(item)}>
+              {render(item)}
+            </div>
+          ))
+        )}
+        {footer}
+      </div>
+      {keyboard && multi.bar}
+    </SelectionContext.Provider>
   );
 }

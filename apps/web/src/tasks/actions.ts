@@ -6,6 +6,7 @@ import { errorText, opKey, opWithEvents } from "../lib/api";
 import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
+import { applyBatch, BatchRefusal } from "./batch";
 import { dueLabel, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
@@ -179,6 +180,30 @@ export function useTaskActions() {
 
     return {
       run,
+      batch: async (jobs: (() => ChainStep[])[]) => {
+        const { events, failures, changed } = await applyBatch(jobs, sendNow);
+        const label = failures.length
+          ? t("taskSelection.failed", {
+              changed,
+              failed: failures.length,
+              reason: [
+                ...new Set(
+                  failures.map((error) =>
+                    error instanceof BatchRefusal
+                      ? error.message
+                      : errorText(error, language),
+                  ),
+                ),
+              ].join(", "),
+            })
+          : t("taskSelection.applied", { count: changed });
+        if (events.length) {
+          const entry: UndoEntry = { events };
+          undoStack.push(entry);
+          entry.toastId = undoToast(label, () => void undoEntry(entry));
+        } else toast(label);
+        refresh();
+      },
       /** Runs `start` so that every write it starts carries `tag`. */
       tagged: <T>(tag: object, start: () => T): T => {
         activeTag = tag;

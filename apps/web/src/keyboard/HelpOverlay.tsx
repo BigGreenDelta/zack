@@ -4,7 +4,7 @@ import { allNav } from "../shell/nav";
 import { useShell } from "../shell/shell-state";
 import { Dialog } from "../ui/Dialog";
 import { Kbd } from "../ui/Kbd";
-import { type ShortcutGroup, type ShortcutId, shortcuts } from "./shortcuts";
+import { type ShortcutId, shortcuts } from "./shortcuts";
 
 const groups = [
   "general",
@@ -16,7 +16,7 @@ const groups = [
   "projectsAgents",
 ] as const;
 
-const groupKey: Record<ShortcutGroup, PlainKey> = {
+const groupKey: Record<(typeof groups)[number], PlainKey> = {
   general: "webKeyboard.groupGeneral",
   navigation: "webKeyboard.groupNavigation",
   list: "webKeyboard.groupList",
@@ -28,7 +28,7 @@ const groupKey: Record<ShortcutGroup, PlainKey> = {
 
 const ids = Object.keys(shortcuts) as ShortcutId[];
 
-/** `?`: every shortcut, read from the registry, grouped. */
+/** Global keyboard help. Selection actions show their shortcuts in the task menu. */
 export function HelpOverlay() {
   const t = useT();
   const { helpOpen, setHelpOpen } = useShell();

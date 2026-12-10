@@ -23,6 +23,7 @@ import { toast } from "../ui/Toast";
 import { useTaskActions } from "./actions";
 import { nextPlanDay, type TaskCard } from "./model";
 import { requestBlocker } from "./TaskPanel";
+import { useListSelection } from "./useTaskSelection";
 
 type RowMenuMode = "menu" | "sheet" | null;
 export const RowMenuContext = createContext<{
@@ -44,6 +45,7 @@ export function TaskRowMenu({
   onOpen: (task: TaskCard) => void;
   extra?: MenuEntry;
 }) {
+  const multi = useListSelection();
   const context = useContext(RowMenuContext);
   const t = useT();
   const language = useLanguage();
@@ -218,7 +220,12 @@ export function TaskRowMenu({
           },
         ];
 
-  const entries = extra ? [extra, "separator" as const, ...items] : items;
+  const entries: MenuEntry[] =
+    multi && multi.selected.length > 1 && multi.ids.has(task.num)
+      ? multi.entries
+      : extra
+        ? [extra, "separator" as const, ...items]
+        : items;
   return (
     <>
       {context?.menu === "sheet" && (

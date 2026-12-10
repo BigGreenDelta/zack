@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { compareText, t as translate } from "@zack/i18n";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Invitations } from "../../access/Invitations";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
@@ -10,6 +10,7 @@ import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { TeamRuns } from "../../tasks/AgentRuns";
 import type { Actor, TaskCard, TaskFilter } from "../../tasks/model";
+import { usePanelStep } from "../../tasks/panel-step";
 import { useTasks } from "../../tasks/queries";
 import {
   bindTaskDrag,
@@ -17,6 +18,11 @@ import {
   type TaskDrop,
   useTaskDrop,
 } from "../../tasks/task-drag";
+import {
+  SelectionContext,
+  useListSelection,
+  useTaskSelection,
+} from "../../tasks/useTaskSelection";
 import { PersonTimer } from "../../time/Timer";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
@@ -86,6 +92,7 @@ function Team() {
         map.set(task.assignee, [...(map.get(task.assignee) ?? []), task]);
     return map;
   }, [tasks]);
+  const [active, setActive] = useState<string | null>(null);
   const people = [...actors.humans].sort(
     (a, b) =>
       Number(b.role === "owner") - Number(a.role === "owner") ||
@@ -128,6 +135,8 @@ function Team() {
       <div className="gap-4 lg:columns-2">
         {people.map((person) => (
           <PersonBlock
+            active={active === person.id}
+            activate={() => setActive(person.id)}
             key={person.id}
             person={person}
             me={person.handle === me.handle}
@@ -142,6 +151,8 @@ function Team() {
         ))}
         {ownerless.map((agent) => (
           <PersonBlock
+            active={active === agent.id}
+            activate={() => setActive(agent.id)}
             key={agent.id}
             person={agent}
             me={false}
@@ -175,11 +186,15 @@ function Counts({ work, handle }: { work: Work; handle: string }) {
 }
 
 function PersonBlock({
+  active,
+  activate,
   person,
   me,
   work,
   agents,
 }: {
+  active: boolean;
+  activate: () => void;
   person: Actor;
   me: boolean;
   work: Work;
@@ -192,88 +207,122 @@ function PersonBlock({
       ? work.next.slice(0, NEXT)
       : [];
   const rest = work.next.slice(lead.length);
+  const [expanded, setExpanded] = useState(false);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const rows = [
+    ...work.doing,
+    ...work.blocked,
+    ...lead,
+    ...(expanded ? [...work.review, ...rest.slice(0, NEXT)] : []),
+    ...agents.flatMap(
+      ({ work }) => work.doing[0] ?? work.blocked[0] ?? work.next[0] ?? [],
+    ),
+  ];
+  const multi = useTaskSelection(
+    rows,
+    cursor,
+    (num) => {
+      setCursor(num);
+      document.querySelector<HTMLElement>(`[data-team-task="${num}"]`)?.focus();
+    },
+    active,
+    person.id,
+  );
+  usePanelStep(
+    rows.map((task) => task.num),
+    { enabled: active, onStep: setCursor },
+  );
   const drop = useTaskDrop(personDrop(person));
   return (
-    <section
-      ref={drop.ref}
-      aria-label={agent ? person.handle : person.name}
-      className={cx(
-        "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
-        dropClass[drop.phase],
-      )}
-    >
-      <header className="flex items-center gap-3 pb-4">
-        <Avatar actor={person} size="lg" me={me} />
-        <div className="min-w-0 flex-1">
-          <h2
-            className={cx(
-              "truncate text-title font-semibold",
-              agent && "font-mono text-[14.5px]",
-            )}
-          >
-            <Link
-              to="/alle"
-              search={{ wer: person.handle }}
-              className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
-            >
-              {agent ? person.handle : person.name}
-            </Link>
-          </h2>
-          <p className="truncate text-meta text-text-2">
-            {!agent && !person.signedIn
-              ? t("webRoutes.teamNotSignedIn")
-              : work.doing.length
-                ? agent
-                  ? t("webRoutes.teamAgent")
-                  : `@${person.handle}`
-                : work.open
-                  ? t("webRoutes.teamNothingInProgress")
-                  : t("webProjects.noneOpen")}
-          </p>
-        </div>
-        <Counts work={work} handle={person.handle} />
-      </header>
-
-      <div className="flex flex-col gap-4">
-        <EnabledPersonTimer handle={person.handle} />
-        <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
-        <Group label={t("webViews.blocked")} tasks={work.blocked} tone="warn" />
-        {/* Nothing running and nothing stuck: what comes next is the answer. */}
-        <Group label={t("webRoutes.teamNext")} tasks={lead} />
-        {rest.length + work.review.length > 0 && (
-          <Fold
-            summary={t("webRoutes.teamMoreOpen", {
-              count: rest.length + work.review.length,
-            })}
-          >
-            <div className="flex flex-col gap-4 pt-2">
-              <Group
-                label={t("labels.statusReview")}
-                tasks={work.review}
-                tone="gold"
-              />
-              <Group
-                label={t("webRoutes.teamNext")}
-                tasks={rest.slice(0, NEXT)}
-                more={
-                  rest.length > NEXT
-                    ? { count: rest.length - NEXT, handle: person.handle }
-                    : undefined
-                }
-              />
-            </div>
-          </Fold>
+    <SelectionContext.Provider value={multi}>
+      <section
+        onFocus={activate}
+        ref={drop.ref}
+        aria-label={agent ? person.handle : person.name}
+        className={cx(
+          "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
+          dropClass[drop.phase],
         )}
-      </div>
+      >
+        <header className="flex items-center gap-3 pb-4">
+          <Avatar actor={person} size="lg" me={me} />
+          <div className="min-w-0 flex-1">
+            <h2
+              className={cx(
+                "truncate text-title font-semibold",
+                agent && "font-mono text-[14.5px]",
+              )}
+            >
+              <Link
+                to="/alle"
+                search={{ wer: person.handle }}
+                className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
+              >
+                {agent ? person.handle : person.name}
+              </Link>
+            </h2>
+            <p className="truncate text-meta text-text-2">
+              {!agent && !person.signedIn
+                ? t("webRoutes.teamNotSignedIn")
+                : work.doing.length
+                  ? agent
+                    ? t("webRoutes.teamAgent")
+                    : `@${person.handle}`
+                  : work.open
+                    ? t("webRoutes.teamNothingInProgress")
+                    : t("webProjects.noneOpen")}
+            </p>
+          </div>
+          <Counts work={work} handle={person.handle} />
+        </header>
 
-      {agents.length > 0 && (
-        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
-          {agents.map(({ agent: bot, work: botWork }) => (
-            <AgentLine key={bot.id} agent={bot} work={botWork} />
-          ))}
+        <div className="flex flex-col gap-4">
+          <EnabledPersonTimer handle={person.handle} />
+          <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
+          <Group
+            label={t("webViews.blocked")}
+            tasks={work.blocked}
+            tone="warn"
+          />
+          {/* Nothing running and nothing stuck: what comes next is the answer. */}
+          <Group label={t("webRoutes.teamNext")} tasks={lead} />
+          {rest.length + work.review.length > 0 && (
+            <Fold
+              onOpenChange={setExpanded}
+              summary={t("webRoutes.teamMoreOpen", {
+                count: rest.length + work.review.length,
+              })}
+            >
+              <div className="flex flex-col gap-4 pt-2">
+                <Group
+                  label={t("labels.statusReview")}
+                  tasks={work.review}
+                  tone="gold"
+                />
+                <Group
+                  label={t("webRoutes.teamNext")}
+                  tasks={rest.slice(0, NEXT)}
+                  more={
+                    rest.length > NEXT
+                      ? { count: rest.length - NEXT, handle: person.handle }
+                      : undefined
+                  }
+                />
+              </div>
+            </Fold>
+          )}
         </div>
-      )}
-    </section>
+
+        {agents.length > 0 && (
+          <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
+            {agents.map(({ agent: bot, work: botWork }) => (
+              <AgentLine key={bot.id} agent={bot} work={botWork} />
+            ))}
+          </div>
+        )}
+      </section>
+      {active && multi.bar}
+    </SelectionContext.Provider>
   );
 }
 
@@ -377,21 +426,29 @@ function TaskLine({
   prefix?: string;
 }) {
   const t = useT();
+  const multi = useListSelection();
   const openTask = useOpenTask();
   const projects = useProjects();
   const me = useMe();
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (ref.current && me.kind === "human")
-      return bindTaskDrag(ref.current, task);
-  }, [task, me.kind]);
+      return bindTaskDrag(ref.current, task, {
+        members: multi?.ids.has(task.num) ? multi.selected : undefined,
+      });
+  }, [task, me.kind, multi]);
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   return (
     <button
       ref={ref}
       type="button"
-      onClick={() => openTask(task.num)}
-      className="press group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[10px] px-2 py-[7px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid"
+      data-team-task={task.num}
+      aria-pressed={multi?.ids.has(task.num)}
+      onContextMenu={(event) => multi?.contextMenu(event, task.num)}
+      onClick={(event) => {
+        if (!multi?.click(event, task.num)) openTask(task.num);
+      }}
+      className="press aria-pressed:bg-fill-2 group relative -mx-2 flex w-[calc(100%+16px)] min-w-0 flex-col rounded-[10px] px-2 py-[7px] text-left outline-none transition-colors duration-150 hover-fine:bg-fill-2 focus-visible:outline-solid"
     >
       <span className="flex w-full min-w-0 items-center gap-2">
         {task.priority === "high" && !task.blocker && (

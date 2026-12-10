@@ -154,6 +154,22 @@ fn decision(state: &State, task: &Task, data: &Snapshot, target: &Target, today:
     verdict(data, task, target, today)
 }
 
+fn hover_decision<'a>(state: &'a State, source: &'a Task, data: &Snapshot, target: &Target, today: &str) -> (&'a Task, Verdict) {
+    let source_verdict = decision(state, source, data, target, today);
+    if state.lists.selection.ids.contains(&source.num)
+        && state.lists.selection.ids.len() > 1
+        && matches!(source_verdict, Verdict::Inert | Verdict::Refuse(_))
+    {
+        for task in state.selection_rows().into_iter().filter(|task| state.lists.selection.ids.contains(&task.num)) {
+            let verdict = decision(state, task, data, target, today);
+            if !matches!(verdict, Verdict::Inert | Verdict::Refuse(_)) {
+                return (task, verdict);
+            }
+        }
+    }
+    (source, source_verdict)
+}
+
 fn hint(data: &Snapshot, task: &Task, target: &Target, decision: Verdict) -> Option<String> {
     use crate::i18n::messages as m;
     Some(match decision {
@@ -207,6 +223,9 @@ pub(super) fn source(element: El, state: &State, task: &Task) -> El {
             let mut preview = col().w(PREVIEW_WIDTH).padding(10.0).gap(4.0).radius(12.0)
                 .fill(hex("#222638")).border(1.0, line_strong())
                 .child(label(&title, META_STRONG, text_1()).truncate());
+            if state.lists.selection.ids.len() > 1 && state.lists.selection.ids.contains(&payload.0) {
+                preview = preview.child(label(messages::task_selection_count(state.lists.selection.ids.len()), META, text_2()));
+            }
             if let Some((data, task)) = lookup(state, payload)
                 && let Some(target) = &state.task_drag.over
             {
@@ -215,7 +234,7 @@ pub(super) fn source(element: El, state: &State, task: &Task) -> El {
                     // compact card to the right of that point so the caption stays in view.
                     preview = preview.offset(state.task_drag.grab_x.clamp(0.0, PREVIEW_WIDTH) + 12.0, 0.0);
                 }
-                let decision = decision(state, task, data, target, &today_date().to_string());
+                let (task, decision) = hover_decision(state, task, data, target, &today_date().to_string());
                 let color = if matches!(decision, Verdict::Refuse(_)) { bernstein() } else { text_2() };
                 if let Some(text) = hint(data, task, target, decision) {
                     preview = preview.child(label(text, META, color).wrap());
@@ -245,7 +264,7 @@ pub(super) fn target(element: El, state: &State, target: Target) -> El {
     if state.task_drag.over.as_ref() == Some(&target)
         && let Some((data, task)) = state.task_drag.held.and_then(|payload| lookup(state, payload))
         && !matches!(
-            decision(state, task, data, &target, &today_date().to_string()),
+            hover_decision(state, task, data, &target, &today_date().to_string()).1,
             Verdict::Inert | Verdict::Refuse(_)
         )
     {
@@ -271,6 +290,40 @@ pub(super) fn target(element: El, state: &State, target: Target) -> El {
 fn land(state: &mut State, payload: Payload, target: &Target, tx: &mut Tx) {
     let Some((data, task)) = lookup(state, payload) else { return };
     let today = today_date().to_string();
+    if state.lists.selection.ids.len() > 1 && state.lists.selection.ids.contains(&task.num) {
+        let jobs = state.selection_rows()
+            .into_iter()
+            .filter(|t| state.lists.selection.ids.contains(&t.num))
+            .filter_map(|task| {
+                let edit = match decision(state, task, data, target, &today) {
+                    Verdict::Inert => return None,
+                    Verdict::Refuse(reason) => return Some(Err(reason)),
+                    Verdict::Plan => Edit::Plan(task.clone(), Some(today.clone())),
+                    Verdict::Assign(handle) => Edit::Assign(task.clone(), handle),
+                    Verdict::Release => Edit::Release(task.clone()),
+                    Verdict::Status(Status::Done) if task.status == Status::Review => {
+                        Edit::Approve(task.clone())
+                    }
+                    Verdict::Status(status) => Edit::Status(task.clone(), status, None),
+                    Verdict::Project => {
+                        let Target::Project(slug) = target else {
+                            return None;
+                        };
+                        Edit::Update(task.clone(), crate::api::Field::Project(Some(slug.clone())))
+                    }
+                    Verdict::Side => {
+                        let Target::Side(side) = target else {
+                            return None;
+                        };
+                        Edit::Update(task.clone(), crate::api::Field::Side(side))
+                    }
+                };
+                Some(Ok(edit))
+            })
+            .collect();
+        state.submit(Edit::Selection(jobs), crate::Submitted::None, tx);
+        return;
+    }
     let task = task.clone();
     let mut submitted = crate::Submitted::None;
     let edit = match decision(state, &task, data, target, &today) {
@@ -385,6 +438,32 @@ mod tests {
         );
         free.weight = Some("easy".into());
         assert_eq!(verdict(&data, &free, &agent, ""), Verdict::Assign(Some("claude-robin".into())));
+    }
+
+    #[test]
+    fn selected_drop_keeps_successes_and_undo_restores_them_together() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        let before = mock.snapshot().unwrap();
+        state.model.data = Some(before.clone());
+        state.model.screen = Screen::Alle;
+        state.mock = Some(mock);
+        state.lists.selection.ids = [37, 44, 59].into();
+        let mut tx = Tx::default();
+        land(&mut state, Payload(37), &Target::Today, &mut tx);
+        let after = state.model.data.as_ref().unwrap();
+        assert_eq!(task(after, 37).planned_on, Some(today_date().to_string()));
+        assert_eq!(task(after, 59).planned_on, Some(today_date().to_string()));
+        assert_eq!(task(after, 44).planned_on, task(&before, 44).planned_on);
+        assert!(state.activity.notice.as_ref().unwrap().0.contains("1"));
+        state.undo_last(&mut tx);
+        for id in [37, 44, 59] {
+            assert_eq!(
+                task(state.model.data.as_ref().unwrap(), id).planned_on,
+                task(&before, id).planned_on
+            );
+        }
+        assert!(state.last_undo().is_none());
     }
 
     #[test]

@@ -77,7 +77,7 @@ enum Confirm {
 #[derive(Default)]
 pub struct Projects {
     pub tab: Tab,
-    side: Option<&'static str>,
+    pub(crate) side: Option<&'static str>,
     create: Option<NewProject>,
     pub(crate) undo_move: bool,
     pub(super) moving: Option<super::project_placement::MoveForm>,
@@ -489,6 +489,10 @@ impl State {
         let Some((index, task)) = self.model.tasks().into_iter().enumerate()
             .find(|(_, task)| task.num == num && task_move_target(self, task) == Some(side))
             .map(|(index, task)| (index, task.clone())) else { return };
+        if self.lists.selection.ids.len() > 1 && self.lists.selection.ids.contains(&num) {
+            self.submit(Edit::Update(task, Field::Side(side)), Submitted::None, tx);
+            return;
+        }
         let original = if side == "sales" { "produkt" } else { "sales" };
         self.projects.side = Some(side);
         if focus {
@@ -499,7 +503,7 @@ impl State {
         self.submit(Edit::Update(task, Field::Side(side)), Submitted::ProjectTaskSide(num, original, focus), tx);
     }
 
-    fn active_project_side(&self) -> &'static str {
+    pub(crate) fn active_project_side(&self) -> &'static str {
         self.projects.side.unwrap_or_else(|| {
             if self.model.current_project().and_then(|p| p.focus.as_deref()) == Some("sales") {
                 "sales"

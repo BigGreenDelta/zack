@@ -16,9 +16,15 @@ import {
   type TaskFilter,
   taskId,
 } from "../../tasks/model";
+import { usePanelStep } from "../../tasks/panel-step";
 import { useTasks } from "../../tasks/queries";
 import { RowMenuContext, TaskRowMenu } from "../../tasks/TaskRowMenu";
 import { bindTaskDrag } from "../../tasks/task-drag";
+import {
+  SelectionContext,
+  useListSelection,
+  useTaskSelection,
+} from "../../tasks/useTaskSelection";
 import { AudioPlayer } from "../../tasks/VoiceMemo";
 import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
@@ -52,6 +58,17 @@ function Pinnwand() {
   const [num, select] = useState<number | null>(null);
   const selected = tasks.find((task) => task.num === num) ?? null;
   useTaskKeys(selected);
+  const focus = (id: number) => {
+    select(id);
+    document
+      .querySelector<HTMLElement>(`[data-task="${id}"] [data-row-open]`)
+      ?.focus();
+  };
+  const multi = useTaskSelection(tasks, num, focus);
+  usePanelStep(
+    tasks.map((t) => t.num),
+    { onStep: select },
+  );
   function move(delta: number) {
     const index = selected
       ? tasks.indexOf(selected)
@@ -84,16 +101,23 @@ function Pinnwand() {
           {t("webRoutes.pinboardEmpty")}
         </EmptyState>
       )}
-      <ul className="grid gap-3 sm:grid-cols-2">
-        {tasks.map((task) => (
-          <Card
-            key={task.id}
-            task={task}
-            selected={num === task.num}
-            select={select}
-          />
-        ))}
-      </ul>
+      <SelectionContext.Provider value={multi}>
+        {multi.bar}
+        <div
+          role="listbox"
+          aria-multiselectable="true"
+          className="grid gap-3 sm:grid-cols-2"
+        >
+          {tasks.map((task) => (
+            <Card
+              key={task.id}
+              task={task}
+              selected={num === task.num}
+              select={select}
+            />
+          ))}
+        </div>
+      </SelectionContext.Provider>
     </PageColumn>
   );
 }
@@ -109,6 +133,7 @@ function Card({
 }) {
   const language = useLanguage();
   const t = useT();
+  const multi = useListSelection();
   const human = useMe().kind === "human";
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
   const projects = useProjects();
@@ -118,10 +143,18 @@ function Card({
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   const creator = actors.byHandle.get(task.creator);
   return (
-    <li
+    <div
+      role="option"
+      tabIndex={-1}
+      aria-selected={!!multi?.ids.has(task.num)}
       data-task={task.num}
       ref={(el) =>
-        el && human ? bindTaskDrag(el, task, { touch: false }) : undefined
+        el && human
+          ? bindTaskDrag(el, task, {
+              touch: false,
+              members: multi?.ids.has(task.num) ? multi.selected : undefined,
+            })
+          : undefined
       }
       onFocus={() => select(task.num)}
       onContextMenu={(event) => {
@@ -138,7 +171,9 @@ function Card({
             : "menu",
         );
       }}
-      data-selected={selected || undefined}
+      data-selected={
+        (multi?.ids.size ? multi.ids.has(task.num) : selected) || undefined
+      }
       className="glass-tile data-[selected]:glass-lit select-none relative flex min-w-0 flex-col gap-2.5 rounded-[20px] p-[18px] pt-4"
     >
       {task.priority === "high" && (
@@ -164,6 +199,7 @@ function Card({
         draggable={false}
         data-row-open
         onClick={(e) => {
+          if (multi?.click(e, task.num)) return;
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
           openTask(task.num);
@@ -217,6 +253,6 @@ function Card({
           </Button>
         </div>
       </div>
-    </li>
+    </div>
   );
 }

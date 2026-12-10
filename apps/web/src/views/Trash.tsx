@@ -1,11 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
+import { useShortcut } from "../keyboard/registry";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { type TaskCard, type TaskFilter, timeAgo } from "../tasks/model";
+import { usePanelStep } from "../tasks/panel-step";
+import {
+  SelectionContext,
+  useListSelection,
+  useTaskSelection,
+} from "../tasks/useTaskSelection";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { EmptyState } from "../ui/EmptyState";
@@ -24,6 +31,23 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
   const tasks = [...source].sort((a, b) =>
     (b.trashedAt ?? "").localeCompare(a.trashedAt ?? ""),
   );
+  const [cursor, setCursor] = useState<number | null>(null);
+  const current =
+    tasks.find((task) => task.num === cursor)?.num ?? tasks[0]?.num;
+  const focus = (num: number) => {
+    setCursor(num);
+    document.getElementById(`trash-task-${num}`)?.focus();
+  };
+  const order = tasks.map((task) => task.num);
+  const move = (delta: number) => {
+    const next =
+      current === undefined ? undefined : order[order.indexOf(current) + delta];
+    if (next !== undefined) focus(next);
+  };
+  useShortcut("list.down", () => move(1));
+  useShortcut("list.up", () => move(-1));
+  usePanelStep(order, { onStep: setCursor });
+  const multi = useTaskSelection(tasks, current ?? null, focus, true, "trash");
   if (!tasks.length)
     return (
       <EmptyState hint={t("webViews.trashEmptyHint")}>
@@ -31,11 +55,14 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
       </EmptyState>
     );
   return (
-    <div className="-mx-3.5 flex flex-col gap-0.5">
-      {tasks.map((task) => (
-        <TrashRow key={task.num} task={task} />
-      ))}
-    </div>
+    <SelectionContext.Provider value={multi}>
+      <div className="-mx-3.5 flex flex-col gap-0.5">
+        {tasks.map((task) => (
+          <TrashRow key={task.num} task={task} />
+        ))}
+      </div>
+      {multi.bar}
+    </SelectionContext.Provider>
   );
 }
 
@@ -87,13 +114,16 @@ export function Trash({ defaultOpen = false }: { defaultOpen?: boolean }) {
 function TrashRow({ task }: { task: TaskCard }) {
   const t = useT();
   const language = useLanguage();
+  const multi = useListSelection();
   const projects = useProjects();
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   // Errors are shown as a toast by the action runner.
   const restore = (status: "backlog" | "todo") =>
-    void actions.restore(task, "", status).catch(() => undefined);
+    multi?.ids.has(task.num) && multi.selected.length > 1
+      ? void multi.restore(status)
+      : void actions.restore(task, "", status).catch(() => undefined);
   const buttons = (
     <>
       <Button
@@ -117,7 +147,12 @@ function TrashRow({ task }: { task: TaskCard }) {
   );
 
   return (
-    <div className="rounded-card px-3.5 py-2.5 hover-fine:bg-fill-1">
+    <div
+      className={cx(
+        "rounded-card px-3.5 py-2.5 hover-fine:bg-fill-1",
+        multi?.ids.has(task.num) && "bg-fill-2",
+      )}
+    >
       <div className="flex min-h-10 items-start gap-3 sm:items-center">
         <span className="mt-1 flex size-[18px] shrink-0 items-center justify-center text-text-3 sm:mt-0">
           <IconTrash size={14} />
@@ -125,7 +160,12 @@ function TrashRow({ task }: { task: TaskCard }) {
         <div className="min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => openTask(task.num)}
+            id={`trash-task-${task.num}`}
+            onContextMenu={(event) => multi?.contextMenu(event, task.num)}
+            aria-pressed={multi?.ids.has(task.num)}
+            onClick={(event) => {
+              if (!multi?.click(event, task.num)) openTask(task.num);
+            }}
             className="block w-full text-left outline-none focus-visible:underline"
           >
             <span className="block truncate text-body font-medium text-text-2 max-sm:line-clamp-2 max-sm:whitespace-normal">

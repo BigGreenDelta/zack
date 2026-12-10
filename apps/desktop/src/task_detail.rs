@@ -66,6 +66,7 @@ pub struct Extra {
     pub due: Option<Editor<TextEdit>>,
     /// The date field sets the planned day (`todo.plan`), not the due date.
     pub due_plan: bool,
+    pub plan_targets: Vec<Task>,
     pub link: Option<LinkSearch>,
     pub author: Option<String>,
     pub history: Option<api::Result<Vec<HistoryEvent>>>,

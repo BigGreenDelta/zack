@@ -257,9 +257,13 @@ function ProductTaskSides({
   };
   // Shift+←/→ and the row menu land like a drop: same lock, refusal and cue.
   const dropByKey = useDropByKey();
-  const moveByKey = (task: TaskCard, side: Side) =>
-    dropByKey(task, { kind: "side", side }, (held, op) =>
-      op.op === "side" ? move(held.num, op.side, true) : undefined,
+  const moveByKey = (task: TaskCard, side: Side, members?: TaskCard[]) =>
+    dropByKey(
+      task,
+      { kind: "side", side },
+      (held, op) =>
+        op.op === "side" ? move(held.num, op.side, true) : undefined,
+      members,
     );
   const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
   const moving = tasks.find((task) => task.num === drag.preview?.num);
@@ -405,6 +409,7 @@ function ProductTaskSides({
                 )}
               >
                 <TaskList
+                  selectionKey={side}
                   sections={rows}
                   hideProject
                   keyboard={!loading && active === side}
