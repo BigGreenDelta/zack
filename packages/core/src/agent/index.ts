@@ -13,6 +13,7 @@ export {
   write as authorizedWrite,
 } from "./authorize.ts";
 export {
+  actionFailure,
   actionLabel,
   describeChanges,
   describeOp,

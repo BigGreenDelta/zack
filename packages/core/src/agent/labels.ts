@@ -59,10 +59,36 @@ export function statusLabel(status: string, language: Language) {
   return key ? t(language, key) : status;
 }
 
+/** Button labels Slack stores in German (as main did), each with its task number. */
+const numberedLabels = [
+  "serverSlack.startedLabel",
+  "serverSlack.completedLabel",
+  "serverSlack.acceptedLabel",
+  "serverSlack.suggestionLabel",
+  "serverSlack.extendedLabel",
+] as const;
+const plainLabels = [
+  "serverSlack.read",
+  "serverSlack.choiceSent",
+  "serverSlack.allowOnce",
+  "serverSlack.decline",
+] as const;
+const slot = "\u0000";
+/** The value in `label` where `template` (German, with `slot`) has its slot. */
+function filled(label: string, template: string) {
+  const [head = "", tail = ""] = template.split(slot);
+  return label.length > head.length + tail.length &&
+    label.startsWith(head) &&
+    label.endsWith(tail)
+    ? label.slice(head.length, label.length - tail.length)
+    : undefined;
+}
+
 /**
  * A stored action's label for a card in `language`. A proposal's op and
- * input say what it does, and a suggestion names its task; other labels (an
- * undo, a draft) are kept as stored.
+ * input say what it does; a label stored in German from the catalogue is
+ * worded again, its number or answer kept. Anything else (an undo, a draft,
+ * an answer a person typed) is shown as stored.
  */
 export function actionLabel(
   action: {
@@ -75,11 +101,41 @@ export function actionLabel(
 ) {
   if (action.kind === "propose" || action.kind === "confirm")
     return describeOp(action.op, action.input, language);
-  const num =
-    action.kind === "suggestion" && /\bZ-(\d+)$/.exec(action.label)?.[1];
-  return num
-    ? t(language, "serverSlack.suggestionLabel", { num })
-    : action.label;
+  const { label } = action;
+  for (const key of plainLabels)
+    if (label === t("de", key)) return t(language, key);
+  for (const key of numberedLabels) {
+    const num = filled(label, t("de", key, { num: slot }));
+    if (num) return t(language, key, { num });
+  }
+  const option = filled(
+    label,
+    t("de", "serverSlack.answerLabel", { option: slot }),
+  );
+  if (option === undefined) return label;
+  return t(language, "serverSlack.answerLabel", {
+    option:
+      option === t("de", "serverSlack.actionDone")
+        ? t(language, "serverSlack.actionDone")
+        : option,
+  });
+}
+
+/**
+ * A decided action's failure in `language`. A task that moved on since the
+ * button was shown is worded from its number; other results are kept.
+ */
+export function actionFailure(
+  action: { result: string | null; meta: Record<string, unknown> | null },
+  language: Language,
+) {
+  const num = (action.meta?.expect as { num?: unknown } | undefined)?.num;
+  if (
+    typeof num === "number" &&
+    action.result === t("de", "serverSlack.changedMeanwhile", { num })
+  )
+    return t(language, "serverSlack.changedMeanwhile", { num });
+  return action.result ?? t(language, "serverSlack.outcomeFailed");
 }
 
 export function describeOp(

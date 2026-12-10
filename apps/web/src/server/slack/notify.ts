@@ -27,7 +27,15 @@ import {
 import { formatDate, type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
+import {
+  actBlock,
+  actionRow,
+  context,
+  docUrl,
+  mrkdwnTask,
+  taskUrl,
+  threadHelpBlock,
+} from "./blocks";
 import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime } from "./conversation";
@@ -165,7 +173,7 @@ export async function runNotify(
           yes: t(language, "serverSlack.start"),
           op: "task.status",
           input: { id: task.num, status: "doing" },
-          label: t(language, "serverSlack.startedLabel", { num: task.num }),
+          label: t("de", "serverSlack.startedLabel", { num: task.num }),
           style: "primary",
         },
       ];
@@ -222,10 +230,11 @@ export async function runNotify(
         actorById(runtime, row.targetId),
       ]);
       const language = await languageOf(recipient);
-      const q = renderSshApproval(
+      const shown = renderSshApproval(
         renderRequestCopy(row, language),
         language,
-      ).question;
+      );
+      const q = shown.question;
       recoveryRunId = row.recoveryRunId;
       const deadline = requestDeadline(language, row.deadline);
       lines = [
@@ -274,15 +283,15 @@ export async function runNotify(
         }),
       ];
       threadHint = "slackThread.hint";
-      if (row.approval) {
-        if (!row.approval.payload) return true;
+      if (shown.approval) {
+        if (!shown.approval.payload) return true;
         lines = [
           `${t(language, "serverSlack.approvalHeader", {
             author: escapeSlack(author?.handle ?? "agent"),
           })} · <${config.appUrl}/inbox?r=${row.id}|${t(language, "serverSlack.checkAction")}>`,
         ];
         requestSections = [
-          escapeSlack(row.approval.payload.target).slice(0, 3_000),
+          escapeSlack(shown.approval.payload.target).slice(0, 3_000),
         ];
         threadHint = "slackThread.approval";
       } else if (row.clarify) {
@@ -301,8 +310,8 @@ export async function runNotify(
         threadHint = "slackThread.clarify";
       } else if (row.action) {
         // The reply the request expects; the button shows it in the recipient's words.
-        options = ["Erledigt"]; // i18n-ignore
-        optionText.set("Erledigt", t(language, "serverSlack.actionDone")); // i18n-ignore
+        options = [t("de", "serverSlack.actionDone")];
+        optionText.set(options[0], t(language, "serverSlack.actionDone"));
         threadHint = "slackThread.buttons";
       } else if (row.handoff) {
         requestSections.splice(
@@ -316,10 +325,14 @@ export async function runNotify(
           threadHint = "slackThread.inbox";
         } else if (target?.kind === "agent") {
           handoffDecisions = ["once", "deny"];
-          options = [
-            t(language, "serverSlack.allowOnce"),
-            t(language, "serverSlack.decline"),
-          ];
+          // Stored as main stored them; the buttons word them for the reader.
+          for (const key of [
+            "serverSlack.allowOnce",
+            "serverSlack.decline",
+          ] as const) {
+            options.push(t("de", key));
+            optionText.set(t("de", key), t(language, key));
+          }
           threadHint = "slackThread.buttons";
         } else options = q.options;
       } else {
@@ -417,7 +430,7 @@ export async function runNotify(
               no: t(language, "serverSlack.sendBack"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: t(language, "serverSlack.completedLabel", { num: id }),
+              label: t("de", "serverSlack.completedLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -434,7 +447,7 @@ export async function runNotify(
               no: t(language, "serverSlack.discard"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: t(language, "serverSlack.acceptedLabel", { num: id }),
+              label: t("de", "serverSlack.acceptedLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -483,7 +496,7 @@ export async function runNotify(
               no: t(language, "serverSlack.discard"),
               declineOp: "suggestion.dismiss",
               declineInput: { id: comment.id },
-              label: t(language, "serverSlack.suggestionLabel", { num: id }),
+              label: t("de", "serverSlack.suggestionLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -505,7 +518,7 @@ export async function runNotify(
               no: t(language, "serverSlack.throwAway"),
               declineOp: "task.status",
               declineInput: { id, status: "trash" },
-              label: t(language, "serverSlack.extendedLabel", { num: id }),
+              label: t("de", "serverSlack.extendedLabel", { num: id }),
             },
           ];
           break;
@@ -527,7 +540,7 @@ export async function runNotify(
               yes: t(language, "serverSlack.read"),
               op: "inbox.clear",
               input: { id: item.id, action: "slack" },
-              label: t(language, "serverSlack.read"),
+              label: t("de", "serverSlack.read"),
             },
           ];
           break;
@@ -574,7 +587,7 @@ export async function runNotify(
         actorId: recipient.id,
         op: requestId ? "request.answer" : "task.answer",
         input: { id: requestId ?? task?.num },
-        label: t(language, "serverSlack.choiceSent"),
+        label: t("de", "serverSlack.choiceSent"),
         meta: { ...meta, group, options: multiple },
       });
       actions.push(action.id);
@@ -597,9 +610,7 @@ export async function runNotify(
                 : { id: task?.num, answer: option },
             label: handoffDecisions.length
               ? option
-              : t(language, "serverSlack.answerLabel", {
-                  option: optionText.get(option) ?? option,
-                }),
+              : t("de", "serverSlack.answerLabel", { option }),
             meta: { ...meta, group },
           })
         ).id,
@@ -627,6 +638,7 @@ export async function runNotify(
       ...actionRow(
         ids[0],
         lines.join("\n"),
+        language,
         button.yes,
         button.no,
         button.style,
@@ -646,12 +658,12 @@ export async function runNotify(
     if (threadHint)
       blocks.push({
         ...context(t(language, threadHint)),
-        block_id: "zack:thread-help",
+        block_id: threadHelpBlock(language),
       });
     if (multiple)
       blocks.push({
         type: "actions",
-        block_id: `act:${state.group}`,
+        block_id: actBlock(`${state.group}`, language),
         elements: [
           {
             type: "checkboxes",
@@ -675,7 +687,7 @@ export async function runNotify(
     if (options.length)
       blocks.push({
         type: "actions",
-        block_id: `act:${state.group}`,
+        block_id: actBlock(`${state.group}`, language),
         elements: options.map((option, index) => ({
           type: "button",
           text: { type: "plain_text", text: optionLabel(option, index) },

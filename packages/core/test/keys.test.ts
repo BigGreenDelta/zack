@@ -139,15 +139,34 @@ it("withdraws a replaced public key until a workspace owner verifies the new fin
   await expect(b("key.ssh-register", { publicKey: first })).rejects.toThrow(
     "person",
   );
+  // The owner's push names the key in the owner's language.
+  const pushed = async () => {
+    await Promise.all(jobs);
+    return pushes.filter((payload) =>
+      payload.includes(`SSH @${member.handle}`),
+    );
+  };
+  const before = (await pushed()).length;
   const pending = await m("key.ssh-register", {
     publicKey: `${first} ignored comment`,
   });
+  expect((await pushed()).slice(before)).toEqual([
+    expect.stringContaining(`"body":"Schlüssel: SSH @${member.handle}"`),
+  ]);
   expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([]);
   await a("request.answer", { id: pending.requestId, verdict: "yes" });
   expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([
     first,
   ]);
-  await m("key.ssh-register", { publicKey: second });
+  await a("language.set", { language: "en" });
+  try {
+    await m("key.ssh-register", { publicKey: second });
+    expect((await pushed()).at(-1)).toContain(
+      `"body":"Key: SSH @${member.handle}"`,
+    );
+  } finally {
+    await a("language.set", { language: null });
+  }
   expect(await b("key.ssh-confirmed", { person: member.handle })).toEqual([]);
 });
 

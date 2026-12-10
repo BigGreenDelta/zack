@@ -6,7 +6,6 @@ import type { Db } from "../db/index.ts";
 import { referenceArea } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
-import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { recordId, slug, stamp } from "./fields.ts";
 
@@ -209,10 +208,7 @@ export async function protectPortfolioText(
     base: Object.fromEntries(
       [...changed, "textBy"].map((key) => [key, row[key]]),
     ),
-    preview: portfolioChangePreview(
-      patch,
-      await resolvedWorkspaceLanguage(ctx.db),
-    ),
+    preview: portfolioChangePreview(patch, "de"),
   });
 }
 

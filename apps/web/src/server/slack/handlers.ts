@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
-import { isLanguage, type Language, t } from "@zack/i18n";
+import { isLanguage, t } from "@zack/i18n";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import {
@@ -18,12 +18,7 @@ import {
   slackProblem,
   slackReceipt,
 } from "./health";
-import {
-  createUserLookup,
-  languageOfSlackUser,
-  slackLanguage,
-  unmappedHint,
-} from "./identity";
+import { createUserLookup, slackLanguage, unmappedHint } from "./identity";
 import { slackBodyVerifier } from "./signature";
 import { notificationThread } from "./thread-replies";
 import { runSlackJobs } from "./worker";
@@ -626,26 +621,6 @@ function interactionPlan(
   return skip("unsupported_interaction", typeof body.type !== "string");
 }
 
-/**
- * The hint for a bare `/zack` goes out within Slack's acknowledgement window:
- * the person's language when the mapping answers quickly, else the German it
- * always had.
- */
-async function commandLanguage(user: string): Promise<Language> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<Language>((resolve) => {
-    timer = setTimeout(() => resolve("de"), 300);
-  });
-  try {
-    return await Promise.race([
-      getRuntime().then((runtime) => languageOfSlackUser(runtime.db, user)),
-      late,
-    ]).catch(() => "de" as const);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function receiveSlack(
   request: Request,
   mode: "events" | "commands" | "interactions",
@@ -747,14 +722,9 @@ export async function receiveSlack(
     !/^[\w.]{1,255}$/u.test(trigger)
   )
     return settlePlan(skip("command_fields"));
-  const command = form?.get("text")?.trim();
-  if (!command)
-    return settlePlan(
-      Response.json({
-        response_type: "ephemeral",
-        text: t(await commandLanguage(user), "serverSlack.commandHint"),
-      }),
-    );
+  // A bare `/zack` is answered with the hint from the queue, in the person's
+  // language: nothing is looked up before Slack gets its acknowledgement.
+  const command = form?.get("text")?.trim() ?? "";
   return settlePlan({
     id: `${team}:command:${trigger}`,
     payload: {

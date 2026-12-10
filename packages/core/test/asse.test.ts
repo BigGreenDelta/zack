@@ -640,3 +640,43 @@ it("includes idea nodes and connects to them from the idea pipeline", async () =
   );
   expect(graph.edges).toEqual([edge]);
 });
+
+it("stores proposal previews in German as main did, whatever the workspace reads", async () => {
+  const ctx = context();
+  await callOp(ctx, "language.set", { language: "en", workspace: true });
+  try {
+    const product = (await invokeOp(ctx, "asset.create", {
+      kind: "produkt",
+      title: "Brücke",
+    })) as { id: string };
+    const asset = (await invokeOp(context(agent), "asset.update", {
+      id: product.id,
+      title: "Brücke Plus",
+    })) as { suggestionId: string };
+    const project = await callOp(ctx, "project.create", {
+      slug: "vorschauprobe",
+      name: "Vorschauprobe",
+      tier: "firma",
+    });
+    const routine = await callOp(ctx, "routine.create", {
+      title: "Ablage leeren",
+      project: project.slug,
+      assignee: agent.handle,
+      time: "09:00",
+    });
+    const proposal = (await callOp(context(agent), "routine.update", {
+      id: routine.id,
+      title: "Ablage prüfen",
+    })) as { suggestionId: string };
+    const stored = async (id: string) =>
+      (
+        await database.db.query.portfolioSuggestion.findFirst({
+          where: (row, { eq }) => eq(row.id, id),
+        })
+      )?.preview;
+    expect(await stored(asset.suggestionId)).toBe("Titel: Brücke Plus");
+    expect(await stored(proposal.suggestionId)).toBe("Titel: Ablage prüfen");
+  } finally {
+    await callOp(ctx, "language.set", { language: "de", workspace: true });
+  }
+});

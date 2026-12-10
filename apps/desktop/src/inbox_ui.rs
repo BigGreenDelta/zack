@@ -612,7 +612,7 @@ impl State {
         let title = item
             .request
             .as_ref()
-            .map(|r| r.question.question.clone())
+            .map(|r| r.question_text(crate::i18n::lang()).into_owned())
             .filter(|q| !q.is_empty())
             .or_else(|| item.task.as_ref().map(|t| t.title.clone()))
             .unwrap_or_else(|| messages::desktop_requests_request().into());

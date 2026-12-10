@@ -1,6 +1,6 @@
 import type { Language } from "@zack/core";
 import type { AgentCard } from "@zack/core/agent";
-import { t } from "@zack/i18n";
+import { isLanguage, t } from "@zack/i18n";
 import type { Block } from "./client";
 import { escapeSlack } from "./client";
 import type { SlackConfig } from "./config";
@@ -61,6 +61,7 @@ const button = (
 export function actionRow(
   id: string,
   text: string,
+  language: Language,
   yes: string,
   no?: string,
   style?: "primary" | "danger",
@@ -71,15 +72,30 @@ export function actionRow(
       block_id: `txt:${id}`,
       text: { type: "mrkdwn", text },
     },
-    {
-      type: "actions",
-      block_id: `act:${id}`,
-      elements: [
-        button(yes, "zack:yes", id, style),
-        ...(no ? [button(no, "zack:no", id)] : []),
-      ],
-    },
+    buttonsRow(id, language, yes, no, style),
   ];
+}
+
+/**
+ * A card's language rides on its block ids from the moment it is posted
+ * (`act:<id>:<language>`, `zack:thread-help:<language>`), and everything
+ * written onto the card later uses it. Cards posted before carry none: they
+ * were all German.
+ */
+export const actBlock = (id: string, language: Language) =>
+  `act:${id}:${language}`;
+export const threadHelpBlock = (language: Language) =>
+  `zack:thread-help:${language}`;
+export const isThreadHelp = (block: Block) =>
+  String(block.block_id ?? "").startsWith("zack:thread-help");
+export function cardLanguage(blocks: Block[] | undefined): Language {
+  for (const block of blocks ?? []) {
+    const id = String(block.block_id ?? "");
+    const language = id.slice(id.lastIndexOf(":") + 1);
+    if ((id.startsWith("act:") || isThreadHelp(block)) && isLanguage(language))
+      return language;
+  }
+  return "de";
 }
 
 type Inline =
@@ -109,13 +125,14 @@ function literal(id: string, line: Inline[], detail?: string): Block {
 }
 function buttonsRow(
   id: string,
+  language: Language,
   yes: string,
   no?: string,
   style?: "primary" | "danger",
 ): Block {
   return {
     type: "actions",
-    block_id: `act:${id}`,
+    block_id: actBlock(id, language),
     elements: [
       button(yes, "zack:yes", id, style),
       ...(no ? [button(no, "zack:no", id)] : []),
@@ -168,12 +185,12 @@ function reviewRow(
 ): Block[] {
   const shown = detailed(label, card);
   if (!card.large && !card.full && !shown.cut)
-    return [shown.block, buttonsRow(card.action, yes, no, style)];
+    return [shown.block, buttonsRow(card.action, language, yes, no, style)];
   return [
     shown.block,
     {
       type: "actions",
-      block_id: `act:${card.action}`,
+      block_id: actBlock(card.action, language),
       elements: [
         card.large
           ? {
@@ -225,6 +242,7 @@ export function cardBlocks(
         ]),
         buttonsRow(
           card.action,
+          language,
           t(language, "serverSlack.accept"),
           t(language, "serverSlack.discard"),
           "primary",
@@ -233,7 +251,7 @@ export function cardBlocks(
     else if (card.mode === "undo")
       blocks.push(
         literal(card.action, [{ type: "text", text: `✓ ${card.label}` }]),
-        buttonsRow(card.action, t(language, "serverSlack.undo")),
+        buttonsRow(card.action, language, t(language, "serverSlack.undo")),
       );
     else if (card.mode === "confirm")
       blocks.push(

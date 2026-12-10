@@ -1058,7 +1058,7 @@ pub fn linked(state: &State) -> Option<El> {
         None => card = card.child(label(m::inbox_link_loading(), BODY, text_2())),
         Some(Err(error)) => card = card.child(label(error.one_line(), BODY, text_2()).wrap()),
         Some(Ok(request)) => {
-            card = card.child(label(&request.question.question, TITLE, text_1()).wrap());
+            card = card.child(label(request.question_text(crate::i18n::lang()), TITLE, text_1()).wrap());
             if let Some(status) = requests::settled_status(request) {
                 card = card.child(label(status, BODY, strom()).wrap());
             }

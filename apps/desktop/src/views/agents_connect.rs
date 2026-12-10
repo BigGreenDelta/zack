@@ -671,19 +671,16 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
             let mut chips = super::agents::wrap_row();
             for item in items {
                 let remove = item.clone();
-                chips = chips.child(ghost(&format!("capability-{item}"), &format!("{item} ×"), None, move |s, _| {
+                let caption = capability_caption(item, crate::i18n::lang());
+                chips = chips.child(ghost(&format!("capability-{item}"), &format!("{caption} ×"), None, move |s, _| {
                     if let Some((_, items, _)) = &mut s.agents.connect.capabilities {
                         items.retain(|other| *other != remove);
                     }
                 }));
             }
-            for (id, caption) in SUGGESTED_CAPABILITIES {
-                let item = caption(state.workspace_language());
-                if items.iter().any(|other| other == item) {
-                    continue;
-                }
-                let add = item.to_owned();
-                chips = chips.child(ghost(&format!("suggest-{id}"), &format!("+ {item}"), None, move |s, _| {
+            for (id, caption) in open_suggestions(items, crate::i18n::lang()) {
+                let add = id.to_owned();
+                chips = chips.child(ghost(&format!("suggest-{id}"), &format!("+ {caption}"), None, move |s, _| {
                     if let Some((_, items, _)) = &mut s.agents.connect.capabilities {
                         if items.len() < CAPABILITY_ITEMS {
                             items.push(add.clone());
@@ -717,7 +714,7 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
         chips = chips.child(label(messages::desktop_agents_connect_no_capabilities(), META, text_3()));
     }
     for item in &conn.capabilities {
-        chips = chips.child(chip(label(item, META, text_1())));
+        chips = chips.child(chip(label(capability_caption(item, crate::i18n::lang()), META, text_1())));
     }
     if editable {
         let (id, items) = (conn.id.clone(), conn.capabilities.clone());

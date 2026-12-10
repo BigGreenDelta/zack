@@ -359,9 +359,7 @@ export async function decideAction(
           .update(s.agentAction)
           .set({
             status: "failed",
-            result: t(language, "serverSlack.changedMeanwhile", {
-              num: expect.num,
-            }),
+            result: `Z-${expect.num} hat sich inzwischen geändert. Bitte in Zack ansehen.`,
           })
           .where(eq(s.agentAction.id, id))
           .returning();
