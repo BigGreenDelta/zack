@@ -1283,7 +1283,7 @@ function ComposerForm({
     >
       <span
         aria-hidden="true"
-        className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
+        className="mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-contrast/30 sm:hidden"
       />
       <div className="min-h-0 max-sm:overflow-y-auto max-sm:overscroll-contain">
         {restoredBanner && (

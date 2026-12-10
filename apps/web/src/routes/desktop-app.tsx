@@ -218,7 +218,7 @@ function Downloads() {
       {/* Chrome needs darkness around it: a soft shade behind icon and sheet. */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(64%_70%_at_50%_44%,rgb(3_4_12/0.7),transparent_76%)]"
+        className="pointer-events-none absolute inset-0 [background:var(--vignette-wide)]"
       />
       <Link
         to="/"
@@ -353,7 +353,7 @@ function Downloads() {
                     <li key={platform}>
                       <a
                         href={url}
-                        className="glass-tile press flex items-center gap-3 rounded-[18px] py-3.5 pr-4 pl-[18px] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(40_46_78/0.5)] focus-visible:outline-solid"
+                        className="glass-tile press flex items-center gap-3 rounded-[18px] py-3.5 pr-4 pl-[18px] outline-none transition-[background-color] duration-150 hover-fine:bg-control focus-visible:outline-solid"
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block text-title font-semibold">

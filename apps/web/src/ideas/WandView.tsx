@@ -295,7 +295,7 @@ export function WandView({
                   params={{ ref: ideaId(item.num) }}
                   className="flex min-w-0 flex-1 flex-col gap-1.5 outline-none focus-visible:outline-solid"
                 >
-                  <h3 className="line-clamp-2 text-title font-semibold break-words text-text group-hover:text-white">
+                  <h3 className="line-clamp-2 text-title font-semibold break-words text-text group-hover:text-contrast">
                     {item.title}
                   </h3>
                   {item.summary && (
@@ -333,7 +333,7 @@ export function WandView({
                     <span
                       className={
                         item.overdueExperiments > 0
-                          ? "font-medium text-[#ffb7a3]"
+                          ? "font-medium text-glut-ink"
                           : "text-strom"
                       }
                     >

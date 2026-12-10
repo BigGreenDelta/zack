@@ -112,7 +112,7 @@ export function ConnectionSnippets() {
                       href={setupPath}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-text underline decoration-white/35 underline-offset-2 hover-fine:decoration-text"
+                      className="text-text underline decoration-contrast/35 underline-offset-2 hover-fine:decoration-text"
                     >
                       {setupPath}
                     </a>,
@@ -183,7 +183,7 @@ export function RecentAgentWork() {
       <Link
         to="/verlauf"
         search={{ agents: true }}
-        className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:outline-solid"
+        className="mt-2 self-start rounded-control text-meta text-text-2 underline decoration-contrast/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:outline-solid"
       >
         {t("webAgents.allHistory")}
       </Link>

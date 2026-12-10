@@ -61,7 +61,7 @@ const TaskNodeView = memo(function TaskNodeView({
       className={cx(
         "group relative rounded-[14px] bg-[linear-gradient(180deg,#1c2242,#12162c)] px-3 py-2.5 transition-[box-shadow,filter] duration-150 hover-fine:brightness-110",
         draft
-          ? "border border-dashed border-white/35"
+          ? "border border-dashed border-contrast/35"
           : "shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07),0_12px_26px_-14px_rgb(0_0_10/0.9)]",
         selected &&
           "shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_1.5px_var(--color-strom),0_0_24px_rgb(111_157_255/0.35)]",
@@ -159,7 +159,7 @@ function LinkEdgeView({
         >
           <span
             className={cx(
-              "rounded-full border bg-[#0e1226] px-2 py-px text-[11px] leading-4 font-medium",
+              "rounded-full border bg-deep px-2 py-px text-[11px] leading-4 font-medium",
               blocks
                 ? "border-bernstein/45 text-bernstein"
                 : "border-line-strong text-text-2",
@@ -198,7 +198,7 @@ function ZoomButtons() {
         size="sm"
         square
         aria-label={t("webGraph.vergroessern")}
-        className="bg-[#1a2040]"
+        className="bg-raised"
         icon={<IconPlus size={14} />}
         onClick={() => void flow.zoomIn({ duration: 160 })}
       />
@@ -207,7 +207,7 @@ function ZoomButtons() {
         size="sm"
         square
         aria-label={t("webGraph.verkleinern")}
-        className="bg-[#1a2040]"
+        className="bg-raised"
         icon={
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
             <path

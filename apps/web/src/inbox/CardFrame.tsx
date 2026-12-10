@@ -193,7 +193,7 @@ export function CardFrame({
         ) : (
           <>
             {card.body && (
-              <p className="text-[16.5px] leading-6 whitespace-pre-line break-words text-white/90">
+              <p className="text-[16.5px] leading-6 whitespace-pre-line break-words text-contrast/90">
                 {card.body}
               </p>
             )}
@@ -207,7 +207,7 @@ export function CardFrame({
           <p
             className={cx(
               "min-w-0 flex-1 text-[15.5px] leading-[22px] font-medium",
-              card.askTone === "danger" ? "text-[#ffb7a3]" : "text-text",
+              card.askTone === "danger" ? "text-glut-ink" : "text-text",
               !card.ask && "invisible",
             )}
           >
@@ -346,9 +346,9 @@ function SourceRibbon({ source, label }: { source: Source; label: string }) {
         source === "person" &&
           "bg-silber/90 text-[#0b0e1a] shadow-[inset_0_1px_0_rgb(255_255_255/0.6)]",
         source === "own" &&
-          "bg-strom/25 text-[#cfdfff] shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
+          "bg-strom/25 text-strom-ink shadow-[inset_0_0_0_1px_rgb(111_157_255/0.55)]",
         source === "other" &&
-          "text-[#cfdfff] shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)] [background-image:repeating-linear-gradient(135deg,rgb(111_157_255/0.16)_0_6px,transparent_6px_12px)]",
+          "text-strom-ink shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)] [background-image:repeating-linear-gradient(135deg,rgb(111_157_255/0.16)_0_6px,transparent_6px_12px)]",
         source === "system" && "bg-fill-2 text-text-2",
       )}
     >
@@ -368,7 +368,7 @@ const optionTone = {
     kbdOnChrome,
   ),
   danger:
-    "bg-glut/15 text-[#ffd2c6] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/25",
+    "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/25",
 };
 
 function OptionRow({
@@ -505,7 +505,7 @@ function ReplyRow({
               )
                 event.stopPropagation();
             }}
-            className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-[rgb(0_0_12/0.42)] focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
+            className="well h-12 w-full min-w-0 rounded-[15px] pr-12 pl-4 text-base text-text outline-none transition-[box-shadow,background-color] duration-150 ease-out placeholder:text-text-3 focus:bg-well-focus focus:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(111_157_255/0.22)]"
           />
           {first && (
             <Kbd

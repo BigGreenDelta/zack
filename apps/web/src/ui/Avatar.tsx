@@ -51,14 +51,14 @@ export function Avatar({
       aria-label={label}
       title={agent ? t("webUi.agentTitle", { name: actor.name }) : actor.name}
       className={cx(
-        "relative inline-flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] text-white select-none",
+        "relative inline-flex shrink-0 items-center justify-center font-semibold tracking-[0.02em] select-none",
         sizes[size],
         agent
-          ? "schimmer-ring rounded-[32%] bg-[#0c0e1a]"
-          : "rounded-full bg-[radial-gradient(circle_at_30%_22%,color-mix(in_oklab,var(--c)_70%,#fff),var(--c)_55%,color-mix(in_oklab,var(--c)_70%,#000))]",
+          ? "schimmer-ring rounded-[32%] bg-deep text-contrast"
+          : "rounded-full text-white bg-[radial-gradient(circle_at_30%_22%,color-mix(in_oklab,var(--c)_70%,#fff),var(--c)_55%,color-mix(in_oklab,var(--c)_70%,#000))]",
         !agent &&
           (me
-            ? "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1.5px_#0a0c16,0_0_0_3px_#dfe7f7]"
+            ? "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1.5px_var(--color-bg),0_0_0_3px_var(--color-silber)]"
             : "shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_0_0_1px_rgb(0_0_10/0.3)]"),
         className,
       )}

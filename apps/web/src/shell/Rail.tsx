@@ -60,7 +60,7 @@ export function toggleRail() {
 
 /** A destination. The current one is a lit strip of glass. */
 const itemClass =
-  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-white/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-white data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
+  "group/item relative flex h-8 shrink-0 items-center short:h-7 gap-[11px] rounded-[10px] px-2.5 text-[14.5px] font-medium text-contrast/90 outline-none transition-[background-color] duration-150 ease-out hover-fine:bg-fill-2 active:bg-fill-1 focus-visible:outline-solid data-[status=active]:text-contrast data-[status=active]:glass-lit rail-collapsed:w-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede";
 
 /** Destinations a task can be dropped on: the same as P, B and the pinboard. */
 const taskDrops: Partial<Record<NavItem["to"], TaskDrop>> = {
@@ -142,7 +142,7 @@ function ProjectLink({
         itemClass,
         dropClass[drop.phase],
         parent
-          ? "h-7 gap-2.5 pl-[30px] text-[14px] font-normal text-white/80"
+          ? "h-7 gap-2.5 pl-[30px] text-[14px] font-normal text-contrast/80"
           : "h-[30px] gap-3 pl-3.5",
       )}
       title={focus ? `Fokus: ${focus}` : undefined}
@@ -216,7 +216,7 @@ function ProjectTree({ inDrawer }: { inDrawer: boolean }) {
                 data-tier-toggle={tier}
                 aria-expanded={open}
                 onClick={() => toggle(tier)}
-                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-[rgb(230_236_255/0.62)] outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
+                className="flex h-6 w-full items-center gap-1 rounded-[8px] short:h-5 px-2.5 text-left text-[12px] font-medium text-text-3 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-9"
               >
                 <IconChevron
                   size={11}
@@ -342,12 +342,12 @@ function RailNewTask() {
         data-sound="press"
         onClick={newTask}
         aria-label={t("shell.newTask")}
-        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
+        className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-control pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-control-hover focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
       >
         <span className="chrome-orb grid size-9 shrink-0 place-items-center rounded-full transition-[filter] duration-150 group-hover:brightness-[1.08]">
           <IconPlus size={17} strokeWidth={1.8} />
         </span>
-        <span className="flex-1 truncate text-[14.5px] font-medium text-white/90 rail-collapsed:sr-only">
+        <span className="flex-1 truncate text-[14.5px] font-medium text-contrast/90 rail-collapsed:sr-only">
           {t("shell.newTask")}
         </span>
         <Kbd shortcut="newTask" className="rail-collapsed:hidden" />
@@ -472,7 +472,7 @@ export function Rail({
         type="button"
         onClick={() => setPaletteOpen(true)}
         aria-label={t("shell.searchAndCommands")}
-        className="well mb-3 flex h-[34px] short:mb-2 short:h-8 w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-[rgb(0_0_12/0.42)] hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
+        className="well mb-3 flex h-[34px] short:mb-2 short:h-8 w-full shrink-0 items-center gap-2.5 rounded-[11px] pr-2 pl-2.5 text-left text-[14.5px] text-text-2 outline-none transition-[background-color,color] duration-150 hover-fine:bg-well-focus hover-fine:text-text focus-visible:outline-solid rail-collapsed:size-10 rail-collapsed:justify-center rail-collapsed:px-0 pointer-coarse:h-11 pointer-coarse:text-lede"
       >
         <IconSearch size={17} className="shrink-0" />
         <span className="flex-1 rail-collapsed:sr-only">
@@ -506,7 +506,7 @@ export function Rail({
             )}
           >
             {group.label && (
-              <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-[rgb(230_236_255/0.62)] short:sr-only rail-collapsed:sr-only">
+              <h2 className="mx-2.5 mb-1 shrink-0 text-eyebrow font-medium text-text-3 short:sr-only rail-collapsed:sr-only">
                 {t(group.label)}
               </h2>
             )}

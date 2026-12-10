@@ -149,7 +149,7 @@ export function History({
                 className={
                   current
                     ? "size-2.5 shrink-0 rounded-full bg-strom shadow-[0_0_10px_rgb(111_157_255/0.8)]"
-                    : "size-2.5 shrink-0 rounded-full border border-white/35"
+                    : "size-2.5 shrink-0 rounded-full border border-contrast/35"
                 }
               />
               <span className="min-w-0 flex-1">

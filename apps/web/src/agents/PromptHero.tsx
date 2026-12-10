@@ -92,7 +92,7 @@ export function PromptHero() {
         {t("agentsConnect.codeQuestion")}{" "}
         <Link
           to="/verbinden"
-          className="-my-3 inline-block rounded-control px-1 py-3 font-medium text-text underline decoration-white/35 underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-strom hover-fine:decoration-white/70"
+          className="-my-3 inline-block rounded-control px-1 py-3 font-medium text-text underline decoration-contrast/35 underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-strom hover-fine:decoration-contrast/70"
         >
           {t("agentsConnect.enterCode")}
         </Link>

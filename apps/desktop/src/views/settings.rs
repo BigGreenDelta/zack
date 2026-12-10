@@ -429,7 +429,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label(messages::settings_sounds(), EYEBROW, text_2()))
+                .child(label(messages::settings_this_device(), EYEBROW, text_2()))
                 .child(toggle_raw(
                     "ui-sounds",
                     messages::sounds_interface(),

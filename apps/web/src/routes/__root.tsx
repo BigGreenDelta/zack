@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import { LanguageProvider } from "../i18n";
 import { requestLanguage } from "../i18n/request";
 import { useKeyboardRoot } from "../keyboard/registry";
+import { lookScript } from "../settings/look";
 import { bindUiSound } from "../settings/sound";
 import styles from "../styles.css?url";
 import { Toaster } from "../ui/Toast";
@@ -90,6 +91,8 @@ function Root() {
     <html lang={language} suppressHydrationWarning>
       <head>
         <HeadContent />
+        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
+        <script dangerouslySetInnerHTML={{ __html: lookScript }} />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}
         <script dangerouslySetInnerHTML={{ __html: railScript }} />
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline script, no user input */}

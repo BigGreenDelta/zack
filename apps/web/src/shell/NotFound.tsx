@@ -8,7 +8,7 @@ import { ApiError, errorText } from "../lib/api";
 import { EmptyState } from "../ui/EmptyState";
 
 const linkClass =
-  "rounded-control text-meta text-text-2 underline decoration-white/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:outline-solid";
+  "rounded-control text-meta text-text-2 underline decoration-contrast/25 underline-offset-2 outline-none hover-fine:decoration-text-2 focus-visible:outline-solid";
 
 /** An unknown address inside the app, in the shell. */
 export function NotFoundPage() {

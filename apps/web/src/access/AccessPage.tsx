@@ -13,7 +13,7 @@ export function AccessPage({
     <main className="relative grid min-h-dvh place-items-center overflow-hidden px-4 pt-[calc(var(--safe-top)+24px)] pb-[calc(var(--safe-bottom)+24px)]">
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_60%_at_50%_42%,rgb(3_4_12/0.62),transparent_72%)]"
+        className="pointer-events-none absolute inset-0 [background:var(--vignette)]"
       />
       <div className="relative flex w-full max-w-[420px] flex-col items-center">
         <Wordmark

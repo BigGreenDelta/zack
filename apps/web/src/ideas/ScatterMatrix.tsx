@@ -29,14 +29,14 @@ export type MatrixQuadrant = {
 
 const toneDot: Record<MatrixPoint["tone"], string> = {
   minze:
-    "bg-[#0d2824]/90 text-minze shadow-[inset_0_0_0_1.5px_var(--color-minze),0_4px_16px_rgb(98_230_180/0.25)]",
+    "bg-minze/15/90 text-minze shadow-[inset_0_0_0_1.5px_var(--color-minze),0_4px_16px_rgb(98_230_180/0.25)]",
   strom:
-    "bg-[#101c38]/90 text-[#c8dcff] shadow-[inset_0_0_0_1.5px_var(--color-strom),0_4px_16px_rgb(111_157_255/0.28)]",
+    "bg-strom/15/90 text-strom-ink shadow-[inset_0_0_0_1.5px_var(--color-strom),0_4px_16px_rgb(111_157_255/0.28)]",
   bernstein:
-    "bg-[#292011]/90 text-bernstein shadow-[inset_0_0_0_1.5px_var(--color-bernstein),0_4px_14px_rgb(255_196_90/0.22)]",
-  glut: "bg-[#2d1514]/90 text-[#ffd2c6] shadow-[inset_0_0_0_1.5px_var(--color-glut),0_4px_18px_rgb(255_111_74/0.32)]",
+    "bg-bernstein/15/90 text-bernstein shadow-[inset_0_0_0_1.5px_var(--color-bernstein),0_4px_14px_rgb(255_196_90/0.22)]",
+  glut: "bg-glut/15/90 text-glut-ink-soft shadow-[inset_0_0_0_1.5px_var(--color-glut),0_4px_18px_rgb(255_111_74/0.32)]",
   neutral:
-    "bg-[#15192b]/90 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
+    "bg-raised/90 text-text-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
 };
 
 /**

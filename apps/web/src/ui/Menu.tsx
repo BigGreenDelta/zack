@@ -70,7 +70,7 @@ export function Menu({
                   onClick={item.onSelect}
                   className={cx(
                     menuItem,
-                    item.tone === "danger" ? "text-[#ffb7a3]" : "text-text",
+                    item.tone === "danger" ? "text-glut-ink" : "text-text",
                   )}
                 >
                   {item.icon && (

@@ -64,7 +64,7 @@ export function WaitingKeys() {
       {cards.map(({ id, card }) => (
         <div
           key={card.key}
-          className="rim relative overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)]"
+          className="rim relative overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)]"
         >
           <CardFrame
             card={card}

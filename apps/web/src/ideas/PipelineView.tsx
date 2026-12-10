@@ -298,7 +298,7 @@ function PipelineColumnBox({
         "flex min-h-[58vh] flex-col rounded-[20px] p-1.5 transition-[background-color,box-shadow] duration-150",
         over
           ? "bg-strom/12 shadow-[inset_0_0_0_1.5px_rgb(111_157_255/0.55)]"
-          : "bg-[rgb(8_10_24/0.28)] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.04)]",
+          : "bg-lane shadow-[inset_0_0_0_1px_rgb(255_255_255/0.04)]",
       )}
     >
       <h2 className="flex items-center gap-2 px-2.5 pt-2.5 pb-3 text-meta font-semibold text-text">
@@ -306,7 +306,7 @@ function PipelineColumnBox({
           className={cx(
             "size-2 rounded-full",
             column === "funke"
-              ? "bg-white/40"
+              ? "bg-contrast/40"
               : column === "auswahl"
                 ? "bg-strom"
                 : column === "validierung"
@@ -449,7 +449,7 @@ const PipelineCard = memo(function PipelineCard({
         {item.runningExperiments > 0 && (
           <span
             className={
-              item.overdueExperiments > 0 ? "text-[#ffb7a3]" : "text-strom"
+              item.overdueExperiments > 0 ? "text-glut-ink" : "text-strom"
             }
           >
             {t("webIdeas.exp", { runningExperiments: item.runningExperiments })}

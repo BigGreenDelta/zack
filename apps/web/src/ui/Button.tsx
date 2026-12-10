@@ -19,11 +19,11 @@ const variants: Record<Variant, string> = {
   primary:
     "chrome-face font-semibold hover-fine:brightness-[1.06] hover-fine:saturate-[1.1] active:brightness-[0.92]",
   secondary:
-    "bg-[rgb(40_46_78/0.55)] font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-[rgb(58_66_104/0.62)] active:bg-[rgb(30_35_62/0.6)]",
+    "bg-control font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.16)] hover-fine:bg-control-hover active:bg-control-active",
   ghost:
     "font-medium text-text-2 hover-fine:bg-fill-2 hover-fine:text-text active:bg-fill-1",
   danger:
-    "bg-glut/15 font-semibold text-[#ffd2c6] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/20",
+    "bg-glut/15 font-semibold text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.42)] hover-fine:bg-glut/25 active:bg-glut/20",
 };
 
 const sizes: Record<Size, string> = {
@@ -121,7 +121,7 @@ export function Orb({
       className={cx(
         "relative inline-grid shrink-0 place-items-center rounded-full transition-[transform,filter,background-color] duration-150 ease-out select-none active:scale-[0.93] disabled:pointer-events-none disabled:opacity-45 disabled:saturate-50",
         glass
-          ? "bg-[rgb(40_46_78/0.55)] text-text shadow-[inset_0_0_0_1px_var(--color-line-strong),inset_0_1px_0_rgb(255_255_255/0.18)] hover-fine:bg-[rgb(58_66_104/0.62)]"
+          ? "bg-control text-text shadow-[inset_0_0_0_1px_var(--color-line-strong),inset_0_1px_0_rgb(255_255_255/0.18)] hover-fine:bg-control-hover"
           : "chrome-orb hover-fine:brightness-[1.08]",
         orbSizes[size],
         className,

@@ -69,7 +69,7 @@ export function WikiLayout({
       {docked && (
         <aside
           aria-label={t("webWiki.seitenbaum")}
-          className="sticky top-0 flex h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-[rgb(8_10_24/0.26)] pt-4 max-[1199px]:hidden"
+          className="sticky top-0 flex h-dvh w-[264px] shrink-0 flex-col border-r border-line bg-lane pt-4 max-[1199px]:hidden"
         >
           <DocTree
             current={current}
@@ -92,9 +92,9 @@ export function WikiLayout({
       <div className="@container min-w-0 flex-1">{children(treeButton)}</div>
       <Drawer.Root open={drawer} onOpenChange={setDrawer} swipeDirection="left">
         <Drawer.Portal>
-          <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 motion-reduce:transition-none" />
+          <Drawer.Backdrop className="fixed inset-0 z-40 bg-scrim/60 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 motion-reduce:transition-none" />
           <Drawer.Viewport className="fixed inset-0 z-40 flex p-2">
-            <Drawer.Popup className="glass-sheet rim relative flex h-full w-[320px] max-w-[88vw] flex-col overflow-hidden rounded-[26px] bg-[rgb(14_17_31/0.86)] pt-[calc(16px+var(--safe-top))] pb-[var(--safe-bottom)] outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-[420ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateX(calc(-100%-16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateX(calc(-100%-16px))] data-[swiping]:duration-0 motion-reduce:transition-none">
+            <Drawer.Popup className="glass-sheet rim relative flex h-full w-[320px] max-w-[88vw] flex-col overflow-hidden rounded-[26px] bg-sheet pt-[calc(16px+var(--safe-top))] pb-[var(--safe-bottom)] outline-none [transform:translateX(var(--drawer-swipe-movement-x,0px))] transition-transform duration-[420ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateX(calc(-100%-16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateX(calc(-100%-16px))] data-[swiping]:duration-0 motion-reduce:transition-none">
               <Drawer.Title className="sr-only">
                 {t("webWiki.seitenbaum")}
               </Drawer.Title>

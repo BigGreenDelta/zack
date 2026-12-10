@@ -721,7 +721,7 @@ function Manage({
       )}
       <Button
         variant="ghost"
-        className="ml-auto text-[#ffb7a3]"
+        className="ml-auto text-glut-ink"
         onClick={() => setConfirming(true)}
       >
         {t("webKeys.loeschen")}
