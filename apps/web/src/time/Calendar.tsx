@@ -9,6 +9,7 @@ import { FieldMessage } from "../ui/Input";
 import { IconClose } from "../ui/icons";
 import { usePhone } from "../ui/media";
 import { toast } from "../ui/Toast";
+import { useDragEscape } from "../ui/useDragEscape";
 import { useTimeSettings, useTimeWrite } from "./actions";
 import {
   type CalendarBlock,
@@ -40,6 +41,52 @@ const toPixels = (milliseconds: number) =>
 const toMs = (pixels: number) => (pixels / pixelPerMinute) * 60000;
 type Mode = "create" | "move" | "start" | "end";
 const hintKey = "zeit.kalender.tipp";
+type Range = { start: number; end: number };
+/**
+ * Time can only be logged up to now: the end is cut off there, and the start
+ * a person chose stays. A range that starts at or after now comes back
+ * empty (start not before end).
+ */
+export function untilNow(
+  day: CalendarDay,
+  start: number,
+  end: number,
+  now: number,
+): Range {
+  // Whole minutes, like the line it fills: 30 s after 14:00 is not a range yet.
+  const minute = (at: number) => Math.floor(at / 60000) * 60000;
+  return {
+    start: minute(Math.max(day.start, start)),
+    end: minute(Math.min(end, day.end, now)),
+  };
+}
+/**
+ * What a keyboard press on a day offers: 09:00 to 10:00 once that hour is
+ * over, else the last hour up to now, on quarter hours. Empty before 00:15
+ * and on a day that has not begun.
+ */
+export function keyboardSlot(day: CalendarDay, nine: number, now: number) {
+  if (nine + 3600000 <= now) return { start: nine, end: nine + 3600000 };
+  const end =
+    day.start +
+    Math.floor((Math.min(now, day.end) - day.start) / quarter) * quarter;
+  return { start: Math.max(day.start, end - 3600000), end };
+}
+/**
+ * A moved block stays on the day it was dropped on and ends by the end of
+ * that day and by now: it slides earlier and keeps its length. Null when it
+ * does not fit there.
+ */
+export function fitMove(range: Range, day: CalendarDay, now: number) {
+  const late = Math.max(0, range.end - Math.min(day.end, now));
+  return range.start - late < day.start
+    ? null
+    : { start: range.start - late, end: range.end - late };
+}
+/** A range the server takes: it starts before it ends and ends by now. */
+export function writable(range: Range, now: number) {
+  return range.start < range.end && range.end <= now;
+}
 type Drag = {
   mode: Mode;
   day: CalendarDay;
@@ -102,6 +149,8 @@ export function CalendarView({
   };
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(0);
+  const watchEscape = useDragEscape(cancel);
+  const untilNowText = t("webTime.onlyUntilNow");
   const dates = phone
     ? [day]
     : Array.from({ length: 7 }, (_, index) => plusDays(week, index));
@@ -121,14 +170,21 @@ export function CalendarView({
 
   // A drawn block becomes words in the line: say what it was, press Enter.
   function seed(day: CalendarDay, start: number, end: number) {
+    const range = untilNow(day, start, end, Date.now());
+    if (range.start >= range.end) {
+      toast(untilNowText);
+      return;
+    }
     const at = (time: number) => clockTime(new Date(time).toISOString(), zone);
-    timer?.openLine(rangePrefill(at(start), at(end), language), day.date);
+    timer?.openLine(
+      rangePrefill(at(range.start), at(range.end), language),
+      day.date,
+    );
   }
   function blankClick(date: CalendarDay) {
-    const start = Date.parse(
-      dateTime(`${date.date}T09:00`, zone, { language }),
-    );
-    seed(date, start, Math.min(date.end, start + 3600000));
+    const nine = Date.parse(dateTime(`${date.date}T09:00`, zone, { language }));
+    const slot = keyboardSlot(date, nine, Date.now());
+    seed(date, slot.start, slot.end);
   }
   function begin(
     event: PointerEvent<HTMLElement>,
@@ -159,6 +215,7 @@ export function CalendarView({
       y: event.clientY,
       x: event.clientX,
     };
+    watchEscape(event);
   }
   function moving(event: PointerEvent<HTMLElement>) {
     const state = drag.current;
@@ -170,6 +227,11 @@ export function CalendarView({
     )
       return;
     const next = interval(state, event.clientX, event.clientY, false);
+    // The preview follows the rule of the write: nothing that cannot be saved.
+    if (!writable(next, Date.now())) {
+      draw.hidden = true;
+      return;
+    }
     const column = days.indexOf(next.day);
     const width = (state.columnRect?.width ?? state.rect.width) / days.length;
     draw.style.width = `${width - 4}px`;
@@ -178,6 +240,7 @@ export function CalendarView({
     draw.hidden = false;
   }
   function interval(state: Drag, x: number, y: number, snap: boolean) {
+    const now = Date.now();
     const relative = (at: number) =>
       toMs(at - state.rect.top) + state.day.start;
     const convert = (at: number) => (snap ? snapCalendar(at) : at);
@@ -190,11 +253,7 @@ export function CalendarView({
         Math.abs(y - state.y) < 4
           ? first + 3600000
           : Math.max(first + quarter, convert(relative(Math.max(y, state.y))));
-      return {
-        day: state.day,
-        start: first,
-        end: Math.min(end, state.day.end),
-      };
+      return { day: state.day, ...untilNow(state.day, first, end, now) };
     }
     const original = state.block?.entry;
     const start = Date.parse(original?.startedAt ?? "");
@@ -221,7 +280,12 @@ export function CalendarView({
         zone,
         snap,
       );
-      return { ...timeline, day: date };
+      const fitted = fitMove(timeline, date, now);
+      return {
+        start: fitted?.start ?? Number.NaN,
+        end: fitted?.end ?? Number.NaN,
+        day: date,
+      };
     }
     return {
       day: state.day,
@@ -234,9 +298,12 @@ export function CalendarView({
           : start,
       end:
         state.mode === "end"
-          ? Math.max(
-              start + quarter,
-              Math.min(state.day.end, convert(end + offset)),
+          ? Math.min(
+              now,
+              Math.max(
+                start + quarter,
+                Math.min(state.day.end, convert(end + offset)),
+              ),
             )
           : end,
     };
@@ -263,8 +330,11 @@ export function CalendarView({
       return;
     }
     const entry = state.block?.entry;
-    if (!entry || !Number.isFinite(next.start) || !Number.isFinite(next.end))
+    if (!entry) return;
+    if (!writable(next, Date.now())) {
+      toast(untilNowText);
       return;
+    }
     const start = new Date(next.start).toISOString();
     const end = new Date(next.end).toISOString();
     void write(
