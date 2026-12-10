@@ -24,7 +24,7 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
-import { type Leave, StackCard } from "./StackCard";
+import { type Leave, StackCard, type StampLabel } from "./StackCard";
 import type { Swipe, Velocity } from "./useInboxSwipe";
 
 /** Cards drawn: the top one and two hinted behind it. */
@@ -392,6 +392,18 @@ export function Stack({
     return !inList;
   };
 
+  const directionOf = (card: Card, dir: Swipe, canSkip: boolean) =>
+    card.options.find((entry) => entry.swipe === dir) ??
+    (canSkip && dir === "left" && queueRef.current.length > 1
+      ? "skip"
+      : undefined);
+
+  /** A list swipe can answer a decision, including one with a follow-up step. */
+  const canSwipeRow = (card: Card) =>
+    !card.question &&
+    !card.selection &&
+    card.options.some((option) => option.swipe && !option.step);
+
   /** A swipe or an arrow key: right is yes, left is no or not now. */
   const direct = (dir: Swipe, velocity?: Velocity, target?: Card) => {
     const rowSwipe = inList && !!target;
@@ -399,11 +411,10 @@ export function Stack({
       ? queueRef.current.find((entry) => entry.key === target.key)
       : current();
     if (!card || (target && target.key !== card.key)) return false;
-    const option = card.options.find((entry) => entry.swipe === dir);
-    if (!option)
-      return dir === "left" && (view === "stack" || rowSwipe)
-        ? skip(dir, velocity, card)
-        : false;
+    if (rowSwipe && !canSwipeRow(card)) return false;
+    const option = directionOf(card, dir, view === "stack" || rowSwipe);
+    if (!option) return false;
+    if (option === "skip") return skip(dir, velocity, card);
     if (option.arm && armed?.key !== `${card.key}:${option.label}`) {
       setArmed({ key: `${card.key}:${option.label}`, label: option.label });
       return false;
@@ -603,21 +614,24 @@ export function Stack({
       </div>
     );
 
-  const labelOf = (card: Card, dir: Swipe) => {
-    const option = card.options.find((entry) => entry.swipe === dir);
-    if (option)
-      return {
-        label: option.arm ? `${option.label} …` : option.label,
-        tone:
-          option.tone === "danger"
-            ? ("danger" as const)
-            : dir === "right"
-              ? ("primary" as const)
-              : ("plain" as const),
-      };
-    return dir === "left" && view === "stack" && queue.length > 1
-      ? { label: t("webInbox.next"), tone: "plain" as const }
-      : null;
+  const labelOf = (
+    card: Card,
+    dir: Swipe,
+    canSkip: boolean,
+  ): StampLabel | null => {
+    const option = directionOf(card, dir, canSkip);
+    if (!option) return null;
+    if (option === "skip")
+      return { label: t("webInbox.next"), tone: "plain", skip: true };
+    return {
+      label: option.arm ? `${option.label} …` : option.label,
+      tone:
+        option.tone === "danger"
+          ? "danger"
+          : dir === "right"
+            ? "primary"
+            : "plain",
+    };
   };
 
   return (
@@ -676,6 +690,8 @@ export function Stack({
           selected={selectedCard?.key}
           armed={armed}
           onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
+          canSwipe={canSwipeRow}
+          labelOf={(card, dir) => labelOf(card, dir, canSwipeRow(card))}
           onOpen={(key) => {
             setSelectedKey(key);
             setOpened(key);
@@ -703,8 +719,8 @@ export function Stack({
               interactive={!leave && depth === 0}
               draft={!!card.draft}
               labels={{
-                right: labelOf(card, "right"),
-                left: labelOf(card, "left"),
+                right: labelOf(card, "right", view === "stack"),
+                left: labelOf(card, "left", view === "stack"),
               }}
               reduced={reduced}
               settling={leaving.length > 0}

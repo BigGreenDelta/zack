@@ -8,6 +8,7 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Kbd } from "../ui/Kbd";
 import type { Card } from "./contract";
+import type { StampLabel } from "./StackCard";
 import {
   COMMIT_X,
   type Swipe,
@@ -26,6 +27,8 @@ export function List({
   onOpen,
   onSwipe,
   armed,
+  canSwipe,
+  labelOf,
 }: {
   cards: Card[];
   /** The key of the selected card. */
@@ -33,6 +36,8 @@ export function List({
   onOpen: (key: string) => void;
   onSwipe: (card: Card, dir: Swipe, velocity: Velocity) => boolean;
   armed: { key: string; label: string } | null;
+  canSwipe: (card: Card) => boolean;
+  labelOf: (card: Card, dir: Swipe) => StampLabel | null;
 }) {
   const t = useT();
   const refs = useRef(new Map<string, HTMLLIElement>());
@@ -56,7 +61,9 @@ export function List({
           }}
           onClick={() => onOpen(card.key)}
           onSwipe={(dir, velocity) => onSwipe(card, dir, velocity)}
-          canSkip={cards.length > 1}
+          swipeable={canSwipe(card)}
+          left={labelOf(card, "left")}
+          right={labelOf(card, "right")}
           armed={
             armed?.key.startsWith(`${card.key}:`) ? armed.label : undefined
           }
@@ -72,7 +79,9 @@ function Row({
   liRef,
   onClick,
   onSwipe,
-  canSkip,
+  swipeable,
+  left,
+  right,
   armed,
 }: {
   card: Card;
@@ -80,7 +89,9 @@ function Row({
   liRef: (element: HTMLLIElement | null) => void;
   onClick: () => void;
   onSwipe: (dir: Swipe, velocity: Velocity) => boolean;
-  canSkip: boolean;
+  swipeable: boolean;
+  left: StampLabel | null;
+  right: StampLabel | null;
   armed?: string;
 }) {
   const t = useT();
@@ -88,22 +99,17 @@ function Row({
   const actors = useActors();
   const me = useMe();
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
-  const right = card.options.find((option) => option.swipe === "right");
-  const left = card.options.find((option) => option.swipe === "left");
-  const leftLabel =
-    left?.label ?? (right && canSkip ? t("webInbox.next") : undefined);
   const x = useMotionValue(0);
   const showRight = useTransform(x, [24, COMMIT_X], [0, 1]);
   const showLeft = useTransform(x, [-24, -COMMIT_X], [0, 1]);
   const swipe = useInboxSwipe({
     x,
-    enabled: (dir) => !!(dir === "right" ? right : leftLabel),
+    enabled: (dir) => !!(dir === "right" ? right : left),
     onSwipe,
   });
-  const swipeable = !!(left || right);
   return (
     <li ref={liRef} aria-current={selected || undefined} className="relative">
-      {right && (
+      {swipeable && right && (
         <motion.span
           aria-hidden="true"
           style={{ opacity: showRight }}
@@ -112,16 +118,16 @@ function Row({
           {right.label}
         </motion.span>
       )}
-      {leftLabel && (
+      {swipeable && left && (
         <motion.span
           aria-hidden="true"
           style={{ opacity: showLeft }}
           className={cx(
             "pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2 text-meta font-medium",
-            left?.tone === "danger" ? "text-glut" : "text-text-2",
+            left.tone === "danger" ? "text-glut" : "text-text-2",
           )}
         >
-          {leftLabel}
+          {left.label}
         </motion.span>
       )}
       <motion.button
@@ -136,7 +142,8 @@ function Row({
         className={cx(
           "press flex min-h-14 w-full items-center gap-3 rounded-card px-3.5 py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-strom",
           selected ? "glass-lit" : "hover-fine:bg-fill-1",
-          swipeable && "relative touch-pan-y select-none",
+          swipeable &&
+            "relative touch-pan-y touch-pinch-zoom pointer-fine:select-text",
         )}
       >
         <span className="grid size-[30px] shrink-0 place-items-center">
@@ -172,7 +179,7 @@ function Row({
         </span>
         {selected && (right || left) && (
           <span className="hidden shrink-0 items-center gap-3 text-meta text-text-2 sm:flex">
-            {left && (
+            {left && !left.skip && (
               <span className="flex items-center gap-1.5">
                 <Kbd keys={["←"]} />
                 {left.label.replace(" …", "")}

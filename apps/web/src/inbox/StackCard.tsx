@@ -31,7 +31,11 @@ const stampTone = {
   plain: "bg-silber text-[#0a0f24]",
   danger: "bg-glut text-[#2a0b03]",
 };
-export type StampLabel = { label: string; tone: keyof typeof stampTone };
+export type StampLabel = {
+  label: string;
+  tone: keyof typeof stampTone;
+  skip?: boolean;
+};
 
 function Stamp({
   dir,

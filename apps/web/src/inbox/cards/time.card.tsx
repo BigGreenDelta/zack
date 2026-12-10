@@ -85,6 +85,7 @@ function useCards(items: InboxItem[]): Card[] {
     const week = item.week ?? "";
     const actor = item.weekActor ?? "";
     const sheet = sheets[index]?.data;
+    const revision = sheet?.revision;
     const open = () =>
       void navigate({
         to: "/zeit",
@@ -100,26 +101,26 @@ function useCards(items: InboxItem[]): Card[] {
       why: t("webInbox.weekSubmittedWhy", { who: actor }),
       body: sheet
         ? t("webInbox.hoursLogged", { hours: duration(sheet.totalSeconds) })
-        : undefined,
+        : t("webInbox.weekLoading"),
       ask: t("webInbox.weekAsk"),
       meta: [t("webInbox.week", { week: weekNumber(week) })],
       open,
-      options: [
-        {
-          label: t("webInbox.approve"),
-          tone: "primary",
-          swipe: "right",
-          run: () => {
-            // Approves exactly the version that was shown.
-            if (!sheet) throw new Error(t("webInbox.weekLoading"));
-            return actions.run({
-              name: "time.approve",
-              input: { actor, week, revision: sheet.revision },
-              undoLabel: t("webInbox.weekApproved"),
-            });
-          },
-        },
-      ],
+      options: revision
+        ? [
+            {
+              label: t("webInbox.approve"),
+              tone: "primary",
+              swipe: "right",
+              // Approves exactly the version that was shown.
+              run: () =>
+                actions.run({
+                  name: "time.approve",
+                  input: { actor, week, revision },
+                  undoLabel: t("webInbox.weekApproved"),
+                }),
+            },
+          ]
+        : [],
       replies: [
         {
           label: t("webInbox.weekReject"),

@@ -26,33 +26,31 @@ export function useInboxSwipe({
     id: number;
     sx: number;
     sy: number;
-    horizontal: boolean;
+    moved: boolean;
     startX: number;
   } | null>(null);
   const suppressClick = useRef(false);
-  const springHome = (velocity = { x: 0, y: 0 }) => {
+  const springHome = (velocity?: Velocity) => {
     drag.current = null;
-    animate(x, 0, { ...snapBack, velocity: velocity.x });
-    if (y) animate(y, 0, { ...snapBack, velocity: velocity.y });
+    animate(x, 0, { ...snapBack, velocity: velocity?.x });
+    if (y) animate(y, 0, { ...snapBack, velocity: velocity?.y });
   };
   const watchEscape = useDragEscape(springHome);
 
   return {
     onPointerDown(event: PointerEvent) {
-      if (!event.isPrimary || event.button !== 0) return;
+      if (event.button !== 0 || (!onTap && !event.isPrimary)) return;
       suppressClick.current = false;
+      // Rows wait for the axis lock before taking capture.
+      if (onTap) event.currentTarget.setPointerCapture(event.pointerId);
       x.stop();
       y?.stop();
-      // Touch already captures to the pressed element. Lock the axis before
-      // taking explicit capture so the browser can scroll or click normally.
-      if (event.pointerType !== "touch")
-        event.currentTarget.setPointerCapture(event.pointerId);
       drag.current = {
         id: event.pointerId,
         sx: event.clientX,
         startX: x.get(),
-        sy: event.clientY,
-        horizontal: false,
+        sy: event.clientY - (y?.get() ?? 0),
+        moved: false,
       };
       watchEscape(event);
     },
@@ -61,20 +59,19 @@ export function useInboxSwipe({
       if (!state || state.id !== event.pointerId) return;
       const dx = event.clientX - state.sx;
       const dy = event.clientY - state.sy;
-      if (!state.horizontal) {
-        if (Math.hypot(dx, dy) <= 6) return;
-        suppressClick.current = true;
-        if (
-          event.pointerType === "touch" &&
-          Math.abs(dx) <= Math.abs(dy) * 1.25
-        ) {
-          springHome();
-          return;
-        }
-        state.horizontal = true;
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }
       const offset = state.startX + dx;
+      if (!state.moved && Math.hypot(onTap ? offset : dx, dy) > 6) {
+        if (!onTap) {
+          suppressClick.current = true;
+          if (Math.abs(dx) <= Math.abs(dy) * 1.25) {
+            springHome();
+            return;
+          }
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        state.moved = true;
+      }
+      if (!onTap && !state.moved) return;
       x.set(enabled(offset > 0 ? "right" : "left") ? offset : offset * 0.2);
       y?.set(dy * 0.15);
     },
@@ -82,7 +79,7 @@ export function useInboxSwipe({
       const state = drag.current;
       if (!state || state.id !== event.pointerId) return;
       drag.current = null;
-      if (!state.horizontal) {
+      if (!state.moved) {
         onTap?.();
         return;
       }
@@ -90,7 +87,7 @@ export function useInboxSwipe({
       const velocity = { x: x.getVelocity(), y: y?.getVelocity() ?? 0 };
       const dir: Swipe = ox > 0 ? "right" : "left";
       const flick =
-        ox * velocity.x > 0 &&
+        Math.sign(velocity.x) === Math.sign(ox) &&
         Math.abs(velocity.x) > FLICK &&
         Math.abs(ox) > 24;
       if (
@@ -102,7 +99,7 @@ export function useInboxSwipe({
       springHome(velocity);
     },
     onPointerCancel() {
-      if (drag.current) springHome();
+      if (onTap || drag.current) springHome();
     },
     onClickCapture(event: MouseEvent) {
       if (onTap || !event.detail || !suppressClick.current) return;
