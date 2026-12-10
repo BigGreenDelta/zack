@@ -425,7 +425,17 @@ impl State {
     }
 
     pub fn linked_loaded(&mut self, id: String, result: crate::api::Result<crate::api::Loaded>) {
+        let card = format!("link:{id}");
+        let shown = self.model.data.as_ref().and_then(|d| d.linked.as_ref()).is_some_and(|l| l.id == card);
         if self.inbox_ui.linked.as_ref().is_none_or(|(wanted, _)| *wanted != id) {
+            // A refresh re-read the card a link opened: it stays while it still asks the person,
+            // and leaves once it was answered elsewhere, rerouted or is gone. A failed read keeps it.
+            if let (true, Ok(crate::api::Loaded::Requests(rows, _))) = (shown, result) {
+                match rows.into_iter().find(|r| r.id == id && r.asks_you) {
+                    Some(request) => drop(self.model.link_card(request)),
+                    None => self.model.remove_card(&card),
+                }
+            }
             return;
         }
         let result = result.and_then(|loaded| match loaded {
@@ -435,8 +445,9 @@ impl State {
                 .ok_or_else(|| crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
             _ => Err(crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
         });
-        // One that still waits is its ordinary card, on top and open, with its answers.
-        if let Some(request) = result.as_ref().ok().filter(|r| crate::requests::waits(r)) {
+        // One that asks the person (the server's `asksYou`) is its ordinary card, on top and
+        // open, with its answers; one they only read, or one that ended, is read-only.
+        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you) {
             let card = self.model.link_card(request.clone());
             self.inbox_ui.linked = None;
             self.bring_card(&card);
@@ -498,7 +509,7 @@ impl State {
         if self.pending.is_some() {
             return;
         }
-        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.items().find(|i| i.id == id)).cloned() else { return };
         let (choices, _) = self.request_choices(&item);
         let Some(choice) = choices.get(index).filter(|choice| choice.label == label).cloned() else { return };
         if choice.arm && !self.inbox_ui.armed(id, index, tx.clock()) {
@@ -518,7 +529,7 @@ impl State {
         if self.pending.is_some() || self.inbox_ui.key_note.as_deref() != Some(id) {
             return;
         }
-        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.items().find(|i| i.id == id)).cloned() else { return };
         let text = self.inbox_ui.key_decline.text.trim().to_string();
         if text.is_empty() || !self.request_choices(&item).1.contains(&Field::Decline) {
             return;
@@ -894,6 +905,37 @@ mod tests {
         let Some((_, Some(Ok(request)))) = &state.inbox_ui.linked else { panic!("not read") };
         let line = requests::settled_status(request).unwrap();
         assert!(line.contains("@mara") && line.contains("Slack"), "{line}");
+    }
+
+    #[test]
+    fn a_linked_card_past_the_limit_counts_once_and_leaves_once_answered_elsewhere() {
+        let (mut state, mut tx) = state();
+        let row = |asks: bool| serde_json::json!({
+            "id": "r-far", "state": if asks { "pending" } else { "answered" }, "asksYou": asks,
+            "from": "claude-robin", "createdAt": "2026-12-09T08:00:00Z", "deadline": "2099-01-01T00:00:00Z",
+            "question": { "question": "Weit hinten?", "options": ["Ja", "Nein"] },
+        });
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, row(true)));
+        // The server counted it past its limit (`waitingLeft`); the link adds no second one.
+        let refresh = |state: &mut State| {
+            let mut next = state.mock.as_mut().unwrap().snapshot().unwrap();
+            next.waiting_left = 1;
+            state.snapshot(Ok(next));
+        };
+        refresh(&mut state);
+        let counted = state.model.waiting();
+        state.open_card("in-far", Some("r-far".into()), &mut tx);
+        assert!(state.model.inbox().iter().any(|c| c.id == "link:r-far"));
+        assert_eq!(state.model.waiting(), counted);
+        // A refresh reads it again by its id: still asking, it stays, counted once.
+        refresh(&mut state);
+        assert!(state.model.inbox().iter().any(|c| c.id == "link:r-far"));
+        assert_eq!(state.model.waiting(), counted);
+        // Answered in Slack meanwhile: the next refresh drops it.
+        state.mock.as_mut().unwrap().handoffs.rows.retain(|(_, r)| r["id"] != "r-far");
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, row(false)));
+        refresh(&mut state);
+        assert!(state.model.inbox().iter().all(|c| c.id != "link:r-far"));
     }
 
     #[test]

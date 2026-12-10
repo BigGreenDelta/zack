@@ -1246,3 +1246,76 @@ it("S8: settling the last waiting line of a mixed digest keeps unread hints and 
   });
   expect(cleared.some((row) => row.memoryDigestId === digest.id)).toBe(false);
 });
+
+it("slices the pile in its one order and reads a page's cards whole, however their rows interleave", async () => {
+  const { db } = database;
+  const [user] = await db
+    .insert(schema.user)
+    .values({
+      id: "slice",
+      name: "Robin Albrecht",
+      email: "slice@example.test",
+    })
+    .returning();
+  const person = await provisionActor(db, user);
+  const base = now.getTime() - 86_400_000;
+  const at = (minutes: number) =>
+    new Date(base + minutes * 60_000).toISOString();
+  // Three open questions; the oldest one is due first (all still ahead).
+  const due = [at(2 * 1440), at(4 * 1440), at(3 * 1440)];
+  const asked: string[] = [];
+  for (const [i, deadline] of due.entries()) {
+    const [request] = await db
+      .insert(schema.request)
+      .values({
+        ownerId: person.id,
+        requesterId: helper.id,
+        question: question(`Frage ${i}`),
+        deadline,
+        createdAt: at(i),
+      })
+      .returning();
+    asked.push(request.id);
+    await db.insert(schema.inboxItem).values({
+      actorId: person.id,
+      kind: "request",
+      requestId: request.id,
+      createdAt: at(i),
+    });
+  }
+  const list = (input: { limit?: number; cursor?: string }) =>
+    callOp(context(person), "inbox.list", { includeAllKinds: true, ...input });
+  // Past the limit is the latest deadline, not the oldest arrival.
+  const two = await list({ limit: 2 });
+  expect(new Set(two.map((row) => row.requestId))).toEqual(
+    new Set([asked[0], asked[2]]),
+  );
+
+  // A settled meeting's 50 rows between 50 notices, one minute apart.
+  const [meeting] = await db
+    .insert(schema.meeting)
+    .values({
+      ownerId: person.id,
+      provider: "upload",
+      externalId: "slice-meeting",
+      title: "Abgeschlossenes Treffen",
+      startedAt: at(0),
+      state: "ready",
+    })
+    .returning();
+  for (let i = 1; i <= 100; i++)
+    await db.insert(schema.inboxItem).values({
+      actorId: person.id,
+      ...(i % 2
+        ? { kind: "notice", title: `Hinweis ${i}` }
+        : { kind: "meeting", meetingId: meeting.id }),
+      createdAt: at(100 + i),
+    });
+  // One slot for records: the meeting, whole, and the next card after it.
+  const four = await list({ limit: 4 });
+  expect(four.filter((row) => row.meetingId === meeting.id)).toHaveLength(50);
+  expect(four.at(-1)?.hasMore).toBe(true);
+  const rest = await list({ limit: 4, cursor: four.at(-1)?.card });
+  expect(rest.filter((row) => row.meetingId === meeting.id)).toHaveLength(0);
+  expect(rest.some((row) => row.kind === "notice")).toBe(true);
+});

@@ -468,3 +468,107 @@ it("preserves a launched handoff through delivery and explains the delivered out
   });
   await expect(withdraw()).rejects.toThrow("delivered. Read its outcome");
 });
+
+it("keeps a takeover past its deadline a record through the sweep, without a push", async () => {
+  const { owner, sourceOwner, row, child, launch } = await fixture();
+  const turn = await launch();
+  await callOp(ctx(owner, 42), "sweep", {});
+  const card = (
+    await callOp(ctx(owner, 42), "request.list", { task: child })
+  ).requests.find((r) => r.recoveryRunId === turn.id);
+  if (!card) throw Error("missing recovery");
+  await callOp(ctx(owner, 43), "request.answer", {
+    id: card.id,
+    reply: card.question.recommended,
+  });
+  const messages: string[] = [];
+  const push = {
+    origin: "https://zack.example.test",
+    publicKey: "test",
+    async send(_subscription: unknown, payload: string) {
+      messages.push(payload);
+      return 201;
+    },
+  };
+  const people = [owner, sourceOwner];
+  for (const [i, person] of people.entries()) {
+    await callOp({ ...ctx(person, 44), push }, "push.subscribe", {
+      endpoint: `https://fcm.googleapis.com/fcm/send/takeover-${i}-${row.id}`,
+      p256dh: "A".repeat(87),
+      auth: "B".repeat(22),
+      device: "Takeover fixture",
+    });
+    // One open question each, so the SQL count has a limit to pass.
+    const [asked] = await database.db
+      .insert(schema.request)
+      .values({
+        ownerId: person.id,
+        requesterId: row.requesterId,
+        question: {
+          activity: "Prüft",
+          blocker: "Wartet",
+          question: "Offen?",
+          options: ["Ja", "Nein"],
+          recommended: "Ja",
+          reason: "Ja hält den Plan",
+          fallback: "Ich nehme Ja",
+        },
+        deadline: new Date(midnight + 7_200_000).toISOString(),
+      })
+      .returning();
+    await database.db
+      .insert(schema.inboxItem)
+      .values({ actorId: person.id, kind: "request", requestId: asked.id });
+  }
+  const jobs: Promise<void>[] = [];
+  await callOp(
+    {
+      ...ctx(owner, 3700),
+      push,
+      background: (job: Promise<void>) => void jobs.push(job),
+    },
+    "sweep",
+    {},
+  );
+  await Promise.all(jobs);
+  expect(messages).toHaveLength(0);
+  const swept = await database.db.query.request.findFirst({
+    where: eq(schema.request.id, row.id),
+  });
+  expect(swept).toMatchObject({ targetId: owner.id });
+  expect(swept?.fallbackAt).toBeTruthy();
+  for (const person of people) {
+    const all = await callOp(ctx(person, 3700), "inbox.list", {
+      includeAllKinds: true,
+    });
+    for (const item of all.filter((r) => r.requestId === row.id))
+      expect(item.role).toBe("record");
+    // The SQL that picks waiting rows agrees: none waits past the limit.
+    const waiting = all.filter((r) => r.role === "blocker");
+    const cards = new Set(waiting.map((r) => r.card)).size;
+    const page = await callOp(ctx(person, 3700), "inbox.list", {
+      includeAllKinds: true,
+      limit: cards,
+    });
+    expect(page.some((r) => r.waitingLeft)).toBe(false);
+  }
+});
+
+it("tells each reader of an open hand-over whether it asks them", async () => {
+  const { owner, sourceOwner, sender, row } = await fixture("credential");
+  const asks = async (who: OpContext["actor"]) =>
+    (await callOp(ctx(who, 1), "request.list", { id: row.id })).requests[0]
+      ?.asksYou;
+  const stored = await database.db.query.request.findFirst({
+    where: eq(schema.request.id, row.id),
+  });
+  // Pending a fresh review: the receiving owner decides, nobody else.
+  await database.db
+    .update(schema.request)
+    .set({ decision: null, decidedAt: null })
+    .where(eq(schema.request.id, row.id));
+  expect(await asks(owner)).toBe(true);
+  expect(await asks(sourceOwner)).toBe(false);
+  expect(await asks(sender)).toBe(false);
+  expect(stored?.reviewerId ?? stored?.ownerId).toBe(owner.id);
+});

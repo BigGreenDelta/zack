@@ -555,6 +555,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("inbox-annahme-schluessel", inbox_cards::scenes::annahme_key_link),
     ("inbox-annahme-offen", inbox_cards::scenes::annahme_unloaded),
     ("inbox-annahme-abgelaufen", inbox_cards::scenes::annahme_expired),
+    ("inbox-annahme-fremd", inbox_cards::scenes::annahme_read_only),
     ("meetings", meetings::scenes::list),
     ("meeting", meetings::scenes::one),
     ("meeting-fragen", meetings::scenes::asking),

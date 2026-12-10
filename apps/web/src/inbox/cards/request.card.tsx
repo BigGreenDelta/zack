@@ -196,22 +196,19 @@ function answeredLine(row: Request, t: Translate, language: Language) {
 /**
  * A link to a request that waits but has no row among the loaded ones (past
  * the listing's limit, or never in this Inbox): the row its ordinary card is
- * drawn from, so it is answered right there. Only a pending request that can
- * be answered here; anything settled draws the settled card.
+ * drawn from, so it is answered right there. Only one that asks this viewer
+ * (the server's `asksYou`); one they only read, or one that ended, draws the
+ * read-only card.
  */
 export function linkedRow(
   focusId: string | undefined,
   rows: readonly InboxItem[],
   row: Request | undefined,
 ) {
-  if (!focusId || !row || rows.some((item) => item.requestId === focusId))
-    return undefined;
   if (
-    row.state !== "pending" ||
-    row.question.withdrawal ||
-    row.closedAt ||
-    row.stoppedAt ||
-    (row.prompt && !row.prompt.interactive)
+    !focusId ||
+    !row?.asksYou ||
+    rows.some((item) => item.requestId === focusId)
   )
     return undefined;
   return {
@@ -456,12 +453,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
-    // An agent is stopped on this until the person acts: it goes first. A
-    // harness question counts; only a prompt answered in the terminal does not.
-    const waits =
-      !expired &&
-      !(kind === "prompt" && !row.prompt?.interactive) &&
-      !(kind === "handoff" && (row.decision || !handoffMine));
+    // An agent is stopped on this until the person acts: it goes first.
+    const waits = row.asksYou;
     const base = {
       key,
       type: "request",
@@ -861,7 +854,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         agent: row.from,
         fallback: row.question.fallback,
       });
-    return undefined;
+    return t("inbox.linkReadOnly");
   };
   if (settled)
     cards.push({

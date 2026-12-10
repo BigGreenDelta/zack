@@ -36,8 +36,8 @@ function Inbox() {
         meta={count > 0 ? t("inbox.waiting", { count }) : t("inbox.none")}
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
-        {/* A new link opens its card afresh. */}
-        <Stack key={r ?? ""} items={items} focus={r} />
+        {/* One Stack for the visit: a new link changes its card, not the session. */}
+        <Stack items={items} focus={r} />
       </div>
     </PageColumn>
   );

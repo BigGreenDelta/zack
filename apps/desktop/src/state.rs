@@ -288,8 +288,7 @@ impl Model {
         };
         let pile = |item: &&InboxItem| !item.is_record() && !item.kind.is_time_kind();
         let mut cards: Vec<_> = data
-            .inbox
-            .iter()
+            .items()
             .filter(pile)
             .filter(|item| !self.skipped.contains(&item.id))
             .collect();
@@ -299,7 +298,7 @@ impl Model {
         cards.extend(
             self.skipped
                 .iter()
-                .filter_map(|id| data.inbox.iter().filter(pile).find(|item| &item.id == id)),
+                .filter_map(|id| data.items().filter(pile).find(|item| &item.id == id)),
         );
         cards
     }
@@ -437,18 +436,14 @@ impl Model {
                 }
             }
         }
-        // A request a link opened (`link_card`) stays until it is answered or listed.
-        if let Some(previous) = &self.data {
-            let kept: Vec<_> = previous
-                .inbox
-                .iter()
-                .filter(|item| item.id.starts_with("link:") && !snapshot.inbox.iter().any(|new| new.card == item.card))
-                .cloned()
-                .collect();
-            snapshot.inbox.extend(kept);
-        }
-        self.skipped
-            .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
+        // A request a link opened (`link_card`) stays until it is listed, or until its by-id
+        // read after this refresh (`State::snapshot`) finds it settled or gone.
+        snapshot.linked = self
+            .data
+            .as_ref()
+            .and_then(|previous| previous.linked.clone())
+            .filter(|linked| !snapshot.inbox.iter().any(|new| new.card == linked.card));
+        self.skipped.retain(|id| snapshot.items().any(|item| &item.id == id));
         self.restore(Some(snapshot));
         // Nothing moves under the hands: cards keep their place, new ones join the end. A card
         // that left keeps its place too, so one brought back by undo is on top again.
@@ -529,8 +524,7 @@ impl Model {
             ..InboxItem::default()
         };
         if let Some(data) = &mut self.data {
-            data.inbox.retain(|other| other.id != id);
-            data.inbox.push(item);
+            data.linked = Some(item);
         }
         id
     }
@@ -538,6 +532,7 @@ impl Model {
     pub fn remove_card(&mut self, id: &str) {
         if let Some(data) = &mut self.data {
             data.inbox.retain(|item| item.id != id);
+            data.linked = data.linked.take().filter(|item| item.id != id);
         }
         self.skipped.retain(|other| other != id);
     }

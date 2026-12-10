@@ -1588,6 +1588,13 @@ pub mod scenes {
         follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000007");
     }
 
+    /// The link of a hand-over Robin only reads (Mara decides it): read-only, nothing to press
+    /// but "Schließen", nothing counted.
+    pub fn annahme_read_only(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000009");
+    }
+
     /// The link of a takeover that ran out: what the agent did instead, nothing to answer.
     pub fn annahme_expired(state: &mut State) {
         annahme(state);

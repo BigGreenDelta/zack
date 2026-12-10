@@ -3,6 +3,7 @@ import type { Card } from "./contract";
 import {
   compareCards,
   pile,
+  rearrange,
   reconcile,
   type Session,
   waitingBehind,
@@ -188,4 +189,11 @@ it("keeps a card whose write is in flight in its place, not late when it comes b
   const back = pile(during, [a, b, c]);
   expect(back.queue.map((x) => x.key)).toEqual(["a", "b", "c"]);
   expect((back.next ?? during).late).toEqual([]);
+  // A's write in flight, then B decided (B on top if it comes back): the
+  // held A keeps its slot instead of going behind C.
+  const both = rearrange(start.keys, ["b", "c"], new Set(["a"]));
+  expect(both).toEqual(["a", "b", "c"]);
+  // B went through, A failed: A is back first, as before.
+  const failed = pile({ keys: both, late: [] }, [a, c]);
+  expect(failed.queue.map((x) => x.key)).toEqual(["a", "c"]);
 });

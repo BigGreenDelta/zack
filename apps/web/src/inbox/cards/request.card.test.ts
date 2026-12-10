@@ -11,6 +11,7 @@ const request = (extra: Partial<Row>) =>
     closedAt: null,
     stoppedAt: null,
     prompt: null,
+    asksYou: true,
     question: { question: "Schlüssel für die Zahlungen freigeben?" },
     approval: { review: { batch: "b1", stage: "person", keys: ["LIVE_KEY"] } },
     ...extra,
@@ -27,6 +28,10 @@ it("draws an open key request a link points at as its own card, also past the lo
   // Among them: the row the Inbox has is drawn, nothing is added.
   const loaded = { requestId: "k1", card: "request:k1" } as InboxItem;
   expect(linkedRow("k1", [loaded], request({}))).toBeUndefined();
-  // Settled: the settled card says how it ended.
-  expect(linkedRow("k1", [], request({ state: "answered" }))).toBeUndefined();
+  // Settled, or open but asking someone else (the sending owner of a
+  // hand-over reads it): the read-only card, never one to answer.
+  expect(
+    linkedRow("k1", [], request({ state: "answered", asksYou: false })),
+  ).toBeUndefined();
+  expect(linkedRow("k1", [], request({ asksYou: false }))).toBeUndefined();
 });

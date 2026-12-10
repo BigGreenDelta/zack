@@ -21,7 +21,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { pile, type Session, waitingBehind } from "./order";
+import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -156,13 +156,17 @@ export function Stack({
   const link = focus ? `request:${focus}` : undefined;
   const [linked, setLinked] = useState(link);
   const [promote, setPromote] = useState(link);
+  // Detail is per card: a new top card starts closed, except the card a link
+  // opened, which starts expanded.
+  const [detail, setDetail] = useState<string | null>(link ?? null);
   if (link !== linked) {
     setLinked(link);
     setPromote(link);
     if (link) {
       setSelectedKey(link);
+      setDetail(link);
       if (opened || view === "list") setOpened(link);
-    }
+    } else if (linked && opened === linked) setOpened(null);
   }
   // Cards in flight keep their place and arrival in the session, so a failed
   // write or an undo brings them back where they were.
@@ -182,15 +186,10 @@ export function Stack({
     queueRef.current = next;
     arrange(next.map((card) => card.key));
   };
-  /** The session's new order; cards in flight it does not name keep theirs at the end. */
+  /** The session's new order; cards in flight it does not name keep their slot. */
   const arrange = (keys: string[]) =>
     setSession((now) => ({
-      keys: [
-        ...keys,
-        ...(now?.keys ?? []).filter(
-          (key) => !keys.includes(key) && pendingRef.current.has(key),
-        ),
-      ],
+      keys: rearrange(now?.keys ?? [], keys, pendingRef.current),
       late: now?.late ?? [],
     }));
   /** Cards the person put back this sitting: the waiting line does not name them again. */
@@ -261,11 +260,6 @@ export function Stack({
     setOpened(null);
   };
 
-  // Detail is per card: a new top card starts closed, except the card a link
-  // opened, which starts expanded.
-  const [detail, setDetail] = useState<string | null>(() =>
-    focus ? `request:${focus}` : null,
-  );
   const detailOpen = !!head && detail === head.key;
   const root = useRef<HTMLDivElement>(null);
   const replyEls = useRef(new Map<number, HTMLInputElement>());

@@ -890,6 +890,9 @@ const list = defineOp({
                 ctx.origin,
                 ctx.actor.kind === "human" ? ctx.actor.id : undefined,
               )),
+          // Whether it asks this viewer now (the Inbox role): a reader who is
+          // asked nothing gets it read-only, never counted or in the pile.
+          asksYou: requestRole(row, ctx.actor.id, ctx.now) === "blocker",
           answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
           answeredVia: origins.get(row.id)?.via ?? null,
           // Names only, and only to the person the card was for.
@@ -962,13 +965,21 @@ export async function closeTaskRequests(ctx: RunContext, taskId: string) {
   }
 }
 
+/** A person took a lost hand-over's run over themselves. */
+function takenOver(row: Request) {
+  return (
+    !!row.targetId &&
+    row.reviewerId === row.targetId &&
+    row.decision === "once" &&
+    !!row.handoff?.recoveredRunId
+  );
+}
+
 function tookOverHandoff(ctx: OpContext, row: Request) {
   return (
     ctx.actor.kind === "human" &&
     row.targetId === ctx.actor.id &&
-    row.reviewerId === ctx.actor.id &&
-    row.decision === "once" &&
-    !!row.handoff?.recoveredRunId
+    takenOver(row)
   );
 }
 
@@ -1250,7 +1261,13 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
 }
 
 async function persistFallback(ctx: RunContext, row: Request) {
-  if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
+  // A takeover past its deadline ends with its fallback, as answering it
+  // does: it stays the person's record and asks nobody (Inbox role, push).
+  if (
+    row.handoff &&
+    !takenOver(row) &&
+    (row.targetId || !row.handoff.ownerNotifiedAt)
+  )
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,

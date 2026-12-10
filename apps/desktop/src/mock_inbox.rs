@@ -756,6 +756,7 @@ pub fn annahme(mock: &mut Mock) {
         let expired = state == "fallback";
         mock.handoffs.settled.push(json!({
             "id": format!("5d1e2f30-7a4b-4c5d-8e6f-00000000000{n}"),
+            "asksYou": !expired,
             "createdAt": ago(500),
             "deadline": if expired { ago(30) } else { hence(24) },
             "fallbackAt": expired.then(|| ago(30)),
@@ -772,6 +773,22 @@ pub fn annahme(mock: &mut Mock) {
             "action": { "where": "Domainanbieter, Bereich DNS" }
         }));
     }
+
+    // 4c. A hand-over Robin's agent sent to Mara's: Robin reads it, Mara decides.
+    mock.handoffs.settled.push(json!({
+        "id": "5d1e2f30-7a4b-4c5d-8e6f-000000000009",
+        "createdAt": ago(90),
+        "deadline": hence(24),
+        "ownerId": me_id,
+        "reviewerId": "mara",
+        "requesterId": "claude-robin",
+        "from": "claude-robin",
+        "to": "codex-mara",
+        "state": "pending",
+        "asksYou": false,
+        "question": { "question": "Übersetzung der Startseite prüfen", "options": [] },
+        "handoff": { "capability": "uebersetzung" }
+    }));
 
     // 5. Thirty drafts @notes-robin made from meeting notes: Robin's own agent, so Notiert.
     for n in 1..=30u32 {

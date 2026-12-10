@@ -8,6 +8,8 @@ import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import {
+  cardOrder,
+  compareCards,
   digestLineWaits,
   groupBursts,
   inboxCardKey,
@@ -335,11 +337,12 @@ export async function listInbox(
         or ${s.request.stoppedAt} is not null
         or ${s.request.closedAt} is not null
         or ${s.request.answeredAt} is not null then false
+      when coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId} then false
       when ${s.request.approval} is not null then not ${requestExpired}
       when ${s.request.action} is not null then not ${requestExpired}
       when ${s.request.clarify} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
-        then not (${requestExpired} or ${s.request.decision} is not null or coalesce(${s.request.reviewerId}, ${s.request.ownerId}) <> ${viewerId})
+        then not (${requestExpired} or ${s.request.decision} is not null)
       when ${requestTookOver} and ${requestExpired} then false
       when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
       when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false
@@ -377,11 +380,8 @@ export async function listInbox(
     includeAllKinds ? undefined : inArray(s.inboxItem.kind, defaultInboxKinds),
     cleared ? undefined : isNull(s.inboxItem.clearedAt),
   );
-  const queryRows = (
-    roleFilter: ReturnType<typeof sql<boolean>>,
-    rowLimit?: number,
-  ) => {
-    const query = ctx.db
+  const queryRows = (roleFilter: ReturnType<typeof sql<boolean>>) =>
+    ctx.db
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
@@ -527,8 +527,6 @@ export async function listInbox(
         desc(s.inboxItem.createdAt),
         desc(s.inboxItem.id),
       );
-    return rowLimit !== undefined ? query.limit(rowLimit) : query;
-  };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
   const viewerLanguage = await languageOfActor(ctx.db, viewerId);
   const stampRows = (rawRows: RawRow[]) =>
@@ -595,6 +593,8 @@ export async function listInbox(
                   viewerLanguage,
                 )
               : null,
+          // What the pile's order reads of the card (`cardOrder`); not listed.
+          requestDeadline,
           card: inboxCardKey(row),
           role: inboxRowRole(
             {
@@ -610,14 +610,12 @@ export async function listInbox(
       }),
     );
 
-  // 1. All waiting rows first, bundled into cards before `limit` counts.
-  // A draft is a proposal: it never stands between what an agent is blocked
-  // on and the person, so drafts and bursts come after every other waiting card.
-  const proposal = (card: { rows: { kind: string }[] }) =>
-    card.rows.every((row) => row.kind === "draft") ? 1 : 0;
+  // 1. All waiting rows first, bundled into cards before `limit` counts, in
+  // the one order of the pile (`compareCards`, as the apps draw it), so the
+  // earliest deadline is never the card past the limit.
   const waitingCardsList = inboxCards(
     stampRows(await queryRows(waitingSql)),
-  ).toSorted((a, b) => proposal(a) - proposal(b));
+  ).toSorted((a, b) => compareCards(cardOrder(a), cardOrder(b)));
   const waitingCursorIndex = cursor
     ? waitingCardsList.findIndex((card) => card.key === cursor)
     : -1;
@@ -628,59 +626,28 @@ export async function listInbox(
       : []
     : waitingCardsList;
 
-  // 2. Non-waiting rows only when waiting cards do not already overflow `limit`.
+  // 2. Non-waiting rows only when waiting cards do not already overflow
+  // `limit`. Read whole, not sampled: one card's rows need not be adjacent in
+  // the row order, and a page shows each of its cards with all its rows.
   let remainingRecords: typeof waitingCardsList = [];
   if (remainingWaiting.length <= cardLimit) {
-    const needCursorScan = Boolean(cursor && !cursorInWaiting);
-    const slots = cardLimit - remainingWaiting.length;
     const waitingByKey = new Map(
       waitingCardsList.map((card) => [card.key, card]),
     );
-    let recordRowLimit = needCursorScan
-      ? undefined
-      : Math.max((slots + 1) * 2 + 20, 40);
-    const readRecords = async (rowLimit?: number) =>
-      stampRows(await queryRows(sql`not (${waitingSql})`, rowLimit));
-    let recordRows = await readRecords(recordRowLimit);
-    // A full sample may end inside a card of this page or before the next
-    // card: read on until the last row read belongs to a card past the page.
-    while (
-      recordRowLimit !== undefined &&
-      recordRows.length === recordRowLimit
-    ) {
-      const pageKeys = new Set(waitingByKey.keys());
-      let taken = 0;
-      for (const row of recordRows) {
-        if (pageKeys.has(row.card)) continue;
-        if (taken === slots) break;
-        pageKeys.add(row.card);
-        taken += 1;
-      }
-      if (!pageKeys.has(recordRows[recordRows.length - 1].card)) break;
-      recordRowLimit *= 2;
-      recordRows = await readRecords(recordRowLimit);
-    }
-    const recordCardsRaw = inboxCards(recordRows);
-    const recordCardsList: typeof waitingCardsList = [];
-    for (const card of recordCardsRaw) {
+    const records: typeof waitingCardsList = [];
+    for (const card of inboxCards(
+      stampRows(await queryRows(sql`not (${waitingSql})`)),
+    )) {
       const existing = waitingByKey.get(card.key);
-      if (existing) {
-        existing.rows.push(...card.rows);
-      } else {
-        recordCardsList.push(card);
-      }
+      if (existing) existing.rows.push(...card.rows);
+      else records.push(card);
     }
-    if (needCursorScan) {
-      const recordCursorIndex = recordCardsList.findIndex(
-        (card) => card.key === cursor,
-      );
-      remainingRecords =
-        recordCursorIndex >= 0
-          ? recordCardsList.slice(recordCursorIndex + 1)
-          : [];
-    } else {
-      remainingRecords = recordCardsList;
-    }
+    const from =
+      cursor && !cursorInWaiting
+        ? records.findIndex((card) => card.key === cursor) + 1
+        : 0;
+    remainingRecords =
+      from === 0 && cursor && !cursorInWaiting ? [] : records.slice(from);
   }
 
   const allRemaining = [...remainingWaiting, ...remainingRecords];
@@ -698,6 +665,7 @@ export async function listInbox(
         assigneeOwnerId: _assignee,
         creatorOwnerApproves: _approves,
         creatorDisabled: _disabled,
+        requestDeadline: _deadline,
         ...row
       }) => ({
         ...row,
@@ -730,7 +698,9 @@ const inboxList = defineOp({
     includeAllKinds: z
       .boolean()
       .optional()
-      .describe("false: tasks only, no requests."),
+      .describe(
+        "Default true. false: tasks only. A person's REST call of exactly {limit: 500} (old desktop) gets false unless it sends true.",
+      ),
     limit: inboxLimit,
     cursor: z
       .string()
