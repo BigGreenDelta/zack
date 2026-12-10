@@ -5,19 +5,25 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNotNull,
   isNull,
   lte,
   ne,
+  notExists,
   or,
   type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { unreadRequestFollowUps, wakeTaskSession } from "../agent-signals.ts";
+import {
+  queueSignal,
+  unreadRequestFollowUps,
+  wakeTaskSession,
+} from "../agent-signals.ts";
 import { areaDisabled, isAreaOn, readAreas } from "../areas.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -28,14 +34,20 @@ import {
 import {
   actor,
   agentRun,
-  agentSignal,
-  apiToken,
   event,
+  type HandoffTurn,
   inboxItem,
+  keyBundle,
   request,
   task,
 } from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import {
+  conflict,
+  forbidden,
+  found,
+  maxLengthMessage,
+  validation,
+} from "../errors.ts";
 import { Audit } from "../events.ts";
 import {
   formatRequestWithdrawn,
@@ -45,7 +57,9 @@ import {
 } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
+import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp, idempotencyKey } from "./define.ts";
@@ -63,11 +77,9 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
-import {
-  deliverWorkTask,
-  readyWorker,
-  workRequestFor,
-} from "./handoff-work.ts";
+import { deliverWorkTask, workRequestFor } from "./handoff-work.ts";
+import { personOf } from "./key-bundles.ts";
+import { relatedKeyActivity } from "./key-related.ts";
 import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
@@ -78,13 +90,17 @@ import {
   keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
+import { activeActor, routable, storedKeyRef } from "./recipients.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
   assertRequestTaskVisible,
   canSeeRequestTask,
+  handoffRole,
+  isRequestReceiver,
   keyBatchRef,
   keyReviewBatch,
+  publicHandoff,
   releasedRequestDecisions,
   requestParticipant,
   requestTaskAvailable,
@@ -120,6 +136,29 @@ const questionFields = {
 
 const unanswered = and(isNull(request.answeredAt), isNull(request.stoppedAt));
 
+/** Agent replies in a row on one hand-over without a person; then the owner decides. */
+export const threadTurnCap = 16;
+/**
+ * One agent's replies to other agents in 24 hours, across all threads:
+ * six full threads, more than a person reads in a day. A loop between two
+ * agents that answer each other every minute stops within two hours
+ * instead of running overnight.
+ */
+export const dailyTurnCap = 100;
+
+/** An agent's answer to another agent: several lines, code allowed. */
+const handoffAnswer = (description?: string) => {
+  const shape = z
+    .string()
+    .trim()
+    .min(1)
+    .max(fieldLimits.handoffAnswer, {
+      error: ({ input }) =>
+        `${maxLengthMessage(fieldLimits.handoffAnswer, String(input).length)}.`,
+    });
+  return description ? shape.describe(description) : shape;
+};
+
 function state(row: Request, now: Date) {
   if (row.question.withdrawal) return "withdrawn";
   if (row.answeredAt) return "answered";
@@ -152,14 +191,38 @@ function requestStatus(
   return row.decision ? "working" : "submitted";
 }
 
-async function taskReceipt(ctx: RunContext, row: Request, body: string) {
-  if (row.taskId)
-    await ctx.audit.insert("comment", {
-      taskId: row.taskId,
-      authorId: ctx.actor.id,
-      kind: "answer",
-      body,
-    });
+/** A delivery's receipt on its task. A question's answer stays on the request. */
+/**
+ * The one comment a hand-over leaves on its task, a team-visible record:
+ * what happened and the request id, never the result, evidence or a reason.
+ * Those stay in the request, behind requestParticipant.
+ */
+async function taskReceipt(
+  ctx: RunContext,
+  row: Request,
+  kind: "done" | "secret" | "returned" | "withdrawn",
+  taskId: string | null = row.taskId,
+) {
+  if (!taskId || row.handoff?.form === "question") return;
+  const language = await resolvedWorkspaceLanguage(ctx.db);
+  const id = row.id;
+  const body =
+    kind === "secret"
+      ? t(language, "serverInbox.handoffSecretDone", { id })
+      : kind === "returned"
+        ? t(language, "serverInbox.handoffReturnedReceipt", { id })
+        : kind === "withdrawn"
+          ? t(language, "serverInbox.handoffWithdrawn", {
+              by: ctx.actor.handle,
+              id,
+            })
+          : t(language, "serverInbox.handoffDone", { id });
+  await ctx.audit.insert("comment", {
+    taskId,
+    authorId: ctx.actor.id,
+    kind: "answer",
+    body,
+  });
 }
 
 const presentation = (row: Request, now: Date, viewer?: string) => {
@@ -172,6 +235,7 @@ const presentation = (row: Request, now: Date, viewer?: string) => {
   }
   return {
     ...rendered,
+    handoff: publicHandoff(rendered.handoff),
     approval:
       row.ownerId === viewer ? row.approval : redactKeyReview(row.approval),
     credentialRef:
@@ -297,19 +361,7 @@ async function insertRequest(
   input: typeof request.$inferInsert,
 ) {
   await assertRequestTaskAvailable(ctx, input.taskId ?? null);
-  const [run] = input.taskId
-    ? await ctx.db
-        .select({ id: agentRun.id })
-        .from(agentRun)
-        .where(
-          and(
-            eq(agentRun.taskId, input.taskId),
-            eq(agentRun.agentId, ctx.actor.id),
-            eq(agentRun.state, "running"),
-          ),
-        )
-        .limit(1)
-    : [];
+  const run = input.taskId ? await sessionRun(ctx, input.taskId) : undefined;
   return ctx.audit.insert("request", { ...input, runId: run?.id ?? null });
 }
 
@@ -440,8 +492,7 @@ export async function offerRecovery(
         original?.handoff?.capability
           ? sql`${actor.capabilityProfile}->'tags' ? ${original.handoff.capability}`
           : undefined,
-        isNull(actor.disabledAt),
-        recentlyConnected(ctx, actor.id),
+        routable(ctx),
       ),
     )
     .orderBy(actor.handle)
@@ -509,8 +560,7 @@ async function applyRecovery(
               and(
                 eq(actor.handle, assignee),
                 eq(actor.ownerId, ctx.actor.id),
-                isNull(actor.disabledAt),
-                recentlyConnected(ctx, actor.id),
+                routable(ctx),
               ),
             )
             .limit(1)
@@ -700,6 +750,7 @@ const reportPrompt = defineOp({
 
 const requestCursor = alias(request, "request_cursor");
 
+const claimer = alias(actor, "claimer");
 function claimableNeeds(ctx: OpContext) {
   const agent = ctx.actor;
   const tags = agent.capabilityProfile?.tags ?? [];
@@ -717,12 +768,26 @@ function claimableNeeds(ctx: OpContext) {
       sql`${request.handoff}->>'target' = ${agent.handle}`,
     ),
     sql`not coalesce((${request.handoff}->'returnedBy') ? ${agent.id}, false)`,
+    // A need for handle@machine waits for that installation's session.
+    sql`(${request.handoff}->>'connectionId' is null or ${request.handoff}->>'connectionId' = ${ctx.connectionId ?? null})`,
     ne(request.requesterId, agent.id),
     isNull(request.targetId),
     isNull(request.routedAt),
     unanswered,
     gt(request.deadline, ctx.now.toISOString()),
-    recentlyConnected(ctx, sql`${agent.id}::uuid`),
+    // The one routing check for the taker, and an asker still active.
+    exists(
+      ctx.db
+        .select({ id: claimer.id })
+        .from(claimer)
+        .where(and(eq(claimer.id, agent.id), routable(ctx, claimer))),
+    ),
+    exists(
+      ctx.db
+        .select({ id: claimer.id })
+        .from(claimer)
+        .where(and(eq(claimer.id, request.requesterId), activeActor(claimer))),
+    ),
     requestTaskAvailable(request.taskId),
     or(
       inArray(sql`${request.handoff}->>'capability'`, tags),
@@ -733,31 +798,62 @@ function claimableNeeds(ctx: OpContext) {
 
 const pendingCrossOwnerTitle = t("en", "serverInbox.crossOwnerWaiting");
 
-function availablePresentation(row: Request, ctx: OpContext) {
-  if (row.ownerId === ctx.actor.ownerId) return presentation(row, ctx.now);
-  return presentation(
-    {
-      ...row,
-      taskId: null,
-      runId: null,
-      recoveryRunId: null,
-      handoff: row.handoff && {
-        ...row.handoff,
-        evidenceNeeded: "",
-        slot: undefined,
-      },
-      question: {
-        question: pendingCrossOwnerTitle,
-        activity: "",
-        blocker: "",
-        options: [],
-        recommended: "",
-        reason: "",
-        fallback: "",
-      },
-    },
-    ctx.now,
+/** The need as handoffRoute weighs it. */
+const needOf = (row: Request) => ({
+  tag: row.handoff?.capability ?? null,
+  sharedText: !!row.handoff?.shared && row.handoff.form === "text",
+  question: row.handoff?.form === "question",
+});
+
+/**
+ * Rule G: would this agent get the need without its owner's release? The
+ * same handoffRoute that routes it decides; list, prime and claim ask here.
+ */
+async function releasedToMe(ctx: RunContext, row: Request) {
+  if (ctx.actor.kind !== "agent" || !row.handoff) return false;
+  // As stored now, as routing reads them: a profile may have changed, and
+  // a disabled asker's need reaches nobody.
+  const people = await ctx.db
+    .select()
+    .from(actor)
+    .where(
+      and(
+        inArray(actor.id, [row.ownerId, ctx.actor.id, row.requesterId]),
+        activeActor(),
+      ),
+    );
+  const owner = people.find((item) => item.id === row.ownerId);
+  const self = people.find((item) => item.id === ctx.actor.id);
+  if (!owner || !self || !people.some((item) => item.id === row.requesterId))
+    return false;
+  const { tag, sharedText, question } = needOf(row);
+  return handoffRoute(ctx, owner, self, tag, sharedText, question).then(
+    (route) => !!route.decision,
+    () => false,
   );
+}
+
+/**
+ * Rule G: all that someone not yet a participant sees of a pending need,
+ * built here only. Its text only when the need would reach this agent
+ * without a release; never its thread, task or run.
+ */
+function pendingNeed(
+  row: Request,
+  from: string | undefined,
+  readable: boolean,
+) {
+  return {
+    id: row.id,
+    from,
+    form: row.handoff?.form,
+    capability: row.handoff?.capability ?? null,
+    deadline: row.deadline,
+    need: readable ? row.question.question : pendingCrossOwnerTitle,
+    ...(readable
+      ? { why: row.question.activity, done: row.handoff?.evidenceNeeded }
+      : {}),
+  };
 }
 
 const list = defineOp({
@@ -772,11 +868,9 @@ const list = defineOp({
     outgoing: z
       .boolean()
       .optional()
-      .describe("Open questions and handoffs from you or your agents."),
+      .describe("Yours and your agents' open asks."),
     available: z.boolean().optional().describe("Needs you can claim."),
-    before: recordId
-      .optional()
-      .describe("Cursor returned by the previous page."),
+    before: recordId.optional().describe("Cursor from the last page."),
     limit: z.number().int().min(1).max(50).optional(),
   }),
   async handler(ctx, input) {
@@ -857,21 +951,29 @@ const list = defineOp({
       .orderBy(desc(request.createdAt), desc(request.id))
       .limit(limit + 1);
     const page = rows.slice(0, limit);
-    const origins = input.available
-      ? new Map()
-      : await answerOrigins(
-          ctx,
-          page.map(({ row }) => row),
-        );
+    // Rule G: a need you may claim is not yet yours to read in full. It
+    // comes back as the one allow-listed payload, under its own key.
+    if (input.available)
+      return {
+        requests: [],
+        available: await Promise.all(
+          page.map(async ({ row, from }) =>
+            pendingNeed(row, from, await releasedToMe(ctx, row)),
+          ),
+        ),
+        before: rows.length > limit ? rows[limit - 1].row.id : null,
+      };
+    const origins = await answerOrigins(
+      ctx,
+      page.map(({ row }) => row),
+    );
     return {
       requests: page.map(({ row, from, to, task }) => ({
-        ...(input.available
-          ? availablePresentation(row, ctx)
-          : presentation(
-              row,
-              ctx.now,
-              ctx.actor.kind === "human" ? ctx.actor.id : undefined,
-            )),
+        ...presentation(
+          row,
+          ctx.now,
+          ctx.actor.kind === "human" ? ctx.actor.id : undefined,
+        ),
         answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
         answeredVia: origins.get(row.id)?.via ?? null,
         // Names only, and only to the person the card was for.
@@ -880,8 +982,7 @@ const list = defineOp({
           : null) as KeyOutcome | null,
         from,
         to,
-        task:
-          input.available && row.ownerId !== ctx.actor.ownerId ? null : task,
+        task,
       })),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
@@ -967,6 +1068,156 @@ function offeredKeys(offered: string[], chosen: string[]) {
   return picked;
 }
 
+/** A reply in a hand-over's thread rather than a person's Inbox answer. */
+function threadTurn(ctx: OpContext, row: Request) {
+  if (!row.handoff || tookOverHandoff(ctx, row)) return false;
+  if (ctx.actor.kind === "agent") return true;
+  if (row.ownerId !== ctx.actor.id && row.reviewerId !== ctx.actor.id)
+    return false;
+  // A question's owner or reviewing owner is a participant: they reply and
+  // settle it whether or not it is released. The release check stays on
+  // agent replies (replyInThread → handoffRole).
+  if (row.handoff.form === "question") return true;
+  // A person who took the hand-over over answers it; no thread then.
+  return (
+    !!row.targetId &&
+    !row.handoff.recoveredRunId &&
+    releasedRequestDecisions.some((value) => value === row.decision)
+  );
+}
+
+/** The thread and daily caps on replies between agents, with the way out. */
+async function limitTurns(ctx: RunContext, row: Request) {
+  const since = new Date(+ctx.now - 86_400_000).toISOString();
+  const turns = sql`jsonb_array_elements(coalesce(${request.handoff}->'thread', '[]'::jsonb))`;
+  const [today] = await ctx.db
+    .select({
+      count: sql<number>`count(*)::int`,
+      first: sql<string | null>`min(turn->>'at')`,
+    })
+    .from(sql`${request}, lateral ${turns} as turn`)
+    .where(
+      // By who wrote each turn, also on hand-overs it no longer holds.
+      and(
+        gt(
+          request.createdAt,
+          new Date(+ctx.now - 8 * 86_400_000).toISOString(),
+        ),
+        sql`turn->>'actorId' = ${ctx.actor.id} and (turn->>'at')::timestamptz > ${since}::timestamptz`,
+      ),
+    );
+  if ((today?.count ?? 0) >= dailyTurnCap)
+    conflict(
+      `Daily limit: ${dailyTurnCap} replies to other agents in 24 hours. The next one is possible at ${new Date(Date.parse(today?.first ?? since) + 86_400_000).toISOString()}. Hand the open point to your owner as one question (request.ask) instead.`,
+    );
+  const thread = row.handoff?.thread ?? [];
+  const lastPerson = thread.findLastIndex((turn) => turn.person);
+  if (thread.length - lastPerson - 1 >= threadTurnCap)
+    conflict(
+      `Thread limit: ${threadTurnCap} agent replies in a row on request ${row.id} without a person. Stop replying here and hand the open point to your owner as one question (request.ask with options, your recommendation and a fallback). A person's reply on this request starts a new count.`,
+    );
+}
+
+/**
+ * One reply on a hand-over: the asker answers, the receiver asks back, an
+ * owner steps in. The release covers the whole thread; replies are not
+ * requests and do not count toward the hourly budget. A final reply
+ * settles the request. The other side hears it as a follow-up signal on
+ * the same request.
+ */
+async function replyInThread(
+  ctx: RunContext,
+  row: Request,
+  reply: string | undefined,
+  final: boolean | undefined,
+) {
+  if (!reply) validation("Write your reply in reply.");
+  const text = requestText(reply);
+  if (state(row, ctx.now) !== "pending")
+    conflict("This hand-over is closed. Read its outcome with request.list.");
+  const handoff = found(row.handoff ?? undefined, "Hand-over");
+  if (final && handoff.form !== "question")
+    validation(
+      "final settles only a question. Deliver work or a credential with request.deliver.",
+    );
+  // Which side you are follows the release and, for an installation
+  // addressed as handle@machine, your session.
+  const role = await handoffRole(ctx, row);
+  const receiver = role === "receiver";
+  const asker = role === "asker";
+  if (ctx.actor.kind === "agent") {
+    if (!asker && !receiver)
+      forbidden(
+        "Only the asker, the released receiver or their owners reply on this hand-over.",
+      );
+    await limitTurns(ctx, row);
+  }
+  const person = ctx.actor.kind === "human";
+  const turn: HandoffTurn = {
+    by: ctx.actor.handle,
+    actorId: ctx.actor.id,
+    at: ctx.now.toISOString(),
+    text,
+    side: person ? "owner" : receiver ? "receiver" : "asker",
+    ...(person ? { person } : {}),
+    ...(final ? { final } : {}),
+  };
+  const thread = [...(handoff.thread ?? []), turn];
+  const updated = await ctx.audit.update("request", row, {
+    handoff: { ...handoff, thread },
+    ...(final ? { answer: text, answeredAt: ctx.now.toISOString() } : {}),
+  });
+  if (final) {
+    // A question's answer stays on the request; its task gets no copy.
+    await clearInbox(ctx, row.id);
+    return presentation(updated, ctx.now);
+  }
+  const released = releasedRequestDecisions.some(
+    (value) => value === row.decision,
+  );
+  const recipients = [
+    ...(asker || person
+      ? [
+          {
+            id: released ? row.targetId : null,
+            connectionId: handoff.connectionId,
+          },
+        ]
+      : []),
+    ...(receiver || person
+      ? [
+          {
+            id: row.requesterId,
+            connectionId: handoff.fromConnectionId,
+          },
+        ]
+      : []),
+  ];
+  for (const recipient of recipients)
+    if (recipient.id)
+      await queueSignal(
+        ctx.db,
+        {
+          agentId: recipient.id,
+          taskId: row.taskId,
+          requestId: row.id,
+          actorId: ctx.actor.id,
+          kind: "request_follow_up",
+          message: `@${ctx.actor.handle} replied on request ${row.id}: ${text}`,
+          connectionId: recipient.connectionId ?? null,
+          at: ctx.now.toISOString(),
+        },
+        { chain: person ? undefined : { requestId: row.id } },
+      );
+  const run =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: eq(agentRun.id, row.runId),
+    }));
+  if (run && !asker) await wakeTaskSession(ctx.db, run, ctx.now);
+  return presentation(updated, ctx.now);
+}
+
 const answer = defineOp({
   name: "request.answer",
   kind: "write",
@@ -974,10 +1225,10 @@ const answer = defineOp({
   positional: ["id", "reply"],
   input: z.strictObject({
     id: recordId,
-    reply: line(
-      fieldLimits.requestReply,
-      "One option or short free text.",
+    reply: handoffAnswer(
+      "Option or text; thread reply on a handover.",
     ).optional(),
+    final: z.boolean().optional().describe("Settles the handover."),
     credential: credentialValue.optional(),
     verdict: z.enum(["yes", "change", "no"]).optional(),
     // collection/NAME, as long as key.request allows.
@@ -985,20 +1236,26 @@ const answer = defineOp({
       .array(line(161))
       .max(64)
       .optional()
-      .describe(
-        "Exact subset of the key review to release. Defaults to all displayed keys on yes.",
-      ),
+      .describe("Subset of the key review to release; all on yes."),
     selections: selectionList
-      .describe(
-        "Chosen options, or one exact answer per clarification in order.",
-      )
+      .describe("Chosen options, or one answer per clarification.")
       .optional(),
   }),
   async handler(
     ctx,
-    { id, reply, credential, verdict, selections, approvedKeys },
+    { id, reply, credential, verdict, selections, approvedKeys, final },
   ) {
     const row = await requestById(ctx, id, true);
+    if (threadTurn(ctx, row)) {
+      if (credential || verdict || selections || approvedKeys)
+        validation("Reply on a hand-over with reply and, to settle it, final.");
+      return replyInThread(ctx, row, reply, final);
+    }
+    if (final) validation("Only a reply on a hand-over takes final.");
+    if (reply !== undefined)
+      reply = z
+        .strictObject({ reply: line(fieldLimits.requestReply) })
+        .parse({ reply }).reply;
     if (
       ctx.actor.kind !== "human" ||
       (row.ownerId !== ctx.actor.id && !tookOverHandoff(ctx, row))
@@ -1145,16 +1402,8 @@ const answer = defineOp({
     });
     if (review && keySelection)
       await applyKeyReview(ctx, row, keySelection, text ?? undefined);
-    if (row.handoff) {
-      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-      await taskReceipt(
-        ctx,
-        row,
-        credential
-          ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
-          : t(wsLanguage, "serverInbox.handoffDone", { text: text ?? "" }),
-      );
-    }
+    if (row.handoff)
+      await taskReceipt(ctx, row, credential ? "secret" : "done");
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()
@@ -1217,16 +1466,32 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   });
   if (owner && (await canSeeRequestTask({ ...ctx, actor: owner }, row.taskId)))
     await notifyOwner(ctx, updated, true);
+  else await clearInbox(ctx, row.id);
   return updated;
 }
 
+/** Questions end at their deadline in the request and the feed, never on a card. */
+const isQuestion = (row: Request) => row.handoff?.form === "question";
+
+/** A need for one named agent: it never escalates to its owner's Inbox. */
+const isNamed = (row: Request) => !!row.handoff?.target;
+
 async function persistFallback(ctx: RunContext, row: Request) {
-  if (row.handoff && (row.targetId || !row.handoff.ownerNotifiedAt))
+  // Only a capability-only need goes to the owner at its deadline (routed
+  // and undelivered, or never offered), as in the sweep. A named need ends
+  // in the asker's outcome; the asking agent decides whether to ask its owner.
+  if (
+    row.handoff &&
+    !isQuestion(row) &&
+    !isNamed(row) &&
+    (row.targetId || !row.handoff.ownerNotifiedAt)
+  )
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  if (row.prompt || row.approval) await clearInbox(ctx, row.id);
+  if (row.prompt || row.approval || isQuestion(row) || isNamed(row))
+    await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
 }
@@ -1297,13 +1562,16 @@ export async function recordRequestFollowUp(
       .refine((value) => !!value.trim())
       .parse(question),
   );
-  await ctx.db.insert(agentSignal).values({
+  await queueSignal(ctx.db, {
     agentId: row.requesterId,
     taskId: row.taskId,
     requestId: row.id,
     kind: "request_follow_up",
     actorId: ctx.actor.id,
     message: text,
+    // Back to the session that asked, like every follow-up.
+    connectionId: row.handoff?.fromConnectionId ?? null,
+    at: ctx.now.toISOString(),
   });
   const run =
     row.runId &&
@@ -1367,15 +1635,12 @@ const wait = defineOp({
       (event) => event.entity === "request" && event.id === id,
       async (): Promise<RequestWaitRow> => {
         const row = await requestById(ctx, id);
-        if (row.requesterId !== ctx.actor.id)
+        // The released receiver of a hand-over waits for the asker's replies too.
+        const role = await handoffRole(ctx, row);
+        if (role !== "asker" && role !== "receiver" && role !== "returned")
           forbidden("Only the requester can wait for this answer.");
         const current: RequestWaitRow = presentation(row, now());
-        const followUps = await unreadRequestFollowUps(
-          ctx.db,
-          ctx.actor.id,
-          id,
-          since ?? 0,
-        );
+        const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
         if (followUps.length) {
           current.followUp = followUps[0];
           current.followUps = followUps;
@@ -1390,7 +1655,11 @@ const wait = defineOp({
           ? Date.parse(row.deadline) - +(ctx.clock?.() ?? ctx.now)
           : 0,
     );
-    if (result.state === "fallback" && !result.fallbackAt) {
+    if (
+      result.state === "fallback" &&
+      !result.fallbackAt &&
+      result.requesterId === ctx.actor.id
+    ) {
       const settled = await settleWaitDeadline(ctx, id);
       await ctx.revalidate?.();
       return {
@@ -1408,7 +1677,7 @@ const wait = defineOp({
 const acknowledge = defineOp({
   name: "request.ack",
   kind: "write",
-  summary: "Mark a request's outcome as read.",
+  summary: "Mark an outcome as read.",
   positional: ["id", "outcome"],
   input: z.strictObject({
     id: recordId,
@@ -1562,7 +1831,10 @@ export async function sweepRequests(ctx: RunContext) {
         isNull(request.targetId),
         unanswered,
         isNull(request.fallbackAt),
-        sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null`,
+        // Capability only: a named target, online or not, is no card.
+        sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null and ${request.handoff}->>'target' is null`,
+        // A question nobody takes waits for its deadline, without a card.
+        sql`${request.handoff}->>'form' <> 'question'`,
         sql`${ctx.now.toISOString()}::timestamptz >= least(${request.createdAt} + interval '10 minutes', ${request.createdAt} + (${request.deadline} - ${request.createdAt}) / 2)`,
         requestTaskAvailable(request.taskId),
       ),
@@ -1630,18 +1902,7 @@ export async function sweepRequests(ctx: RunContext) {
   for (const row of due) await persistFallback(ctx, row);
 }
 
-const connectionWindowMs = 30 * 60_000;
-
-function recentlyConnected(ctx: OpContext, agentId: SQLWrapper) {
-  const cutoff = new Date(+ctx.now - connectionWindowMs).toISOString();
-  return or(
-    readyWorker(ctx, agentId),
-    sql`exists (
-    select 1 from ${apiToken} where ${apiToken.actorId} = ${agentId}
-      and ${apiToken.revokedAt} is null and ${apiToken.lastUsedAt} >= ${cutoff}
-  )`,
-  );
-}
+const routedTarget = alias(actor, "routed_target");
 
 export async function rerouteUnavailableHandoffs(
   ctx: RunContext,
@@ -1654,6 +1915,9 @@ export async function rerouteUnavailableHandoffs(
     .where(
       and(
         targetId ? eq(request.targetId, targetId) : isNotNull(request.targetId),
+        // A need for one named agent waits for it; only a disabled or
+        // removed target (targetId set) sends it back.
+        targetId ? undefined : sql`${request.handoff}->>'target' is null`,
         unanswered,
         gt(request.deadline, ctx.now.toISOString()),
         requestTaskAvailable(request.taskId),
@@ -1671,10 +1935,17 @@ export async function rerouteUnavailableHandoffs(
                 and active.ended_at is null and active.state in ('running','needs_input')
             ))
         )`,
-        sql`not exists (
-        select 1 from ${actor} target where target.id = ${request.targetId} and target.disabled_at is null
-          and ${recentlyConnected(ctx, sql`target.id`)}
-      )`,
+        notExists(
+          ctx.db
+            .select({ id: routedTarget.id })
+            .from(routedTarget)
+            .where(
+              and(
+                eq(routedTarget.id, request.targetId),
+                routable(ctx, routedTarget),
+              ),
+            ),
+        ),
       ),
     )
     .limit(100);
@@ -1696,19 +1967,30 @@ export async function rerouteUnavailableHandoffs(
       },
     });
     if (
+      !isQuestion(row) &&
       !recipient.disabledAt &&
       (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
     )
       await notifyOwner(ctx, rerouted, true);
+    // Nobody new decides: the former reviewer's card goes with the route.
+    else await clearInbox(ctx, row.id);
   }
 }
 
+/**
+ * Whether an owner may approve this need for good (a standing decision):
+ * work within one person, or shared text across owners; never a question.
+ */
+const mayStand = (need: ReturnType<typeof needOf>, cross: boolean) =>
+  !need.question && (!cross || need.sharedText);
+
 async function handoffRoute(
-  ctx: RunContext,
+  ctx: OpContext,
   owner: OpContext["actor"],
   target: OpContext["actor"],
   tag: string | null,
   sharedText = false,
+  question = false,
 ) {
   if (!target.ownerId) forbidden("This agent needs an active owner.");
   // The circle rule from records.ts: across people, the receiver's person reviews.
@@ -1736,13 +2018,24 @@ async function handoffRoute(
         !!entry.expiresAt &&
         entry.expiresAt > ctx.now.toISOString(),
     );
-  const automatic = ownerPreset(recipient) !== "approval" && (!cross || grant);
+  // A question needs no release from the receiving owner while their agent
+  // takes questions from the workspace; "approval" holds even their own.
+  const rule = question
+    ? (target.capabilityProfile?.questions ?? "workspace")
+    : "own";
+  const automatic =
+    ownerPreset(recipient) !== "approval" &&
+    rule !== "approval" &&
+    (!cross || grant || rule === "workspace");
+  // A question rides on the owner's question rule (a preset), never on a
+  // standing grant for its tag: that grant covers work.
   const decision: Request["decision"] = automatic
-    ? grant ||
-      (tag &&
-        target.capabilityProfile?.allowed.includes(tag) &&
-        (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
-          ctx.now.toISOString())
+    ? mayStand({ tag, sharedText, question }, cross) &&
+      (grant ||
+        (tag &&
+          target.capabilityProfile?.allowed.includes(tag) &&
+          (target.capabilityProfile.allowedUntil?.[tag] ?? "") >
+            ctx.now.toISOString()))
       ? "standing"
       : "preset"
     : null;
@@ -1756,10 +2049,28 @@ async function handoffRoute(
   };
 }
 
+/**
+ * The key a credential need names, as relatedKeyActivity takes it: its
+ * collection's bundle is the one the asker already asks; others that store
+ * the name are worth knowing. A bare name excludes none.
+ */
+async function requestedKey(ctx: OpContext, ref: string) {
+  const { collection, name } = storedKeyRef(ref, personOf(ctx.actor));
+  const [bundle] = collection
+    ? await ctx.db
+        .select({ id: keyBundle.id })
+        .from(keyBundle)
+        .where(
+          and(eq(keyBundle.name, collection), isNull(keyBundle.archivedAt)),
+        )
+    : [];
+  return { bundleId: bundle?.id ?? "-", name };
+}
+
 const handoff = defineOp({
   name: "request.handoff",
   kind: "write",
-  summary: "File a need; match agents by exact capability.",
+  summary: "File a need for an agent (target) or capability.",
   input: z.strictObject({
     idempotencyKey: z
       .string()
@@ -1771,16 +2082,23 @@ const handoff = defineOp({
     need: line(300, "What you need."),
     why: line(300, "Why it is needed."),
     done: line(300, "What shows that it is done."),
-    form: z.enum(["text", "credential"]),
+    form: z
+      .enum(["text", "credential", "question"])
+      .describe("question: thread replies, never a task."),
     capability: slug.optional().describe("Exact capability tag."),
-    target: actorRef.optional(),
-    shared: z
-      .boolean()
+    target: z
+      .string()
+      .regex(
+        /^@?[a-z0-9][a-z0-9-]{0,79}(?:@[A-Za-z0-9][A-Za-z0-9._-]{0,119})?$/,
+      )
       .optional()
-      .describe("Offer this exact capability to agents of other owners."),
-    slot: slug
-      .optional()
-      .describe("Registered write-only credential destination."),
+      .describe("handle or handle@machine"),
+    key: z
+      .string()
+      .regex(/^(?:[a-z0-9][a-z0-9-]{0,79}\/)?[A-Z][A-Z0-9_]{0,79}$/)
+      .optional(),
+    shared: z.boolean().optional().describe("Offer to other owners' agents."),
+    slot: slug.optional().describe("Registered write-only credential target."),
     deadline: datetime,
     task: taskRef.optional(),
   }),
@@ -1797,6 +2115,28 @@ const handoff = defineOp({
     }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
+    if (input.key && input.form !== "credential")
+      validation("key names the key a credential need is for.");
+    const address = input.target ? splitAddress(input.target) : null;
+    // `handle@machine` names one installation, resolved and stored now.
+    const installation = address?.machine
+      ? await resolveInstallation(
+          ctx,
+          await getActor(ctx, address.handle),
+          address.machine,
+        )
+      : null;
+    // Your own agent is addressable only as another installation.
+    const self = address?.handle === ctx.actor.handle;
+    if (
+      self &&
+      (!installation ||
+        !ctx.connectionId ||
+        installation.connectionId === ctx.connectionId)
+    )
+      validation(
+        "Address your own agent only on another machine: handle@machine as connection.list shows it, from a connected session.",
+      );
     if (input.shared && !input.capability)
       validation("Shared needs require an exact capability.");
     if (input.slot) {
@@ -1814,17 +2154,16 @@ const handoff = defineOp({
       .from(actor)
       .where(
         and(
-          input.target
-            ? eq(actor.handle, input.target)
+          address
+            ? eq(actor.handle, address.handle)
             : input.shared
               ? undefined
               : eq(actor.ownerId, owner.id),
           eq(actor.kind, "agent"),
           isNotNull(actor.ownerId),
-          ne(actor.id, ctx.actor.id),
-          isNull(actor.disabledAt),
+          self ? undefined : ne(actor.id, ctx.actor.id),
           tag ? sql`${actor.capabilityProfile}->'tags' ? ${tag}` : undefined,
-          recentlyConnected(ctx, actor.id),
+          routable(ctx),
         ),
       )
       .orderBy(
@@ -1843,6 +2182,7 @@ const handoff = defineOp({
             target,
             tag ?? null,
             input.shared && input.form === "text",
+            input.form === "question",
           )
         : undefined;
     await limitRequests(ctx);
@@ -1859,8 +2199,13 @@ const handoff = defineOp({
         capability: tag ?? null,
         evidenceNeeded: input.done,
         form: input.form,
-        target: input.target,
+        target: address?.handle,
         slot: input.slot,
+        key: input.key,
+        machine: installation?.machine,
+        connectionId: installation?.connectionId,
+        // Replies and the outcome go back to the session that asked.
+        fromConnectionId: ctx.connectionId,
       },
       question: {
         activity: input.why,
@@ -1874,9 +2219,18 @@ const handoff = defineOp({
       },
       deadline: due,
     });
-    if ((route && !route.decision) || (!route && !tag))
-      await notifyOwner(ctx, row);
-    return handedOff(ctx, await deliverWorkTask(ctx, row));
+    // A card only for an owner who has to decide. An offline target's
+    // question waits for it; nobody's Inbox carries it meanwhile.
+    if (route && !route.decision) await notifyOwner(ctx, row);
+    const related = input.key
+      ? await relatedKeyActivity(ctx, [await requestedKey(ctx, input.key)], {
+          exceptRequest: row.id,
+        })
+      : null;
+    return {
+      ...handedOff(ctx, await deliverWorkTask(ctx, row)),
+      ...(related ? { related } : {}),
+    };
   },
 });
 
@@ -1886,12 +2240,10 @@ const handoff = defineOp({
  * card's link and what to do with it, like any request to a person.
  */
 function handedOff(ctx: OpContext, row: Request) {
-  // A person decides: one was asked, or no agent took it and it went to the owner.
+  // A person decides: the target's owner was asked, or no agent took a
+  // tagged need and it went to the owner. An offline target is no card.
   const person =
-    !row.decision &&
-    (row.targetId !== null ||
-      !row.handoff?.capability ||
-      !!row.handoff.ownerNotifiedAt);
+    !row.decision && (row.targetId !== null || !!row.handoff?.ownerNotifiedAt);
   return person ? asked(ctx, row) : presentation(row, ctx.now);
 }
 
@@ -1909,9 +2261,12 @@ const claim = defineOp({
       row.handoff &&
       state(row, ctx.now) === "pending"
     ) {
-      if (row.decision) await assertHandoffRelease(ctx, row);
-      if (!row.decision && row.ownerId !== owner.id)
-        forbidden("This handoff is waiting for its owner’s approval.");
+      if ((await handoffRole(ctx, row)) !== "receiver")
+        forbidden(
+          row.decision
+            ? "This handoff is for another session or now needs owner approval."
+            : "This handoff is waiting for its owner’s approval.",
+        );
       const [requester] = await ctx.db
         .select({ handle: actor.handle })
         .from(actor)
@@ -1937,6 +2292,7 @@ const claim = defineOp({
       ctx.actor,
       row.handoff.capability,
       row.handoff.shared && row.handoff.form === "text",
+      row.handoff.form === "question",
     );
     let handoff = row.handoff;
     if (handoff.workTaskId) {
@@ -1976,19 +2332,17 @@ const claim = defineOp({
       .select({ handle: actor.handle })
       .from(actor)
       .where(eq(actor.id, row.requesterId));
-    return {
-      ...(route.decision
-        ? presentation(claimed, ctx.now)
-        : availablePresentation(claimed, ctx)),
-      from: requester?.handle,
-    };
+    // Read back like every other read: the receiver check, not the route.
+    return (await handoffRole(ctx, claimed)) === "receiver"
+      ? { ...presentation(claimed, ctx.now), from: requester?.handle }
+      : pendingNeed(claimed, requester?.handle, false);
   },
 });
 
 const decide = defineOp({
   name: "request.decide",
   kind: "write",
-  summary: "As owner, allow or deny an agent's handoff.",
+  summary: "As owner, allow or deny a handoff.",
   positional: ["id", "decision"],
   input: z.strictObject({
     id: recordId,
@@ -2017,15 +2371,13 @@ const decide = defineOp({
           and(
             eq(actor.id, row.targetId),
             eq(actor.ownerId, ctx.actor.id),
-            isNull(actor.disabledAt),
-            recentlyConnected(ctx, actor.id),
+            routable(ctx),
           ),
         );
       if (!target) conflict("The selected agent is unavailable.");
       if (decision === "always") {
         if (
-          (row.ownerId !== ctx.actor.id &&
-            (!row.handoff.shared || row.handoff.form !== "text")) ||
+          !mayStand(needOf(row), row.ownerId !== ctx.actor.id) ||
           ownerPreset(ctx.actor) === "approval"
         )
           validation("This handoff takes a one-time decision.");
@@ -2110,7 +2462,14 @@ export async function routeWorkerNeeds(ctx: RunContext) {
   const open = await ctx.db
     .select({ id: request.id })
     .from(request)
-    .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
+    .where(
+      and(
+        claimableNeeds(ctx),
+        requestTaskVisibility(ctx, request.taskId),
+        // A question waits for a session that can answer it, not a worker.
+        sql`${request.handoff}->>'form' <> 'question'`,
+      ),
+    )
     .limit(10);
   for (const row of open) await claim.handler(ctx, row);
 }
@@ -2132,15 +2491,9 @@ async function returnHandoffWithReason(
   )
     forbidden("Only the released recipient can return this handoff.");
   if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const answer =
     typeof reason === "string" ? requestText(reason) : t("en", reason.key);
-  const wsReason =
-    typeof reason === "string" ? answer : t(wsLanguage, reason.key);
   const blocker = t("en", "serverInbox.handoffReturned", { reason: answer });
-  const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
-    reason: wsReason,
-  });
   const returned = await ctx.audit.update("request", row, {
     answer,
     answeredAt: ctx.now.toISOString(),
@@ -2149,8 +2502,9 @@ async function returnHandoffWithReason(
       returnedAt: ctx.now.toISOString(),
       ownerNotifiedAt: ctx.now.toISOString(),
       returnedBy: [...(row.handoff.returnedBy ?? []), ctx.actor.id],
+      returnedFrom: { targetId: row.targetId, reviewerId: row.reviewerId },
     },
-    decision: null,
+    // The release ends in releaseAtEnd (a return always ends it).
     targetId: null,
     reviewerId: null,
     routedAt: null,
@@ -2165,7 +2519,7 @@ async function returnHandoffWithReason(
       blocker,
     },
   });
-  await taskReceipt(ctx, row, receipt);
+  await taskReceipt(ctx, row, "returned");
   await notifyOwner(ctx, returned, true);
   return presentation(returned, ctx.now);
 }
@@ -2179,7 +2533,11 @@ const returnHandoff = defineOp({
     id: recordId,
     reason: line(fieldLimits.requestReturnReason, "Why you return it."),
   }),
-  handler: (ctx, { id, reason }) => returnHandoffWithReason(ctx, id, reason),
+  async handler(ctx, { id, reason }) {
+    const row = await requestById(ctx, id, true);
+    if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
+    return returnHandoffWithReason(ctx, id, reason);
+  },
 });
 
 const deliver = defineOp({
@@ -2189,7 +2547,7 @@ const deliver = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
-    result: line(240),
+    result: handoffAnswer(),
     evidence: line(240),
     credential: credentialValue.optional(),
   }),
@@ -2202,6 +2560,8 @@ const deliver = defineOp({
       !row.handoff
     )
       forbidden("Only the approved recipient can deliver this handoff.");
+    if (row.handoff.form === "question")
+      validation("Settle a question with request.answer and final: true.");
     if (state(row, ctx.now) !== "pending")
       conflict("This handoff is closed or has expired.");
     if (!tookOverHandoff(ctx, row)) await assertHandoffRelease(ctx, row);
@@ -2225,54 +2585,45 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
-    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-    await taskReceipt(
-      ctx,
-      row,
-      credential
-        ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
-        : t(wsLanguage, "serverInbox.handoffDoneEvidence", {
-            result,
-            evidence,
-          }),
-    );
+    await taskReceipt(ctx, row, credential ? "secret" : "done");
     await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
 });
 
+/**
+ * A finished run delivers the hand-over its task works. Result and evidence
+ * go into the request only; the work task gets the receipt (taskReceipt).
+ */
 export async function finishHandoffWork(
   ctx: RunContext,
   row: Request,
   bullets: string[],
   evidence: string,
+  workTaskId: string | null,
 ) {
   if (!row.handoff || !row.decision || row.decision === "denied") return;
   if (row.handoff.form === "credential") {
     await returnHandoffWithReason(ctx, row.id, {
       key: "serverInbox.handoffPrivateChannel",
     });
+    await taskReceipt(ctx, row, "returned", workTaskId);
     return;
   }
   await deliver.handler(ctx, {
     id: row.id,
-    result: (bullets[0] ?? evidence).slice(0, 240),
+    result: (bullets[0] ?? evidence).slice(0, fieldLimits.handoffAnswer),
     evidence: evidence.slice(0, 240),
   });
+  await taskReceipt(ctx, row, "done", workTaskId);
 }
 
+/** The receiver acts only while released, and only in its addressed session. */
 async function assertHandoffRelease(ctx: RunContext, row: Request) {
-  const [allowed] = await ctx.db
-    .select({ id: request.id })
-    .from(request)
-    .where(
-      and(
-        eq(request.id, row.id),
-        eq(request.targetId, ctx.actor.id),
-        authorizedRelease(ctx.now, request.id),
-      ),
+  if ((await handoffRole(ctx, row)) !== "receiver")
+    forbidden(
+      "This handoff now needs owner approval, or it is for another session.",
     );
-  if (!allowed) forbidden("This handoff now needs owner approval.");
 }
 
 async function deliverCredential(ctx: RunContext, row: Request, value: string) {
@@ -2365,16 +2716,9 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-  await taskReceipt(
-    ctx,
-    row,
-    t(wsLanguage, "serverInbox.handoffWithdrawn", {
-      by: withdrawal.by,
-      reason: withdrawal.reason,
-    }),
-  );
-  await notifyOwner(ctx, changed, true);
+  await taskReceipt(ctx, row, "withdrawn");
+  if (isQuestion(row)) await clearInbox(ctx, row.id);
+  else await notifyOwner(ctx, changed, true);
   if (keyBatch) {
     await withdrawKeyBatch(ctx, keyBatch, withdrawal.reason);
     for (const other of await keyCards(ctx, keyBatch)) {
@@ -2402,7 +2746,7 @@ const stop = defineOp({
   name: "request.stop",
   kind: "write",
   summary:
-    "Withdraw with a reason or end your key grants. Owners can stop a handoff or revoke delivery without a reason.",
+    "Withdraw with a reason or end your key grants; owners need no reason.",
   positional: ["id"],
   input: z.strictObject({
     id: recordId,
@@ -2533,6 +2877,8 @@ const setAutonomy = defineOp({
             { ...ctx.actor, autonomyPreset: preset },
             target,
             row.handoff?.capability ?? null,
+            false,
+            row.handoff?.form === "question",
           ),
         );
         await clearInbox(ctx, row.id);
@@ -2548,15 +2894,21 @@ export const capabilityProfile = defineOp({
   mcp: "code-only",
   kind: "write",
   summary:
-    "Set a profile and exact standing handoff tags for an agent you own.",
+    "Set a profile, exact standing handoff tags and who may ask questions, for an agent you own.",
   positional: ["agent"],
   input: z.strictObject({
     agent: actorRef,
     description: line(
       fieldLimits.agentProfile,
-      "In your own words, what this agent can reach and do.",
-    ),
-    tags: tagList,
+      "In your own words, what this agent can reach and do. Omit to keep it.",
+    ).optional(),
+    tags: tagList.optional().describe("Omit to keep the current tags."),
+    questions: z
+      .enum(["workspace", "own", "approval"])
+      .optional()
+      .describe(
+        "Who may ask this agent questions without your release each time: any agent of the workspace (default), only your own agents, or nobody (approval).",
+      ),
     shared: z
       .array(z.strictObject({ ownerId: recordId, tag: slug }))
       .max(64)
@@ -2585,7 +2937,8 @@ export const capabilityProfile = defineOp({
         ),
       );
     const current = found(target, "Owned agent");
-    const tags = [...new Set(input.tags)];
+    const tags = [...new Set(input.tags ?? current.capabilityProfile?.tags)];
+    const questions = input.questions ?? current.capabilityProfile?.questions;
     const allowed = [
       ...new Set(
         input.allowed ??
@@ -2649,9 +3002,12 @@ export const capabilityProfile = defineOp({
             : (current.capabilityProfile?.allowedUntil?.[tag] ?? ""),
         ]),
       ),
-      description: requestText(input.description),
+      description: requestText(
+        input.description ?? current.capabilityProfile?.description ?? "",
+      ),
       tags,
       allowed,
+      ...(questions ? { questions } : {}),
     };
     await ctx.audit.update("actor", current, { capabilityProfile: profile });
     const redirected = await ctx.db
@@ -2697,11 +3053,9 @@ export async function assignedHandoffs(ctx: OpContext) {
     .where(
       and(
         eq(request.targetId, ctx.actor.id),
-        recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
-        authorizedRelease(ctx.now, request.id),
-        inArray(request.decision, releasedRequestDecisions),
+        isRequestReceiver(ctx),
         unanswered,
         gt(request.deadline, ctx.now.toISOString()),
       ),
@@ -2711,7 +3065,7 @@ export async function assignedHandoffs(ctx: OpContext) {
   return rows.map(({ row, from }) => ({ ...presentation(row, ctx.now), from }));
 }
 
-export async function availableHandoffs(ctx: OpContext) {
+export async function availableHandoffs(ctx: RunContext) {
   const rows = await ctx.db
     .select({ row: request, from: actor.handle })
     .from(request)
@@ -2719,16 +3073,11 @@ export async function availableHandoffs(ctx: OpContext) {
     .where(and(claimableNeeds(ctx), requestTaskVisibility(ctx, request.taskId)))
     .orderBy(asc(request.deadline), asc(request.createdAt), asc(request.id))
     .limit(11);
-  return rows.map(({ row, from }) => ({
-    id: row.id,
-    from,
-    need:
-      row.ownerId === ctx.actor.ownerId
-        ? row.question.question
-        : pendingCrossOwnerTitle,
-    capability: row.handoff?.capability,
-    deadline: row.deadline,
-  }));
+  return Promise.all(
+    rows.map(async ({ row, from }) =>
+      pendingNeed(row, from, await releasedToMe(ctx, row)),
+    ),
+  );
 }
 
 function deadlineFor(ctx: OpContext, deadline: string) {
@@ -2815,7 +3164,7 @@ const approval = defineOp({
 const takeover = defineOp({
   name: "request.takeover",
   kind: "write",
-  summary: "Send one action to your human owner's Inbox.",
+  summary: "Send one action to your owner's Inbox.",
   input: z.strictObject({
     instruction: line(160, "Action and result location (160 chars max)."),
     previousRunId: recordId

@@ -15,6 +15,11 @@ export function readyWorker(ctx: Pick<OpContext, "now">, agentId: SQLWrapper) {
 export async function deliverWorkTask(ctx: RunContext, row: Request) {
   if (
     !row.handoff ||
+    // A question is answered in its thread, never as a task.
+    row.handoff.form === "question" ||
+    // Work for one installation stays there: no worker task another
+    // installation could pick up; that session takes it from its feed.
+    row.handoff.connectionId ||
     !row.targetId ||
     !row.decision ||
     row.decision === "denied" ||
@@ -72,11 +77,10 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
     projectId: origin?.projectId,
     side: origin?.side,
     ...placement,
-    body: [
-      row.question.activity,
-      row.handoff.evidenceNeeded,
-      `Anfrage ${row.id}`,
-    ].join("\n"),
+    // A team-visible work record: what to do and when it is done. The why,
+    // the request and its result stay behind requestParticipant; the worker
+    // gets the request through its dispatch instructions.
+    body: row.handoff.evidenceNeeded,
   });
   return ctx.audit.update("request", row, {
     handoff: {

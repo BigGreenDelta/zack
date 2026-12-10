@@ -1,5 +1,15 @@
 import { isIP } from "node:net";
-import { and, eq, exists, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  gt,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { permits } from "../access.ts";
 import type { Db } from "../db/index.ts";
@@ -29,7 +39,7 @@ export function machineName(
   return parts.at(-1)?.trim() || null;
 }
 
-function shortMachineName(host: string) {
+export function shortMachineName(host: string) {
   return isIP(host) || !/^[a-z0-9_][a-z0-9_.-]*$/.test(host)
     ? host
     : host.split(".", 1)[0];
@@ -66,11 +76,25 @@ function liveConnection(now: Date) {
   );
 }
 
+/**
+ * connection.list's audience: people see their own agents' connections,
+ * the workspace owner sees all, an agent sees its own. Whoever lists or
+ * addresses connections goes through it.
+ */
+export function connectionAudience(ctx: Pick<OpContext, "actor">) {
+  return ctx.actor.kind === "agent"
+    ? eq(agentConnection.agentId, ctx.actor.id)
+    : ctx.actor.role === "owner"
+      ? undefined
+      : eq(agentConnection.ownerId, ctx.actor.id);
+}
+
 export function connectionsFor(
   db: Db,
   now: Date,
   ownerId: string,
   id?: string,
+  audience?: SQL,
 ) {
   return db
     .select({
@@ -87,6 +111,7 @@ export function connectionsFor(
         liveConnection(now),
         eq(agentConnection.ownerId, ownerId),
         id ? eq(agentConnection.id, id) : undefined,
+        audience,
       ),
     );
 }

@@ -15,6 +15,9 @@ import {
 } from "../src/index.ts";
 import { groupedTools } from "../src/tools.ts";
 
+/** request.list with available true answers with the pending payload. */
+const needs = (page: { available?: { id: string }[] }) => page.available ?? [];
+
 const start = new Date("2026-12-08T10:00:00Z");
 const at = (hours: number) => new Date(+start + hours * 3_600_000);
 const bus = new EventBus();
@@ -864,13 +867,14 @@ it("takes a late capability need, resumes after hands needed, and revokes an unr
     expect.objectContaining({ id: row.id, from: requester.handle }),
   ]);
   expect(
-    (await callOp(receiving, "request.list", { available: true })).requests.map(
+    needs(await callOp(receiving, "request.list", { available: true })).map(
       ({ id }) => id,
     ),
   ).toEqual([row.id]);
   expect(
-    (await callOp(ctx(outsider, hour), "request.list", { available: true }))
-      .requests,
+    needs(
+      await callOp(ctx(outsider, hour), "request.list", { available: true }),
+    ),
   ).toEqual([]);
   const claimed = await callOp(receiving, "request.claim", { id: row.id });
   expect(claimed).toMatchObject({
@@ -973,21 +977,28 @@ it("requires a one-time receiving-owner decision across owners after an offline 
     expect.objectContaining({ id: filed.id, capability: "browser" }),
   );
   expect(
-    (
+    needs(
       await callOp(ctx(receiver, hour), "request.list", {
         available: true,
         id: filed.id,
-      })
-    ).requests,
+      }),
+    ),
   ).toEqual([]);
   const available = await callOp(receiverCtx, "request.list", {
     available: true,
     id: filed.id,
   });
-  expect(available.requests).toHaveLength(1);
+  expect(needs(available)).toHaveLength(1);
   expect(JSON.stringify(available)).not.toContain(filed.question.question);
-  const row = await callOp(receiverCtx, "request.claim", { id: filed.id });
-  expect(JSON.stringify(row)).not.toContain(filed.question.question);
+  const claimed = await callOp(receiverCtx, "request.claim", { id: filed.id });
+  // Until released, the claim answers with the pending payload only.
+  expect(JSON.stringify(claimed)).not.toContain(filed.question.question);
+  expect(Object.keys(claimed).sort()).toEqual(
+    ["capability", "deadline", "form", "from", "id", "need"].sort(),
+  );
+  const [row] = (
+    await callOp(ctx(outsider, hour), "request.list", { id: filed.id })
+  ).requests;
   expect(row).toMatchObject({
     targetId: foreign.id,
     decision: null,
@@ -1251,11 +1262,13 @@ it("keeps cross-owner standing consent on the receiving profile, scoped to owner
     id: pending.id,
     ...payload,
   });
-  expect(
-    (await callOp(ctx(outsider, hour), "comment.list", { id: item.num })).some(
-      (c) => c.body.includes(payload.evidence),
-    ),
-  ).toBe(true);
+  // The receipt names the request; result and evidence stay in it.
+  const receipts = (
+    await callOp(ctx(outsider, hour), "comment.list", { id: item.num })
+  ).map((c) => c.body);
+  expect(receipts.join(" ")).toContain(pending.id);
+  expect(receipts.join(" ")).not.toContain(payload.evidence);
+  expect(receipts.join(" ")).not.toContain(payload.result);
   const automatic = await callOp(
     ctx(requester, hour),
     "request.handoff",
@@ -1409,8 +1422,11 @@ it("escalates an unmatched need once, returns a claimed handoff with its reason 
   const comments = await callOp(ctx(outsider, hour), "comment.list", {
     id: item.num,
   });
-  expect(comments.map((c) => c.body).join(" ")).toMatch(/Wieder verfügbar/);
-  expect(comments.map((c) => c.body).join(" ")).toMatch(/Zugang fehlt/);
+  // Receipts name each request; the answer and the reason stay in them.
+  const bodies = comments.map((c) => c.body).join(" ");
+  expect(bodies).toContain(open.id);
+  expect(bodies).toContain(routed.id);
+  expect(bodies).not.toMatch(/Wieder verfügbar|Zugang fehlt/);
   await callOp(ctx(owner, hour), "actor.update", {
     handle: requester.handle,
     disabled: false,

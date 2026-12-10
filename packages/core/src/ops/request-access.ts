@@ -5,6 +5,22 @@ import type { OpContext } from "./define.ts";
 
 import { authorizedRelease } from "./handoff-consent.ts";
 
+/**
+ * Rule H: what any response or history entry shows of a hand-over's
+ * addressing. The target's machine stays (whoever could address it could
+ * list it); connection ids are kept for routing signals only. A credential
+ * need's structured `key` stays server-side too: it may name the asker's
+ * personal collection, which no other person's key.get sees, and no client
+ * reads it (key waiters and related keys use it on the server).
+ */
+export function publicHandoff<T extends Record<string, unknown> | null>(
+  handoff: T,
+): T {
+  if (!handoff) return handoff;
+  const { connectionId: _c, fromConnectionId: _f, key: _k, ...rest } = handoff;
+  return rest as T;
+}
+
 export const keyBatchRef = sql<string>`${request.approval}->'review'->>'batch'`;
 
 export function keyReviewBatch(approval: unknown) {
@@ -62,35 +78,111 @@ export async function assertRequestTaskAvailable(
 export const releasedRequestDecisions = ["once", "standing", "preset"] as const;
 
 type RequestAudience = Record<
-  "requesterId" | "ownerId" | "reviewerId" | "targetId" | "decision",
+  | "requesterId"
+  | "ownerId"
+  | "reviewerId"
+  | "targetId"
+  | "decision"
+  | "connectionId"
+  | "returnedTargetId"
+  | "returnedReviewerId",
   SQLWrapper
 >;
 
+const requestAudience: RequestAudience = {
+  ...request,
+  connectionId: sql`(${request.handoff}->>'connectionId')`,
+  returnedTargetId: sql`(${request.handoff}->'returnedFrom'->>'targetId')`,
+  returnedReviewerId: sql`(${request.handoff}->'returnedFrom'->>'reviewerId')`,
+};
+
+/**
+ * The receiver of a hand-over: its target with a released decision. While
+ * the request is open the release must be authorized now; once it ended,
+ * the stored decision is what was authorized at the end (rule F,
+ * releaseAtEnd). For `handle@machine` only that installation's session.
+ */
+/** Who reads: the caller, when, and from which installation. */
+type Reader = Pick<OpContext, "actor" | "now" | "connectionId">;
+
+function requestReceiver(ctx: Reader, audience: RequestAudience) {
+  return sql`(${audience.targetId} = ${ctx.actor.id} and ${audience.decision} in
+      (${sql.join(
+        releasedRequestDecisions.map((value) => sql`${value}`),
+        sql`, `,
+      )}) and ${audience.targetId === request.targetId ? sql`(${request.answeredAt} is not null or ${request.fallbackAt} is not null or ${request.stoppedAt} is not null or ${request.closedAt} is not null or ${authorizedRelease(ctx.now, request.id)})` : sql`true`}
+      and (${audience.connectionId} is null or ${audience.connectionId} = ${ctx.connectionId ?? null}))`;
+}
+
+/** requestReceiver for the request table. */
+export const isRequestReceiver = (ctx: OpContext) =>
+  requestReceiver(ctx, requestAudience);
+
+/**
+ * Who may read a request: its asker, its owner or reviewer, and its
+ * released receiver (requestReceiver).
+ */
 export function requestParticipant(
-  ctx: OpContext,
-  audience: RequestAudience = request,
+  ctx: Reader,
+  audience: RequestAudience = requestAudience,
 ) {
   const id = ctx.actor.id;
+  // A returned hand-over keeps its receiver (that session) and reviewing
+  // owner as readers; the return ended the release (releaseAtEnd).
   return sql<boolean>`coalesce((
     ${audience.requesterId} = ${id}
     or ${audience.ownerId} = ${id}
     or ${audience.reviewerId} = ${id}
-    or (${audience.targetId} = ${id} and ${audience.decision} in
-      (${sql.join(
-        releasedRequestDecisions.map((value) => sql`${value}`),
-        sql`, `,
-      )}) and ${audience === request ? sql`(${request.answeredAt} is not null or ${authorizedRelease(ctx.now, request.id)})` : sql`true`})
+    or ${requestReceiver(ctx, audience)}
+    or ${audience.returnedReviewerId} = ${id}
+    or (${audience.returnedTargetId} = ${id} and (${audience.connectionId} is null or ${audience.connectionId} = ${ctx.connectionId ?? null}))
   ), false)`;
 }
 
+/**
+ * The one answer to "may this caller read this hand-over and act on it,
+ * and as which side". request.wait, request.list, request.claim, replies
+ * and the signal feed ask it.
+ */
+export async function handoffRole(
+  ctx: OpContext,
+  row: typeof request.$inferSelect,
+): Promise<"receiver" | "asker" | "owner" | "returned" | null> {
+  if (row.targetId === ctx.actor.id) {
+    const [hit] = await ctx.db
+      .select({ id: request.id })
+      .from(request)
+      .where(
+        sql`${request.id} = ${row.id} and ${requestReceiver(ctx, requestAudience)}`,
+      );
+    if (hit) return "receiver";
+  }
+  if (row.requesterId === ctx.actor.id) return "asker";
+  if (row.ownerId === ctx.actor.id || row.reviewerId === ctx.actor.id)
+    return "owner";
+  const from = row.handoff?.returnedFrom;
+  if (from?.reviewerId === ctx.actor.id) return "owner";
+  // The receiver it was returned from reads it, from its session only.
+  if (
+    from?.targetId === ctx.actor.id &&
+    (!row.handoff?.connectionId ||
+      row.handoff.connectionId === ctx.connectionId)
+  )
+    return "returned";
+  return null;
+}
+
 function snapshotParticipant(ctx: OpContext, snapshot: SQLWrapper) {
-  const field = (key: keyof RequestAudience) => sql`(${snapshot}->>${key})`;
+  const field = (key: string) => sql`(${snapshot}->>${key})`;
   return requestParticipant(ctx, {
     requesterId: field("requesterId"),
     ownerId: field("ownerId"),
     reviewerId: field("reviewerId"),
     targetId: field("targetId"),
     decision: field("decision"),
+    connectionId: sql`(${snapshot}->'handoff'->>'connectionId')`,
+    returnedTargetId: sql`(${snapshot}->'handoff'->'returnedFrom'->>'targetId')`,
+    returnedReviewerId: sql`(${snapshot}->'handoff'->'returnedFrom'->>'reviewerId')`,
   });
 }
 

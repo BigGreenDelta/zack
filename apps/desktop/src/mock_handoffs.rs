@@ -20,11 +20,28 @@ fn ago(hours: i64) -> String {
 }
 
 impl MockHandoffs {
-    /// Two hand-overs the person owns (one waiting, one delivered with a credential), one
-    /// stopped, and two open questions of the person's own agent.
+    /// A settled question with its thread, two hand-overs the person owns (one waiting, one
+    /// delivered with a credential), one stopped, and two open questions of the person's own agent.
     pub fn stage(me: &str) -> Self {
         let question = |text: &str| json!({ "question": text, "options": [], "blocker": "", "activity": "" });
+        let turn = |by: &str, side: &str, minutes: i64, text: &str| {
+            json!({ "by": by, "actorId": by, "at": (Utc::now() - TimeDelta::minutes(minutes)).to_rfc3339(), "text": text, "side": side })
+        };
+        let mut settled = turn("claude-mara", "receiver", 50, messages::desktop_mock_handoffs_postgres_answer());
+        settled["final"] = json!(true);
         let rows = vec![
+            (false, json!({
+                "id": "h-postgres", "createdAt": (Utc::now() - TimeDelta::minutes(58)).to_rfc3339(), "ownerId": me,
+                "requesterId": "claude-robin", "state": "answered", "status": "completed",
+                "from": "claude-robin", "to": "claude-mara", "decision": "preset",
+                "question": question(messages::desktop_mock_handoffs_postgres_question()),
+                "handoff": { "form": "question", "evidenceNeeded": messages::desktop_mock_handoffs_postgres_evidence(), "thread": [
+                    turn("claude-mara", "receiver", 56, messages::desktop_mock_handoffs_postgres_clarify()),
+                    turn("claude-robin", "asker", 54, "Staging."),
+                    settled,
+                ] },
+                "answer": messages::desktop_mock_handoffs_postgres_answer(),
+            })),
             (false, json!({
                 "id": "h-staging", "createdAt": ago(2), "ownerId": me, "requesterId": "codex-mara",
                 "state": "pending", "status": "input_required", "from": "codex-mara", "to": "claude-robin",

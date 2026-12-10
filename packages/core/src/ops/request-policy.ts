@@ -75,7 +75,7 @@ export async function effectiveActionMode(
 export const setActionPolicy = defineOp({
   name: "agent.action-policy",
   kind: "write",
-  summary: "As owner, set one action category to self, approval, or never.",
+  summary: "As owner, set an action category to self, approval or never.",
   positional: ["agent", "actionKind", "mode"],
   input: z.strictObject({ agent: actorRef, actionKind, mode }),
   async handler(ctx, input) {

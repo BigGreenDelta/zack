@@ -15,7 +15,24 @@ import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import { conflict } from "./errors.ts";
+import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
+import { publicHandoff } from "./ops/request-access.ts";
+import { publicRun } from "./run-fields.ts";
+
+/**
+ * What leaves the server on `/api/v1/stream`. A request event says only
+ * that requests changed: no id, run, task or actor, for anyone. Clients
+ * refetch through request.list, which has the audience check.
+ */
+export function streamedEvent({
+  audience: _audience,
+  ...event
+}: LiveEvent): LiveEvent {
+  return event.entity === "request"
+    ? { entity: "request", id: "", op: "request.changed", actorId: null }
+    : event;
+}
 
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
@@ -167,13 +184,9 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   }
   if (entity === "push_subscription") return { id: row.id };
   if (entity === "agent_run") {
-    const {
-      resumeAnswer: _answer,
-      outputTail: _output,
-      turnLeaseId: _lease,
-      ...rest
-    } = row;
-    return rest;
+    // History keeps no pointer into requests or signals (internalRunFields).
+    const { outputTail: _output, turnLeaseId: _lease, ...rest } = row;
+    return publicRun(rest);
   }
   if (entity === "key_version") {
     const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;
@@ -339,9 +352,19 @@ export class Audit {
             assignmentTakenAt: null,
           }
         : {};
+    // A request that ends keeps only a release authorized at that moment.
+    const release =
+      entity === "request"
+        ? await releaseAtEnd(
+            this.db,
+            String(this.identity.at),
+            before as Row<"request">,
+            values as Partial<Insert<"request">>,
+          )
+        : {};
     const [after] = await this.db
       .update(table)
-      .set({ ...values, ...assignment })
+      .set({ ...values, ...assignment, ...release })
       .where(eq(table.id, String(before.id)))
       .returning();
     await this.guard(entity, before, after);
@@ -749,10 +772,15 @@ export function publicSnapshot(
 ) {
   if (!value) return null;
   const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
+  // An agent_run snapshot saved before a field became internal loses it here.
   const data =
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
-      : rest;
+      : entity === "agent_run"
+        ? (snapshot("agent_run", rest) as s.Snapshot)
+        : rest;
+  if (entity === "request" && data.handoff)
+    data.handoff = publicHandoff(data.handoff as s.Snapshot);
   if (entity === "request" && data.approval && data.ownerId !== viewerId)
     data.approval = redactKeyReview(
       data.approval as typeof s.request.$inferSelect.approval,

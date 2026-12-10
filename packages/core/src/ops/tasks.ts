@@ -1216,6 +1216,9 @@ const get = defineOp({
         from: from.num,
         to: to.num,
         kind: s.taskLink.kind,
+        // Whether what blocks this task is done yet, without another read.
+        fromStatus: from.status,
+        toStatus: to.status,
       })
       .from(s.taskLink)
       .innerJoin(from, eq(from.id, s.taskLink.fromId))

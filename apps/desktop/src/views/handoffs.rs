@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     Submitted,
     api::{Edit, Loaded, Page, Result},
-    requests::{Request, RequestState},
+    requests::{HandoffTurn, Request, RequestState},
 };
 
 fn status_label(status: &str) -> &str {
@@ -210,7 +210,11 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
     if let Some(w) = &request.question.withdrawal {
         tile_body = tile_body.child(label(messages::desktop_handoffs_withdrawn_by(&w.by, &w.reason), BODY, text_2()).wrap());
     }
-    if let Some(answer) = request.answer_text() {
+    let thread = request.handoff.as_ref().map(|h| h.thread.as_slice()).unwrap_or_default();
+    if !thread.is_empty() {
+        tile_body = tile_body.child(self::thread(&request.id, thread));
+    }
+    if let Some(answer) = request.answer_text().filter(|_| !thread.last().is_some_and(|turn| turn.r#final)) {
         tile_body = tile_body.child(label(answer, BODY, text_2()).wrap());
     }
     if let Some(evidence) = &request.evidence {
@@ -248,6 +252,24 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
     tile(tile_body.padding(12.0).radius(14.0))
 }
 
+/// A hand-over's replies as one thread, as the web's `HandoffThread`.
+fn thread(id: &str, turns: &[HandoffTurn]) -> El {
+    let mut list = col().key(format!("handoff-thread-{id}")).w_full().gap(6.0)
+        .child(label(messages::handoff_thread_title(turns.len() as i64), META, text_2()));
+    for turn in turns {
+        let mut meta = format!("@{} · {}", turn.by, messages::handoff_thread_side(&turn.side));
+        if let Some(at) = crate::api::parse_time(&turn.at) {
+            let pattern = if crate::i18n::lang() == crate::i18n::Lang::De { "%d.%m., %H:%M" } else { "%d %b, %H:%M" };
+            meta.push_str(&format!(" · {}", at.with_timezone(&chrono::Local).format(pattern)));
+        }
+        if turn.r#final {
+            meta.push_str(&format!(" · {}", messages::handoff_thread_final()));
+        }
+        list = list.child(label(meta, META, text_2()).wrap()).child(label(&turn.text, BODY, text_1()).wrap());
+    }
+    list
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +301,22 @@ mod tests {
         let delivered = request(serde_json::json!({ "id": "b", "secretRef": "kept-nowhere", "state": "answered" }));
         assert!(delivered.secret_ref.is_some());
         assert!(!format!("{delivered:?}").contains("kept-nowhere"));
+    }
+
+    #[test]
+    fn a_hand_over_reads_its_replies_in_order_with_the_one_that_settled_it() {
+        let asked = request(serde_json::json!({
+            "id": "f", "ownerId": "me", "state": "answered", "answer": "Postgres 18.1",
+            "handoff": { "form": "question", "thread": [
+                { "by": "claude-sasha", "actorId": "s", "at": "2026-12-09T10:01:00Z", "text": "Staging?", "side": "receiver" },
+                { "by": "claude-robin", "actorId": "r", "at": "2026-12-09T10:02:00Z", "text": "Ja.", "side": "asker" },
+                { "by": "claude-sasha", "actorId": "s", "at": "2026-12-09T10:03:00Z", "text": "Postgres 18.1", "side": "receiver", "final": true },
+            ] },
+        }));
+        let thread = &asked.handoff.as_ref().expect("handoff").thread;
+        assert_eq!(thread.iter().map(|turn| turn.side.as_str()).collect::<Vec<_>>(), ["receiver", "asker", "receiver"]);
+        assert!(thread.last().is_some_and(|turn| turn.r#final));
+        assert_eq!(messages::handoff_thread_side_in(crate::i18n::Lang::De, "asker"), "fragt");
+        assert_eq!(messages::handoff_thread_title_in(crate::i18n::Lang::En, 3), "Thread · 3 replies");
     }
 }

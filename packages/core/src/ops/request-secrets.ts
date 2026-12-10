@@ -60,13 +60,10 @@ export const getSecret = defineOp({
   name: "secret.get",
   kind: "write",
   summary:
-    "Fetch a delivered credential once by CLI or private REST. MCP returns the command.",
+    "Fetch a delivered credential once (CLI or REST; MCP gives the command).",
   positional: ["ref"],
   input: z.strictObject({
-    ref: z
-      .string()
-      .regex(ref)
-      .describe("secret:// reference from a request outcome."),
+    ref: z.string().regex(ref).describe("secret:// ref from an outcome."),
   }),
   async handler(ctx, input) {
     const id = ref.exec(input.ref)?.[1];
