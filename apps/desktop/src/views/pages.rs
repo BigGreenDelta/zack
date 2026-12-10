@@ -55,7 +55,6 @@ pub fn team(state: &State, look: Look) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(header(messages::nav_team(), Some(lede), Some(browser_button())))
-
             .child(scroller("team-grid").gap(14.0)
                 .children(state.area_on("runner").then(|| super::task_detail::run_section(state, state.active_runs.as_ref(), true)).flatten())
                 .children(super::invites::section(state))
@@ -125,11 +124,7 @@ fn task_line(state: &State, person: &Actor, task: &Task, note: Option<(&str, Col
     let owner = person.id.clone();
     let mut title = row().gap(8.0).center_y().min_w(0.0).grow(1.0);
     if task.priority == crate::api::Priority::High {
-        title = title.child(el().size(3.0, 16.0).radius(2.0).fill(glut()).shadow(
-            0.0,
-            8.0,
-            glut().alpha(0.6),
-        ));
+        title = title.child(el().size(3.0, 16.0).radius(2.0).fill(glut()).shadow(0.0, 8.0, glut().alpha(0.6)));
     }
     title = title.child(label(&task.title, STRONG, text_1()).truncate().min_w(0.0));
     let mut line = col()
@@ -154,15 +149,20 @@ fn task_line(state: &State, person: &Actor, task: &Task, note: Option<(&str, Col
             s.lists.team_owner = Some(owner.clone());
             s.press_task(opened.clone(), tx)
         })
-        .child(row().w_full().gap(10.0).center_y().child(title).children(
-            data.and_then(|d| d.project(task)).map(|p| {
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(bead(project_hue(data, p), 6.0))
-                    .child(label(&p.name, META, text_2()))
-            }),
-        ));
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(title)
+                .children(data.and_then(|d| d.project(task)).map(|p| {
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(bead(project_hue(data, p), 6.0))
+                        .child(label(&p.name, META, text_2()))
+                })),
+        );
     if let Some((note, color)) = note {
         line = line.child(label(note, META, color).truncate());
     }

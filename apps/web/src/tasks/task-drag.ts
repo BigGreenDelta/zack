@@ -21,7 +21,7 @@ import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
 import { type ChainStep, useTaskActions } from "./actions";
 import { BatchRefusal } from "./batch";
-import { isoDate, type Side, type TaskCard } from "./model";
+import { agentRefusal, isoDate, type Side, type TaskCard } from "./model";
 
 /**
  * The one drag layer for tasks. A task row, board card or team line is a
@@ -146,17 +146,10 @@ export function dropVerdict(
       return { op: { op: "project", slug: target.slug } };
     case "person":
       if (task.assignee === target.handle) return null;
-      // checkAssignee: hard work needs a person.
-      if (target.agent && task.weight === "hard")
-        return refuse({ key: "taskDrag.hardNeedsPerson" });
-      // task.assign: big work on the pinboard is claimed by a person.
-      if (
-        target.agent &&
-        task.weight === "big" &&
-        !task.assignee &&
-        pinnable.includes(task.status)
-      )
-        return refuse({ key: "taskDrag.bigNeedsPerson" });
+      if (target.agent) {
+        const reason = agentRefusal(task);
+        if (reason) return refuse({ key: reason });
+      }
       return { op: { op: "assign", assignee: target.handle } };
     case "status":
       // The task lands in the column it is dropped on. From a person,
@@ -295,6 +288,7 @@ function land(
     const ordered = newestFirst ? group.toReversed() : group;
     const jobs = ordered.map(({ task, verdict }) => ({
       num: task.num,
+      task,
       step: (): ChainStep | null => {
         const id = task.num;
         if (!verdict) return null;

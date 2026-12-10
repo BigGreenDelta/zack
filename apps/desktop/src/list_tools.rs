@@ -167,23 +167,8 @@ impl State {
     }
 
     pub fn board_move(&mut self, num: u32, status: Status, tx: &mut Tx) {
-        let task = self
-            .model
-            .tasks()
-            .into_iter()
-            .find(|task| task.num == num)
-            .cloned();
-        if let Some(task) = task {
-            self.lists.board_selected = Some(num);
-            let submitted = if status == Status::Done {
-                crate::Submitted::None
-            } else {
-                crate::Submitted::BoardDrop
-            };
-            if !crate::views::task_drag::drop_selection(self, num, &crate::views::task_drag::Target::Status(status), tx) {
-                self.task_status_as(task, status, submitted, tx);
-            }
-        }
+        let ids = crate::views::task_drag::capture(self, num);
+        crate::views::task_drag::land(self, ids, &crate::views::task_drag::Target::Status(status), true, tx);
     }
 
     /// The web's "Papierkorb": the Backlog with its trash open.

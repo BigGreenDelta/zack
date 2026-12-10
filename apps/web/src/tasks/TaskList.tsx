@@ -21,7 +21,7 @@ import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
-import { SelectionContext, useTaskSelection } from "./useTaskSelection";
+import { renderTaskList, useTaskSelection } from "./useTaskSelection";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -475,59 +475,58 @@ export function TaskList({
       />
     );
 
-  return (
-    <SelectionContext.Provider value={multi}>
-      <div
-        role="listbox"
-        aria-multiselectable="true"
-        ref={listRef}
-        className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
-        onFocus={
-          onMoveSide
-            ? (event) => {
-                const row = event.target.closest<HTMLElement>("[data-task]");
-                if (row && event.currentTarget.contains(row))
-                  setSelectedNum(Number(row.dataset.task));
-              }
-            : undefined
-        }
-      >
-        {virtual ? (
-          <div
-            className="relative w-full"
-            style={{ height: virtualizer.getTotalSize() }}
-          >
-            {virtualizer.getVirtualItems().map((row) => {
-              const item = items[row.index];
-              if (!item) return null;
-              return (
-                <div
-                  key={row.key}
-                  data-index={row.index}
-                  ref={(element) => {
-                    virtualizer.measureElement(element);
-                    return dragRef(item)?.(element);
-                  }}
-                  className="absolute top-0 left-0 w-full pb-0.5"
-                  style={{
-                    transform: `translateY(${row.start - scrollMargin}px)`,
-                  }}
-                >
-                  {render(item)}
-                </div>
-              );
-            })}
+  return renderTaskList(
+    multi,
+    <div
+      role="listbox"
+      aria-multiselectable="true"
+      ref={listRef}
+      className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
+      onFocus={
+        onMoveSide
+          ? (event) => {
+              const row = event.target.closest<HTMLElement>("[data-task]");
+              if (row && event.currentTarget.contains(row))
+                setSelectedNum(Number(row.dataset.task));
+            }
+          : undefined
+      }
+    >
+      {virtual ? (
+        <div
+          className="relative w-full"
+          style={{ height: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map((row) => {
+            const item = items[row.index];
+            if (!item) return null;
+            return (
+              <div
+                key={row.key}
+                data-index={row.index}
+                ref={(element) => {
+                  virtualizer.measureElement(element);
+                  return dragRef(item)?.(element);
+                }}
+                className="absolute top-0 left-0 w-full pb-0.5"
+                style={{
+                  transform: `translateY(${row.start - scrollMargin}px)`,
+                }}
+              >
+                {render(item)}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        items.map((item) => (
+          <div key={item.key} ref={dragRef(item)}>
+            {render(item)}
           </div>
-        ) : (
-          items.map((item) => (
-            <div key={item.key} ref={dragRef(item)}>
-              {render(item)}
-            </div>
-          ))
-        )}
-        {footer}
-      </div>
-      {keyboard && multi.bar}
-    </SelectionContext.Provider>
+        ))
+      )}
+      {footer}
+    </div>,
+    keyboard,
   );
 }

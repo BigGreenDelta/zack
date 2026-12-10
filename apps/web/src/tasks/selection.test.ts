@@ -17,40 +17,37 @@ it("keeps an anchor while extending and shrinking across groups", () => {
   expect(selectTask(state, [9, 4], 4, "toggle").ids).toEqual([9]);
 });
 
-it("retains the successful receipts for a single reverse-order undo", async () => {
-  const jobs = [4, 2, 7].map((id) => ({
-    num: id,
-    step: () => ({
-      name: "task.status" as const,
-      input: { id, status: "backlog" as const },
-    }),
-  }));
-  const changed = new Set<string>();
-  const result = await applyBatch(jobs, async (op) => {
-    const id = String((op.input as { id: number }).id);
-    if (id === "2") throw new Error("conflict");
-    changed.add(id);
-    return { events: [id] };
-  });
-  expect(result.changed).toEqual([4, 7]);
-  expect(result.failures[0].num).toBe(2);
-  expect(result.failures).toHaveLength(1);
-  expect(result.events.toReversed()).toEqual(["7", "4"]);
-  for (const id of result.events.toReversed()) changed.delete(id);
-  expect(changed.size).toBe(0);
-});
-
-it("keeps unchanged backlog rows out of the changed count and undo receipt", async () => {
-  const jobs = [4, 7].map((num) => ({
+it("skips unchanged plans and records only successful changes, including assignment, status and expiry", async () => {
+  const day = "2026-12-10";
+  const current = {
+    status: "todo" as const,
+    plannedOn: day,
+    assignee: "robin",
+  };
+  const rows = [
+    current,
+    current,
+    { ...current, assignee: null },
+    { ...current, status: "backlog" as const },
+    { ...current, expiresAt: day },
+    { ...current, plannedOn: null },
+    { ...current, plannedOn: null },
+  ];
+  const sent: number[] = [];
+  const jobs = rows.map((task, num) => ({
     num,
-    step: () => ({
-      name: "task.status" as const,
-      input: { id: num, status: "backlog" as const },
-    }),
+    task,
+    step: () => ({ name: "todo.plan" as const, input: { id: num, on: day } }),
   }));
-  expect(await applyBatch(jobs, async () => ({ events: [] }))).toEqual({
-    changed: [],
-    events: [],
-    failures: [],
+  const result = await applyBatch(jobs, async (op) => {
+    if (op.name !== "todo.plan") throw Error("unexpected operation");
+    const id = Number(op.input.id);
+    sent.push(id);
+    if (id === 5) throw Error("permission denied");
+    return { events: id === 6 ? [] : [String(id)] };
   });
+  expect(sent).toEqual([2, 3, 4, 5, 6]);
+  expect(result.changed).toEqual([2, 3, 4]);
+  expect(result.events).toEqual(["2", "3", "4"]);
+  expect(result.failures.map((failure) => failure.num)).toEqual([5]);
 });

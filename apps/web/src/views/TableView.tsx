@@ -293,6 +293,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
               <button
                 key={task.num}
                 type="button"
+                onContextMenu={(event) => multi.contextMenu(event, task.num)}
                 aria-current={isSelected || undefined}
                 onClick={(event) => {
                   if (multi.click(event, task.num)) return;

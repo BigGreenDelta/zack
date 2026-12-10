@@ -772,12 +772,12 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
             .filter(|(_, h)| h.as_deref() != data.map(|d| d.me.handle.as_str()))
             .collect(),
         Pick::Selection(..) => unreachable!(),
-        Pick::Assign(task) if task.weight.as_deref() == Some("hard") && targets.iter().all(|t| t.weight.as_deref() == Some("hard")) => {
+        Pick::Assign(task) if task.agent_refusal().is_some() && targets.iter().all(|t| t.agent_refusal().is_some()) => {
             let mut list = people(messages::desktop_palette_nobody());
             for (caption, value) in &mut list {
                 if value.as_deref().and_then(|handle| data.and_then(|data| data.actor(None, Some(handle))))
                     .is_some_and(|actor| actor.agent()) {
-                    *caption = messages::desktop_palette_hard_human(&*caption);
+                    *caption = format!("{caption} · {}", task.agent_refusal().unwrap());
                     *value = Some("__disabled".into());
                 }
             }

@@ -2,7 +2,7 @@ use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
-    api::{Edit, Field, Project, Snapshot, Status, Task, projects::{ProjectEdit, ProjectPatch}},
+    api::{Edit, Project, Snapshot, Status, Task, projects::{ProjectEdit, ProjectPatch}},
 };
 use chrono::Utc;
 
@@ -485,23 +485,7 @@ impl State {
     }
 
     pub fn move_project_task(&mut self, num: u32, side: &'static str, focus: bool, tx: &mut Tx) {
-        if self.pending.is_some() {
-            return;
-        }
-        if super::task_drag::drop_selection(self, num, &super::task_drag::Target::Side(side), tx) {
-            return;
-        }
-        let Some((index, task)) = self.model.tasks().into_iter().enumerate()
-            .find(|(_, task)| task.num == num && task_move_target(self, task) == Some(side))
-            .map(|(index, task)| (index, task.clone())) else { return };
-        let original = if side == "sales" { "produkt" } else { "sales" };
-        self.projects.side = Some(side);
-        if focus {
-            self.model.selected = index;
-            tx.focus_when_shown(task.row_key(), true);
-            tx.scroll_into_view(task.row_key());
-        }
-        self.submit(Edit::Update(task, Field::Side(side)), Submitted::ProjectTaskSide(num, original, focus), tx);
+        super::task_drag::land(self, vec![num], &super::task_drag::Target::Side(side), focus, tx);
     }
 
     pub(crate) fn active_project_side(&self) -> &'static str {
@@ -525,19 +509,12 @@ impl State {
     }
 
     pub fn move_selected_project_task(&mut self, side: &'static str, tx: &mut Tx) {
-        let focused = tx.focused().map(str::to_owned);
-        tx.read_layout("project-side-tabs", move |state: &mut State, tabs, tx| {
-            let tasks = state.model.tasks();
-            let visible_side = tabs.map(|_| state.active_project_side());
-            let task = state.selected_project_task_index(&tasks, focused.as_deref(), visible_side)
-                .and_then(|index| tasks.get(index).copied())
-                .or_else(|| tasks.into_iter().find(|task| {
-                    visible_side == Some(task.side.as_deref().unwrap_or("produkt"))
-                }));
-            if let Some(task) = task {
-                state.move_project_task(task.num, side, true, tx);
-            }
-        });
+        let tasks = self.model.tasks();
+        if let Some(task) = self.selected_project_task_index(&tasks, tx.focused(), Some(self.active_project_side()))
+            .and_then(|i| tasks.get(i)).or_else(|| tasks.iter().find(|t| t.side.as_deref().unwrap_or("produkt") == self.active_project_side())) {
+            let ids = super::task_drag::capture(self, task.num);
+            super::task_drag::land(self, ids, &super::task_drag::Target::Side(side), true, tx);
+        }
     }
 
     pub fn project_task_side_failed(&mut self, num: u32, side: &'static str, focus: bool, tx: &mut Tx) {

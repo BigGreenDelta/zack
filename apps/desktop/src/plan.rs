@@ -33,17 +33,17 @@ pub fn options() -> Vec<(String, Option<String>)> {
     let friday = today + Days::new(u64::from(if until_friday == 0 { 7 } else { until_friday }));
     let mut seen = Vec::new();
     let mut list: Vec<(String, Option<String>)> = [
-        (messages::nav_today(), today),
+        (messages::dates_today(), today),
         (messages::dates_tomorrow(), today + Days::new(1)),
         (messages::desktop_capture_friday(), friday),
-        (messages::desktop_capture_next_monday(), monday),
+        (messages::capture_next_monday(), monday),
     ]
     .into_iter()
     .filter(|(_, date)| if seen.contains(date) { false } else { seen.push(*date); true })
     .map(|(caption, date)| (caption.to_string(), Some(date.to_string())))
     .collect();
-    list.push((messages::desktop_capture_unplan().into(), None));
-    list.push((messages::desktop_capture_enter_date().into(), Some("__custom".into())));
+    list.push((messages::capture_unscheduled().into(), None));
+    list.push((messages::capture_date().into(), Some("__custom".into())));
     list
 }
 

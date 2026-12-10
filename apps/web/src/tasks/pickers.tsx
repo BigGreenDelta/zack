@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { formatWeekday } from "@zack/i18n";
 import { Command } from "cmdk";
 import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
@@ -28,6 +27,7 @@ import {
 } from "./labels";
 import {
   addDays,
+  agentRefusal,
   dueLabel,
   isoDate,
   type Priority,
@@ -76,6 +76,8 @@ export type PickerValues = {
   project?: string | null;
   side?: Side | null;
   weight?: Weight;
+  status?: TaskCard["status"];
+  agentRefusal?: ReturnType<typeof agentRefusal>;
   priority?: Priority;
   plannedOn?: string | null;
   dueOn?: string | null;
@@ -100,7 +102,7 @@ export function usePickerOptions(
   return useMemo(() => {
     switch (kind) {
       case "assignee": {
-        const hard = values.weight === "hard";
+        const refusal = values.agentRefusal ?? agentRefusal(values);
         return [
           {
             value: NONE,
@@ -123,8 +125,8 @@ export function usePickerOptions(
             group: t("labels.agents"),
             keywords: [a.handle, a.name],
             icon: <Avatar actor={a} size="xs" />,
-            disabled: hard,
-            hint: hard ? t("capture.hardHumansOnly") : undefined,
+            disabled: !!refusal,
+            hint: refusal ? t(refusal) : undefined,
           })),
         ];
       }
@@ -187,21 +189,14 @@ export function usePickerOptions(
         const now = new Date();
         const monday = addDays(now, (8 - now.getDay()) % 7 || 7);
         const friday = addDays(now, (5 - now.getDay() + 7) % 7 || 7);
-        const rawDates =
-          kind === "plan"
-            ? ([
-                [t("dates.today"), now],
-                [t("dates.tomorrow"), addDays(now, 1)],
-                [formatWeekday(language, friday, "long"), friday],
-                [t("capture.nextMonday"), monday],
-              ] as const)
-            : ([
-                [t("dates.today"), now],
-                [t("dates.tomorrow"), addDays(now, 1)],
-                [formatWeekday(language, friday, "long"), friday],
-                [t("capture.nextMonday"), monday],
-                [t("capture.inTwoWeeks"), addDays(now, 14)],
-              ] as const);
+        const rawDates: [string, Date][] = [
+          [t("dates.today"), now],
+          [t("dates.tomorrow"), addDays(now, 1)],
+          [t("desktopCapture.friday"), friday],
+          [t("capture.nextMonday"), monday],
+        ];
+        if (kind === "due")
+          rawDates.push([t("capture.inTwoWeeks"), addDays(now, 14)]);
         const seen = new Set<string>();
         const options = rawDates.flatMap(([label, date]) => {
           const value = isoDate(date);
@@ -226,18 +221,7 @@ export function usePickerOptions(
         ];
       }
     }
-  }, [
-    kind,
-    values.weight,
-    values.project,
-    actors,
-    tree,
-    bySlug,
-    hue,
-    me.handle,
-    t,
-    language,
-  ]);
+  }, [kind, values, actors, tree, bySlug, hue, me.handle, t, language]);
 }
 
 export function currentValue(kind: FieldKind, values: PickerValues): string {
@@ -275,17 +259,16 @@ export function PickerCommand({
   const [search, setSearch] = useState("");
   const language = useLanguage();
   const deferredSearch = useDeferredValue(search.trim());
+  const datePicker = kind === "due" || kind === "plan";
   const parsedDue = useQuery({
     ...opQuery("time.parse", { text: deferredSearch, locale: language }),
-    enabled: kind === "due" && deferredSearch.length > 0,
+    enabled: datePicker && deferredSearch.length > 0,
     staleTime: 60_000,
   }).data?.match;
   const all = usePickerOptions(kind, values);
   const options = forward ? all.filter((o) => o.value !== NONE) : all;
   const parsedOption =
-    kind === "due" &&
-    parsedDue?.date &&
-    !options.some((o) => o.value === parsedDue.date)
+    datePicker && parsedDue?.date
       ? {
           value: parsedDue.date,
           label: parsedDue.label,
@@ -295,7 +278,7 @@ export function PickerCommand({
         }
       : null;
   const current = currentValue(kind, values);
-  const groups = [...new Set(options.map((o) => o.group))];
+  const groups = parsedOption ? [] : [...new Set(options.map((o) => o.group))];
   // Assigning starts on the current assignee (or me), forwarding on the
   // first other human; "Niemand" is never where Enter lands by itself.
   const start =
@@ -314,6 +297,7 @@ export function PickerCommand({
     <Command
       label={t(pickerTitle[kind])}
       loop
+      value={parsedOption?.value}
       defaultValue={start ? `${start.value} ${start.label}` : undefined}
       className={cx("flex flex-col", className)}
     >
@@ -340,7 +324,7 @@ export function PickerCommand({
           >
             <Command.Item
               key={`parsed-${parsedOption.value}`}
-              value={`${deferredSearch} ${parsedOption.value} ${parsedOption.label}`}
+              value={parsedOption.value}
               keywords={parsedOption.keywords}
               onSelect={() => onSelect(parsedOption.value)}
               className={listItem}
@@ -393,7 +377,7 @@ export function PickerCommand({
           </Command.Group>
         ))}
       </Command.List>
-      {(kind === "due" || kind === "plan") && (
+      {datePicker && (
         <label className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-meta text-text-2">
           {t("capture.date")}
           <input

@@ -146,3 +146,15 @@ export function timeAgo(
   }
   return "";
 }
+
+export function agentRefusal(
+  t: Partial<Pick<TaskCard, "weight" | "assignee" | "status">>,
+) {
+  if (t.weight === "hard") return "taskDrag.hardNeedsPerson";
+  if (
+    t.weight === "big" &&
+    !t.assignee &&
+    ["todo", "doing", "backlog"].includes(t.status ?? "")
+  )
+    return "taskDrag.bigNeedsPerson";
+}

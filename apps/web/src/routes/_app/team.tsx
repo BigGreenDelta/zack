@@ -19,7 +19,7 @@ import {
   useTaskDrop,
 } from "../../tasks/task-drag";
 import {
-  SelectionContext,
+  renderTaskList,
   useListSelection,
   useTaskSelection,
 } from "../../tasks/useTaskSelection";
@@ -233,102 +233,97 @@ function PersonBlock({
     { enabled: active, onStep: setCursor },
   );
   const drop = useTaskDrop(personDrop(person));
-  return (
-    <SelectionContext.Provider value={multi}>
-      <section
-        onFocus={(event) => {
-          activate();
-          const num =
-            event.target.closest<HTMLElement>("[data-team-task]")?.dataset
-              .teamTask;
-          if (num) setCursor(Number(num));
-        }}
-        ref={drop.ref}
-        aria-label={agent ? person.handle : person.name}
-        className={cx(
-          "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
-          dropClass[drop.phase],
-        )}
-      >
-        <header className="flex items-center gap-3 pb-4">
-          <Avatar actor={person} size="lg" me={me} />
-          <div className="min-w-0 flex-1">
-            <h2
-              className={cx(
-                "truncate text-title font-semibold",
-                agent && "font-mono text-[14.5px]",
-              )}
+  return renderTaskList(
+    multi,
+    <section
+      onFocus={(event) => {
+        activate();
+        const num =
+          event.target.closest<HTMLElement>("[data-team-task]")?.dataset
+            .teamTask;
+        if (num) setCursor(Number(num));
+      }}
+      ref={drop.ref}
+      aria-label={agent ? person.handle : person.name}
+      className={cx(
+        "glass-tile mb-4 break-inside-avoid rounded-[22px] p-5 transition-[background-color,box-shadow] duration-150 max-sm:p-[18px]",
+        dropClass[drop.phase],
+      )}
+    >
+      <header className="flex items-center gap-3 pb-4">
+        <Avatar actor={person} size="lg" me={me} />
+        <div className="min-w-0 flex-1">
+          <h2
+            className={cx(
+              "truncate text-title font-semibold",
+              agent && "font-mono text-[14.5px]",
+            )}
+          >
+            <Link
+              to="/alle"
+              search={{ wer: person.handle }}
+              className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
             >
-              <Link
-                to="/alle"
-                search={{ wer: person.handle }}
-                className="rounded-[6px] outline-none hover-fine:underline focus-visible:outline-solid"
-              >
-                {agent ? person.handle : person.name}
-              </Link>
-            </h2>
-            <p className="truncate text-meta text-text-2">
-              {!agent && !person.signedIn
-                ? t("webRoutes.teamNotSignedIn")
-                : work.doing.length
-                  ? agent
-                    ? t("webRoutes.teamAgent")
-                    : `@${person.handle}`
-                  : work.open
-                    ? t("webRoutes.teamNothingInProgress")
-                    : t("webProjects.noneOpen")}
-            </p>
-          </div>
-          <Counts work={work} handle={person.handle} />
-        </header>
-
-        <div className="flex flex-col gap-4">
-          <EnabledPersonTimer handle={person.handle} />
-          <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
-          <Group
-            label={t("webViews.blocked")}
-            tasks={work.blocked}
-            tone="warn"
-          />
-          {/* Nothing running and nothing stuck: what comes next is the answer. */}
-          <Group label={t("webRoutes.teamNext")} tasks={lead} />
-          {rest.length + work.review.length > 0 && (
-            <Fold
-              onOpenChange={setExpanded}
-              summary={t("webRoutes.teamMoreOpen", {
-                count: rest.length + work.review.length,
-              })}
-            >
-              <div className="flex flex-col gap-4 pt-2">
-                <Group
-                  label={t("labels.statusReview")}
-                  tasks={work.review}
-                  tone="gold"
-                />
-                <Group
-                  label={t("webRoutes.teamNext")}
-                  tasks={rest.slice(0, NEXT)}
-                  more={
-                    rest.length > NEXT
-                      ? { count: rest.length - NEXT, handle: person.handle }
-                      : undefined
-                  }
-                />
-              </div>
-            </Fold>
-          )}
+              {agent ? person.handle : person.name}
+            </Link>
+          </h2>
+          <p className="truncate text-meta text-text-2">
+            {!agent && !person.signedIn
+              ? t("webRoutes.teamNotSignedIn")
+              : work.doing.length
+                ? agent
+                  ? t("webRoutes.teamAgent")
+                  : `@${person.handle}`
+                : work.open
+                  ? t("webRoutes.teamNothingInProgress")
+                  : t("webProjects.noneOpen")}
+          </p>
         </div>
+        <Counts work={work} handle={person.handle} />
+      </header>
 
-        {agents.length > 0 && (
-          <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
-            {agents.map(({ agent: bot, work: botWork }) => (
-              <AgentLine key={bot.id} agent={bot} work={botWork} />
-            ))}
-          </div>
+      <div className="flex flex-col gap-4">
+        <EnabledPersonTimer handle={person.handle} />
+        <Group label={t("webRoutes.teamNow")} tasks={work.doing} />
+        <Group label={t("webViews.blocked")} tasks={work.blocked} tone="warn" />
+        {/* Nothing running and nothing stuck: what comes next is the answer. */}
+        <Group label={t("webRoutes.teamNext")} tasks={lead} />
+        {rest.length + work.review.length > 0 && (
+          <Fold
+            onOpenChange={setExpanded}
+            summary={t("webRoutes.teamMoreOpen", {
+              count: rest.length + work.review.length,
+            })}
+          >
+            <div className="flex flex-col gap-4 pt-2">
+              <Group
+                label={t("labels.statusReview")}
+                tasks={work.review}
+                tone="gold"
+              />
+              <Group
+                label={t("webRoutes.teamNext")}
+                tasks={rest.slice(0, NEXT)}
+                more={
+                  rest.length > NEXT
+                    ? { count: rest.length - NEXT, handle: person.handle }
+                    : undefined
+                }
+              />
+            </div>
+          </Fold>
         )}
-      </section>
-      {active && multi.bar}
-    </SelectionContext.Provider>
+      </div>
+
+      {agents.length > 0 && (
+        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
+          {agents.map(({ agent: bot, work: botWork }) => (
+            <AgentLine key={bot.id} agent={bot} work={botWork} />
+          ))}
+        </div>
+      )}
+    </section>,
+    active,
   );
 }
 

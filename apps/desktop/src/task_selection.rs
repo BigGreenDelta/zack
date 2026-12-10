@@ -81,21 +81,12 @@ mod tests {
         use crate::api::{Api, Loaded, Page};
         let mut mock = crate::mock::Mock::new();
         let data = mock.snapshot().unwrap();
-        let task = data
-            .tasks
-            .iter()
-            .find(|t| data.project(t).is_some())
-            .unwrap()
-            .clone();
-        let slug = data.project(&task).unwrap().slug.clone();
+        let task = data.tasks.iter().find(|t| t.num == 48).unwrap().clone();
+        let slug = task.project.clone().unwrap();
         let mut state = State::new();
         state.model.data = Some(data.clone());
         state.model.show_project(&slug);
-        state.projects.side = Some(if task.side.as_deref() == Some("sales") {
-            "sales"
-        } else {
-            "produkt"
-        });
+        state.projects.side = Some("produkt");
         state.lists.selection.ids.insert(task.num);
         let mut workspace = data;
         workspace.tasks.retain(|t| t.num != task.num);
@@ -137,6 +128,13 @@ mod tests {
             Some(crate::i18n::messages::task_selection_no_change())
         );
         assert!(result.undo.is_none());
+        let on = Some("2026-12-10".to_owned());
+        let jobs = backlog.iter().map(|t| {
+            let planned = Task { status: Status::Todo, planned_on: on.clone(), assignee: Some("robin".into()), expires_at: None, ..(*t).clone() };
+            (t.num, Ok(Some(Edit::Plan(planned, on.clone()))))
+        }).collect();
+        let result = selection_outcome(jobs, |_| panic!("already planned"));
+        assert!(result.changed.is_empty() && result.undo.is_none());
         let task = backlog[0];
         let result = selection_outcome(
             vec![
@@ -159,32 +157,14 @@ mod tests {
         use crate::api::Api;
         let mut mock = crate::mock::Mock::new();
         let data = mock.snapshot().unwrap();
-        let agent = data
-            .actors
-            .iter()
-            .find(|a| a.agent())
-            .unwrap()
-            .handle
-            .clone();
-        let mut hard = data
-            .tasks
-            .iter()
-            .find(|t| t.weight.as_deref() == Some("hard"))
-            .unwrap()
-            .clone();
-        let easy = data
-            .tasks
-            .iter()
-            .find(|t| {
-                t.num != hard.num
-                    && t.weight.as_deref() != Some("hard")
-                    && t.assignee.as_ref() != Some(&agent)
-            })
-            .unwrap()
-            .clone();
-        hard.weight = Some("hard".into());
+        let agent = "claude-robin".to_owned();
+        let task = |num| data.tasks.iter().find(|t| t.num == num).unwrap().clone();
+        let (hard, easy) = (task(48), task(51));
         let mut state = State::new();
         state.model.data = Some(data);
+        let big = Task { weight: Some("big".into()), status: Status::Todo, ..Task::default() };
+        let pick = crate::Pick::Selection(Box::new(crate::Pick::Assign(big.clone())), vec![big.clone(), big]);
+        assert!(!crate::views::pick_options(&state, &pick).iter().any(|(_, v)| v.as_ref() == Some(&agent)));
         for targets in [[hard.clone(), easy.clone()], [easy.clone(), hard.clone()]] {
             let pick = crate::Pick::Selection(
                 Box::new(crate::Pick::Assign(targets[0].clone())),
@@ -209,7 +189,7 @@ mod tests {
 
 use crate::{
     Screen, State,
-    api::{Edit, Field, Status, Task},
+    api::{Edit, Status, Task},
 };
 use rune::{KeyEvent, Tx};
 impl State {
@@ -363,7 +343,7 @@ impl State {
             self.model.selected_task().map(|t| t.num)
         }
         .unwrap_or(first);
-        if crate::views::context::selection_shortcut(self, cursor, event, tx) {
+        if crate::views::context::selection_shortcut(self, event, tx) {
             return true;
         }
         use crate::keys::hit;
@@ -444,46 +424,20 @@ impl State {
             .iter()
             .map(|t| {
                 let job = match &edit {
-                    Edit::Assign(_, Some(handle))
-                        if t.weight.as_deref() == Some("hard")
-                            && self
-                                .model
-                                .data
-                                .as_ref()
-                                .and_then(|d| d.actor(None, Some(handle)))
-                                .is_some_and(|a| a.agent()) =>
-                    {
-                        Err(crate::i18n::messages::task_drag_hard_needs_person().into())
+                    Edit::Status(_, Status::Done, _) if t.status == Status::Review => {
+                        Edit::Approve(t.clone())
                     }
-                    Edit::Plan(..) if !crate::plan::plannable(t) => {
-                        Err(crate::i18n::messages::desktop_capture_cannot_plan().into())
+                    Edit::Status(_, s, n) => Edit::Status(t.clone(), *s, n.clone()),
+                    Edit::Restore(_, reason, status) => {
+                        Edit::Restore(t.clone(), reason.clone(), *status)
                     }
-                    Edit::Update(_, Field::Side(_))
-                        if !self
-                            .model
-                            .data
-                            .as_ref()
-                            .and_then(|d| d.project(t))
-                            .is_some_and(|p| p.tier.as_deref() == Some("produkt")) =>
-                    {
-                        Err(crate::i18n::messages::errors_side_products_only().into())
-                    }
-                    _ => Ok(Some(match &edit {
-                        Edit::Status(_, Status::Done, _) if t.status == Status::Review => {
-                            Edit::Approve(t.clone())
-                        }
-                        Edit::Status(_, s, n) => Edit::Status(t.clone(), *s, n.clone()),
-                        Edit::Restore(_, reason, status) => {
-                            Edit::Restore(t.clone(), reason.clone(), *status)
-                        }
-                        Edit::Assign(_, v) => Edit::Assign(t.clone(), v.clone()),
-                        Edit::Plan(_, v) => Edit::Plan(t.clone(), v.clone()),
-                        Edit::Update(_, v) => Edit::Update(t.clone(), v.clone()),
-                        Edit::Approve(_) => Edit::Approve(t.clone()),
-                        _ => unreachable!(),
-                    })),
+                    Edit::Assign(_, v) => Edit::Assign(t.clone(), v.clone()),
+                    Edit::Plan(_, v) => Edit::Plan(t.clone(), v.clone()),
+                    Edit::Update(_, v) => Edit::Update(t.clone(), v.clone()),
+                    Edit::Approve(_) => Edit::Approve(t.clone()),
+                    _ => unreachable!(),
                 };
-                (t.num, job)
+                (t.num, Ok(Some(job)))
             })
             .collect();
         Edit::Selection(jobs)

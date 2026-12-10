@@ -38,7 +38,6 @@ export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
   });
 
 type TaskGroup = { project: Project; tasks: TaskCard[] };
-type SideMove = { task: TaskCard; side: Side };
 
 /** Own tasks first, then one section per sub-project. */
 function sections(
@@ -87,8 +86,8 @@ export function ProjectTasks({
   const t = useT();
   const client = useQueryClient();
   const actions = useTaskActions();
-  const pendingRef = useRef<SideMove | null>(null);
-  const [pending, setPending] = useState<SideMove>();
+  const pendingRef = useRef(false);
+  const [pending, setPending] = useState(false);
   const [filters, setFilters] = useRememberedFilters(
     me.id,
     `projekt.${project.slug}`,
@@ -101,9 +100,8 @@ export function ProjectTasks({
   const loading = isPending || isPlaceholderData;
   const moveSide = (task: TaskCard, side: Side, batch?: BatchDrop) => {
     if (pendingRef.current) return;
-    const move = { task, side };
-    pendingRef.current = move;
-    setPending(move);
+    pendingRef.current = true;
+    setPending(true);
     const write = batch
       ? batch()
       : actions
@@ -130,23 +128,18 @@ export function ProjectTasks({
               )
             : undefined,
         );
-        return client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        return client
+          .invalidateQueries({ queryKey }, { cancelRefetch: false })
+          .then(() => changed);
       })
       .finally(() => {
-        pendingRef.current = null;
-        setPending(undefined);
+        pendingRef.current = false;
+        setPending(false);
       });
   };
   const groups = [project, ...subprojects].map((p) => ({
     project: p,
-    tasks:
-      data
-        ?.filter((task) => task.project === p.slug)
-        .map((task) =>
-          task.num === pending?.task.num
-            ? { ...task, side: pending.side }
-            : task,
-        ) ?? [],
+    tasks: data?.filter((task) => task.project === p.slug) ?? [],
   }));
 
   // Nothing to filter in an empty project; the bar stays while a filter is on.
@@ -214,12 +207,12 @@ function ProductTaskSides({
   filters: AlleSearch;
   filtered: boolean;
   loading: boolean;
-  pending?: SideMove;
+  pending: boolean;
   moveSide: (
     task: TaskCard,
     side: Side,
     batch?: BatchDrop,
-  ) => Promise<void> | undefined;
+  ) => Promise<number[]> | undefined;
 }) {
   const t = useT();
   const me = useMe();
@@ -259,15 +252,19 @@ function ProductTaskSides({
     if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
     const saving = moveSide(task, side, batch);
     if (!saving) return;
-    setActive(side);
-    setSelection(focusRow ? { side, num } : undefined);
-    void saving.catch(() => {
-      const original = task.side ?? "produkt";
-      setActive(original);
-      setSelection(focusRow ? { side: original, num } : undefined);
-      playSound("error");
-      toast.error(t("projectTaskSide.moveFailed"));
-    });
+    void saving
+      .then(([first]) => {
+        if (first === undefined) return;
+        setActive(side);
+        setSelection(focusRow ? { side, num: first } : undefined);
+      })
+      .catch(() => {
+        const original = task.side ?? "produkt";
+        setActive(original);
+        setSelection(focusRow ? { side: original, num } : undefined);
+        playSound("error");
+        toast.error(t("projectTaskSide.moveFailed"));
+      });
     return saving;
   };
   // Shift+←/→ and the row menu land like a drop: same lock, refusal and cue.
@@ -355,16 +352,6 @@ function ProductTaskSides({
                     .slice(0, all.indexOf(previewTask))
                     .filter((task) => (task.side ?? "produkt") === side).length;
               section.tasks.splice(index, 0, previewTask);
-            }
-            // The side edit is the latest change until the server supplies its timestamp.
-            if (newestFirst && pending?.side === side) {
-              const index = section.tasks.findIndex(
-                (task) =>
-                  task.num === pending.task.num &&
-                  task.updatedAt === pending.task.updatedAt,
-              );
-              if (index >= 0)
-                section.tasks.unshift(...section.tasks.splice(index, 1));
             }
           }
           // With a filter on, the number is what is shown, not the project's.

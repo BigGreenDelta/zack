@@ -1,12 +1,13 @@
 import {
   createContext,
   type MouseEvent,
+  type ReactNode,
   useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { useT } from "../i18n";
+import { type PlainKey, useT } from "../i18n";
 import { pass, useActiveScope, useShortcut } from "../keyboard/registry";
 import { bindTaskCopy } from "../keyboard/shortcuts";
 import { useMe, useProjects } from "../shell/data";
@@ -16,6 +17,7 @@ import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { type ChainStep, useTaskActions } from "./actions";
 import type { Side, TaskCard } from "./model";
+import { agentRefusal } from "./model";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
 import { TaskRowMenu } from "./TaskRowMenu";
@@ -138,9 +140,12 @@ export function useTaskSelection(
   useShortcut("close", clear, {
     enabled: keyboard && !menuOpen && !rowMenu && !!selected.length,
   });
-  const apply = (tasks: TaskCard[], step: (task: TaskCard) => ChainStep) =>
+  const apply = (
+    tasks: TaskCard[],
+    step: (task: TaskCard) => ChainStep | null,
+  ) =>
     actions.batch(
-      tasks.map((task) => ({ num: task.num, step: () => step(task) })),
+      tasks.map((task) => ({ num: task.num, task, step: () => step(task) })),
     );
   const status = (value: "done" | "trash" | "backlog" | "doing" | "todo") =>
     apply(selected, (task) =>
@@ -158,70 +163,45 @@ export function useTaskSelection(
   const field = (field: Field) => setPicker({ field, tasks: selected });
   const product = (task: TaskCard) =>
     task.project && projects.bySlug.get(task.project)?.tier === "produkt";
+  const item = (
+    label: PlainKey,
+    shortcut: SelectionCommand["shortcut"],
+    onSelect: () => void,
+    disabled = false,
+  ): SelectionCommand => ({ label: t(label), shortcut, onSelect, disabled });
   const entries: SelectionCommand[] = recovery
     ? [
-        {
-          label: t("webViews.restore"),
-          shortcut: "task.backlog",
-          onSelect: () => restore("backlog"),
-        },
-        {
-          label: t("webViews.toToday"),
-          shortcut: "task.today",
-          onSelect: () => restore("todo"),
-        },
+        item("webViews.restore", "task.backlog", () => restore("backlog")),
+        item("webViews.toToday", "task.today", () => restore("todo")),
       ]
     : [
-        {
-          label: t("labels.statusDone"),
-          shortcut: "task.done",
-          onSelect: () => status("done"),
-        },
-        {
-          label: t("webTasks.start"),
-          shortcut: "task.start",
-          onSelect: () => status("doing"),
-        },
-        {
-          label: t("labels.statusTodo"),
-          shortcut: "task.today",
-          onSelect: () => status("todo"),
-        },
-        {
-          label: t("webTasks.toBacklog"),
-          shortcut: "task.backlog",
-          onSelect: () => status("backlog"),
-        },
-        {
-          label: t("webTasks.planDay"),
-          shortcut: "task.plan",
-          disabled: !selected.some((task) =>
+        item("labels.statusDone", "task.done", () => status("done")),
+        item("webTasks.start", "task.start", () => status("doing")),
+        item("labels.statusTodo", "task.today", () => status("todo")),
+        item("webTasks.toBacklog", "task.backlog", () => status("backlog")),
+        item(
+          "webTasks.planDay",
+          "task.plan",
+          () => field("plan"),
+          !selected.some((task) =>
             ["todo", "doing", "backlog"].includes(task.status),
           ),
-          onSelect: () => field("plan"),
-        },
+        ),
+        item("webTasks.assignEllipsis", "task.assign", () => field("assignee")),
+        item("capture.chooseProject", "task.project", () => field("project")),
+        item(
+          "capture.chooseSide",
+          undefined,
+          () => field("side"),
+          !selected.some(product),
+        ),
         {
-          label: t("webTasks.assignEllipsis"),
-          shortcut: "task.assign",
-          onSelect: () => field("assignee"),
-        },
-        {
-          label: t("capture.chooseProject"),
-          shortcut: "task.project",
-          onSelect: () => field("project"),
-        },
-        {
-          label: t("capture.chooseSide"),
-          disabled: !selected.some(product),
-          onSelect: () => field("side"),
-        },
-        {
-          label: t("webTasks.toTrash"),
-          shortcut: "list.deleteSelection",
+          ...item("webTasks.toTrash", "list.deleteSelection", () =>
+            status("trash"),
+          ),
           alias: selected.every((task) => task.status === "backlog")
             ? "task.drop"
             : undefined,
-          onSelect: () => status("trash"),
         },
       ];
   const menuEntries = entries.filter((entry) => !entry.disabled);
@@ -242,16 +222,7 @@ export function useTaskSelection(
   useShortcut("task.assign", bind("task.assign"), batchKeys);
   useShortcut("task.project", bind("task.project"), batchKeys);
   useShortcut("task.drop", bind("task.drop"), batchKeys);
-  useShortcut(
-    "list.deleteSelection",
-    () => {
-      if (selected.length) return bind("list.deleteSelection")();
-      const task = rows.find((row) => row.num === cursor);
-      if (!task || task.status === "trash") return pass;
-      return actions.setStatus(task, "trash", t("webTasks.toTrash"));
-    },
-    { enabled: keyboard },
-  );
+  useShortcut("list.deleteSelection", bind("list.deleteSelection"), batchKeys);
   const contextTask = rowMenu && rows.find((task) => task.num === rowMenu.id);
   function click(event: MouseEvent, id: number) {
     if (event.altKey || event.button !== 0) return false;
@@ -325,14 +296,15 @@ export function useTaskSelection(
               kind={picker.field}
               values={{
                 project: picker.tasks.find(product)?.project,
-                weight: picker.tasks.every((t) => t.weight === "hard")
-                  ? "hard"
+                agentRefusal: picker.tasks.every(agentRefusal)
+                  ? agentRefusal(picker.tasks[0])
                   : undefined,
               }}
               onSelect={(value) => {
                 const { field, tasks } = picker;
                 setPicker(null);
-                void apply(tasks, ({ num: id }) => {
+                void apply(tasks, (task) => {
+                  const id = task.num;
                   switch (field) {
                     case "assignee":
                       return {
@@ -365,4 +337,17 @@ export function useTaskSelection(
 export const SelectionContext = createContext<ReturnType<
   typeof useTaskSelection
 > | null>(null);
+export function renderTaskList(
+  selection: ReturnType<typeof useTaskSelection>,
+  rows: ReactNode,
+  active: boolean,
+) {
+  return (
+    <SelectionContext.Provider value={selection}>
+      {rows}
+      {active && selection.bar}
+    </SelectionContext.Provider>
+  );
+}
+
 export const useListSelection = () => useContext(SelectionContext);

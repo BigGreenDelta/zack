@@ -521,16 +521,16 @@ fn selected_actions(num: u32) -> Actions {
     })
 }
 
-pub(crate) fn selection_shortcut(state: &mut State, cursor: u32, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let num = match state.lists.selection.ids.first() {
-        Some(id) => *id,
-        None if crate::keys::hit(state, event, tx, "list.deleteSelection") => cursor,
-        None => return false,
-    };
+pub(crate) fn selection_shortcut(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(&num) = state.lists.selection.ids.first() else { return false };
     let actions = selected_actions(num);
     for item in (actions.build)(state) {
         let id = item.key();
-        let triggered = (id != "side" && crate::keys::hit(state, event, tx, id))
+        let triggered = match id {
+            "side" => false,
+            "list.deleteSelection" => crate::keys::hit(state, event, tx, "list.deleteSelection"),
+            id => crate::keys::hit(state, event, tx, id),
+        }
             || item.alias.is_some_and(|alias| crate::keys::hit(state, event, tx, alias));
         if triggered {
             (item.run)(state, tx);
