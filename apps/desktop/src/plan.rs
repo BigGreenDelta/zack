@@ -33,17 +33,17 @@ pub fn options() -> Vec<(String, Option<String>)> {
     let friday = today + Days::new(u64::from(if until_friday == 0 { 7 } else { until_friday }));
     let mut seen = Vec::new();
     let mut list: Vec<(String, Option<String>)> = [
-        (messages::nav_today(), today),
+        (messages::dates_today(), today),
         (messages::dates_tomorrow(), today + Days::new(1)),
         (messages::desktop_capture_friday(), friday),
-        (messages::desktop_capture_next_monday(), monday),
+        (messages::capture_next_monday(), monday),
     ]
     .into_iter()
     .filter(|(_, date)| if seen.contains(date) { false } else { seen.push(*date); true })
     .map(|(caption, date)| (caption.to_string(), Some(date.to_string())))
     .collect();
-    list.push((messages::desktop_capture_unplan().into(), None));
-    list.push((messages::desktop_capture_enter_date().into(), Some("__custom".into())));
+    list.push((messages::capture_unscheduled().into(), None));
+    list.push((messages::capture_date().into(), Some("__custom".into())));
     list
 }
 
@@ -71,7 +71,7 @@ impl State {
     }
 
     /// "Datum eingeben …" in the plan picker: the panel's date field, for the planned day.
-    pub fn plan_custom(&mut self, task: Task, tx: &mut Tx) {
+    pub fn plan_custom(&mut self, task: Task, targets: Vec<u32>, tx: &mut Tx) {
         if self.panel.as_ref().is_none_or(|panel| panel.task.num != task.num) {
             self.open_task(task.num, tx);
         }
@@ -83,6 +83,7 @@ impl State {
             panel.activate_editor(crate::PanelEditor::Due);
             panel.extra.due = Some(Editor::new(field));
             panel.extra.due_plan = true;
+            panel.extra.plan_targets = targets;
             tx.focus("panel-due-input", true);
         }
     }
@@ -131,6 +132,11 @@ impl State {
                 let Some(field) = &panel.extra.due else { return };
                 let revision = Revision::Due(field.id(), field.value.text.clone());
                 let edit = if panel.extra.due_plan {
+                    if !panel.extra.plan_targets.is_empty() {
+                        let edit = self.selection_edit(&panel.extra.plan_targets, Edit::Plan(panel.task.clone(), date));
+                        self.submit(edit, Submitted::PanelEdit(num, revision), tx);
+                        return;
+                    }
                     if !plannable(&panel.task) {
                         self.error = Some(messages::desktop_capture_cannot_plan().into());
                         return;
@@ -192,7 +198,7 @@ mod tests {
         state.mock = Some(mock);
         let mut tx = Tx::default();
         let task = state.model.data.as_ref().unwrap().tasks.iter().find(|t| t.status == Status::Todo).unwrap().clone();
-        state.plan_custom(task.clone(), &mut tx);
+        state.plan_custom(task.clone(), Vec::new(), &mut tx);
         state.panel.as_mut().unwrap().extra.due.as_mut().unwrap().value.replace_text("übermorgen");
         state.date_field(DateTarget::Plan(task.num), "übermorgen", &mut tx);
         let planned = state.model.data.as_ref().unwrap().tasks.iter().find(|t| t.num == task.num).unwrap();
@@ -200,7 +206,7 @@ mod tests {
         assert_eq!(planned.planned_on.as_deref(), Some(expected.to_string().as_str()));
         assert!(state.panel.as_ref().unwrap().extra.due.is_none(), "the field closes once the day is set");
         // Words nobody can read leave the field and say so.
-        state.plan_custom(task.clone(), &mut tx);
+        state.plan_custom(task.clone(), Vec::new(), &mut tx);
         state.panel.as_mut().unwrap().extra.due.as_mut().unwrap().value.replace_text("irgendwann");
         state.date_field(DateTarget::Plan(task.num), "irgendwann", &mut tx);
         assert!(state.error.as_deref().is_some_and(|e| e.starts_with("Kein Datum erkannt")));

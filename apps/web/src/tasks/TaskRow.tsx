@@ -22,6 +22,7 @@ import {
   type TaskCard,
 } from "./model";
 import { RowMenuContext } from "./TaskRowMenu";
+import { useListSelection } from "./useTaskSelection";
 
 /**
  * The ring: it carries the state and is the button that completes the task.
@@ -107,6 +108,8 @@ export const TaskRow = memo(function TaskRow({
   onHover,
   actions,
 }: TaskRowProps) {
+  const multi = useListSelection();
+  const marked = multi?.ids.has(task.num);
   const t = useT();
   const language = useLanguage();
   const time = useAreaOn("time");
@@ -190,7 +193,6 @@ export const TaskRow = memo(function TaskRow({
           {swipe.offset > 0 ? t("labels.statusDone") : t("webTasks.toBacklog")}
         </div>
       )}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the row delegates gestures to its keyboard-accessible link, check and menu. */}
       <div
         {...(onBacklog && swipe.handlers)}
         style={
@@ -226,6 +228,9 @@ export const TaskRow = memo(function TaskRow({
           event.preventDefault();
           setMenu("menu");
         }}
+        tabIndex={-1}
+        role="option"
+        aria-selected={!!marked}
         data-task={task.num}
         onPointerEnter={onHover ? () => onHover(task) : undefined}
         className={cx(
@@ -235,7 +240,9 @@ export const TaskRow = memo(function TaskRow({
           high &&
             !selected &&
             "bg-[linear-gradient(90deg,rgb(255_111_74/0.13),transparent_34%)]",
-          selected ? "glass-lit" : "hover-fine:bg-fill-1 active:bg-fill-1",
+          (multi?.ids.size ? marked : selected)
+            ? "glass-lit"
+            : "hover-fine:bg-fill-1 active:bg-fill-1",
           // A draft is not real yet: dashed and a little quieter.
           draft &&
             "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-[rgb(190_200_255/0.4)]",
@@ -266,6 +273,7 @@ export const TaskRow = memo(function TaskRow({
             aria-current={selected || undefined}
             data-row-open
             onClick={(event) => {
+              if (multi?.click(event, task.num)) return;
               if (
                 event.ctrlKey ||
                 event.metaKey ||

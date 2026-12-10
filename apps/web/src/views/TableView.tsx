@@ -7,7 +7,11 @@ import { useActors, useMe, useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import { priorityKey, statusShortKey } from "../tasks/labels";
 import { dueLabel, type Status, type TaskCard, timeAgo } from "../tasks/model";
+import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
+import { TaskRowMenu } from "../tasks/TaskRowMenu";
+import { bindTaskDrag } from "../tasks/task-drag";
+import { useTaskSelection } from "../tasks/useTaskSelection";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -182,7 +186,32 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   useShortcut("list.down", () => move(1));
   useShortcut("list.up", () => move(-1));
   useTaskKeys(selected);
+  usePanelStep(
+    rows.map((task) => task.num),
+    {
+      onStep(num) {
+        setSelectedNum(num);
+        virtualizer.scrollToIndex(
+          rows.findIndex((task) => task.num === num),
+          { align: "auto" },
+        );
+      },
+    },
+  );
 
+  const multi = useTaskSelection(
+    rows,
+    selectedNum,
+    (num) => {
+      setSelectedNum(num);
+      virtualizer.scrollToIndex(
+        rows.findIndex((task) => task.num === num),
+        { align: "auto" },
+      );
+    },
+    true,
+    "table",
+  );
   const toggle = (key: Key) =>
     setSort((current) =>
       current?.key !== key
@@ -202,6 +231,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
 
   return (
     <>
+      {multi.bar}
       {/* Phone: cards with ID under title and one selectable comparison column. */}
       <div className="sm:hidden">
         <div className="mb-3 flex items-center gap-2">
@@ -257,13 +287,16 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
               : undefined;
             const hue = project ? projects.hue(project.slug) : null;
             const date = dateCell(task, language);
-            const isSelected = task.num === selectedNum;
-            return (
+            const isSelected = multi.ids.size
+              ? multi.ids.has(task.num)
+              : task.num === selectedNum;
+            const openButton = (
               <button
-                key={task.num}
                 type="button"
+                onContextMenu={(event) => multi.contextMenu(event, task.num)}
                 aria-current={isSelected || undefined}
-                onClick={() => {
+                onClick={(event) => {
+                  if (multi.click(event, task.num)) return;
                   setSelectedNum(task.num);
                   openTask(task.num);
                 }}
@@ -388,6 +421,20 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                 </span>
               </button>
             );
+            return (
+              <div key={task.num} className="flex items-center gap-1">
+                {openButton}
+                <TaskRowMenu
+                  task={task}
+                  onOpen={() => openTask(task.num)}
+                  groupItems={
+                    multi.ids.has(task.num) && multi.selected.length > 1
+                      ? multi.entries
+                      : undefined
+                  }
+                />
+              </div>
+            );
           })}
         </div>
       </div>
@@ -447,15 +494,30 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
               const project = task.project
                 ? projects.bySlug.get(task.project)
                 : undefined;
-              const isSelected = task.num === selectedNum;
+              const isSelected = multi.ids.size
+                ? multi.ids.has(task.num)
+                : task.num === selectedNum;
               const cell = "h-11 truncate border-b border-line px-3";
               const hue = project ? projects.hue(project.slug) : null;
               const date = dateCell(task, language);
               return (
                 <tr
                   key={task.num}
+                  onContextMenu={(event) => multi.contextMenu(event, task.num)}
                   aria-selected={isSelected}
-                  onClick={() => {
+                  ref={(element) =>
+                    element && me.kind === "human"
+                      ? bindTaskDrag(element, task, {
+                          touch: false,
+                          current: multi?.current,
+                          members: multi.ids.has(task.num)
+                            ? multi.selected
+                            : undefined,
+                        })
+                      : undefined
+                  }
+                  onClick={(event) => {
+                    if (multi.click(event, task.num)) return;
                     setSelectedNum(task.num);
                     openTask(task.num);
                   }}

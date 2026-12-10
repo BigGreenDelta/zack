@@ -100,7 +100,7 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
             .key(task.row_key())
             .role("button")
             .label(&task.title)
-            .a11y_selected(state.model.selected == index)
+            .a11y_selected(state.lists.selection.marked(task.num, state.model.selected == index))
             .focusable(true)
             .press_on_return()
             .w_full()
@@ -111,10 +111,9 @@ pub fn table(state: &State, tasks: &[&Task]) -> El {
             .radius(8.0)
             .hover_fill(fill_1())
             .on_press_tx(move |state: &mut State, tx| {
-                state.model.selected = index;
-                state.open_panel(opened.clone(), tx);
+                state.press_task(opened.clone(), tx);
             });
-        if index == state.model.selected {
+        if state.lists.selection.marked(task.num, state.model.selected == index) {
             line = lit(line);
         }
         for (column, width) in columns {
@@ -215,6 +214,7 @@ pub fn trash(state: &State) -> El {
     for task in tasks {
         let num = task.num;
         let record = task.clone();
+        let opened = task.clone();
         let mut item = tile(col().w_full().padding(8.0).gap(6.0).radius(12.0)).child(
             row()
                 .w_full()
@@ -225,8 +225,10 @@ pub fn trash(state: &State) -> El {
                         &format!("trash-open-{num}"),
                         &task.title,
                         None,
-                        move |state, tx| state.open_task(num, tx),
+                        move |state, tx| state.press_task(opened.clone(), tx),
                     )
+                    .a11y_selected(state.lists.selection.ids.contains(&num))
+                    .fill(if state.lists.selection.ids.contains(&num) { strom().alpha(0.13) } else { fill_1() })
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink(),

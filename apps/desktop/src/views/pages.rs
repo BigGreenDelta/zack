@@ -62,15 +62,66 @@ pub fn team(state: &State, look: Look) -> El {
     )
 }
 
-fn mine<'a>(tasks: &'a [Task], actor: &Actor) -> impl Iterator<Item = &'a Task> {
+fn mine<'a, 'b>(
+    tasks: &'a [Task],
+    actor: &'b Actor,
+) -> impl Iterator<Item = &'a Task> + use<'a, 'b> {
     tasks.iter().filter(move |t| {
-        t.assignee_id.as_deref() == Some(actor.id.as_str()) || t.assignee.as_deref() == Some(actor.handle.as_str())
+        t.assignee_id.as_deref() == Some(actor.id.as_str())
+            || t.assignee.as_deref() == Some(actor.handle.as_str())
     })
 }
 
-fn task_line(state: &State, task: &Task, note: Option<(&str, Color)>) -> El {
+fn team_groups<'a>(tasks: &[&'a Task]) -> [(&'static str, Color, Vec<&'a Task>, usize); 4] {
+    let pick = |test: fn(&Task) -> bool| tasks.iter().copied().filter(|task| test(task)).collect();
+    [
+        (
+            messages::desktop_lists_now(),
+            text_2(),
+            pick(|t| t.status == Status::Doing && t.blocker.is_none()),
+            4,
+        ),
+        (
+            messages::desktop_lists_up_next(),
+            text_2(),
+            pick(|t| t.status == Status::Todo && t.blocker.is_none()),
+            3,
+        ),
+        (
+            messages::desktop_lists_blocked(),
+            bernstein(),
+            pick(|t| t.blocker.is_some()),
+            3,
+        ),
+        (
+            messages::labels_status_review(),
+            glut(),
+            pick(|t| t.status == Status::Review && t.blocker.is_none()),
+            3,
+        ),
+    ]
+}
+
+pub(crate) fn person_rows<'a>(data: &'a crate::api::Snapshot, person: &Actor) -> Vec<&'a Task> {
+    let tasks: Vec<_> = mine(&data.tasks, person).collect();
+    let mut rows: Vec<_> = team_groups(&tasks)
+        .into_iter()
+        .flat_map(|(_, _, rows, limit)| rows.into_iter().take(limit))
+        .collect();
+    for agent in data
+        .actors
+        .iter()
+        .filter(|a| a.agent() && a.owner_id.as_deref() == Some(person.id.as_str()))
+    {
+        rows.extend(mine(&data.tasks, agent).find(|task| task.status == Status::Doing));
+    }
+    rows
+}
+
+fn task_line(state: &State, person: &Actor, task: &Task, note: Option<(&str, Color)>) -> El {
     let data = state.model.data.as_ref();
     let opened = task.clone();
+    let owner = person.id.clone();
     let mut title = row().gap(8.0).center_y().min_w(0.0).grow(1.0);
     if task.priority == crate::api::Priority::High {
         title = title.child(el().size(3.0, 16.0).radius(2.0).fill(glut()).shadow(0.0, 8.0, glut().alpha(0.6)));
@@ -88,7 +139,16 @@ fn task_line(state: &State, task: &Task, note: Option<(&str, Color)>) -> El {
         .gap(2.0)
         .radius(10.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, tx| s.open_panel(opened.clone(), tx))
+        .a11y_selected(state.lists.selection.ids.contains(&task.num))
+        .fill(if state.lists.selection.ids.contains(&task.num) {
+            strom().alpha(0.13)
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press_tx(move |s: &mut State, tx| {
+            s.lists.team_owner = Some(owner.clone());
+            s.press_task(opened.clone(), tx)
+        })
         .child(
             row()
                 .w_full()
@@ -143,21 +203,16 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
         let mut card = card.child(label(title, EYEBROW, color).pl(8.0).pt(8.0));
         for task in list.iter().take(limit) {
             let note = task.blocker.as_deref().map(|b| (b, bernstein()));
-            card = card.child(task_line(state, task, note));
+            card = card.child(task_line(state, person, task, note));
         }
         if list.len() > limit {
             card = card.child(label(messages::desktop_lists_more_people_tasks(list.len() - limit), META, text_3()).pl(8.0));
         }
         card
     };
-    let now: Vec<_> = tasks.iter().copied().filter(|t| t.status == Status::Doing && t.blocker.is_none()).collect();
-    let next: Vec<_> = tasks.iter().copied().filter(|t| t.status == Status::Todo && t.blocker.is_none()).collect();
-    let blocked: Vec<_> = tasks.iter().copied().filter(|t| t.blocker.is_some()).collect();
-    let review: Vec<_> = tasks.iter().copied().filter(|t| t.status == Status::Review).collect();
-    card = group(messages::desktop_lists_now(), text_2(), now, 4, card);
-    card = group(messages::desktop_lists_up_next(), text_2(), next, 3, card);
-    card = group(messages::desktop_lists_blocked(), bernstein(), blocked, 3, card);
-    card = group(messages::labels_status_review(), glut(), review, 3, card);
+    for (title, color, list, limit) in team_groups(&tasks) {
+        card = group(title, color, list, limit, card);
+    }
     if tasks.is_empty() {
         card = card.child(label(messages::desktop_lists_nothing_open(), META, text_3()).pl(8.0));
     }
@@ -182,7 +237,7 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
                     .child(chip(label(messages::desktop_lists_open_count(work.len()), META_STRONG, text_1()))),
             );
         nested = match current {
-            Some(task) => nested.child(task_line(state, task, None)),
+            Some(task) => nested.child(task_line(state, person, task, None)),
             None => nested.child(label(messages::desktop_lists_waiting_for_work(), META, text_2()).pl(34.0)),
         };
         let nested = task_drag::target(nested, state, task_drag::Target::person(agent));

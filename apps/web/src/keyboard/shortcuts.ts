@@ -4,6 +4,7 @@ export type ShortcutGroup =
   | "general"
   | "navigation"
   | "list"
+  | "selection"
   | "task"
   | "inbox"
   | "wiki"
@@ -69,6 +70,33 @@ export const shortcuts = {
   "nav.verlauf": { keys: ["g v"], label: "nav.history", group: "navigation" },
   "nav.agents": { keys: ["g k"], label: "nav.agents", group: "navigation" },
 
+  "list.copySelection": {
+    keys: ["$mod+c"],
+    label: "desktopTaskDetail.copyId",
+    group: "selection",
+  },
+  "list.selectAll": {
+    keys: ["$mod+a"],
+    label: "taskSelection.all",
+    group: "selection",
+  },
+  "list.extendDown": {
+    keys: ["Shift+J", "Shift+ArrowDown"],
+    label: "taskSelection.extendDown",
+    group: "selection",
+    repeat: true,
+  },
+  "list.extendUp": {
+    keys: ["Shift+K", "Shift+ArrowUp"],
+    label: "taskSelection.extendUp",
+    group: "selection",
+    repeat: true,
+  },
+  "list.deleteSelection": {
+    keys: ["Delete", "Backspace"],
+    label: "webTasks.toTrash",
+    group: "selection",
+  },
   "list.down": {
     keys: ["j", "ArrowDown"],
     label: "webKeyboard.nextTask",
@@ -256,7 +284,7 @@ export function keyCaps(id: ShortcutId, mac: boolean): string[][] {
 /** Handle the platform Copy command for a selected task. Native copy events
  * supply the writable clipboard for keyboard and browser-menu activation. */
 export function bindTaskCopy(
-  task: { num: number; title: string },
+  task: { num: number; title: string } | { num: number; title: string }[],
   copied: () => void,
 ) {
   function copy(event: ClipboardEvent) {
@@ -274,21 +302,27 @@ export function bindTaskCopy(
         ))
     )
       return;
-    const url = new URL(location.href);
-    url.searchParams.set("t", String(task.num));
-    const link = document.createElement("a");
-    link.href = url.href;
-    link.textContent = taskReference(task);
+    const links = (Array.isArray(task) ? task : [task]).map((item) => {
+      const url = new URL(location.href);
+      url.searchParams.set("t", String(item.num));
+      const link = document.createElement("a");
+      link.href = url.href;
+      link.textContent = taskReference(item);
+      return link;
+    });
     event.clipboardData.setData(
       "text/plain",
-      `${link.textContent} ${link.href}`,
+      links.map((link) => `${link.textContent} ${link.href}`).join("\n"),
     );
-    event.clipboardData.setData("text/html", link.outerHTML);
+    event.clipboardData.setData(
+      "text/html",
+      links.map((link) => link.outerHTML).join("<br>"),
+    );
     event.preventDefault();
     copied();
   }
-  document.addEventListener("copy", copy);
-  return () => document.removeEventListener("copy", copy);
+  document.addEventListener("copy", copy, Array.isArray(task));
+  return () => document.removeEventListener("copy", copy, Array.isArray(task));
 }
 
 export function taskReference(task: { num: number; title: string }) {

@@ -24,6 +24,11 @@ import {
   useRunDrop,
   useTaskDrop,
 } from "../tasks/task-drag";
+import {
+  SelectionContext,
+  useListSelection,
+  useTaskSelection,
+} from "../tasks/useTaskSelection";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -234,7 +239,14 @@ export function BoardView({ filter }: ViewProps) {
     if (!selected || !at) return;
     const target = visibleColumns[at.column + delta];
     const drop = target && columnDrop(target);
-    if (drop) dropByKey(selected, drop, run);
+    if (drop)
+      dropByKey(
+        selected,
+        drop,
+        run,
+        multi.ids.has(selected.num) ? multi.selected : undefined,
+        multi.current,
+      );
   };
   useShortcut("list.down", () => vertical(1));
   useShortcut("list.up", () => vertical(-1));
@@ -265,10 +277,21 @@ export function BoardView({ filter }: ViewProps) {
     },
   );
 
+  const multi = useTaskSelection(
+    shownColumns.flatMap(shown),
+    selectedNum,
+    (num) => {
+      setSelectedNum(num);
+      reveal(num);
+    },
+    true,
+    "board",
+  );
   const mobileShown = shown(mobileColumn);
 
   return (
-    <>
+    <SelectionContext.Provider value={multi}>
+      {multi.bar}
       {/* Phone: single active column with status switch on top (no clipped sliver). */}
       <div className="md:hidden">
         <div
@@ -350,7 +373,7 @@ export function BoardView({ filter }: ViewProps) {
           ))}
         </div>
       </div>
-    </>
+    </SelectionContext.Provider>
   );
 }
 
@@ -473,6 +496,7 @@ const BoardCard = memo(function BoardCard({
   selected: boolean;
   onSelect: (num: number) => void;
 }) {
+  const multi = useListSelection();
   const t = useT();
   const language = useLanguage();
   const ref = useRef<HTMLButtonElement>(null);
@@ -495,23 +519,32 @@ const BoardCard = memo(function BoardCard({
 
   const human = me.kind === "human";
   useEffect(() => {
-    if (ref.current && human) return bindTaskDrag(ref.current, task);
-  }, [task, human]);
+    if (ref.current && human)
+      return bindTaskDrag(ref.current, task, {
+        current: multi?.current,
+        members: multi?.ids.has(task.num) ? multi.selected : undefined,
+      });
+  }, [task, human, multi]);
 
   return (
     <button
       ref={ref}
       type="button"
+      onContextMenu={(event) => multi?.contextMenu(event, task.num)}
+      aria-pressed={multi?.ids.has(task.num)}
       data-board-card={task.num}
       aria-current={selected || undefined}
-      onClick={() => {
+      onClick={(event) => {
+        if (multi?.click(event, task.num)) return;
         onSelect(task.num);
         openTask(task.num);
       }}
       className={cx(
         "group relative flex min-h-[56px] w-full shrink-0 flex-col gap-2 rounded-[14px] px-3.5 pt-3 pb-2.5 text-left outline-none transition-[opacity,filter,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:brightness-125 active:scale-[0.985]",
         human && "cursor-grab active:cursor-grabbing",
-        selected ? "glass-lit" : "glass-tile",
+        (multi?.ids.size ? multi.ids.has(task.num) : selected)
+          ? "glass-lit"
+          : "glass-tile",
         draft && "border border-dashed border-[rgb(190_200_255/0.38)]",
         done && "opacity-75",
       )}

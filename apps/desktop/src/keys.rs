@@ -125,6 +125,11 @@ pub const KEYS: &[Binding] = &[
         scope: Scope::Always,
     },
     // Liste
+    Binding { id: "list.selectAll", keys: &["$mod+a"], label: messages::task_selection_all, group: Group::Liste, scope: Scope::Keys },
+    Binding { id: "list.extendDown", keys: &["Shift+J", "Shift+ArrowDown"], label: messages::task_selection_extend_down, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "list.extendUp", keys: &["Shift+K", "Shift+ArrowUp"], label: messages::task_selection_extend_up, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "list.deleteSelection", keys: &["Delete", "Backspace"], label: messages::web_tasks_to_trash, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
+    Binding { id: "list.copySelection", keys: &["$mod+c"], label: messages::desktop_task_detail_copy_id, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.down", keys: &["j", "ArrowDown"], label: messages::desktop_shortcuts_next_task, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.up", keys: &["k", "ArrowUp"], label: messages::desktop_shortcuts_previous_task, group: Group::Liste, scope: Scope::Keys },
     Binding { id: "list.open", keys: &["Enter"], label: messages::desktop_shortcuts_open, group: Group::Liste, scope: Scope::Keys }, // i18n-ignore: shortcut notation
@@ -289,6 +294,7 @@ fn named(key: &str) -> Option<Key> {
         "ArrowDown" => Key::Down,
         "ArrowLeft" => Key::Left,
         "ArrowRight" => Key::Right,
+        "Backspace" => Key::Backspace, // i18n-ignore: key name
         "Delete" => Key::Delete, // i18n-ignore: key name
         _ => return None,
     })

@@ -12,14 +12,20 @@ export function Fold({
   children,
   className,
   open,
+  onOpenChange,
 }: {
   summary: ReactNode;
   children: ReactNode;
   className?: string;
   open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <details open={open} className={cx("group", className)}>
+    <details
+      onToggle={(event) => onOpenChange?.(event.currentTarget.open)}
+      open={open}
+      className={cx("group", className)}
+    >
       <summary className="-mx-2 flex min-h-9 w-fit cursor-pointer list-none items-center gap-1.5 rounded-full px-2 text-meta text-text-2 outline-none select-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
         <IconChevron
           size={12}

@@ -21,6 +21,7 @@ import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
+import { SelectionContext, useTaskSelection } from "./useTaskSelection";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -80,6 +81,7 @@ type Ghost = { task: TaskCard; section: string; index: number };
  */
 export function TaskList({
   sections,
+  selectionKey,
   empty,
   emptyHint,
   hideAssignee = false,
@@ -95,6 +97,7 @@ export function TaskList({
   onMoveSide,
 }: {
   sections: TaskSection[];
+  selectionKey?: string;
   empty?: ReactNode;
   /** A quieter line under `empty`: what belongs here, how it gets here. */
   emptyHint?: ReactNode;
@@ -116,7 +119,12 @@ export function TaskList({
   /** Focus this task, or the remembered selection when null. */
   selectNum?: number | null;
   onSelectionFocused?: (num?: number) => void;
-  onMoveSide?: (task: TaskCard, side: Side) => void;
+  onMoveSide?: (
+    task: TaskCard,
+    side: Side,
+    members?: TaskCard[],
+    current?: (num: number) => TaskCard | undefined,
+  ) => void;
 }) {
   const t = useT();
   const me = useMe();
@@ -318,14 +326,28 @@ export function TaskList({
   };
   useShortcut(
     "task.moveLeft",
-    act((task) => onMoveSide?.(task, "sales")),
+    act((task) =>
+      onMoveSide?.(
+        task,
+        "sales",
+        multi.ids.has(task.num) ? multi.selected : undefined,
+        multi.current,
+      ),
+    ),
     {
       enabled: keyboard && !!onMoveSide,
     },
   );
   useShortcut(
     "task.moveRight",
-    act((task) => onMoveSide?.(task, "produkt")),
+    act((task) =>
+      onMoveSide?.(
+        task,
+        "produkt",
+        multi.ids.has(task.num) ? multi.selected : undefined,
+        multi.current,
+      ),
+    ),
     {
       enabled: keyboard && !!onMoveSide,
     },
@@ -368,6 +390,16 @@ export function TaskList({
     on,
   );
 
+  const multi = useTaskSelection(
+    taskItems.flatMap((item) => (item.type === "task" ? [item.task] : [])),
+    selectedTask?.num ?? null,
+    (num) => {
+      setSelectedNum(num);
+      reveal(num);
+    },
+    keyboard,
+    selectionKey,
+  );
   if (!items.length)
     return (
       <>
@@ -386,6 +418,10 @@ export function TaskList({
       ? (element: HTMLDivElement | null) =>
           element
             ? bindTaskDrag(element, item.task, {
+                current: multi?.current,
+                members: multi.ids.has(item.task.num)
+                  ? multi.selected
+                  : undefined,
                 hideSource: rowDrag.hideSource,
                 touch: false,
               })
@@ -447,9 +483,10 @@ export function TaskList({
       />
     );
 
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: tracks focus on the row's interactive descendants.
+  const content = (
     <div
+      role="listbox"
+      aria-multiselectable="true"
       ref={listRef}
       className="-mx-4 flex flex-col gap-0.5 max-sm:-mx-3.5"
       onFocus={
@@ -497,5 +534,11 @@ export function TaskList({
       )}
       {footer}
     </div>
+  );
+  return (
+    <SelectionContext.Provider value={multi}>
+      {content}
+      {keyboard && multi.bar}
+    </SelectionContext.Provider>
   );
 }
