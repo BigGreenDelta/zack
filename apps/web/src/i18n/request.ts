@@ -24,11 +24,6 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   if (asked === "auto") deleteCookie("zack_lang_force", { path: "/" });
   else if (isLanguage(asked))
     setCookie("zack_lang_force", asked, { path: "/", sameSite: "lax" });
-  const forced = isLanguage(asked)
-    ? asked
-    : asked === "auto"
-      ? null
-      : getCookie("zack_lang_force");
   let own: string | null | undefined;
   let workspace: string | undefined;
   try {
@@ -43,15 +38,28 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   } catch {
     // Not signed in, or the database is not ready: fall through to the browser.
   }
-  return resolveLanguage({
-    forced,
-    own,
-    workspace,
-    browser:
-      getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
-  });
+  return readLanguage(own, workspace, asked);
 });
 
 export const requestLanguage = createIsomorphicFn()
   .server(() => resolveOnServer())
   .client(() => documentLanguage());
+
+export const readLanguage = createServerOnlyFn(
+  (
+    own?: string | null,
+    workspace?: string,
+    asked = getRequestUrl().searchParams.get("lang"),
+  ): Language =>
+    resolveLanguage({
+      forced: isLanguage(asked)
+        ? asked
+        : asked === "auto"
+          ? null
+          : getCookie("zack_lang_force"),
+      own,
+      workspace,
+      browser:
+        getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
+    }),
+);

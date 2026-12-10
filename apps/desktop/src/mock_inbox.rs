@@ -129,7 +129,6 @@ pub fn fragen(mock: &mut Mock) {
         time_week_id: None,
         week: None,
         week_actor: None,
-        week_note: None,
         time_entry_id: None,
         ..Default::default()
     };

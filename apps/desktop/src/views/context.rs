@@ -750,6 +750,17 @@ fn press_focused(rt: &mut rune::Runtime<State>, target: &str, key: Key) {
 }
 
 #[test]
+fn inbox_proposal_keyboard_menu_contains_only_its_decisions() {
+    let mut rt = scene_runtime(super::meetings::scenes::card_opened);
+    press_focused(&mut rt, "proposal-p-messplan", Key::ContextMenu);
+    let items = &rt.state.context.as_ref().unwrap().items;
+    assert_eq!(
+        items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>(),
+        [messages::desktop_meetings_accept(), messages::desktop_meetings_discard()],
+    );
+}
+
+#[test]
 fn keyboard_menu_respects_meeting_permissions_and_restores_focus() {
     let mut rt = scene_runtime(super::meetings::scenes::list);
     for (target, orphan) in [("meeting-row-m-weekly", false), ("meeting-row-m-verwaist", true)] {

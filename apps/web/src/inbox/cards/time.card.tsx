@@ -2,7 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useLanguage, useT } from "../../i18n";
-import { opQuery } from "../../lib/api";
+import { errorText, opQuery } from "../../lib/api";
 import { useTaskActions } from "../../tasks/actions";
 import { useTimeSettings } from "../../time/actions";
 import {
@@ -84,7 +84,9 @@ function useCards(items: InboxItem[]): Card[] {
   const cards: Card[] = weeks.map((item, index): Card => {
     const week = item.week ?? "";
     const actor = item.weekActor ?? "";
-    const sheet = sheets[index]?.data;
+    const result = sheets[index];
+    const sheet = result.data;
+    const revision = result.isError ? undefined : sheet?.revision;
     const open = () =>
       void navigate({
         to: "/zeit",
@@ -98,9 +100,11 @@ function useCards(items: InboxItem[]): Card[] {
       title: item.title ?? t("webInbox.timesheet"),
       from: actor ? { handle: actor, kind: "human" as const } : null,
       why: t("webInbox.weekSubmittedWhy", { who: actor }),
-      body: sheet
-        ? t("webInbox.hoursLogged", { hours: duration(sheet.totalSeconds) })
-        : undefined,
+      body: result.isError
+        ? errorText(result.error, language)
+        : sheet
+          ? t("webInbox.hoursLogged", { hours: duration(sheet.totalSeconds) })
+          : t("webInbox.weekLoading"),
       ask: t("webInbox.weekAsk"),
       meta: [t("webInbox.week", { week: weekNumber(week) })],
       open,
@@ -109,16 +113,24 @@ function useCards(items: InboxItem[]): Card[] {
           label: t("webInbox.approve"),
           tone: "primary",
           swipe: "right",
-          run: () => {
-            // Approves exactly the version that was shown.
-            if (!sheet) throw new Error(t("webInbox.weekLoading"));
-            return actions.run({
+          disabled: !revision,
+          // Approves exactly the version that was shown.
+          run: () =>
+            actions.run({
               name: "time.approve",
-              input: { actor, week, revision: sheet.revision },
+              input: { actor, week, revision },
               undoLabel: t("webInbox.weekApproved"),
-            });
-          },
+            }),
         },
+        ...(result.isError
+          ? [
+              {
+                label: t("webInbox.reload"),
+                step: true,
+                run: () => result.refetch(),
+              },
+            ]
+          : []),
       ],
       replies: [
         {
@@ -158,7 +170,7 @@ function useCards(items: InboxItem[]): Card[] {
         record(
           item,
           t("webInbox.weekReturned"),
-          `${t("webInbox.week", { week: weekNumber(item.week ?? "") })} · ${item.weekNote ?? t("webInbox.weekReturnedFallback")}`,
+          item.title ?? t("webInbox.weekReturned"),
           [markRead(item)],
           () => void navigate({ to: "/zeit", search: { week } }),
         ),

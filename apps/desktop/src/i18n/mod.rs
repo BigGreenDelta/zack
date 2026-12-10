@@ -70,6 +70,11 @@ pub fn lang() -> Lang {
     }
 }
 
+pub fn forced_language() -> Option<Lang> {
+    let language = lang();
+    (FORCED.load(Ordering::Relaxed) != 0).then_some(language)
+}
+
 pub fn set_lang(lang: Lang) {
     // Decide first, so `ZACK_LANG` is read before anything can overwrite it.
     let _ = self::lang();

@@ -278,7 +278,7 @@ export function CardFrame({
             index={index}
             tall={!!card.question}
             armed={armed === option.label}
-            disabled={!active}
+            disabled={!active || !!option.disabled}
             onChoose={() => onChoose(option)}
           />
         ))}

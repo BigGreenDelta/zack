@@ -5,7 +5,9 @@ import {
   invokeOp,
   normalizeOpError,
   operations,
+  workspaceLanguage,
 } from "@zack/core";
+import { readLanguage } from "../i18n/request";
 import { sessionIdentity } from "../server/auth.server";
 import { getRuntime } from "../server/runtime.server";
 
@@ -36,10 +38,14 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
         error: { code: "unauthorized", message: "Sign in to continue." },
       };
     const { db, bus } = await getRuntime();
+    const readerLanguage =
+      name === "inbox.list"
+        ? readLanguage(identity.actor.language, await workspaceLanguage(db))
+        : undefined;
     return {
       ok: true,
       data: await invokeOp(
-        { db, bus, ...identity, via: "ui", now: new Date() },
+        { db, bus, ...identity, via: "ui", now: new Date(), readerLanguage },
         name,
         input,
       ),

@@ -298,7 +298,7 @@ export type InboxListing = {
  * record cards, and the rest of the rows of the cards a page shows.
  */
 async function inboxReader(
-  ctx: Pick<OpContext, "db" | "actor" | "now">,
+  ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
   { cleared, includeAllKinds }: InboxListing,
 ) {
   const nowIso = ctx.now.toISOString();
@@ -546,7 +546,8 @@ async function inboxReader(
     return limit === undefined ? rows : rows.limit(limit);
   };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
-  const viewerLanguage = await languageOfActor(ctx.db, viewerId);
+  const viewerLanguage =
+    ctx.readerLanguage ?? (await languageOfActor(ctx.db, viewerId));
   const stampRows = (rawRows: RawRow[]) =>
     groupBursts(
       rawRows.map((raw) => {
@@ -702,7 +703,7 @@ export const inboxRecordRows = 1000;
  * whenever the last row carries `hasMore: true`.
  */
 export async function listInbox(
-  ctx: Pick<OpContext, "db" | "actor" | "now">,
+  ctx: Pick<OpContext, "db" | "actor" | "now" | "readerLanguage">,
   { cleared, includeAllKinds, limit, cursor }: InboxListing = {},
 ) {
   const cardLimit = limit ?? 200;

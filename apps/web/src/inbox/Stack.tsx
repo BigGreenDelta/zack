@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
-import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
 import { playSound } from "../settings/sound";
@@ -24,7 +23,8 @@ import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
-import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
+import { type Leave, StackCard, type StampLabel } from "./StackCard";
+import type { Swipe, Velocity } from "./useInboxSwipe";
 
 /** Cards drawn: the top one and two hinted behind it. */
 const VISIBLE = 3;
@@ -264,6 +264,12 @@ export function Stack({
       root.current?.focus({ preventScroll: true });
   }, [headKey, view, opened]);
 
+  const rollback = async (step: Step) => {
+    history.current = history.current.filter((entry) => entry !== step);
+    await actions.undoTag(step.tag);
+    cache(step.card.items, "show");
+  };
+
   const decide = (
     card: Card,
     option: Pick<CardOption, "undo" | "swipe" | "rows">,
@@ -275,7 +281,7 @@ export function Stack({
     if (option.rows?.length && option.rows.length < card.items.length)
       return decidePart(card, option.rows, option.undo, run);
     playSound("clear");
-    if (option.swipe) leave(card, option.swipe, velocity);
+    if (option.swipe && !inList) leave(card, option.swipe, velocity);
     const rest = queueRef.current.filter((c) => c.key !== card.key);
     // If it ever comes back (undo, error), it comes back on top.
     arrange([card.key, ...rest.map((c) => c.key)]);
@@ -298,19 +304,8 @@ export function Stack({
     };
     history.current.push(step);
     void write
-      .catch(async (error) => {
-        history.current = history.current.filter((entry) => entry !== step);
-        // Already decided elsewhere (a second window, an agent): it is gone, not back.
-        if (error instanceof ApiError && error.code === "conflict") {
-          void client.invalidateQueries({
-            queryKey: shellQueries.inbox.queryKey,
-          });
-          return;
-        }
-        // A write that got through before a later step failed is taken back
-        // first: the card returns as it was, not half decided.
-        await actions.undoTag(tag);
-        cache(card.items, "show");
+      .catch(async () => {
+        await rollback(step);
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
       })
       // The card stays out until the server's own list has been read again.
@@ -351,13 +346,7 @@ export function Stack({
     };
     history.current.push(step);
     void write
-      .catch(async (error) => {
-        history.current = history.current.filter((entry) => entry !== step);
-        if (!(error instanceof ApiError && error.code === "conflict"))
-          await actions.undoTag(tag);
-        if (!(error instanceof ApiError && error.code === "conflict"))
-          cache(rows, "show");
-      })
+      .catch(() => rollback(step))
       .finally(
         () =>
           void client.invalidateQueries({
@@ -368,6 +357,7 @@ export function Stack({
 
   /** Chooses an option for a card; false when the card stays. */
   const choose = (card: Card, option: CardOption, velocity?: Velocity) => {
+    if (option.disabled) return false;
     if (option.step) {
       void option.run();
       return false;
@@ -383,27 +373,47 @@ export function Stack({
     return !(option.rows?.length && option.rows.length < card.items.length);
   };
 
-  const skip = (dir: Swipe, velocity?: Velocity) => {
-    const card = current();
+  const skip = (dir: Swipe, velocity?: Velocity, card = current()) => {
     if (!card || queueRef.current.length < 2) return false;
-    leave(card, dir, velocity);
+    if (!inList) leave(card, dir, velocity);
     skipped.current.add(card.key);
     keep([...queueRef.current.filter((c) => c.key !== card.key), card]);
-    return true;
+    return !inList;
   };
+
+  const directionOf = (card: Card, dir: Swipe, canSkip: boolean) =>
+    card.options.find((entry) => entry.swipe === dir && !entry.disabled) ??
+    (canSkip && dir === "left" && queueRef.current.length > 1
+      ? "skip"
+      : undefined);
+
+  /** A list swipe can answer a decision, including one with a follow-up step. */
+  const canSwipeRow = (card: Card) =>
+    card.rowSwipe !== false &&
+    !card.question &&
+    !card.selection &&
+    card.options.some(
+      (option) => option.swipe && !option.step && !option.disabled,
+    );
 
   /** A swipe or an arrow key: right is yes, left is no or not now. */
   const direct = (dir: Swipe, velocity?: Velocity, target?: Card) => {
-    const card = current();
-    // A swipe belongs to the card it was made on; if that card is no longer
-    // the one in front (it is leaving, or another came up), it springs back.
+    const rowSwipe = inList && !!target;
+    const card = rowSwipe
+      ? queueRef.current.find((entry) => entry.key === target.key)
+      : current();
     if (!card || (target && target.key !== card.key)) return false;
-    const option = card.options.find((entry) => entry.swipe === dir);
-    if (!option)
-      return view === "stack" && dir === "left" ? skip(dir, velocity) : false;
+    if (rowSwipe && !canSwipeRow(card)) return false;
+    const option = directionOf(card, dir, view === "stack" || rowSwipe);
+    if (!option) return false;
+    if (option === "skip") return skip(dir, velocity, card);
     if (option.arm && armed?.key !== `${card.key}:${option.label}`) {
       setArmed({ key: `${card.key}:${option.label}`, label: option.label });
       return false;
+    }
+    if (rowSwipe && option.step) {
+      setSelectedKey(card.key);
+      setOpened(card.key);
     }
     return choose(card, option, velocity);
   };
@@ -596,21 +606,24 @@ export function Stack({
       </div>
     );
 
-  const labelOf = (card: Card, dir: Swipe) => {
-    const option = card.options.find((entry) => entry.swipe === dir);
-    if (option)
-      return {
-        label: option.arm ? `${option.label} …` : option.label,
-        tone:
-          option.tone === "danger"
-            ? ("danger" as const)
-            : dir === "right"
-              ? ("primary" as const)
-              : ("plain" as const),
-      };
-    return dir === "left" && view === "stack" && queue.length > 1
-      ? { label: t("webInbox.next"), tone: "plain" as const }
-      : null;
+  const labelOf = (
+    card: Card,
+    dir: Swipe,
+    canSkip: boolean,
+  ): StampLabel | null => {
+    const option = directionOf(card, dir, canSkip);
+    if (!option) return null;
+    if (option === "skip")
+      return { label: t("webInbox.next"), tone: "plain", skip: true };
+    return {
+      label: option.arm ? `${option.label} …` : option.label,
+      tone:
+        option.tone === "danger"
+          ? "danger"
+          : dir === "right"
+            ? "primary"
+            : "plain",
+    };
   };
 
   return (
@@ -667,6 +680,10 @@ export function Stack({
         <List
           cards={queue}
           selected={selectedCard?.key}
+          armed={armed}
+          onSwipe={(card, dir, velocity) => direct(dir, velocity, card)}
+          canSwipe={canSwipeRow}
+          labelOf={(card, dir) => labelOf(card, dir, canSwipeRow(card))}
           onOpen={(key) => {
             setSelectedKey(key);
             setOpened(key);
@@ -694,8 +711,8 @@ export function Stack({
               interactive={!leave && depth === 0}
               draft={!!card.draft}
               labels={{
-                right: labelOf(card, "right"),
-                left: labelOf(card, "left"),
+                right: labelOf(card, "right", view === "stack"),
+                left: labelOf(card, "left", view === "stack"),
               }}
               reduced={reduced}
               settling={leaving.length > 0}

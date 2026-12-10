@@ -592,7 +592,7 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
             entry = entry.child(row().w_full().gap(8.0).justify_end()
                 .child(actions.button(state, &format!("proposal-discard-{}", proposal.id), messages::desktop_meetings_discard(), None))
                 .child(actions.button(state, &format!("proposal-accept-{}", proposal.id), messages::desktop_meetings_accept(), Some(&icons::CHECK))));
-            if state.model.screen == Screen::Meetings { entry = actions.menu(entry.focusable(true)); }
+            entry = actions.menu(entry.focusable(true));
         }
         list = list.child(entry);
     }
