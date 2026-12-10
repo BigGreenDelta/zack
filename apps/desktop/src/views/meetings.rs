@@ -28,6 +28,7 @@ use std::collections::HashMap;
 /// The person's wording of one proposal while it is shown.
 #[derive(Default)]
 pub struct Draft {
+    baseline: [String; 2],
     pub title: TextEdit,
     pub body: TextEdit,
 }
@@ -245,6 +246,7 @@ impl State {
                 let mut draft = Draft::default();
                 draft.title.replace_text(&proposal.proposed.title);
                 draft.body.replace_text(proposal.shown_body());
+                draft.baseline = [draft.title.text.clone(), draft.body.text.clone()];
                 draft
             });
         }
@@ -325,22 +327,37 @@ impl State {
         self.meetings.connect = None;
     }
 
-    /// Esc: the innermost layer of the page first.
+    /// Back and Escape both dismiss the active part of the current Meetings page.
     pub fn meetings_back(&mut self, tx: &mut Tx) -> bool {
-        if self.meetings.connect.take().is_some()
-            || std::mem::take(&mut self.meetings.sharing)
-            || std::mem::take(&mut self.meetings.filing)
-            || self.meetings.deleting.take().is_some()
-        {
-            return true;
-        }
         if self.meetings.open.is_some() {
-            self.close_meeting();
-            self.load_meetings();
-            tx.focus("meetings-list", false);
+            if self.meetings.deleting.take().is_some()
+                || std::mem::take(&mut self.meetings.sharing)
+                || std::mem::take(&mut self.meetings.filing)
+            {
+                return true;
+            }
+            if self.meetings.meeting().is_some_and(|meeting| meeting.mine().iter().any(|proposal| {
+                self.meetings.drafts.get(&proposal.id).is_some_and(|draft| {
+                    let [title, body] = draft.baseline.each_ref().map(String::as_str);
+                    crate::draft_changed((proposal.kind != "update").then_some(draft.title.text.as_str()), title)
+                        || crate::draft_changed((proposal.kind != "decision").then_some(draft.body.text.as_str()), body)
+                })
+            })) {
+                tx.blur();
+            } else {
+                self.close_meeting();
+                self.load_meetings();
+                tx.focus("meetings-list", false);
+            }
+        } else if self.meetings.deleting.take().is_some() {
             return true;
+        } else if self.meetings.connect.is_some() {
+            self.meetings.connect.take_if(|form| form.admin.text.is_empty() && form.key.text.is_empty());
+            tx.blur();
+        } else {
+            return false;
         }
-        false
+        true
     }
 
     pub fn meeting_submit(&mut self, edit: MeetingEdit, action: Action, tx: &mut Tx) {
@@ -1276,7 +1293,7 @@ mod tests {
     }
 
     fn draft(title: &str, body: &str) -> Draft {
-        Draft { title: TextEdit::new(title), body: TextEdit::new(body) }
+        Draft { title: TextEdit::new(title), body: TextEdit::new(body), ..Draft::default() }
     }
 
     #[test]

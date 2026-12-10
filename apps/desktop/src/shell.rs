@@ -166,6 +166,7 @@ impl State {
             TaskCommand::Block => {
                 self.open_task(num, tx);
                 if let Some(panel) = &mut self.panel {
+                    panel.activate_editor(crate::PanelEditor::Blocking);
                     panel.blocking = Some(TextEdit::default());
                 }
                 tx.focus("block-text", true);

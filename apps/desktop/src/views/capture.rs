@@ -26,47 +26,10 @@ pub fn button() -> El {
     )
 }
 
-pub fn drop_target(element: El) -> El {
-    element
-        .on_drop_files(|state: &mut State, files, tx| {
-            state.capture.hover = false;
-            if let Some(path) = files.first() {
-                // The cue follows the importer's verdict, not the drop itself.
-                if let Some(accepted) = state.source_file(path, tx) {
-                    state.play_user_sound(if accepted {
-                        crate::preferences::Sound::Drop
-                    } else {
-                        crate::preferences::Sound::Error
-                    });
-                }
-            }
-        })
-        .on_drop_hover(|state: &mut State, hover, _| state.capture.hover = hover)
-}
-
-pub fn window_drop(state: &State, root: El, look: Look) -> El {
-    let root = drop_target(root);
-    if !state.capture.hover {
-        return root;
-    }
-    root.child(
-        col()
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .fill(shade(0.55))
-            .child(
-                theme::sheet(
-                    col().padding(32.0).gap(8.0).radius(26.0).items_center(),
-                    look.blur,
-                )
-                .child(label(messages::desktop_capture_file_transcript_or_audio(), PANEL, text_1()))
-                .child(label(
-                    messages::desktop_capture_file_formats(),
-                    BODY,
-                    text_2(),
-                )),
-            ),
-    )
+fn close(state: &mut State, tx: &mut Tx) {
+    state.capture.visible = false;
+    state.capture.form = None;
+    tx.blur();
 }
 
 pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
@@ -261,7 +224,7 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     )
     .child(row().w_full().gap(8.0).center_y()
         .child(label(messages::desktop_capture_file_transcript_or_audio(), PANEL, text_1()).grow(1.0))
-        .child(ghost("close-transcript", messages::common_close(), None, |state, tx| { state.back(tx); })))
+        .child(ghost("close-transcript", messages::common_close(), None, close)))
     .child(label(if state.area_on("meetings") {
         messages::desktop_capture_meeting_import_hint()
     } else {
@@ -270,11 +233,13 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     .child(col().key("transcript-scroll").w_full().min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false }).child(fields))
 ;
-    drop_target(sheets::scrim("transcript-overlay").modal_trap()).child(
+    sheets::dismissible_scrim("transcript-overlay", |s: &mut State, tx| {
+        if s.capture.form.as_ref().is_some_and(Form::has_text) { tx.blur(); } else { close(s, tx); }
+    }).child(
         col()
             .pin(Some(16.0), Some(18.0), Some(16.0), Some(18.0))
             .center()
-            .child(sheets::rise(sheet, look, 22.0)),
+            .child(sheets::rise(super::file_drop::Place::Transcript.target(sheet), look, 22.0)),
     )
 }
 

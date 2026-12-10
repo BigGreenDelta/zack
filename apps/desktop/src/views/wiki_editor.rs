@@ -2053,13 +2053,6 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
                             s.wiki_apply_link_bar(tx);
                             true
                         }
-                        Key::Escape => {
-                            if let Some(p) = &mut s.wiki.page {
-                                p.link_bar = None;
-                            }
-                            tx.focus("wiki-body", true);
-                            true
-                        }
                         _ => false,
                     }),
             ),
@@ -2118,13 +2111,6 @@ fn link_bar(state: &State, page: &Page, look: Look, cx: &Cx<State>, reading_left
                     .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| match event.key {
                         Key::Enter => {
                             s.wiki_apply_link_bar(tx);
-                            true
-                        }
-                        Key::Escape => {
-                            if let Some(p) = &mut s.wiki.page {
-                                p.link_bar = None;
-                            }
-                            tx.focus("wiki-body", true);
                             true
                         }
                         _ => false,

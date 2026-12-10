@@ -33,6 +33,7 @@ fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 9] {
 }
 
 struct EntryForm {
+    initial_date: String,
     title: TextEdit,
     date: TextEdit,
     kind: usize,
@@ -82,6 +83,10 @@ impl Timeline {
 }
 
 impl State {
+    pub fn timeline_has_draft(&self) -> bool {
+        self.timeline.form.as_ref().is_some_and(|form| crate::draft_changed(Some([form.title.text.as_str(), &form.date.text]), ["", &form.initial_date]))
+    }
+
     pub fn timeline_editor_open(&self) -> bool {
         self.timeline.form.is_some()
     }
@@ -131,6 +136,7 @@ impl State {
         let mut date = TextEdit::default();
         date.text = crate::api::today();
         self.timeline.form = Some(EntryForm {
+            initial_date: date.text.clone(),
             title: TextEdit::default(),
             date,
             kind: 7,
