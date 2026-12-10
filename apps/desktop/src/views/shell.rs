@@ -121,7 +121,10 @@ pub fn compact_rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El
             "rail-new-task",
             crate::i18n::messages::shell_new_task(),
             &icons::PLUS,
-            State::open_composer,
+            |state: &mut State, tx: &mut Tx| {
+                state.play_user_sound(crate::preferences::Sound::Press);
+                state.open_composer(tx);
+            },
         ));
     for screen in Screen::NAV.into_iter().chain(Screen::MORE).filter(|screen| state.screen_visible(*screen)) {
         let caption = if screen == Screen::Inbox {

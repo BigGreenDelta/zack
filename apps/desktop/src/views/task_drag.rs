@@ -439,7 +439,7 @@ mod tests {
         state.pending = Some(Pending {
             before: Some(data),
             submitted: Submitted::None,
-            complete_sound: false,
+            finish_sound: None,
             caption: None,
         });
         state.model.move_task(&original.id, Status::Backlog);

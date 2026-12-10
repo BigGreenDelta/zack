@@ -339,6 +339,7 @@ function RailNewTask() {
     <Tooltip content={t("shell.newTask")} shortcut="newTask" side="right">
       <button
         type="button"
+        data-sound="press"
         onClick={newTask}
         aria-label={t("shell.newTask")}
         className="press group mt-2 flex h-[46px] short:h-10 w-full shrink-0 items-center gap-2.5 rounded-full bg-[rgb(26_30_52/0.5)] pr-3 pl-[5px] text-left shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07)] outline-none transition-[background-color] duration-150 hover-fine:bg-[rgb(36_41_70/0.6)] focus-visible:outline-solid rail-collapsed:size-[46px] rail-collapsed:justify-center rail-collapsed:px-0"
