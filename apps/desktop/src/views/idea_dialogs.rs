@@ -15,21 +15,24 @@ use rune::ScrollSpec;
 
 fn dialog_has_draft(state: &State, key: &str) -> bool {
     let ideas = &state.ideas;
-    let edited = |fields: &[&TextEdit]| fields.iter().any(|field| field.has_history());
+    use crate::draft_changed;
     match key {
         "quick-idea-dialog" => ideas.quick.as_ref().is_some_and(|form|
-            !form.title.text.is_empty() || !form.summary.text.is_empty()),
-        "decision-dialog" => ideas.decision.as_ref().is_some_and(|form| edited(&[
-            &form.failed_assumption, &form.learning, &form.revisit_trigger, &form.revisit_on, &form.project_name,
-        ])),
-        "start-exp-dialog" => ideas.start_exp.as_ref().is_some_and(|form| edited(&[
-            &form.title, &form.hypothesis, &form.metric, &form.threshold, &form.threshold_reason, &form.due_on,
-        ])),
-        "conclude-exp-dialog" => ideas.conclude_exp.as_ref().is_some_and(|form| edited(&[&form.result, &form.learning])),
-        "playbook-dialog" => ideas.playbook_dialog.as_ref().is_some_and(|form| edited(&[
-            &form.name, &form.slug, &form.when_to_use, &form.hypothesis_template, &form.metric,
-            &form.default_threshold, &form.typical_duration_days, &form.duration_label, &form.notice,
-        ]) || form.steps.iter().any(|step| edited(&[&step.title, &step.day_offset]))),
+            draft_changed(Some([form.title.text.as_str(), &form.summary.text]), ["", ""])),
+        "decision-dialog" => ideas.decision.as_ref().is_some_and(|form| {
+            let building = form.decision == "bauen";
+            draft_changed(Some(form.learning.text.as_str()), "")
+                || draft_changed((!building).then_some(form.failed_assumption.text.as_str()), "")
+                || draft_changed((form.decision == "geparkt").then_some([
+                    form.revisit_trigger.text.as_str(), &form.revisit_on.text,
+                ]), ["", ""])
+                || draft_changed((building && form.create_project && form.existing_project.is_none())
+                    .then_some(form.project_name.text.as_str()), form.title.as_str())
+        }),
+        "start-exp-dialog" => ideas.start_exp.as_ref().is_some_and(StartExpDraft::has_draft),
+        "conclude-exp-dialog" => ideas.conclude_exp.as_ref().is_some_and(|form|
+            draft_changed(Some([form.result.text.as_str(), &form.learning.text]), ["", ""])),
+        "playbook-dialog" => ideas.playbook_dialog.as_ref().is_some_and(PlaybookDraft::has_draft),
         _ => false,
     }
 }
@@ -1236,6 +1239,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         let mut day_offset = TextEdit::default();
                         day_offset.text = day;
                         pb.steps.push(PlaybookStepDraft {
+                            baseline: [String::new(), day_offset.text.clone()],
                             preset_title: false,
                             title: TextEdit::default(),
                             weight: "easy",

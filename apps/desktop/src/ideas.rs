@@ -279,6 +279,7 @@ pub struct ExperimentChanges {
 
 #[derive(Clone, Debug)]
 pub struct StartExpDraft {
+    baseline: [String; 5],
     pub id: DraftId,
     pub idea_num: u32,
     pub idea_title: String,
@@ -297,17 +298,39 @@ pub struct StartExpDraft {
 }
 
 impl StartExpDraft {
+    pub fn has_draft(&self) -> bool {
+        let [title, hypothesis, metric, threshold, due] = self.baseline.each_ref().map(String::as_str);
+        let title_open = matches!(self.mode, ExpDialogMode::CreateDraft | ExpDialogMode::EditExisting { .. });
+        crate::draft_changed(title_open.then_some(self.title.text.as_str()), title)
+            || crate::draft_changed(
+                (!matches!(self.mode, ExpDialogMode::PickPlaybook)).then_some([
+                    self.hypothesis.text.as_str(), self.metric.text.as_str(),
+                    self.threshold.text.as_str(), self.due_on.text.as_str(),
+                ]),
+                [hypothesis, metric, threshold, due],
+            )
+            || crate::draft_changed(
+                matches!(&self.mode, ExpDialogMode::EditExisting { running: true, initial_threshold, .. }
+                    if self.threshold.text.trim() != initial_threshold).then_some(self.threshold_reason.text.as_str()),
+                "",
+            )
+    }
+
+
     pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
         let ExpDialogMode::StartPlaybook(playbook) = &mut self.mode else { return };
         let translated = playbook.localized(language).into_owned();
         if !self.changes.hypothesis {
             self.hypothesis.replace_text(&translated.hypothesis_template);
+            self.baseline[1].clone_from(&self.hypothesis.text);
         }
         if !self.changes.metric {
             self.metric.replace_text(&translated.metric);
+            self.baseline[2].clone_from(&self.metric.text);
         }
         if !self.changes.threshold {
             self.threshold.replace_text(&translated.default_threshold);
+            self.baseline[3].clone_from(&self.threshold.text);
         }
         *playbook = translated;
     }
@@ -362,6 +385,7 @@ pub struct ConcludeExpDraft {
 
 #[derive(Clone, Debug)]
 pub struct PlaybookStepDraft {
+    pub(crate) baseline: [String; 2],
     pub title: TextEdit,
     pub preset_title: bool,
     pub weight: &'static str,
@@ -371,6 +395,7 @@ pub struct PlaybookStepDraft {
 
 #[derive(Clone, Debug)]
 pub struct PlaybookDraft {
+    baseline: [String; 9],
     pub id: DraftId,
     pub preset_hypothesis: bool,
     pub preset_duration: bool,
@@ -390,6 +415,21 @@ pub struct PlaybookDraft {
 }
 
 impl PlaybookDraft {
+    fn values(&self) -> [&str; 9] {
+        [&self.name.text, &self.slug.text, &self.when_to_use.text, &self.hypothesis_template.text,
+            &self.metric.text, &self.default_threshold.text, &self.typical_duration_days.text,
+            &self.duration_label.text, &self.notice.text]
+    }
+
+    pub fn has_draft(&self) -> bool {
+        crate::draft_changed(Some(self.values()), self.baseline.each_ref().map(String::as_str))
+            || self.steps.iter().any(|step| crate::draft_changed(
+                Some([step.title.text.as_str(), step.day_offset.text.as_str()]),
+                step.baseline.each_ref().map(String::as_str),
+            ))
+    }
+
+
     pub fn typical_days(&self) -> u32 {
         self.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180)
     }
@@ -401,12 +441,15 @@ impl PlaybookDraft {
     pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
         if self.preset_hypothesis {
             self.hypothesis_template.replace_text(messages::desktop_ideas_hypothesis_example_sentence_in(language));
+            self.baseline[3].clone_from(&self.hypothesis_template.text);
         }
         if self.preset_duration {
             self.duration_label.replace_text(messages::desktop_ideas_seven_days_in(language));
+            self.baseline[7].clone_from(&self.duration_label.text);
         }
         for step in self.steps.iter_mut().filter(|step| step.preset_title) {
             step.title.replace_text(messages::desktop_ideas_first_step_in(language));
+            step.baseline[0].clone_from(&step.title.text);
         }
     }
 
@@ -421,6 +464,7 @@ impl PlaybookDraft {
                 .steps
                 .iter()
                 .map(|s| PlaybookStepDraft {
+                    baseline: [s.title.clone(), s.day_offset.to_string()],
                     title: edit_of(&s.title),
                     preset_title: false,
                     weight: match s.weight.as_str() {
@@ -437,6 +481,7 @@ impl PlaybookDraft {
                 })
                 .collect(),
             None => vec![PlaybookStepDraft {
+                baseline: [String::new(), "0".into()],
                 title: edit_of(""),
                 preset_title: true,
                 weight: "easy",
@@ -446,6 +491,7 @@ impl PlaybookDraft {
         };
         let mut draft = Self {
             id: DraftId::default(),
+            baseline: Default::default(),
             editing_slug: item.map(|p| p.slug.clone()),
             preset_hypothesis: item.is_none(),
             preset_duration: item.is_none(),
@@ -463,12 +509,14 @@ impl PlaybookDraft {
             error: None,
         };
         draft.refresh_workspace_defaults(language);
+        draft.baseline = draft.values().map(str::to_owned);
         draft
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct AssumptionEditDraft {
+    pub(crate) baseline: String,
     pub id: String,
     pub statement: TextEdit,
     pub kind: &'static str,
@@ -525,6 +573,7 @@ pub struct DetailDraft {
     pub new_assumption_unc: &'static str,
     pub editing_assumption: Option<AssumptionEditDraft>,
     pub evidence_open: bool,
+    evidence_baseline: [String; 4],
     pub editing_evidence_id: Option<String>,
     pub ev_strength: &'static str,
     pub ev_verdict: &'static str,
@@ -571,6 +620,7 @@ impl DetailDraft {
             new_assumption_unc: "hoch",
             editing_assumption: None,
             evidence_open: false,
+            evidence_baseline: Default::default(),
             editing_evidence_id: None,
             ev_strength: "einsatz",
             ev_verdict: "stuetzt",
@@ -585,20 +635,39 @@ impl DetailDraft {
         }
     }
 
-    fn has_draft(&self) -> bool {
-        [
-            (&self.title, &self.loaded.title), (&self.summary, &self.loaded.summary),
-            (&self.brief_for_whom, &self.loaded.brief_for_whom),
-            (&self.brief_problem, &self.loaded.brief_problem),
-            (&self.brief_today, &self.loaded.brief_today),
-            (&self.brief_solution, &self.loaded.brief_solution),
-            (&self.brief_why_now, &self.loaded.brief_why_now), (&self.notes, &self.loaded.notes),
-        ].iter().any(|(field, saved)| field.text != **saved)
-            || !self.new_assumption.text.is_empty()
-            || !self.comment.text.is_empty()
-            || [&self.ev_text, &self.ev_source, &self.ev_value, &self.ev_link]
-                .iter().any(|field| field.has_history())
-            || self.editing_assumption.as_ref().is_some_and(|form| form.statement.has_history())
+    fn has_draft(&self, folds: &std::collections::HashSet<String>) -> bool {
+        use crate::draft_changed;
+        let loaded = &self.loaded;
+        let notes_open = folds.contains("idea-fold-notes");
+        let assumptions_open = folds.contains("idea-fold-assumptions") && self.assumption_mode == AssumptionMode::List;
+        draft_changed(Some([self.title.text.as_str(), &self.summary.text]), [&*loaded.title, &*loaded.summary])
+            || draft_changed(self.brief_open.then_some([
+                self.brief_for_whom.text.as_str(), &self.brief_problem.text, &self.brief_today.text,
+                &self.brief_solution.text, &self.brief_why_now.text,
+            ]), [&*loaded.brief_for_whom, &*loaded.brief_problem, &*loaded.brief_today,
+                &*loaded.brief_solution, &*loaded.brief_why_now])
+            || draft_changed(notes_open.then_some([self.notes.text.as_str(), &self.comment.text]), [&*loaded.notes, ""])
+            || draft_changed(assumptions_open.then_some(self.new_assumption.text.as_str()), "")
+            || (assumptions_open && self.editing_assumption.as_ref().is_some_and(|form|
+                draft_changed(Some(form.statement.text.as_str()), form.baseline.as_str())))
+            || draft_changed(
+                (self.evidence_open && folds.contains("idea-fold-evidence")).then_some(self.evidence_values()),
+                self.evidence_baseline.each_ref().map(String::as_str),
+            )
+    }
+
+    fn evidence_values(&self) -> [&str; 4] {
+        [&self.ev_text.text, &self.ev_source.text, &self.ev_value.text, &self.ev_link.text]
+    }
+
+    pub fn close_evidence(&mut self) {
+        self.evidence_open = false;
+        self.editing_evidence_id = None;
+        self.ev_text.clear();
+        self.ev_source.clear();
+        self.ev_value.clear();
+        self.ev_link.clear();
+        self.evidence_baseline = Default::default();
     }
 
     pub fn sync_from(&mut self, detail: &IdeaDetail) {
@@ -628,8 +697,8 @@ impl DetailDraft {
     fn mark_field_saved(edit: &mut TextEdit, baseline: &mut String, raw_submitted: &str, saved: &str) {
         if edit.text == raw_submitted {
             edit.text = saved.to_owned();
-            *baseline = saved.to_owned();
         }
+        *baseline = saved.to_owned();
     }
 
     pub fn mark_header_saved(
@@ -1010,7 +1079,7 @@ impl State {
     }
 
     pub fn idea_page_escape(&mut self, tx: &mut Tx) {
-        if self.ideas.detail_draft.as_ref().is_some_and(DetailDraft::has_draft) {
+        if self.ideas.detail_draft.as_ref().is_some_and(|draft| draft.has_draft(&self.ideas.folds)) {
             tx.blur();
         } else if self.ideas.open.is_some() {
             self.close_idea_detail(tx);
@@ -1243,28 +1312,24 @@ impl State {
             }
             IdeaAction::SaveAssumption { num, id, statement } => {
                 if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
-                    if d.editing_assumption
-                        .as_ref()
-                        .is_some_and(|e| e.id == id && e.statement.text == statement)
-                    {
-                        d.editing_assumption = None;
+                    if let Some(form) = d.editing_assumption.as_mut().filter(|form| form.id == id) {
+                        if form.statement.text == statement {
+                            d.editing_assumption = None;
+                        } else {
+                            form.baseline = statement;
+                        }
                     }
                 }
             }
             IdeaAction::AddEvidence { num, editing_id, text, value, source, link } => {
-                if let Some(d) = self.ideas.detail_draft.as_mut().filter(|d| d.num == num) {
-                    if d.editing_evidence_id == editing_id
-                        && d.ev_text.text == text
-                        && d.ev_value.text == value
-                        && d.ev_source.text == source
-                        && d.ev_link.text == link
-                    {
-                        d.ev_text.clear();
-                        d.ev_value.clear();
-                        d.ev_source.clear();
-                        d.ev_link.clear();
-                        d.evidence_open = false;
-                        d.editing_evidence_id = None;
+                if let Some(d) = self.ideas.detail_draft.as_mut()
+                    .filter(|d| d.num == num && d.evidence_open && d.editing_evidence_id == editing_id)
+                {
+                    let saved = [text, source, value, link];
+                    if d.evidence_values() == saved.each_ref().map(String::as_str) {
+                        d.close_evidence();
+                    } else if editing_id.is_some() {
+                        d.evidence_baseline = saved;
                     }
                 }
             }
@@ -1534,6 +1599,7 @@ impl State {
             .and_then(|slug| self.ideas.playbooks().iter().find(|p| p.slug == slug))
             .cloned();
         let mut draft = StartExpDraft {
+            baseline: Default::default(),
             id: DraftId::default(),
             idea_num: detail.num,
             idea_title: detail.title,
@@ -1567,6 +1633,10 @@ impl State {
             t
         };
         self.ideas.start_exp = Some(StartExpDraft {
+            baseline: [
+                exp.title.clone(), exp.hypothesis.clone(), exp.metric.clone(),
+                exp.threshold.clone(), exp.due_on.clone().unwrap_or_default(),
+            ],
             id: DraftId::default(),
             idea_num: bundle.detail.num,
             idea_title: bundle.detail.title.clone(),
@@ -2223,6 +2293,7 @@ impl State {
         draft.ev_link.text = ev.link.clone().unwrap_or_default();
         draft.ev_assumption = ev.assumption_id.clone();
         draft.ev_experiment = ev.experiment_id.clone();
+        draft.evidence_baseline = draft.evidence_values().map(str::to_owned);
         tx.focus("evidence-text", true);
     }
 
@@ -2402,6 +2473,7 @@ impl State {
 
 pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem, language: crate::i18n::Lang) {
     draft.due_on.replace_text(&add_days_iso(pb.typical_duration_days));
+    draft.baseline[4].clone_from(&draft.due_on.text);
     draft.override_warning = false;
     draft.error = None;
     draft.changes = ExperimentChanges::default();

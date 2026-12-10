@@ -28,6 +28,7 @@ use std::collections::HashMap;
 /// The person's wording of one proposal while it is shown.
 #[derive(Default)]
 pub struct Draft {
+    baseline: [String; 2],
     pub title: TextEdit,
     pub body: TextEdit,
 }
@@ -238,6 +239,7 @@ impl State {
                 let mut draft = Draft::default();
                 draft.title.replace_text(&proposal.proposed.title);
                 draft.body.replace_text(proposal.shown_body());
+                draft.baseline = [draft.title.text.clone(), draft.body.text.clone()];
                 draft
             });
         }
@@ -290,7 +292,13 @@ impl State {
             {
                 return true;
             }
-            if self.meetings.drafts.values().any(|draft| draft.title.has_history() || draft.body.has_history()) {
+            if self.meetings.meeting().is_some_and(|meeting| meeting.mine().iter().any(|proposal| {
+                self.meetings.drafts.get(&proposal.id).is_some_and(|draft| {
+                    let [title, body] = draft.baseline.each_ref().map(String::as_str);
+                    crate::draft_changed((proposal.kind != "update").then_some(draft.title.text.as_str()), title)
+                        || crate::draft_changed((proposal.kind != "decision").then_some(draft.body.text.as_str()), body)
+                })
+            })) {
                 tx.blur();
             } else {
                 self.close_meeting();
@@ -1152,7 +1160,7 @@ mod tests {
     }
 
     fn draft(title: &str, body: &str) -> Draft {
-        Draft { title: TextEdit::new(title), body: TextEdit::new(body) }
+        Draft { title: TextEdit::new(title), body: TextEdit::new(body), ..Draft::default() }
     }
 
     #[test]

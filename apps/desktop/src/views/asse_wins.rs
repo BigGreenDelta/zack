@@ -32,9 +32,9 @@ impl State {
         let rev = form.rev();
         let (edit, action) = if let Some(id) = &form.id {
             payload["id"] = json!(id);
-            (AsseEdit::UpdateWin(payload), Action::WinUpdated(Some(rev)))
+            (AsseEdit::UpdateWin(payload), Action::WinUpdated(Some((rev, form.values().map(str::to_owned)))))
         } else {
-            (AsseEdit::AddWin(payload), Action::WinAdded(rev))
+            (AsseEdit::AddWin(payload), Action::WinAdded(rev, form.values().map(str::to_owned)))
         };
         self.submit_asse(edit, action, tx);
     }

@@ -108,6 +108,8 @@ pub struct Keys {
     /// "Neuer Wert" on a key's sheet.
     pub new_value: TextEdit,
     pub purpose: TextEdit,
+    purpose_baseline: String,
+    purpose_draft: crate::DraftId,
     pub shown: Option<Shown>,
     /// The delete confirmation on a key's sheet.
     pub erase: bool,
@@ -136,6 +138,7 @@ impl Keys {
 #[derive(Clone, Debug)]
 pub enum Action {
     Write,
+    Purpose(crate::DraftId, String, String),
     Reveal { bundle: String, name: String, copy: bool },
     /// One step of the frozen save for this draft.
     Add(crate::DraftId),
@@ -293,6 +296,8 @@ impl State {
         self.close_keys_sheet();
         let purpose = self.keys.bundle(bundle).map(|b| b.purpose.clone()).unwrap_or_default();
         self.keys.purpose.replace_text(&purpose);
+        self.keys.purpose_baseline = purpose;
+        self.keys.purpose_draft = crate::DraftId::default();
         self.keys.open = Some(Open::Bundle(bundle.into()));
         tx.focus("key-sheet-close", false);
     }
@@ -314,13 +319,15 @@ impl State {
             self.escape_add_keys(tx);
         } else if self.keys.open.is_some() {
             self.dismiss_key_sheet(tx);
+        } else if !self.keys.search.text.is_empty()
+            && (self.inbox_ui.key_note.is_none() || tx.focused() == Some("keys-search"))
+        {
+            self.clear_keys_search();
         } else if self.inbox_ui.key_note.is_some() {
             if self.inbox_ui.key_decline.text.is_empty() {
                 self.inbox_ui.key_note = None;
             }
             tx.blur();
-        } else if !self.keys.search.text.is_empty() {
-            self.clear_keys_search();
         } else {
             return false;
         }
@@ -447,6 +454,14 @@ impl State {
                 self.keys.open = Some(Open::Key { bundle: to.clone(), name: name.clone() });
                 self.notice(&messages::desktop_keys_moved(to, name), false);
             }
+            Action::Purpose(id, submitted, saved) => {
+                if self.keys.purpose_draft == id && matches!(self.keys.open, Some(Open::Bundle(_))) {
+                    if self.keys.purpose.text == submitted {
+                        self.keys.purpose.replace_text(&saved);
+                    }
+                    self.keys.purpose_baseline = saved;
+                }
+            }
             Action::Write => {}
         }
         self.load_keys();
@@ -529,7 +544,8 @@ impl State {
         if purpose.is_empty() || self.keys.bundle(&bundle).is_some_and(|b| b.purpose == purpose) {
             return;
         }
-        self.keys_submit(KeysEdit::Purpose { bundle, purpose }, Action::Write, tx);
+        let action = Action::Purpose(self.keys.purpose_draft, self.keys.purpose.text.clone(), purpose.clone());
+        self.keys_submit(KeysEdit::Purpose { bundle, purpose }, action, tx);
     }
 
     pub fn keys_add_saving(&self) -> bool {
@@ -552,17 +568,22 @@ impl State {
     }
 
     fn dismiss_key_sheet(&mut self, tx: &mut Tx) {
+        if self.keys.extending.take().is_some()
+            || std::mem::take(&mut self.keys.erase)
+            || std::mem::take(&mut self.keys.giving)
+        {
+            tx.blur();
+            return;
+        }
         let purpose_dirty = match &self.keys.open {
-            Some(Open::Bundle(name)) => self.keys.purpose.has_history()
-                && self.keys.bundle(name).is_none_or(|bundle| self.keys.purpose.text.trim() != bundle.purpose),
+            Some(Open::Bundle(name)) => self.keys.bundle(name).is_some_and(|bundle|
+                crate::draft_changed(
+                    (bundle.mine && !bundle.personal).then_some(self.keys.purpose.text.as_str()),
+                    self.keys.purpose_baseline.as_str(),
+                )),
             _ => false,
         };
-        if self.keys.extending.take().is_none()
-            && !std::mem::take(&mut self.keys.erase)
-            && !std::mem::take(&mut self.keys.giving)
-            && self.keys.new_value.text.is_empty()
-            && !purpose_dirty
-        {
+        if self.keys.new_value.text.is_empty() && !purpose_dirty {
             self.close_keys_sheet();
         }
         tx.blur();

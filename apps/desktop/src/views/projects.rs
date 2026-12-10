@@ -25,6 +25,7 @@ struct NewProject {
 }
 
 struct Stand {
+    baseline: String,
     id: crate::DraftId,
     input: TextEdit,
 }
@@ -126,7 +127,7 @@ impl State {
     }
 
     pub fn project_page_escape(&mut self, tx: &mut Tx) {
-        if self.projects.stand.as_ref().is_some_and(|form| form.input.has_history())
+        if self.projects.stand.as_ref().is_some_and(|form| crate::draft_changed(Some(form.input.text.as_str()), form.baseline.as_str()))
             || self.projects.create.as_ref().is_some_and(|form| !form.name.text.is_empty())
             || (self.projects.tab == Tab::Timeline && self.timeline_has_draft())
         {
@@ -221,7 +222,7 @@ impl State {
             .current_project()
             .and_then(|p| p.status_text.clone())
             .unwrap_or_default();
-        self.projects.stand = Some(Stand { id: crate::DraftId::default(), input: stand });
+        self.projects.stand = Some(Stand { id: crate::DraftId::default(), baseline: stand.text.clone(), input: stand });
         self.projects.error = None;
         tx.focus("project-stand-text", true);
     }

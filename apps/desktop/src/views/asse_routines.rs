@@ -68,6 +68,7 @@ impl State {
         };
         let form_id = self.asse.next_form_id();
         self.asse.routine_form = Some(RoutineForm {
+            baseline: [&title, &body, &time, &every_weeks].map(|field| field.text.clone()),
             form_id,
             id,
             scoped_asset,
@@ -156,7 +157,8 @@ impl State {
         };
         form.error = None;
         let rev = form.rev();
-        self.submit_asse(edit, Action::RoutineSaved(rev), tx);
+        let action = Action::RoutineSaved(rev, form.values().map(str::to_owned));
+        self.submit_asse(edit, action, tx);
     }
 }
 

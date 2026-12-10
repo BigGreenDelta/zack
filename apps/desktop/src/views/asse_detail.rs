@@ -29,6 +29,8 @@ impl State {
 
         let form_id = self.asse.next_form_id();
         self.asse.editing = Some(AssetEditForm {
+            baseline: [&title, &summary, &relationship, &use_for, &last_contact, &expected_effect, &tags, &notes]
+                .map(|field| field.text.clone()),
             form_id,
             id: asset.id.clone(),
             kind: asset.kind.clone(),
@@ -99,7 +101,8 @@ impl State {
         }
         form.error = None;
         let rev = form.rev();
-        self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated(rev), tx);
+        let action = Action::AssetUpdated(rev, form.values().map(str::to_owned));
+        self.submit_asse(AsseEdit::UpdateAsset(payload), action, tx);
     }
 
     fn save_metric(&mut self, asset_id: String, tx: &mut Tx) {
