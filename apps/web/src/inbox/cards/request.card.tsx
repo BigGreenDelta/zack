@@ -2,7 +2,11 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
 import { takenOver } from "@zack/core/inbox-cards";
-import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
+import {
+  renderRequestCopy,
+  renderSshApproval,
+  requestOptionLabel,
+} from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDate, type Language, type Translate } from "@zack/i18n";
 import { useEffect, useState } from "react";
@@ -25,131 +29,134 @@ import { useSelection } from "../useSelection";
  * takeovers, clarifications, handoff reviews and harness prompts. The rows of
  * `inbox.list` only point at a request; the request itself comes from
  * `request.list`. An approval shows exactly what is approved, from the record
- * the approval is bound to. All German text of these cards is in this file.
+ * the approval is bound to. Their words are in the webInbox catalogue.
  */
 
 type Request = OpOutput<"request.list">["requests"][number];
 
-const text = {
+/** The words of these cards in the viewer's language. */
+const texts = (t: Translate) => ({
   eyebrow: {
-    ask: "Frage an dich",
-    approval: "Freigabe",
-    action: "Kurz übernehmen",
-    clarify: "Auftrag klären",
-    handoff: "Übergabe prüfen",
-    prompt: "Sitzung wartet",
-    settled: "Anfrage",
+    ask: t("webInbox.eyebrowAsk"),
+    approval: t("webInbox.eyebrowApproval"),
+    action: t("webInbox.eyebrowAction"),
+    clarify: t("webInbox.eyebrowClarify"),
+    handoff: t("webInbox.eyebrowHandoff"),
+    prompt: t("webInbox.eyebrowPrompt"),
+    settled: t("inbox.linkEyebrow"),
   },
-  yes: ["Freigeben", "Ja"],
-  no: ["Nein", undefined],
+  yes: [t("webInbox.approve"), t("webInbox.yes")],
+  no: [t("webInbox.no"), undefined],
   change: {
-    label: "Ändern",
-    placeholder: "Was soll sich ändern?",
+    label: t("webInbox.change"),
+    placeholder: t("webInbox.whatToChange"),
   },
-  reply: { label: "Senden", placeholder: "Etwas anderes …" },
-  secret: { label: "Zugangsdaten übergeben", placeholder: "Wert einfügen" },
-  done: "Erledigt",
-  seen: "Gesehen",
-  once: ["Einmal erlauben", undefined],
-  deny: ["Ablehnen", undefined],
-  recommended: "Empfohlen",
+  reply: {
+    label: t("webInbox.send"),
+    placeholder: t("webInbox.somethingElse"),
+  },
+  secret: {
+    label: t("webInbox.handOverCredentials"),
+    placeholder: t("webInbox.pasteValue"),
+  },
+  seen: t("webInbox.seen"),
+  once: [t("webInbox.allowOnce"), undefined],
+  deny: [t("webInbox.decline"), undefined],
+  recommended: t("webInbox.recommended"),
   undo: {
-    approved: "Freigegeben",
-    denied: "Abgelehnt",
-    change: "Änderung erbeten",
-    done: "Erledigt",
-    seen: "Gesehen",
+    approved: t("webInbox.approved"),
+    denied: t("webInbox.declined"),
+    change: t("webInbox.changeRequested"),
+    done: t("webInbox.done"),
+    seen: t("webInbox.seen"),
   },
-  facts: { kind: "Art der Aktion", target: "Ziel" },
+  facts: { kind: t("webInbox.actionKind"), target: t("webInbox.target") },
   kinds: {
-    "move-money": "Geld bewegen",
-    "send-external": "Extern senden",
-    delete: "Löschen",
-    other: "Sonstige Aktion",
-    "run-task": "Aufgabe per Runner starten",
+    "move-money": t("webInbox.kindMoveMoney"),
+    "send-external": t("webInbox.kindSendExternal"),
+    delete: t("webInbox.kindDelete"),
+    other: t("webInbox.kindOther"),
+    "run-task": t("webInbox.kindRunTask"),
   },
   why: {
     ask: (who: string, meanwhile?: string) =>
-      `${who} wartet auf deine Antwort.${meanwhile ? ` Währenddessen: ${meanwhile}` : ""}`,
-    approval: (who: string) =>
-      `${who} will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich.`,
-    action: (who: string) => `${who} braucht kurz deine Hände.`,
-    clarify: (who: string) =>
-      `${who} braucht eine Entscheidung, bevor es weitergeht.`,
-    handoff: (who: string) => `${who} übergibt dir diese Aufgabe zur Prüfung.`,
-    prompt: (who: string) =>
-      `${who}: eine Sitzung läuft. Nichts wartet auf dich.`,
+      meanwhile
+        ? t("webInbox.whyAnswerMeanwhile", { who, meanwhile })
+        : t("webInbox.whyAnswer", { who }),
+    approval: (who: string) => t("webInbox.whyIrreversible", { who }),
+    action: (who: string) => t("webInbox.whyAction", { who }),
+    clarify: (who: string) => t("webInbox.whyClarify", { who }),
+    handoff: (who: string) => t("webInbox.whyHandoff", { who }),
+    prompt: (who: string) => t("webInbox.whyPrompt", { who }),
   },
   detail: {
-    why: "Warum du das siehst",
-    current: "Die Frage jetzt",
-    question: "Die Frage",
-    reason: "Warum gefragt",
-    blocker: "Was blockiert ist",
-    activity: "Was der Agent währenddessen tut",
-    fallback: "Ohne Antwort",
-    deadline: "Bis",
-    task: "Aufgabe",
+    why: t("webInbox.whyYouSee"),
+    current: t("webInbox.detailCurrent"),
+    question: t("webInbox.detailQuestion"),
+    reason: t("webInbox.detailReason"),
+    blocker: t("webInbox.detailBlocker"),
+    activity: t("webInbox.detailActivity"),
+    fallback: t("webInbox.detailFallback"),
+    deadline: t("webInbox.detailDeadline"),
   },
-  loading: "Die Anfrage wird geladen …",
-  loadFailed: "Die Anfrage konnte nicht geladen werden.",
-  retry: "Erneut laden",
+  loading: t("inbox.linkLoading"),
+  loadFailed: t("webInbox.loadFailed"),
+  retry: t("webInbox.reload"),
   destination: {
-    slot: (slot: string) => `Die Zugangsdaten gehen nur an: ${slot}`,
-    private: (from: string) =>
-      `Der Wert wird verschlüsselt für @${from} hinterlegt. @${from} holt ihn einmal innerhalb einer Stunde ab, danach ist er weg.`,
+    slot: (slot: string) => t("webInbox.credentialSlot", { slot }),
+    private: (from: string) => t("webInbox.credentialPrivate", { from }),
   },
-  noPayload: "Bitte lass die Freigabe erneut anfragen.",
-  expiredApproval: "Freigabe abgelaufen. Der Schritt bleibt angehalten.",
-  expiredHandoff: (fallback: string) => `Frist abgelaufen · ${fallback}`,
-  allowed: (to: string | null) => `Erlaubt · wartet auf @${to}`,
-  waitingFor: (to: string | null) => `Wartet auf Freigabe für @${to}.`,
-  terminal: "Bitte antworte im Terminal.",
+  noPayload: t("webInbox.noPayload"),
+  expiredApproval: t("webInbox.approvalExpired"),
+  expiredHandoff: (fallback: string) =>
+    t("webInbox.deadlinePassedFallback", { fallback }),
+  allowed: (to: string | null) =>
+    t("webInbox.allowedWaiting", { to: to ?? "" }),
+  waitingFor: (to: string | null) =>
+    t("webInbox.waitingApproval", { to: to ?? "" }),
+  terminal: t("webInbox.answerInTerminal"),
   fallbackApplied: (fallback: string) =>
-    `Ersatz angewendet · ${fallback} Du kannst noch antworten.`,
+    t("webInbox.fallbackApplied", { fallback }),
   until: (at: string, fallback: string) =>
-    `Ohne Antwort bis ${at} · ${fallback}`,
-  stepOf: (step: number, of: number) => `Frage ${step} von ${of}`,
-  verdicts: { yes: "Freigegeben", change: "Änderung erbeten", no: "Abgelehnt" },
+    t("inboxWaiting.noAnswer", { at, fallback }),
+  stepOf: (step: number, total: number) =>
+    t("webInbox.questionStep", { step, total }),
   settled: {
-    closed: "Geschlossen · Aufgabe im Papierkorb",
-    stopped: "Übergabe gestoppt oder Lieferung gesperrt.",
-    answer: "Antwort",
-    evidence: "Beleg",
-    credential: "Zugangsdaten",
-    close: "Zurück zum Stapel",
+    close: t("inbox.linkClose"),
   },
-  from: "@",
-};
-
-const date = new Intl.DateTimeFormat("de-DE", {
-  dateStyle: "short",
-  timeStyle: "short",
-  timeZone: "Europe/Berlin",
 });
-const fullDate = (at: string) => date.format(new Date(at));
+
+/** A date and time as the request's lines show it, in Berlin time. */
+const dateTime = (language: Language, at: string) =>
+  formatDate(language, at, {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone: "Europe/Berlin",
+  });
 
 function groupKey(item: InboxItem) {
   return item.requestId ? item.card : null;
 }
 
-function handoffLines(row: Request) {
+function handoffLines(row: Request, t: Translate) {
   if (!row.handoff) return [];
   return [
     row.to ? `@${row.from} → @${row.to}` : "",
-    row.handoff.capability ? `Fähigkeit · ${row.handoff.capability}` : "",
-    `Fertig, wenn · ${row.handoff.evidenceNeeded}`,
-    `Ergebnis · ${row.handoff.form === "credential" ? "Zugangsdaten" : "Text"}`,
+    row.handoff.capability
+      ? t("webInbox.capability", { capability: row.handoff.capability })
+      : "",
+    t("webInbox.doneWhen", { evidence: row.handoff.evidenceNeeded }),
+    t("webInbox.resultForm", { form: row.handoff.form }),
   ].filter(Boolean);
 }
 
-function promptLines(row: Request) {
+function promptLines(row: Request, t: Translate) {
   const prompt = row.prompt;
   if (!prompt) return [];
   return [
     `${prompt.harness} · ${prompt.machine}`,
     prompt.cwd,
-    `Sitzung ${prompt.session}`,
+    t("webInbox.session", { session: prompt.session }),
   ];
 }
 
@@ -169,12 +176,7 @@ function keyLines(row: Request, t: Translate) {
 
 /** Who answered, when and through which door, in the viewer's language. */
 function answeredLine(row: Request, t: Translate, language: Language) {
-  const at = (value: string) =>
-    formatDate(language, value, {
-      dateStyle: "short",
-      timeStyle: "short",
-      timeZone: "Europe/Berlin",
-    });
+  const at = (value: string) => dateTime(language, value);
   if (row.answeredAt) {
     const when = row.answeredBy
       ? t("inboxWaiting.answeredBy", {
@@ -261,25 +263,28 @@ export function asRecord(card: Card, seen: CardOption): Card {
 
 function settledLines(row: Request, t: Translate, language: Language) {
   return [
-    row.closedAt ? text.settled.closed : "",
+    row.closedAt ? t("webInbox.closedTrash") : "",
     row.question.withdrawal
-      ? `Zurückgezogen von @${row.question.withdrawal.by} · ${row.question.withdrawal.reason}`
+      ? t("webInbox.withdrawnBy", {
+          by: row.question.withdrawal.by,
+          reason: row.question.withdrawal.reason,
+        })
       : row.stoppedAt
-        ? text.settled.stopped
+        ? t("webInbox.handoverStopped")
         : "",
-    row.verdict ? text.verdicts[row.verdict] : "",
+    row.verdict ? t("inbox.settledVerdict", { verdict: row.verdict }) : "",
     ...keyLines(row, t),
     row.question.multiple
       ? row.selections?.join(" · ")
       : row.answer
-        ? `${text.settled.answer} · ${row.answer}`
+        ? t("inbox.settledReply", { answer: row.answer })
         : "",
     ...(row.clarify ?? []).map(
       (item, index) => `${item.question} · ${row.selections?.[index]}`,
     ),
-    row.evidence ? `${text.settled.evidence} · ${row.evidence}` : "",
+    row.evidence ? t("webInbox.evidenceLine", { evidence: row.evidence }) : "",
     row.credentialRef
-      ? `${text.settled.credential} · ${row.credentialRef}`
+      ? t("webInbox.credentialLine", { ref: row.credentialRef })
       : "",
     answeredLine(row, t, language),
   ].filter(Boolean);
@@ -294,6 +299,9 @@ function RequestDetail({
   why: string;
   current?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
+  const text = texts(t);
   const q = row.question;
   const parts: [string, string | null | undefined][] = [
     [text.detail.why, why],
@@ -303,7 +311,7 @@ function RequestDetail({
     [text.detail.blocker, q.blocker],
     [text.detail.activity, q.activity],
     [text.detail.fallback, q.fallback],
-    [text.detail.deadline, fullDate(row.deadline)],
+    [text.detail.deadline, dateTime(language, row.deadline)],
   ];
   return (
     <div className="grid gap-4">
@@ -336,6 +344,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const keyCard = useKeyReviewCard();
+  const text = texts(t);
+  const fullDate = (at: string) => dateTime(language, at);
 
   const rows = items.filter((item) => item.requestId);
   const open = useQuery({
@@ -344,10 +354,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     refetchInterval: 30_000,
   });
   const focusId = env.focus;
+  // The open list is read only while the Inbox has request rows. Switched
+  // off, it still holds its last answer, and a linked request answered since
+  // would come back from it as open instead of as its settled card.
+  const openRows = rows.length > 0 ? (open.data?.requests ?? []) : [];
   // Every request the Inbox points at that the first page of open ones does
   // not hold (more than 50 open, or one that arrived a moment ago) is loaded
   // by its id, so none turns into a bare "Gesehen".
-  const listed = new Set((open.data?.requests ?? []).map((row) => row.id));
+  const listed = new Set(openRows.map((row) => row.id));
   const missing = [
     ...new Set([
       ...rows.map((item) => item.requestId as string),
@@ -365,9 +379,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   });
   const byId = new Map<string, Request>(
     [
-      ...(open.data?.requests ?? []),
+      ...openRows,
       ...singles.flatMap((query) => query.data?.requests ?? []),
-    ].map((row) => [row.id, renderRequestCopy(row, language)]),
+    ].map((row) => [
+      row.id,
+      renderSshApproval(renderRequestCopy(row, language), language),
+    ]),
   );
   // A request read since the Inbox was (a takeover that expired meanwhile)
   // that no longer asks: its row is drawn as a record at once (`asRecord`),
@@ -434,10 +451,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         key,
         type: "request",
         at: item.createdAt,
-        eyebrow: "Zurückgezogen",
+        eyebrow: t("webInbox.withdrawn"),
         title: row?.question.withdrawal
-          ? `Zurückgezogen · ${row.question.question} · @${row.question.withdrawal.by}: ${row.question.withdrawal.reason}`
-          : (item.title ?? "Zurückgezogen"),
+          ? t("webInbox.withdrawnTitle", {
+              question: row.question.question,
+              by: row.question.withdrawal.by,
+              reason: row.question.withdrawal.reason,
+            })
+          : (item.title ?? t("webInbox.withdrawn")),
         options: [dismiss(item)],
         items: [item],
       });
@@ -475,9 +496,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           key,
           type: "request",
           at: item.createdAt,
-          eyebrow: "Zurückgegeben",
+          eyebrow: t("webInbox.eyebrowHandedBack"),
           from: sender && { handle: sender.handle, kind: sender.kind },
-          title: `Zurückgegeben · ${row.question.question} · ${row.answer ?? row.question.blocker}`,
+          title: t("webInbox.handedBackTitle", {
+            question: row.question.question,
+            reason: row.answer ?? row.question.blocker,
+          }),
           open:
             row.task == null ? undefined : () => openTask(row.task as number),
           options: [dismiss(item)],
@@ -503,7 +527,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
               ? "prompt"
               : "ask";
     const why = tookOver
-      ? "Du hast diese Übergabe übernommen."
+      ? t("webInbox.whyTookOver")
       : text.why[kind](row.from, q.activity);
     const base = {
       key,
@@ -534,11 +558,12 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     };
     const lines = (...parts: (string | null | undefined | false)[]) =>
       parts.filter(Boolean).join("\n") || undefined;
-    const reply = (label: string): CardOption => ({
+    /** An answer the server reads as is (`value`), shown as `label`. */
+    const reply = (label: string, value: string): CardOption => ({
       label,
       tone: "primary",
       swipe: "right",
-      run: () => answer(row, { reply: label }, label),
+      run: () => answer(row, { reply: value }, label),
     });
 
     const review = kind === "approval" && !expired && keyCard(row, base);
@@ -630,6 +655,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             hint: t("inbox.takeoverDoneHint", { agent: row.from }),
             tone: "primary",
             swipe: "right",
+            // The server's word for "done", whatever the viewer reads.
             run: () => answer(row, { reply: "Erledigt" }, text.undo.done),
           },
         ],
@@ -688,7 +714,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                   answer(
                     row,
                     { selections: [...chosen, choice] },
-                    deliveryLine(row.from, row),
+                    deliveryLine(t, row.from, row),
                   )
               : async () =>
                   setPicked({ ...picked, [row.id]: [...chosen, choice] }),
@@ -719,7 +745,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         body: lines(
           q.activity,
           q.blocker,
-          ...handoffLines(row),
+          ...handoffLines(row, t),
           expired && text.expiredHandoff(q.fallback),
           !expired && row.decision && text.allowed(row.to),
           !expired && !row.decision && !handoffMine && text.waitingFor(row.to),
@@ -750,7 +776,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                 me.autonomyPreset !== "approval"
                   ? [
                       {
-                        label: "Bis Mitternacht erlauben",
+                        label: t("webInbox.allowUntilMidnight"),
                         hint: row.handoff.capability,
                         arm: true,
                         undo: "none" as const,
@@ -774,7 +800,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         title: q.question,
         body: lines(q.blocker, q.reason),
         ...selection(key, q.options, q.recommended, (values) =>
-          answer(row, { selections: values }, deliveryLine(row.from, row)),
+          answer(row, { selections: values }, deliveryLine(t, row.from, row)),
         ),
       });
     } else {
@@ -808,16 +834,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         question: !terminalOnly && q.options.length > 0,
         title: q.question,
         eyebrow: row.recoveryRunId
-          ? "Verlorener Lauf"
+          ? t("webInbox.lostRun")
           : tookOver
-            ? "Übergabe übernommen"
+            ? t("webInbox.handoverTakenOver")
             : base.eyebrow,
         body: lines(
           !tookOver && q.blocker,
-          ...handoffLines(row),
+          ...handoffLines(row, t),
           q.reason,
           credentialAsked && destination,
-          ...promptLines(row),
+          ...promptLines(row, t),
           terminalOnly && text.terminal,
         ),
         ask: terminalOnly
@@ -827,7 +853,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : text.until(fullDate(row.deadline), q.fallback),
         options: terminalOnly
           ? !row.prompt?.interactive && row.state === "pending"
-            ? [reply(text.seen)]
+            ? // The server takes exactly this word to acknowledge an alert.
+              [reply(text.seen, "Gesehen")]
             : [dismiss(item)]
           : [...q.options]
               .sort(
@@ -840,7 +867,11 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                 tone: option === q.recommended ? "primary" : undefined,
                 swipe: option === q.recommended ? "right" : undefined,
                 run: () =>
-                  answer(row, { reply: option }, deliveryLine(row.from, row)),
+                  answer(
+                    row,
+                    { reply: option },
+                    deliveryLine(t, row.from, row),
+                  ),
               })),
         replies: terminalOnly
           ? undefined
@@ -850,8 +881,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                 : {
                     ...(tookOver
                       ? {
-                          label: "Liefern",
-                          placeholder: "Ergebnis der Übergabe",
+                          label: t("webInbox.deliver"),
+                          placeholder: t("webInbox.handoverResult"),
                         }
                       : text.reply),
                     maxLength: fieldLimits.requestReply,
@@ -859,14 +890,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
                       answer(
                         row,
                         { reply: value },
-                        deliveryLine(row.from, row),
+                        deliveryLine(t, row.from, row),
                       ),
                   },
               ...(tookOver
                 ? [
                     {
-                      label: "Zurückgeben",
-                      placeholder: "Grund für die Rückgabe",
+                      label: t("webInbox.handBack"),
+                      placeholder: t("webInbox.handBackReason"),
                       maxLength: fieldLimits.requestReturnReason,
                       undo: "none" as const,
                       run: (reason: string) =>
