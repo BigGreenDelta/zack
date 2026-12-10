@@ -1,5 +1,5 @@
 import type { OpOutput } from "@zack/core";
-import { type HookState, listenerMode, wakeModeText } from "@zack/core/access";
+import { type HookState, wakeModeText } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -13,6 +13,7 @@ import {
 } from "./client.ts";
 import { detectHarnesses, reportHooks } from "./connect.ts";
 import { inspectConnection } from "./connect-install.ts";
+import { readConnectLedger } from "./connect-ledger.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
 import type { Harness } from "./hook-events.ts";
@@ -21,16 +22,16 @@ import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
 async function wakeLines(credentials: Credentials) {
-  const rows = (await invoke(
+  const view = (await invoke(
     credentials,
-    "connection.list",
+    "session.list",
     {},
-  )) as OpOutput<"connection.list">;
-  return rows.flatMap((row) =>
-    row.wakeStatus
-      ? [`${row.client ?? row.agent}: ${wakeModeText(row.wakeStatus)}`]
-      : [],
-  );
+  )) as OpOutput<"session.list">;
+  return view.listenerMode
+    ? [view.listenerMode]
+    : view.connections.map(
+        (c) => `${c.client ?? c.id}: ${wakeModeText(c.wakeStatus)}`,
+      );
 }
 
 export async function doctor() {
@@ -192,7 +193,17 @@ export async function doctor() {
       3,
       "Run zack connect and send your human the approval link.",
     );
-  if (!reachable || !url || !credentials) return { checks, actor, exit };
+  if (!reachable || !url || !credentials) {
+    const retry = (await readConnectLedger().catch(() => null))?.refreshRetry;
+    if (retry?.version === zackVersion && retry.attempts >= 3)
+      checks.push({
+        name: "wake mode",
+        ok: false,
+        advisory: true,
+        detail: wakeModeText("refresh_failed"),
+      });
+    return { checks, actor, exit };
+  }
   try {
     actor = await invoke(credentials, "me", {});
     const who = actor as OpOutput<"me">;
@@ -201,14 +212,7 @@ export async function doctor() {
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
     await reportHooks(credentials, actor, hooks);
-    const mode = listenerMode(
-      who.kind,
-      who.connection?.id,
-      who.connection?.scopes,
-    );
-    for (const detail of mode
-      ? [mode]
-      : await wakeLines(credentials).catch(() => []))
+    for (const detail of await wakeLines(credentials).catch(() => []))
       checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =

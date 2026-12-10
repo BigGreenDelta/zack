@@ -11,6 +11,7 @@ import { childEnvironment } from "./executor.ts";
 import { resolveExecutable } from "./harness.ts";
 import { guardHomeWrite, mkdir, open, rm } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
+import { executableClaim } from "./local.ts";
 import { workerHome } from "./worker-config.ts";
 
 type Api = <N extends OpName>(
@@ -441,12 +442,14 @@ export async function dispatchSessionBatch(
   const dir = join(workerHome(), "dispatch", id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(join(dir, batch + ".lock"));
+  let activity: Awaited<ReturnType<typeof executableClaim>>;
   try {
     try {
       lock.exec("BEGIN IMMEDIATE");
     } catch {
       return;
     }
+    activity = await executableClaim();
     return await dispatchPending(
       api,
       local,
@@ -457,6 +460,7 @@ export async function dispatchSessionBatch(
       timeoutMs,
     );
   } finally {
+    activity?.close();
     lock.close();
   }
 }

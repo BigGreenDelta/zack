@@ -29,7 +29,7 @@ import {
   waitForT3,
 } from "./executor.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
-import { streamEvents } from "./local.ts";
+import { executableClaim, streamEvents } from "./local.ts";
 
 const workPath = () => join(directory, `work-${profile()}.json`);
 type WorkConfig = {
@@ -525,15 +525,6 @@ async function runnerIdentity(root: string) {
 // A second runner with the same identity would close the first one's live runs.
 // The runner identity lives in `root`, so the claim is keyed by it. A listening
 // socket is released by the system when its process dies; on Linux it has no file.
-export function workRoot(url: string) {
-  const key = createHash("sha256").update(url).digest("hex").slice(0, 24);
-  return join(
-    process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
-    "zack",
-    key,
-  );
-}
-
 export async function claimRunner(root: string) {
   const name = `zack-runner-${createHash("sha256").update(root).digest("hex").slice(0, 24)}`;
   const path =
@@ -619,14 +610,24 @@ export async function work(
     dryRun: !!values["dry-run"],
     allowBroaderPermissions: !!values["allow-broader-permissions"],
   };
-  const root = workRoot(credentials.url);
+  const key = createHash("sha256")
+    .update(credentials.url)
+    .digest("hex")
+    .slice(0, 24);
+  const root = join(
+    process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+    "zack",
+    key,
+  );
   const runner = await runnerIdentity(root);
   const claim = options.dryRun ? undefined : await claimRunner(root);
   if (!options.once && !options.dryRun)
     console.error(`Zack runner listening (${executor}).`);
   const api: WorkApi = (name, input) =>
     invoke(credentials, name, input) as Promise<OpOutput<typeof name>>;
+  let activity: Awaited<ReturnType<typeof executableClaim>>;
   try {
+    if (!options.dryRun) activity = await executableClaim();
     return await dispatch(
       api,
       options,
@@ -654,6 +655,7 @@ export async function work(
       },
     );
   } finally {
+    activity?.close();
     claim?.close();
   }
 }

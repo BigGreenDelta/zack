@@ -113,19 +113,21 @@ const pulse = defineOp({
       .where(eq(s.worker.id, workerId));
     if (existing && existing.agentId !== ctx.actor.id)
       forbidden("This worker belongs to another agent.");
-    if (ctx.connectionId)
-      await ctx.db
-        .update(s.agentConnection)
-        .set({
-          hooks: sql`jsonb_set(${s.agentConnection.hooks}, '{workerId}', to_jsonb(${workerId}::text))`,
-        })
-        .where(
-          and(
-            eq(s.agentConnection.id, ctx.connectionId),
-            eq(s.agentConnection.agentId, ctx.actor.id),
-            sql`${s.agentConnection.hooks}->>'workerId' is distinct from ${workerId}`,
-          ),
-        );
+    // One pulse moves the worker binding. A personal credential releases it.
+    const owns = sql`${s.agentConnection.id} is not distinct from ${ctx.connectionId ?? null}::uuid`;
+    const hooks = s.agentConnection.hooks;
+    const bound = sql`coalesce(${hooks}->>'workerId' = ${workerId}, false)`;
+    await ctx.db
+      .update(s.agentConnection)
+      .set({
+        hooks: sql`case when ${owns} then jsonb_set(${hooks}, '{workerId}', to_jsonb(${workerId}::text)) else ${hooks} - 'workerId' end`,
+      })
+      .where(
+        and(
+          eq(s.agentConnection.agentId, ctx.actor.id),
+          sql`(${owns}) <> ${bound}`,
+        ),
+      );
     if (!existing) {
       const registered = await ctx.audit.insert("worker", {
         ...metadata,

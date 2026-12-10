@@ -61,7 +61,6 @@ export type ConnectLedger = {
   hooksVersion?: string;
   skillsAttempt?: string;
   refreshRetry?: { version: string; attempts: number; after: number };
-  reportPending?: boolean;
   reportAfter?: number;
   runnerProfiles?: string[];
   harnesses: Harness[];

@@ -137,7 +137,7 @@ export type HookState = (typeof hookStates)[number];
 
 export type WakeCheck = {
   version: string;
-  machine: string;
+  refreshFailed?: boolean;
   runnerExpected: boolean;
   daemon?: boolean;
 };

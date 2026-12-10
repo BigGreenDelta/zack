@@ -658,6 +658,10 @@ it("refreshes the recorded settings after environment changes, preserves Codex b
       "__zack-idle-claude",
       "locally-edited",
     );
+    await saveConnectLedger(ledger); // Old receipts, before the idle hook existed.
+    await writeFile(claude, "{}");
+    await updateStandingBlocks();
+    expect(await readFile(claude, "utf8")).toBe("{}");
     await writeFile(claude, changed);
     await removeConnection(true);
     const removed = await readFile(claude, "utf8");

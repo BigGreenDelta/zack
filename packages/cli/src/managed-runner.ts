@@ -6,7 +6,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import {
   type Credentials,
-  getCredentials,
   invoke,
   RemoteError,
   readJson,
@@ -31,7 +30,7 @@ import {
 } from "./executor.ts";
 import { executeHarness, resolveExecutable } from "./harness.ts";
 import { mkdir, writeFile } from "./home-fs.ts";
-import { streamEvents, update } from "./local.ts";
+import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
 import { managedResumePrompt, wakeLocalSessions } from "./session-wake.ts";
@@ -58,17 +57,6 @@ export type RunnerStatus = {
   state: string;
   updateProblems?: ("insecure" | "skill" | "cli")[];
 };
-
-export async function workerCredentials() {
-  // The connect branch can replace this resolver with the device credential.
-  const path = process.env.ZACK_TOKEN_FILE;
-  if (path && process.env.ZACK_URL)
-    return {
-      url: new URL(process.env.ZACK_URL).origin,
-      token: (await readFile(path, "utf8")).trim(),
-    };
-  return getCredentials();
-}
 
 async function identity() {
   const root = workerHome();
@@ -352,6 +340,7 @@ export async function runManaged(
     let deferred = false;
     let stopConfirmed: boolean | undefined;
     let unknownT3 = false;
+    let activity: Awaited<ReturnType<typeof executableClaim>>;
     let desktopLock: Awaited<ReturnType<typeof claimRunner>> | undefined;
     let localStop: ReturnType<typeof setInterval> | undefined;
     let localCancellation: Promise<void> | undefined;
@@ -364,6 +353,7 @@ export async function runManaged(
         deferDesktop("Der Mac ist gerade nicht frei.");
     };
     try {
+      activity = await executableClaim();
       const harness = config.harnesses[name];
       const executable = harness && (await resolveExecutable(harness.command));
       const t3 = name === "t3" ? config.t3 : undefined;
@@ -508,6 +498,7 @@ export async function runManaged(
     } finally {
       clearInterval(localStop);
       desktopLock?.close();
+      activity?.close();
       await localCancellation;
       clearTimeout(watchdog);
       monitor.abort();
@@ -932,16 +923,9 @@ export async function runManaged(
         ) {
           nextUpdate = Date.now() + 10 * 60_000;
           // Recheck local trust and daemon state on the existing maintenance cadence.
-          const { inspectConnection } = await import("./connect-install.ts");
           const { reportHooks } = await import("./connect.ts");
           try {
-            const rows = await inspectConnection([]);
-            if (rows.length)
-              await reportHooks(
-                await fresh(),
-                await api("me", {}),
-                Object.fromEntries(rows.map((r) => [r.name, r.hooks])),
-              );
+            await reportHooks(await fresh(), await api("me", {}));
           } catch {
             /* Diagnostics can retry at the next maintenance pass. */
           }

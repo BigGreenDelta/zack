@@ -1,18 +1,14 @@
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, or, sql } from "drizzle-orm";
 import * as s from "../db/schema.ts";
 import type { OpContext } from "./define.ts";
 import { workerTtl } from "./handoff-work.ts";
-import { connectionAudience } from "./key-destinations.ts";
+import { connectionAudience, liveConnection } from "./key-destinations.ts";
 
 export async function connectionWakeStatus(ctx: OpContext, id?: string) {
   const rows = await ctx.db
     .select({
       id: s.agentConnection.id,
-      worker: {
-        state: s.worker.state,
-        lastSeen: s.worker.lastSeen,
-        version: s.worker.version,
-      },
+      worker: { state: s.worker.state, version: s.worker.version },
       client: s.oauthClient.name,
       software: s.oauthClient.softwareId,
       version: s.oauthClient.softwareVersion,
@@ -30,17 +26,19 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       and(
         eq(s.worker.agentId, s.agentConnection.agentId),
         sql`${s.worker.id}::text = ${s.agentConnection.hooks}->>'workerId'`,
+        or(
+          eq(s.worker.state, "paused"),
+          and(
+            eq(s.worker.state, "ready"),
+            gt(s.worker.lastSeen, new Date(+ctx.now - workerTtl).toISOString()),
+          ),
+        ),
       ),
     )
     .where(
       and(
         connectionAudience(ctx),
-        isNotNull(s.agentConnection.issuedAt),
-        isNull(s.agentConnection.revokedAt),
-        or(
-          isNull(s.agentConnection.expiresAt),
-          gt(s.agentConnection.expiresAt, ctx.now.toISOString()),
-        ),
+        liveConnection(ctx.now),
         id ? eq(s.agentConnection.id, id) : undefined,
         inArray(s.oauthClient.softwareId, ["zack-pair", "zack-cli"]),
       ),
@@ -54,33 +52,29 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
           (ctx.connectionId === row.id && ctx.via === "cli"),
       )
       .map((row) => {
-        const worker =
-          row.worker?.state === "paused" ||
-          (row.worker?.state === "ready" &&
-            Date.parse(row.worker.lastSeen) > +ctx.now - workerTtl)
-            ? row.worker
-            : undefined;
+        const { worker } = row;
         const outdated =
           !!ctx.distributionVersion &&
           (row.hooks.wakeCheck?.version ?? row.version) !==
             ctx.distributionVersion &&
           worker?.version !== ctx.distributionVersion;
-        const runnerMissing =
-          row.enabled && !worker && row.hooks.wakeCheck?.runnerExpected;
         let reason = "active";
         if (!row.enabled || worker?.state === "paused") reason = "paused";
+        else if (row.hooks.wakeCheck?.refreshFailed) reason = "refresh_failed";
         else if (outdated) reason = "cli_outdated";
         else if (!worker && !row.hooks.wakeCheck?.runnerExpected)
           reason = "listener";
         else if (Object.values(row.hooks).includes("review"))
           reason = "hooks_untrusted";
         else if (!worker) reason = "runner_stopped";
-        else if (row.hooks.wakeCheck?.daemon === false && row.hooks.codex)
+        else if (!Object.values(row.hooks).includes("ready"))
+          reason = "hooks_missing";
+        else if (
+          row.hooks.wakeCheck?.daemon === false &&
+          row.hooks.codex === "ready"
+        )
           reason = "codex_daemon_stopped";
-        return [
-          row.id,
-          { client: row.client, reason, outdated, runnerMissing },
-        ] as const;
+        return [row.id, { client: row.client, reason }] as const;
       }),
   );
 }

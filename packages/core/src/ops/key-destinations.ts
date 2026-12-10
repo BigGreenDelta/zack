@@ -65,7 +65,7 @@ export function matchesDestination(
     : !lease.machine || lease.machine === machine;
 }
 
-function liveConnection(now: Date) {
+export function liveConnection(now: Date) {
   return and(
     isNotNull(agentConnection.issuedAt),
     isNull(agentConnection.revokedAt),

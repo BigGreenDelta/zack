@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { capabilityLimit, type HookState } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
@@ -26,7 +26,11 @@ import {
 } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
-import { installConnection, localMemoryInventory } from "./connect-install.ts";
+import {
+  inspectConnection,
+  installConnection,
+  localMemoryInventory,
+} from "./connect-install.ts";
 import {
   readConnectLedger,
   saveConnectLedger,
@@ -889,26 +893,9 @@ async function declare(
 export async function reportHooks(
   credentials: Credentials,
   actor: unknown,
-  hooks: Partial<Record<Harness, HookState | undefined>>,
+  observations?: Partial<Record<Harness, HookState | undefined>>,
 ) {
-  const connection = (actor as { connection?: unknown } | null)?.connection as
-    | {
-        id?: string;
-        hooks?: Partial<Record<string, HookState>>;
-        wakeCheck?: {
-          version?: string;
-          machine?: string;
-          runnerExpected?: boolean;
-          daemon?: boolean;
-        };
-      }
-    | null
-    | undefined;
-  const changed = Object.fromEntries(
-    Object.entries(hooks).filter(
-      ([harness, state]) => state && connection?.hooks?.[harness] !== state,
-    ),
-  );
+  const connection = (actor as import("@zack/core").OpOutput<"me">)?.connection;
   if (!connection?.id) return;
   const ledger = await readConnectLedger();
   if (
@@ -917,12 +904,23 @@ export async function reportHooks(
     ledger.identity.url !== credentials.url
   )
     return;
+  const states =
+    observations && ledger.harnesses.every((h) => h in observations)
+      ? observations
+      : Object.fromEntries(
+          (await inspectConnection([])).map((r) => [r.name, r.hooks]),
+        );
+  const hooks = Object.fromEntries(
+    ledger.harnesses.filter((h) => states[h]).map((h) => [h, states[h]]),
+  );
   const codexPath = ledger.entries.find(
     (e) => e.id === "hook codex session-start",
   )?.path;
   const wakeCheck = {
     version: ledger.hooksVersion ?? "unknown",
-    machine: hostname().slice(0, 120),
+    refreshFailed:
+      ledger.refreshRetry?.version === embeddedVersion &&
+      ledger.refreshRetry.attempts >= 3,
     runnerExpected:
       (await runnerInstalled()) ||
       (ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile())),
@@ -936,16 +934,13 @@ export async function reportHooks(
     }),
   };
   if (
-    !Object.keys(changed).length &&
-    connection.wakeCheck?.version === wakeCheck.version &&
-    connection.wakeCheck?.machine === wakeCheck.machine &&
-    connection.wakeCheck.runnerExpected === wakeCheck.runnerExpected &&
-    connection.wakeCheck.daemon === wakeCheck.daemon
+    isDeepStrictEqual(hooks, connection.hooks) &&
+    isDeepStrictEqual(wakeCheck, connection.wakeCheck)
   )
     return true;
   return invoke(credentials, "connection.update", {
     id: connection.id,
-    ...(Object.keys(changed).length && { hooks: changed }),
+    hooks,
     wakeCheck,
   }).then(
     () => true,

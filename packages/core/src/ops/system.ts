@@ -542,10 +542,10 @@ async function agentManual(
   return renderManual({
     maintenance: [
       wake && wakeModeText(wake.reason),
-      wake?.outdated &&
+      wake?.reason === "cli_outdated" &&
         !ctx.cliVersion &&
         "Maintain this installation yourself: run `zack update` now.",
-      wake?.runnerMissing &&
+      wake?.reason === "runner_stopped" &&
         "Start this machine’s configured waker with `zack runner install`.",
     ]
       .filter(Boolean)

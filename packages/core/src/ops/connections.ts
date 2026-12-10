@@ -749,7 +749,7 @@ const update = defineOp({
     wakeCheck: z
       .strictObject({
         version: z.string().max(80),
-        machine: z.string().min(1).max(120),
+        refreshFailed: z.boolean().optional(),
         runnerExpected: z.boolean(),
         daemon: z.boolean().optional(),
       })
@@ -838,7 +838,13 @@ const update = defineOp({
       wakeEnabled,
       hooks:
         hooks || wakeCheck
-          ? { ...connection.hooks, ...hooks, ...(wakeCheck && { wakeCheck }) }
+          ? {
+              ...(wakeCheck && hooks
+                ? { workerId: connection.hooks.workerId }
+                : connection.hooks),
+              ...hooks,
+              ...(wakeCheck && { wakeCheck }),
+            }
           : undefined,
     });
     return {

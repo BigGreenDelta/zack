@@ -327,7 +327,7 @@ export async function installHooks(
   }
   if (harness !== "codex")
     return {
-      state: "ready",
+      state: changed.includes("kept") ? "unknown" : "ready",
       text: changed.includes("kept") ? "changed locally" : "installed",
     };
   // Codex runs a user's hook only after the person reviewed and trusted its
