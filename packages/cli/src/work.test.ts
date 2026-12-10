@@ -372,7 +372,13 @@ it.each(["heartbeat", "finish"] as const)(
       }
     }) as Parameters<typeof dispatch>[0];
     const waiter = vi.fn(
-      async (_job, _folder, _signal, running?: (active: boolean) => void) => {
+      async (
+        _job,
+        _folder,
+        _signal,
+        _language,
+        running?: (active: boolean) => void,
+      ) => {
         running?.(true);
         if (blockedCall === "finish")
           finished.resolve({

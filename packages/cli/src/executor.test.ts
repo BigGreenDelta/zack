@@ -74,7 +74,7 @@ console.log(JSON.stringify({threadId: "test-thread", runId: "test-run", status: 
       { mode: 0o755 },
     );
     expect(
-      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000), "de"),
     ).toMatchObject({
       outcome: "done",
       bullets: ["Structured result"],
@@ -140,7 +140,7 @@ echo '[]'
     const api = (async (name: string, input: object) => {
       switch (name) {
         case "me":
-          return { kind: "agent" };
+          return { kind: "agent", recipientLanguage: "de" };
         case "run.list":
           return [
             {
@@ -201,7 +201,7 @@ exit 2
       { mode: 0o755 },
     );
     expect(
-      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000)),
+      await waitForT3(fixture("t3"), folder, AbortSignal.timeout(2000), "de"),
     ).toMatchObject({
       outcome: "blocked",
       evidence: expect.stringMatching(
@@ -228,6 +228,7 @@ sleep 30
       },
       folder,
       AbortSignal.timeout(2000),
+      "de",
     );
     expect(result).toMatchObject({
       outcome: "blocked",

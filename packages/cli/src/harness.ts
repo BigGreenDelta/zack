@@ -1,5 +1,6 @@
 import { access, constants, readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import { saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { blocked, command, readResult, resultSchema } from "./executor.ts";
@@ -262,6 +263,7 @@ export async function resolveExecutable(command: string) {
 
 type Executable = NonNullable<Awaited<ReturnType<typeof resolveExecutable>>>;
 type Session = {
+  ownerLanguage: Language;
   run: string;
   task: number;
   cwd: string;
@@ -290,7 +292,6 @@ function decode(
       session: row.session_id,
       report: row.structured_output ?? row.result,
       waiting: row.stop_reason === "tool_deferred",
-      reason: row.result,
     };
   if (format === "gemini")
     return { session: row.session_id, report: row.response };
@@ -299,7 +300,6 @@ function decode(
       session: row.threadId,
       report: row.output,
       waiting: row.status === "waiting" || response.code === 2,
-      reason: "Die T3-Sitzung braucht eine Eingabe.",
     };
   return { session: row.sessionId, report: row };
 }
@@ -316,9 +316,7 @@ export async function executeHarness(
   const schemaFile = join(session.folder, "schema.json");
   const outputFile = join(session.folder, "last.json");
   await saveJson(schemaFile, resultSchema).catch(() => {
-    throw new Usage(
-      "Die Startdatei des Harness konnte nicht gespeichert werden.",
-    );
+    throw new Usage(t(session.ownerLanguage, "runner.schemaWrite"));
   });
   const substitutions: Record<string, string> = {
     run: session.run,
@@ -350,7 +348,7 @@ export async function executeHarness(
   ];
   const template = session.session ? harness.resume : harness.start;
   if (!template)
-    return { result: blocked("Dieser Harness unterstützt keine Fortsetzung.") };
+    return { result: blocked(t(session.ownerLanguage, "runner.noResume")) };
   const argumentsForRun = template.flatMap((arg) =>
     arg === "{options}"
       ? options
@@ -383,16 +381,14 @@ export async function executeHarness(
     if (decoded.waiting && externalRef)
       return {
         result: {
-          ...blocked("Die Sitzung braucht eine Eingabe."),
+          ...blocked(t(session.ownerLanguage, "runner.sessionNeedsInput")),
           outcome: "needs_input" as const,
         },
         externalRef,
       };
     if (response.code !== 0)
       return {
-        result: blocked(
-          "Der Harness wurde vor dem Ergebnis beendet. Prüfe seine Anmeldung und Berechtigungen.",
-        ),
+        result: blocked(t(session.ownerLanguage, "runner.earlyExit")),
         externalRef,
       };
     const report =
@@ -402,17 +398,13 @@ export async function executeHarness(
     const result = readResult(report, session.branch);
     if (result.outcome === "needs_input" && !harness.resume)
       return {
-        result: blocked(
-          "Dieser Harness braucht eine Eingabe, unterstützt aber keine Fortsetzung.",
-        ),
+        result: blocked(t(session.ownerLanguage, "runner.inputNoResume")),
         externalRef,
       };
     return { result, externalRef };
   } catch {
     return {
-      result: blocked(
-        "Der Harness hat kein gültiges Ergebnis geliefert. Prüfe die lokale Sitzung.",
-      ),
+      result: blocked(t(session.ownerLanguage, "runner.invalidResult")),
     };
   }
 }

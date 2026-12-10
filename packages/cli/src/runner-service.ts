@@ -367,10 +367,12 @@ export async function manageRunner(
     if (action === "desktop-stop") {
       await mkdir(workerHome(), { recursive: true, mode: 0o700 });
       await writeFile(path, "", { mode: 0o600 });
-      return { desktop: "Mac-Steuerung pausiert." };
+      return { desktop: "Mac control is paused." };
     }
     await rm(path, { force: true });
-    return { desktop: "Mac-Steuerung zur nächsten Leerlaufphase freigegeben." };
+    return {
+      desktop: "Mac control will resume the next time the Mac is idle.",
+    };
   }
   if (action === "status") return inspectRunner();
   if (action === "remove") {
