@@ -536,7 +536,6 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             .key("settings")
             .role("dialog")
             .label(title)
-            .modal_tx(true, State::close_settings)
             .w_full()
             .max_w(460.0)
             .min_h(0.0)
@@ -558,7 +557,9 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             )),
     )
     .child(content);
-    super::sheets::scrim("settings-overlay").child(
+    super::sheets::dismissible_scrim("settings-overlay", |s: &mut State, tx| {
+            if s.settings_dirty() { tx.blur(); } else { s.close_settings(tx); }
+        }).child(
         col()
             .pin(Some(0.0), Some(36.0), Some(0.0), Some(18.0))
             .padding(12.0)

@@ -84,6 +84,7 @@ pub struct Binding {
 pub const KEYS: &[Binding] = &[
     // Allgemein
     Binding { id: "palette", keys: &["$mod+k"], label: messages::desktop_shortcuts_palette, group: Group::Allgemein, scope: Scope::Always },
+    Binding { id: "find", keys: &["$mod+f"], label: messages::desktop_shortcuts_search, group: Group::Allgemein, scope: Scope::Always },
     Binding { id: "newTask", keys: &["c"], label: messages::desktop_shortcuts_new_task, group: Group::Allgemein, scope: Scope::Keys },
     Binding { id: "idea.new", keys: &["i"], label: messages::desktop_shortcuts_new_idea, group: Group::Allgemein, scope: Scope::Keys },
     // A native window takes these from the menu; browsers keep them for windows and tabs.

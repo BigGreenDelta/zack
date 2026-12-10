@@ -25,6 +25,7 @@ struct NewProject {
 }
 
 struct Stand {
+    baseline: String,
     id: crate::DraftId,
     input: TextEdit,
 }
@@ -131,6 +132,17 @@ impl State {
         self.timeline.reset_view();
     }
 
+    pub fn project_page_escape(&mut self, tx: &mut Tx) {
+        if self.projects.stand.as_ref().is_some_and(|form| crate::draft_changed(Some(form.input.text.as_str()), form.baseline.as_str()))
+            || self.projects.create.as_ref().is_some_and(|form| !form.name.text.is_empty())
+            || (self.projects.tab == Tab::Timeline && self.timeline_has_draft())
+        {
+            tx.blur();
+        } else if !self.close_timeline_form(tx) && !self.close_project_form(tx) {
+            tx.blur();
+        }
+    }
+
     pub fn close_project_forms(&mut self) {
         self.projects.moving = None;
         self.projects.create = None;
@@ -217,7 +229,7 @@ impl State {
             .current_project()
             .and_then(|p| p.status_text.clone())
             .unwrap_or_default();
-        self.projects.stand = Some(Stand { id: crate::DraftId::default(), input: stand });
+        self.projects.stand = Some(Stand { id: crate::DraftId::default(), baseline: stand.text.clone(), input: stand });
         self.projects.error = None;
         tx.focus("project-stand-text", true);
     }
@@ -251,8 +263,8 @@ impl State {
 
     pub fn close_project_form(&mut self, tx: &mut Tx) -> bool {
         if self.projects.moving.take().is_some()
-            || self.projects.details.take().is_some()
             || self.projects.confirm.take().is_some()
+            || self.projects.details.take().is_some()
         {
             self.projects.error = None;
             tx.blur();
@@ -1406,12 +1418,27 @@ fn archive(state: &State) -> El {
 }
 
 pub(super) fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
-    overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center()
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
-            .on_press_tx(|s: &mut State, tx| { s.close_project_form(tx); }))
+    let details = key == "project-details-dialog";
+    let dismiss = move |s: &mut State, tx: &mut Tx| {
+        if details
+            && s.projects.details.as_ref().is_some_and(|form| {
+                form.name.text != form.original.name || form.tier != project_tier(&form.original)
+                    || form.color != form.original.color || form.focus != form.original.focus
+                    || form.parent_changed
+            })
+        {
+            tx.blur();
+        } else {
+            s.close_project_form(tx);
+        }
+    };
+    super::file_drop::Place::Refuse.target(
+        overlay_fade(el().key(format!("{key}-overlay"))).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().modal_trap()
+    )
+        .on_escape(dismiss)
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55)).on_press_tx(dismiss))
         .child(super::sheets::rise(overlay_sheet(col().key(key).role("dialog").label(caption).w(570.0)
-            .max_h(520.0).gap(12.0).padding(20.0).radius(18.0)
-            .modal_tx(true, |s: &mut State, tx| { s.close_project_form(tx); }))
+            .max_h(520.0).gap(12.0).padding(20.0).radius(18.0))
             .child(label(caption, TITLE, text_1()))
             .child(content), look, 16.0))
 }

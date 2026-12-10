@@ -29,6 +29,8 @@ impl State {
 
         let form_id = self.asse.next_form_id();
         self.asse.editing = Some(AssetEditForm {
+            baseline: [&title, &summary, &relationship, &use_for, &last_contact, &expected_effect, &tags, &notes]
+                .map(|field| field.text.clone()),
             form_id,
             id: asset.id.clone(),
             kind: asset.kind.clone(),
@@ -98,7 +100,8 @@ impl State {
         }
         form.error = None;
         let rev = form.rev();
-        self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated(rev), tx);
+        let action = Action::AssetUpdated(rev, form.values().map(str::to_owned));
+        self.submit_asse(AsseEdit::UpdateAsset(payload), action, tx);
     }
 
     pub(super) fn new_asset_metric(&mut self, tx: &mut Tx) {
@@ -226,10 +229,13 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
 
     panel = panel.child(content);
 
-    el().key("asse-detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal_trap()
-        .child(layer().fill(shade(0.25)).on_press_tx(State::close_asset_detail))
+    super::file_drop::Place::Refuse.target(
+        el().key("asse-detail-overlay")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .modal_trap()
+    )
+        .on_escape(State::dismiss_asset_detail)
+        .child(layer().fill(shade(0.25)).on_press_tx(State::dismiss_asset_detail))
         .child(panel)
 }
 

@@ -1425,7 +1425,7 @@ fn page_view(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     let body_el = if state.wiki_editing() {
         wiki_editor::body(state, page, look)
             .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| {
-                s.wiki_upload_paths(paths, tx);
+                s.wiki_drop_files(paths, tx);
             })
             .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.wiki.file_hover = over)
     } else {
@@ -1566,7 +1566,6 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
             .key("wiki-move-dialog")
             .role("dialog")
             .label(messages::desktop_wiki_move_page())
-            .modal_trap()
             .w(460.0)
             .padding(16.0)
             .gap(12.0)
@@ -1609,12 +1608,14 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
     .child(list);
 
     Some(
-        el().key("wiki-move-overlay")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .center()
-            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55)).on_press_tx(|s: &mut State, _| {
-                s.wiki.moving = None;
-            }))
+        super::file_drop::Place::Refuse.target(
+            el().key("wiki-move-overlay")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center().modal_trap()
+        )
+            .on_escape(State::dismiss_wiki_move)
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
+                .on_press_tx(State::dismiss_wiki_move))
             .child(dialog),
     )
 }
@@ -1700,7 +1701,6 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
             .key("wiki-versions-sheet")
             .role("dialog")
             .label(messages::desktop_wiki_versions())
-            .modal_trap()
             .pin(None, Some(top), Some(10.0), Some(10.0))
             .w(400.0)
             .radius(22.0)
@@ -1723,13 +1723,11 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     )
     .child(list);
     sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
-    overlay_fade(el().key("wiki-versions-overlay"))
+    super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-versions-overlay")).modal_trap())
+        .on_escape(State::dismiss_wiki_versions)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| {
-            if let Some(page) = &mut s.wiki.page {
-                page.history = None;
-            }
-        }))
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3))
+            .on_press_tx(State::dismiss_wiki_versions))
         .child(sheet)
 }
 
@@ -1785,7 +1783,6 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
             .key("wiki-archive-sheet")
             .role("dialog")
             .label(messages::desktop_wiki_archive_title())
-            .modal_trap()
             .pin(Some((w - sheet_w) * 0.5), Some(h * 0.14), None, None)
             .w(sheet_w)
             .max_h(h * 0.72)
@@ -1806,9 +1803,10 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
     )
     .child(list);
     sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(0.0, 16.0));
-    overlay_fade(el().key("wiki-archive-overlay"))
+    super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-archive-overlay")).modal_trap())
+        .on_escape(State::dismiss_wiki_archive)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| s.wiki.archive_open = false))
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(State::dismiss_wiki_archive))
         .child(sheet)
 }
 
@@ -1826,7 +1824,6 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
                 .key("wiki-drawer-sheet")
                 .role("dialog")
                 .label(messages::desktop_wiki_page_tree())
-                .modal_trap()
                 .pin(Some(8.0), Some(8.0), None, Some(8.0))
                 .w(310.0)
                 .radius(24.0)
@@ -1837,9 +1834,10 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             drawer = super::sheets::overlay_motion(drawer, look, Transition::offset(-36.0, 0.0));
         }
         out.push(
-            overlay_fade(el().key("wiki-drawer-overlay"))
+            super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-drawer-overlay")).modal_trap())
+                .on_escape(State::dismiss_wiki_drawer)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(|s: &mut State, _| s.wiki.drawer = false))
+                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(State::dismiss_wiki_drawer))
                 .child(drawer),
         );
     }

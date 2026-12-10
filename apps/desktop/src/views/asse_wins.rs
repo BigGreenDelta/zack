@@ -32,9 +32,9 @@ impl State {
         let rev = form.rev();
         let (edit, action) = if let Some(id) = &form.id {
             payload["id"] = json!(id);
-            (AsseEdit::UpdateWin(payload), Action::WinUpdated(Some(rev)))
+            (AsseEdit::UpdateWin(payload), Action::WinUpdated(Some((rev, form.values().map(str::to_owned)))))
         } else {
-            (AsseEdit::AddWin(payload), Action::WinAdded(rev))
+            (AsseEdit::AddWin(payload), Action::WinAdded(rev, form.values().map(str::to_owned)))
         };
         self.submit_asse(edit, action, tx);
     }
@@ -518,8 +518,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .w(520.0)
                 .padding(20.0)
                 .gap(14.0)
-                .radius(24.0)
-                .modal_tx(true, State::close_win_capture),
+                .radius(24.0),
             look.blur,
         )
         .child(
@@ -535,7 +534,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim("asse-win-overlay").child(
+    super::sheets::dismissible_scrim("asse-win-overlay", State::dismiss_win_capture).child(
         col()
             .pin(Some(0.0), Some(80.0), Some(0.0), None)
             .items_center()
