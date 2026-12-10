@@ -1278,11 +1278,11 @@ pub(super) fn text_link(key: &str, caption: &str, press: impl Fn(&mut State, &mu
 }
 
 trait AssetOpen {
-    fn asset_open(self, id: String, project: Option<String>) -> El;
+    fn asset_open(self, id: String, project: Option<String>, product: bool) -> El;
 }
 
 impl AssetOpen for El {
-    fn asset_open(self, id: String, project: Option<String>) -> El {
+    fn asset_open(self, id: String, project: Option<String>, product: bool) -> El {
         let open = {
             let (id, project) = (id.clone(), project.clone());
             move |s: &mut State, tx: &mut Tx| match &project {
@@ -1333,6 +1333,16 @@ impl AssetOpen for El {
                         tx.focus("asse-edit-title", true);
                     },
                 ));
+                if product {
+                    let id = id.clone();
+                    items.push(super::context::Item::new(
+                        messages::desktop_asse_record_figure(),
+                        move |s, tx| {
+                            s.open_asset_detail(id.clone(), tx);
+                            s.new_asset_metric(tx);
+                        },
+                    ));
+                }
                 let link = asse::ref_for(&id);
                 items.push(super::context::Item::new(
                     messages::desktop_asse_connect_to(),
@@ -1763,7 +1773,7 @@ fn overview_view(state: &State, wide: bool) -> El {
                         .hover_fill(fill_1())
                         .press_scale(0.99)
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .asset_open(id, slug)
+                        .asset_open(id, slug, true)
                         .child(left)
                         .children(right),
                 );
@@ -1860,7 +1870,7 @@ fn overview_view(state: &State, wide: bool) -> El {
                     .hover_fill(fill_1())
                     .press_scale(0.99)
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                    .asset_open(id, None)
+                    .asset_open(id, None, false)
                     .child(initial_badge(&contact.title))
                     .child(info)
                     .child(rating_bars(messages::desktop_asse_confidence(), contact.confidence)),
@@ -2274,7 +2284,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .hover_fill(fill_2())
                 .press_scale(0.992)
                 .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                .asset_open(id, None)
+                .asset_open(id, None, asset.kind == "produkt")
                 .child(lead)
                 .child(col().w(state_w).min_w(state_w).child(state_cell))
                 .child(col().w(rate_w).min_w(rate_w).child(rating_bars(messages::desktop_asse_value(), asset.value)))
@@ -2350,7 +2360,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         .border(1.0, line_strong())
                         .hover_fill(Color::WHITE.alpha(0.14))
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .asset_open(id, None)
+                        .asset_open(id, None, false)
                         .children(automated.then(|| bead(strom(), 7.0)))
                         .child(
                             label(&item.title, META_STRONG, text_1())

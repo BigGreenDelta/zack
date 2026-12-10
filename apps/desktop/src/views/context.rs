@@ -435,7 +435,7 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
 fn object_menus_follow_the_focused_object_and_keep_delete_last() {
     use crate::api::Api;
     type Scene = fn(&mut State);
-    let cases: [(Scene, &str, Vec<&str>); 6] = [
+    let cases: [(Scene, &str, Vec<&str>); 11] = [
         (
             super::ideas::scenes::wand,
             "wand-open-1",
@@ -460,7 +460,46 @@ fn object_menus_follow_the_focused_object_and_keep_delete_last() {
                 messages::capture_open(),
                 messages::desktop_asse_edit(),
                 messages::desktop_asse_connect_to(),
+                messages::desktop_asse_record_figure(),
                 messages::desktop_asse_record_win_short(),
+            ],
+        ),
+        (
+            super::ideas::scenes::experiments,
+            "exp-card-exp-1",
+            vec![
+                messages::capture_open(),
+                messages::desktop_ideas_review_experiment(),
+            ],
+        ),
+        (
+            super::ideas::scenes::playbooks,
+            "playbook-card-grundausstattung",
+            vec![
+                messages::desktop_ideas_copy(),
+                messages::desktop_ideas_edit(),
+            ],
+        ),
+        (
+            super::asse::scene_erfolge,
+            "asse-win-w-1",
+            vec![messages::desktop_asse_edit()],
+        ),
+        (
+            super::asse::scene_routinen,
+            "asse-routine-r-1",
+            vec![
+                messages::desktop_asse_run_now(),
+                messages::desktop_asse_edit(),
+                messages::desktop_asse_all_runs(),
+            ],
+        ),
+        (
+            super::meetings::scenes::one,
+            "proposal-p-messplan",
+            vec![
+                messages::desktop_meetings_accept(),
+                messages::desktop_meetings_discard(),
             ],
         ),
         (

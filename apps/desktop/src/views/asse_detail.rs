@@ -101,6 +101,18 @@ impl State {
         self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated(rev), tx);
     }
 
+    pub(super) fn new_asset_metric(&mut self, tx: &mut Tx) {
+        let form_id = self.asse.next_form_id();
+        self.asse.metric_form = Some(MetricForm {
+            form_id,
+            label: TextEdit::default(),
+            value: TextEdit::default(),
+            date: TextEdit::default(),
+            error: None,
+        });
+        tx.focus("asse-metric-label", true);
+    }
+
     fn save_metric(&mut self, asset_id: String, tx: &mut Tx) {
         let Some(form) = &mut self.asse.metric_form else {
             return;
@@ -569,17 +581,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
             "asse-metric-open",
             messages::desktop_asse_record_figure(),
             Some(&icons::PLUS),
-            |s, tx| {
-                let form_id = s.asse.next_form_id();
-                s.asse.metric_form = Some(MetricForm {
-                    form_id,
-                    label: TextEdit::default(),
-                    value: TextEdit::default(),
-                    date: TextEdit::default(),
-                    error: None,
-                });
-                tx.focus("asse-metric-label", true);
-            },
+            State::new_asset_metric,
         )
     });
 

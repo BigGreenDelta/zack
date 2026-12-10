@@ -529,6 +529,43 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
                     }).disabled(busy)),
             );
         }
+        if decides && state.model.screen == Screen::Meetings {
+            let meeting = id.to_string();
+            let proposal = proposal.id.clone();
+            let valid = (meeting.clone(), proposal.clone());
+            entry = super::context::with_checked_menu(
+                entry.focusable(true),
+                move |s| {
+                    s.pending.is_none()
+                        && s.meeting_shown(&valid.0)
+                            .is_some_and(|m| m.mine().iter().any(|p| p.id == valid.1))
+                },
+                move |_| {
+                    let (mid, pid) = (meeting.clone(), proposal.clone());
+                    let (discard_mid, discard_pid) = (mid.clone(), pid.clone());
+                    vec![
+                        super::context::Item::new(
+                            messages::desktop_meetings_accept(),
+                            move |s, tx| {
+                                s.decide_meeting(&mid, true, std::slice::from_ref(&pid), tx)
+                            },
+                        ),
+                        super::context::Item::new(
+                            messages::desktop_meetings_discard(),
+                            move |s, tx| {
+                                s.decide_meeting(
+                                    &discard_mid,
+                                    false,
+                                    std::slice::from_ref(&discard_pid),
+                                    tx,
+                                )
+                            },
+                        )
+                        .danger(),
+                    ]
+                },
+            );
+        }
         list = list.child(entry);
     }
     let mut out = col().w_full().gap(6.0).child(list);
@@ -594,8 +631,19 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         meta.push(messages::desktop_meetings_due(due));
     }
     meta.push(format!("Z-{num}"));
-    row().key(format!("meeting-task-{num}")).role("button").label(&task.title).focusable(true).press_on_return()
-        .w_full().min_h(46.0).px(8.0).gap(10.0).center_y().radius(12.0).hover_fill(fill_1())
+    let row = row()
+        .key(format!("meeting-task-{num}"))
+        .role("button")
+        .label(&task.title)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(46.0)
+        .px(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(12.0)
+        .hover_fill(fill_1())
         .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx))
         .child(el().size(16.0, 16.0).radius(8.0)
             .fill(if status == "done" { minze().alpha(0.8) } else { shade(0.0) })
@@ -603,7 +651,13 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         .child(col().grow(1.0).min_w(0.0)
             .child(label(&task.title, BODY, if status == "done" { text_2() } else { text_1() }).wrap())
             .child(label(meta.join(" · "), META, text_2())))
-        .child(chip(label(status_label(&status), META, text_2())))
+        .child(chip(label(status_label(&status), META, text_2())));
+    super::context::with_menu(row, move |_| {
+        vec![
+            super::context::Item::new(messages::capture_open(), move |s, tx| s.open_task(num, tx))
+                .shortcut("list.open"),
+        ]
+    })
 }
 
 pub fn view(state: &State, _look: Look, window: (f32, f32)) -> El {
