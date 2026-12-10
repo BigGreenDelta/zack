@@ -2768,11 +2768,21 @@ const deliver = defineOp({
 });
 
 async function taskHandoffRun(ctx: RunContext, taskId: string) {
-  const run =
-    ctx.actor.kind === "agent" ? await sessionRun(ctx, taskId) : undefined;
-  // Suspended and expired turns leave task writes ordinary. A live turn keeps
-  // its final task writes private through a cancel request; run.finish routes its own report.
-  if (!run || run.endedAt || Date.parse(run.leaseUntil) <= +ctx.now) return {};
+  // Match by agent and task across installations so a worker using a different
+  // credential cannot publish hand-over text to the shared task. A run is live
+  // while running with an unexpired lease and no end time, including a pending
+  // cancellation. Suspended, completed, cancelled and replaced runs stop routing.
+  if (ctx.actor.kind !== "agent") return {};
+  const run = await ctx.db.query.agentRun.findFirst({
+    where: and(
+      eq(agentRun.taskId, taskId),
+      eq(agentRun.agentId, ctx.actor.id),
+      eq(agentRun.state, "running"),
+      isNull(agentRun.endedAt),
+      gt(agentRun.leaseUntil, ctx.now.toISOString()),
+    ),
+  });
+  if (!run) return {};
   return { run, id: await runHandoffId(ctx, run) };
 }
 
@@ -2809,7 +2819,7 @@ export async function recordTaskRunText(
 
 async function recordPrivateRunText(
   ctx: RunContext,
-  run: NonNullable<Awaited<ReturnType<typeof sessionRun>>>,
+  run: typeof agentRun.$inferSelect,
   id: string,
   text: string,
   stand?: StandNotes,

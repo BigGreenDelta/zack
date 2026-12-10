@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import {
@@ -65,12 +65,7 @@ export async function workerCredentials() {
   if (path && process.env.ZACK_URL)
     return {
       url: new URL(process.env.ZACK_URL).origin,
-      token: (
-        await readFile(path, "utf8").catch(() => {
-          throw new Usage("The runner token file could not be read.");
-        })
-      ).trim(),
-      tokenFile: resolve(path),
+      token: (await readFile(path, "utf8")).trim(),
     };
   return getCredentials();
 }
@@ -438,8 +433,10 @@ export async function runManaged(
         started = true;
       };
       if (t3) await beforeLaunch();
-      const env = childEnvironment(credentials);
+      const env = childEnvironment();
       env.ZACK_MANAGED_RUN = run.id;
+      delete env.ZACK_TOKEN_FILE;
+      delete env.ZACK_PROFILE;
       const { session } = prepared;
       const reply =
         t3 && turnLeaseId

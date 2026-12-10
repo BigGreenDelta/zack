@@ -148,7 +148,6 @@ export function runnerPrompt(
       handoff: instructions.handoff,
       previousRun: instructions.previousRun,
       stand: instructions.stand ?? null,
-      previousStand: instructions.previousStand,
       clarifications: instructions.clarifications ?? [],
     }),
     ...(context
@@ -651,10 +650,6 @@ export async function work(
             () => undefined,
           );
         }
-      },
-      {
-        ...local,
-        launch: (job, folder) => launchWorker(job, folder, credentials),
       },
     );
   } finally {
