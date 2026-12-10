@@ -8,6 +8,7 @@ import { useAreaOn } from "../../shell/areas";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
+import { useTranscriptPage } from "../../sources/TranscriptDrop";
 import { DayBar } from "../../tasks/DayBar";
 import {
   isoDate,
@@ -70,6 +71,7 @@ function heuteSections(
 
 function Heute() {
   const t = useT();
+  useTranscriptPage();
   const language = useLanguage();
   const { routinen } = Route.useSearch();
   const openTask = useOpenTask();

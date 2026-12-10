@@ -20,7 +20,7 @@ impl Place {
             target
         } else {
             target.on_drop_hover(move |state: &mut State, over, _| {
-                if over {
+                if over && !(self == Self::Keys && state.keys_add_frozen()) {
                     state.file_hover = Some(self);
                 } else if state.file_hover == Some(self) {
                     state.file_hover = None;
@@ -41,12 +41,11 @@ impl Place {
                 let Some(accepted) = state.source_file(path, tx) else { return };
                 accepted
             }
-            Self::Keys => {
-                if state.keys_add_frozen() {
-                    return Self::Refuse.receive(state, path, tx);
-                }
-                state.drop_keys(path, tx)
+            Self::Keys if state.keys_add_frozen() => {
+                state.error = Some(messages::file_drop_keys_saving().into());
+                false
             }
+            Self::Keys => state.drop_keys(path, tx),
         };
         state.play_user_sound(if accepted { Sound::Drop } else { Sound::Error });
     }

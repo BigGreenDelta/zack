@@ -430,10 +430,12 @@ export const WikiImage = Image.extend<
       { class: "wiki-figure" },
       [
         "div",
-        {
-          class: "wiki-image-frame",
-          ...(node.attrs.width ? { style: `width:${node.attrs.width}px` } : {}),
-        },
+        node.attrs.width
+          ? {
+              class: "wiki-image-frame is-sized",
+              style: `width:${node.attrs.width}px`,
+            }
+          : { class: "wiki-image-frame" },
         attachmentSrc(rest.src)
           ? ["img", mergeAttributes(this.options.HTMLAttributes, rest)]
           : externalImage(rest.src, this.options.language),

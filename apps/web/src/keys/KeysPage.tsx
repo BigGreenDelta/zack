@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { useMe } from "../shell/data";
+import { useFileTaker } from "../shell/file-places";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -17,7 +18,9 @@ import {
   IconSettings,
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
-import { AddKeys } from "./AddKeys";
+import { toast } from "../ui/Toast";
+import { AddKeys, useAddKeys } from "./AddKeys";
+import { open as openAdding } from "./draft";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
   accessWords,
@@ -50,7 +53,20 @@ export function KeysPage() {
   const t = useT();
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
-  const [adding, setAdding] = useState(false);
+  // A dropped .env file opens the add dialog as if its text had been pasted.
+  // A Save closes the dialog and shows where the keys went.
+  const keys = useAddKeys(({ name, bundle }) => {
+    if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
+    if (name) setOpen({ kind: "key", bundle, name });
+  });
+  useFileTaker("page", {
+    hint: {
+      icon: <IconKey size={26} className="text-strom" />,
+      title: t("fileDrop.keysTitle"),
+      detail: t("fileDrop.keysDetail"),
+    },
+    take: ([file]) => void keys.drop(file, (message) => toast.error(message)),
+  });
   const [open, setOpen] = useState<Open>(null);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
@@ -134,7 +150,7 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
+            <Button icon={<IconPlus />} onClick={() => keys.act(openAdding)}>
               {t("webKeys.hinzufuegen")}
             </Button>
           )
@@ -151,7 +167,7 @@ export function KeysPage() {
           className="min-h-[40vh]"
           hint={t("webKeys.hierLiegenApiSchluessel")}
           action={
-            <Button variant="primary" onClick={() => setAdding(true)}>
+            <Button variant="primary" onClick={() => keys.act(openAdding)}>
               {t("webKeys.erstenSchluesselHinzufuegen")}
             </Button>
           }
@@ -285,17 +301,7 @@ export function KeysPage() {
           ))}
         </div>
       )}
-      {data && (
-        <AddKeys
-          open={adding}
-          onOpenChange={setAdding}
-          overview={data}
-          onSaved={(name, bundle) => {
-            if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
-            return name ? setOpen({ kind: "key", bundle, name }) : undefined;
-          }}
-        />
-      )}
+      {data && <AddKeys keys={keys} overview={data} />}
       {data && (
         <KeySheet
           overview={data}

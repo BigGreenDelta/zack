@@ -1291,11 +1291,7 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
     if let Some(form) = &state.keys.add {
         out.push(super::time::modal_shell_with_drop(
             "key-add", messages::desktop_keys_add_key(), 560.0, look, close_add,
-            add_form(state, form), if form.save.is_some() {
-                super::file_drop::Place::Refuse
-            } else {
-                super::file_drop::Place::Keys
-            },
+            add_form(state, form), super::file_drop::Place::Keys,
             State::escape_add_keys,
         ));
     }
