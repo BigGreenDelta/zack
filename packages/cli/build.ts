@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -53,6 +54,29 @@ const packageNotices = {
 
 const noticesPlaceholder = "__ZACK_EMBEDDED_NOTICES__";
 
+/** The whole Apache-2.0 licence: its terms, every section in order, and their end. */
+function fullApache(text: string) {
+  const flat = text.replace(/\s+/g, " ");
+  let at = 0;
+  for (const part of [
+    "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+    "1. Definitions.",
+    "2. Grant of Copyright License.",
+    "3. Grant of Patent License.",
+    "4. Redistribution.",
+    "5. Submission of Contributions.",
+    "6. Trademarks.",
+    "7. Disclaimer of Warranty.",
+    "8. Limitation of Liability.",
+    "9. Accepting Warranty or Additional Liability.",
+    "END OF TERMS AND CONDITIONS",
+  ]) {
+    at = flat.indexOf(part, at);
+    if (at < 0) return false;
+  }
+  return true;
+}
+
 /** Zack's licence, the notices of the packages the bundle contains, and the skills' notices. */
 async function bundledNotices(inputs: string[]) {
   const dirs = new Set<string>();
@@ -63,26 +87,38 @@ async function bundledNotices(inputs: string[]) {
     );
     if (m) dirs.add(m[1]);
   }
-  const packages = [...dirs].map(installedPackage);
-  if (packages.length === 0)
+  if (dirs.size === 0)
     throw new Error(
       "The CLI bundle lists no packages: its notices would be empty.",
     );
-  // Apache-2.0's text names no copyright holder, so a package that ships no
-  // file may point to the copy another bundled package ships; any other gap
-  // stops the build.
-  const shipping = packages.filter((p) => p.texts.length > 0);
-  for (const p of packages)
-    if (p.texts.length === 0) {
-      const copy = shipping.find((o) => o.license === p.license);
-      if (p.license !== "Apache-2.0" || !copy)
+  // Every package needs a licence file with text; a NOTICE file is printed
+  // next to it but is not one. Apache-2.0's text names no copyright holder,
+  // so a package that ships none may point to the full Apache-2.0 text
+  // another bundled package ships; any other gap stops the build.
+  const withLicence = [...dirs].map((dir) => ({
+    p: installedPackage(dir),
+    licensed: readdirSync(dir).some(
+      (n) =>
+        /^(licen[cs]e|copying|unlicense)([-._].*)?$/i.test(n) &&
+        statSync(join(dir, n)).isFile() &&
+        readFileSync(join(dir, n), "utf8").trim() !== "",
+    ),
+  }));
+  const donor = withLicence.find(
+    ({ p, licensed }) =>
+      licensed && p.license === "Apache-2.0" && p.texts.some(fullApache),
+  );
+  for (const { p, licensed } of withLicence)
+    if (!licensed) {
+      if (p.license !== "Apache-2.0" || !donor)
         throw new Error(
           `${p.name} ${p.version} is bundled into the CLI but ships no licence text.`,
         );
-      p.texts = [
-        `${p.name} ships no licence file; it declares Apache-2.0, whose full text is printed with ${copy.name}.`,
-      ];
+      p.texts.unshift(
+        `${p.name} ships no licence file; it declares Apache-2.0, whose full text is printed with ${donor.p.name}.`,
+      );
     }
+  const packages = withLicence.map(({ p }) => p);
   return [
     (await readFile(packageNotices.LICENSE, "utf8")).trim(),
     render(
