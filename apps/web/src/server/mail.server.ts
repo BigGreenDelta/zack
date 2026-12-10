@@ -29,12 +29,37 @@ export class MailError extends Error {
 }
 
 /**
+ * ZACK_MAIL_LOG=1 writes mails, sign-in codes included, to the server log
+ * instead of sending them: for a server on your own machine without a mail
+ * account. It applies only while no Resend key is set and the server's own
+ * address is a loopback address; with a key, mail is sent as usual.
+ */
+function logsMailLocally(key: string | undefined) {
+  if (process.env.ZACK_MAIL_LOG !== "1" || key) return false;
+  const host = new URL(mailOrigin()).hostname;
+  if (
+    host === "localhost" ||
+    host === "[::1]" ||
+    /^127(?:\.\d{1,3}){3}$/.test(host)
+  )
+    return true;
+  throw new MailError(
+    "ZACK_MAIL_NOT_CONFIGURED",
+    "ZACK_MAIL_LOG works only when BETTER_AUTH_URL is a loopback address.",
+  );
+}
+
+/**
  * Sends one mail through Resend. In development without a key the mail is
  * written to the console instead, links and codes included.
  */
 async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
   const key = process.env.RESEND_API_KEY;
   const from = process.env.RESEND_FROM;
+  if (logsMailLocally(key)) {
+    console.info(`Zack mail to ${to}: ${mail.subject}\n${mail.text}`);
+    return;
+  }
   if (!key && development) {
     console.info(`Zack mail to ${to}: ${mail.subject}\n${mail.text}`);
     return;

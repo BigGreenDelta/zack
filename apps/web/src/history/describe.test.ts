@@ -40,10 +40,12 @@ function makeEvent(overrides: Partial<HistoryEvent>): HistoryEvent {
 
 suite("history describe", () => {
   it("quotes the first non-empty line and truncates cleanly", () => {
-    expect(excerpt("\n\n  Erste Zeile\nZweite Zeile")).toBe("„Erste Zeile“");
-    expect(excerpt("   ")).toBeUndefined();
+    expect(excerpt("\n\n  Erste Zeile\nZweite Zeile", undefined, "de")).toBe(
+      "„Erste Zeile“",
+    );
+    expect(excerpt("   ", undefined, "de")).toBeUndefined();
     const long = "A".repeat(120);
-    const out = excerpt(long, 20);
+    const out = excerpt(long, 20, "de");
     expect(out).toBe(`„${"A".repeat(19)}…“`);
   });
 
@@ -68,6 +70,7 @@ suite("history describe", () => {
         },
       }),
       lookup,
+      "de",
     );
     const second = describeHistory(
       makeEvent({
@@ -81,6 +84,7 @@ suite("history describe", () => {
         },
       }),
       lookup,
+      "de",
     );
 
     expect(first.text).toBe("hat einen Beleg (Meinung) zu I-4 festgehalten");
@@ -103,12 +107,12 @@ suite("history describe", () => {
       before: { num: 12, title: "Steuer prüfen", plannedOn: null },
       after: { num: 12, title: "Steuer prüfen", plannedOn: "2026-12-11" },
     });
-    const desc = describeHistory(event, emptyLookup);
+    const desc = describeHistory(event, emptyLookup, "de");
     expect(desc.text).toContain("Z-12");
     expect(desc.text).toContain("11. Dezember 2026");
     expect(desc.text).toContain("eingeplant");
 
-    const change = fieldChange(event, emptyLookup);
+    const change = fieldChange(event, emptyLookup, "de");
     expect(change).toEqual({
       before: "Kein Tag",
       after: "11. Dezember 2026",
@@ -124,6 +128,7 @@ suite("history describe", () => {
         after: { body: "Bitte erst nach dem Release.\nDetails folgen." },
       }),
       new Map(),
+      "de",
     );
     expect(comment).toEqual({
       text: "hat kommentiert",
@@ -137,6 +142,7 @@ suite("history describe", () => {
         after: { evidence: "42 Tests grün, Migration geprüft" },
       }),
       new Map(),
+      "de",
     );
     expect(run).toEqual({
       text: "hat die Arbeit beendet",
@@ -150,10 +156,167 @@ suite("history describe", () => {
         after: { blocker: "Wartet auf Freigabe vom Steuerbüro" },
       }),
       new Map(),
+      "de",
     );
     expect(blocker).toEqual({
       text: "hat blockiert",
       detail: "„Wartet auf Freigabe vom Steuerbüro“",
     });
   });
+});
+
+suite("key history", () => {
+  const facts = (bundle: string) => ({
+    names: ["SPEECH_KEY"],
+    bundle,
+    to: null,
+    until: null,
+    action: null,
+    granted: [],
+    revoked: [],
+  });
+  const lookup = (me: string): Lookup => ({
+    ...emptyLookup,
+    me,
+    actor: (id) =>
+      id === "robin"
+        ? ({
+            id: "robin",
+            kind: "human",
+            name: "Robin",
+            handle: "robin",
+          } as never)
+        : undefined,
+  });
+  const created = (bundle: string) =>
+    makeEvent({ op: "key.create", entity: "key_bundle", keys: facts(bundle) });
+
+  it("calls a personal collection yours only when it is the viewer's", () => {
+    expect(
+      describeHistory(created("personal-jonas"), lookup("jonas"), "de").text,
+    ).toBe("hat die Sammlung deine eigenen Schlüssel angelegt");
+    expect(
+      describeHistory(created("personal-robin"), lookup("jonas"), "de").text,
+    ).toBe("hat die Sammlung die eigenen Schlüssel von Robin angelegt");
+    // A project may be called personal-something; it is no one's own.
+    expect(
+      describeHistory(created("personal-abteilung"), lookup("jonas"), "de")
+        .text,
+    ).toBe("hat die Sammlung „personal-abteilung“ angelegt");
+  });
+
+  it("names each key with its collection", () => {
+    const fetched = (names: string[], bundle: string) =>
+      makeEvent({
+        op: "key.fetch",
+        entity: "key_access",
+        keys: { ...facts(bundle), names },
+      });
+    expect(
+      describeHistory(
+        fetched(["praxis/DATABASE_URL", "praxis/STRIPE_KEY"], "praxis"),
+        lookup("jonas"),
+        "de",
+      ).text,
+    ).toBe("hat DATABASE_URL und STRIPE_KEY aus „praxis“ abgerufen");
+    expect(
+      describeHistory(
+        fetched(["praxis/DATABASE_URL", "kanzlei/DATABASE_URL"], "praxis"),
+        lookup("jonas"),
+        "de",
+      ).text,
+    ).toBe(
+      "hat DATABASE_URL aus „praxis“ und DATABASE_URL aus „kanzlei“ abgerufen",
+    );
+    expect(
+      describeHistory(
+        fetched(["personal/SPEECH_KEY"], "personal-robin"),
+        lookup("jonas"),
+        "de",
+      ).text,
+    ).toBe("hat SPEECH_KEY aus den eigenen Schlüsseln von Robin abgerufen");
+    // Events from before collections name the key alone.
+    expect(
+      describeHistory(fetched(["SPEECH_KEY"], "staging"), lookup("jonas"), "de")
+        .text,
+    ).toBe("hat SPEECH_KEY abgerufen");
+  });
+});
+
+suite("meetings in history", () => {
+  it("names the task accepted from a meeting, never the meeting", () => {
+    const accepted = describeHistory(
+      makeEvent({
+        op: "meeting.accept",
+        entity: "task",
+        after: { num: 12, title: "Angebot senden", status: "todo" },
+      }),
+      emptyLookup,
+      "de",
+    );
+    expect(accepted.text).toBe("hat Z-12 aus einem Meeting angelegt");
+    expect(accepted.detail).toBe("Angebot senden");
+    expect(
+      describeHistory(
+        makeEvent({
+          op: "meeting.file",
+          entity: "meeting",
+          after: { title: "Notizen", sharedAt: "2026-12-08T10:00:00Z" },
+        }),
+        emptyLookup,
+        "de",
+      ).text,
+    ).toBe("hat ein Meeting mit dem Team geteilt");
+  });
+
+  it("describes events and field changes in English", () => {
+    expect(excerpt("\n\n  First line\nSecond", 96, "en")).toBe("“First line”");
+    const plan = makeEvent({
+      op: "todo.plan",
+      entity: "task",
+      before: { num: 12, title: "Review tax", plannedOn: null },
+      after: { num: 12, title: "Review tax", plannedOn: "2026-12-11" },
+    });
+    expect(describeHistory(plan, emptyLookup, "en").text).toBe(
+      "scheduled Z-12 for 11 December 2026",
+    );
+    expect(fieldChange(plan, emptyLookup, "en")).toEqual({
+      before: "No day",
+      after: "11 December 2026",
+      long: false,
+    });
+    expect(
+      describeHistory(
+        makeEvent({
+          op: "area.set",
+          entity: "workspace_area",
+          after: { area: "time", enabled: true },
+        }),
+        emptyLookup,
+        "en",
+      ).text,
+    ).toBe("turned on Time");
+  });
+});
+
+it("marks an automatic hostname release as unverified in history", () => {
+  const keys = {
+    names: ["fern/KEY"],
+    bundle: "fern",
+    to: "actor-1",
+    handle: "scout",
+    machine: "fern-box",
+    installation: false,
+    until: "2026-12-08T10:05:00.000Z",
+    action: null,
+    granted: [],
+    revoked: [],
+  };
+  expect(
+    describeHistory(
+      makeEvent({ op: "key.request", entity: "key_lease", keys }),
+      emptyLookup,
+      "en",
+    ).detail,
+  ).toContain("fern-box (agent-reported, unverified)");
 });
