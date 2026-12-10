@@ -46,6 +46,7 @@ import {
   inspectRunner,
   linuxServiceEnv,
   manageRunner,
+  runnerInstalled,
 } from "./runner-service.ts";
 import { codexDaemonRunning, localWakeExecutable } from "./session-wake.ts";
 
@@ -894,8 +895,8 @@ export async function reportHooks(
     | {
         id?: string;
         hooks?: Partial<Record<string, HookState>>;
-        version?: string;
         wakeCheck?: {
+          version?: string;
           machine?: string;
           runnerExpected?: boolean;
           daemon?: boolean;
@@ -920,14 +921,15 @@ export async function reportHooks(
     version: embeddedVersion,
     machine: hostname().slice(0, 120),
     runnerExpected:
-      ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile()),
+      (await runnerInstalled()) ||
+      (ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile())),
     ...(ledger.harnesses.includes("codex") && {
       daemon: await codexDaemonRunning(await localWakeExecutable("codex")),
     }),
   };
   if (
     !Object.keys(changed).length &&
-    connection.version === wakeCheck.version &&
+    connection.wakeCheck?.version === wakeCheck.version &&
     connection.wakeCheck?.machine === wakeCheck.machine &&
     connection.wakeCheck.runnerExpected === wakeCheck.runnerExpected &&
     connection.wakeCheck.daemon === wakeCheck.daemon

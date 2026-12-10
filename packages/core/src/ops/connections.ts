@@ -10,7 +10,6 @@ import {
   isNull,
   lt,
   or,
-  sql,
 } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -18,6 +17,7 @@ import {
   accessLabels,
   accessLevels,
   capabilityLimit,
+  harnessHooks,
   hookHarnesses,
   hookStates,
   levelOf,
@@ -494,7 +494,7 @@ async function connect<T>(
     expiresAt: expiry(ctx, days),
     wakeEnabled: earlier?.wakeEnabled ?? true,
     capabilities: earlier?.capabilities ?? [],
-    hooks: earlier?.hooks ?? {},
+    hooks: harnessHooks(earlier?.hooks ?? {}),
   });
   if (!replaces && earlier && earlier.agentId === agent.id) {
     await ctx.db
@@ -630,7 +630,7 @@ function view(
     access: levelOf(row.scopes),
     scopes: row.scopes,
     capabilities: row.capabilities,
-    hooks: row.hooks,
+    hooks: harnessHooks(row.hooks),
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
     expiresAt: row.expiresAt,
@@ -818,17 +818,8 @@ const update = defineOp({
       agentWakeEnabled === undefined
     )
       validation("Pass access, days, capabilities, workFrom or hooks.");
-    if (wakeCheck) {
-      if (!own) forbidden("Only this installation can report its wake status.");
-      const { version, ...probe } = wakeCheck;
-      await ctx.db
-        .update(s.oauthClient)
-        .set({
-          softwareVersion: version,
-          metadata: sql`coalesce(${s.oauthClient.metadata}, '{}'::jsonb) || jsonb_build_object('wake', ${JSON.stringify(probe)}::jsonb)`,
-        })
-        .where(eq(s.oauthClient.clientId, connection.clientId));
-    }
+    if (wakeCheck && !own)
+      forbidden("Only this installation can report its wake status.");
     if (workFrom || agentWakeEnabled !== undefined) {
       const [agent] = await ctx.db
         .select()
@@ -845,14 +836,17 @@ const update = defineOp({
       expiresAt: span === undefined ? undefined : expiry(ctx, span),
       capabilities: capabilities && [...new Set(capabilities)],
       wakeEnabled,
-      hooks: hooks && { ...connection.hooks, ...hooks },
+      hooks:
+        hooks || wakeCheck
+          ? { ...connection.hooks, ...hooks, ...(wakeCheck && { wakeCheck }) }
+          : undefined,
     });
     return {
       id,
       access: levelOf(updated.scopes),
       expiresAt: updated.expiresAt,
       capabilities: updated.capabilities,
-      hooks: updated.hooks,
+      hooks: harnessHooks(updated.hooks),
       wakeEnabled: updated.wakeEnabled,
       agentWakeEnabled,
       ...(workFrom ? { workFrom } : {}),

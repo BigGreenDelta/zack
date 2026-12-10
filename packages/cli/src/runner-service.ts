@@ -126,9 +126,13 @@ async function managerStatus(signal?: AbortSignal) {
   }
 }
 
+export async function runnerInstalled() {
+  return (await readJson(receiptPath()))?.installed === true;
+}
+
 export async function inspectRunner(signal?: AbortSignal) {
   const local: RunnerStatus | null = await readJson(serviceStatePath());
-  const installed = (await readJson(receiptPath()))?.installed === true;
+  const installed = await runnerInstalled();
   if (!installed && !local) return null;
   const manager = installed
     ? await managerStatus(signal).catch(

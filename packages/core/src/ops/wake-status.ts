@@ -12,11 +12,6 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       client: s.oauthClient.name,
       version: s.oauthClient.softwareVersion,
       hooks: s.agentConnection.hooks,
-      machine: sql<
-        string | null
-      >`${s.oauthClient.metadata}->'wake'->>'machine'`,
-      expected: sql<boolean>`coalesce(${s.oauthClient.metadata}->'wake'->>'runnerExpected'='true',false)`,
-      daemonStopped: sql<boolean>`${s.oauthClient.metadata}->'wake'->>'daemon'='false'`,
       enabled: sql<boolean>`${s.agentConnection.wakeEnabled} and ${s.actor.wakeEnabled}`,
     })
     .from(s.agentConnection)
@@ -51,7 +46,8 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
     : [];
   return new Map(
     rows.map((row) => {
-      const machine = row.machine ?? machineName(row.client, true);
+      const machine =
+        row.hooks.wakeCheck?.machine ?? machineName(row.client, true);
       const worker = workers.find(
         (w) =>
           w.agentId === row.agentId &&
@@ -61,17 +57,20 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       );
       const outdated =
         !!ctx.distributionVersion &&
-        row.version !== ctx.distributionVersion &&
+        (row.hooks.wakeCheck?.version ?? row.version) !==
+          ctx.distributionVersion &&
         worker?.version !== ctx.distributionVersion;
-      const runnerMissing = row.enabled && !worker && row.expected;
+      const runnerMissing =
+        row.enabled && !worker && row.hooks.wakeCheck?.runnerExpected;
       let reason = "active";
       if (!row.enabled) reason = "paused";
       else if (outdated) reason = "cli_outdated";
-      else if (!worker && !row.expected) reason = "listener";
+      else if (!worker && !row.hooks.wakeCheck?.runnerExpected)
+        reason = "listener";
       else if (Object.values(row.hooks).includes("review"))
         reason = "hooks_untrusted";
       else if (!worker) reason = "runner_stopped";
-      else if (row.daemonStopped && row.hooks.codex)
+      else if (row.hooks.wakeCheck?.daemon === false && row.hooks.codex)
         reason = "codex_daemon_stopped";
       return [row.id, { reason, outdated, runnerMissing }] as const;
     }),

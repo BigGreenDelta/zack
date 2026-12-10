@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { InstalledHooks, WakeCheck } from "../access.ts";
 import { levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
@@ -346,19 +347,10 @@ const me = defineOp({
                     await ctx.db
                       .select({
                         capabilities: s.agentConnection.capabilities,
-                        hooks: s.agentConnection.hooks,
-                        version: s.oauthClient.softwareVersion,
-                        wakeCheck: sql<{
-                          machine?: string;
-                          runnerExpected?: boolean;
-                          daemon?: boolean;
-                        } | null>`jsonb_strip_nulls(jsonb_build_object('machine',${s.oauthClient.metadata}->'wake'->>'machine','runnerExpected',${s.oauthClient.metadata}->'wake'->'runnerExpected'='true'::jsonb,'daemon',case ${s.oauthClient.metadata}->'wake'->'daemon' when 'true'::jsonb then true when 'false'::jsonb then false end))`,
+                        hooks: sql<InstalledHooks>`${s.agentConnection.hooks} - 'wakeCheck'`,
+                        wakeCheck: sql<WakeCheck | null>`${s.agentConnection.hooks}->'wakeCheck'`,
                       })
                       .from(s.agentConnection)
-                      .innerJoin(
-                        s.oauthClient,
-                        eq(s.oauthClient.clientId, s.agentConnection.clientId),
-                      )
                       .where(eq(s.agentConnection.id, ctx.connectionId))
                   )[0]
                 : undefined) ?? { capabilities: [], hooks: {} }),

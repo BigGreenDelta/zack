@@ -122,6 +122,22 @@ export const hookHarnesses = {
 export const hookStates = ["ready", "review", "unknown"] as const;
 export type HookState = (typeof hookStates)[number];
 
+export type WakeCheck = {
+  version: string;
+  machine: string;
+  runnerExpected: boolean;
+  daemon?: boolean;
+};
+export type InstalledHooks = Partial<
+  Record<keyof typeof hookHarnesses, HookState>
+>;
+export function harnessHooks({
+  wakeCheck: _probe,
+  ...hooks
+}: InstalledHooks & { wakeCheck?: WakeCheck }): InstalledHooks {
+  return hooks;
+}
+
 /**
  * The one access check for anything an agent does: operations and the file
  * upload endpoint. Read-only MCP and the connection's level both apply.
