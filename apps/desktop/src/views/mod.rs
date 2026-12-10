@@ -681,8 +681,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     overlays.extend(graph::editor(state, look));
     overlays.extend(idea_dialogs::overlays(state, look, cx.window_size()));
     overlays.extend(time::overlays(state, look));
-    let mut menu = context::view(state, cx.window_size());
-    overlays.extend(keys::overlays(state, look, &mut menu));
+    overlays.extend(keys::overlays(state, look));
     if state.shell.help {
         overlays.push(shell::help(state, look, cx.window_size()));
     }
@@ -697,6 +696,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     };
     let toasts = [Some(top_toasts), activity_toast(state), error]
         .into_iter().flatten();
+    let menu = context::view(state, cx.window_size(), !overlays.is_empty());
     if let Some(top) = overlays.pop() {
         root = root.children(overlays).child(top.children(toasts));
     } else {

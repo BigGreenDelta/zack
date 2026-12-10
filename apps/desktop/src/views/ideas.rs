@@ -381,26 +381,32 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     page.child(grid)
 }
 
+fn action_idea(state: &State, num: u32) -> Option<&crate::api::ideas::IdeaDetail> {
+    state.ideas.current_detail().map(|b| &b.detail).filter(|i| i.num == num).or_else(|| {
+        match &state.action_lookup.record {
+            Some(crate::api::Loaded::Ideas(crate::api::ideas::IdeasLoaded::Detail(b))) if b.detail.num == num => Some(&b.detail),
+            _ => None,
+        }
+    })
+}
+
 pub(super) fn idea_actions(num: u32, pipeline: bool) -> super::context::Actions {
     use super::context::{Actions, Item};
     Actions::new(move |state| {
-        let detail = state
-            .ideas
-            .current_detail()
-            .map(|b| &b.detail)
-            .filter(|i| i.num == num);
+        let detail = action_idea(state, num);
         let info = detail
-            .map(|i| (&i.title, &i.stage, i.votes.my_vote, i.archived_at.is_some()))
+            .map(|i| (&i.title, &i.stage, i.votes.my_vote, i.archived_at.is_some(), i.draft, i.project.is_some(), i.owner.as_deref()))
             .or_else(|| {
                 state
                     .ideas
                     .all_ideas()
                     .iter()
                     .chain(state.ideas.active_ideas())
+                    .chain(state.model.project.as_ref().into_iter().filter_map(|slug| state.ideas.project_ideas.get(slug)).flatten())
                     .find(|i| i.num == num)
-                    .map(|i| (&i.title, &i.stage, i.my_vote, i.archived_at.is_some()))
+                    .map(|i| (&i.title, &i.stage, i.my_vote, i.archived_at.is_some(), i.draft, i.project.is_some(), i.owner.as_deref()))
             });
-        let Some((title, stage, voted, archived)) = info else {
+        let Some((title, stage, voted, archived, draft, has_project, owner)) = info else {
             return vec![];
         };
         let mut items = vec![
@@ -441,6 +447,56 @@ pub(super) fn idea_actions(num: u32, pipeline: bool) -> super::context::Actions 
             messages::desktop_idea_detail_copy_link(),
             move |s, tx| s.copy_idea_link(num, tx),
         ));
+        let busy = state.pending.is_some();
+        let next_owner = super::idea_detail::next_human_owner(state, owner);
+        let owner_caption = format!("{} · {}", messages::desktop_ideas_assignee(),
+            next_owner.as_deref().unwrap_or(messages::desktop_idea_detail_no_owner()));
+        items.push(Item::new(owner_caption, move |s, tx| {
+            s.submit_idea("idea.update", serde_json::json!({ "id": num, "owner": next_owner }),
+                Some(messages::desktop_idea_detail_owner_changed().into()), false, IdeaAction::Generic, tx);
+        }).identified("idea-owner-cycle").disabled(busy));
+        let decided = matches!(stage.as_str(), "bauen" | "geparkt" | "verworfen");
+        if !decided {
+            for dest in ["funke", "auswahl", "validierung"] {
+                items.push(Item::new(stage_label(dest), move |s, tx| {
+                    s.submit_idea("idea.stage", serde_json::json!({ "id": num, "stage": dest }),
+                        Some(messages::desktop_idea_detail_display_stage(stage_label(dest))), true, IdeaAction::Generic, tx);
+                }).disabled(busy));
+            }
+        }
+        let decision = |caption: &str, choice: &'static str, focus: &'static str| {
+            let title = title.clone();
+            Item::new(caption, move |s, tx| {
+                s.ideas.decide_more = false;
+                s.ideas.decision = Some(DecisionDraft::new(num, title.clone(), choice));
+                tx.focus_when_shown(focus, true);
+            }).disabled(busy)
+        };
+        if decided {
+            if stage == "bauen" && !has_project {
+                items.push(decision(messages::desktop_idea_detail_create_project(), "bauen", "dec-project-name"));
+            }
+            items.push(Item::new(messages::desktop_idea_detail_reopen(), move |s, tx| {
+                s.submit_idea("idea.reopen", serde_json::json!({ "id": num }),
+                    Some(messages::desktop_idea_detail_idea_reopened_short(num)), true, IdeaAction::Generic, tx);
+            }).disabled(busy));
+        } else {
+            items.push(decision(messages::desktop_idea_detail_start_as_project(), "bauen", "decision-learning"));
+            items.push(decision(messages::desktop_idea_detail_park(), "geparkt", "decision-learning"));
+        }
+        if draft {
+            items.push(Item::new(messages::desktop_idea_detail_approve(), move |s, tx| {
+                s.submit_idea("idea.approve", serde_json::json!({ "id": num }),
+                    Some(messages::desktop_idea_detail_accepted_idea().into()), true, IdeaAction::Generic, tx);
+            }).disabled(busy));
+            items.push(Item::new(messages::desktop_idea_detail_discard(), move |s, tx| {
+                s.submit_idea("idea.reject", serde_json::json!({ "id": num }),
+                    Some(messages::desktop_idea_detail_idea_suggestion_rejected().into()), true, IdeaAction::Generic, tx);
+            }).identified("reject-draft").disabled(busy).danger());
+        }
+        if !decided {
+            items.push(decision(messages::desktop_idea_detail_discard_action(), "verworfen", "decision-learning").danger());
+        }
         if !archived && state.pending.is_none() {
             let title = title.clone();
             items.push(
@@ -451,7 +507,7 @@ pub(super) fn idea_actions(num: u32, pipeline: bool) -> super::context::Actions 
             );
         }
         items
-    })
+    }).resolve_missing(crate::api::Page::Ideas(crate::api::ideas::IdeasPage::Detail(num)))
 }
 
 pub(super) fn vote_title(voted: bool) -> &'static str {
@@ -462,7 +518,7 @@ fn idea_menu(element: El, num: u32, pipeline: bool) -> El {
     idea_actions(num, pipeline).menu(element)
 }
 
-trait IdeaButton {
+pub(super) trait IdeaButton {
     fn idea_button(self, num: u32) -> El;
 }
 impl IdeaButton for El {
@@ -1505,11 +1561,7 @@ pub(super) fn experiment_actions(id: &str, num: u32) -> super::context::Actions 
     use super::context::{Actions, Item};
     let id = id.to_owned();
     Actions::new(move |s| {
-        let detail = s
-            .ideas
-            .current_detail()
-            .map(|b| &b.detail)
-            .filter(|i| i.num == num);
+        let detail = action_idea(s, num);
         let detail_exp = detail.and_then(|i| i.experiments.iter().find(|e| e.id == id));
         let info = if let Some(e) = detail_exp {
             Some((
@@ -1579,7 +1631,7 @@ pub(super) fn experiment_actions(id: &str, num: u32) -> super::context::Actions 
             }));
         }
         items
-    })
+    }).resolve_missing(crate::api::Page::Ideas(crate::api::ideas::IdeasPage::Detail(num)))
 }
 
 fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
@@ -2101,14 +2153,14 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
     commands.menu(card.focusable(true))
 }
 
-fn playbook_actions(slug: &str) -> super::context::Actions {
+pub(super) fn playbook_actions(slug: &str) -> super::context::Actions {
     let slug = slug.to_owned();
     super::context::Actions::new(move |s| {
         let Some(pb) = s.ideas.playbooks().iter().find(|p| p.slug == slug) else {
             return vec![];
         };
         let (copy, edit) = (pb.clone(), pb.clone());
-        vec![
+        let mut items = vec![
             super::context::Item::new(messages::desktop_ideas_copy(), move |s, tx| {
                 s.ideas.playbook_actions = None;
                 s.copy_playbook(&copy, tx);
@@ -2118,7 +2170,29 @@ fn playbook_actions(slug: &str) -> super::context::Actions {
                 s.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&edit), s.workspace_language()));
                 tx.focus_when_shown("pb-name", true);
             }),
-        ]
+        ];
+        if !pb.built_in {
+            let item = pb.clone();
+            items.push(
+                super::context::Item::new(messages::desktop_idea_dialogs_archive(), move |s, tx| {
+                    if s.ideas
+                        .playbook_dialog
+                        .as_ref()
+                        .and_then(|d| d.editing_slug.as_ref())
+                        == Some(&item.slug)
+                    {
+                        s.archive_playbook(tx);
+                    } else {
+                        s.ideas.playbook_dialog =
+                            Some(PlaybookDraft::from_item(Some(&item), s.workspace_language()));
+                        tx.focus_when_shown("pb-archive", true);
+                    }
+                })
+                .disabled(s.pending.is_some())
+                .danger(),
+            );
+        }
+        items
     })
 }
 

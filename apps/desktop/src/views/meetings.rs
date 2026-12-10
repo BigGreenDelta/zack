@@ -936,9 +936,13 @@ fn recent_row(state: &State, meeting: &Row) -> El {
 }
 
 fn meeting_actions(id: &str) -> super::context::Actions {
+    let lookup = Page::Meetings(MeetingsPage::One(id.to_owned()));
     let id = id.to_owned();
     super::context::Actions::new(move |state| {
-        let (orphan, yours, shared, asking) = if let Some(m) = state.meetings.meeting().filter(|m| m.id == id)
+        let (orphan, yours, shared, asking) = if let Some(m) = state.meetings.meeting().filter(|m| m.id == id).or_else(|| match &state.action_lookup.record {
+            Some(crate::api::Loaded::Meetings(MeetingsData::One(m))) if m.id == id => Some(m.as_ref()),
+            _ => None,
+        })
         {
             (false, m.yours, m.shared, m.state == "asking")
         } else if let Some(r) = state
@@ -949,6 +953,8 @@ fn meeting_actions(id: &str) -> super::context::Actions {
             .and_then(|rows| rows.iter().find(|r| r.id == id))
         {
             (r.orphan, r.yours, r.shared, r.state.as_deref() == Some("asking"))
+        } else if state.meetings.meeting().and_then(|m| m.follow_ups.as_ref()).is_some_and(|f| f.meeting.id == id) {
+            (false, false, false, false)
         } else {
             return vec![];
         };
@@ -1019,7 +1025,7 @@ fn meeting_actions(id: &str) -> super::context::Actions {
             );
         }
         items
-    })
+    }).resolve_missing(lookup)
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {
@@ -1107,10 +1113,10 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         body = body.child(section("meeting-mentioned", messages::desktop_meetings_already_exists(), Some(messages::desktop_meetings_accepted_notes()), tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if let Some(follow) = meeting.follow_ups.as_ref().filter(|f| !f.tasks.is_empty()) {
-        let earlier = follow.meeting.id.clone();
-        let mut list = col().w_full()
-            .child(row().px(4.0).pb(4.0).child(ghost("meeting-earlier", &format!("{}, {}", follow.meeting.title, when(&follow.meeting.started_at)), Some(&icons::CHEVRON),
-                move |s, tx| s.open_meeting(&earlier, tx))));
+        let actions = meeting_actions(&follow.meeting.id);
+        let earlier = actions.named_button(state, "meeting-earlier", messages::capture_open(),
+            &format!("{}, {}", follow.meeting.title, when(&follow.meeting.started_at)), Some(&icons::CHEVRON));
+        let mut list = col().w_full().child(row().px(4.0).pb(4.0).child(actions.menu(earlier)));
         for task in &follow.tasks {
             list = list.child(task_row(&meeting.id, task, true));
         }

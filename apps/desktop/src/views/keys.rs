@@ -1150,7 +1150,7 @@ fn key_actions(bundle: &Bundle, key: &keys::KeyRow) -> super::context::Actions {
 // Sheets and the add dialog
 // ---------------------------------------------------------------------------
 
-pub fn overlays(state: &State, look: Look, menu: &mut Option<El>) -> Vec<El> {
+pub fn overlays(state: &State, look: Look) -> Vec<El> {
     let mut out = Vec::new();
     if state.model.screen != Screen::Keys {
         return out;
@@ -1159,12 +1159,12 @@ pub fn overlays(state: &State, look: Look, menu: &mut Option<El>) -> Vec<El> {
     match &state.keys.open {
         Some(Open::Key { bundle, name }) => {
             if let Some((b, key)) = state.keys.bundle(bundle).and_then(|b| b.keys.iter().find(|k| &k.name == name).map(|k| (b, k))) {
-                out.push(super::time::modal_shell_with_menu("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me), menu.take()));
+                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me)));
             }
         }
         Some(Open::Bundle(bundle)) => {
             if let Some(b) = state.keys.bundle(bundle) {
-                out.push(super::time::modal_shell_with_menu("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me), menu.take()));
+                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me)));
             }
         }
         None => {}

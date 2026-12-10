@@ -151,7 +151,7 @@ fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
                     s.show_project(slug, tx);
                 }
             } else if let Some(aid) = id.strip_prefix("asset:") {
-                s.open_asset_detail(aid.into(), tx);
+                asset_actions(aid, None, false).handler(messages::capture_open())(s, tx);
             }
         })
         .child(label(&node.title, STRONG, strom()).wrap())

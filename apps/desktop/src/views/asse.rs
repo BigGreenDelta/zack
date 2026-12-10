@@ -722,9 +722,9 @@ impl State {
             return false;
         }
         let target = match control {
-            AssetControl::Edit => {
+            AssetControl::Edit | AssetControl::Archive => {
                 self.fill_asset_edit(&asset.clone());
-                "asse-edit-title"
+                if matches!(control, AssetControl::Archive) { "asse-edit-archive" } else { "asse-edit-title" }
             }
             AssetControl::Metric if asset.kind == "produkt" => {
                 self.new_asset_metric(tx);
@@ -1324,11 +1324,13 @@ impl AssetOpen for El {
 
 #[derive(Clone, Copy)]
 enum AssetControl {
+    Archive,
     Edit,
     Metric,
 }
 
 pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) -> super::context::Actions {
+    let lookup = Page::Asse(AssePage::Detail(id.to_owned()));
     let id = id.to_owned();
     let open = {
         let (id, project) = (id.clone(), project.clone());
@@ -1344,7 +1346,11 @@ pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) ->
             .detail
             .as_ref()
             .and_then(|r| r.as_ref().ok())
-            .filter(|d| d.id == id);
+            .filter(|d| d.id == id)
+            .or_else(|| match &s.action_lookup.record {
+                Some(Loaded::Asse(AsseLoaded::Detail(d))) if d.id == id => Some(d),
+                _ => None,
+            });
         let overview = s.asse.overview.as_ref().and_then(|r| r.as_ref().ok());
         let exists = detail.is_some()
             || overview.is_some_and(|o| {
@@ -1386,8 +1392,29 @@ pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) ->
             messages::desktop_asse_record_win_short(),
             move |s, tx| s.open_win_capture(None, Some(win.clone()), tx),
         ));
+        let archive = id.clone();
+        items.push(
+            super::context::Item::new(messages::desktop_asse_archive(), move |s, tx| {
+                if let Some(form) = s.asse.editing.as_ref().filter(|f| f.id == archive) {
+                    s.submit_asse(
+                        AsseEdit::ArchiveAsset(archive.clone()),
+                        Action::AssetArchived {
+                            kind: form.kind.clone(),
+                            id: archive.clone(),
+                            form: form.rev(),
+                        },
+                        tx,
+                    );
+                } else {
+                    s.show_asset_control(&archive, AssetControl::Archive, tx);
+                }
+            })
+            .disabled(s.pending.is_some())
+            .danger(),
+        );
         items
     })
+    .resolve_missing(lookup)
 }
 
 pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {
@@ -2461,17 +2488,12 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
     if let Some((val, eff)) = state.asse.matrix_cell {
         let mut chosen = row().w_full().gap(6.0).flex_wrap();
         for asset in assets.iter().filter(|a| a.value == val && a.effort == eff) {
-            let id = asset.id.clone();
+            let actions = asset_actions(&asset.id, None, false);
             let auto = asset.status.as_deref() == Some("automatisiert");
-            chosen = chosen.child(
-                ghost(
-                    &format!("asse-matrix-pick-{}", asset.id),
-                    &asset.title,
-                    None,
-                    move |s, tx| s.open_asset_detail(id.clone(), tx),
-                )
-                .children(auto.then(|| bead(strom(), 7.0))),
-            );
+            let button = actions.named_button(state, &format!("asse-matrix-pick-{}", asset.id),
+                messages::capture_open(), &asset.title, None)
+                .children(auto.then(|| bead(strom(), 7.0)));
+            chosen = chosen.child(actions.menu(button));
         }
         frame = frame.child(chosen);
     }
@@ -2965,7 +2987,7 @@ mod tests {
             assert!(state.apply_asset_control(&mut tx));
             match control {
                 AssetControl::Metric => assert!(state.asse.metric_form.is_some()),
-                AssetControl::Edit => assert!(state.asse.editing.is_some()),
+                AssetControl::Edit | AssetControl::Archive => assert!(state.asse.editing.is_some()),
             }
             state.close_asset_detail(&mut tx);
         }

@@ -954,8 +954,7 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
         col_form = col_form.child(label(err, META, glut()).wrap().role("status"));
     }
 
-    let archive_id = form.id.clone();
-    let archive_kind = form.kind.clone();
+    let actions = asset_actions(&form.id, None, form.kind == "produkt");
     col_form.child(
         row()
             .w_full()
@@ -974,21 +973,8 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .radius(999.0)
                     .hover_fill(glut().alpha(0.14))
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                    .disabled(state.pending.is_some())
-                    .on_press_tx(move |s: &mut State, tx| {
-                        let Some(form) = s.asse.editing.as_ref().map(AssetEditForm::rev) else {
-                            return;
-                        };
-                        s.submit_asse(
-                            AsseEdit::ArchiveAsset(archive_id.clone()),
-                            Action::AssetArchived {
-                                kind: archive_kind.clone(),
-                                id: archive_id.clone(),
-                                form,
-                            },
-                            tx,
-                        );
-                    })
+                    .disabled(!actions.available(state, messages::desktop_asse_archive()))
+                    .on_press_tx(actions.handler(messages::desktop_asse_archive()))
                     .child(label(messages::desktop_asse_archive(), META_STRONG, glut())),
             )
             .child(el().grow(1.0))

@@ -55,30 +55,74 @@ impl Item {
     }
 }
 
-/// Build the available actions again on activation. A refresh may have removed the
-/// object, changed permissions, or started a write since the buttons/menu were drawn.
+#[derive(Default)]
+pub(crate) struct Lookup {
+    pending: Option<(crate::DraftId, Actions, String)>,
+    pub(super) record: Option<crate::api::Loaded>,
+}
+
+pub(crate) fn resolved(state: &mut State, token: crate::DraftId, result: crate::api::Result<crate::api::Loaded>, tx: &mut Tx) {
+    let Some((_, actions, id)) = state.action_lookup.pending.take_if(|(current, _, _)| *current == token) else {
+        return;
+    };
+    match result {
+        Ok(record) => {
+            state.action_lookup.record = Some(record);
+            actions.run(state, &id, tx, false);
+            state.action_lookup.record = None;
+        }
+        Err(error) => state.error = Some(error.one_line()),
+    }
+}
+
+/// Recheck existence and permissions when an action is activated. Filtered lists
+/// can fetch the object by id and resume the same action on the fresh record.
 #[derive(Clone)]
-pub(super) struct Actions(Rc<dyn Fn(&State) -> Vec<Item>>);
+pub(super) struct Actions {
+    build: Rc<dyn Fn(&State) -> Vec<Item>>,
+    resolve: Option<crate::api::Page>,
+}
 
 impl Actions {
     pub fn new(build: impl Fn(&State) -> Vec<Item> + 'static) -> Self {
-        Self(Rc::new(build))
+        Self { build: Rc::new(build), resolve: None }
+    }
+
+    pub fn resolve_missing(mut self, page: crate::api::Page) -> Self {
+        self.resolve = Some(page);
+        self
+    }
+
+    fn run(&self, state: &mut State, id: &str, tx: &mut Tx, allow_lookup: bool) {
+        let items = (self.build)(state);
+        if items.is_empty() && allow_lookup && let Some(page) = &self.resolve {
+            let token = crate::DraftId::default();
+            state.action_lookup.pending = Some((token, self.clone(), id.to_owned()));
+            if let Some(mock) = &mut state.mock {
+                use crate::api::Api;
+                let result = mock.load(page);
+                resolved(state, token, result, tx);
+            } else if let Some(worker) = &state.worker {
+                worker.send(crate::live::Request::Resolve(token, page.clone()));
+            }
+        } else if let Some(item) = items.into_iter().find(|item| !item.disabled && item.key() == id) {
+            (item.run)(state, tx);
+        }
     }
 
     pub fn handler(&self, id: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
         let actions = self.clone();
         let id = id.into();
         move |s, tx| {
-            if let Some(item) = (actions.0)(s).into_iter().find(|item| !item.disabled && item.key() == id) {
-                (item.run)(s, tx);
-            }
+            s.action_lookup.pending = None;
+            actions.run(s, &id, tx, true);
         }
     }
 
     pub fn menu(&self, element: El) -> El {
         let actions = self.clone();
         with_menu(element, move |s| {
-            (actions.0)(s)
+            (actions.build)(s)
                 .into_iter()
                 .filter(|item| !item.disabled)
                 .map(|mut item| {
@@ -90,11 +134,11 @@ impl Actions {
     }
 
     pub fn available(&self, state: &State, id: &str) -> bool {
-        (self.0)(state).iter().any(|i| !i.disabled && i.key() == id)
+        (self.build)(state).iter().any(|i| !i.disabled && i.key() == id)
     }
 
     pub fn buttons(&self, state: &State) -> Vec<El> {
-        (self.0)(state).into_iter().map(|item| {
+        (self.build)(state).into_iter().map(|item| {
             ghost(item.key(), &item.title, None, self.handler(item.key())).disabled(item.disabled)
         }).collect()
     }
@@ -118,6 +162,7 @@ impl Actions {
 pub struct Context {
     items: Vec<Item>,
     position: PointerPress,
+    anchor: Option<String>,
     previous_focus: Option<String>,
     selected: usize,
     typed: String,
@@ -125,8 +170,19 @@ pub struct Context {
 }
 
 pub(super) fn with_menu(element: El, items: impl Fn(&State) -> Vec<Item> + 'static) -> El {
+    let anchor = element.key_ref().map(str::to_owned);
     element.on_secondary_press_local(move |state: &mut State, press, tx| {
-        show(state, press.window(), items(state), tx);
+        let items = items(state);
+        let position = press.window();
+        if let Some(key) = &anchor {
+            show(state, position, items, Some(key.clone()), tx);
+        } else {
+            // Unkeyed rows can still inherit the modal scope of their keyed content.
+            tx.elements_at(position.x, position.y, move |s: &mut State, hits, tx| {
+                let key = hits.iter().find_map(|hit| hit.key()).map(str::to_owned);
+                show(s, position, items, key, tx);
+            });
+        }
     })
 }
 
@@ -156,13 +212,14 @@ pub(super) fn with_checked_menu(
     })
 }
 
-pub(super) fn show(state: &mut State, position: PointerPress, items: Vec<Item>, tx: &mut Tx) {
+fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: Option<String>, tx: &mut Tx) {
     if items.is_empty() {
         return;
     }
     state.context = Some(Context {
         items,
         position,
+        anchor,
         previous_focus: tx.focused().map(str::to_owned),
         selected: 0,
         typed: String::new(),
@@ -245,7 +302,7 @@ pub fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
+pub(super) fn view(state: &State, (width, height): (f32, f32), overlay_open: bool) -> Option<El> {
     let menu = state.context.as_ref()?;
     let width_menu = 240.0_f32.min((width - 16.0).max(0.0));
     let height_menu = (menu.items.len() as f32 * 33.0 + 14.0).min((height - 16.0).max(0.0));
@@ -307,8 +364,12 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
                         .map(|hint| label(hint, META, text_3())),
                 )
         }));
+    let mut layer = el().key("context-layer");
+    if overlay_open && let Some(anchor) = &menu.anchor {
+        layer = layer.anchored_backdrop(anchor);
+    }
     Some(
-        el().key("context-layer")
+        layer
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .child(
                 el().key("context-outside")
@@ -490,7 +551,7 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     let first = state.card_options(state.card().unwrap())[0].label.clone();
     let later = items.iter().position(|item| item.title == first).unwrap();
     let mut tx = Tx::default();
-    show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, &mut tx);
+    show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, None, &mut tx);
     let position = state
         .model
         .data
@@ -552,8 +613,35 @@ fn keyboard_menu_respects_meeting_permissions_and_restores_focus() {
 fn collection_sheet_menu_accepts_keyboard_focus() {
     let mut rt = scene_runtime(super::keys::scenes::bundle);
     press_focused(&mut rt, "key-sheet-row-LANTERN_REGION", Key::ContextMenu);
-    assert!(rt.state.context.is_some());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("context-0") && !e.inert));
     rt.update(|_, tx| assert_eq!(tx.focused(), Some("context-0")));
+    rt.click("context-0");
+    assert!(rt.find("key-open-bundle").is_some());
+}
+
+#[test]
+fn project_row_and_context_menu_render_the_same_commands() {
+    let mut rt = scene_runtime(|s| s.show(crate::state::Screen::Projects, &mut Tx::default()));
+    rt.click("project-menu-farnquadrat");
+    let row: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("/project-row-commands/") && e.role == "button")
+        .filter_map(|e| e.label)
+        .collect();
+    press_focused(&mut rt, "project-open-farnquadrat", Key::ContextMenu);
+    let menu: Vec<_> = rt
+        .state
+        .context
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.title.clone())
+        .collect();
+    assert!(row.iter().any(|label| label == messages::desktop_projects_edit()));
+    assert!(row.iter().any(|label| label == messages::web_projects_move()));
+    assert_eq!(row, menu);
 }
 
 #[test]

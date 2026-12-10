@@ -261,7 +261,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             continue;
         }
         let history_open = state.asse.expanded_runs.contains(&routine.id);
-        let commands = routine_actions(routine, false);
+        let commands = routine_actions(&routine.id, false);
         let mut actions = row().w_full().gap(6.0).pt(6.0).flex_wrap();
         for (key, title, icon) in [
             ("run", messages::desktop_asse_run_now(), Some(&icons::PLAY)),
@@ -393,13 +393,16 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
         card = card.child(run_list(slice));
     }
 
-    routine_actions(routine, compact).menu(card.children(extra).focusable(true))
+    routine_actions(&routine.id, compact).menu(card.children(extra).focusable(true))
 }
 
-fn routine_actions(routine: &Routine, compact: bool) -> super::context::Actions {
-    let id = routine.id.clone();
+fn routine_actions(id: &str, compact: bool) -> super::context::Actions {
+    let id = id.to_owned();
     super::context::Actions::new(move |state| {
-        let Some(routine) = routine_by_id(state, &id, compact) else {
+        let Some(routine) = routine_by_id(state, &id, compact).or_else(|| match &state.action_lookup.record {
+            Some(crate::api::Loaded::Asse(crate::api::asse::AsseLoaded::Routines(list))) => list.iter().find(|r| r.id == id),
+            _ => None,
+        }) else {
             return vec![];
         };
         let paused = routine.paused_at.is_some();
@@ -448,8 +451,18 @@ fn routine_actions(routine: &Routine, compact: bool) -> super::context::Actions 
                 },
             ));
         }
+        let remove = routine.clone();
+        items.push(super::context::Item::new(messages::desktop_asse_remove(), move |s,tx| {
+            if let Some(form) = s.asse.routine_form.as_ref().filter(|f| f.id.as_ref() == Some(&remove.id)) {
+                s.submit_asse(AsseEdit::RemoveRoutine(remove.id.clone()), Action::RoutineRemoved { form: form.rev() }, tx);
+            } else {
+                if compact { s.show_heute_routines(tx); }
+                s.open_routine_form(Some(&remove), s.asse.detail_id.clone(), tx);
+                tx.focus_when_shown("asse-routine-remove", true);
+            }
+        }).disabled(state.pending.is_some()).danger());
         items
-    })
+    }).resolve_missing(crate::api::Page::Asse(AssePage::Routines(None)))
 }
 
 fn routine_by_id<'a>(s: &'a State, id: &str, compact: bool) -> Option<&'a Routine> {
@@ -757,17 +770,8 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                 .center_y()
                 .radius(999.0)
                 .hover_fill(glut().alpha(0.14))
-                .disabled(state.pending.is_some())
-                .on_press_tx(move |s: &mut State, tx| {
-                    let Some(form) = s.asse.routine_form.as_ref().map(RoutineForm::rev) else {
-                        return;
-                    };
-                    s.submit_asse(
-                        AsseEdit::RemoveRoutine(id.clone()),
-                        Action::RoutineRemoved { form },
-                        tx,
-                    );
-                })
+                .disabled(!routine_actions(&id,false).available(state, messages::desktop_asse_remove()))
+                .on_press_tx(routine_actions(&id,false).handler(messages::desktop_asse_remove()))
                 .child(label(messages::desktop_asse_remove(), META_STRONG, glut())),
         );
     }
