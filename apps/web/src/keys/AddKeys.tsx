@@ -173,12 +173,11 @@ function Form({
     "add-keys",
     busy ? null : { take: ([dropped]) => void takeFile(dropped) },
   );
-  const taken = useRef<File | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each dropped file is read once
+  // A file dropped on the page opens the dialog with it; if the effect runs
+  // again (a new file, development's double run), only the last read counts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read when the file changes
   useEffect(() => {
-    if (!file || taken.current === file) return;
-    taken.current = file;
-    void takeFile(file);
+    if (file) void takeFile(file);
   }, [file]);
 
   const bundleName = async () => {
