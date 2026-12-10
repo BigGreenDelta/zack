@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
+import { waitingCount } from "../src/inbox-cards.ts";
 import { callOp, type OpContext, schema } from "../src/index.ts";
+import { countWaitingInbox } from "../src/ops/collaboration.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -571,4 +573,74 @@ it("tells each reader of an open hand-over whether it asks them", async () => {
   expect(await asks(sourceOwner)).toBe(false);
   expect(await asks(sender)).toBe(false);
   expect(stored?.reviewerId ?? stored?.ownerId).toBe(owner.id);
+});
+
+it("asks the sending owner about a tagged hand-over only once nobody claimed it", async () => {
+  const { sourceOwner, sender } = await fixture();
+  const row = await callOp(ctx(sender, 0), "request.handoff", {
+    capability: `none-${randomUUID().slice(0, 8)}`,
+    form: "text",
+    need: "Prüfung übernehmen",
+    why: "Prüfung fehlt",
+    done: "Beleg abgelegt",
+    deadline: new Date(midnight + 3600000).toISOString(),
+  });
+  expect(row.targetId).toBeNull();
+  const seen = async (seconds: number) => {
+    const at = ctx(sourceOwner, seconds);
+    const listed = await callOp(at, "request.list", { id: row.id });
+    const inbox = await callOp(at, "inbox.list", { includeAllKinds: true });
+    // The SQL that picks waiting rows (the badge) agrees with the role.
+    expect(await countWaitingInbox(at)).toBe(waitingCount(inbox));
+    const roles = inbox
+      .filter((item) => item.requestId === row.id)
+      .map((item) => item.role);
+    return { asksYou: listed.requests[0]?.asksYou, roles };
+  };
+  // Offered to agents by its tag: nobody told the owner, nothing to answer.
+  expect(await seen(1)).toEqual({ asksYou: false, roles: [] });
+  // A row of it the owner holds anyway (an older notice) is only a note,
+  // in the role and in the SQL that picks waiting rows.
+  await database.db
+    .insert(schema.inboxItem)
+    .values({ actorId: sourceOwner.id, kind: "request", requestId: row.id });
+  expect(await seen(2)).toEqual({ asksYou: false, roles: ["record"] });
+  await callOp(ctx(sourceOwner, 700), "sweep", {});
+  // No agent took it: the owner was told and is asked now.
+  const after = await seen(701);
+  expect(after.asksYou).toBe(true);
+  expect(after.roles.length).toBeGreaterThan(0);
+  expect(new Set(after.roles)).toEqual(new Set(["blocker"]));
+});
+
+it("keeps a lost-run recovery past its deadline a record", async () => {
+  const { owner, child, launch } = await fixture();
+  const turn = await launch();
+  await callOp(ctx(owner, 42), "sweep", {});
+  const card = (
+    await callOp(ctx(owner, 42), "request.list", { task: child })
+  ).requests.find((r) => r.recoveryRunId === turn.id);
+  if (!card) throw Error("missing recovery");
+  const role = async (seconds: number) => {
+    const at = ctx(owner, seconds);
+    const inbox = await callOp(at, "inbox.list", { includeAllKinds: true });
+    const listed = await callOp(at, "request.list", { id: card.id });
+    expect(await countWaitingInbox(at)).toBe(waitingCount(inbox));
+    return {
+      asksYou: listed.requests[0]?.asksYou,
+      roles: inbox
+        .filter((item) => item.requestId === card.id)
+        .map((item) => item.role),
+    };
+  };
+  expect(await role(43)).toEqual({ asksYou: true, roles: ["blocker"] });
+  // request.answer takes no reply to it any more: nothing waits on the owner.
+  const late = 8 * 86400;
+  expect(await role(late)).toEqual({ asksYou: false, roles: ["record"] });
+  await expect(
+    callOp(ctx(owner, late), "request.answer", {
+      id: card.id,
+      reply: card.question.recommended,
+    }),
+  ).rejects.toThrow(/closed or invalid/);
 });

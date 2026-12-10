@@ -12,6 +12,7 @@ import {
   compareCards,
   digestLineWaits,
   groupBursts,
+  inboxCardFields,
   inboxCardKey,
   inboxCards,
   inboxRowRole,
@@ -287,20 +288,13 @@ export type InboxListing = {
 };
 
 /**
- * The person's Inbox rows, each stamped with its card and that card's role
- * (inbox-cards.ts). inbox.list, the push badge and Slack's digest all read
- * this, so they count the same cards as the web pile.
- *
- * Waiting rows (blockers) are always selected first and never truncated by
- * non-waiting rows; burst bundling happens before `limit` counts cards; and
- * overflow is retrievable via `cursor` (the last returned row's `card` key)
- * whenever the last row carries `hasMore: true`.
+ * The reads of one person's Inbox: the waiting cards, a bounded set of
+ * record cards, and the rest of the rows of the cards a page shows.
  */
-export async function listInbox(
+async function inboxReader(
   ctx: Pick<OpContext, "db" | "actor" | "now">,
-  { cleared, includeAllKinds, limit, cursor }: InboxListing = {},
+  { cleared, includeAllKinds }: InboxListing,
 ) {
-  const cardLimit = limit ?? 200;
   const nowIso = ctx.now.toISOString();
   const viewerId = ctx.actor.id;
   const taskRecord = recordSql(s.task, creator, assignee);
@@ -343,7 +337,8 @@ export async function listInbox(
       when ${s.request.clarify} is not null then true
       when ${s.request.handoff} is not null and ${s.request.targetId} is not null and not ${requestTookOver}
         then not (${requestExpired} or ${s.request.decision} is not null)
-      when ${requestTookOver} and ${requestExpired} then false
+      when ${requestExpired} and (${requestTookOver} or coalesce(${s.request.handoff}->>'slot', '') <> '' or ${s.request.recoveryRunId} is not null) then false
+      when coalesce(${s.request.handoff}->>'capability', '') <> '' and ${s.request.targetId} is null and ${s.request.handoff}->>'ownerNotifiedAt' is null then false
       when coalesce((${s.request.question}->>'multiple')::boolean, false) then true
       when ${s.request.prompt} is not null and (coalesce((${s.request.prompt}->>'interactive')::boolean, false) = false or ${requestExpired}) then false
       else true
@@ -380,8 +375,11 @@ export async function listInbox(
     includeAllKinds ? undefined : inArray(s.inboxItem.kind, defaultInboxKinds),
     cleared ? undefined : isNull(s.inboxItem.clearedAt),
   );
-  const queryRows = (roleFilter: ReturnType<typeof sql<boolean>>) =>
-    ctx.db
+  const queryRows = (
+    roleFilter: ReturnType<typeof sql<boolean>>,
+    limit?: number,
+  ) => {
+    const rows = ctx.db
       .select({
         id: s.inboxItem.id,
         kind: s.inboxItem.kind,
@@ -480,6 +478,7 @@ export async function listInbox(
         requestClarify: s.request.clarify,
         requestPrompt: s.request.prompt,
         requestHandoff: s.request.handoff,
+        requestRecoveryRunId: s.request.recoveryRunId,
       })
       .from(s.inboxItem)
       .leftJoin(s.request, eq(s.request.id, s.inboxItem.requestId))
@@ -527,6 +526,8 @@ export async function listInbox(
         desc(s.inboxItem.createdAt),
         desc(s.inboxItem.id),
       );
+    return limit === undefined ? rows : rows.limit(limit);
+  };
   type RawRow = Awaited<ReturnType<typeof queryRows>>[number];
   const viewerLanguage = await languageOfActor(ctx.db, viewerId);
   const stampRows = (rawRows: RawRow[]) =>
@@ -552,6 +553,7 @@ export async function listInbox(
           requestClarify,
           requestPrompt,
           requestHandoff,
+          requestRecoveryRunId,
           ...row
         } = raw;
         const request =
@@ -572,6 +574,7 @@ export async function listInbox(
                 clarify: requestClarify,
                 prompt: requestPrompt,
                 handoff: requestHandoff,
+                recoveryRunId: requestRecoveryRunId,
               }
             : undefined;
         return {
@@ -610,12 +613,81 @@ export async function listInbox(
       }),
     );
 
-  // 1. All waiting rows first, bundled into cards before `limit` counts, in
-  // the one order of the pile (`compareCards`, as the apps draw it), so the
-  // earliest deadline is never the card past the limit.
-  const waitingCardsList = inboxCards(
-    stampRows(await queryRows(waitingSql)),
-  ).toSorted((a, b) => compareCards(cardOrder(a), cardOrder(b)));
+  /**
+   * The waiting cards, read from the waiting rows alone (the SQL above), in
+   * the one order of the pile (`compareCards`, as the apps draw it), so the
+   * earliest deadline is never the card past a limit.
+   */
+  const waitingCards = async () =>
+    inboxCards(stampRows(await queryRows(waitingSql))).toSorted((a, b) =>
+      compareCards(cardOrder(a), cardOrder(b)),
+    );
+  type Card = Awaited<ReturnType<typeof waitingCards>>[number];
+  /**
+   * The record cards of the first `inboxRecordRows` record rows in the
+   * listing's order. A record row of a waiting card is that card's, not one
+   * of these: `complete` adds it when the card is shown.
+   */
+  const recordCards = async (waiting: readonly Card[]) => {
+    const keys = new Set(waiting.map((card) => card.key));
+    return inboxCards(
+      stampRows(await queryRows(sql`not (${waitingSql})`, inboxRecordRows)),
+    ).filter((card) => !keys.has(card.key));
+  };
+  /**
+   * Gives each card every visible row of it: one card's rows need not be
+   * adjacent in the row order, nor inside the bounded record read, nor among
+   * the waiting rows. Reads the record rows that share a field a card key is
+   * made of (`inboxCardFields`) and keeps those whose key is a card's.
+   */
+  const complete = async (cards: readonly Card[]) => {
+    const byKey = new Map(cards.map((card) => [card.key, card]));
+    const read = new Set(cards.flatMap((card) => card.rows.map((r) => r.id)));
+    const shared = inboxCardFields.flatMap((field) => {
+      const ids = [
+        ...new Set(
+          cards.flatMap((card) =>
+            card.rows.flatMap((row) => (row[field] ? [row[field]] : [])),
+          ),
+        ),
+      ];
+      return ids.length ? [inArray(s.inboxItem[field], ids)] : [];
+    });
+    if (!shared.length) return;
+    for (const row of stampRows(
+      await queryRows(sql`not (${waitingSql}) and ${or(...shared)}`),
+    ))
+      if (!read.has(row.id)) byKey.get(row.card)?.rows.push(row);
+  };
+  return { waitingCards, recordCards, complete };
+}
+
+/**
+ * Record rows one listing reads at most, in its order: records are what is
+ * past, and the pile does not page through all of history. Every card shown
+ * still carries all its rows (`complete`).
+ */
+export const inboxRecordRows = 1000;
+
+/**
+ * The person's Inbox rows, each stamped with its card and that card's role
+ * (inbox-cards.ts). inbox.list and Slack's digest read this, so they show
+ * the same cards as the web pile; the push badge counts the same waiting
+ * cards (`countWaitingInbox`).
+ *
+ * Waiting rows (blockers) are always selected first and never truncated by
+ * non-waiting rows; burst bundling happens before `limit` counts cards; and
+ * overflow is retrievable via `cursor` (the last returned row's `card` key)
+ * whenever the last row carries `hasMore: true`.
+ */
+export async function listInbox(
+  ctx: Pick<OpContext, "db" | "actor" | "now">,
+  { cleared, includeAllKinds, limit, cursor }: InboxListing = {},
+) {
+  const cardLimit = limit ?? 200;
+  const reader = await inboxReader(ctx, { cleared, includeAllKinds });
+  // 1. All waiting cards first, bundled before `limit` counts cards.
+  const waitingCardsList = await reader.waitingCards();
   const waitingCursorIndex = cursor
     ? waitingCardsList.findIndex((card) => card.key === cursor)
     : -1;
@@ -626,22 +698,10 @@ export async function listInbox(
       : []
     : waitingCardsList;
 
-  // 2. Non-waiting rows only when waiting cards do not already overflow
-  // `limit`. Read whole, not sampled: one card's rows need not be adjacent in
-  // the row order, and a page shows each of its cards with all its rows.
+  // 2. Record cards only when waiting cards do not already overflow `limit`.
   let remainingRecords: typeof waitingCardsList = [];
   if (remainingWaiting.length <= cardLimit) {
-    const waitingByKey = new Map(
-      waitingCardsList.map((card) => [card.key, card]),
-    );
-    const records: typeof waitingCardsList = [];
-    for (const card of inboxCards(
-      stampRows(await queryRows(sql`not (${waitingSql})`)),
-    )) {
-      const existing = waitingByKey.get(card.key);
-      if (existing) existing.rows.push(...card.rows);
-      else records.push(card);
-    }
+    const records = await reader.recordCards(waitingCardsList);
     const from =
       cursor && !cursorInWaiting
         ? records.findIndex((card) => card.key === cursor) + 1
@@ -656,6 +716,8 @@ export async function listInbox(
   // (inbox-cards.ts waitingCount), so a pile of 300 is not reported as 200.
   const waitingLeft = Math.max(0, remainingWaiting.length - cardLimit);
   const selectedCards = allRemaining.slice(0, cardLimit);
+  // 3. Each card on the page whole, whichever read found it.
+  await reader.complete(selectedCards);
   // Every row of a card shares the card's role; waiting cards come first.
   const out = selectedCards.flatMap((card) =>
     card.rows.map(
@@ -679,6 +741,18 @@ export async function listInbox(
     out[out.length - 1] = { ...out[out.length - 1], hasMore: true };
   }
   return out;
+}
+
+/**
+ * How many cards wait for the person, as the pile counts them: the waiting
+ * cards `listInbox` slices, read from the waiting rows only. The push badge
+ * uses it; it reads no record row.
+ */
+export async function countWaitingInbox(
+  ctx: Pick<OpContext, "db" | "actor" | "now">,
+) {
+  const reader = await inboxReader(ctx, { includeAllKinds: true });
+  return (await reader.waitingCards()).length;
 }
 
 const inboxLimit = z

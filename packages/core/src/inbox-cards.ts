@@ -76,7 +76,14 @@ export type InboxRequestFacts = {
   action: unknown;
   clarify: unknown;
   prompt: { interactive?: boolean | null } | null;
-  handoff: { recoveredRunId?: string | null } | null;
+  handoff: {
+    recoveredRunId?: string | null;
+    capability?: string | null;
+    ownerNotifiedAt?: string | null;
+    slot?: string | null;
+  } | null;
+  /** The lost run a recovery question is about. */
+  recoveryRunId?: string | null;
 };
 
 /** Rows about a task (or an idea) that the task card draws. */
@@ -101,6 +108,22 @@ const timeNotices = new Set([
   "time_budget",
   "time_reminder",
 ]);
+
+/**
+ * The fields a card key of more than one row is made of (`inboxCardKey`):
+ * rows of one card share one of them. Every other key names the row itself.
+ */
+export const inboxCardFields = [
+  "requestId",
+  "meetingId",
+  "portfolioSuggestionId",
+  "memoryDigestId",
+  "taskId",
+  "commentId",
+  "experimentId",
+  "ideaId",
+  "ideaCommentId",
+] as const satisfies readonly (keyof InboxRowFacts)[];
 
 /** The card a row belongs to. Rows with the same key are one card. */
 export function inboxCardKey(row: InboxRowFacts) {
@@ -204,7 +227,18 @@ export function requestRole(
   if (request.handoff && request.targetId && !tookOver)
     // A hand-over waits for the person who reviews it, until decided.
     return expired || request.decision ? "record" : "blocker";
-  if (tookOver && expired) return "record";
+  // Past its deadline, request.answer takes none of these: a delivery into
+  // a slot or of a run the person took over, a recovery of a lost run.
+  if (expired && (tookOver || request.handoff?.slot || request.recoveryRunId))
+    return "record";
+  // Offered by its tag, it waits for an agent to claim it; the owner is asked
+  // only once nobody did (escalated, `ownerNotifiedAt`).
+  if (
+    request.handoff?.capability &&
+    !request.targetId &&
+    !request.handoff.ownerNotifiedAt
+  )
+    return "record";
   if (request.question.multiple) return "blocker";
   // A terminal-only harness prompt can only be acknowledged here.
   if (request.prompt && (!request.prompt.interactive || expired))

@@ -4,7 +4,6 @@ import { and, eq, isNull } from "drizzle-orm";
 import { sendNotification, WebPushError } from "web-push";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
-import { waitingCount } from "./inbox-cards.ts";
 import { languageOfActor } from "./language.ts";
 
 type Subscription = typeof s.pushSubscription.$inferSelect;
@@ -151,16 +150,15 @@ export async function sendPush(
   if (!person) return;
   const language = await languageOfActor(db, person);
   const text = typeof message === "function" ? message(language) : message;
-  // The badge is the number of cards in the pile (inbox-cards.ts), counted
-  // from the same listing the web and Slack use. Loaded lazily: the listing
-  // lives with the operations, which send pushes themselves.
-  const { listInbox } = await import("./ops/collaboration.ts");
-  const unread = waitingCount(
-    await listInbox(
-      { db, actor: person, now: new Date() },
-      { includeAllKinds: true },
-    ),
-  );
+  // The badge is the number of cards in the pile (inbox-cards.ts), the same
+  // waiting cards the listing slices, without reading a record row. Loaded
+  // lazily: the listing lives with the operations, which send pushes.
+  const { countWaitingInbox } = await import("./ops/collaboration.ts");
+  const unread = await countWaitingInbox({
+    db,
+    actor: person,
+    now: new Date(),
+  });
   const payload = JSON.stringify({
     web_push: 8030,
     notification: {

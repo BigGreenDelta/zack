@@ -1319,3 +1319,133 @@ it("slices the pile in its one order and reads a page's cards whole, however the
   expect(rest.filter((row) => row.meetingId === meeting.id)).toHaveLength(0);
   expect(rest.some((row) => row.kind === "notice")).toBe(true);
 });
+
+it("shows a waiting card whole past 200 waiting cards, and badges the pile without reading a record", async () => {
+  const { db } = database;
+  const [user] = await db
+    .insert(schema.user)
+    .values({
+      id: "whole",
+      name: "Robin Albrecht",
+      email: "whole@example.test",
+    })
+    .returning();
+  const person = await provisionActor(db, user);
+  const [own] = await db
+    .insert(schema.actor)
+    .values({
+      kind: "agent",
+      role: "member",
+      name: "whole-agent",
+      handle: "whole-agent",
+      ownerId: person.id,
+    })
+    .returning();
+  const at = (minutes: number) =>
+    new Date(now.getTime() - 86_400_000 + minutes * 60_000).toISOString();
+  // 201 tasks the helper put on the person's list: 201 waiting cards.
+  const tasks = await db
+    .insert(schema.task)
+    .values(
+      Array.from({ length: 201 }, (_, i) => ({
+        title: `Aufgabe ${i}`,
+        status: "todo" as const,
+        creatorId: helper.id,
+        assigneeId: person.id,
+      })),
+    )
+    .returning();
+  const waiting = await db
+    .insert(schema.inboxItem)
+    .values(
+      tasks.map((task, i) => ({
+        actorId: person.id,
+        kind: "assigned",
+        taskId: task.id,
+        createdAt: at(10 + i),
+      })),
+    )
+    .returning();
+  // The person's own agent put a task on their list (a note), and later
+  // answered on it (waits): one card, due first, with an older note row.
+  const [noted] = await db
+    .insert(schema.task)
+    .values({
+      title: "Eigene Aufgabe",
+      status: "todo",
+      creatorId: own.id,
+      assigneeId: person.id,
+      dueOn: "2026-01-01",
+    })
+    .returning();
+  const [note] = await db
+    .insert(schema.inboxItem)
+    .values({
+      actorId: person.id,
+      kind: "assigned",
+      taskId: noted.id,
+      createdAt: at(0),
+    })
+    .returning();
+  const [asked] = await db
+    .insert(schema.inboxItem)
+    .values({
+      actorId: person.id,
+      kind: "answer",
+      taskId: noted.id,
+      createdAt: at(400),
+    })
+    .returning();
+  const notices = await db
+    .insert(schema.inboxItem)
+    .values(
+      Array.from({ length: 5 }, (_, i) => ({
+        actorId: person.id,
+        kind: "notice",
+        title: `Hinweis ${i}`,
+        createdAt: at(500 + i),
+      })),
+    )
+    .returning();
+
+  // 202 waiting cards overflow the page of 200; the first card is whole.
+  const page = await callOp(context(person), "inbox.list", {
+    includeAllKinds: true,
+  });
+  expect(waitingCount(page)).toBe(202);
+  const card = page.filter((row) => row.taskId === noted.id);
+  expect(card.map((row) => row.id).sort()).toEqual([asked.id, note.id].sort());
+  expect(card.every((row) => row.role === "blocker")).toBe(true);
+
+  // The badge counts the same 202 cards and reads only waiting rows.
+  const device = await callOp(context(person), "push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/whole",
+    p256dh: "A".repeat(87),
+    auth: "B".repeat(22),
+    device: "whole",
+  });
+  await Promise.all(jobs.splice(0));
+  send.mockClear();
+  const client = database.db.$client;
+  const query = client.query.bind(client);
+  const read = new Set<unknown>();
+  client.query = (async (...args: Parameters<typeof query>) => {
+    const result = await query(...args);
+    for (const row of result.rows)
+      for (const value of Array.isArray(row)
+        ? row
+        : Object.values(row as object))
+        read.add(value);
+    return result;
+  }) as typeof query;
+  try {
+    await callOp(context(person), "push.test", { id: device.id });
+    await Promise.all(jobs.splice(0));
+  } finally {
+    client.query = query;
+  }
+  const [, payload] = send.mock.calls[0];
+  expect(JSON.parse(payload).notification.app_badge).toBe("202");
+  expect([note, ...notices].filter((row) => read.has(row.id))).toEqual([]);
+  expect([asked, ...waiting].every((row) => read.has(row.id))).toBe(true);
+});
