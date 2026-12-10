@@ -373,7 +373,11 @@ async function pairWithCode(
   const body = await response.json().catch(() => null);
   if (!response.ok || typeof body?.access_token !== "string")
     throw new PairingRefused(
-      typeof body?.message === "string" ? body.message : pairingFailure,
+      typeof body?.tellHuman === "string"
+        ? body.tellHuman
+        : typeof body?.message === "string"
+          ? body.message
+          : pairingFailure,
     );
   await storeTokens(
     {

@@ -995,15 +995,26 @@ const pair = defineOp({
 
 /** Where a code stands, before any work is spent on it. */
 export async function pairingState(db: Db, code: string) {
-  if (!isPairingCode(code)) return "unknown" as const;
-  const [row] = await db
-    .select()
-    .from(s.pairingCode)
-    .where(eq(s.pairingCode.codeHash, pairingHash(code)));
-  if (!row) return "unknown" as const;
-  if (row.usedAt) return "used" as const;
-  if (Date.parse(row.expiresAt) <= Date.now()) return "expired" as const;
-  return "open" as const;
+  const [row] = isPairingCode(code)
+    ? await db
+        .select({
+          ownerId: s.pairingCode.ownerId,
+          usedAt: s.pairingCode.usedAt,
+          expiresAt: s.pairingCode.expiresAt,
+        })
+        .from(s.pairingCode)
+        .where(eq(s.pairingCode.codeHash, pairingHash(code)))
+    : [];
+  return {
+    ownerId: row?.ownerId,
+    state: !row
+      ? "unknown"
+      : row.usedAt
+        ? "used"
+        : Date.parse(row.expiresAt) <= Date.now()
+          ? "expired"
+          : "open",
+  } as const;
 }
 
 export type PairingResult =
