@@ -2,11 +2,9 @@ import {
   type Actor,
   Audit,
   operations,
-  resolvedWorkspaceLanguage,
   schema,
   writeTransaction,
 } from "@zack/core";
-import { t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Job, Runtime } from "./conversation";
 
@@ -35,8 +33,6 @@ export async function slackTask(
     if (!op) throw new Error(`Missing ${name}.`);
     return op;
   };
-  // The comment and the history line belong to the shared task.
-  const language = await resolvedWorkspaceLanguage(runtime.db);
   const result = await writeTransaction(runtime.db, async (db) => {
     const [current] = await db.select().from(jobs).where(eq(jobs.id, job.id));
     if (current.taskNum) {
@@ -77,10 +73,10 @@ export async function slackTask(
     if (link)
       await byName("comment.add").run(run, {
         id: task.num,
-        text: t(language, "serverSlack.fromSlack", { link }),
+        text: `Aus Slack: ${link}`,
       });
     await db.update(jobs).set({ taskNum: task.num }).where(eq(jobs.id, job.id));
-    await audit.flush(t(language, "serverSlack.createdFromSlack"));
+    await audit.flush("Aufgabe aus Slack erstellt.");
     return { task, events: audit.events };
   });
   runtime.bus.publish(result.events);

@@ -59,6 +59,29 @@ export function statusLabel(status: string, language: Language) {
   return key ? t(language, key) : status;
 }
 
+/**
+ * A stored action's label for a card in `language`. A proposal's op and
+ * input say what it does, and a suggestion names its task; other labels (an
+ * undo, a draft) are kept as stored.
+ */
+export function actionLabel(
+  action: {
+    kind: string;
+    op: string;
+    input: Record<string, unknown>;
+    label: string;
+  },
+  language: Language,
+) {
+  if (action.kind === "propose" || action.kind === "confirm")
+    return describeOp(action.op, action.input, language);
+  const num =
+    action.kind === "suggestion" && /\bZ-(\d+)$/.exec(action.label)?.[1];
+  return num
+    ? t(language, "serverSlack.suggestionLabel", { num })
+    : action.label;
+}
+
 export function describeOp(
   name: string,
   input: Record<string, unknown>,

@@ -29,7 +29,7 @@ import {
   type Authorizer,
   parseAuthorization,
 } from "./authorize.ts";
-import { describeChanges, describeOp } from "./labels.ts";
+import { actionLabel, describeChanges, describeOp } from "./labels.ts";
 import type { AgentModel, AgentToolSpec } from "./model.ts";
 import {
   agentMayUse,
@@ -313,7 +313,7 @@ export async function sourceCards(
         kind: "action",
         mode: "propose",
         action: action.id,
-        label: action.label,
+        label: actionLabel(action, language),
         ...describeChanges(action.op, action.input, language),
       });
   }
@@ -361,6 +361,8 @@ export async function runAgentTurn(options: {
   sessionId: string;
   turnId: string;
   requester: Actor;
+  /** The requester's language, when the caller already read it. */
+  language?: Language;
   via: Via;
   /** The requester's own words in this turn: the only source of "explicit". */
   request: string;
@@ -391,7 +393,7 @@ export async function runAgentTurn(options: {
   // The person first, before anything stored is handed out (also after a
   // Slack account was remapped to another Zack person).
   // Progress lines, card labels and buttons are the requester's to read.
-  const language = await languageOfActor(db, requester);
+  const language = options.language ?? (await languageOfActor(db, requester));
   if (record.requesterId !== requester.id)
     return {
       answer: t(language, "serverSlack.continueOwnOnly"),
@@ -627,7 +629,11 @@ export async function runAgentTurn(options: {
     opName: string,
     input: Record<string, unknown>,
   ): Promise<string> {
+    // The card and progress line are the requester's; the stored label and
+    // the tool result keep their one wording whoever asked (`actionLabel`
+    // words a stored label for a card).
     const label = describeOp(opName, input, language);
+    const stored = describeOp(opName, input, "de");
     if (decision.mode === "direct") {
       const { data, events } = await invokeOpWithEvents(
         ctx(requester, tx, deferred),
@@ -642,11 +648,11 @@ export async function runAgentTurn(options: {
           actorId: requester.id,
           op: "history.revert",
           input: { id: events[0] },
-          label,
+          label: stored,
         });
         cards.push({ kind: "action", mode: "undo", action: undo.id, label });
       }
-      return `Ausgeführt für @${requester.handle}: ${resultText(data, label, opName)}`;
+      return `Ausgeführt für @${requester.handle}: ${resultText(data, stored, opName)}`;
     }
     // Inferred work runs as the agent actor, before or after a click; it never
     // becomes a write of the human.
@@ -705,9 +711,8 @@ export async function runAgentTurn(options: {
         return `Entwurf Z-${item.num} angelegt. Wartet auf Freigabe per Button.`;
       }
       if (item?.suggestion?.id) {
-        const text = t(language, "serverSlack.suggestionLabel", {
-          num: String(item.num),
-        });
+        const num = { num: String(item.num) };
+        const text = t(language, "serverSlack.suggestionLabel", num);
         const action = await createAction(tx, {
           sessionId: session.id,
           kind: "suggestion",
@@ -716,7 +721,7 @@ export async function runAgentTurn(options: {
           input: { id: item.suggestion.id },
           declineOp: "suggestion.dismiss",
           declineInput: { id: item.suggestion.id },
-          label: text,
+          label: t("de", "serverSlack.suggestionLabel", num),
         });
         cards.push({
           kind: "action",
@@ -727,7 +732,7 @@ export async function runAgentTurn(options: {
         });
         return `Als Vorschlag an Z-${item.num} gespeichert. Wartet auf Klick.`;
       }
-      return `Als Zack-Agent gespeichert: ${resultText(data, label, opName)}`;
+      return `Als Zack-Agent gespeichert: ${resultText(data, stored, opName)}`;
     }
     const mode = decision.mode === "confirm" ? "confirm" : "propose";
     // A click runs on the task as it is now, or not at all.
@@ -740,7 +745,7 @@ export async function runAgentTurn(options: {
       actorId: requester.id,
       op: opName,
       input,
-      label,
+      label: stored,
       meta: {
         ...(delegate ? { runAs: delegate.id } : {}),
         // The input is the verified command, built from the person's own words.
@@ -759,7 +764,7 @@ export async function runAgentTurn(options: {
       label,
       ...describeChanges(opName, input, language),
     });
-    return `Wartet auf Klick von @${requester.handle}: "${label}". Nicht erneut aufrufen.`;
+    return `Wartet auf Klick von @${requester.handle}: "${stored}". Nicht erneut aufrufen.`;
   }
 
   async function draftCard(num: number, title: string, tx: Db) {

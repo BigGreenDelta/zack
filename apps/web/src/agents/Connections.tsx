@@ -7,12 +7,11 @@ import {
   hookHarnesses,
   suggestedCapabilities,
 } from "@zack/core/access";
-import { t as message } from "@zack/i18n";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { playSound } from "../settings/sound";
-import { useActors, useMe, useWorkspaceLanguage } from "../shell/data";
+import { useActors, useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -80,7 +79,10 @@ const accessText: Record<Access, { title: PlainKey; detail: PlainKey }> = {
   },
 };
 
-/** Suggestions are saved as typed, so they follow the workspace language. */
+/**
+ * Suggestions are saved as they always were; only what is drawn is worded
+ * for the viewer, on the suggestion and on a chip that holds one.
+ */
 const suggestionText: Record<(typeof suggestedCapabilities)[number], PlainKey> =
   {
     Shell: "webAgents.capabilityShell",
@@ -353,7 +355,10 @@ function Capabilities({
   save: (capabilities: string[]) => Promise<unknown>;
 }) {
   const t = useT();
-  const workspaceLanguage = useWorkspaceLanguage();
+  const shown = (item: string) =>
+    Object.hasOwn(suggestionText, item)
+      ? t(suggestionText[item as keyof typeof suggestionText])
+      : item;
   const [draft, setDraft] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const input = useId();
@@ -361,7 +366,7 @@ function Capabilities({
     return (
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {row.capabilities.length ? (
-          row.capabilities.map((item) => <Chip key={item}>{item}</Chip>)
+          row.capabilities.map((item) => <Chip key={item}>{shown(item)}</Chip>)
         ) : (
           <span className="text-meta text-text-3">
             {t("webAgents.noCapabilities")}
@@ -386,9 +391,9 @@ function Capabilities({
       setDraft([...draft, item]);
     setText("");
   };
-  const suggestions = suggestedCapabilities
-    .map((item) => message(workspaceLanguage, suggestionText[item]))
-    .filter((item) => !draft.includes(item));
+  const suggestions = suggestedCapabilities.filter(
+    (item) => !draft.includes(item),
+  );
   return (
     <form
       className="well mt-2 flex flex-col gap-2.5 rounded-card p-3"
@@ -408,10 +413,10 @@ function Capabilities({
             key={item}
             type="button"
             onClick={() => setDraft(draft.filter((other) => other !== item))}
-            aria-label={t("webAgents.removeItem", { item })}
+            aria-label={t("webAgents.removeItem", { item: shown(item) })}
             className="inline-flex h-[30px] max-w-full items-center gap-1.5 rounded-full bg-fill-2 px-3 text-[13px] font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-3"
           >
-            <span className="truncate">{item}</span>
+            <span className="truncate">{shown(item)}</span>
             <span aria-hidden className="text-text-3">
               ×
             </span>
@@ -449,7 +454,7 @@ function Capabilities({
               onClick={() => add(item)}
               className="inline-flex h-[30px] items-center rounded-full px-3 text-[13px] font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-2 hover-fine:text-text"
             >
-              + {item}
+              + {shown(item)}
             </button>
           ))}
         </div>
