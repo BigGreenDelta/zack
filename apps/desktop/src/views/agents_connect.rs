@@ -734,7 +734,7 @@ fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
 }
 
 /// Everything connected: who, from where, since when, last use and access, each changeable.
-pub fn connections(state: &State) -> El {
+pub fn connections(state: &State, no_agent_tokens: bool) -> El {
     let mut list = col().key("connections").w_full().gap(8.0);
     let rows = match &state.agents.connect.connections {
         Some(Ok(rows)) => rows,
@@ -742,7 +742,11 @@ pub fn connections(state: &State) -> El {
         None => return list.child(line(messages::desktop_agents_connect_load_connections())),
     };
     if rows.is_empty() {
-        return list.child(line(messages::desktop_agents_connect_no_connections()));
+        return if no_agent_tokens {
+            list.child(line(messages::agents_connect_nothing_connected()))
+        } else {
+            list
+        };
     }
     let me = state.model.data.as_ref().map(|data| (data.me.handle.clone(), data.me.role == "owner"));
     let (me, owner) = me.unwrap_or_default();
