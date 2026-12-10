@@ -1,4 +1,4 @@
-import { t } from "@zack/i18n";
+import { formatDate, type Language, t } from "@zack/i18n";
 import {
   and,
   desc,
@@ -40,12 +40,12 @@ const openStates = ["draft", "backlog", "todo", "doing", "review"] as const;
 const maxTasks = 10;
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
-export const shortDate = (at: string) =>
-  new Intl.DateTimeFormat("de-DE", {
+const shortDate = (language: Language, at: string) =>
+  formatDate(language, at, {
     day: "numeric",
     month: "numeric",
     timeZone: tz(),
-  }).format(new Date(at));
+  });
 
 /** The open tasks the previous meeting of the same series produced. */
 export async function previousMeeting(
@@ -282,6 +282,7 @@ export async function applyResult(
 ) {
   ctx.audit.restrictTo(meetingEvents(meeting));
   const db = ctx.db;
+  const language = await resolvedWorkspaceLanguage(db);
   const { projects } = await catalog(db, ctx.now);
   const bySlug = new Map(projects.map((project) => [project.slug, project]));
   const actorRows = await db
@@ -402,7 +403,10 @@ export async function applyResult(
             evidence,
             // What the task's readers will see once the owner accepts it;
             // the owner can reword it first.
-            note: `Im Meeting am ${shortDate(meeting.startedAt)} erneut besprochen: „${Array.from(evidence).slice(0, 180).join("")}“`,
+            note: t(language, "meetingContent.discussed", {
+              date: shortDate(language, meeting.startedAt),
+              quote: Array.from(evidence).slice(0, 180).join(""),
+            }),
           },
         }),
       );
@@ -430,7 +434,7 @@ export async function applyResult(
         : undefined;
     const body =
       named && !person
-        ? `${draft.body ? `${draft.body}\n\n` : ""}Im Meeting genannt: @${named.handle}`
+        ? `${draft.body ? `${draft.body}\n\n` : ""}${t(language, "meetingContent.mentioned", { handle: named.handle })}`
         : (draft.body ?? null);
     const dueOn = realDate(draft.dueOn);
     fresh.push(
@@ -642,7 +646,13 @@ export async function decideProposals(
           }: verwirf diesen Vorschlag oder öffne die Aufgabe wieder.`,
           "Discard this proposal (meeting.discard with its ID), or reopen the task and accept again.",
         );
-      const body = own?.body ?? row.payload.note ?? "Erneut besprochen.";
+      const body =
+        own?.body ??
+        row.payload.note ??
+        t(
+          await resolvedWorkspaceLanguage(ctx.db),
+          "meetingContent.discussedAgain",
+        );
       const note = await shared.insert("comment", {
         taskId: task.id,
         authorId: ctx.actor.id,
