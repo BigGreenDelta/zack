@@ -37,6 +37,7 @@ export type ManualInput = {
   name?: string;
   /** The person the agent works for. */
   person: { name: string; handle: string; language?: Language } | null;
+  maintenance?: string;
   /** Connected platforms through which that person's meetings have arrived. */
   recordedBy?: readonly ("google" | "slack")[];
   now: Date;
@@ -115,7 +116,7 @@ function builtIn(input: ManualInput) {
   ].filter(Boolean);
   if (requests.length)
     holds.push(
-      `- Requests ${requests.join("; ")}. Keep working${has("request.wait") ? "; background `zack request wait <id> --until-answered` brings the answer" : " meanwhile"}; show its \`url\`, never ask for "done" in chat.`,
+      `- Requests ${requests.join("; ")}. Keep working${has("request.wait") ? "; in listener mode, background `zack request wait <id> --until-answered`" : " meanwhile"}; show its \`url\`, never ask for "done" in chat.`,
     );
   if (wiki) {
     const read = hasField("prime", "topic")
@@ -190,6 +191,7 @@ function builtIn(input: ManualInput) {
     "",
     "Zack is this team's shared memory and division of work. You and whoever comes next start each session without memory; what is in Zack carries over. Look things up there and leave it more complete.",
     "",
+    ...(input.maintenance ? [input.maintenance, ""] : []),
     "## What Zack holds",
     ...holds,
     'Code Mode: `zack.task.claim({ id: "Z-12" })`; MCP: `zack_task`, action `claim`. More: `zack docs get skill`.',

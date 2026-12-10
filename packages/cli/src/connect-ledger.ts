@@ -19,7 +19,7 @@ import type { StandingIdentity } from "./standing-block.ts";
 
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
-function entryHash(value: unknown): string {
+export function entryHash(value: unknown): string {
   return digest(
     JSON.stringify(value, (_key, item) =>
       item && typeof item === "object" && !Array.isArray(item)
@@ -57,6 +57,11 @@ export type ConnectLedger = {
   schema: 1;
   identity: StandingIdentity;
   profile: string;
+  runnerExpected?: boolean;
+  hooksVersion?: string;
+  skillsAttempt?: string;
+  refreshRetry?: { version: string; attempts: number; after: number };
+  reportAfter?: number;
   runnerProfiles?: string[];
   harnesses: Harness[];
   skills: { harness: Harness; root: string }[];

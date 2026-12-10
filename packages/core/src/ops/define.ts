@@ -18,6 +18,8 @@ export type OpContext = {
   via: (typeof via.enumValues)[number];
   /** Original text from a verified Slack request reply, alongside its structured answer. */
   slackAnswerText?: string;
+  distributionVersion?: string;
+  cliVersion?: string;
   now: Date;
   clock?: () => Date;
   signal?: AbortSignal;

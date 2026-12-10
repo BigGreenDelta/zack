@@ -14,7 +14,7 @@ import { Usage } from "./commands.ts";
 import { withConnectLock } from "./connect-ledger.ts";
 import { desktopChecks, desktopPausedPath } from "./desktop-runner.ts";
 import { mkdir, rm, writeFile } from "./home-fs.ts";
-import { type RunnerStatus, workerCredentials } from "./managed-runner.ts";
+import type { RunnerStatus } from "./managed-runner.ts";
 import { runnerConfig, serviceStatePath, workerHome } from "./worker-config.ts";
 
 const exec = promisify(execFile);
@@ -126,9 +126,13 @@ async function managerStatus(signal?: AbortSignal) {
   }
 }
 
+export async function runnerInstalled() {
+  return (await readJson(receiptPath()))?.installed === true;
+}
+
 export async function inspectRunner(signal?: AbortSignal) {
   const local: RunnerStatus | null = await readJson(serviceStatePath());
-  const installed = (await readJson(receiptPath()))?.installed === true;
+  const installed = await runnerInstalled();
   if (!installed && !local) return null;
   const manager = installed
     ? await managerStatus(signal).catch(
@@ -386,7 +390,7 @@ export async function manageRunner(
     );
   const credentials = saved
     ? await getCredentials(saved.signal, null, saved.deadline)
-    : await workerCredentials();
+    : await getCredentials();
   if (
     !credentials ||
     (saved && credentials.url !== saved.origin) ||

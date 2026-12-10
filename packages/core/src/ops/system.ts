@@ -125,6 +125,7 @@ import {
   settleDraft,
   transition,
 } from "./tasks.ts";
+import { wakeGuidance } from "./wake-status.ts";
 
 const recordCreator = alias(s.actor, "record_creator");
 const recordAssignee = alias(s.actor, "record_assignee");
@@ -532,6 +533,7 @@ async function agentManual(
         .where(eq(s.actor.id, ctx.actor.ownerId))
     : [];
   return renderManual({
+    maintenance: await wakeGuidance(ctx),
     handle: ctx.actor.handle,
     name: ctx.actor.name,
     person: person

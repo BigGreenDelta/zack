@@ -6,7 +6,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
 import {
   type Credentials,
-  getCredentials,
   invoke,
   RemoteError,
   readJson,
@@ -31,10 +30,14 @@ import {
 } from "./executor.ts";
 import { executeHarness, resolveExecutable } from "./harness.ts";
 import { mkdir, writeFile } from "./home-fs.ts";
-import { streamEvents, update } from "./local.ts";
+import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
-import { managedResumePrompt, wakeLocalSessions } from "./session-wake.ts";
+import {
+  localWakeExecutable,
+  managedResumePrompt,
+  wakeLocalSessions,
+} from "./session-wake.ts";
 import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
@@ -58,17 +61,6 @@ export type RunnerStatus = {
   state: string;
   updateProblems?: ("insecure" | "skill" | "cli")[];
 };
-
-export async function workerCredentials() {
-  // The connect branch can replace this resolver with the device credential.
-  const path = process.env.ZACK_TOKEN_FILE;
-  if (path && process.env.ZACK_URL)
-    return {
-      url: new URL(process.env.ZACK_URL).origin,
-      token: (await readFile(path, "utf8")).trim(),
-    };
-  return getCredentials();
-}
 
 async function identity() {
   const root = workerHome();
@@ -220,7 +212,7 @@ export async function runManaged(
   const fresh = async () => {
     const next = await current();
     if (!secrets.includes(next.token)) secrets.push(next.token);
-    return next;
+    return { ...next, skipUpdate: true };
   };
   const config = await runnerConfig();
   const workerId = await identity();
@@ -352,6 +344,7 @@ export async function runManaged(
     let deferred = false;
     let stopConfirmed: boolean | undefined;
     let unknownT3 = false;
+    let activity: Awaited<ReturnType<typeof executableClaim>>;
     let desktopLock: Awaited<ReturnType<typeof claimRunner>> | undefined;
     let localStop: ReturnType<typeof setInterval> | undefined;
     let localCancellation: Promise<void> | undefined;
@@ -364,6 +357,7 @@ export async function runManaged(
         deferDesktop("Der Mac ist gerade nicht frei.");
     };
     try {
+      activity = await executableClaim();
       const harness = config.harnesses[name];
       const executable = harness && (await resolveExecutable(harness.command));
       const t3 = name === "t3" ? config.t3 : undefined;
@@ -433,7 +427,7 @@ export async function runManaged(
         started = true;
       };
       if (t3) await beforeLaunch();
-      const env = childEnvironment();
+      const env = childEnvironment(config.autoUpdate);
       env.ZACK_MANAGED_RUN = run.id;
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
@@ -508,6 +502,7 @@ export async function runManaged(
     } finally {
       clearInterval(localStop);
       desktopLock?.close();
+      activity?.close();
       await localCancellation;
       clearTimeout(watchdog);
       monitor.abort();
@@ -843,7 +838,11 @@ export async function runManaged(
     installed = discovered.filter(
       (name) => !config.harnesses[name].desktop || desktopOK,
     );
+    const resume: NonNullable<OpInput<"worker.pulse">["resume"]> = [];
+    for (const name of ["cursor", "gemini", "antigravity"] as const)
+      if (await localWakeExecutable(name)) resume.push(name);
     const worker = await api("worker.pulse", {
+      resume,
       workerId,
       machine,
       platform: process.platform,
@@ -931,6 +930,11 @@ export async function runManaged(
           Date.now() >= nextUpdate
         ) {
           nextUpdate = Date.now() + 10 * 60_000;
+          // Recheck local trust and daemon state on the existing maintenance cadence.
+          const { reportHooks } = await import("./connect.ts");
+          await fresh()
+            .then((c) => reportHooks(c))
+            .catch(() => undefined);
           const problems: NonNullable<RunnerStatus["updateProblems"]> = [];
           if (!trustedHttp(credentials.url)) {
             problems.push("insecure");

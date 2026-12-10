@@ -830,6 +830,7 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
                     .child(label(format!("@{}", conn.agent), MONO, text_2())),
             )
             .child(line(meta))
+            .children(conn.wake_status.as_deref().map(|state| line(messages::agents_connect_wake_mode(state))))
             .children(conn.sessions.iter().map(|session| {
                 let activity = messages::agents_connect_session(
                     &session.harness,

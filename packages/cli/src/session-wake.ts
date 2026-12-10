@@ -11,7 +11,8 @@ import { childEnvironment } from "./executor.ts";
 import { resolveExecutable } from "./harness.ts";
 import { guardHomeWrite, mkdir, open, rm } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
-import { workerHome } from "./worker-config.ts";
+import { executableClaim } from "./local.ts";
+import { runnerConfig, workerHome } from "./worker-config.ts";
 
 type Api = <N extends OpName>(
   name: N,
@@ -104,6 +105,20 @@ export function localWakeExecutable(harness: Harness, thread?: string) {
         antigravity: "agy",
       }[harness];
   return resolveExecutable(name);
+}
+
+export async function codexDaemonRunning(
+  binary: Awaited<ReturnType<typeof localWakeExecutable>>,
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; signal?: AbortSignal } = {},
+) {
+  if (!binary) return false;
+  return promisify(execFile)(
+    binary.command,
+    [...binary.prefix, "app-server", "daemon", "version"],
+    { ...options, timeout: 5000 },
+  )
+    .then(({ stdout }) => JSON.parse(stdout).status === "running")
+    .catch(() => false);
 }
 
 export class QueuedWake extends Error {}
@@ -210,7 +225,7 @@ export async function resumeRegistered(
   const binary = await localWakeExecutable(harness, thread);
   if (!binary)
     throw new Error("Resume command unavailable in the runner environment.");
-  const env = childEnvironment();
+  const env = childEnvironment((await runnerConfig()).autoUpdate);
   delete env.ZACK_TOKEN_FILE;
   env.ZACK_AUTOMATIC_WAKE = "1";
   env.ZACK_WAKE_DISPATCH = batch;
@@ -222,18 +237,7 @@ export async function resumeRegistered(
   const queue =
     !thread &&
     harness === "codex" &&
-    (await promisify(execFile)(
-      binary.command,
-      [...binary.prefix, "app-server", "daemon", "version"],
-      {
-        env,
-        cwd,
-        signal,
-        timeout: 5000,
-      },
-    )
-      .then(({ stdout }) => JSON.parse(stdout).status === "running")
-      .catch(() => false));
+    (await codexDaemonRunning(binary, { env, cwd, signal }));
   const args = thread
     ? [
         "thread",
@@ -357,7 +361,7 @@ export async function wakeLocalSessions(
     throw error;
   });
   if (!ids.length) return;
-  const recent = await api("session.list", { waiting: true });
+  const { sessions: recent } = await api("session.list", { waiting: true });
   const localIds = new Set(ids);
   for (const { id, state, lastSeen } of recent) {
     if (
@@ -438,12 +442,14 @@ export async function dispatchSessionBatch(
   const dir = join(workerHome(), "dispatch", id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(join(dir, batch + ".lock"));
+  let activity: Awaited<ReturnType<typeof executableClaim>>;
   try {
     try {
       lock.exec("BEGIN IMMEDIATE");
     } catch {
       return;
     }
+    activity = await executableClaim();
     return await dispatchPending(
       api,
       local,
@@ -454,6 +460,7 @@ export async function dispatchSessionBatch(
       timeoutMs,
     );
   } finally {
+    activity?.close();
     lock.close();
   }
 }

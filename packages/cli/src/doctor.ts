@@ -1,4 +1,5 @@
-import type { HookState } from "@zack/core/access";
+import type { OpOutput } from "@zack/core";
+import { wakeModeText } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -12,12 +13,20 @@ import {
 } from "./client.ts";
 import { detectHarnesses, reportHooks } from "./connect.ts";
 import { inspectConnection } from "./connect-install.ts";
+import { readConnectLedger } from "./connect-ledger.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
-import type { Harness } from "./hook-events.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
+
+export function wakeLines(view: OpOutput<"session.list">) {
+  return view.listenerMode
+    ? [view.listenerMode]
+    : (view.connections ?? []).map(
+        (c) => `${c.client ?? c.id}: ${wakeModeText(c.wakeStatus)}`,
+      );
+}
 
 export async function doctor() {
   const checks: {
@@ -29,18 +38,12 @@ export async function doctor() {
   }[] = [];
   let exit = 0;
   let actor: unknown = null;
-  const hooks: Partial<Record<Harness, HookState | undefined>> = {};
   const add = (name: string, detail: string, code = 0, fix?: string) => {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
   try {
-    for (const { hooks: state, ...row } of await inspectConnection(
-      await detectHarnesses(),
-    )) {
-      checks.push(row);
-      hooks[row.name] = state;
-    }
+    checks.push(...(await inspectConnection(await detectHarnesses())));
   } catch {
     checks.push({
       name: "connected harnesses",
@@ -178,19 +181,28 @@ export async function doctor() {
       3,
       "Run zack connect and send your human the approval link.",
     );
-  if (!reachable || !url || !credentials) return { checks, actor, exit };
+  if (!reachable || !url || !credentials) {
+    const retry = (await readConnectLedger().catch(() => null))?.refreshRetry;
+    if (retry?.version === zackVersion && retry.attempts >= 3)
+      checks.push({
+        name: "wake mode",
+        ok: false,
+        advisory: true,
+        detail: wakeModeText("refresh_failed"),
+      });
+    return { checks, actor, exit };
+  }
   try {
     actor = await invoke(credentials, "me", {});
-    const who = actor as {
-      handle: string;
-      kind: string;
-      connection?: { access: string };
-    };
+    const who = actor as OpOutput<"me">;
     add(
       "token",
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
-    await reportHooks(credentials, actor, hooks);
+    await reportHooks(credentials, actor);
+    const view = await invoke(credentials, "session.list", {});
+    for (const detail of wakeLines(view as OpOutput<"session.list">))
+      checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =
       error instanceof RemoteError &&

@@ -57,7 +57,7 @@ if [ "$2" = 1 ]; then exec /bin/sleep 120; fi
     const receipts: string[] = [];
     const api = vi.fn(async (name, args) => {
       if (name === "session.list")
-        return ids.map((id) => ({ id, state: "idle" }));
+        return { sessions: ids.map((id) => ({ id, state: "idle" })) };
       if (name === "session.receive") return { id: args.session, events: [] };
       receipts.push(args.status);
       return { accepted: true };
@@ -106,7 +106,7 @@ it
       first = true;
     const receipts: string[] = [];
     const api = vi.fn(async (name, args) => {
-      if (name === "session.list") return [{ id, state: "idle" }];
+      if (name === "session.list") return { sessions: [{ id, state: "idle" }] };
       if (name === "session.receive") {
         if (claimed) return { id: null, events: [] };
         claimed = true;

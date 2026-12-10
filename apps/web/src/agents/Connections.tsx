@@ -30,6 +30,7 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+  wakeStatus?: string | null;
   wakeEnabled?: boolean;
   agentWakeEnabled?: boolean;
   sessions?: {
@@ -174,6 +175,11 @@ export function Connections() {
                   .filter(Boolean)
                   .join(" · ")}
               </p>
+              {row.wakeStatus && (
+                <p className="text-meta text-text-2">
+                  {t("agentsConnect.wakeMode", { state: row.wakeStatus })}
+                </p>
+              )}
               {row.sessions?.map((session) => (
                 <div key={session.id} className="text-meta text-text-2">
                   <span title={session.session}>

@@ -84,6 +84,10 @@ const pulse = defineOp({
     machine: shortLine(120),
     platform: shortLine(40),
     harnesses: z.array(harnessName).max(25),
+    resume: z
+      .array(z.enum(["cursor", "gemini", "antigravity"]))
+      .max(3)
+      .default([]),
     capabilities: z
       .record(
         harnessName,
@@ -100,7 +104,7 @@ const pulse = defineOp({
     dailyCap: z.number().int().min(1).max(500),
     allowedDirectories: z.number().int().min(0).max(100),
   }),
-  async handler(ctx, { workerId, ...metadata }) {
+  async handler(ctx, { workerId, resume, ...metadata }) {
     metadata.capabilities = Object.fromEntries(
       metadata.harnesses
         .filter((name) => metadata.capabilities[name]?.length)
@@ -111,6 +115,22 @@ const pulse = defineOp({
       .select()
       .from(s.worker)
       .where(eq(s.worker.id, workerId));
+    if (existing && existing.agentId !== ctx.actor.id)
+      forbidden("This worker belongs to another agent.");
+    // One pulse moves the worker binding. A personal credential releases it.
+    const owns = sql`${s.agentConnection.id} is not distinct from ${ctx.connectionId ?? null}::uuid`;
+    const hooks = s.agentConnection.hooks;
+    const binding = JSON.stringify({ workerId, resume });
+    const next = sql`case when ${owns} then ${hooks} || ${binding}::jsonb else ${hooks} - 'workerId' - 'resume' end`;
+    await ctx.db
+      .update(s.agentConnection)
+      .set({ hooks: next })
+      .where(
+        and(
+          eq(s.agentConnection.agentId, ctx.actor.id),
+          sql`(${owns} or ${hooks}->>'workerId' = ${workerId}) and ${hooks} <> ${next}`,
+        ),
+      );
     if (!existing) {
       const registered = await ctx.audit.insert("worker", {
         ...metadata,
@@ -122,8 +142,6 @@ const pulse = defineOp({
       if (registered.harnesses.length) await routeWorkerNeeds(ctx);
       return registered;
     }
-    if (existing.agentId !== ctx.actor.id)
-      forbidden("This worker belongs to another agent.");
     if (existing.state === "disconnected") return existing;
     const onlineSince = online(ctx, existing)
       ? existing.onlineSince
