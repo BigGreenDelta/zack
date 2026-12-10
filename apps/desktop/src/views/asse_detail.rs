@@ -9,7 +9,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 impl State {
-    fn start_edit_asset(&mut self, asset: &AssetDetail, tx: &mut Tx) {
+    pub(super) fn fill_asset_edit(&mut self, asset: &AssetDetail) {
         let mut title = TextEdit::default();
         title.text = asset.title.clone();
         let mut summary = TextEdit::default();
@@ -47,7 +47,6 @@ impl State {
             notes,
             error: None,
         });
-        tx.focus("asse-edit-title", true);
     }
 
     fn save_asset_edit(&mut self, tx: &mut Tx) {
@@ -100,6 +99,18 @@ impl State {
         form.error = None;
         let rev = form.rev();
         self.submit_asse(AsseEdit::UpdateAsset(payload), Action::AssetUpdated(rev), tx);
+    }
+
+    pub(super) fn new_asset_metric(&mut self, tx: &mut Tx) {
+        let form_id = self.asse.next_form_id();
+        self.asse.metric_form = Some(MetricForm {
+            form_id,
+            label: TextEdit::default(),
+            value: TextEdit::default(),
+            date: TextEdit::default(),
+            error: None,
+        });
+        tx.focus("asse-metric-label", true);
     }
 
     fn save_metric(&mut self, asset_id: String, tx: &mut Tx) {
@@ -237,10 +248,8 @@ fn detail_content(state: &State, asset: &AssetDetail, close_btn: El) -> El {
     }
     bar = bar.child(el().grow(1.0));
     if state.asse.editing.is_none() && asset.archived_at.is_none() {
-        let edit_asset = asset.clone();
-        bar = bar.child(ghost("asse-detail-edit", messages::desktop_asse_edit(), None, move |s, tx| {
-            s.start_edit_asset(&edit_asset, tx);
-        }));
+        bar = bar.child(asset_actions(&asset.id, None, asset.kind == "produkt").button(state,
+            "asse-detail-edit", messages::desktop_asse_edit(), None));
     }
     bar = bar.child(close_btn);
 
@@ -423,13 +432,12 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     }
 
     // Connections
-    let conn_from = own_ref.clone();
+    let actions = asset_actions(&asset.id, None, asset.kind == "produkt");
     let conn_btn = (!archived).then(|| {
-        ghost(
+        actions.button(state,
             "asse-detail-connect",
             messages::desktop_asse_connect_to(),
             Some(&icons::LINK),
-            move |s, tx| s.open_connect_dialog(conn_from.clone(), String::new(), true, tx),
         )
     });
     let mut conn_sec = col()
@@ -455,13 +463,11 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     sections = sections.child(conn_sec);
 
     // Wins
-    let win_of = own_ref.clone();
     let win_btn = (!archived).then(|| {
-        ghost(
+        actions.button(state,
             "asse-detail-add-win",
             messages::desktop_asse_record_win_short(),
             Some(&icons::PLUS),
-            move |s, tx| s.open_win_capture(None, Some(win_of.clone()), tx),
         )
     });
     let mut wins_sec = col().w_full().gap(10.0).child(heading(messages::desktop_asse_wins(), win_btn));
@@ -527,7 +533,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
                         .border(1.0, line())
                         .hover_fill(fill_2())
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .open_reference(move |s: &mut State, tx| {
                             s.close_asset_detail(tx);
                             s.open_task(num, tx);
                         })
@@ -560,21 +566,10 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
         groups.entry(m.label.as_str()).or_default().push(m);
     }
     let add_btn = (asset.archived_at.is_none() && state.asse.metric_form.is_none()).then(|| {
-        ghost(
+        asset_actions(&asset.id, None, true).button(state,
             "asse-metric-open",
             messages::desktop_asse_record_figure(),
             Some(&icons::PLUS),
-            |s, tx| {
-                let form_id = s.asse.next_form_id();
-                s.asse.metric_form = Some(MetricForm {
-                    form_id,
-                    label: TextEdit::default(),
-                    value: TextEdit::default(),
-                    date: TextEdit::default(),
-                    error: None,
-                });
-                tx.focus("asse-metric-label", true);
-            },
         )
     });
 
@@ -959,8 +954,7 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
         col_form = col_form.child(label(err, META, glut()).wrap().role("status"));
     }
 
-    let archive_id = form.id.clone();
-    let archive_kind = form.kind.clone();
+    let actions = asset_actions(&form.id, None, form.kind == "produkt");
     col_form.child(
         row()
             .w_full()
@@ -979,21 +973,8 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .radius(999.0)
                     .hover_fill(glut().alpha(0.14))
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                    .disabled(state.pending.is_some())
-                    .on_press_tx(move |s: &mut State, tx| {
-                        let Some(form) = s.asse.editing.as_ref().map(AssetEditForm::rev) else {
-                            return;
-                        };
-                        s.submit_asse(
-                            AsseEdit::ArchiveAsset(archive_id.clone()),
-                            Action::AssetArchived {
-                                kind: archive_kind.clone(),
-                                id: archive_id.clone(),
-                                form,
-                            },
-                            tx,
-                        );
-                    })
+                    .disabled(!actions.available(state, messages::desktop_asse_archive()))
+                    .on_press_tx(actions.handler(messages::desktop_asse_archive()))
                     .child(label(messages::desktop_asse_archive(), META_STRONG, glut())),
             )
             .child(el().grow(1.0))

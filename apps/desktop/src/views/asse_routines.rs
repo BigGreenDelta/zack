@@ -260,73 +260,19 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             }
             continue;
         }
-        let rid_run = routine.id.clone();
-        let rid_pause = routine.id.clone();
-        let paused = routine.paused_at.is_some();
-        let edit_copy = routine.clone();
-        let edit_scope = scoped.clone();
-        let rid_hist = routine.id.clone();
         let history_open = state.asse.expanded_runs.contains(&routine.id);
-
-        let mut actions = row()
-            .w_full()
-            .gap(6.0)
-            .pt(6.0)
-            .flex_wrap()
-            .child(
-                ghost(
-                    &format!("asse-routine-run-{}", routine.id),
-                    messages::desktop_asse_run_now(),
-                    Some(&icons::PLAY),
-                    move |s, tx| {
-                        s.submit_asse(
-                            AsseEdit::RunRoutine(rid_run.clone()),
-                            Action::RoutineRan,
-                            tx,
-                        );
-                    },
-                )
-                .disabled(state.pending.is_some()),
-            )
-            .child(
-                ghost(
-                    &format!("asse-routine-toggle-{}", routine.id),
-                    if paused { messages::desktop_asse_resume() } else { messages::desktop_asse_pause() },
-                    None,
-                    move |s, tx| {
-                        let edit = if paused {
-                            AsseEdit::ResumeRoutine(rid_pause.clone())
-                        } else {
-                            AsseEdit::PauseRoutine(rid_pause.clone())
-                        };
-                        s.submit_asse(edit, Action::RoutineToggled, tx);
-                    },
-                )
-                .disabled(state.pending.is_some()),
-            )
-            .child(ghost(
-                &format!("asse-routine-edit-{}", routine.id),
-                messages::desktop_asse_edit(),
-                None,
-                move |s, tx| s.open_routine_form(Some(&edit_copy), edit_scope.clone(), tx),
-            ));
+        let commands = routine_actions(&routine.id, false);
+        let mut actions = row().w_full().gap(6.0).pt(6.0).flex_wrap();
+        for (key, title, icon) in [
+            ("run", messages::desktop_asse_run_now(), Some(&icons::PLAY)),
+            ("toggle", if routine.paused_at.is_some() { messages::desktop_asse_resume() } else { messages::desktop_asse_pause() }, None),
+            ("edit", messages::desktop_asse_edit(), None),
+        ] {
+            actions = actions.child(commands.button(state, &format!("asse-routine-{key}-{}", routine.id), title, icon));
+        }
         if routine.total > 0 {
             actions = actions.child(super::projects::selected_button(
-                ghost(
-                    &format!("asse-routine-runs-{}", routine.id),
-                    messages::desktop_asse_all_runs(),
-                    None,
-                    move |s, _| {
-                        if s.asse.expanded_runs.remove(&rid_hist) {
-                            return;
-                        }
-                        s.asse.expanded_runs.insert(rid_hist.clone());
-                        s.load(crate::api::Page::Asse(AssePage::RoutineRuns(
-                            rid_hist.clone(),
-                        )));
-                    },
-                ),
-                history_open,
+                commands.button(state, &format!("asse-routine-runs-{}", routine.id), messages::desktop_asse_all_runs(), None), history_open,
             ));
         }
 
@@ -447,7 +393,84 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
         card = card.child(run_list(slice));
     }
 
-    card.children(extra)
+    routine_actions(&routine.id, compact).menu(card.children(extra).focusable(true))
+}
+
+fn routine_actions(id: &str, compact: bool) -> super::context::Actions {
+    let id = id.to_owned();
+    super::context::Actions::new(move |state| {
+        let Some(routine) = routine_by_id(state, &id, compact) else {
+            return vec![];
+        };
+        let paused = routine.paused_at.is_some();
+        let mut items = Vec::new();
+        if state.pending.is_none() {
+            let run = id.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_run_now(),
+                move |s, tx| s.submit_asse(AsseEdit::RunRoutine(run.clone()), Action::RoutineRan, tx),
+            ));
+            let toggle = id.clone();
+            items.push(super::context::Item::new(
+                if paused {
+                    messages::desktop_asse_resume()
+                } else {
+                    messages::desktop_asse_pause()
+                },
+                move |s, tx| {
+                    let edit = if paused {
+                        AsseEdit::ResumeRoutine(toggle.clone())
+                    } else {
+                        AsseEdit::PauseRoutine(toggle.clone())
+                    };
+                    s.submit_asse(edit, Action::RoutineToggled, tx);
+                },
+            ));
+        }
+        let edit = routine.clone();
+        let scope = state.asse.detail_id.clone();
+        items.push(super::context::Item::new(messages::desktop_asse_edit(), move |s, tx| {
+            if compact { s.show_heute_routines(tx); }
+            s.open_routine_form(Some(&edit), scope.clone(), tx);
+        }));
+        if routine.total > 0 {
+            let id = id.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_all_runs(),
+                move |s, tx| {
+                    if compact {
+                        s.show_heute_routines(tx);
+                    }
+                    if !s.asse.expanded_runs.remove(&id) {
+                        s.asse.expanded_runs.insert(id.clone());
+                        s.load(crate::api::Page::Asse(AssePage::RoutineRuns(id.clone())));
+                    }
+                },
+            ));
+        }
+        let remove = routine.clone();
+        items.push(super::context::Item::new(messages::desktop_asse_remove(), move |s,tx| {
+            if let Some(form) = s.asse.routine_form.as_ref().filter(|f| f.id.as_ref() == Some(&remove.id)) {
+                s.submit_asse(AsseEdit::RemoveRoutine(remove.id.clone()), Action::RoutineRemoved { form: form.rev() }, tx);
+            } else {
+                if compact { s.show_heute_routines(tx); }
+                s.open_routine_form(Some(&remove), s.asse.detail_id.clone(), tx);
+                tx.focus_when_shown("asse-routine-remove", true);
+            }
+        }).disabled(state.pending.is_some()).danger());
+        items
+    })
+}
+
+fn routine_by_id<'a>(s: &'a State, id: &str, compact: bool) -> Option<&'a Routine> {
+    let list = if compact {
+        &s.asse.overview.as_ref()?.as_ref().ok()?.routines
+    } else if s.asse.detail_id.is_some() {
+        s.asse.detail_routines.as_ref()?.as_ref().ok()?
+    } else {
+        s.asse.routines.as_ref()?.as_ref().ok()?
+    };
+    list.iter().find(|r| r.id == id)
 }
 
 fn run_list(runs: &[RoutineRun]) -> El {
@@ -467,7 +490,7 @@ fn run_list(runs: &[RoutineRun]) -> El {
                 .radius(6.0)
                 .hover_fill(fill_2())
                 .focus_ring(2.0, 1.0, strom().alpha(0.7))
-                .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx))
+                .open_reference(move |s: &mut State, tx| s.open_task(num, tx))
                 .child(label(
                     format!("Z-{num} · {}", status.label()),
                     META_STRONG,
@@ -744,17 +767,8 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                 .center_y()
                 .radius(999.0)
                 .hover_fill(glut().alpha(0.14))
-                .disabled(state.pending.is_some())
-                .on_press_tx(move |s: &mut State, tx| {
-                    let Some(form) = s.asse.routine_form.as_ref().map(RoutineForm::rev) else {
-                        return;
-                    };
-                    s.submit_asse(
-                        AsseEdit::RemoveRoutine(id.clone()),
-                        Action::RoutineRemoved { form },
-                        tx,
-                    );
-                })
+                .disabled(!routine_actions(&id,false).available(state, messages::desktop_asse_remove()))
+                .on_press_tx(routine_actions(&id,false).handler(messages::desktop_asse_remove()))
                 .child(label(messages::desktop_asse_remove(), META_STRONG, glut())),
         );
     }

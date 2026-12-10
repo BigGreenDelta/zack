@@ -335,6 +335,7 @@ impl State {
                 self.compose = crate::composer::Form::default();
                 self.model = Model::default();
                 crate::i18n::reset();
+                self.context = None;
                 self.panel = None;
                 self.composer = false;
                 self.title = TextEdit::default();
