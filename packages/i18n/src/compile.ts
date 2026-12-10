@@ -227,7 +227,9 @@ function rustParts(nodes: Node[], plural?: string): string[] {
         // 1 and -1, as `Intl.PluralRules` has it for English and German.
         if (one)
           arms.push(`if ${rustVar(node.name)}.abs() == 1 { ${body(one)} }`);
-        return `{ ${arms.length ? `${arms.join(" else ")} else ` : ""}{ ${body(other)} } }`;
+        // Only `other`: the body itself, as `{ { … } }` is an unused-braces warning.
+        if (!arms.length) return body(other);
+        return `{ ${arms.join(" else ")} else { ${body(other)} } }`;
       }
       default: {
         const arms = node.branches

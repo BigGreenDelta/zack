@@ -1,36 +1,39 @@
-// Short German labels for progress lines and buttons.
-const statusName: Record<string, string> = {
-  draft: "Entwurf",
-  backlog: "Backlog",
-  todo: "To-do",
-  doing: "in Arbeit",
-  review: "zur Freigabe",
-  done: "erledigt",
-  trash: "Papierkorb",
+import { type Language, type PlainKey, t } from "@zack/i18n";
+
+// Short labels for progress lines and buttons, in the language of the person
+// they are shown to (the requester). The German is the original wording.
+const statusName: Record<string, PlainKey> = {
+  draft: "serverSlack.statusDraft",
+  backlog: "serverSlack.statusBacklog",
+  todo: "serverSlack.statusTodo",
+  doing: "serverSlack.statusDoing",
+  review: "serverSlack.statusReview",
+  done: "serverSlack.statusDone",
+  trash: "serverSlack.statusTrash",
 };
 
-const reading: Record<string, string> = {
-  prime: "Lese deinen Stand",
-  search: "Suche",
-  me: "Lese dein Profil",
-  "actor.list": "Lese das Team",
-  "task.get": "Lese Aufgabe",
-  "task.list": "Lese Aufgaben",
-  "task.links": "Lese Abhängigkeiten",
-  "task.tags": "Lese Tags",
-  "task.next": "Suche nächste Aufgabe",
-  "comment.list": "Lese Kommentare",
-  "inbox.list": "Lese Posteingang",
-  "project.list": "Lese Projekte",
-  "project.get": "Lese Projekt",
-  "timeline.list": "Lese Timeline",
-  "doc.list": "Lese Wiki",
-  "doc.get": "Lese Wiki-Seite",
-  "doc.history": "Lese Wiki-Verlauf",
-  "source.list": "Lese Quellen",
-  "source.get": "Lese Quelle",
-  "history.list": "Lese Verlauf",
-  "time.parse": "Erkenne Datum",
+const reading: Record<string, PlainKey> = {
+  prime: "serverAgentLabels.readPrime",
+  search: "serverAgentLabels.readSearch",
+  me: "serverAgentLabels.readMe",
+  "actor.list": "serverAgentLabels.readTeam",
+  "task.get": "serverAgentLabels.readTask",
+  "task.list": "serverAgentLabels.readTasks",
+  "task.links": "serverAgentLabels.readLinks",
+  "task.tags": "serverAgentLabels.readTags",
+  "task.next": "serverAgentLabels.readNext",
+  "comment.list": "serverAgentLabels.readComments",
+  "inbox.list": "serverAgentLabels.readInbox",
+  "project.list": "serverAgentLabels.readProjects",
+  "project.get": "serverAgentLabels.readProject",
+  "timeline.list": "serverAgentLabels.readTimeline",
+  "doc.list": "serverAgentLabels.readWiki",
+  "doc.get": "serverAgentLabels.readWikiPage",
+  "doc.history": "serverAgentLabels.readWikiHistory",
+  "source.list": "serverAgentLabels.readSources",
+  "source.get": "serverAgentLabels.readSource",
+  "history.list": "serverAgentLabels.readHistory",
+  "time.parse": "serverAgentLabels.readDate",
 };
 
 const ref = (value: unknown) =>
@@ -47,72 +50,202 @@ const clip = (value: unknown, max = 60) => {
         .join("")}…`
     : text;
 };
+const known = (table: Record<string, PlainKey>, key: string) =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
 
-export function describeOp(name: string, input: Record<string, unknown>) {
+/** A task status as a label, or the raw value when it is not one Zack knows. */
+export function statusLabel(status: string, language: Language) {
+  const key = known(statusName, status);
+  return key ? t(language, key) : status;
+}
+
+/** Zack's own labels of Slack's task buttons, each with the task's number. */
+const numbered = {
+  "suggestion.apply": "serverSlack.suggestionLabel",
+  "task.status": "serverSlack.startedLabel",
+  "task.approve": "serverSlack.completedLabel",
+  "task.extend": "serverSlack.extendedLabel",
+} as const;
+
+/**
+ * A stored action's label for a card in `language`: Zack's own, as its kind,
+ * op and input show, is built again; what a person wrote is shown as stored.
+ * `builtInDone`: the reply is a request's own "Erledigt", not a person's option.
+ */
+export function actionLabel(
+  action: {
+    kind: string;
+    op: string;
+    input: Record<string, unknown>;
+    label: string;
+    declineOp?: string | null;
+  },
+  language: Language,
+  builtInDone = false,
+) {
+  const { kind, op, input, label } = action;
+  if (kind === "propose" || kind === "confirm")
+    return describeOp(op, input, language);
+  // Slack's inbox buttons and the agent's suggestion cards carry Zack's
+  // labels; an assignment's start button carries only the task's number.
+  if (
+    !["inbox", "suggestion"].includes(kind) ||
+    action.declineOp === "task.decline"
+  )
+    return label;
+  // A suggestion's input names the suggestion; its label keeps the number.
+  const num = String(
+    op === "suggestion.apply" ? /Z-(\d+)/.exec(label)?.[1] : input.id,
+  );
+  if (
+    op === "task.approve" &&
+    label === t("de", "serverSlack.acceptedLabel", { num })
+  )
+    return t(language, "serverSlack.acceptedLabel", { num });
+  if (Object.hasOwn(numbered, op))
+    return t(language, numbered[op as keyof typeof numbered], { num });
+  if (op === "inbox.clear") return t(language, "serverSlack.read");
+  if (op === "request.decide")
+    return t(
+      language,
+      input.decision === "once"
+        ? "serverSlack.allowOnce"
+        : "serverSlack.decline",
+    );
+  if (op !== "task.answer" && op !== "request.answer") return label;
+  const option = input.answer ?? input.reply;
+  if (option === undefined) return t(language, "serverSlack.choiceSent");
+  return t(language, "serverSlack.answerLabel", {
+    option: builtInDone
+      ? t(language, "serverSlack.actionDone")
+      : String(option),
+  });
+}
+
+/**
+ * A decided action's failure in `language`. A task that moved on since the
+ * button was shown is worded from its number; other results are kept.
+ */
+export function actionFailure(
+  action: { result: string | null; meta: Record<string, unknown> | null },
+  language: Language,
+) {
+  const num = (action.meta?.expect as { num?: unknown } | undefined)?.num;
+  if (
+    typeof num === "number" &&
+    action.result === t("de", "serverSlack.changedMeanwhile", { num })
+  )
+    return t(language, "serverSlack.changedMeanwhile", { num });
+  return action.result ?? t(language, "serverSlack.outcomeFailed");
+}
+
+export function describeOp(
+  name: string,
+  input: Record<string, unknown>,
+  language: Language,
+) {
   const id = ref(input.id);
   switch (name) {
     case "task.create":
-      return `Aufgabe anlegen: ${clip(input.title)}${input.assignee ? ` (@${input.assignee})` : ""}`;
+      return t(language, "serverAgentLabels.taskCreate", {
+        who: input.assignee ? "assignee" : "none",
+        title: clip(input.title),
+        assignee: input.assignee ? String(input.assignee) : "",
+      });
     case "task.update":
-      return `${id} ändern`;
+      return t(language, "serverAgentLabels.taskUpdate", { id });
     case "task.status":
-      return `${id} → ${statusName[String(input.status)] ?? input.status}`;
+      return `${id} → ${statusLabel(String(input.status), language)}`;
     case "task.claim":
-      return `${id} übernehmen`;
+      return t(language, "serverAgentLabels.taskClaim", { id });
     case "task.assign":
       return input.assignee
-        ? `${id} an @${input.assignee}`
-        : `${id} Zuweisung entfernen`;
+        ? t(language, "serverAgentLabels.taskAssign", {
+            id,
+            assignee: String(input.assignee),
+          })
+        : t(language, "serverAgentLabels.taskUnassign", { id });
     case "task.decline":
-      return `${id} zurückgeben`;
+      return t(language, "serverAgentLabels.taskDecline", { id });
     case "task.block":
-      return `${id} blockiert: ${clip(input.text, 40)}`;
+      return t(language, "serverAgentLabels.taskBlock", {
+        id,
+        text: clip(input.text, 40),
+      });
     case "task.unblock":
-      return `${id} Blocker lösen`;
+      return t(language, "serverAgentLabels.taskUnblock", { id });
     case "task.answer":
-      return `${id} beantworten: ${clip(input.answer, 40)}`;
+      return t(language, "serverAgentLabels.taskAnswer", {
+        id,
+        answer: clip(input.answer, 40),
+      });
     case "task.approve":
-      return `${id} freigeben`;
+      return t(language, "serverAgentLabels.taskApprove", { id });
     case "task.reject":
-      return `${id} ablehnen`;
+      return t(language, "serverAgentLabels.taskReject", { id });
     case "task.extend":
-      return `${id} um 7 Tage verlängern`;
+      return t(language, "serverAgentLabels.taskExtend", { id });
     case "todo.plan":
       return input.on
-        ? `${id} für ${input.on} einplanen`
-        : `${id} Tagesplanung entfernen`;
+        ? t(language, "serverAgentLabels.todoPlan", {
+            id,
+            on: String(input.on),
+          })
+        : t(language, "serverAgentLabels.todoUnplan", { id });
     case "task.restore":
-      return `${id} wiederherstellen`;
+      return t(language, "serverAgentLabels.taskRestore", { id });
     case "task.link":
-      return `${id} mit ${ref(input.to)} verknüpfen`;
+      return t(language, "serverAgentLabels.taskLink", {
+        id,
+        to: ref(input.to),
+      });
     case "task.unlink":
-      return `Verknüpfung ${id} – ${ref(input.to)} lösen`;
+      return t(language, "serverAgentLabels.taskUnlink", {
+        id,
+        to: ref(input.to),
+      });
     case "comment.add":
-      return `Kommentar an ${id}: ${clip(input.text, 40)}`;
+      return t(language, "serverAgentLabels.commentAdd", {
+        id,
+        text: clip(input.text, 40),
+      });
     case "suggestion.apply":
-      return "Vorschlag übernehmen";
+      return t(language, "serverAgentLabels.suggestionApply");
     case "suggestion.dismiss":
-      return "Vorschlag verwerfen";
+      return t(language, "serverAgentLabels.suggestionDismiss");
     case "inbox.clear":
-      return "Posteingang aufräumen";
+      return t(language, "serverAgentLabels.inboxClear");
     case "project.status":
-      return `Projektstand ${input.slug ?? input.project ?? ""}`.trim();
+      return t(language, "serverAgentLabels.projectStatus", {
+        project: String(input.slug ?? input.project ?? ""),
+      }).trim();
     case "timeline.add":
-      return `Timeline: ${clip(input.title)}`;
+      return t(language, "serverAgentLabels.timelineAdd", {
+        title: clip(input.title),
+      });
     case "history.revert":
-      return "Änderung rückgängig machen";
+      return t(language, "serverAgentLabels.historyRevert");
     case "doc.create":
     case "doc.update":
     case "doc.edit":
-      return `Wiki-Seite ${input.slug ?? clip(input.title)} schreiben`;
+      return t(language, "serverAgentLabels.docWrite", {
+        page: String(input.slug ?? clip(input.title)),
+      });
     case "doc.archive":
-      return `Wiki-Seite ${input.slug ?? ""} archivieren`.trim();
+      return t(language, "serverAgentLabels.docArchive", {
+        page: String(input.slug ?? ""),
+      }).trim();
     case "project.archive":
-      return `Projekt ${input.slug ?? ""} archivieren`.trim();
+      return t(language, "serverAgentLabels.projectArchive", {
+        project: String(input.slug ?? ""),
+      }).trim();
     case "project.restore":
-      return `Projekt ${input.slug ?? ""} wiederherstellen`.trim();
+      return t(language, "serverAgentLabels.projectRestore", {
+        project: String(input.slug ?? ""),
+      }).trim();
   }
-  if (reading[name]) {
+  const read = known(reading, name);
+  if (read) {
     const detail =
       name === "search"
         ? clip(input.query, 40)
@@ -123,41 +256,41 @@ export function describeOp(name: string, input: Record<string, unknown>) {
             : name === "task.list" && input.project
               ? String(input.project)
               : "";
-    return detail ? `${reading[name]}: ${detail}` : reading[name];
+    return detail ? `${t(language, read)}: ${detail}` : t(language, read);
   }
   return name;
 }
 
-const fieldName: Record<string, string> = {
-  title: "Titel",
-  body: "Beschreibung",
-  bodyMd: "Inhalt",
-  text: "Text",
-  note: "Nachweis",
-  answer: "Antwort",
-  reason: "Grund",
-  assignee: "Zuständig",
-  status: "Status",
-  priority: "Priorität",
-  weight: "Gewicht",
-  dueOn: "Fällig",
-  on: "Geplant für",
-  project: "Projekt",
-  side: "Seite",
-  tags: "Tags",
-  options: "Optionen",
-  to: "Mit",
-  kind: "Art",
-  level: "Ebene",
-  at: "Zeitpunkt",
-  slug: "Seite",
-  parent: "Unter",
-  focus: "Fokus",
-  tier: "Stufe",
-  statusText: "Stand",
-  name: "Name",
-  find: "Suche",
-  replace: "Ersetze durch",
+const fieldName: Record<string, PlainKey> = {
+  title: "serverSlack.fieldTitle",
+  body: "serverSlack.fieldBody",
+  bodyMd: "serverSlack.fieldContent",
+  text: "serverSlack.fieldText",
+  note: "serverAgentLabels.fieldNote",
+  answer: "serverSlack.fieldAnswer",
+  reason: "serverSlack.fieldReason",
+  assignee: "serverAgentLabels.fieldAssignee",
+  status: "serverAgentLabels.fieldStatus",
+  priority: "serverAgentLabels.fieldPriority",
+  weight: "serverAgentLabels.fieldWeight",
+  dueOn: "serverAgentLabels.fieldDue",
+  on: "serverAgentLabels.fieldOn",
+  project: "serverSlack.fieldProject",
+  side: "serverAgentLabels.fieldSide",
+  tags: "serverAgentLabels.fieldTags",
+  options: "serverAgentLabels.fieldOptions",
+  to: "serverAgentLabels.fieldTo",
+  kind: "serverAgentLabels.fieldKind",
+  level: "serverAgentLabels.fieldLevel",
+  at: "serverAgentLabels.fieldAt",
+  slug: "serverAgentLabels.fieldPage",
+  parent: "serverAgentLabels.fieldParent",
+  focus: "serverAgentLabels.fieldFocus",
+  tier: "serverAgentLabels.fieldTier",
+  statusText: "serverAgentLabels.fieldStand",
+  name: "serverAgentLabels.fieldName",
+  find: "serverSlack.fieldFind",
+  replace: "serverSlack.fieldReplace",
 };
 
 /**
@@ -167,7 +300,11 @@ const fieldName: Record<string, string> = {
  * view of the complete stored input. `large`: even that view cannot hold it;
  * the card links to `target` in Zack and offers no approval in Slack.
  */
-export function describeChanges(name: string, input: Record<string, unknown>) {
+export function describeChanges(
+  name: string,
+  input: Record<string, unknown>,
+  language: Language,
+) {
   const lines: string[] = [];
   let full = false;
   // The complete view: a heading, then per value a label and 2,900-character parts.
@@ -186,15 +323,18 @@ export function describeChanges(name: string, input: Record<string, unknown>) {
         ? `doc:${input.slug}`
         : undefined;
   if (input.id !== undefined && name !== "history.revert")
-    lines.push(`Ziel: ${ref(input.id)}`);
+    lines.push(
+      t(language, "serverAgentLabels.target", { target: ref(input.id) }),
+    );
   for (const [key, value] of Object.entries(input)) {
     if (key === "id" || value === undefined) continue;
-    const label = fieldName[key] ?? key;
+    const field = known(fieldName, key);
+    const label = field ? t(language, field) : key;
     const raw =
       value === null
-        ? "(leer)"
+        ? t(language, "serverAgentLabels.empty")
         : key === "status"
-          ? (statusName[String(value)] ?? String(value))
+          ? statusLabel(String(value), language)
           : key === "to"
             ? ref(value)
             : typeof value === "string"
@@ -211,5 +351,3 @@ export function describeChanges(name: string, input: Record<string, unknown>) {
     ...(target ? { target } : {}),
   };
 }
-
-export { statusName };

@@ -55,6 +55,7 @@ import {
   formatRequestWithdrawn,
   type RequestCopy,
   renderRequestCopy,
+  renderSshApproval,
   requestOptionLabel,
 } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
@@ -479,7 +480,8 @@ export async function notifyOwner(
                     ? "serverPush.requestPromptTitle"
                     : "serverPush.requestQuestionTitle",
         ),
-        body: renderRequestCopy(row, language).question.question,
+        body: renderSshApproval(renderRequestCopy(row, language), language)
+          .question.question,
         path: `/inbox?r=${row.id}`,
         tag: delivery.action
           ? `zack-request-${row.id}-${delivery.action}`
@@ -2027,7 +2029,8 @@ export async function sweepRequests(ctx: RunContext) {
         if (!current) return;
         await sendPush(db, push, row.ownerId, (language) => ({
           title: t(language, "serverPush.requestExpiringTitle"),
-          body: renderRequestCopy(row, language).question.question,
+          body: renderSshApproval(renderRequestCopy(row, language), language)
+            .question.question,
           path: `/inbox?r=${row.id}`,
           tag: `zack-request-${row.id}`,
         }));

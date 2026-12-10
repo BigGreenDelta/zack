@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useT } from "../i18n";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -10,24 +10,6 @@ import { cx } from "../ui/cx";
 import { IconSpark } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import type { Card, CardOption, CardReply } from "./contract";
-
-const text = {
-  details: "Details",
-  less: "Weniger",
-  facts: "Genau das wird freigegeben",
-  body: "Inhalt",
-  again: "Nochmal",
-  noOptions: "Dazu gibt es hier nichts zu entscheiden.",
-  secret: "Wird nicht gespeichert, nur übergeben.",
-  source: {
-    person: (name: string) => `Von ${name}`,
-    you: "Von dir",
-    own: "Dein Agent",
-    other: (owner: string) => `Agent von ${owner}`,
-    system: "Zack",
-  },
-  noProject: "Ohne Projekt",
-};
 
 /**
  * What every card looks like, whatever it is. The same regions in the same
@@ -56,6 +38,7 @@ export function CardFrame({
   onToggleDetail: () => void;
   replyRefs?: (index: number) => (element: HTMLInputElement | null) => void;
 }) {
+  const t = useT();
   const actors = useActors();
   const projects = useProjects();
   const me = useMe();
@@ -76,13 +59,15 @@ export function CardFrame({
   const ribbon =
     source === "person"
       ? card.from?.handle === me.handle
-        ? text.source.you
-        : text.source.person(sender?.name ?? card.from?.handle ?? "")
+        ? t("webInbox.fromYou")
+        : t("webInbox.fromPerson", {
+            name: sender?.name ?? card.from?.handle ?? "",
+          })
       : source === "own"
-        ? text.source.own
+        ? t("webInbox.yourAgent")
         : source === "other"
-          ? text.source.other(owner?.name ?? "")
-          : text.source.system;
+          ? t("webInbox.agentOf", { owner: owner?.name ?? "" })
+          : "Zack";
 
   const factList = card.facts && (
     <dl className="grid gap-2.5 pt-1 pb-3 text-[15px] leading-[22px]">
@@ -186,7 +171,7 @@ export function CardFrame({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrows scroll this text instead of moving the stack */}
       <div
         tabIndex={active && (detailOpen || card.facts) ? 0 : undefined}
-        title={card.facts ? text.facts : undefined}
+        title={card.facts ? t("webInbox.factsTitle") : undefined}
         // A click must not trap the arrow keys here: only Tab reaches the text.
         onMouseDown={(event) => event.preventDefault()}
         onKeyDown={(event) => {
@@ -236,7 +221,7 @@ export function CardFrame({
               aria-expanded={detailOpen}
               className="press -my-2 flex min-h-11 shrink-0 items-center gap-1.5 rounded-control px-2 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
             >
-              {detailOpen ? text.less : text.details}
+              {detailOpen ? t("webInbox.less") : t("webInbox.details")}
               <Kbd keys={["D"]} />
             </button>
           )}
@@ -247,7 +232,7 @@ export function CardFrame({
         {card.selection && (
           <fieldset disabled={!active} className="grid gap-1">
             <legend className="text-meta text-text-2">
-              {card.selection.legend ?? "Mehrere Antworten möglich"}
+              {card.selection.legend ?? t("webUi.multipleAnswers")}
             </legend>
             {(
               card.selection.groups ?? [
@@ -277,8 +262,9 @@ export function CardFrame({
                       checked={card.selection?.values.includes(choice)}
                       onChange={() => card.selection?.toggle(choice)}
                     />
-                    {label}
-                    {choice === card.selection?.recommended && " · Empfohlen"}
+                    {choice === card.selection?.recommended
+                      ? t("webInbox.recommendedSuffix", { label })
+                      : label}
                   </label>
                 ))}
               </div>
@@ -307,7 +293,7 @@ export function CardFrame({
           />
         ))}
         {!card.selection && !card.options.length && !card.replies?.length && (
-          <p className="text-meta text-text-2">{text.noOptions}</p>
+          <p className="text-meta text-text-2">{t("webInbox.noOptions")}</p>
         )}
       </div>
     </div>
@@ -316,6 +302,7 @@ export function CardFrame({
 
 function Sub({ card }: { card: Card }) {
   const t = useT();
+  const language = useLanguage();
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-meta text-text-2">
       {card.from?.viaAgent && (
@@ -323,7 +310,7 @@ function Sub({ card }: { card: Card }) {
           {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
         </span>
       )}
-      <span className="shrink-0">{timeAgo(card.at)}</span>
+      <span className="shrink-0">{timeAgo(card.at, undefined, language)}</span>
       {card.meta?.map((piece, index) => (
         <span
           key={piece}
@@ -399,6 +386,7 @@ function OptionRow({
   disabled: boolean;
   onChoose: () => void;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
@@ -416,7 +404,9 @@ function OptionRow({
       <Kbd keys={[String(index + 1)]} />
       <span className="min-w-0 flex-1 truncate">{option.label}</span>
       {armed ? (
-        <span className="shrink-0 text-meta font-semibold">{text.again}</span>
+        <span className="shrink-0 text-meta font-semibold">
+          {t("webInbox.again")}
+        </span>
       ) : (
         option.hint && (
           <span className="shrink-0 text-meta font-normal opacity-75">
@@ -441,6 +431,7 @@ function ReplyRow({
   inputRef?: (element: HTMLInputElement | null) => void;
   onSubmit: (value: string) => void;
 }) {
+  const t = useT();
   const [value, setValue] = useState("");
   // A secret is never held in React state: only whether something is typed.
   // It is read from the field at submit, sent exactly as typed, and wiped.
@@ -497,7 +488,7 @@ function ReplyRow({
             {...(secret ? {} : { value })}
             maxLength={reply.maxLength}
             placeholder={reply.placeholder}
-            title={secret ? text.secret : undefined}
+            title={secret ? t("webInbox.secretNote") : undefined}
             onChange={(event) =>
               secret
                 ? setFilled(!!event.currentTarget.value)

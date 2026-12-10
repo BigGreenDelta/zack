@@ -26,25 +26,6 @@ import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
 
-const text = {
-  empty: "Alles erledigt.",
-  emptyHint:
-    "Hier landen Fragen und Freigaben von Agents, neue Aufgaben für dich und Entwürfe. Eine Karte nach der anderen.",
-  push: "Benachrichtigungen einrichten",
-  back: "Zurück",
-  next: "Weiter",
-  undo: "Rückgängig",
-  open: "Öffnen",
-  noUndo: "Das lässt sich nicht zurücknehmen.",
-  to: "Weitergeben",
-  swipeNext: "Weiter",
-  views: "Ansicht",
-  stack: "Stapel",
-  list: "Liste",
-  toList: "Zur Liste",
-  armed: "Nochmal, dann geschieht es",
-};
-
 /** Cards drawn: the top one and two hinted behind it. */
 const VISIBLE = 3;
 /** How fast a card leaves when a key, not a hand, sends it (px/s). */
@@ -467,7 +448,7 @@ export function Stack({
       return;
     }
     if (!step.undoable) {
-      toast(text.noUndo);
+      toast(t("webInbox.noUndo"));
       history.current = [];
       return;
     }
@@ -476,7 +457,7 @@ export function Stack({
     void step.settled.then(async (written) => {
       if (!written) return;
       if (!(await actions.undoTag(step.tag))) {
-        toast(text.noUndo);
+        toast(t("webInbox.noUndo"));
         return;
       }
       // Some rows of a card that stayed: the card keeps its place.
@@ -591,7 +572,7 @@ export function Stack({
       <div data-inbox>
         <EmptyState
           className="min-h-[50vh]"
-          hint={text.emptyHint}
+          hint={t("webInbox.emptyHint")}
           action={
             canSetUpPush ? (
               <button
@@ -599,7 +580,7 @@ export function Stack({
                 onClick={() => openSettings()}
                 className="press min-h-11 rounded-control px-3 text-meta font-semibold text-strom outline-none focus-visible:outline-2 focus-visible:outline-strom"
               >
-                {text.push}
+                {t("webInbox.setUpPush")}
               </button>
             ) : undefined
           }
@@ -608,7 +589,7 @@ export function Stack({
             <StateRing state="done" size={44} />
           </span>
           <span className="block text-[22px] leading-7 font-semibold text-text">
-            {text.empty}
+            {t("webInbox.allDone")}
           </span>
         </EmptyState>
         {notedList}
@@ -628,7 +609,7 @@ export function Stack({
               : ("plain" as const),
       };
     return dir === "left" && view === "stack" && queue.length > 1
-      ? { label: text.swipeNext, tone: "plain" as const }
+      ? { label: t("webInbox.next"), tone: "plain" as const }
       : null;
   };
 
@@ -749,18 +730,18 @@ export function Stack({
       )}
 
       <nav
-        aria-label="Stapel"
+        aria-label={t("webInbox.viewStack")}
         className="mt-11 flex h-11 w-full items-center justify-between gap-1 text-meta"
       >
         <FooterButton
-          label={opened ? text.toList : text.back}
+          label={opened ? t("webInbox.toList") : t("webInbox.back")}
           keys={opened ? ["Esc"] : ["↑"]}
           disabled={!opened && queue.length < 2}
           onClick={() => (opened ? setOpened(null) : goBack())}
         />
-        <FooterButton label={text.undo} keys={["Z"]} onClick={undo} />
+        <FooterButton label={t("webInbox.undo")} keys={["Z"]} onClick={undo} />
         <FooterButton
-          label={text.open}
+          label={t("webInbox.open")}
           keys={active?.detail || inList ? ["D"] : ["O"]}
           disabled={!active || (!active.open && !active.detail && !inList)}
           onClick={() => {
@@ -770,7 +751,7 @@ export function Stack({
           }}
         />
         <FooterButton
-          label={text.next}
+          label={t("webInbox.next")}
           keys={["↓"]}
           disabled={opened ? true : queue.length < 2}
           onClick={goNext}
@@ -785,7 +766,7 @@ export function Stack({
             setPicker(null);
           }
         }}
-        title={text.to}
+        title={t("webInbox.passOnTitle")}
         hideTitle
         animated={false}
         placement="top"
@@ -816,6 +797,7 @@ function ViewSwitch({
   view: View;
   onChange: (view: View) => void;
 }) {
+  const t = useT();
   return (
     <div className="flex items-center rounded-full bg-fill-1 p-0.5 text-meta font-medium shadow-[inset_0_0_0_1px_var(--color-line)]">
       {(["stack", "list"] as const).map((entry) => (
@@ -831,7 +813,7 @@ function ViewSwitch({
               : "text-text-2 hover-fine:text-text",
           )}
         >
-          {entry === "stack" ? text.stack : text.list}
+          {entry === "stack" ? t("webInbox.viewStack") : t("webInbox.viewList")}
         </button>
       ))}
     </div>

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
+import { isLanguage, t } from "@zack/i18n";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import {
@@ -17,12 +18,27 @@ import {
   slackProblem,
   slackReceipt,
 } from "./health";
-import { createUserLookup, unmappedHint } from "./identity";
+import {
+  createUserLookup,
+  languageOfSlackUser,
+  slackLanguage,
+  unmappedHint,
+} from "./identity";
 import { slackBodyVerifier } from "./signature";
 import { notificationThread } from "./thread-replies";
 import { runSlackJobs } from "./worker";
 
 const ack = () => new Response(null, { status: 200 });
+/** Answered at once in the task modal's own language; one from before is German. */
+function titleMissing(metadata: string | undefined) {
+  try {
+    const { language } = object(JSON.parse(metadata ?? "{}")) ?? {};
+    if (isLanguage(language)) return t(language, "serverSlack.titleMissing");
+  } catch {
+    // Unreadable metadata reads as a modal from before.
+  }
+  return t("de", "serverSlack.titleMissing");
+}
 const skip = (reason: string, problem = true) => ({ reason, problem });
 const slackId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Z0-9]{2,40}$/u.test(id);
@@ -75,6 +91,16 @@ async function settle(config: SlackConfig, receipt: SlackReceipt, plan: Plan) {
           : !enabled && "payload" in plan
             ? skip("area_disabled")
             : plan;
+      // No queue runs while Slack is off: a bare `/zack` still gets its hint.
+      const bare = "payload" in plan && plan.payload.kind === "command";
+      if (!enabled && bare && !plan.payload.text) {
+        const user = String(plan.payload.user);
+        const language = await languageOfSlackUser(runtime.db, user);
+        result = Response.json({
+          response_type: "ephemeral",
+          text: t(language, "serverSlack.commandHint"),
+        });
+      }
     } catch (error) {
       result = skip(slackFailureReason(error));
     }
@@ -495,10 +521,13 @@ function interactionPlan(
     return async () => {
       const runtime = await getRuntime();
       // Team and project choices are only for mapped people.
-      if (!(await identify(config, team, user))) {
+      const actor = await identify(config, team, user);
+      // The modal and the hint are for the person who opened them.
+      const language = await slackLanguage(runtime.db, actor);
+      if (!actor) {
         if (slackId(channel))
           await slackClient(config)
-            .ephemeral({ channel, user, text: unmappedHint })
+            .ephemeral({ channel, user, text: unmappedHint(language) })
             .catch(() => undefined);
         return skip("unmapped_user");
       }
@@ -508,6 +537,7 @@ function interactionPlan(
         ts: message.ts,
         text: message.text ?? "",
         own: message.user === user,
+        language,
       });
       return ack();
     };
@@ -571,7 +601,7 @@ function interactionPlan(
     if (!title)
       return Response.json({
         response_action: "errors",
-        errors: { title: "Ein Titel fehlt." },
+        errors: { title: titleMissing(view.private_metadata) },
       });
     let meta: { channel?: string; ts?: string; pre?: string[] } = {};
     try {
@@ -705,14 +735,10 @@ export async function receiveSlack(
     !/^[\w.]{1,255}$/u.test(trigger)
   )
     return settlePlan(skip("command_fields"));
+  // A bare `/zack` is answered with the hint from the queue, in the person's
+  // language: nothing is looked up before Slack gets its acknowledgement
+  // while Slack is on.
   const command = form?.get("text")?.trim();
-  if (!command)
-    return settlePlan(
-      Response.json({
-        response_type: "ephemeral",
-        text: "So geht’s: /zack Angebot prüfen · /zack hilfe",
-      }),
-    );
   return settlePlan({
     id: `${team}:command:${trigger}`,
     payload: {

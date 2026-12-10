@@ -210,7 +210,7 @@ export const routineUpdate = defineOp({
           ]),
         ),
         title: row.title,
-        preview: portfolioChangePreview(patch),
+        preview: portfolioChangePreview(patch, "de"),
       });
     }
     const titleChanged = keys.includes("title");

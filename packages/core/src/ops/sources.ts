@@ -542,7 +542,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               actorId: origin.requesterId,
               op: "timeline.add",
               input: entry,
-              label: describeOp("timeline.add", entry),
+              label: describeOp("timeline.add", entry, "de"),
               meta: { source: source.id, marker: `timeline:${index}` },
             });
           for (const task of made)

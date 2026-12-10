@@ -14,7 +14,7 @@ export type Step = { id: string; done: string; run: () => Promise<unknown> };
 export async function saveSteps(
   steps: Step[],
   saved: Saved,
-  language: Language = "de",
+  language: Language,
 ) {
   for (const step of steps) {
     if (saved.has(step.id)) continue;

@@ -4,13 +4,11 @@ import {
   type Db,
   deferredTransaction,
   isAreaOn,
-  languageOfActor,
   normalizeOpError,
   recordRequestFollowUp,
   requestArea,
   requestText,
   schema,
-  workspaceLanguage,
 } from "@zack/core";
 import { type AgentModel, classifyRequestReply } from "@zack/core/agent";
 import { takenOver } from "@zack/core/inbox-cards";
@@ -18,12 +16,18 @@ import { t } from "@zack/i18n";
 import { and, eq, like, type SQLWrapper, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { withCardLock } from "./actions";
-import { context } from "./blocks";
+import {
+  cardLanguage,
+  context,
+  isThreadHelp,
+  isThreadOutcome,
+  threadOutcomeBlock,
+} from "./blocks";
 import { SlackApiError, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime, TurnPayload } from "./conversation";
 import { recordSlackReply } from "./health";
-import { createUserLookup } from "./identity";
+import { createUserLookup, slackLanguage } from "./identity";
 import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
 const notificationKey =
@@ -218,11 +222,8 @@ export async function handleThreadReply(
     config,
     payload.team,
   )(payload.user);
-  const language = actor
-    ? await languageOfActor(db, actor)
-    : (await workspaceLanguage(db)) === "de"
-      ? "de"
-      : "en";
+  // The reply's sender: their language, else the workspace's.
+  const language = await slackLanguage(db, actor);
   const text = replyText(payload);
   const stored = job.state?.threadReceipt as Receipt | undefined;
   async function classify() {
@@ -396,6 +397,7 @@ export async function handleThreadReply(
           payload.root,
         );
         if (!original?.blocks) return;
+        const language = cardLanguage(original.blocks);
         const line = t(
           language,
           receipt === "slackThread.sent" || receipt === "slackThread.sentLate"
@@ -411,10 +413,10 @@ export async function handleThreadReply(
               ...original.blocks.filter(
                 (block) =>
                   block.type !== "actions" &&
-                  block.block_id !== "zack:thread-help" &&
-                  block.block_id !== "zack:thread-outcome",
+                  !isThreadHelp(block) &&
+                  !isThreadOutcome(block),
               ),
-              { ...context(line), block_id: "zack:thread-outcome" },
+              { ...context(line), block_id: threadOutcomeBlock(language) },
             ],
           })
           .catch((error: unknown) => {

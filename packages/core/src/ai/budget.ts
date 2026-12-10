@@ -28,7 +28,7 @@ export function monthKey(now: Date) {
   }).format(now);
 }
 
-export function dollars(micros: number, language: Language = "de") {
+export function dollars(micros: number, language: Language) {
   return formatAiDollars(micros, language);
 }
 
@@ -54,7 +54,7 @@ export async function spentThisMonth(db: Db, now: Date) {
 export function budgetExhausted(
   spent: number,
   budgetCents: number,
-  language: Language = "de",
+  language: Language,
 ) {
   return formatNoticeEntry(
     { kind: "ai_budget_hard", spentMicros: spent, budgetCents },
@@ -103,7 +103,8 @@ export async function reserve(
       const spent = await spentThisMonth(tx, at);
       if (spent + micros > aiBudgetCents * 10_000)
         return {
-          refused: budgetExhausted(spent, aiBudgetCents),
+          // Never shown: people get the notice from `tellOnce` in their language.
+          refused: budgetExhausted(spent, aiBudgetCents, "en"),
           at,
           spent,
           budgetCents: aiBudgetCents,

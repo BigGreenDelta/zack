@@ -73,10 +73,11 @@ export async function slackTask(
     if (link)
       await byName("comment.add").run(run, {
         id: task.num,
-        text: `Aus Slack: ${link}`,
+        // Stored for everyone and read by API clients: it stays as written.
+        text: `Aus Slack: ${link}`, // i18n-ignore
       });
     await db.update(jobs).set({ taskNum: task.num }).where(eq(jobs.id, job.id));
-    await audit.flush("Aufgabe aus Slack erstellt.");
+    await audit.flush("Aufgabe aus Slack erstellt."); // i18n-ignore
     return { task, events: audit.events };
   });
   runtime.bus.publish(result.events);

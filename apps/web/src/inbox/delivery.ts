@@ -1,4 +1,5 @@
 import type { OpOutput } from "@zack/core";
+import type { Translate } from "@zack/i18n";
 
 type Request = OpOutput<"request.list">["requests"][number];
 
@@ -8,9 +9,9 @@ type Request = OpOutput<"request.list">["requests"][number];
  * `uebergaben` branch); until it does, the honest word is "zugestellt".
  * This is the one place to switch.
  */
-export function deliveryLine(agent: string, row?: Request) {
+export function deliveryLine(t: Translate, agent: string, row?: Request) {
   const wokeAt = (row as { wokeAt?: string | null } | undefined)?.wokeAt;
   return wokeAt
-    ? `Antwort ist bei ${agent} · arbeitet weiter`
-    : `Antwort ist bei ${agent} zugestellt`;
+    ? t("webInbox.deliveredWorking", { agent })
+    : t("webInbox.delivered", { agent });
 }

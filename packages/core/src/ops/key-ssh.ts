@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { actor, request, sshRegistration } from "../db/schema.ts";
@@ -28,6 +29,9 @@ function publicEd25519(value: string) {
     fingerprint: `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`,
   };
 }
+// Stored as on every earlier row; the apps word it for the reader
+// (`renderSshApproval`), agents read it as it is.
+const storedCheck = t("de", "serverInbox.sshFingerprintCheck");
 const register = defineOp({
   name: "key.ssh-register",
   mcp: "code-only",
@@ -56,9 +60,9 @@ const register = defineOp({
       {
         person: ctx.actor.handle,
         fingerprint: data.fingerprint,
-        pruefung: "Fingerabdruck über einen zweiten Kanal vergleichen.",
+        pruefung: storedCheck,
       },
-      "Fingerabdruck über einen zweiten Kanal vergleichen.",
+      storedCheck,
     );
     const prev = await ctx.db.query.sshRegistration.findFirst({
       where: eq(sshRegistration.id, ctx.actor.id),

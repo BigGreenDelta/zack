@@ -1,24 +1,11 @@
 import { useState } from "react";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useProjects } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import type { Card, CardOption } from "./contract";
-
-const text = {
-  title: "Notiert",
-  sentence:
-    "Das haben deine Agents für ihre eigene Arbeit festgehalten, dazu kommen Hinweise. Nichts davon wartet auf dich.",
-  keepAll: "Alle festschreiben",
-  readAll: "Alle abhaken",
-  open: "Öffnen",
-  details: "Details",
-  review: "Durchsehen",
-  fold: "Zuklappen",
-  adoptAll: "Alle übernehmen",
-  hints: "Hinweise",
-};
 
 /** The option a row's main button runs: the card's right-hand one. */
 export const keepOf = (card: Card): CardOption | undefined =>
@@ -43,6 +30,7 @@ export function Noted({
   onChoose: (card: Card, option: CardOption) => void;
   onKeepAll: () => void;
 }) {
+  const t = useT();
   const actors = useActors();
   if (!cards.length) return null;
   const batches = new Map<string, Card[]>();
@@ -61,11 +49,11 @@ export function Noted({
   // The header action reaches single rows only; a harvest is reviewed first.
   const single = cards.filter((card) => !card.batch && keepOf(card));
   const keepsOnly = single.every(
-    (card) => keepOf(card)?.label === "Festschreiben",
+    (card) => keepOf(card)?.label === t("webInbox.optionKeep"),
   );
   return (
     <section
-      aria-label={text.title}
+      aria-label={t("webInbox.noted")}
       data-noted
       className="mt-10 w-full rounded-[18px] border border-dashed border-line p-4 max-md:mb-24"
     >
@@ -73,13 +61,15 @@ export function Noted({
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 text-title font-semibold text-text">
             <span className="font-mono text-[12px] tracking-[0.08em] text-text-2 uppercase">
-              {text.title}
+              {t("webInbox.noted")}
             </span>
             <span className="rounded-full bg-fill-2 px-2 py-0.5 text-meta text-text-2">
               {cards.length}
             </span>
           </h2>
-          <p className="mt-1 text-meta text-text-2">{text.sentence}</p>
+          <p className="mt-1 text-meta text-text-2">
+            {t("webInbox.notedSentence")}
+          </p>
         </div>
         {single.length > 0 && (
           <button
@@ -87,7 +77,7 @@ export function Noted({
             onClick={onKeepAll}
             className="press min-h-11 shrink-0 rounded-control bg-fill-2 px-3 text-meta font-semibold text-text shadow-[inset_0_0_0_1px_var(--color-line)] outline-none hover-fine:bg-fill-3 focus-visible:outline-2 focus-visible:outline-strom"
           >
-            {keepsOnly ? text.keepAll : text.readAll}
+            {keepsOnly ? t("webInbox.keepAll") : t("webInbox.tickAll")}
           </button>
         )}
       </header>
@@ -101,7 +91,7 @@ export function Noted({
             <div key={handle}>
               <p className="flex items-center gap-2 py-1 font-mono text-[12.5px] text-text-2">
                 {actor && <Avatar actor={actor} size="xs" />}
-                {handle || text.hints}
+                {handle || t("webInbox.notes")}
               </p>
               <ul className="grid grid-cols-[minmax(0,1fr)]">
                 {rows.map((card) => (
@@ -123,6 +113,7 @@ function Batch({
   rows: Card[];
   onChoose: (card: Card, option: CardOption) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const label = rows[0]?.batch?.label(rows.length) ?? "";
   return (
@@ -133,7 +124,7 @@ function Batch({
         </p>
         <div className="flex shrink-0 items-center gap-1">
           <RowButton onClick={() => setOpen(!open)} expanded={open}>
-            {open ? text.fold : text.review}
+            {open ? t("inbox.fold") : t("inbox.review")}
           </RowButton>
         </div>
       </div>
@@ -155,7 +146,7 @@ function Batch({
                 }
               }}
             >
-              {text.adoptAll}
+              {t("inbox.adoptAll")}
             </RowButton>
           </div>
         </>
@@ -171,6 +162,8 @@ function Row({
   card: Card;
   onChoose: (card: Card, option: CardOption) => void;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const projects = useProjects();
   const [expanded, setExpanded] = useState(card.type === "memory_digest");
   const keep = keepOf(card);
@@ -183,7 +176,7 @@ function Row({
           {card.title}
         </p>
         <p className="flex items-center gap-1.5 text-meta text-text-2">
-          {timeAgo(card.at)}
+          {timeAgo(card.at, undefined, language)}
           {project && (
             <>
               <Bead hue={projects.hue(project.slug)} />
@@ -195,11 +188,13 @@ function Row({
       <div className="flex shrink-0 items-center gap-1">
         {card.detail && (
           <RowButton onClick={() => setExpanded(!expanded)} expanded={expanded}>
-            {expanded ? text.fold : text.details}
+            {expanded ? t("inbox.fold") : t("webInbox.details")}
           </RowButton>
         )}
         {card.open && (
-          <RowButton onClick={() => card.open?.()}>{text.open}</RowButton>
+          <RowButton onClick={() => card.open?.()}>
+            {t("webInbox.open")}
+          </RowButton>
         )}
         {drop && (
           <RowButton onClick={() => onChoose(card, drop)}>

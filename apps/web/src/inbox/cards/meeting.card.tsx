@@ -1,5 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { useFormat, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import {
   decision,
@@ -21,48 +22,15 @@ import type { InboxItem } from "../model";
  * (external guests, private) the card asks whether to read the meeting at
  * all. A meeting with nothing left is a record (inbox-cards.ts decides).
  * Accepting publishes, so it is never undone from here: the meeting page and
- * the task are where to change it after. All German text of this card is in
- * this file.
+ * the task are where to change it after. Its words are in the webInbox catalogue.
  */
 
-const text = {
-  eyebrow: "Meeting",
-  late: "Nachtrag",
-  title: (count: number, meeting: string) =>
-    count === 1
-      ? `1 Vorschlag aus „${meeting}“`
-      : `${count} Vorschläge aus „${meeting}“`,
-  settled: (meeting: string) => `„${meeting}“: nichts mehr offen`,
-  // The day already ends with a full stop ("Mittwoch, 9.12.").
-  from: (day: string) => `Meeting vom ${day}`,
-  more: (count: number) => `… und ${count} weitere`,
-  ask: "Was du annimmst, sieht das Team. In den Details (D) durchsehen und annehmen.",
-  askExternal: "Externe waren dabei. Auswerten?",
-  askPrivate: "Als privat markiert. Auswerten?",
-  discardAll: "Alle verwerfen",
-  count: (count: number) =>
-    count === 1 ? "1 Vorschlag" : `${count} Vorschläge`,
-  read: "Auswerten",
-  skip: "Verwerfen",
-  skipHint: "Text wird gelöscht",
-  seen: "Gesehen",
-  done: {
-    accepted: (count: number) =>
-      count === 1 ? "Vorschlag angenommen." : `${count} Vorschläge angenommen.`,
-    discarded: (count: number) =>
-      count === 1 ? "Vorschlag verworfen." : `${count} Vorschläge verworfen.`,
-    read: "Wird ausgewertet.",
-    skipped: "Nicht ausgewertet, Text gelöscht.",
-  },
-  undoSeen: "Gesehen",
-};
-
-const day = new Intl.DateTimeFormat("de-DE", {
+const day: Intl.DateTimeFormatOptions = {
   weekday: "long",
   day: "numeric",
   month: "numeric",
   timeZone: "Europe/Berlin",
-});
+};
 const PREVIEW = 3;
 
 function groupKey(item: InboxItem) {
@@ -70,6 +38,8 @@ function groupKey(item: InboxItem) {
 }
 
 function useCards(items: InboxItem[]): Card[] {
+  const t = useT();
+  const format = useFormat();
   const actions = useTaskActions();
   const navigate = useNavigate();
   const groups = new Map<string, InboxItem[]>();
@@ -91,7 +61,7 @@ function useCards(items: InboxItem[]): Card[] {
   return [...groups].map(([key, rows]): Card => {
     const [first] = rows;
     const seen: CardOption = {
-      label: text.seen,
+      label: t("webInbox.seen"),
       swipe: "right",
       run: () =>
         actions.run({
@@ -101,17 +71,17 @@ function useCards(items: InboxItem[]): Card[] {
             name: "inbox.clear" as const,
             input: { id: row.id, action: "seen" },
           })),
-          undoLabel: text.undoSeen,
+          undoLabel: t("webInbox.seen"),
         }),
     };
     if (!first.meetingId) throw new Error("A meeting card needs its meeting.");
     const id = first.meetingId;
     const data = meetings[meetingIds.indexOf(id)]?.data;
-    const name = data?.title ?? first.title ?? text.eyebrow;
+    const name = data?.title ?? first.title ?? t("webInbox.meetingEyebrow");
     const open = () => void navigate({ to: "/meetings/$id", params: { id } });
-    const late = rows.some((row) => row.title?.startsWith(text.late));
+    const late = rows.some((row) => row.meetingLate);
     const why = data
-      ? text.from(day.format(new Date(data.startedAt)))
+      ? t("webInbox.meetingFrom", { day: format.date(data.startedAt, day) })
       : undefined;
 
     if (first.meetingState === "asking") {
@@ -120,27 +90,31 @@ function useCards(items: InboxItem[]): Card[] {
         (read
           ? actions.run({ name: "meeting.accept", input: { id, read: true } })
           : actions.run({ name: "meeting.discard", input: { id, skip: true } })
-        ).then(() => toast(read ? text.done.read : text.done.skipped));
+        ).then(() =>
+          toast(read ? t("webInbox.analysing") : t("webInbox.notAnalysed")),
+        );
       return {
         key,
         type: "meeting",
         at: first.createdAt,
-        eyebrow: text.eyebrow,
+        eyebrow: t("webInbox.meetingEyebrow"),
         why,
         title: name,
-        ask: data?.external ? text.askExternal : text.askPrivate,
+        ask: data?.external
+          ? t("webInbox.meetingAskExternal")
+          : t("webInbox.meetingAskPrivate"),
         project: data?.project?.slug,
         open,
         options: [
           {
-            label: text.read,
+            label: t("webInbox.analyse"),
             tone: "primary",
             swipe: "right",
             run: () => decide(true),
           },
           {
-            label: text.skip,
-            hint: text.skipHint,
+            label: t("webInbox.discard"),
+            hint: t("webInbox.textDeleted"),
             tone: "danger",
             swipe: "left",
             arm: true,
@@ -160,9 +134,11 @@ function useCards(items: InboxItem[]): Card[] {
         key,
         type: "meeting",
         at: first.createdAt,
-        eyebrow: late ? text.late : text.eyebrow,
+        eyebrow: late
+          ? t("webInbox.meetingLate")
+          : t("webInbox.meetingEyebrow"),
         why,
-        title: text.settled(name),
+        title: t("webInbox.meetingSettled", { meeting: name }),
         project: data?.project?.slug,
         open,
         options: [seen],
@@ -180,8 +156,8 @@ function useCards(items: InboxItem[]): Card[] {
         forget(shown);
         toast(
           accept
-            ? text.done.accepted(shown.length)
-            : text.done.discarded(shown.length),
+            ? t("webInbox.proposalsAccepted", { count: shown.length })
+            : t("webInbox.proposalsDiscarded", { count: shown.length }),
         );
       });
 
@@ -198,18 +174,20 @@ function useCards(items: InboxItem[]): Card[] {
       key,
       type: "meeting",
       at: first.createdAt,
-      eyebrow: late ? text.late : text.eyebrow,
+      eyebrow: late ? t("webInbox.meetingLate") : t("webInbox.meetingEyebrow"),
       why,
-      title: text.title(count, name),
+      title: t("webInbox.meetingTitle", { count, meeting: name }),
       body: [
         ...mine
           .slice(0, PREVIEW)
           .map((proposal) => `• ${proposal.proposed.title}`),
-        mine.length > PREVIEW ? text.more(mine.length - PREVIEW) : null,
+        mine.length > PREVIEW
+          ? t("webInbox.andMore", { count: mine.length - PREVIEW })
+          : null,
       ]
         .filter(Boolean)
         .join("\n"),
-      ask: text.ask,
+      ask: t("webInbox.meetingAsk"),
       project: data?.project?.slug,
       open,
       // Accepting only in the details, next to everything it publishes.
@@ -217,8 +195,8 @@ function useCards(items: InboxItem[]): Card[] {
         ? []
         : [
             {
-              label: text.discardAll,
-              hint: text.count(count),
+              label: t("webInbox.discardAll"),
+              hint: t("webInbox.proposals", { count }),
               tone: "danger",
               swipe: "left",
               arm: true,

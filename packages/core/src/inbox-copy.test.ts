@@ -5,6 +5,7 @@ import {
   formatTimeBudget,
   formatTimeRunaway,
   localizeInboxRow,
+  renderSshApproval,
 } from "./inbox-copy.ts";
 import { portfolioChangePreview } from "./ops/portfolio-fields.ts";
 
@@ -190,5 +191,59 @@ describe("server inbox copy", () => {
     expect(
       portfolioChangePreview({ title: "New", pinned: true, notes: "" }, "de"),
     ).toBe("Titel: New\n\nAngeheftet: Ja\n\nNotizen: Leeren");
+  });
+});
+
+describe("renderSshApproval", () => {
+  const stored = "Fingerabdruck über einen zweiten Kanal vergleichen.";
+  const row = {
+    question: {
+      question: "Schlüssel: SSH @robin",
+      activity: stored,
+      blocker: "",
+      options: [],
+      recommended: "",
+      reason: "",
+      fallback: "Keine Freigabe.",
+    },
+    approval: {
+      resource: "ssh",
+      payload: {
+        kind: "other",
+        target: "Schlüssel: SSH @robin",
+        values: [
+          { name: "fingerprint", value: "SHA256:abc" },
+          { name: "person", value: "robin" },
+          { name: "pruefung", value: stored },
+        ],
+      },
+    },
+  };
+
+  it("words a stored SSH approval for an English reader", () => {
+    const en = renderSshApproval(row, "en");
+    expect(en.approval.payload.target).toBe("Key: SSH @robin");
+    expect(en.question).toMatchObject({
+      question: "Key: SSH @robin",
+      activity: "Compare the fingerprint over a second channel.",
+      fallback: "Not approved.",
+    });
+    expect(en.approval.payload.values).toEqual([
+      { name: "fingerprint", value: "SHA256:abc" },
+      { name: "person", value: "robin" },
+      {
+        name: "check",
+        value: "Compare the fingerprint over a second channel.",
+      },
+    ]);
+  });
+
+  it("keeps the German as it was stored and leaves other approvals alone", () => {
+    expect(renderSshApproval(row, "de")).toEqual(row);
+    const other = {
+      ...row,
+      approval: { ...row.approval, resource: undefined },
+    };
+    expect(renderSshApproval(other, "en")).toBe(other);
   });
 });

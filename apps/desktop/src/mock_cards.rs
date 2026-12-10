@@ -3,7 +3,7 @@
 //! desktop itself never decides this; only the mock has to, because it is its own server.
 
 use crate::api::{InboxItem, InboxKind, Role, Snapshot, parse_time};
-use crate::requests::{self, RequestState};
+use crate::requests::{self, Reply, RequestState};
 
 /// Bursts: no gap longer than this between two drafts of one stream…
 const GAP_MINUTES: i64 = 20;
@@ -63,9 +63,10 @@ fn role(row: &InboxItem, data: &Snapshot) -> Role {
             if request.question.withdrawal.is_some() || request.state != RequestState::Pending {
                 return Role::Record;
             }
-            // Only "Gesehen" left (a finished prompt, a hand-over for someone else): a record.
+            // Only "Seen" left (a finished prompt, a hand-over for someone else): a record. The
+            // choice's reply says so in any language; both carry the "Seen" label.
             let (options, fields) = requests::item_choices(row, &data.me.id, &[], &[], data.me.autonomy_preset.as_deref() != Some("approval"));
-            record(fields.is_empty() && options.len() == 1 && options[0].label == "Gesehen")
+            record(fields.is_empty() && options.len() == 1 && matches!(options[0].reply, Reply::Seen | Reply::Acknowledge))
         }
         _ if row.task.is_none() => Role::Record,
         Draft => record(own_note(row, data) || own_agent_draft(row, data)),

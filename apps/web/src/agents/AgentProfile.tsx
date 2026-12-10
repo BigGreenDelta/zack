@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Actor } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useId } from "react";
+import { type PlainKey, useT } from "../i18n";
 import { op, opKey } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { Button } from "../ui/Button";
@@ -14,12 +15,12 @@ const tags = (value: FormDataEntryValue | null) =>
     .filter(Boolean);
 
 const actionLabels = {
-  "move-money": "Geld bewegen",
-  "send-external": "Extern senden",
-  delete: "Löschen",
-  other: "Sonstige irreversible Schritte",
-  "run-task": "Aufgaben per Runner starten",
-} as const;
+  "move-money": "webAgents.moveMoney",
+  "send-external": "webAgents.sendExternal",
+  delete: "webAgents.delete",
+  other: "webAgents.otherIrreversible",
+  "run-task": "webAgents.runnerTasks",
+} as const satisfies Record<string, PlainKey>;
 const actionKinds = Object.keys(actionLabels) as (keyof typeof actionLabels)[];
 
 function AgentActionPolicy({
@@ -31,6 +32,7 @@ function AgentActionPolicy({
   policy: Actor["actionPolicy"];
   preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
+  const t = useT();
   const runner = useAreaOn("runner");
   const keys = useAreaOn("keys");
   const client = useQueryClient();
@@ -50,7 +52,7 @@ function AgentActionPolicy({
             key={actionKind}
             className="flex flex-wrap items-center justify-between gap-2"
           >
-            {actionLabels[actionKind]}
+            {t(actionLabels[actionKind])}
             <select
               className="well min-h-10 rounded-xl px-2 text-base"
               disabled={save.isPending}
@@ -75,23 +77,17 @@ function AgentActionPolicy({
               }}
             >
               <option value="self" disabled={preset === "approval"}>
-                Selbst
+                {t("webAgents.modeSelf")}
               </option>
-              <option value="approval">Mit Freigabe</option>
-              <option value="never">Nie</option>
+              <option value="approval">{t("webAgents.modeApproval")}</option>
+              <option value="never">{t("webAgents.modeNever")}</option>
             </select>
           </label>
         ))}
       {keys && (
-        <p className="text-meta text-text-3">
-          Schlüssel: Dieser Agent fragt für jeden Schlüssel, du gibst ihn in der
-          Inbox frei. Mit „Nie“ bei den sonstigen Schritten fragt er gar nicht
-          erst.
-        </p>
+        <p className="text-meta text-text-3">{t("webAgents.keysPolicy")}</p>
       )}
-      {save.isError && (
-        <p role="alert">Aktionsregel konnte nicht gespeichert werden.</p>
-      )}
+      {save.isError && <p role="alert">{t("webAgents.actionRuleFailed")}</p>}
     </div>
   );
 }
@@ -107,6 +103,7 @@ export function AgentProfile({
   policy: Actor["actionPolicy"];
   preset: NonNullable<Actor["autonomyPreset"]>;
 }) {
+  const t = useT();
   const client = useQueryClient();
   const id = useId();
   const save = useMutation({
@@ -123,7 +120,7 @@ export function AgentProfile({
   return (
     <details className="px-2 py-2">
       <summary className="cursor-pointer text-meta text-text-2">
-        Fähigkeiten und Freigaben
+        {t("webAgents.capabilitiesAndApprovals")}
       </summary>
       <form
         key={JSON.stringify(profile)}
@@ -131,7 +128,7 @@ export function AgentProfile({
         action={(fields) => save.mutate(fields)}
       >
         <label htmlFor={`${id}-description`} className="grid gap-1">
-          Was kann dieser Agent?
+          {t("webAgents.capabilityDescription")}
           <Input
             id={`${id}-description`}
             name="description"
@@ -141,7 +138,7 @@ export function AgentProfile({
           />
         </label>
         <label htmlFor={`${id}-tags`} className="grid gap-1">
-          Fähigkeiten als Kürzel, durch Leerzeichen getrennt
+          {t("webAgents.capabilityTags")}
           <Input
             id={`${id}-tags`}
             name="tags"
@@ -149,7 +146,7 @@ export function AgentProfile({
           />
         </label>
         <label htmlFor={`${id}-allowed`} className="grid gap-1">
-          Diese Fähigkeiten dürfen deine Agents direkt anfragen
+          {t("webAgents.allowedCapabilities")}
           <Input
             id={`${id}-allowed`}
             name="allowed"
@@ -161,12 +158,10 @@ export function AgentProfile({
           className="justify-self-start"
           disabled={save.isPending}
         >
-          Speichern
+          {t("webAgents.save")}
         </Button>
-        {save.isError && (
-          <p role="alert">Prüfe die Kürzel und die Beschreibung.</p>
-        )}
-        {save.isSuccess && <p role="status">Gespeichert.</p>}
+        {save.isError && <p role="alert">{t("webAgents.checkProfile")}</p>}
+        {save.isSuccess && <p role="status">{t("webAgents.saved")}</p>}
       </form>
       <AgentActionPolicy handle={handle} policy={policy} preset={preset} />
     </details>

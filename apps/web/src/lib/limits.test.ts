@@ -86,7 +86,7 @@ const webPlaces: Place[] = [
   {
     field: "Inbox: reason for giving a task back",
     file: "inbox/cards/task.card.tsx",
-    anchor: 'placeholder: "Grund (freiwillig)"',
+    anchor: 'placeholder: t("webInbox.reasonOptional")',
     cap: 'inputLimit("declineReason", me.kind)',
     ...reply,
   },

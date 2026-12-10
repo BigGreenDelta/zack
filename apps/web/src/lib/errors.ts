@@ -370,8 +370,8 @@ const german = {
 export function translateError(
   code: ErrorCode,
   message: string,
-  hint?: string,
-  language: Language = "de",
+  hint: string | undefined,
+  language: Language,
 ) {
   const t = translator(language);
   const long =
@@ -423,7 +423,7 @@ const authErrorKey = new Map<string, PlainKey>([
 export function loginErrorText(
   error: { status?: number; code?: string; message?: string },
   fallback: string,
-  language: Language = "de",
+  language: Language,
 ) {
   const t = translator(language);
   const key = error.code && authErrorKey.get(error.code);

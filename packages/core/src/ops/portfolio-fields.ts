@@ -159,10 +159,7 @@ const changeLabelKeys = {
   assetId: "serverInbox.portfolioFieldAssetId",
 } as const;
 
-export function portfolioChangePreview(
-  input: s.Snapshot,
-  language: Language = "de",
-) {
+export function portfolioChangePreview(input: s.Snapshot, language: Language) {
   return Object.entries(input)
     .filter(([key, value]) => key !== "id" && value !== undefined)
     .map(([key, value]) => {
@@ -211,7 +208,7 @@ export async function protectPortfolioText(
     base: Object.fromEntries(
       [...changed, "textBy"].map((key) => [key, row[key]]),
     ),
-    preview: portfolioChangePreview(patch),
+    preview: portfolioChangePreview(patch, "de"),
   });
 }
 

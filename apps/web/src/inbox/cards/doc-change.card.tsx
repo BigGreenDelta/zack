@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { type PlainKey, useT } from "../../i18n";
 import { useTaskActions } from "../../tasks/actions";
 import type { Card, CardType } from "../contract";
 import type { InboxItem } from "../model";
@@ -7,34 +8,17 @@ import type { InboxItem } from "../model";
  * This person's own agent changed one of their wiki pages. The change is
  * already applied. The person reads which page, which source and what
  * changed, and takes it back in one step if it is wrong. It sits in the
- * Notiert list (inbox-cards.ts). All German text of this card is in this
- * file.
+ * Notiert list (inbox-cards.ts). Its words are in the webInbox catalogue.
  */
 
-const text = {
-  eyebrow: "Wiki",
-  fallbackTitle: "Ein Agent hat eine Seite geändert",
-  fine: "Passt",
-  read: "Gelesen",
-  revert: "Zurücknehmen",
-  undoFine: "Gelesen",
-  undoRevert: "Zurückgenommen",
-  source: (source: string) => `Quelle: ${source}`,
-  fields: (fields: string[]) =>
-    `Geändert: ${fields.map((field) => fieldName[field] ?? field).join(", ")}`,
-  before: "Vorher",
-  after: "Jetzt",
-  quote: "Laut Quelle",
-};
-
-const fieldName: Record<string, string> = {
-  title: "Titel",
-  standMd: "Stand",
-  standSources: "Quellen",
-  agentNotes: "Notizen für Agenten",
-  bodyMd: "Text",
-  kind: "Art",
-  playbook: "Playbook",
+const fieldName: Record<string, PlainKey> = {
+  title: "webInbox.fieldTitle",
+  standMd: "webInbox.fieldStand",
+  standSources: "webInbox.fieldSources",
+  agentNotes: "webInbox.fieldAgentNotes",
+  bodyMd: "webInbox.fieldBody",
+  kind: "webInbox.fieldKind",
+  playbook: "webInbox.fieldPlaybook",
 };
 
 type ChangeMeta = {
@@ -56,11 +40,12 @@ function groupKey(item: InboxItem) {
 }
 
 function Detail({ change }: { change: ChangeMeta }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-3 text-[14px] leading-snug">
       {change.before !== undefined && (
         <div>
-          <div className="text-meta text-text-2">{text.before}</div>
+          <div className="text-meta text-text-2">{t("webInbox.docBefore")}</div>
           <p className="whitespace-pre-wrap text-text-2">
             {change.before || "–"}
           </p>
@@ -68,13 +53,14 @@ function Detail({ change }: { change: ChangeMeta }) {
       )}
       {change.after !== undefined && (
         <div>
-          <div className="text-meta text-text-2">{text.after}</div>
+          <div className="text-meta text-text-2">{t("webInbox.docAfter")}</div>
           <p className="whitespace-pre-wrap">{change.after || "–"}</p>
         </div>
       )}
       {change.quote && (
         <blockquote className="border-l-2 border-line pl-3 text-text-2">
-          <span className="text-meta">{text.quote}: </span>„{change.quote}“
+          <span className="text-meta">{t("webInbox.docQuote")}: </span>
+          {t("webInbox.quoted", { text: change.quote })}
         </blockquote>
       )}
     </div>
@@ -82,6 +68,7 @@ function Detail({ change }: { change: ChangeMeta }) {
 }
 
 function useCards(items: InboxItem[]): Card[] {
+  const t = useT();
   const actions = useTaskActions();
   const navigate = useNavigate();
   return items
@@ -89,8 +76,19 @@ function useCards(items: InboxItem[]): Card[] {
     .map((item) => {
       const change = meta(item);
       const body = [
-        change.source ? text.source(change.source) : null,
-        change.fields?.length ? text.fields(change.fields) : null,
+        change.source
+          ? t("webInbox.docSource", { source: change.source })
+          : null,
+        change.fields?.length
+          ? t("webInbox.docFields", {
+              fields: change.fields
+                .map((field) => {
+                  const key = fieldName[field];
+                  return key ? t(key) : field;
+                })
+                .join(", "),
+            })
+          : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -99,8 +97,8 @@ function useCards(items: InboxItem[]): Card[] {
         key: item.card,
         type: "doc_change",
         at: item.createdAt,
-        eyebrow: text.eyebrow,
-        title: item.title ?? text.fallbackTitle,
+        eyebrow: t("webInbox.docEyebrow"),
+        title: item.title ?? t("webInbox.docFallbackTitle"),
         body: body || undefined,
         detail: <Detail change={change} />,
         open: change.doc
@@ -112,19 +110,19 @@ function useCards(items: InboxItem[]): Card[] {
           : undefined,
         options: [
           {
-            label: eventId ? text.fine : text.read,
+            label: eventId ? t("webInbox.docFine") : t("webInbox.markRead"),
             swipe: "right" as const,
             run: () =>
               actions.run({
                 name: "inbox.clear",
                 input: { id: item.id, action: "read" },
-                undoLabel: text.undoFine,
+                undoLabel: t("webInbox.markedRead"),
               }),
           },
           ...(eventId
             ? [
                 {
-                  label: text.revert,
+                  label: t("webInbox.docRevert"),
                   swipe: "left" as const,
                   tone: "danger" as const,
                   run: () =>
@@ -137,7 +135,7 @@ function useCards(items: InboxItem[]): Card[] {
                           input: { id: item.id, action: "reverted" },
                         },
                       ],
-                      undoLabel: text.undoRevert,
+                      undoLabel: t("webInbox.docReverted"),
                     }),
                 },
               ]

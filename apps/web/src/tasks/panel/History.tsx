@@ -40,7 +40,7 @@ type TaskHistoryLine = {
 export function describeTaskEvent(
   event: Event,
   byId: Map<string, Actor>,
-  language: Language = "de",
+  language: Language,
 ): TaskHistoryLine {
   const t = translator(language);
   const after = (event.after ?? {}) as Record<string, unknown>;

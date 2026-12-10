@@ -68,7 +68,7 @@ function longDate(value: string, language: Language) {
 export function excerpt(
   value: unknown,
   max = 96,
-  language: Language = "de",
+  language: Language,
 ): string | undefined {
   const line = str(value)
     .split(/\r?\n/)
@@ -140,7 +140,7 @@ function changedKeys(before: Snapshot | null, after: Snapshot | null) {
 export function describe(
   event: HistoryEvent,
   lookup: Lookup,
-  language: Language = "de",
+  language: Language,
 ): Description {
   const t = translator(language);
   const quote = (value: unknown) => t("webHistory.quote", { text: str(value) });
@@ -587,7 +587,7 @@ export function describe(
     case "idea.reject":
     case "idea.promote": {
       const num = typeof row.num === "number" ? row.num : undefined;
-      const iRef = num ? `I-${num}` : t("webHistory.anIdea");
+      const iRef = num ? `I-${num}` : "";
       const target: Target | undefined = num ? { to: "idea", num } : undefined;
       const ideaKey = {
         "idea.create": "webHistory.ideaCreate",
@@ -601,7 +601,10 @@ export function describe(
         "idea.promote": "webHistory.ideaPromote",
       } as const;
       return {
-        text: t(ideaKey[event.op], { ref: iRef }),
+        text: t(ideaKey[event.op], {
+          ref: iRef,
+          numbered: num ? "yes" : "no",
+        }),
         detail: str(row.title) || undefined,
         target,
       };
@@ -765,7 +768,7 @@ const updateFields = [
 export function fieldChange(
   event: HistoryEvent,
   lookup: Pick<Lookup, "actor" | "project">,
-  language: Language = "de",
+  language: Language,
 ): FieldChange | null {
   const t = translator(language);
   const before = event.before as Snapshot | null;

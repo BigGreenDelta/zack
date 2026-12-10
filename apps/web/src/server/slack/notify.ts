@@ -4,24 +4,38 @@ import {
   inboxRoleSql,
   invokeOp,
   isAreaOn,
+  type Language,
   languageOfActor,
   requestArea,
   requestParticipant,
+  resolvedWorkspaceLanguage,
   schema,
   taskIsRecord,
 } from "@zack/core";
-import { createAction, statusName } from "@zack/core/agent";
+import { createAction, statusLabel } from "@zack/core/agent";
 import {
   isBurstCard,
   requestRole,
   waitingCards,
   waitingCount,
 } from "@zack/core/inbox-cards";
-import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
-import { type PlainKey, t } from "@zack/i18n";
+import {
+  renderRequestCopy,
+  renderSshApproval,
+  requestOptionLabel,
+} from "@zack/core/inbox-copy";
+import { formatDate, type PlainKey, t } from "@zack/i18n";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { actionRow, context, docUrl, mrkdwnTask, taskUrl } from "./blocks";
+import {
+  actBlock,
+  actionRow,
+  context,
+  docUrl,
+  mrkdwnTask,
+  taskUrl,
+  threadHelpBlock,
+} from "./blocks";
 import { type Block, escapeSlack, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime } from "./conversation";
@@ -29,11 +43,16 @@ import { createUserLookup, slackUserFor, unmappedHint } from "./identity";
 import { once, postOnce, RetryLater } from "./outbox";
 
 const tz = () => process.env.ZACK_TZ ?? "Europe/Berlin";
-const requestDeadlineFormat = new Intl.DateTimeFormat("de-DE", {
-  dateStyle: "short",
-  timeStyle: "short",
-  timeZone: tz(),
-});
+const requestDeadline = (language: Language, value: string) =>
+  formatDate(language, value, {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone: tz(),
+  });
+
+/** Who caused a card, for the "… from @handle" variants of its first line. */
+const byWhom = (by: { handle: string } | undefined) =>
+  by ? { who: "by", by: by.handle } : { who: "none", by: "" };
 
 const queuedCreator = alias(schema.actor, "queued_creator");
 const queuedAssignee = alias(schema.actor, "queued_assignee");
@@ -119,6 +138,12 @@ export async function runNotify(
   let requestSections: string[] = [];
   let threadHint: PlainKey | undefined;
   let handoffDecisions: ("once" | "deny")[] = [];
+  /** How a reply value reads on its button, where that differs from the value. */
+  const optionText = new Map<string, string>();
+  // A DM to one person, worded in the recipient's language: read once.
+  let recipientLanguage: Promise<Language> | undefined;
+  const languageOf = (who: Actor) =>
+    (recipientLanguage ??= languageOfActor(db, who));
 
   if (typeof payload.event === "string") {
     const [event] = await db
@@ -135,16 +160,20 @@ export async function runNotify(
     if (!task || !recipient || recipient.id === event.actorId) return true;
     if (["done", "trash", "draft"].includes(task.status)) return true;
     const by = await actorById(runtime, event.actorId);
+    const language = await languageOf(recipient);
     lines = [
-      `*Blocker gelöst*${by ? ` von @${by.handle}` : ""}: ${mrkdwnTask(config, task)}`,
+      t(language, "serverSlack.unblocked", {
+        ...byWhom(by),
+        task: mrkdwnTask(config, task),
+      }),
     ];
     if (task.status !== "doing")
       buttons = [
         {
-          yes: "Starten",
+          yes: t(language, "serverSlack.start"),
           op: "task.status",
           input: { id: task.num, status: "doing" },
-          label: `Z-${task.num} gestartet`,
+          label: t("de", "serverSlack.startedLabel", { num: task.num }),
           style: "primary",
         },
       ];
@@ -200,12 +229,21 @@ export async function runNotify(
         actorById(runtime, row.requesterId),
         actorById(runtime, row.targetId),
       ]);
-      const language = await languageOfActor(db, recipient);
-      const q = renderRequestCopy(row, language).question;
+      const language = await languageOf(recipient);
+      const shown = renderSshApproval(
+        renderRequestCopy(row, language),
+        language,
+      );
+      const q = shown.question;
       recoveryRunId = row.recoveryRunId;
-      const deadline = requestDeadlineFormat.format(new Date(row.deadline));
+      const deadline = requestDeadline(language, row.deadline);
       lines = [
-        `*${row.handoff ? "Übergabe" : "Frage"} von @${escapeSlack(author?.handle ?? "agent")}${target ? ` an @${escapeSlack(target.handle)}` : ""}* · <${config.appUrl}/inbox?r=${row.id}|In Zack öffnen>`,
+        `${t(language, "serverSlack.requestHeader", {
+          kind: row.handoff ? "handoff" : "question",
+          to: target ? "target" : "none",
+          author: escapeSlack(author?.handle ?? "agent"),
+          target: target ? escapeSlack(target.handle) : "",
+        })} · <${config.appUrl}/inbox?r=${row.id}|${t(language, "serverSlack.openInZack")}>`,
       ];
       requestSections = [
         `*${escapeSlack(q.question)}*`,
@@ -239,16 +277,21 @@ export async function runNotify(
         ]
           .map(escapeSlack)
           .join("\n"),
-        `Ohne Antwort bis ${deadline}: ${escapeSlack(q.fallback)}`,
+        t(language, "serverSlack.noAnswerBy", {
+          deadline,
+          fallback: escapeSlack(q.fallback),
+        }),
       ];
       threadHint = "slackThread.hint";
-      if (row.approval) {
-        if (!row.approval.payload) return true;
+      if (shown.approval) {
+        if (!shown.approval.payload) return true;
         lines = [
-          `*Freigabe von @${escapeSlack(author?.handle ?? "agent")}* · <${config.appUrl}/inbox?r=${row.id}|Exakte Aktion in Zack prüfen>`,
+          `${t(language, "serverSlack.approvalHeader", {
+            author: escapeSlack(author?.handle ?? "agent"),
+          })} · <${config.appUrl}/inbox?r=${row.id}|${t(language, "serverSlack.checkAction")}>`,
         ];
         requestSections = [
-          escapeSlack(row.approval.payload.target).slice(0, 3_000),
+          escapeSlack(shown.approval.payload.target).slice(0, 3_000),
         ];
         threadHint = "slackThread.approval";
       } else if (row.clarify) {
@@ -266,19 +309,30 @@ export async function runNotify(
         );
         threadHint = "slackThread.clarify";
       } else if (row.action) {
-        options = ["Erledigt"];
+        // The reply the request expects; the button shows it in the recipient's words.
+        options = [t("de", "serverSlack.actionDone")];
+        optionText.set(options[0], t(language, "serverSlack.actionDone"));
         threadHint = "slackThread.buttons";
       } else if (row.handoff) {
         requestSections.splice(
           2,
           0,
-          `Fertig, wenn: ${escapeSlack(row.handoff.evidenceNeeded)}`,
+          t(language, "serverSlack.doneWhen", {
+            evidence: escapeSlack(row.handoff.evidenceNeeded),
+          }),
         );
         if (row.handoff.form === "credential" || row.handoff.slot) {
           threadHint = "slackThread.inbox";
         } else if (target?.kind === "agent") {
           handoffDecisions = ["once", "deny"];
-          options = ["Einmal erlauben", "Ablehnen"];
+          // Stored as main stored them; the buttons word them for the reader.
+          for (const key of [
+            "serverSlack.allowOnce",
+            "serverSlack.decline",
+          ] as const) {
+            options.push(t("de", key));
+            optionText.set(t("de", key), t(language, key));
+          }
           threadHint = "slackThread.buttons";
         } else options = q.options;
       } else {
@@ -287,7 +341,9 @@ export async function runNotify(
             2,
             0,
             escapeSlack(row.prompt.cwd),
-            `Sitzung ${escapeSlack(row.prompt.session)}`,
+            t(language, "serverSlack.session", {
+              session: escapeSlack(row.prompt.session),
+            }),
           );
           if (!row.prompt.interactive) threadHint = "slackThread.terminal";
         }
@@ -337,22 +393,26 @@ export async function runNotify(
         )
           return true;
       }
-      const from = by ? ` von @${by.handle}` : "";
-      const ref = mrkdwnTask(config, task);
+      const language = await languageOf(recipient);
+      const from = { ...byWhom(by), task: mrkdwnTask(config, task) };
       const id = task.num;
       switch (item.kind) {
         case "assigned":
           lines = [
-            cause?.op === "task.decline"
-              ? `*Zurückgegeben*${from}: ${ref}`
-              : `*Neu für dich*${from}: ${ref}`,
+            t(
+              language,
+              cause?.op === "task.decline"
+                ? "serverSlack.handedBack"
+                : "serverSlack.assigned",
+              from,
+            ),
           ];
           buttons = [
             {
-              yes: "Starten",
+              yes: t(language, "serverSlack.start"),
               op: "task.status",
               input: { id, status: "doing" },
-              no: "Zurückgeben",
+              no: t(language, "serverSlack.handBack"),
               declineOp: "task.decline",
               declineInput: { id },
               label: `Z-${id}`,
@@ -361,16 +421,16 @@ export async function runNotify(
           ];
           break;
         case "approval":
-          lines = [`*Wartet auf deine Freigabe*${from}: ${ref}`];
+          lines = [t(language, "serverSlack.awaitingApproval", from)];
           buttons = [
             {
-              yes: "Abschließen",
+              yes: t(language, "serverSlack.complete"),
               op: "task.approve",
               input: { id },
-              no: "Zurückschicken",
+              no: t(language, "serverSlack.sendBack"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: `Z-${id} abgeschlossen`,
+              label: t("de", "serverSlack.completedLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -378,16 +438,16 @@ export async function runNotify(
         case "draft":
           // An agent's own record waits for nobody: listed in Zack, not sent.
           if (await taskIsRecord(db, task)) return true;
-          lines = [`*Entwurf*${from}: ${ref}`];
+          lines = [t(language, "serverSlack.draftFrom", from)];
           buttons = [
             {
-              yes: "Übernehmen",
+              yes: t(language, "serverSlack.accept"),
               op: "task.approve",
               input: { id },
-              no: "Verwerfen",
+              no: t(language, "serverSlack.discard"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: `Z-${id} übernommen`,
+              label: t("de", "serverSlack.acceptedLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -402,15 +462,25 @@ export async function runNotify(
           if (!comment || comment.resolvedAt) return true;
           const patch = comment.patch ?? {};
           lines = [
-            `*Änderungsvorschlag*${from} für ${ref}`,
-            ...(patch.title ? [`Titel → ${escapeSlack(patch.title)}`] : []),
+            t(language, "serverSlack.suggested", from),
+            ...(patch.title
+              ? [
+                  t(language, "serverSlack.titleChange", {
+                    title: escapeSlack(patch.title),
+                  }),
+                ]
+              : []),
             ...(patch.body
-              ? [`Text → ${escapeSlack(patch.body.slice(0, 300))}`]
+              ? [
+                  t(language, "serverSlack.textChange", {
+                    text: escapeSlack(patch.body.slice(0, 300)),
+                  }),
+                ]
               : []),
             ...(patch.side
               ? [
                   t(
-                    await languageOfActor(db, recipient),
+                    language,
                     patch.side === "sales"
                       ? "projectTaskSide.moveSales"
                       : "projectTaskSide.moveProduct",
@@ -420,13 +490,13 @@ export async function runNotify(
           ];
           buttons = [
             {
-              yes: "Übernehmen",
+              yes: t(language, "serverSlack.apply"),
               op: "suggestion.apply",
               input: { id: comment.id },
-              no: "Verwerfen",
+              no: t(language, "serverSlack.discard"),
               declineOp: "suggestion.dismiss",
               declineInput: { id: comment.id },
-              label: `Vorschlag für Z-${id}`,
+              label: t("de", "serverSlack.suggestionLabel", { num: id }),
               style: "primary",
             },
           ];
@@ -434,21 +504,21 @@ export async function runNotify(
         }
         case "answer":
           if (task.answer || !task.options?.length) return true;
-          lines = [`*Frage an dich*${from}: ${ref}`];
+          lines = [t(language, "serverSlack.questionForYou", from)];
           if (task.multiple) multiple = task.options;
           else options = task.options.slice(0, 4);
           break;
         case "expiry":
-          lines = [`*Läuft ab*: ${ref} liegt seit einer Woche im Backlog.`];
+          lines = [t(language, "serverSlack.expiring", { task: from.task })];
           buttons = [
             {
-              yes: "Verlängern",
+              yes: t(language, "serverSlack.extend"),
               op: "task.extend",
               input: { id },
-              no: "Wegwerfen",
+              no: t(language, "serverSlack.throwAway"),
               declineOp: "task.status",
               declineInput: { id, status: "trash" },
-              label: `Z-${id} verlängert`,
+              label: t("de", "serverSlack.extendedLabel", { num: id }),
             },
           ];
           break;
@@ -460,17 +530,17 @@ export async function runNotify(
                 .where(eq(schema.comment.id, item.commentId))
             : [];
           lines = [
-            `*Erwähnt*${from} in ${ref}`,
+            t(language, "serverSlack.mentioned", from),
             ...(comment
               ? [`> ${escapeSlack(comment.body.slice(0, 300))}`]
               : []),
           ];
           buttons = [
             {
-              yes: "Gelesen",
+              yes: t(language, "serverSlack.read"),
               op: "inbox.clear",
               input: { id: item.id, action: "slack" },
-              label: "Gelesen",
+              label: t("de", "serverSlack.read"),
             },
           ];
           break;
@@ -480,6 +550,7 @@ export async function runNotify(
   }
   const slackUser = await slackUserFor(db, client, config, recipient);
   if (!slackUser) return true;
+  const language = await languageOf(recipient);
   // Post and recover in the DM channel itself; history does not take a user id.
   const channel = await client.openDm(slackUser);
 
@@ -516,7 +587,7 @@ export async function runNotify(
         actorId: recipient.id,
         op: requestId ? "request.answer" : "task.answer",
         input: { id: requestId ?? task?.num },
-        label: "Auswahl gesendet",
+        label: t("de", "serverSlack.choiceSent"),
         meta: { ...meta, group, options: multiple },
       });
       actions.push(action.id);
@@ -537,7 +608,9 @@ export async function runNotify(
               : requestId
                 ? { id: requestId, reply: option }
                 : { id: task?.num, answer: option },
-            label: handoffDecisions.length ? option : `Antwort: ${option}`,
+            label: handoffDecisions.length
+              ? option
+              : t("de", "serverSlack.answerLabel", { option }),
             meta: { ...meta, group },
           })
         ).id,
@@ -549,11 +622,10 @@ export async function runNotify(
       .where(eq(schema.slackJob.id, job.id));
   }
   const ids = state.actions ?? [];
-  const optionLanguage = recoveryRunId
-    ? await languageOfActor(db, recipient)
-    : "en";
   const optionLabel = (value: string, index: number) => {
-    const label = requestOptionLabel(recoveryRunId, value, optionLanguage);
+    const label =
+      optionText.get(value) ??
+      requestOptionLabel(recoveryRunId, value, language);
     return (state?.numberedOptions ? `${index + 1}. ${label}` : label).slice(
       0,
       75,
@@ -566,6 +638,7 @@ export async function runNotify(
       ...actionRow(
         ids[0],
         lines.join("\n"),
+        language,
         button.yes,
         button.no,
         button.style,
@@ -584,13 +657,13 @@ export async function runNotify(
       });
     if (threadHint)
       blocks.push({
-        ...context(t(await languageOfActor(db, recipient), threadHint)),
-        block_id: "zack:thread-help",
+        ...context(t(language, threadHint)),
+        block_id: threadHelpBlock(language),
       });
     if (multiple)
       blocks.push({
         type: "actions",
-        block_id: `act:${state.group}`,
+        block_id: actBlock(`${state.group}`, language),
         elements: [
           {
             type: "checkboxes",
@@ -603,7 +676,10 @@ export async function runNotify(
           {
             type: "button",
             action_id: "zack:submit-choices",
-            text: { type: "plain_text", text: "Auswahl senden" },
+            text: {
+              type: "plain_text",
+              text: t(language, "serverSlack.sendChoice"),
+            },
             value: ids[0],
           },
         ],
@@ -611,7 +687,7 @@ export async function runNotify(
     if (options.length)
       blocks.push({
         type: "actions",
-        block_id: `act:${state.group}`,
+        block_id: actBlock(`${state.group}`, language),
         elements: options.map((option, index) => ({
           type: "button",
           text: { type: "plain_text", text: optionLabel(option, index) },
@@ -682,21 +758,21 @@ type InboxCard = {
   card: string;
   role: "blocker" | "record";
 };
-const inboxLabel: Record<string, string> = {
-  request: "Frage",
-  time_submitted: "Stundenzettel",
-  experiment_due: "Experiment",
-  idea_revisit: "Idee",
-  idea_draft: "Idee",
-  idea_suggestion: "Vorschlag",
-  assigned: "neu",
-  draft: "Entwurf",
-  expiry: "läuft ab",
-  answer: "Frage",
-  approval: "Freigabe",
-  suggestion: "Vorschlag",
-  mention: "erwähnt",
-  memory_digest: "Wiki",
+const inboxLabel: Record<string, PlainKey> = {
+  request: "serverSlack.kindQuestion",
+  time_submitted: "serverSlack.kindTimesheet",
+  experiment_due: "serverSlack.kindExperiment",
+  idea_revisit: "serverSlack.kindIdea",
+  idea_draft: "serverSlack.kindIdea",
+  idea_suggestion: "serverSlack.kindSuggestion",
+  assigned: "serverSlack.kindAssigned",
+  draft: "serverSlack.draft",
+  expiry: "serverSlack.kindExpiry",
+  answer: "serverSlack.kindQuestion",
+  approval: "serverSlack.kindApproval",
+  suggestion: "serverSlack.kindSuggestion",
+  mention: "serverSlack.kindMention",
+  memory_digest: "serverSlack.kindWiki",
 };
 
 export async function today(runtime: Runtime, actor: Actor) {
@@ -721,22 +797,28 @@ export async function today(runtime: Runtime, actor: Actor) {
   return { tasks, inbox };
 }
 
+/** The person's day for their DM and App Home, in their language. */
 export function todayBlocks(
   config: SlackConfig,
   { tasks, inbox }: Awaited<ReturnType<typeof today>>,
+  language: Language,
 ) {
   const blocks: Block[] = [];
-  const taskLines = tasks.map(
-    (task) =>
-      `• ${mrkdwnTask(config, task)}${task.status === "doing" ? " · in Arbeit" : ""}${task.priority === "high" ? " · hoch" : ""}${task.blocker ? " · blockiert" : ""}`,
+  const taskLines = tasks.map((task) =>
+    [
+      `• ${mrkdwnTask(config, task)}`,
+      ...(task.status === "doing" ? [t(language, "serverSlack.doing")] : []),
+      ...(task.priority === "high" ? [t(language, "serverSlack.high")] : []),
+      ...(task.blocker ? [t(language, "serverSlack.blocked")] : []),
+    ].join(" · "),
   );
   blocks.push({
     type: "section",
     text: {
       type: "mrkdwn",
       text: tasks.length
-        ? `*Heute (${tasks.length})*\n${taskLines.join("\n")}`
-        : "*Heute*\nNichts auf deiner Liste.",
+        ? `${t(language, "serverSlack.todayHeading", { count: tasks.length })}\n${taskLines.join("\n")}`
+        : t(language, "serverSlack.todayEmpty"),
     },
   });
   // The cards in the person's pile (inbox-cards.ts), one line each.
@@ -746,14 +828,20 @@ export function todayBlocks(
     text: {
       type: "mrkdwn",
       text: waiting.length
-        ? `*Wartet auf dich (${waitingCount(inbox)})*\n${waiting
+        ? `${t(language, "serverSlack.waitingHeading", { count: waitingCount(inbox) })}\n${waiting
             .slice(0, 8)
             .map(({ rows }) => {
               const [item] = rows;
               // A burst of drafts is one line for the whole batch.
               if (isBurstCard(item.card))
-                return `• ${rows.length} Entwürfe von @${item.from}: <${config.appUrl}/inbox|im Posteingang durchsehen>`;
-              const label = inboxLabel[item.kind] ?? item.kind;
+                return t(language, "serverSlack.burst", {
+                  count: rows.length,
+                  from: String(item.from),
+                  url: `${config.appUrl}/inbox`,
+                });
+              const label = Object.hasOwn(inboxLabel, item.kind)
+                ? t(language, inboxLabel[item.kind])
+                : item.kind;
               const title = escapeSlack(item.title ?? label);
               if (item.task != null)
                 return `• ${label}: ${mrkdwnTask(config, { num: item.task, title: item.title ?? "" })}`;
@@ -762,7 +850,7 @@ export function todayBlocks(
               return `• ${label}: <${config.appUrl}/inbox|${title}>`;
             })
             .join("\n")}`
-        : "*Posteingang*\nLeer.",
+        : t(language, "serverSlack.inboxEmpty"),
     },
   });
   return blocks;
@@ -781,17 +869,24 @@ export async function runDigest(
   if (!slackUser) return true;
   const channel = await client.openDm(slackUser);
   const data = await today(runtime, actor);
+  const language = await languageOfActor(runtime.db, actor);
   await postOnce(runtime.db, client, job.id, {
     channel,
-    text: `Heute ${data.tasks.length} Aufgaben, ${waitingCount(data.inbox)} im Posteingang.`,
+    text: t(language, "serverSlack.digestText", {
+      tasks: data.tasks.length,
+      waiting: waitingCount(data.inbox),
+    }),
     blocks: [
-      ...todayBlocks(config, data),
+      ...todayBlocks(config, data, language),
       {
         type: "actions",
         elements: [
           {
             type: "button",
-            text: { type: "plain_text", text: "Zack öffnen" },
+            text: {
+              type: "plain_text",
+              text: t(language, "serverSlack.openZack"),
+            },
             url: config.appUrl,
             action_id: "zack:open",
           },
@@ -812,8 +907,12 @@ export async function publishHome(
   const lookup = createUserLookup(runtime.db, client, config, team);
   const { actor } = await lookup(user);
   if (!actor) {
+    const language = await resolvedWorkspaceLanguage(runtime.db);
     await client.publishHome(user, [
-      { type: "section", text: { type: "mrkdwn", text: unmappedHint } },
+      {
+        type: "section",
+        text: { type: "mrkdwn", text: unmappedHint(language) },
+      },
     ]);
     return true;
   }
@@ -822,14 +921,18 @@ export async function publishHome(
     .from(schema.slackMember)
     .where(eq(schema.slackMember.actorId, actor.id));
   const data = await today(runtime, actor);
+  const language = await languageOfActor(runtime.db, actor);
   await client.publishHome(user, [
-    ...todayBlocks(config, data),
+    ...todayBlocks(config, data, language),
     {
       type: "actions",
       elements: [
         {
           type: "button",
-          text: { type: "plain_text", text: "Zack öffnen" },
+          text: {
+            type: "plain_text",
+            text: t(language, "serverSlack.openZack"),
+          },
           url: config.appUrl,
           action_id: "zack:open",
         },
@@ -837,24 +940,28 @@ export async function publishHome(
           type: "button",
           text: {
             type: "plain_text",
-            text: member?.digest
-              ? "Morgen-Übersicht aus"
-              : "Morgen-Übersicht an",
+            text: t(
+              language,
+              member?.digest
+                ? "serverSlack.digestTurnOff"
+                : "serverSlack.digestTurnOn",
+            ),
           },
           action_id: "zack:digest",
           value: "toggle",
         },
         {
           type: "button",
-          text: { type: "plain_text", text: "Aktualisieren" },
+          text: {
+            type: "plain_text",
+            text: t(language, "serverSlack.refresh"),
+          },
           action_id: "zack:home",
           value: "refresh",
         },
       ],
     },
-    context(
-      "Schreib mir eine Direktnachricht oder erwähne @Zack in einem Thread. Was ich selbst ableite, kommt als Entwurf mit Buttons.",
-    ),
+    context(t(language, "serverSlack.homeHint")),
   ]);
   return true;
 }
@@ -881,6 +988,8 @@ export async function runUnfurl(
     now: new Date(),
     readonly: true,
   };
+  // Unfurls show in the channel for everyone: the workspace language.
+  const language = await resolvedWorkspaceLanguage(runtime.db);
   const host = new URL(config.appUrl).host;
   const unfurls: Record<string, { blocks: Block[] }> = {};
   for (const link of (payload.links as string[]).slice(0, 5)) {
@@ -902,11 +1011,13 @@ export async function runUnfurl(
           body: string | null;
         };
         const facts = [
-          statusName[task.status] ?? task.status,
-          task.assignee ? `@${task.assignee}` : "offen",
+          statusLabel(task.status, language),
+          task.assignee
+            ? `@${task.assignee}`
+            : t(language, "serverSlack.unassigned"),
           task.project,
-          task.priority === "high" ? "hoch" : null,
-          task.weight === "big" ? "groß" : null,
+          task.priority === "high" ? t(language, "serverSlack.high") : null,
+          task.weight === "big" ? t(language, "serverSlack.big") : null,
         ].filter(Boolean);
         unfurls[link] = {
           blocks: [
@@ -914,7 +1025,7 @@ export async function runUnfurl(
               type: "section",
               text: {
                 type: "mrkdwn",
-                text: `*<${taskUrl(config, task.num)}|Z-${task.num}> ${escapeSlack(task.title)}*\n${facts.join(" · ")}${task.blocker ? `\nBlockiert: ${escapeSlack(task.blocker)}` : ""}`,
+                text: `*<${taskUrl(config, task.num)}|Z-${task.num}> ${escapeSlack(task.title)}*\n${facts.join(" · ")}${task.blocker ? `\n${t(language, "serverSlack.blockedBy", { blocker: escapeSlack(task.blocker) })}` : ""}`,
               },
             },
           ],

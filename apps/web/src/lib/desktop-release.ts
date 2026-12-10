@@ -32,8 +32,8 @@ export function useDesktopPlatform() {
 }
 
 export function desktopDownloadLabel(
-  version?: string,
-  language: Language = "de",
+  version: string | undefined,
+  language: Language,
 ) {
   const label = t(language, "login.desktopApp");
   return version ? `${label} · ${version}` : label;

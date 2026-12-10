@@ -4,6 +4,7 @@ import {
   type EventBus,
   type Extractor,
   isAreaOn,
+  type Language,
   languageOfActor,
   OpError,
   schema,
@@ -23,6 +24,7 @@ import {
   startTurn,
   unresolvedMention,
 } from "@zack/core/agent";
+import { t } from "@zack/i18n";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   answerBlocks,
@@ -42,7 +44,12 @@ import {
 } from "./client";
 import type { SlackConfig } from "./config";
 import { recordSlackProblem, recordSlackReply } from "./health";
-import { createUserLookup, unmappedHint } from "./identity";
+import {
+  createUserLookup,
+  languageOfSlackUser,
+  slackLanguage,
+  unmappedHint,
+} from "./identity";
 import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
 export type Runtime = { db: Db; bus: EventBus };
@@ -389,10 +396,18 @@ export async function runTurn(
   await requireSlackDelivery(db);
   if (!requester) {
     await recordSlackProblem(db, job, "unmapped_user");
-    await privateReply(db, client, `hint:${job.id}`, payload, unmappedHint);
+    await privateReply(
+      db,
+      client,
+      `hint:${job.id}`,
+      payload,
+      unmappedHint(await slackLanguage(db, undefined)),
+    );
     await recordSlackReply(db, job);
     return true;
   }
+  // A turn answers the person who asked, also in a channel thread.
+  const language = await languageOfActor(db, requester);
   const key = sessionKey(payload.team, payload.channel, payload.root);
   const session = await openSession(db, key, {
     team: payload.team,
@@ -405,7 +420,7 @@ export async function runTurn(
     await postOnce(db, client, `answer:${job.id}`, {
       channel: payload.channel,
       thread_ts: payload.root,
-      text: "Neue Sitzung. Ich habe den bisherigen Verlauf vergessen.",
+      text: t(language, "serverSlack.newSession"),
     });
     await recordSlackReply(db, job);
     return true;
@@ -415,7 +430,7 @@ export async function runTurn(
     await postOnce(db, client, `answer:${job.id}`, {
       channel: payload.channel,
       thread_ts: payload.root,
-      text: "Die KI ist nicht eingerichtet: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
+      text: t(language, "serverSlack.aiMissing"),
     });
     await recordSlackReply(db, job);
     return true;
@@ -458,12 +473,12 @@ export async function runTurn(
         turnId,
         requester.id,
         await buildMessage(
-          db,
           client,
           lookup,
           payload,
           requester,
           session.meta,
+          language,
         ),
       );
       await db
@@ -487,6 +502,7 @@ export async function runTurn(
       sessionId: session.id,
       turnId,
       requester,
+      language,
       via: "slack",
       request: await requestText(lookup, payload),
       authorizer: deps.authorizer,
@@ -531,7 +547,7 @@ export async function runTurn(
     const final = {
       channel: payload.channel,
       text: plainText(answer),
-      blocks: answerBlocks(result.answer, result.cards, config),
+      blocks: answerBlocks(result.answer, result.cards, config, language),
     };
     const finishReply = async (ts: string) => {
       await requireSlackDelivery(db);
@@ -686,9 +702,10 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
     payload.botUser,
   );
   if (text) return text;
+  // The request the model and the authoriser read, never shown to a person.
   return payload.files?.length
-    ? "Mach aus dem Anhang Aufgaben."
-    : "Was steht für mich an?";
+    ? "Mach aus dem Anhang Aufgaben." // i18n-ignore
+    : "Was steht für mich an?"; // i18n-ignore
 }
 
 type Lookup = ReturnType<typeof createUserLookup>;
@@ -782,12 +799,12 @@ function format(
 }
 
 async function buildMessage(
-  db: Db,
   client: SlackClient,
   lookup: Lookup,
   payload: TurnPayload,
   requester: Actor,
   meta: Record<string, unknown> | null,
+  language: Language,
 ) {
   const messages = await readThread(client, payload);
   const ownPosts = messages.filter(
@@ -829,12 +846,13 @@ async function buildMessage(
   const attachments = await collectAttachments(client, lookup, payload);
   return composeUserMessage({
     requester,
-    language: await languageOfActor(db, requester),
+    language,
     now: new Date(),
+    // What the model is told about the place; agent-facing, not shown.
     place:
       payload.channelType === "im"
-        ? "Direktnachricht an Zack in Slack"
-        : "Slack-Thread in einem Kanal; andere lesen mit",
+        ? "Direktnachricht an Zack in Slack" // i18n-ignore
+        : "Slack-Thread in einem Kanal; andere lesen mit", // i18n-ignore
     request: await requestText(lookup, payload),
     thread: text,
     attachments,
@@ -859,7 +877,7 @@ function collectAttachments(
         attachments.push({
           id: "thread",
           kind: "thread",
-          title: "Dieser Slack-Thread",
+          title: "Dieser Slack-Thread", // i18n-ignore: an attachment the model reads
           text: format(thread, labels, payload.botUser).slice(0, 200_000),
           occurredAt: new Date(Number(payload.root) * 1000).toISOString(),
         });
@@ -891,21 +909,25 @@ export async function failTurn(
   payload: TurnPayload,
 ) {
   const client = slackClient(config);
+  // The failure answers the person whose turn it was.
+  const language = await languageOfSlackUser(runtime.db, payload.user);
   const streamTs = job.state?.streamTs;
   if (typeof streamTs === "string")
     await client
       .stopStream({
         channel: payload.channel,
         ts: streamTs,
-        chunks: [{ type: "markdown_text", text: "Abgebrochen." }],
+        chunks: [
+          { type: "markdown_text", text: t(language, "serverSlack.cancelled") },
+        ],
       })
       .catch(() => undefined);
   const attempt = payload.retry ?? 0;
   await postOnce(runtime.db, client, `fail:${job.id}:${attempt}`, {
     channel: payload.channel,
     thread_ts: payload.root,
-    text: "Das hat nicht geklappt.",
-    blocks: retryBlocks(job.id, attempt),
+    text: t(language, "serverSlack.failed"),
+    blocks: retryBlocks(job.id, attempt, language),
   });
   await client
     .setStatus(payload.channel, payload.root, "active")
@@ -922,7 +944,10 @@ export type ExtractedPayload = {
   sourceId: string;
   /** Retry round, bound into the retry button. */
   round?: number;
-  /** Set when delivery gave up: the job only posts this notice with a retry. */
+  /**
+   * Set when delivery gave up: the job only posts a notice with a retry. Its
+   * words come from the catalogue when posted (older jobs hold a sentence).
+   */
   notice?: string;
 };
 
@@ -931,9 +956,16 @@ export async function failExtracted(
   runtime: Runtime,
   config: SlackConfig,
   payload: ExtractedPayload,
-  text: string,
+  reason: "undelivered" | "failed",
 ) {
   const round = payload.round ?? 0;
+  const language = await slackLanguage(runtime.db, payload.requesterId);
+  const text = t(
+    language,
+    reason === "failed"
+      ? "serverSlack.analysisFailed"
+      : "serverSlack.draftsUndelivered",
+  );
   await postOnce(
     runtime.db,
     slackClient(config),
@@ -942,7 +974,7 @@ export async function failExtracted(
       channel: payload.channel,
       thread_ts: payload.root,
       text,
-      blocks: sourceRetryBlocks(text, payload.sourceId, round),
+      blocks: sourceRetryBlocks(text, payload.sourceId, round, language),
     },
   );
 }
@@ -955,9 +987,11 @@ export async function runExtracted(
 ) {
   const { db } = runtime;
   if (payload.notice) {
-    await failExtracted(runtime, config, payload, payload.notice);
+    await failExtracted(runtime, config, payload, "undelivered");
     return true;
   }
+  // Late results answer the person who asked for them.
+  const language = await slackLanguage(db, payload.requesterId);
   const [source] = await db
     .select({
       status: schema.source.status,
@@ -977,7 +1011,7 @@ export async function runExtracted(
         {
           channel: payload.channel,
           thread_ts: payload.root,
-          text: "Die Auswertung hängt. Bitte in Zack nachsehen.",
+          text: t(language, "serverSlack.analysisStuck"),
         },
       );
       return true;
@@ -990,22 +1024,21 @@ export async function runExtracted(
   const key = `extracted:${payload.sourceId}`;
   const target = { channel: payload.channel, thread_ts: payload.root };
   if (source.status === "failed") {
-    await failExtracted(
-      runtime,
-      config,
-      payload,
-      "Die Auswertung ist fehlgeschlagen.",
-    );
+    await failExtracted(runtime, config, payload, "failed");
     return true;
   }
-  const cards = await sourceCards(db, payload);
-  const text = cards.length
-    ? "Die Auswertung ist fertig."
-    : "Die Auswertung ist fertig: keine neuen Aufgaben.";
+  const cards = await sourceCards(db, payload, language);
+  const text = t(
+    language,
+    cards.length ? "serverSlack.analysisDone" : "serverSlack.analysisNone",
+  );
   await postOnce(db, client, key, {
     ...target,
     text,
-    blocks: [{ type: "markdown", text }, ...cardBlocks(cards, config)],
+    blocks: [
+      { type: "markdown", text },
+      ...cardBlocks(cards, config, language),
+    ],
   });
   return true;
 }

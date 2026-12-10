@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import type { ReactNode } from "react";
 import { AgentList, allAgentsQuery } from "../../agents/AgentList";
 import { Autonomy } from "../../agents/Autonomy";
@@ -8,6 +9,7 @@ import { Connections } from "../../agents/Connections";
 import { PromptHero, promptQuery } from "../../agents/PromptHero";
 import { Tokens, tokensQuery } from "../../agents/Tokens";
 import { WorkerList } from "../../agents/Workers";
+import { useT } from "../../i18n";
 import { HandoffLog } from "../../inbox/RequestCards";
 import { useAreaOn } from "../../shell/areas";
 import { useMe } from "../../shell/data";
@@ -24,7 +26,9 @@ export const Route = createFileRoute("/_app/agents")({
         .query(promptQuery(context.language))
         .catch(() => null),
     ]),
-  head: () => ({ meta: [{ title: "Agents · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webAgents.pageTitle") }],
+  }),
   component: Agents,
 });
 
@@ -54,58 +58,55 @@ function Section({
 
 /** `/agents`: the onboarding handshake, agents and their tokens, recent agent work. */
 function Agents() {
+  const t = useT();
   const { neu } = Route.useSearch();
   const runner = useAreaOn("runner");
   const me = useMe();
   return (
     <PageColumn>
-      <PageHeader
-        title="Agents"
-        meta="Ein Prompt, und jeder Agent arbeitet mit Zack."
-      />
+      <PageHeader title={t("nav.agents")} meta={t("webAgents.intro")} />
       <div className="flex flex-col gap-10">
         <PromptHero />
         <Section
           id="my-agents"
-          title="Deine Agents"
-          hint="Was du verbunden hast und was sie dürfen. Trennen wirkt sofort."
+          title={t("webAgents.yourAgents")}
+          hint={t("webAgents.yourAgentsHint")}
         >
           <Connections />
           <Autonomy />
           <AgentList requested={neu === true} />
         </Section>
-        <Section id="agent-work" title="Zuletzt von Agents">
+        <Section id="agent-work" title={t("webAgents.recentAgents")}>
           <RecentAgentWork />
           <HandoffLog />
         </Section>
         <details className="group flex flex-col gap-3">
           <summary className="cursor-pointer rounded-control px-1 py-2 text-title font-semibold text-text outline-none focus-visible:outline-2 focus-visible:outline-strom">
-            Erweitert
+            {t("webAgents.advanced")}
             <span className="ml-2 text-meta font-normal text-text-2">
-              Tokens für Skripte, Rechner für Agent-Aufgaben, Anschlüsse von
-              Hand
+              {t("webAgents.advancedHint")}
             </span>
           </summary>
           <div className="mt-3 flex flex-col gap-10">
             <Section
               id="my-tokens"
-              title="Deine Tokens"
-              hint="Für Skripte, die als du arbeiten. Agents verbindest du mit dem Prompt oben."
+              title={t("webAgents.yourTokens")}
+              hint={t("webAgents.yourTokensHint")}
             >
               <div className="glass-tile rounded-[18px] px-4 py-2">
                 <Tokens />
               </div>
             </Section>
             {runner && (
-              <Section id="runner" title="Rechner für Agent-Aufgaben">
+              <Section id="runner" title={t("webAgents.machines")}>
                 <WorkerList />
               </Section>
             )}
             {me.role === "owner" && (
               <Section
                 id="background-ai"
-                title="KI im Hintergrund"
-                hint="Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent."
+                title={t("webAgents.backgroundAi")}
+                hint={t("webAgents.backgroundAiHelp")}
               >
                 <BackgroundAi />
               </Section>

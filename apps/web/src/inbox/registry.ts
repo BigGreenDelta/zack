@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import { waitingCount } from "@zack/core/inbox-cards";
+import { useT } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { isRecord } from "./classify";
@@ -31,6 +32,7 @@ export function cardKeyOf(item: InboxItem) {
 
 /** Every card of every type. The registry is constant, so the hooks never change order. */
 export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
+  const t = useT();
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const cards: Card[] = [];
@@ -54,12 +56,12 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
       open: task == null ? undefined : () => openTask(task),
       options: [
         {
-          label: "Gesehen",
+          label: t("webInbox.seen"),
           run: () =>
             actions.run({
               name: "inbox.clear",
               input: { id: item.id, action: "seen" },
-              undoLabel: "Gesehen",
+              undoLabel: t("webInbox.seen"),
             }),
         },
       ],

@@ -107,10 +107,13 @@ export function Layout({
         {/* React Email's Head already disables Apple's reformatting. */}
         <meta
           name="format-detection"
+          // i18n-ignore: meta directive, not text
           content="telephone=no, date=no, address=no, email=no, url=no"
         />
         {/* "Both": clients keep their hands off the colors, which are dark. */}
+        {/* i18n-ignore: color-scheme values, not text */}
         <meta name="color-scheme" content="light dark" />
+        {/* i18n-ignore: color-scheme values, not text */}
         <meta name="supported-color-schemes" content="light dark" />
         <style>{styles}</style>
         <style>{fonts(origin)}</style>

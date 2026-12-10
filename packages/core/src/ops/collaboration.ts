@@ -411,6 +411,7 @@ async function inboxReader(
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
+        weekActorName: weekPerson.name,
         body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         status: s.task.status,
         blocker: sql<
@@ -570,6 +571,7 @@ async function inboxReader(
           requestPrompt,
           requestHandoff,
           requestRecoveryRunId,
+          weekActorName,
           ...row
         } = raw;
         const request =
@@ -594,7 +596,10 @@ async function inboxReader(
               }
             : undefined;
         return {
-          ...localizeInboxRow(row, viewerLanguage),
+          ...localizeInboxRow(row, viewerLanguage, {
+            week: row.week,
+            name: weekActorName,
+          }),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(

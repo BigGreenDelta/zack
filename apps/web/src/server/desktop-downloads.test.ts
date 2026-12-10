@@ -95,11 +95,11 @@ describe("desktop downloads", () => {
       date: linux.date,
       url: `https://downloads.example/releases/${linux.file}`,
     });
-    expect(desktopDownloadLabel(linuxBuild?.version)).toBe(
+    expect(desktopDownloadLabel(linuxBuild?.version, "de")).toBe(
       "Desktop-App herunterladen · 0.5.0",
     );
     const macBuild = (await desktopRelease())?.platforms["macos-universal"];
-    expect(desktopDownloadLabel(macBuild?.version)).toBe(
+    expect(desktopDownloadLabel(macBuild?.version, "de")).toBe(
       "Desktop-App herunterladen · 0.1.0",
     );
     expect(desktopDownloadLabel(macBuild?.version, "en")).toBe(
