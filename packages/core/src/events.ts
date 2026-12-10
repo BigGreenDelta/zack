@@ -18,6 +18,7 @@ import { conflict } from "./errors.ts";
 import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
 import { publicHandoff } from "./ops/request-access.ts";
+import { publicRun } from "./run-fields.ts";
 
 /**
  * What leaves the server on `/api/v1/stream`. A request event says only
@@ -183,13 +184,9 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   }
   if (entity === "push_subscription") return { id: row.id };
   if (entity === "agent_run") {
-    const {
-      resumeAnswer: _answer,
-      outputTail: _output,
-      turnLeaseId: _lease,
-      ...rest
-    } = row;
-    return rest;
+    // History keeps no pointer into requests or signals (internalRunFields).
+    const { outputTail: _output, turnLeaseId: _lease, ...rest } = row;
+    return publicRun(rest);
   }
   if (entity === "key_version") {
     const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;

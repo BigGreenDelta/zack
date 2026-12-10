@@ -83,13 +83,17 @@ type RequestAudience = Record<
   | "reviewerId"
   | "targetId"
   | "decision"
-  | "connectionId",
+  | "connectionId"
+  | "returnedTargetId"
+  | "returnedReviewerId",
   SQLWrapper
 >;
 
 const requestAudience: RequestAudience = {
   ...request,
   connectionId: sql`(${request.handoff}->>'connectionId')`,
+  returnedTargetId: sql`(${request.handoff}->'returnedFrom'->>'targetId')`,
+  returnedReviewerId: sql`(${request.handoff}->'returnedFrom'->>'reviewerId')`,
 };
 
 /**
@@ -123,11 +127,15 @@ export function requestParticipant(
   audience: RequestAudience = requestAudience,
 ) {
   const id = ctx.actor.id;
+  // A returned hand-over keeps its receiver (that session) and reviewing
+  // owner as readers; the return ended the release (releaseAtEnd).
   return sql<boolean>`coalesce((
     ${audience.requesterId} = ${id}
     or ${audience.ownerId} = ${id}
     or ${audience.reviewerId} = ${id}
     or ${requestReceiver(ctx, audience)}
+    or ${audience.returnedReviewerId} = ${id}
+    or (${audience.returnedTargetId} = ${id} and (${audience.connectionId} is null or ${audience.connectionId} = ${ctx.connectionId ?? null}))
   ), false)`;
 }
 
@@ -139,7 +147,7 @@ export function requestParticipant(
 export async function handoffRole(
   ctx: OpContext,
   row: typeof request.$inferSelect,
-): Promise<"receiver" | "asker" | "owner" | null> {
+): Promise<"receiver" | "asker" | "owner" | "returned" | null> {
   if (row.targetId === ctx.actor.id) {
     const [hit] = await ctx.db
       .select({ id: request.id })
@@ -152,6 +160,15 @@ export async function handoffRole(
   if (row.requesterId === ctx.actor.id) return "asker";
   if (row.ownerId === ctx.actor.id || row.reviewerId === ctx.actor.id)
     return "owner";
+  const from = row.handoff?.returnedFrom;
+  if (from?.reviewerId === ctx.actor.id) return "owner";
+  // The receiver it was returned from reads it, from its session only.
+  if (
+    from?.targetId === ctx.actor.id &&
+    (!row.handoff?.connectionId ||
+      row.handoff.connectionId === ctx.connectionId)
+  )
+    return "returned";
   return null;
 }
 
@@ -164,6 +181,8 @@ function snapshotParticipant(ctx: OpContext, snapshot: SQLWrapper) {
     targetId: field("targetId"),
     decision: field("decision"),
     connectionId: sql`(${snapshot}->'handoff'->>'connectionId')`,
+    returnedTargetId: sql`(${snapshot}->'handoff'->'returnedFrom'->>'targetId')`,
+    returnedReviewerId: sql`(${snapshot}->'handoff'->'returnedFrom'->>'reviewerId')`,
   });
 }
 

@@ -35,6 +35,7 @@ import {
   activeRecipient,
   mayLearn,
   readableSignals,
+  type SignalRow,
   storedKey,
   storedKeyRef,
 } from "./ops/recipients.ts";
@@ -174,13 +175,12 @@ export async function wakeTaskSession(
     )
     .orderBy(asc(agentSignal.cursor))
     .limit(20);
-  // The run's session reads signals like any other (rule E).
-  const agent = await db.query.actor.findFirst({
-    where: eq(actor.id, run.agentId),
-  });
-  const [signal] = agent
-    ? await readableSignals({ db, now, actor: agent } as OpContext, candidates)
-    : [];
+  const [signal] = await readableForRun(
+    db,
+    run,
+    now,
+    candidates.map((row) => ({ ...row, filedBy: row.request?.runId ?? null })),
+  );
   if (signal) {
     const batch = keyReviewBatch(signal.request?.approval);
     const checksBatch = batch && signal.kind === "outcome";
@@ -242,17 +242,34 @@ export async function resumeReadable(
       taskId: agentSignal.taskId,
       key: agentSignal.key,
       connectionId: agentSignal.connectionId,
+      filedBy: request.runId,
     })
     .from(agentSignal)
+    .leftJoin(request, eq(request.id, agentSignal.requestId))
     .where(eq(agentSignal.cursor, run.resumeSignalCursor));
+  return !!signal && (await readableForRun(db, run, now, [signal])).length > 0;
+}
+
+/**
+ * Rule E for a run's session: readableSignals as the run's agent. The run
+ * that filed a request (`filedBy`) is the installation that asked, so that
+ * request's signals are for this session; any other connection's are not.
+ */
+async function readableForRun<T extends SignalRow & { filedBy: string | null }>(
+  db: Db,
+  run: typeof agentRun.$inferSelect,
+  now: Date,
+  rows: T[],
+) {
   const agent = await db.query.actor.findFirst({
     where: eq(actor.id, run.agentId),
   });
-  return (
-    !!signal &&
-    !!agent &&
-    (await readableSignals({ db, now, actor: agent } as OpContext, [signal]))
-      .length > 0
+  if (!agent) return [];
+  return readableSignals(
+    { db, now, actor: agent } as OpContext,
+    rows.map((row) =>
+      row.filedBy === run.id ? { ...row, connectionId: null } : row,
+    ),
   );
 }
 
@@ -304,6 +321,7 @@ async function keyWaiters(db: Db, row: Record<string, unknown>, at: string) {
       requesterId: request.requesterId,
       taskId: request.taskId,
       key: sql<string>`${request.handoff}->>'key'`,
+      from: sql<string | null>`${request.handoff}->>'fromConnectionId'`,
       asker: actor,
     })
     .from(request)
@@ -494,15 +512,24 @@ export async function addressAgentChanges(
                 ),
               )
               .limit(1);
-            if (!sent)
+            if (!sent) {
+              // The decision goes to the installation that asked (S32).
+              const [asked] = await db
+                .select({
+                  from: sql<string | null>`${keyLease.context}->>'askedFrom'`,
+                })
+                .from(keyLease)
+                .where(eq(keyLease.batchId, batch))
+                .limit(1);
               add(
                 row.requesterId,
                 row.taskId,
                 change.id,
                 "outcome",
                 `Key request ${batch} decided · read request.wait`,
-                { batchKey: batch },
+                { batchKey: batch, connectionId: asked?.from ?? null },
               );
+            }
           }
         } else {
           add(
@@ -623,6 +650,7 @@ export async function addressAgentChanges(
       // Only the agent that asked for the key hears, and it passes the key
       // check (mayLearn) first. Nobody else learns of its batch.
       const key = `${waiters.collection}/${row.name}`;
+      // Only the installation that asked reads it (as S2 for follow-ups).
       for (const lease of waiters.leases)
         add(
           lease.requesterId,
@@ -630,7 +658,11 @@ export async function addressAgentChanges(
           null,
           "key",
           `${message} · read key.status ${lease.batchId}`,
-          { cause, key },
+          {
+            cause: `${cause}|${lease.context.askedFrom ?? ""}`,
+            key,
+            connectionId: lease.context.askedFrom ?? null,
+          },
         );
       for (const item of waiters.handoffs)
         add(
@@ -639,7 +671,11 @@ export async function addressAgentChanges(
           item.id,
           "key",
           `${message} · your hand-over ${item.id} asked for it · read key.get ${waiters.ref}`,
-          { cause, key },
+          {
+            cause: `${cause}|${item.from ?? ""}`,
+            key,
+            connectionId: item.from,
+          },
         );
     } else if (
       !before &&
@@ -719,7 +755,14 @@ export async function addressAgentChanges(
       if (run) await wakeTaskSession(db, run, new Date(entry.at));
     }
   }
-  if (capped.length) await recordCappedChain(db, entry, capped, sender);
+  // One history line per stopped chain (task), naming only its receivers.
+  for (const chain of new Set(capped.map((signal) => signal.chain)))
+    await recordCappedChain(
+      db,
+      entry,
+      capped.filter((signal) => signal.chain === chain),
+      sender,
+    );
 }
 
 type Chain = { taskId: string } | { requestId: string };

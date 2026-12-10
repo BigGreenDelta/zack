@@ -191,14 +191,36 @@ function requestStatus(
 }
 
 /** A delivery's receipt on its task. A question's answer stays on the request. */
-async function taskReceipt(ctx: RunContext, row: Request, body: string) {
-  if (row.taskId && row.handoff?.form !== "question")
-    await ctx.audit.insert("comment", {
-      taskId: row.taskId,
-      authorId: ctx.actor.id,
-      kind: "answer",
-      body,
-    });
+/**
+ * The one comment a hand-over leaves on its task, a team-visible record:
+ * what happened and the request id, never the result, evidence or a reason.
+ * Those stay in the request, behind requestParticipant.
+ */
+async function taskReceipt(
+  ctx: RunContext,
+  row: Request,
+  kind: "done" | "secret" | "returned" | "withdrawn",
+) {
+  if (!row.taskId || row.handoff?.form === "question") return;
+  const language = await resolvedWorkspaceLanguage(ctx.db);
+  const id = row.id;
+  const body =
+    kind === "secret"
+      ? t(language, "serverInbox.handoffSecretDone", { id })
+      : kind === "returned"
+        ? t(language, "serverInbox.handoffReturnedReceipt", { id })
+        : kind === "withdrawn"
+          ? t(language, "serverInbox.handoffWithdrawn", {
+              by: ctx.actor.handle,
+              id,
+            })
+          : t(language, "serverInbox.handoffDone", { id });
+  await ctx.audit.insert("comment", {
+    taskId: row.taskId,
+    authorId: ctx.actor.id,
+    kind: "answer",
+    body,
+  });
 }
 
 const presentation = (row: Request, now: Date, viewer?: string) => {
@@ -1060,12 +1082,17 @@ function offeredKeys(offered: string[], chosen: string[]) {
 function threadTurn(ctx: OpContext, row: Request) {
   if (!row.handoff || tookOverHandoff(ctx, row)) return false;
   if (ctx.actor.kind === "agent") return true;
+  if (row.ownerId !== ctx.actor.id && row.reviewerId !== ctx.actor.id)
+    return false;
+  // A question's owner or reviewing owner is a participant: they reply and
+  // settle it whether or not it is released. The release check stays on
+  // agent replies (replyInThread → handoffRole).
+  if (row.handoff.form === "question") return true;
   // A person who took the hand-over over answers it; no thread then.
   return (
     !!row.targetId &&
     !row.handoff.recoveredRunId &&
-    releasedRequestDecisions.some((value) => value === row.decision) &&
-    (row.ownerId === ctx.actor.id || row.reviewerId === ctx.actor.id)
+    releasedRequestDecisions.some((value) => value === row.decision)
   );
 }
 
@@ -1199,12 +1226,6 @@ async function replyInThread(
     }));
   if (run && !asker) await wakeTaskSession(ctx.db, run, ctx.now);
   return presentation(updated, ctx.now);
-}
-
-/** A long answer's first lines for a task receipt; the request keeps all. */
-function preview(text: string) {
-  const flat = text.replace(/\s+/g, " ");
-  return flat.length > 500 ? `${flat.slice(0, 499)}…` : flat;
 }
 
 const answer = defineOp({
@@ -1391,16 +1412,8 @@ const answer = defineOp({
     });
     if (review && keySelection)
       await applyKeyReview(ctx, row, keySelection, text ?? undefined);
-    if (row.handoff) {
-      const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-      await taskReceipt(
-        ctx,
-        row,
-        credential
-          ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
-          : t(wsLanguage, "serverInbox.handoffDone", { text: text ?? "" }),
-      );
-    }
+    if (row.handoff)
+      await taskReceipt(ctx, row, credential ? "secret" : "done");
     if (row.clarify && selections && row.taskId) {
       const [linked] = await ctx.db
         .select()
@@ -1470,19 +1483,24 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
 /** Questions end at their deadline in the request and the feed, never on a card. */
 const isQuestion = (row: Request) => row.handoff?.form === "question";
 
+/** A need for one named agent: it never escalates to its owner's Inbox. */
+const isNamed = (row: Request) => !!row.handoff?.target;
+
 async function persistFallback(ctx: RunContext, row: Request) {
-  // A routed target that did not deliver goes to the owner; an unrouted
-  // need only when nobody was named (capability only), as in the sweep.
+  // Only a capability-only need goes to the owner at its deadline (routed
+  // and undelivered, or never offered), as in the sweep. A named need ends
+  // in the asker's outcome; the asking agent decides whether to ask its owner.
   if (
     row.handoff &&
     !isQuestion(row) &&
-    (row.targetId || (!row.handoff.ownerNotifiedAt && !row.handoff.target))
+    !isNamed(row) &&
+    (row.targetId || !row.handoff.ownerNotifiedAt)
   )
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
     fallbackAt: row.deadline,
   });
-  if (row.prompt || row.approval || isQuestion(row))
+  if (row.prompt || row.approval || isQuestion(row) || isNamed(row))
     await clearInbox(ctx, row.id);
   await ctx.audit.flush("Applied request deadline fallback.");
   return settled;
@@ -1629,7 +1647,7 @@ const wait = defineOp({
         const row = await requestById(ctx, id);
         // The released receiver of a hand-over waits for the asker's replies too.
         const role = await handoffRole(ctx, row);
-        if (role !== "asker" && role !== "receiver")
+        if (role !== "asker" && role !== "receiver" && role !== "returned")
           forbidden("Only the requester can wait for this answer.");
         const current: RequestWaitRow = presentation(row, now());
         const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
@@ -2483,15 +2501,9 @@ async function returnHandoffWithReason(
   )
     forbidden("Only the released recipient can return this handoff.");
   if (state(row, ctx.now) !== "pending") conflict("This handoff is closed.");
-  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
   const answer =
     typeof reason === "string" ? requestText(reason) : t("en", reason.key);
-  const wsReason =
-    typeof reason === "string" ? answer : t(wsLanguage, reason.key);
   const blocker = t("en", "serverInbox.handoffReturned", { reason: answer });
-  const receipt = t(wsLanguage, "serverInbox.handoffReturned", {
-    reason: wsReason,
-  });
   const returned = await ctx.audit.update("request", row, {
     answer,
     answeredAt: ctx.now.toISOString(),
@@ -2500,8 +2512,9 @@ async function returnHandoffWithReason(
       returnedAt: ctx.now.toISOString(),
       ownerNotifiedAt: ctx.now.toISOString(),
       returnedBy: [...(row.handoff.returnedBy ?? []), ctx.actor.id],
+      returnedFrom: { targetId: row.targetId, reviewerId: row.reviewerId },
     },
-    decision: null,
+    // The release ends in releaseAtEnd (a return always ends it).
     targetId: null,
     reviewerId: null,
     routedAt: null,
@@ -2516,7 +2529,7 @@ async function returnHandoffWithReason(
       blocker,
     },
   });
-  await taskReceipt(ctx, row, receipt);
+  await taskReceipt(ctx, row, "returned");
   await notifyOwner(ctx, returned, true);
   return presentation(returned, ctx.now);
 }
@@ -2582,17 +2595,7 @@ const deliver = defineOp({
       secretRef,
       answeredAt: ctx.now.toISOString(),
     });
-    const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-    await taskReceipt(
-      ctx,
-      row,
-      credential
-        ? t(wsLanguage, "serverInbox.handoffSecretDone", { id })
-        : t(wsLanguage, "serverInbox.handoffDoneEvidence", {
-            result: preview(result),
-            evidence,
-          }),
-    );
+    await taskReceipt(ctx, row, credential ? "secret" : "done");
     await clearInbox(ctx, id);
     return presentation(completed, ctx.now);
   },
@@ -2716,15 +2719,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-  await taskReceipt(
-    ctx,
-    row,
-    t(wsLanguage, "serverInbox.handoffWithdrawn", {
-      by: withdrawal.by,
-      reason: withdrawal.reason,
-    }),
-  );
+  await taskReceipt(ctx, row, "withdrawn");
   if (isQuestion(row)) await clearInbox(ctx, row.id);
   else await notifyOwner(ctx, changed, true);
   if (keyBatch) {
