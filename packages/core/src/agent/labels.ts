@@ -59,36 +59,18 @@ export function statusLabel(status: string, language: Language) {
   return key ? t(language, key) : status;
 }
 
-/** Button labels Slack stores in German (as main did), each with its task number. */
-const numberedLabels = [
-  "serverSlack.startedLabel",
-  "serverSlack.completedLabel",
-  "serverSlack.acceptedLabel",
-  "serverSlack.suggestionLabel",
-  "serverSlack.extendedLabel",
-] as const;
-const plainLabels = [
-  "serverSlack.read",
-  "serverSlack.choiceSent",
-  "serverSlack.allowOnce",
-  "serverSlack.decline",
-] as const;
-const slot = "\u0000";
-/** The value in `label` where `template` (German, with `slot`) has its slot. */
-function filled(label: string, template: string) {
-  const [head = "", tail = ""] = template.split(slot);
-  return label.length > head.length + tail.length &&
-    label.startsWith(head) &&
-    label.endsWith(tail)
-    ? label.slice(head.length, label.length - tail.length)
-    : undefined;
-}
+/** Zack's own labels of Slack's task buttons, each with the task's number. */
+const numbered = {
+  "suggestion.apply": "serverSlack.suggestionLabel",
+  "task.status": "serverSlack.startedLabel",
+  "task.approve": "serverSlack.completedLabel",
+  "task.extend": "serverSlack.extendedLabel",
+} as const;
 
 /**
- * A stored action's label for a card in `language`. A proposal's op and
- * input say what it does; a label stored in German from the catalogue is
- * worded again, its number or answer kept. Anything else (an undo, a draft,
- * an answer a person typed) is shown as stored.
+ * A stored action's label for a card in `language`: Zack's own, as its kind,
+ * op and input show, is built again; what a person wrote is shown as stored.
+ * `builtInDone`: the reply is a request's own "Erledigt", not a person's option.
  */
 export function actionLabel(
   action: {
@@ -96,28 +78,47 @@ export function actionLabel(
     op: string;
     input: Record<string, unknown>;
     label: string;
+    declineOp?: string | null;
   },
   language: Language,
+  builtInDone = false,
 ) {
-  if (action.kind === "propose" || action.kind === "confirm")
-    return describeOp(action.op, action.input, language);
-  const { label } = action;
-  for (const key of plainLabels)
-    if (label === t("de", key)) return t(language, key);
-  for (const key of numberedLabels) {
-    const num = filled(label, t("de", key, { num: slot }));
-    if (num) return t(language, key, { num });
-  }
-  const option = filled(
-    label,
-    t("de", "serverSlack.answerLabel", { option: slot }),
+  const { kind, op, input, label } = action;
+  if (kind === "propose" || kind === "confirm")
+    return describeOp(op, input, language);
+  // Slack's inbox buttons and the agent's suggestion cards carry Zack's
+  // labels; an assignment's start button carries only the task's number.
+  if (
+    !["inbox", "suggestion"].includes(kind) ||
+    action.declineOp === "task.decline"
+  )
+    return label;
+  // A suggestion's input names the suggestion; its label keeps the number.
+  const num = String(
+    op === "suggestion.apply" ? /Z-(\d+)/.exec(label)?.[1] : input.id,
   );
-  if (option === undefined) return label;
+  if (
+    op === "task.approve" &&
+    label === t("de", "serverSlack.acceptedLabel", { num })
+  )
+    return t(language, "serverSlack.acceptedLabel", { num });
+  if (Object.hasOwn(numbered, op))
+    return t(language, numbered[op as keyof typeof numbered], { num });
+  if (op === "inbox.clear") return t(language, "serverSlack.read");
+  if (op === "request.decide")
+    return t(
+      language,
+      input.decision === "once"
+        ? "serverSlack.allowOnce"
+        : "serverSlack.decline",
+    );
+  if (op !== "task.answer" && op !== "request.answer") return label;
+  const option = input.answer ?? input.reply;
+  if (option === undefined) return t(language, "serverSlack.choiceSent");
   return t(language, "serverSlack.answerLabel", {
-    option:
-      option === t("de", "serverSlack.actionDone")
-        ? t(language, "serverSlack.actionDone")
-        : option,
+    option: builtInDone
+      ? t(language, "serverSlack.actionDone")
+      : String(option),
   });
 }
 

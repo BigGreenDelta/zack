@@ -34,6 +34,15 @@ beforeAll(async () => {
 afterAll(async () => {
   await database?.close();
 });
+/** A proposal's stored preview stays as main stored it, whatever the workspace reads. */
+const readIn = (language: "en" | "de") =>
+  callOp(context(), "language.set", { language, workspace: true });
+const storedPreview = async (id: string) =>
+  (
+    await database.db.query.portfolioSuggestion.findFirst({
+      where: (row, { eq }) => eq(row.id, id),
+    })
+  )?.preview;
 
 it("validates states and keeps human text intact until its author approves a proposal", async () => {
   const operation = (name: string, input: unknown, author = owner) =>
@@ -49,11 +58,16 @@ it("validates states and keeps human text intact until its author approves a pro
     kind: "produkt",
     title: "Viadukt",
   })) as { id: string };
+  await readIn("en");
   const proposal = (await operation(
     "asset.update",
     { id: product.id, title: "Viadukt Plus" },
     agent,
   )) as { suggestionId: string };
+  expect(await storedPreview(proposal.suggestionId)).toBe(
+    "Titel: Viadukt Plus",
+  );
+  await readIn("de");
   expect(await operation("asset.get", { id: product.id })).toMatchObject({
     title: "Viadukt",
     kind: "produkt",
@@ -437,6 +451,7 @@ it("applies only the changed fields from a routine suggestion", async () => {
     assignee: agent.handle,
     time: "09:00",
   });
+  await readIn("en");
   const proposal = await callOp(context(agent), "routine.update", {
     id: routine.id,
     title: "Notiz prüfen",
@@ -445,6 +460,12 @@ it("applies only the changed fields from a routine suggestion", async () => {
     assignee: agent.handle,
   });
   expect(proposal).toHaveProperty("suggestionId");
+  expect(
+    await storedPreview(
+      "suggestionId" in proposal ? proposal.suggestionId : "",
+    ),
+  ).toBe("Titel: Notiz prüfen");
+  await readIn("de");
   await callOp(ctx, "routine.update", {
     id: routine.id,
     body: "Die neue Ablage verwenden.",
@@ -639,44 +660,4 @@ it("includes idea nodes and connects to them from the idea pipeline", async () =
     }),
   );
   expect(graph.edges).toEqual([edge]);
-});
-
-it("stores proposal previews in German as main did, whatever the workspace reads", async () => {
-  const ctx = context();
-  await callOp(ctx, "language.set", { language: "en", workspace: true });
-  try {
-    const product = (await invokeOp(ctx, "asset.create", {
-      kind: "produkt",
-      title: "Brücke",
-    })) as { id: string };
-    const asset = (await invokeOp(context(agent), "asset.update", {
-      id: product.id,
-      title: "Brücke Plus",
-    })) as { suggestionId: string };
-    const project = await callOp(ctx, "project.create", {
-      slug: "vorschauprobe",
-      name: "Vorschauprobe",
-      tier: "firma",
-    });
-    const routine = await callOp(ctx, "routine.create", {
-      title: "Ablage leeren",
-      project: project.slug,
-      assignee: agent.handle,
-      time: "09:00",
-    });
-    const proposal = (await callOp(context(agent), "routine.update", {
-      id: routine.id,
-      title: "Ablage prüfen",
-    })) as { suggestionId: string };
-    const stored = async (id: string) =>
-      (
-        await database.db.query.portfolioSuggestion.findFirst({
-          where: (row, { eq }) => eq(row.id, id),
-        })
-      )?.preview;
-    expect(await stored(asset.suggestionId)).toBe("Titel: Brücke Plus");
-    expect(await stored(proposal.suggestionId)).toBe("Titel: Ablage prüfen");
-  } finally {
-    await callOp(ctx, "language.set", { language: "de", workspace: true });
-  }
 });

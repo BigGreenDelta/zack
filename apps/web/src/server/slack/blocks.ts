@@ -77,22 +77,24 @@ export function actionRow(
 }
 
 /**
- * A card's language rides on its block ids from the moment it is posted
- * (`act:<id>:<language>`, `zack:thread-help:<language>`), and everything
- * written onto the card later uses it. Cards posted before carry none: they
- * were all German.
+ * A card's language rides on its block ids for its whole life (docs/i18n.md),
+ * so everything written onto it later uses it. Cards from before are German.
  */
 export const actBlock = (id: string, language: Language) =>
   `act:${id}:${language}`;
 export const threadHelpBlock = (language: Language) =>
   `zack:thread-help:${language}`;
+export const threadOutcomeBlock = (language: Language) =>
+  `zack:thread-outcome:${language}`;
 export const isThreadHelp = (block: Block) =>
   String(block.block_id ?? "").startsWith("zack:thread-help");
+export const isThreadOutcome = (block: Block) =>
+  String(block.block_id ?? "").startsWith("zack:thread-outcome");
 export function cardLanguage(blocks: Block[] | undefined): Language {
   for (const block of blocks ?? []) {
     const id = String(block.block_id ?? "");
     const language = id.slice(id.lastIndexOf(":") + 1);
-    if ((id.startsWith("act:") || isThreadHelp(block)) && isLanguage(language))
+    if (/^(act|zack:thread-(help|outcome)):/.test(id) && isLanguage(language))
       return language;
   }
   return "de";

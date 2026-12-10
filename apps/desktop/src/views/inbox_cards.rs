@@ -247,7 +247,7 @@ pub fn title(item: &InboxItem) -> String {
         if request.form() == Form::Approval
             && let Some(payload) = request.approval.as_ref().and_then(|a| a.payload.as_ref())
         {
-            return payload.target.clone();
+            return request.target_text(&payload.target, crate::i18n::lang()).into_owned();
         }
         if !q.question.trim().is_empty() {
             return q.question.clone();
@@ -942,10 +942,10 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
     if let Some(request) = &item.request {
         let q = &request.question;
         for (name, value) in [
-            (m::web_inbox_detail_reason(), &q.reason),
-            (m::web_inbox_detail_blocker(), &q.blocker),
-            (m::web_inbox_detail_activity(), &q.activity),
-            (m::web_inbox_detail_fallback(), &q.fallback),
+            (m::web_inbox_detail_reason(), q.reason.as_str()),
+            (m::web_inbox_detail_blocker(), q.blocker.as_str()),
+            (m::web_inbox_detail_activity(), request.activity_text()),
+            (m::web_inbox_detail_fallback(), request.fallback_text()),
         ] {
             if !value.trim().is_empty() {
                 sections = sections.child(section(name, text(value)));

@@ -16,7 +16,13 @@ import { t } from "@zack/i18n";
 import { and, eq, like, type SQLWrapper, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { withCardLock } from "./actions";
-import { cardLanguage, context, isThreadHelp } from "./blocks";
+import {
+  cardLanguage,
+  context,
+  isThreadHelp,
+  isThreadOutcome,
+  threadOutcomeBlock,
+} from "./blocks";
 import { SlackApiError, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime, TurnPayload } from "./conversation";
@@ -391,8 +397,9 @@ export async function handleThreadReply(
           payload.root,
         );
         if (!original?.blocks) return;
+        const language = cardLanguage(original.blocks);
         const line = t(
-          cardLanguage(original.blocks),
+          language,
           receipt === "slackThread.sent" || receipt === "slackThread.sentLate"
             ? "slackThread.answered"
             : receipt,
@@ -407,9 +414,9 @@ export async function handleThreadReply(
                 (block) =>
                   block.type !== "actions" &&
                   !isThreadHelp(block) &&
-                  block.block_id !== "zack:thread-outcome",
+                  !isThreadOutcome(block),
               ),
-              { ...context(line), block_id: "zack:thread-outcome" },
+              { ...context(line), block_id: threadOutcomeBlock(language) },
             ],
           })
           .catch((error: unknown) => {
