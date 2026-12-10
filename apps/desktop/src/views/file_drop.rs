@@ -118,6 +118,8 @@ mod tests {
         std::fs::write(&env, "FIXTURE_KEY=fixture-only\u{fffd}").unwrap();
         let binary = dir.path().join("binary.txt");
         std::fs::write(&binary, b"FIXTURE_KEY=fixture-only\0").unwrap();
+        let malformed = dir.path().join("malformed.txt");
+        std::fs::write(&malformed, b"FIXTURE_KEY=fixture-only\xff").unwrap();
         let large = dir.path().join("large.txt");
         File::create(&large).unwrap().set_len(MAX_KEY_FILE_BYTES + 1).unwrap();
 
@@ -131,6 +133,7 @@ mod tests {
             (Place::Keys, &transcript, false, true, false),
             (Place::Keys, &env, false, true, false),
             (Place::Keys, &binary, false, false, true),
+            (Place::Keys, &malformed, false, false, true),
             (Place::Keys, &large, false, false, true),
         ];
         for (place, path, capture, keys, refused) in cases {

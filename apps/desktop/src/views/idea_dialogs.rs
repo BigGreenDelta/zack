@@ -86,6 +86,20 @@ pub fn dialog_shell(
     body: El,
     footer: Option<El>,
 ) -> El {
+    let dismiss: fn(&mut crate::ideas::Ideas) = match key {
+        "quick-idea-dialog" => |ideas| ideas.quick = None,
+        "decision-dialog" => |ideas| ideas.decision = None,
+        "start-exp-dialog" => |ideas| ideas.start_exp = None,
+        "start-draft-dialog" => |ideas| ideas.start_draft_confirm = None,
+        "conclude-exp-dialog" => |ideas| ideas.conclude_exp = None,
+        "playbook-dialog" => |ideas| ideas.playbook_dialog = None,
+        "archive-idea-dialog" => |ideas| ideas.archive_confirm = None,
+        _ => unreachable!("unknown idea dialog: {key}"),
+    };
+    let close = move |s: &mut State, tx: &mut Tx| {
+        dismiss(&mut s.ideas);
+        tx.blur();
+    };
     let w = (size.0 - 28.0).clamp(320.0, width);
     let max_h = (size.1 - 48.0).clamp(280.0, 740.0);
     let mut head = col()
@@ -119,9 +133,7 @@ pub fn dialog_shell(
                 &format!("{key}-close"),
                 messages::common_close(),
                 &icons::CLOSE,
-                |s, tx| {
-                    s.close_idea_dialogs(tx);
-                },
+                close,
             )),
     )
     .child(
@@ -134,9 +146,9 @@ pub fn dialog_shell(
     )
     .children(footer);
     let surface = key.to_owned();
-    sheets::scrim_with_close(&format!("{key}-overlay"), |s, tx| { s.close_idea_dialogs(tx); })
+    sheets::scrim_with_close(&format!("{key}-overlay"), close)
         .modal_trap().on_escape(move |s: &mut State, tx| {
-            if dialog_has_draft(s, &surface) { tx.blur(); } else { s.close_idea_dialogs(tx); }
+            if dialog_has_draft(s, &surface) { tx.blur(); } else { close(s, tx); }
         }).child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))

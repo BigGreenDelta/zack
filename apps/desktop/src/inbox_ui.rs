@@ -959,6 +959,8 @@ mod tests {
         assert!(state.request_field(Some(Field::Credential), &mut tx));
         state.inbox_ui.credential.replace_text("s3cret-value");
         state.page_escape(&mut tx);
+        assert!(!state.inbox_ui.credential.text.is_empty());
+        assert!(state.inbox_ui.close_field());
         assert!(state.inbox_ui.credential.text.is_empty());
         assert!(state.request_field(Some(Field::Credential), &mut tx));
         state.inbox_ui.credential.replace_text("s3cret-value");
@@ -1115,10 +1117,12 @@ mod tests {
         state.model.show(crate::state::Screen::Wiki);
         state.inbox_check();
         assert!(wiped(&state));
-        // Esc on an opened card: the field goes first, with its text.
+        // Esc leaves the credential in its open field. Explicit cancel wipes it.
         open(&mut state, &mut tx);
         state.toggle_card(&mut tx);
         state.page_escape(&mut tx);
+        assert!(!wiped(&state));
+        assert!(state.inbox_ui.close_field());
         assert!(wiped(&state));
         assert_eq!(state.inbox_ui.open.as_deref(), Some("in-r4"));
         // A refresh that comes back without the request's payload.

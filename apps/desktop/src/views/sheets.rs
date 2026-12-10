@@ -6,7 +6,7 @@ use crate::{
 };
 use rune::{Curve, Easing, ScrollSpec};
 
-pub(super) fn scrim_with_close(key: &str, close: fn(&mut State, &mut Tx)) -> El {
+pub(super) fn scrim_with_close(key: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     super::file_drop::Place::Refuse.target(overlay_fade(el()
         .key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -183,7 +183,8 @@ pub fn composer(state: &State, look: Look) -> El {
                         .child(bead(project_hue(state.model.data.as_ref(), p), 7.0))
                         .child(label(&p.name, META, text_2())),
                 )
-            })),
+            }))
+            .child(round("close-composer", messages::common_close(), &icons::CLOSE, State::close_composer)),
     )
     .child(
         row().w_full().gap(6.0).center_y()
@@ -209,7 +210,7 @@ pub fn composer(state: &State, look: Look) -> El {
             .center_y()
             .gap(16.0)
             .child(shortcut(&crate::keys::hint("text.send"), messages::desktop_palette_more_tasks()))
-            .child(shortcut(&crate::keys::hint("close"), messages::common_close()))
+            .children((!state.composer_has_draft()).then(|| shortcut(&crate::keys::hint("close"), messages::common_close())))
             .child(el().grow(1.0))
             .child(if state.voice.busy() {
                 label(messages::desktop_palette_uploading(), META, text_2()).role("status")
