@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { InboxItem } from "../model";
-import { linkedRow } from "./request.card";
+import { linkedRow, rowCardKey } from "./request.card";
 
 type Row = NonNullable<Parameters<typeof linkedRow>[2]>;
 const request = (extra: Partial<Row>) =>
@@ -34,4 +34,23 @@ it("draws an open key request a link points at as its own card, also past the lo
     linkedRow("k1", [], request({ state: "answered", asksYou: false })),
   ).toBeUndefined();
   expect(linkedRow("k1", [], request({ asksYou: false }))).toBeUndefined();
+});
+
+it("opens a link that does not ask the viewer read-only, and leaves its row under Notiert", () => {
+  const item = { requestId: "k1", card: "request:k1" } as InboxItem;
+  // A takeover past its deadline with its row not yet cleared: the link's
+  // card is the read-only one (`request:k1`); the row's card is another.
+  expect(rowCardKey(item, "k1", request({ asksYou: false }))).toBe(
+    "noted:request:k1",
+  );
+  // One that asks the viewer is answered on its ordinary card.
+  expect(rowCardKey(item, "k1", request({}))).toBe("request:k1");
+  // Without a link, or before the request is loaded, the row's own card.
+  expect(rowCardKey(item, undefined, request({ asksYou: false }))).toBe(
+    "request:k1",
+  );
+  expect(rowCardKey(item, "k1", undefined)).toBe("request:k1");
+  expect(rowCardKey(item, "k2", request({ asksYou: false }))).toBe(
+    "request:k1",
+  );
 });

@@ -408,13 +408,7 @@ impl State {
     pub fn open_request(&mut self, id: &str, tx: &mut Tx) {
         self.inbox_ui.notiert = false;
         self.inbox_ui.linked = None;
-        let card = self
-            .model
-            .inbox()
-            .iter()
-            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id))
-            .map(|item| item.id.clone());
-        if let Some(card) = card {
+        if let Some(card) = self.request_card(id) {
             self.bring_card(&card);
             if self.inbox_ui.open.as_deref() != Some(card.as_str()) {
                 self.toggle_card(tx);
@@ -423,6 +417,15 @@ impl State {
         }
         self.inbox_ui.linked = Some((id.to_string(), None));
         self.load(crate::api::Page::Request(id.to_string()));
+    }
+
+    /// The card of request `id` the Inbox holds now, listed or opened by a link.
+    fn request_card(&self, id: &str) -> Option<String> {
+        self.model
+            .inbox()
+            .iter()
+            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id))
+            .map(|item| item.id.clone())
     }
 
     pub fn linked_loaded(&mut self, id: String, result: crate::api::Result<crate::api::Loaded>) {
@@ -449,7 +452,12 @@ impl State {
         // One that asks the person (the server's `asksYou`) is its ordinary card, on top and
         // open, with its answers; one they only read, or one that ended, is read-only.
         if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you) {
-            let card = self.model.link_card(request.clone());
+            // A refresh may have listed it while the read was on its way: that card is opened,
+            // no second copy made.
+            let card = match self.request_card(&id) {
+                Some(listed) if listed != card => listed,
+                _ => self.model.link_card(request.clone()),
+            };
             self.inbox_ui.linked = None;
             self.bring_card(&card);
             self.inbox_ui.open = Some(card);
@@ -937,6 +945,30 @@ mod tests {
         state.mock.as_mut().unwrap().handoffs.rows.push((false, row(false)));
         refresh(&mut state);
         assert!(state.model.inbox().iter().all(|c| c.id != "link:r-far"));
+    }
+
+    #[test]
+    fn a_link_whose_request_a_refresh_listed_meanwhile_opens_the_listed_card() {
+        let (mut state, _) = state();
+        let mut data = state.model.data.clone().unwrap();
+        let mut listed = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        listed.id = "in-near".into();
+        listed.card = "request:r-near".into();
+        let mut request = listed.request.clone().unwrap();
+        request.id = "r-near".into();
+        request.asks_you = true;
+        listed.request = Some(request.clone());
+        // The link asked for r-near by its id; before the answer came, a refresh listed it.
+        state.inbox_ui.linked = Some(("r-near".into(), None));
+        data.inbox.push(listed);
+        state.model.replace(data);
+        let cards = state.model.inbox().len();
+        let loaded = crate::api::Loaded::Requests(vec![*request], None);
+        state.linked_loaded("r-near".into(), Ok(loaded));
+        assert_eq!(state.model.inbox().len(), cards);
+        assert!(state.model.inbox().iter().all(|c| c.id != "link:r-near"));
+        assert_eq!(state.inbox_ui.open.as_deref(), Some("in-near"));
+        assert!(state.inbox_ui.linked.is_none());
     }
 
     #[test]

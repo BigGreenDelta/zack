@@ -222,6 +222,22 @@ export function linkedRow(
   } as InboxItem;
 }
 
+/**
+ * The key of a row's card. A link to a request that does not ask this viewer
+ * (the server's `asksYou`) opens the read-only card under the request's key,
+ * also while a row of it is still in the Inbox: that row keeps its ordinary
+ * card under Notiert, under a key of its own.
+ */
+export function rowCardKey(
+  item: InboxItem,
+  focusId: string | undefined,
+  row: Request | undefined,
+) {
+  return focusId && item.requestId === focusId && row?.asksYou === false
+    ? `noted:${item.card}`
+    : item.card;
+}
+
 function settledLines(row: Request, t: Translate, language: Language) {
   return [
     row.closedAt ? text.settled.closed : "",
@@ -376,7 +392,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   for (const item of linked ? [...rows, linked] : rows) {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
-    const key = item.card;
+    const key = rowCardKey(item, focusId, row);
     if (item.action === "withdrawn" || row?.question.withdrawal) {
       cards.push({
         key,
@@ -460,7 +476,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       type: "request",
       waiting: waits ? `@${row.from}` : undefined,
       due: row.deadline,
-      at: row.createdAt,
+      // The Inbox row's arrival, as the server slices the pile (`cardOrder`).
+      at: item.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
       chip: kind === "approval" ? ("gold" as const) : undefined,
       why,
@@ -831,7 +848,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   }
 
   // A request opened from a link whose card is no longer in the pile (answered,
-  // expired, withdrawn): shown on top as it ended, saying what happened.
+  // expired, withdrawn), or that does not ask this viewer (`rowCardKey`):
+  // shown on top as it is, saying what happened.
   const focusInStack = cards.some((card) => card.key === `request:${focusId}`);
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
   const settledStatus = (row: Request) => {
