@@ -20,7 +20,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { toast } from "../ui/Toast";
 import { AddKeys, useAddKeys } from "./AddKeys";
-import { reopen } from "./draft";
+import { open as openAdding } from "./draft";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
   accessWords,
@@ -54,7 +54,11 @@ export function KeysPage() {
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
   // A dropped .env file opens the add dialog as if its text had been pasted.
-  const keys = useAddKeys();
+  // A Save closes the dialog and shows where the keys went.
+  const keys = useAddKeys(({ name, bundle }) => {
+    if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
+    if (name) setOpen({ kind: "key", bundle, name });
+  });
   useFileTaker("page", {
     hint: {
       icon: <IconKey size={26} className="text-strom" />,
@@ -71,15 +75,6 @@ export function KeysPage() {
   const [searchClosed, setSearchClosed] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  // Only a Save that closed its own draft shows where the keys went; the
-  // key's sheet never opens behind another draft.
-  const closed = keys.adding.closed;
-  useEffect(() => {
-    if (!closed) return;
-    if (closed.bundle) setExpanded((prev) => new Set(prev).add(closed.bundle));
-    if (closed.name)
-      setOpen({ kind: "key", bundle: closed.bundle, name: closed.name });
-  }, [closed]);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // A grant stops showing as running the moment it ends.
@@ -155,7 +150,7 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => keys.act(reopen)}>
+            <Button icon={<IconPlus />} onClick={() => keys.act(openAdding)}>
               {t("webKeys.hinzufuegen")}
             </Button>
           )
@@ -172,7 +167,7 @@ export function KeysPage() {
           className="min-h-[40vh]"
           hint={t("webKeys.hierLiegenApiSchluessel")}
           action={
-            <Button variant="primary" onClick={() => keys.act(reopen)}>
+            <Button variant="primary" onClick={() => keys.act(openAdding)}>
               {t("webKeys.erstenSchluesselHinzufuegen")}
             </Button>
           }

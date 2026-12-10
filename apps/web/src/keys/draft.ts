@@ -82,44 +82,27 @@ export function newestRead() {
 }
 
 /**
- * The add dialog. A draft that is being saved cannot change and cannot be
- * replaced: no ticks, pastes or drops until its Save ends. Closing the
- * dialog stays possible; opening it again shows that draft still saving.
+ * The add dialog. While its draft saves, nothing changes it, replaces it
+ * or closes the dialog; the Save closes it on success and leaves all as
+ * it was on failure.
  */
-export type Adding = Readonly<{
-  /** The draft on screen; null while the dialog is closed. */
-  shown: Draft | null;
-  /** The draft whose Save runs, on screen or not. */
-  saving: Draft | null;
-  /** What the last Save that closed its own draft wrote. */
-  closed: Readonly<{ name: string | null; bundle: string }> | null;
-}>;
+export type Adding = Readonly<{ shown: Draft | null; saving: boolean }>;
 
-export const notAdding: Adding = { shown: null, saving: null, closed: null };
+export const notAdding: Adding = { shown: null, saving: false };
 
-export const reopen = (a: Adding): Adding => ({
-  ...a,
-  shown: a.saving ?? a.shown ?? blankDraft(),
-});
-export const dismiss = (a: Adding): Adding => ({ ...a, shown: null });
+export const open = (a: Adding): Adding =>
+  a.shown ? a : { ...a, shown: blankDraft() };
+export const dismiss = (a: Adding): Adding =>
+  a.saving ? a : { ...a, shown: null };
 /** A paste, a dropped file or "one key instead" replaces the draft. */
 export const show = (a: Adding, next: Draft): Adding =>
   a.saving ? a : { ...a, shown: next };
 export const tick = (a: Adding, name: string, on: boolean): Adding =>
   a.saving || !a.shown ? a : { ...a, shown: choose(a.shown, name, on) };
 export const startSave = (a: Adding): Adding =>
-  a.saving || !a.shown ? a : { ...a, saving: a.shown };
-/** `wrote` is null after a failure; the draft stays for the retry. */
-export const endSave = (
-  a: Adding,
-  pressed: Draft,
-  wrote: Adding["closed"],
-): Adding =>
-  a.saving?.id !== pressed.id
-    ? a
-    : wrote && a.shown?.id === pressed.id
-      ? { shown: null, saving: null, closed: wrote }
-      : { ...a, saving: null };
+  a.shown ? { ...a, saving: true } : a;
+export const endSave = (a: Adding, saved: boolean): Adding =>
+  saved ? notAdding : { ...a, saving: false };
 
 /** Whether the collection holds a value for the name; a declared, empty slot does not. */
 export const holds = (bundle: Bundle | undefined, name: string) =>

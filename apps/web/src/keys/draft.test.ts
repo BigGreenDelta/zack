@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  blankDraft,
   choose,
   type Draft,
   dismiss,
@@ -10,7 +9,6 @@ import {
   holds,
   newestRead,
   notAdding,
-  reopen,
   saveDraft,
   show,
   startSave,
@@ -41,8 +39,6 @@ describe("the add-keys draft", () => {
   it("saves the names and values of the draft Save was pressed on", async () => {
     const { target, writes } = collection();
     const shown = draft("FIXTURE_A=example-a\nFIXTURE_B=example-b");
-    // A drop lands after Save was pressed, before the dialog shows it.
-    const dropped = draft("FIXTURE_A=example-new\nFIXTURE_C=example-c");
     await saveDraft(shown, target, new Map(), "en");
     expect(writes).toEqual([
       {
@@ -53,20 +49,6 @@ describe("the add-keys draft", () => {
         overwrite: false,
       },
     ]);
-    expect([...dropped.values]).toEqual([
-      ["FIXTURE_A", "example-new"],
-      ["FIXTURE_C", "example-c"],
-    ]);
-  });
-
-  it("keeps a draft that is saving as it is: no ticks, no drops", () => {
-    const pressed = draft("FIXTURE_KEY=example");
-    const saving = startSave(show(notAdding, pressed));
-    const dropped = draft("FIXTURE_KEY=example-2");
-    expect(tick(saving, "FIXTURE_KEY", true)).toBe(saving);
-    expect(show(saving, dropped)).toBe(saving);
-    // Closed and opened again, the dialog shows the same draft still saving.
-    expect(reopen(dismiss(saving)).shown).toBe(pressed);
   });
 
   it("lets only the newest read of a dropped file become the draft", async () => {
@@ -88,23 +70,23 @@ describe("the add-keys draft", () => {
     expect(await third).toBeNull();
   });
 
-  it("opens the key's sheet only when the Save closed its own draft", () => {
-    const pressed = blankDraft();
+  it("stays open and unchanged while saving, and as it was after a failure", () => {
+    const pressed = choose(
+      draft("FIXTURE_KEY=example\nFIXTURE_NEW=example"),
+      "FIXTURE_KEY",
+      true,
+    );
     const saving = startSave(show(notAdding, pressed));
-    const wrote = { name: "FIXTURE_KEY", bundle: "fixture" };
-    expect(endSave(saving, pressed, wrote)).toEqual({
-      shown: null,
-      saving: null,
-      closed: wrote,
-    });
-    // Closed during the Save: nothing opens.
-    expect(endSave(dismiss(saving), pressed, wrote).closed).toBeNull();
-    // A failed Save keeps its draft on screen for the retry.
-    expect(endSave(saving, pressed, null)).toEqual({
-      shown: pressed,
-      saving: null,
-      closed: null,
-    });
+    // Close, Escape, the backdrop, a tick and a drop change nothing.
+    expect(dismiss(saving)).toBe(saving);
+    expect(tick(saving, "FIXTURE_KEY", false)).toBe(saving);
+    expect(show(saving, draft("FIXTURE_KEY=example-2"))).toBe(saving);
+    // A failed Save leaves the same draft, ticks included, for the retry;
+    // the form around it (collection, error) is never remounted.
+    const failed = endSave(saving, false);
+    expect(failed).toEqual({ shown: pressed, saving: false });
+    expect(failed.shown?.preview?.replace).toEqual(["FIXTURE_KEY"]);
+    expect(endSave(saving, true)).toBe(notAdding);
   });
 
   it("writes an empty slot without a tick after a save that stopped halfway", async () => {

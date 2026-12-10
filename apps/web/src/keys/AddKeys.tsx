@@ -27,7 +27,7 @@ import {
   namesToWrite,
   newestRead,
   notAdding,
-  reopen,
+  open,
   saveDraft,
   show,
   startSave,
@@ -46,8 +46,11 @@ import { type Saved, saveSteps } from "./save";
 
 const NEW = "\u0000new";
 
+/** What a Save wrote: the key's name for a single key, else null. */
+export type Wrote = Readonly<{ name: string | null; bundle: string }>;
+
 /** The add dialog's state for the Keys page, with one reader for dropped files. */
-export function useAddKeys() {
+export function useAddKeys(onSaved: (wrote: Wrote) => void) {
   const t = useT();
   const [adding, setAdding] = useState(notAdding);
   const [reads] = useState(newestRead);
@@ -73,7 +76,7 @@ export function useAddKeys() {
     playSound("drop");
     setAdding((a) => show(a, next));
   };
-  return { adding, act, drop };
+  return { adding, act, drop, onSaved };
 }
 type AddKeysState = ReturnType<typeof useAddKeys>;
 
@@ -94,7 +97,9 @@ export function AddKeys({
   return (
     <Dialog
       open={draft !== null}
-      onOpenChange={(open) => keys.act(open ? reopen : dismiss)}
+      // While saving it stays open: Escape, the backdrop and Close do nothing.
+      onOpenChange={(next) => keys.act(next ? open : dismiss)}
+      className="[&:has(form[aria-busy=true])>div.absolute_button]:pointer-events-none [&:has(form[aria-busy=true])>div.absolute_button]:opacity-40"
       title={t("webKeys.schluesselHinzufuegen")}
       description={t("webKeys.nameUndWertEine")}
     >
@@ -127,7 +132,7 @@ function Form({
   const [target, setTarget] = useState("");
   const [fresh, setFresh] = useState({ name: "", purpose: "" });
   const [error, setError] = useState<string | null>(null);
-  const busy = keys.adding.saving !== null;
+  const busy = keys.adding.saving;
   const value = useRef<HTMLInputElement>(null);
   const ids = useId();
   // What saves already did, by step of a draft, so a retry of that draft
@@ -176,7 +181,14 @@ function Form({
   /** The overview, fetched again; Save waits until this works. */
   const refresh = async () => {
     try {
-      setFetched(await client.query({ ...overviewQuery, staleTime: 0 }));
+      // Offline, the fetch fails at once instead of waiting for the network.
+      setFetched(
+        await client.query({
+          ...overviewQuery,
+          staleTime: 0,
+          networkMode: "always",
+        }),
+      );
       setUnloaded(false);
     } catch {
       setUnloaded(true);
@@ -207,7 +219,7 @@ function Form({
     keys.act(startSave);
     setError(null);
     let bundle = "";
-    let wrote: Adding["closed"] = null;
+    let wrote: Wrote | null = null;
     try {
       bundle = await bundleName();
       const create =
@@ -288,7 +300,8 @@ function Form({
       if (madeCollection(pressed, bundle)) setTarget(bundle);
       await refresh();
     } finally {
-      keys.act((a) => endSave(a, pressed, wrote));
+      keys.act((a) => endSave(a, wrote !== null));
+      if (wrote) keys.onSaved(wrote);
     }
   };
   const madeCollection = (pressed: Draft, bundle: string) =>
