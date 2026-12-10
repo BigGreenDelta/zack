@@ -250,8 +250,8 @@ export async function waitForFocusedAnswer(
     focused.since,
   );
   if (!observed) return;
-  if (mode) return printListener(observed.result, mode);
-  if (!observed.cursors.length) return;
+  if (mode || !observed.cursors.length)
+    return printListener(observed.result, mode ?? "Focused wait result");
   while (!signal.aborted) {
     const batch = (await invoke(credentials, "session.receive", {
       session: target?.id,

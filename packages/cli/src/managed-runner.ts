@@ -208,7 +208,7 @@ export async function runManaged(
   const fresh = async () => {
     const next = await current();
     if (!secrets.includes(next.token)) secrets.push(next.token);
-    return next;
+    return { ...next, skipUpdate: true };
   };
   const config = await runnerConfig();
   const workerId = await identity();
@@ -925,7 +925,7 @@ export async function runManaged(
           // Recheck local trust and daemon state on the existing maintenance cadence.
           const { reportHooks } = await import("./connect.ts");
           try {
-            await reportHooks(await fresh(), await api("me", {}));
+            await reportHooks(await fresh());
           } catch {
             /* Diagnostics can retry at the next maintenance pass. */
           }

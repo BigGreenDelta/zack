@@ -135,23 +135,18 @@ export const hookHarnesses = {
 export const hookStates = ["ready", "review", "unknown"] as const;
 export type HookState = (typeof hookStates)[number];
 
-export type WakeCheck = {
-  version: string;
-  refreshFailed?: boolean;
-  runnerExpected: boolean;
-  daemon?: boolean;
-};
-export type InstalledHooks = Partial<
-  Record<keyof typeof hookHarnesses, HookState>
->;
-export function harnessHooks({
-  wakeCheck: _probe,
-  workerId: _worker,
-  ...hooks
-}: InstalledHooks & {
-  wakeCheck?: WakeCheck;
+type HarnessHooks = Partial<Record<keyof typeof hookHarnesses, HookState>>;
+export type ConnectionHooks = HarnessHooks & {
+  wakeCheck?: {
+    version: string;
+    refreshFailed?: boolean;
+    runnerExpected: boolean;
+    daemon?: boolean;
+  };
   workerId?: string;
-}): InstalledHooks {
+};
+export function harnessHooks(value: ConnectionHooks) {
+  const { wakeCheck, workerId, ...hooks } = value;
   return hooks;
 }
 

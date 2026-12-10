@@ -720,7 +720,8 @@ async function manage(ctx: OpContext, id: string) {
   const [row] = await ctx.db
     .select()
     .from(s.agentConnection)
-    .where(eq(s.agentConnection.id, id));
+    .where(eq(s.agentConnection.id, id))
+    .for("update");
   const connection = found(row, "Connection");
   if (connection.ownerId !== ctx.actor.id && ctx.actor.role !== "owner")
     forbidden(
@@ -802,6 +803,7 @@ const update = defineOp({
                 .select()
                 .from(s.agentConnection)
                 .where(eq(s.agentConnection.id, id))
+                .for("update")
             )[0],
             "Connection",
           )

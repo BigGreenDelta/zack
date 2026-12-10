@@ -17,7 +17,6 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { wakeModeText } from "../access.ts";
 import { readAgentPage } from "../agent-page.ts";
 import {
   type AreaState,
@@ -126,7 +125,7 @@ import {
   settleDraft,
   transition,
 } from "./tasks.ts";
-import { connectionWakeStatus } from "./wake-status.ts";
+import { wakeGuidance } from "./wake-status.ts";
 
 const recordCreator = alias(s.actor, "record_creator");
 const recordAssignee = alias(s.actor, "record_assignee");
@@ -533,23 +532,8 @@ async function agentManual(
         .from(s.actor)
         .where(eq(s.actor.id, ctx.actor.ownerId))
     : [];
-  const wake =
-    ctx.connectionId && ctx.distributionVersion
-      ? (await connectionWakeStatus(ctx, ctx.connectionId)).get(
-          ctx.connectionId,
-        )
-      : undefined;
   return renderManual({
-    maintenance: [
-      wake && wakeModeText(wake.reason),
-      wake?.reason === "cli_outdated" &&
-        !ctx.cliVersion &&
-        "Maintain this installation yourself: run `zack update` now.",
-      wake?.reason === "runner_stopped" &&
-        "Start this machine’s configured waker with `zack runner install`.",
-    ]
-      .filter(Boolean)
-      .join(" "),
+    maintenance: await wakeGuidance(ctx),
     handle: ctx.actor.handle,
     name: ctx.actor.name,
     person: person

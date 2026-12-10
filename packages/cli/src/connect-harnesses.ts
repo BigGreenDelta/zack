@@ -306,7 +306,6 @@ export async function installHooks(
       true,
     );
   const scope = harness === "antigravity" ? "zack" : "hooks";
-  const changed: string[] = [];
   for (const { event, group, id } of hooks) {
     if (
       preserveCodex &&
@@ -316,30 +315,23 @@ export async function installHooks(
       )
     )
       continue;
-    const state = await files.json(
+    await files.json(
       `hook ${harness} ${id}`,
       path,
       [scope, event],
       group,
       true,
     );
-    changed.push(state);
   }
-  if (harness !== "codex")
-    return {
-      state: changed.includes("kept") ? "unknown" : "ready",
-      text: changed.includes("kept") ? "changed locally" : "installed",
-    };
-  // Codex runs a user's hook only after the person reviewed and trusted its
-  // exact definition, and documents no way for an installer to do that for
-  // them. Zack installs the hooks and says what is left; it never records
-  // that trust itself. Trust entries an earlier Zack wrote without the
-  // person's review go again, each exactly as the ledger recorded it; one
-  // that changed since stays.
-  await files.remove(({ id }) => id.startsWith("hook codex trust "));
-  return recordedPath
-    ? { state: "unknown", text: "installed" }
-    : inspectCodexTrust(hooks, signal, path, files.ledger.entries);
+  if (harness === "codex")
+    await files.remove(({ id }) => id.startsWith("hook codex trust "));
+  if (recordedPath) return { state: "unknown", text: "installed" };
+  return (
+    (await inspectWakeHooks(harness, path, files.ledger.entries, signal)) ?? {
+      state: "unknown",
+      text: "changed locally",
+    }
+  );
 }
 
 /** Whether a harness will run Zack's hooks, and the words for it. */
@@ -348,52 +340,45 @@ export type HookStatus = { state: HookState; text: string };
 export const codexReview =
   "In Codex, choose “Trust all and continue” when it says hooks need review, or type /hooks and press t; until then Codex skips Zack's hooks.";
 
-function codexTrust(
-  configured: CodexHook[] | null,
-  hooks: ReturnType<typeof hookEntries>,
+export async function inspectWakeHooks(
+  harness: Harness,
   path: string,
-): HookStatus {
+  receipts: ConnectFiles["ledger"]["entries"],
+  signal?: AbortSignal,
+): Promise<HookStatus | undefined> {
+  const tree = parseTree((await readLocal(path)) ?? "");
+  if (!tree) return;
+  const commands: string[] = [];
+  for (const id of ["session-start", "prompt", "stop"] as const) {
+    if (!eventName(harness, id)) continue;
+    const owned = receipts.find(
+      (e) => e.id === `hook ${harness} ${id}` && e.path === path,
+    )?.json;
+    const node =
+      owned &&
+      findNodeAtLocation(tree, owned.path)?.children?.find(
+        (child) => entryHash(getNodeValue(child)) === owned.hash,
+      );
+    if (!node) return;
+    if (harness === "codex") commands.push(getNodeValue(node).hooks[0].command);
+  }
+  if (harness !== "codex") return { state: "ready", text: "installed" };
+  const configured = await codexHooks(path, signal);
   if (!configured)
     return {
       state: "unknown",
       text: "installed, trust unknown (Codex could not be asked)",
     };
+  const source = await realpath(path).catch(() => path);
   const active = configured.filter(
     (row) =>
-      row.sourcePath === path && row.enabled && row.trustStatus === "trusted",
+      row.sourcePath === source && row.enabled && row.trustStatus === "trusted",
   );
-  return hooks.every(({ command }) =>
+  return commands.every((command) =>
     active.some((row) => row.command === command),
   )
     ? { state: "ready", text: "installed and trusted" }
     : { state: "review", text: "installed, hooks not trusted" };
-}
-
-export async function inspectCodexTrust(
-  hooks: ReturnType<typeof hookEntries>,
-  signal?: AbortSignal,
-  path = hookPaths.codex(),
-  receipts: ConnectFiles["ledger"]["entries"] = [],
-) {
-  const tree = parseTree((await readLocal(path)) ?? "{}");
-  if (tree)
-    hooks = hooks.map((hook) => {
-      const owned = receipts.find(
-        (e) => e.id === `hook codex ${hook.id}` && e.path === path,
-      )?.json;
-      const node =
-        owned &&
-        findNodeAtLocation(tree, owned.path)?.children?.find(
-          (child) => entryHash(getNodeValue(child)) === owned.hash,
-        );
-      const command = node && getNodeValue(node)?.hooks?.[0]?.command;
-      return typeof command === "string" ? { ...hook, command } : hook;
-    });
-  return codexTrust(
-    await codexHooks(path, signal),
-    hooks,
-    await realpath(path).catch(() => path),
-  );
 }
 
 /**

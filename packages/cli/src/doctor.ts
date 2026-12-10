@@ -1,5 +1,5 @@
 import type { OpOutput } from "@zack/core";
-import { type HookState, wakeModeText } from "@zack/core/access";
+import { wakeModeText } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -16,20 +16,14 @@ import { inspectConnection } from "./connect-install.ts";
 import { readConnectLedger } from "./connect-ledger.ts";
 import { desktopChecks } from "./desktop-runner.ts";
 import { embeddedVersion as zackVersion } from "./embedded.ts";
-import type { Harness } from "./hook-events.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
 
-async function wakeLines(credentials: Credentials) {
-  const view = (await invoke(
-    credentials,
-    "session.list",
-    {},
-  )) as OpOutput<"session.list">;
+export function wakeLines(view: OpOutput<"session.list">) {
   return view.listenerMode
     ? [view.listenerMode]
-    : view.connections.map(
+    : (view.connections ?? []).map(
         (c) => `${c.client ?? c.id}: ${wakeModeText(c.wakeStatus)}`,
       );
 }
@@ -44,18 +38,14 @@ export async function doctor() {
   }[] = [];
   let exit = 0;
   let actor: unknown = null;
-  const hooks: Partial<Record<Harness, HookState | undefined>> = {};
+  let observations: Awaited<ReturnType<typeof inspectConnection>> | undefined;
   const add = (name: string, detail: string, code = 0, fix?: string) => {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
   try {
-    for (const { hooks: state, ...row } of await inspectConnection(
-      await detectHarnesses(),
-    )) {
-      checks.push(row);
-      hooks[row.name] = state;
-    }
+    observations = await inspectConnection(await detectHarnesses());
+    checks.push(...observations);
   } catch {
     checks.push({
       name: "connected harnesses",
@@ -211,8 +201,13 @@ export async function doctor() {
       "token",
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
-    await reportHooks(credentials, actor, hooks);
-    for (const detail of await wakeLines(credentials).catch(() => []))
+    await reportHooks(credentials, actor, observations);
+    const view = (await invoke(
+      credentials,
+      "session.list",
+      {},
+    )) as OpOutput<"session.list">;
+    for (const detail of wakeLines(view))
       checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =

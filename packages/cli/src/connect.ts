@@ -2,9 +2,9 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { capabilityLimit, type HookState } from "@zack/core/access";
+import { capabilityLimit } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
@@ -52,7 +52,6 @@ import {
   manageRunner,
   runnerInstalled,
 } from "./runner-service.ts";
-import { codexDaemonRunning, localWakeExecutable } from "./session-wake.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -892,9 +891,10 @@ async function declare(
  */
 export async function reportHooks(
   credentials: Credentials,
-  actor: unknown,
-  observations?: Partial<Record<Harness, HookState | undefined>>,
+  actor?: unknown,
+  observations?: Awaited<ReturnType<typeof inspectConnection>>,
 ) {
+  actor ??= await invoke(credentials, "me", {});
   const connection = (actor as import("@zack/core").OpOutput<"me">)?.connection;
   if (!connection?.id) return;
   const ledger = await readConnectLedger();
@@ -904,18 +904,13 @@ export async function reportHooks(
     ledger.identity.url !== credentials.url
   )
     return;
-  const states =
-    observations && ledger.harnesses.every((h) => h in observations)
-      ? observations
-      : Object.fromEntries(
-          (await inspectConnection([])).map((r) => [r.name, r.hooks]),
-        );
-  const hooks = Object.fromEntries(
-    ledger.harnesses.filter((h) => states[h]).map((h) => [h, states[h]]),
+  const rows = (observations ?? (await inspectConnection([]))).filter((r) =>
+    ledger.harnesses.includes(r.name),
   );
-  const codexPath = ledger.entries.find(
-    (e) => e.id === "hook codex session-start",
-  )?.path;
+  const hooks = Object.fromEntries(
+    rows.filter((r) => r.hooks).map((r) => [r.name, r.hooks]),
+  );
+  const daemon = rows.find((r) => r.name === "codex")?.daemon;
   const wakeCheck = {
     version: ledger.hooksVersion ?? "unknown",
     refreshFailed:
@@ -924,26 +919,16 @@ export async function reportHooks(
     runnerExpected:
       (await runnerInstalled()) ||
       (ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile())),
-    ...(ledger.harnesses.includes("codex") && {
-      daemon: await codexDaemonRunning(
-        await localWakeExecutable("codex"),
-        codexPath
-          ? { env: { ...process.env, CODEX_HOME: dirname(codexPath) } }
-          : {},
-      ),
-    }),
+    ...(daemon !== undefined && { daemon }),
   };
   if (
     isDeepStrictEqual(hooks, connection.hooks) &&
     isDeepStrictEqual(wakeCheck, connection.wakeCheck)
   )
     return true;
-  return invoke(credentials, "connection.update", {
-    id: connection.id,
-    hooks,
-    wakeCheck,
-  }).then(
-    () => true,
+  const snapshot = { id: connection.id, hooks, wakeCheck };
+  return invoke(credentials, "connection.update", snapshot).then(
+    Boolean,
     () => false,
   );
 }
@@ -1142,13 +1127,7 @@ export async function finishConnect(
       await saveConnectLedger(ledger);
     }
   }, deadline);
-  await reportHooks(
-    credentials,
-    actor,
-    Object.fromEntries(
-      Object.entries(hooks).map(([harness, status]) => [harness, status.state]),
-    ),
-  );
+  await reportHooks(credentials, actor);
   signal?.throwIfAborted();
   if (runner.state === "installed" || runner.state === "current") {
     runner.detail +=
