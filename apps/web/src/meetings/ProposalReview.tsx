@@ -146,7 +146,13 @@ export function ProposalReview({
             proposed.assignee ? `@${proposed.assignee}` : null,
             proposed.project,
             proposed.dueOn
-              ? t("webMeetings.dueBy", { date: proposed.dueOn })
+              ? t("webMeetings.dueBy", {
+                  date: date(proposed.dueOn, {
+                    day: "numeric",
+                    month: "short",
+                    timeZone: "UTC",
+                  }),
+                })
               : null,
             // The Verlauf dates the decision to this day.
             "decidedOn" in proposed && proposed.decidedOn

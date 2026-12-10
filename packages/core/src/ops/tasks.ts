@@ -1453,7 +1453,11 @@ const update = defineOp({
     };
     if (needsReview && Object.keys(patch).length) {
       suggestion = await addComment(ctx, task, {
-        body: "Suggested task edit.",
+        // Stored on the shared task: the workspace language, as for ideas.
+        body: t(
+          await resolvedWorkspaceLanguage(ctx.db),
+          "serverPlaybooks.taskSuggestionBody",
+        ),
         kind: "suggestion",
         patch: {
           ...patch,

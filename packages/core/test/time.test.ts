@@ -1193,3 +1193,26 @@ it("S19 copies week totals with required descriptions", async () => {
     });
   }
 });
+
+it("words the week-approval card in the owner's own language", async () => {
+  // The workspace is German; an owner who chose English gets English.
+  await callOp(ctx(), "language.set", { language: "en" });
+  try {
+    await callOp(ctx(member), "time.add", {
+      project: "time-test",
+      date: "2026-03-30",
+      duration: 30,
+    });
+    await callOp(ctx(member), "time.submit", { week: "2026-03-30" });
+    expect(
+      await callOp(ctx(), "inbox.list", { includeAllKinds: true }),
+    ).toContainEqual(
+      expect.objectContaining({
+        title: "Approve Member’s week",
+        week: "2026-03-30",
+      }),
+    );
+  } finally {
+    await callOp(ctx(), "language.set", { language: null });
+  }
+});

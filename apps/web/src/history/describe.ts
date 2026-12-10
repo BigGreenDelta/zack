@@ -587,7 +587,7 @@ export function describe(
     case "idea.reject":
     case "idea.promote": {
       const num = typeof row.num === "number" ? row.num : undefined;
-      const iRef = num ? `I-${num}` : t("webHistory.anIdea");
+      const iRef = num ? `I-${num}` : "";
       const target: Target | undefined = num ? { to: "idea", num } : undefined;
       const ideaKey = {
         "idea.create": "webHistory.ideaCreate",
@@ -601,7 +601,10 @@ export function describe(
         "idea.promote": "webHistory.ideaPromote",
       } as const;
       return {
-        text: t(ideaKey[event.op], { ref: iRef }),
+        text: t(ideaKey[event.op], {
+          ref: iRef,
+          numbered: num ? "yes" : "no",
+        }),
         detail: str(row.title) || undefined,
         target,
       };
