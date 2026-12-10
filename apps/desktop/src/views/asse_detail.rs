@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::asse::*;
 use super::*;
 use crate::api::asse::{
@@ -55,7 +56,7 @@ impl State {
         };
         let title = form.title.text.trim().to_string();
         if title.is_empty() {
-            form.error = Some("Bitte gib einen Namen ein.".into());
+            form.error = Some(messages::desktop_asse_name_required().into());
             return;
         }
         let tags: Vec<String> = form
@@ -86,7 +87,7 @@ impl State {
             payload["useFor"] = trim_json_opt(&form.use_for.text);
             let lc = form.last_contact.text.trim();
             if !lc.is_empty() && !is_iso_date(lc) {
-                form.error = Some("Datum bitte im Format JJJJ-MM-TT eingeben.".into());
+                form.error = Some(messages::desktop_asse_iso_date_required().into());
                 return;
             }
             payload["lastContact"] = trim_json_opt(lc);
@@ -107,17 +108,17 @@ impl State {
         };
         let label_text = form.label.text.trim().to_string();
         if label_text.is_empty() {
-            form.error = Some("Bitte gib eine Kennzahl ein.".into());
+            form.error = Some(messages::desktop_asse_metric_required().into());
             return;
         }
         let raw_val = form.value.text.trim().replace(',', ".");
         let Ok(value) = raw_val.parse::<f64>() else {
-            form.error = Some("Bitte gib eine gültige Zahl ein.".into());
+            form.error = Some(messages::desktop_asse_number_required().into());
             return;
         };
         let date_text = form.date.text.trim().to_string();
         if !date_text.is_empty() && !is_iso_date(&date_text) {
-            form.error = Some("Datum bitte im Format JJJJ-MM-TT eingeben.".into());
+            form.error = Some(messages::desktop_asse_iso_date_required().into());
             return;
         }
         form.error = None;
@@ -149,7 +150,7 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
         col()
             .key("asse-detail-sheet")
             .role("dialog")
-            .label("Ass im Detail")
+            .label(messages::desktop_asse_details())
             .pin(None, Some(top), Some(10.0), Some(10.0))
             .w((width - 20.0).clamp(0.0, 520.0))
             .radius(22.0)
@@ -171,7 +172,7 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
     let close_btn = || {
         round(
             "asse-detail-close",
-            "Schließen",
+            messages::common_close(),
             &icons::CLOSE,
             State::close_asset_detail,
         )
@@ -189,7 +190,7 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
                     .center_y()
                     .child(
                         label(
-                            "Das Ass konnte nicht geladen werden. Lade die Seite neu.",
+                            messages::desktop_asse_ace_failed(),
                             BODY,
                             glut(),
                         )
@@ -199,7 +200,7 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
                     )
                     .child(close_btn()),
             )
-            .child(row().child(ghost("asse-detail-retry", "Erneut versuchen", None, |s, _| {
+            .child(row().child(ghost("asse-detail-retry", messages::desktop_asse_retry(), None, |s, _| {
                 if let Some(id) = s.asse.detail_id.clone() {
                     s.load(crate::api::Page::Asse(crate::api::asse::AssePage::Detail(id)));
                 }
@@ -208,7 +209,7 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
             .w_full()
             .px(20.0)
             .center_y()
-            .child(label("Ass wird geladen …", BODY, text_2()).grow(1.0))
+            .child(label(messages::desktop_asse_ace_loading(), BODY, text_2()).grow(1.0))
             .child(close_btn()),
     };
 
@@ -229,15 +230,15 @@ fn detail_content(state: &State, asset: &AssetDetail, close_btn: El) -> El {
         .center_y()
         .child(asset_label(&asset.kind, asset.status.as_deref()));
     if asset.agent_written {
-        bar = bar.child(agent_mark("Agent"));
+        bar = bar.child(agent_mark(messages::labels_weight_easy_hint()));
     }
     if asset.archived_at.is_some() {
-        bar = bar.child(chip(label("Archiviert", META, text_2())));
+        bar = bar.child(chip(label(messages::desktop_asse_archived(), META, text_2())));
     }
     bar = bar.child(el().grow(1.0));
     if state.asse.editing.is_none() && asset.archived_at.is_none() {
         let edit_asset = asset.clone();
-        bar = bar.child(ghost("asse-detail-edit", "Bearbeiten", None, move |s, tx| {
+        bar = bar.child(ghost("asse-detail-edit", messages::desktop_asse_edit(), None, move |s, tx| {
             s.start_edit_asset(&edit_asset, tx);
         }));
     }
@@ -287,9 +288,9 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
             .radius(18.0),
     );
     for (caption, field, current) in [
-        ("Wert", "value", asset.value),
-        ("Aufwand", "effort", asset.effort),
-        ("Sicherheit", "confidence", asset.confidence),
+        (messages::desktop_asse_value(), "value", asset.value),
+        (messages::desktop_asse_effort(), "effort", asset.effort),
+        (messages::desktop_asse_confidence(), "confidence", asset.confidence),
     ] {
         let mut steps = row().gap(3.0).center_y();
         for step in 1..=5u8 {
@@ -298,7 +299,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
             let mut dot = el()
                 .key(format!("asse-rate-{field}-{step}"))
                 .role("button")
-                .label(format!("{caption} {step} von 5"))
+                .label(messages::desktop_asse_rating_out_of_five(caption, step))
                 .help(format!("{caption}: {step} / 5"))
                 .focusable(!archived)
                 .press_on_return()
@@ -374,16 +375,16 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     // Facts (relationship, useFor, lastContact, expectedEffect)
     let mut facts: Vec<(&str, String)> = Vec::new();
     if let Some(v) = asset.relationship.as_deref().filter(|s| !s.is_empty()) {
-        facts.push(("Woher wir uns kennen", v.into()));
+        facts.push((messages::desktop_asse_how_we_met(), v.into()));
     }
     if let Some(v) = asset.use_for.as_deref().filter(|s| !s.is_empty()) {
-        facts.push(("Wofür", v.into()));
+        facts.push((messages::desktop_asse_for_what(), v.into()));
     }
     if let Some(v) = asset.last_contact.as_deref().filter(|s| !s.is_empty()) {
-        facts.push(("Zuletzt gesprochen", format_day(v)));
+        facts.push((messages::desktop_asse_last_spoke(), format_day(v)));
     }
     if let Some(v) = asset.expected_effect.as_deref().filter(|s| !s.is_empty()) {
-        facts.push(("Erwarteter Effekt", v.into()));
+        facts.push((messages::desktop_asse_expected_impact(), v.into()));
     }
     if !facts.is_empty() {
         let mut list = tile(col().w_full().padding(14.0).gap(10.0).radius(18.0));
@@ -405,7 +406,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
             col()
                 .w_full()
                 .gap(8.0)
-                .child(heading("Notizen", None))
+                .child(heading(messages::errors_field_idea_notes(), None))
                 .child(tile(
                     col()
                         .w_full()
@@ -426,7 +427,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     let conn_btn = (!archived).then(|| {
         ghost(
             "asse-detail-connect",
-            "Verbinden mit …",
+            messages::desktop_asse_connect_to(),
             Some(&icons::LINK),
             move |s, tx| s.open_connect_dialog(conn_from.clone(), String::new(), true, tx),
         )
@@ -434,11 +435,11 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     let mut conn_sec = col()
         .w_full()
         .gap(10.0)
-        .child(heading("Verbindungen", conn_btn));
+        .child(heading(messages::desktop_asse_connections(), conn_btn));
     if asset.links.is_empty() {
         conn_sec = conn_sec.child(
             label(
-                "Zeig, welche Leute, Produkte oder Projekte zusammengehören.",
+                messages::desktop_asse_connections_hint(),
                 BODY,
                 text_2(),
             )
@@ -458,15 +459,15 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     let win_btn = (!archived).then(|| {
         ghost(
             "asse-detail-add-win",
-            "Festhalten",
+            messages::desktop_asse_record_win_short(),
             Some(&icons::PLUS),
             move |s, tx| s.open_win_capture(None, Some(win_of.clone()), tx),
         )
     });
-    let mut wins_sec = col().w_full().gap(10.0).child(heading("Erfolge", win_btn));
+    let mut wins_sec = col().w_full().gap(10.0).child(heading(messages::desktop_asse_wins(), win_btn));
     if asset.wins.is_empty() {
         wins_sec = wins_sec.child(
-            label("Halte einen konkreten Erfolg für dieses Ass fest.", BODY, text_2()).wrap(),
+            label(messages::desktop_asse_win_prompt(), BODY, text_2()).wrap(),
         );
     } else {
         let mut stack = col().w_full().gap(8.0);
@@ -490,8 +491,8 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     if let Some(project) = &asset.project {
         let slug = project.slug.clone();
         let mut proj_sec = col().w_full().gap(10.0).child(heading(
-            "Offene Aufgaben",
-            Some(text_link("asse-detail-project", "Zum Projekt", move |s, tx| {
+            messages::desktop_asse_open_tasks(),
+            Some(text_link("asse-detail-project", messages::desktop_asse_go_to_project(), move |s, tx| {
                 s.close_asset_detail(tx);
                 s.show_project(&slug, tx);
             })),
@@ -499,7 +500,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
         if asset.open_tasks.is_empty() {
             proj_sec = proj_sec.child(
                 label(
-                    format!("In {} ist gerade nichts offen.", project.name),
+                    messages::desktop_asse_no_open_tasks_in(&project.name),
                     BODY,
                     text_2(),
                 )
@@ -561,7 +562,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
     let add_btn = (asset.archived_at.is_none() && state.asse.metric_form.is_none()).then(|| {
         ghost(
             "asse-metric-open",
-            "Zahl eintragen",
+            messages::desktop_asse_record_figure(),
             Some(&icons::PLUS),
             |s, tx| {
                 let form_id = s.asse.next_form_id();
@@ -577,7 +578,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
         )
     });
 
-    let mut sec = col().w_full().gap(10.0).child(heading("Kennzahlen", add_btn));
+    let mut sec = col().w_full().gap(10.0).child(heading(messages::desktop_asse_metrics(), add_btn));
 
     if let Some(form) = &state.asse.metric_form {
         let aid = asset.id.clone();
@@ -590,13 +591,13 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                 .gap(10.0)
                 .radius(18.0),
         )
-        .child(label("Kennzahl", META_STRONG, text_2()))
+        .child(label(messages::desktop_asse_metric(), META_STRONG, text_2()))
         .child(
             input(
                 &form.label,
                 "asse-metric-label",
-                "Kennzahl",
-                "z. B. Zahlende Kunden",
+                messages::desktop_asse_metric(),
+                messages::desktop_asse_paying_clients_example(),
             )
             .max_len(crate::text_limits::METRIC_LABEL)
             .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().label),
@@ -630,9 +631,9 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                         .w(0.0)
                         .min_w(0.0)
                         .gap(4.0)
-                        .child(label("Wert", META_STRONG, text_2()))
+                        .child(label(messages::desktop_asse_value(), META_STRONG, text_2()))
                         .child(
-                            input(&form.value, "asse-metric-value", "Wert", "0")
+                            input(&form.value, "asse-metric-value", messages::desktop_asse_value(), "0")
                                 .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().value)
                                 .on_submit(move |s: &mut State, tx| {
                                     s.save_metric(aid_submit.clone(), tx);
@@ -645,9 +646,9 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                         .w(0.0)
                         .min_w(0.0)
                         .gap(4.0)
-                        .child(label("Datum", META_STRONG, text_2()))
+                        .child(label(messages::desktop_asse_date(), META_STRONG, text_2()))
                         .child(
-                            input(&form.date, "asse-metric-date", "Datum", "JJJJ-MM-TT")
+                            input(&form.date, "asse-metric-date", messages::desktop_asse_date(), messages::desktop_asse_iso_date())
                                 .max_len(10)
                                 .on_edit(|s: &mut State| &mut s.asse.metric_form.as_mut().unwrap().date),
                         ),
@@ -661,12 +662,12 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                 .w_full()
                 .justify_end()
                 .gap(8.0)
-                .child(ghost("asse-metric-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("asse-metric-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
                     s.asse.metric_form = None;
                     tx.blur();
                 }))
                 .child(
-                    ghost("asse-metric-submit", "Eintragen", None, move |s, tx| {
+                    ghost("asse-metric-submit", messages::desktop_asse_log_metric(), None, move |s, tx| {
                         s.save_metric(aid.clone(), tx);
                     })
                     .disabled(state.pending.is_some()),
@@ -678,7 +679,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
     if asset.metrics.is_empty() && state.asse.metric_form.is_none() {
         return sec.child(
             label(
-                "Trag eine Zahl ein, die du im Verlauf sehen willst.",
+                messages::desktop_asse_metric_hint(),
                 BODY,
                 text_2(),
             )
@@ -733,7 +734,7 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
                     .child(label(format_day(&row_item.at), META, text_3()).grow(1.0))
                     .child(label(format_number(row_item.value), STRONG, text_1()));
                 if row_item.agent_written {
-                    line = line.child(agent_mark("Agent"));
+                    line = line.child(agent_mark(messages::labels_weight_easy_hint()));
                 }
                 rows = rows.child(line);
             }
@@ -751,9 +752,9 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Name", META_STRONG, text_2()))
+                .child(label(messages::settings_name(), META_STRONG, text_2()))
                 .child(
-                    input(&form.title, "asse-edit-title", "Name", "")
+                    input(&form.title, "asse-edit-title", messages::settings_name(), "")
                         .max_len(crate::text_limits::ASSET_TITLE)
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().title),
                 ),
@@ -762,9 +763,9 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Kurzbeschreibung", META_STRONG, text_2()))
+                .child(label(messages::errors_field_idea_summary(), META_STRONG, text_2()))
                 .child(
-                    input(&form.summary, "asse-edit-summary", "Kurzbeschreibung", "")
+                    input(&form.summary, "asse-edit-summary", messages::errors_field_idea_summary(), "")
                         .max_len(crate::text_limits::ASSET_SUMMARY)
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().summary),
                 ),
@@ -776,15 +777,15 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             .as_deref()
             .map(asset_state_label)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Zustand wählen");
+            .unwrap_or(messages::desktop_asse_choose_state());
         col_form = col_form.child(
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Zustand", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_state(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-edit-status",
-                    "Zustand",
+                    messages::desktop_asse_state(),
                     current,
                     AssePick::AssetStatus,
                 )),
@@ -803,15 +804,15 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                     .and_then(|d| d.projects.iter().find(|p| p.slug == slug))
                     .map(|p| p.name.as_str())
             })
-            .unwrap_or("Ohne Projekt");
+            .unwrap_or(messages::desktop_asse_no_project());
         col_form = col_form.child(
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Projekt", META_STRONG, text_2()))
+                .child(label(messages::labels_field_project(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-edit-project",
-                    "Projekt",
+                    messages::labels_field_project(),
                     project_name,
                     AssePick::AssetProject,
                 )),
@@ -824,12 +825,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 col()
                     .w_full()
                     .gap(4.0)
-                    .child(label("Woher kennt ihr euch?", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_how_met(), META_STRONG, text_2()))
                     .child(
                         long_text(
                             &form.relationship,
                             "asse-edit-relationship",
-                            "Woher kennt ihr euch?",
+                            messages::desktop_asse_how_met(),
                             70.0,
                             crate::text_limits::ASSET_LINE,
                         )
@@ -840,12 +841,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 col()
                     .w_full()
                     .gap(4.0)
-                    .child(label("Wofür?", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_for_what_question(), META_STRONG, text_2()))
                     .child(
                         long_text(
                             &form.use_for,
                             "asse-edit-usefor",
-                            "Wofür?",
+                            messages::desktop_asse_for_what_question(),
                             70.0,
                             crate::text_limits::ASSET_LINE,
                         )
@@ -856,13 +857,13 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 col()
                     .w_full()
                     .gap(4.0)
-                    .child(label("Zuletzt gesprochen", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_last_spoke(), META_STRONG, text_2()))
                     .child(
                         input(
                             &form.last_contact,
                             "asse-edit-last-contact",
-                            "Zuletzt gesprochen",
-                            "JJJJ-MM-TT",
+                            messages::desktop_asse_last_spoke(),
+                            messages::desktop_asse_iso_date(),
                         )
                         .max_len(10)
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().last_contact),
@@ -875,12 +876,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Erwarteter Effekt", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_expected_impact(), META_STRONG, text_2()))
                 .child(
                     long_text(
                         &form.expected_effect,
                         "asse-edit-effect",
-                        "Erwarteter Effekt",
+                        messages::desktop_asse_expected_impact(),
                         70.0,
                         crate::text_limits::ASSET_LINE,
                     )
@@ -892,9 +893,9 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
     // 3 rating selectors (1..=5)
     let mut ratings = col().w_full().gap(8.0);
     for (caption, field, current) in [
-        ("Wert", "value", form.value),
-        ("Aufwand", "effort", form.effort),
-        ("Sicherheit", "confidence", form.confidence),
+        (messages::desktop_asse_value(), "value", form.value),
+        (messages::desktop_asse_effort(), "effort", form.effort),
+        (messages::desktop_asse_confidence(), "confidence", form.confidence),
     ] {
         let mut btns = row().gap(5.0);
         for score in 1..=5u8 {
@@ -931,9 +932,9 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Tags, durch Kommas getrennt", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_tags_placeholder(), META_STRONG, text_2()))
                 .child(
-                    input(&form.tags, "asse-edit-tags", "Tags", "pilot, vertrieb")
+                    input(&form.tags, "asse-edit-tags", messages::desktop_asse_tags(), messages::desktop_asse_tags_example())
                         .on_edit(|s: &mut State| &mut s.asse.editing.as_mut().unwrap().tags),
                 ),
         )
@@ -941,12 +942,12 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Notizen (Markdown)", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_markdown_notes(), META_STRONG, text_2()))
                 .child(
                     long_text(
                         &form.notes,
                         "asse-edit-notes",
-                        "Notizen (Markdown)",
+                        messages::desktop_asse_markdown_notes(),
                         130.0,
                         crate::text_limits::ASSET_NOTES,
                     )
@@ -969,7 +970,7 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                 row()
                     .key("asse-edit-archive")
                     .role("button")
-                    .label("Archivieren")
+                    .label(messages::desktop_asse_archive())
                     .focusable(true)
                     .press_on_return()
                     .h(36.0)
@@ -993,15 +994,15 @@ fn edit_form_view(state: &State, form: &AssetEditForm) -> El {
                             tx,
                         );
                     })
-                    .child(label("Archivieren", META_STRONG, glut())),
+                    .child(label(messages::desktop_asse_archive(), META_STRONG, glut())),
             )
             .child(el().grow(1.0))
-            .child(ghost("asse-edit-cancel", "Abbrechen", None, |s, tx| {
+            .child(ghost("asse-edit-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
                 s.asse.editing = None;
                 tx.blur();
             }))
             .child(
-                primary(state, "asse-edit-save", "Speichern", 112.0, State::save_asset_edit)
+                primary(state, "asse-edit-save", messages::settings_save(), 112.0, State::save_asset_edit)
                     .disabled(state.pending.is_some()),
             ),
     )

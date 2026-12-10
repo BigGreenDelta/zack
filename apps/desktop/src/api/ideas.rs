@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::messages;
 use super::*;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -55,35 +56,33 @@ pub fn verdict(summary: &EvidenceCounts) -> (&'static str, String) {
     let (real_for, real_against) = (summary.einsatz_supports, summary.einsatz_contradicts);
     if supports == 0 && contradicts == 0 && einsatz == 0 && meinung == 0 {
         return (
-            "Noch nichts belegt.",
-            "Ein erster Test klärt, ob jemand dafür Zeit oder Geld gibt.".into(),
+            messages::desktop_ideas_no_evidence(),
+            messages::desktop_ideas_first_test().into(),
         );
     }
     let opinion_for = supports.saturating_sub(real_for);
     let opinion_against = contradicts.saturating_sub(real_against);
-    let detail = format!(
-        "Einsatz: {real_for} dafür, {real_against} dagegen. Meinung: {opinion_for} dafür, {opinion_against} dagegen."
-    );
+    let detail = messages::desktop_ideas_evidence_tally(real_against, opinion_against, real_for, opinion_for);
     let real = (real_for as i64 - real_against as i64).signum();
     let opinion = (opinion_for as i64 - opinion_against as i64).signum();
     let headline = if real > 0 && real_against > 0 {
-        "Echter Einsatz spricht überwiegend dafür."
+        messages::desktop_ideas_commitment_mostly_for()
     } else if real < 0 && real_for > 0 {
-        "Echter Einsatz spricht überwiegend dagegen."
+        messages::desktop_ideas_commitment_mostly_against()
     } else if real > 0 {
-        if opinion < 0 { "Echter Einsatz spricht dafür, Meinungen dagegen." } else { "Spricht dafür, mit echtem Einsatz." }
+        if opinion < 0 { messages::desktop_ideas_commitment_for_opinion_against() } else { messages::desktop_ideas_commitment_for() }
     } else if real < 0 {
-        if opinion > 0 { "Echter Einsatz spricht dagegen, Meinungen dafür." } else { "Spricht dagegen, mit echtem Einsatz." }
+        if opinion > 0 { messages::desktop_ideas_commitment_against_opinion_for() } else { messages::desktop_ideas_commitment_against() }
     } else if real_for > 0 {
-        "Echter Einsatz hält sich die Waage."
+        messages::desktop_ideas_commitment_even()
     } else if opinion > 0 {
-        "Spricht dafür, bisher nur als Meinung."
+        messages::desktop_ideas_opinion_for()
     } else if opinion < 0 {
-        "Spricht eher dagegen, bisher nur als Meinung."
+        messages::desktop_ideas_opinion_against()
     } else if opinion_for > 0 {
-        "Noch unentschieden."
+        messages::desktop_ideas_undecided()
     } else {
-        "Noch kein klares Urteil."
+        messages::desktop_ideas_no_verdict()
     };
     (headline, detail)
 }
@@ -509,6 +508,18 @@ pub struct PlaybookItem {
     pub archived_at: Option<String>,
 }
 
+mod playbook_copy;
+
+impl PlaybookItem {
+    pub fn localized(&self, language: crate::i18n::Lang) -> std::borrow::Cow<'_, Self> {
+        playbook_copy::in_language(self, language)
+    }
+}
+
+pub fn recommendation_text(value: &str, language: crate::i18n::Lang) -> &str {
+    playbook_copy::recommendation(value, language)
+}
+
 /// Idea-specific fields on an inbox card (`experiment_due`, `idea_revisit`, `idea_draft`, `idea_suggestion`).
 #[derive(Clone, Debug, Default)]
 pub struct InboxIdea {
@@ -643,7 +654,7 @@ impl Http {
             "playbook.copy" => "playbook.copy",
             "playbook.create" => "playbook.create",
             "playbook.update" => "playbook.update",
-            other => return Err(ApiError::local(format!("Unbekannte Ideen-Operation {other}"))),
+            other => return Err(ApiError::local(messages::desktop_ideas_unknown_operation(other))),
         };
         let (data, mut events) = self.send::<Value>(op, edit.payload)?;
         events.reverse();
@@ -682,110 +693,120 @@ impl Http {
 
 pub fn stage_label(stage: &str) -> &'static str {
     match stage {
-        "funke" => "Funke",
-        "auswahl" => "Auswahl",
-        "validierung" => "Validierung",
-        "bauen" => "Bauen",
-        "geparkt" => "Geparkt",
-        "verworfen" => "Verworfen",
-        _ => "Funke",
+        "funke" => messages::desktop_ideas_spark(),
+        "auswahl" => messages::desktop_ideas_selection(),
+        "validierung" => messages::desktop_ideas_validation(),
+        "bauen" => messages::desktop_ideas_build(),
+        "geparkt" => messages::desktop_ideas_parked(),
+        "verworfen" => messages::desktop_ideas_rejected(),
+        _ => messages::desktop_ideas_spark(),
     }
 }
 
-pub const DECISION_REASONS: &[(&str, &str)] = &[
-    ("kein_akutes_problem", "Kein akutes Problem"),
-    ("zahlt_keiner", "Zahlt keiner"),
-    ("vertrieb_zu_schwer", "Vertrieb zu schwer"),
-    ("technisch_nicht_machbar", "Technisch nicht machbar"),
-    ("rechtliche_huerde", "Rechtliche Hürde"),
-    ("platzhirsch_zu_stark", "Platzhirsch zu stark"),
-    ("passt_nicht_zu_uns", "Passt nicht zu uns"),
-    ("anderes", "Anderes"),
-];
+pub fn decision_reasons() -> [(&'static str, &'static str); 8] {
+    [
+    ("kein_akutes_problem", messages::desktop_ideas_no_urgent_problem()),
+    ("zahlt_keiner", messages::desktop_ideas_no_willingness_to_pay()),
+    ("vertrieb_zu_schwer", messages::desktop_ideas_hard_to_sell()),
+    ("technisch_nicht_machbar", messages::desktop_ideas_technically_infeasible()),
+    ("rechtliche_huerde", messages::desktop_ideas_legal_barrier()),
+    ("platzhirsch_zu_stark", messages::desktop_ideas_strong_incumbent()),
+    ("passt_nicht_zu_uns", messages::desktop_ideas_not_for_us()),
+    ("anderes", messages::desktop_ideas_other_reason()),
+    ]
+}
 
 pub fn decision_reason_label(reason: &str) -> &'static str {
-    DECISION_REASONS
+    decision_reasons()
         .iter()
         .find(|(k, _)| *k == reason)
-        .map_or("Anderes", |(_, v)| *v)
+        .map_or(messages::desktop_ideas_other_reason(), |(_, v)| *v)
 }
 
-pub const ASSUMPTION_KINDS: &[(&str, &str)] = &[
-    ("wollen", "Wollen sie es?"),
-    ("zahlen", "Zahlt es sich aus?"),
-    ("bauen", "Können wir es bauen?"),
-];
+pub fn assumption_kinds() -> [(&'static str, &'static str); 3] {
+    [
+    ("wollen", messages::desktop_ideas_do_they_want_it()),
+    ("zahlen", messages::desktop_ideas_does_it_pay_off()),
+    ("bauen", messages::desktop_ideas_can_we_build_it()),
+    ]
+}
 
 pub fn assumption_kind_label(kind: &str) -> &'static str {
-    ASSUMPTION_KINDS
+    assumption_kinds()
         .iter()
         .find(|(k, _)| *k == kind)
-        .map_or("Wollen sie es?", |(_, v)| *v)
+        .map_or(messages::desktop_ideas_do_they_want_it(), |(_, v)| *v)
 }
 
-pub const ASSUMPTION_STATES: &[(&str, &str)] = &[
-    ("offen", "Offen"),
-    ("wird_geprueft", "Wird geprüft"),
-    ("bestaetigt", "Bestätigt"),
-    ("widerlegt", "Widerlegt"),
-];
+pub fn assumption_states() -> [(&'static str, &'static str); 4] {
+    [
+    ("offen", messages::desktop_ideas_open()),
+    ("wird_geprueft", messages::desktop_ideas_in_review()),
+    ("bestaetigt", messages::desktop_ideas_confirmed()),
+    ("widerlegt", messages::desktop_ideas_disproved()),
+    ]
+}
 
 pub fn assumption_state_label(state: &str) -> &'static str {
-    ASSUMPTION_STATES
+    assumption_states()
         .iter()
         .find(|(k, _)| *k == state)
-        .map_or("Offen", |(_, v)| *v)
+        .map_or(messages::desktop_ideas_open(), |(_, v)| *v)
 }
 
-pub const EVIDENCE_KINDS: &[(&str, &str)] = &[
-    ("gespraech", "Gespräch"),
-    ("zahl", "Zahl"),
-    ("zusage", "Zusage / LOI / Anzahlung"),
-    ("wettbewerber", "Wettbewerber"),
-    ("demo", "Demo"),
-    ("sonstiges", "Sonstiges"),
-];
+pub fn evidence_kinds() -> [(&'static str, &'static str); 6] {
+    [
+    ("gespraech", messages::desktop_ideas_conversation()),
+    ("zahl", messages::desktop_ideas_figure()),
+    ("zusage", messages::desktop_ideas_pledge()),
+    ("wettbewerber", messages::desktop_ideas_competitor()),
+    ("demo", messages::desktop_ideas_demo()),
+    ("sonstiges", messages::desktop_ideas_other()),
+    ]
+}
 
 pub fn evidence_kind_label(kind: &str) -> &'static str {
-    EVIDENCE_KINDS
+    evidence_kinds()
         .iter()
         .find(|(k, _)| *k == kind)
-        .map_or("Sonstiges", |(_, v)| *v)
+        .map_or(messages::desktop_ideas_other(), |(_, v)| *v)
 }
 
-pub const EVIDENCE_VERDICTS: &[(&str, &str)] = &[
-    ("stuetzt", "Stützt"),
-    ("widerspricht", "Widerspricht"),
-    ("neutral", "Neutral"),
-];
+pub fn evidence_verdicts() -> [(&'static str, &'static str); 3] {
+    [
+    ("stuetzt", messages::desktop_ideas_supports()),
+    ("widerspricht", messages::desktop_ideas_contradicts()),
+    ("neutral", messages::desktop_ideas_neutral()),
+    ]
+}
 
 pub fn evidence_verdict_label(verdict: &str) -> &'static str {
-    EVIDENCE_VERDICTS
+    evidence_verdicts()
         .iter()
         .find(|(k, _)| *k == verdict)
-        .map_or("Neutral", |(_, v)| *v)
+        .map_or(messages::desktop_ideas_neutral(), |(_, v)| *v)
 }
 
 pub fn evidence_strength_label(strength: &str) -> &'static str {
     match strength {
-        "einsatz" => "Einsatz",
-        _ => "Meinung",
+        "einsatz" => messages::desktop_ideas_commitment(),
+        _ => messages::desktop_ideas_opinion(),
     }
 }
 
 pub fn outcome_label(outcome: &str) -> &'static str {
     match outcome {
-        "bestanden" => "Bestanden",
-        "durchgefallen" => "Durchgefallen",
-        _ => "Unklar",
+        "bestanden" => messages::desktop_ideas_passed(),
+        "durchgefallen" => messages::desktop_ideas_failed(),
+        _ => messages::desktop_ideas_unclear(),
     }
 }
 
 pub fn playbook_assignee_label(assignee: &str) -> &'static str {
     match assignee {
-        "owner" => "Verantwortlich",
-        "agent" => "Agent",
-        _ => "Offen",
+        "owner" => messages::desktop_ideas_assignee(),
+        "agent" => messages::labels_weight_easy_hint(),
+        _ => messages::desktop_ideas_open(),
     }
 }
 
@@ -800,16 +821,12 @@ pub fn format_short_date(iso: &str) -> String {
     let Some(date) = date else {
         return trimmed.to_owned();
     };
-    const MONTHS: [&str; 12] = [
-        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.",
-        "Dez.",
-    ];
     let now_year = chrono::Local::now().date_naive().year();
     use chrono::Datelike;
     if date.year() == now_year {
-        format!("{}. {}", date.day(), MONTHS[date.month0() as usize])
+        messages::desktop_dates_short_with_month(date.day(), crate::i18n::short_month(date.month()))
     } else {
-        format!("{}. {} {}", date.day(), MONTHS[date.month0() as usize], date.year())
+        messages::desktop_dates_named_date(date.day(), crate::i18n::short_month(date.month()), date.year())
     }
 }
 

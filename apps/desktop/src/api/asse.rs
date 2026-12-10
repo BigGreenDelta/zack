@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -394,106 +395,104 @@ pub enum AsseEdit {
 
 pub fn category_label(kind: &str) -> &'static str {
     match kind {
-        "produkt" => "Produkt",
-        "kontakt" => "Kontakt",
-        "hebel" => "Hebel",
-        _ => "Ass",
+        "produkt" => messages::labels_side_product(),
+        "kontakt" => messages::desktop_asse_contact(),
+        "hebel" => messages::desktop_asse_lever(),
+        _ => messages::desktop_asse_ace(),
     }
 }
 
 pub fn node_kind_label(kind: &str) -> &'static str {
     match kind {
-        "produkt" => "Produkt",
-        "kontakt" => "Kontakt",
-        "hebel" => "Hebel",
-        "project" => "Projekt",
-        "idea" => "Idee",
-        _ => "Eintrag",
+        "produkt" => messages::labels_side_product(),
+        "kontakt" => messages::desktop_asse_contact(),
+        "hebel" => messages::desktop_asse_lever(),
+        "project" => messages::labels_field_project(),
+        "idea" => messages::desktop_asse_idea(),
+        _ => messages::desktop_asse_record(),
     }
 }
 
 pub fn asset_state_label(state: &str) -> &'static str {
     match state {
-        "aktiv" => "Aktiv",
-        "läuft von selbst" => "Läuft von selbst",
-        "geparkt" => "Geparkt",
-        "eingestellt" => "Eingestellt",
-        "idee" => "Idee",
-        "läuft" => "Läuft",
-        "automatisiert" => "Automatisiert",
-        "beendet" => "Beendet",
+        "aktiv" => messages::desktop_asse_active(),
+        "läuft von selbst" => messages::desktop_asse_self_running(), // i18n-ignore: stored state key
+        "geparkt" => messages::desktop_asse_parked(),
+        "eingestellt" => messages::desktop_asse_discontinued(),
+        "idee" => messages::desktop_asse_idea(),
+        "läuft" => messages::desktop_asse_running(), // i18n-ignore: stored state key
+        "automatisiert" => messages::desktop_asse_automated(),
+        "beendet" => messages::desktop_asse_finished(),
         _ => "",
     }
 }
 
 pub fn states_for_kind(kind: &str) -> &'static [&'static str] {
     match kind {
-        "produkt" => &["aktiv", "läuft von selbst", "geparkt", "eingestellt"],
-        "hebel" => &["idee", "läuft", "automatisiert", "beendet"],
+        "produkt" => &["aktiv", "läuft von selbst", "geparkt", "eingestellt"], // i18n-ignore: stored state keys
+        "hebel" => &["idee", "läuft", "automatisiert", "beendet"], // i18n-ignore: stored state keys
         _ => &[],
     }
 }
 
-pub const WIN_KINDS: [(&str, &str); 6] = [
-    ("zahlender-kunde", "Zahlender Kunde"),
-    ("lob", "Lob / Zitat"),
-    ("launch", "Launch"),
-    ("abschluss", "Abschluss"),
-    ("zahl", "Zahl"),
-    ("meilenstein", "Meilenstein"),
-];
+pub fn win_kinds() -> [(&'static str, &'static str); 6] {
+    [
+    ("zahlender-kunde", messages::desktop_asse_paying_client()),
+    ("lob", messages::desktop_asse_quote()),
+    ("launch", messages::desktop_asse_launch()),
+    ("abschluss", messages::desktop_asse_close_deal()),
+    ("zahl", messages::desktop_asse_figure()),
+    ("meilenstein", messages::desktop_asse_milestone()),
+    ]
+}
 
 pub fn win_kind_label(kind: &str) -> &'static str {
-    WIN_KINDS
+    win_kinds()
         .iter()
         .find(|(k, _)| *k == kind)
-        .map_or("Meilenstein", |(_, label)| *label)
+        .map_or(messages::desktop_asse_milestone(), |(_, label)| *label)
 }
 
 pub fn routine_weight_label(weight: &str) -> &'static str {
     match weight {
-        "big" => "Groß",
-        "hard" => "Anspruchsvoll",
-        _ => "Einfach",
+        "big" => messages::labels_weight_big(),
+        "hard" => messages::desktop_asse_challenging(),
+        _ => messages::desktop_asse_easy(),
     }
 }
 
 pub fn skip_label(reason: &str) -> &'static str {
     match reason {
-        "reverted" => "Rückgängig gemacht",
-        "previous-open" => "Übersprungen · Aufgabe noch offen",
-        "unavailable" => "Übersprungen · Ziel nicht verfügbar",
-        _ => "Übersprungen",
+        "reverted" => messages::desktop_asse_reverted(),
+        "previous-open" => messages::desktop_asse_skipped_open(),
+        "unavailable" => messages::desktop_asse_skipped_unavailable(),
+        _ => messages::desktop_asse_skipped(),
     }
 }
 
-pub const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-
-/// Exact German schedule wording matching `apps/web/src/asse/Routines.tsx`.
+/// Schedule wording matching `apps/web/src/asse/Routines.tsx`.
 pub fn format_schedule(routine: &Routine) -> String {
     let all_days = routine.weekdays.len() == 7;
     let days = if all_days {
-        "Täglich".to_string()
+        messages::desktop_asse_daily().to_string()
     } else {
-        WEEKDAYS
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| routine.weekdays.contains(&((*i + 1) as u8)))
-            .map(|(_, label)| *label)
+        (0..7)
+            .filter(|index| routine.weekdays.contains(&((*index + 1) as u8)))
+            .map(crate::i18n::short_weekday)
             .collect::<Vec<_>>()
             .join(", ")
     };
     let interval = if routine.every_weeks <= 1 {
         String::new()
     } else {
-        format!(" · alle {} Wochen", routine.every_weeks)
+        messages::desktop_asse_schedule_interval(routine.every_weeks)
     };
     let head = if all_days && !interval.is_empty() {
-        "Jeden Tag der Startwoche"
+        messages::desktop_asse_each_day_of_week()
     } else {
         &days
     };
-    format!("{head}{interval} · {} Uhr", routine.time)
+    messages::desktop_asse_schedule(head, interval, &routine.time)
 }
 
 /// Format numbers as `Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 })`.
@@ -506,11 +505,15 @@ pub fn format_number(value: f64) -> String {
     let abs = rounded.abs();
     let int_part = abs.trunc() as u64;
     let frac = ((abs - int_part as f64) * 100.0).round() as u64;
+    let (group_separator, decimal_separator) = match crate::i18n::lang() {
+        crate::i18n::Lang::En => (',', '.'),
+        crate::i18n::Lang::De => ('.', ','),
+    };
     let int_str = int_part.to_string();
     let mut grouped = String::new();
     for (idx, ch) in int_str.chars().rev().enumerate() {
         if idx > 0 && idx % 3 == 0 {
-            grouped.push('.');
+            grouped.push(group_separator);
         }
         grouped.push(ch);
     }
@@ -519,18 +522,14 @@ pub fn format_number(value: f64) -> String {
     if frac == 0 {
         format!("{sign}{grouped}")
     } else if frac % 10 == 0 {
-        format!("{sign}{grouped},{}", frac / 10)
+        format!("{sign}{grouped}{decimal_separator}{}", frac / 10)
     } else {
-        format!("{sign}{grouped},{frac:02}")
+        format!("{sign}{grouped}{decimal_separator}{frac:02}")
     }
 }
 
 /// Format ISO date or timestamp as `12. Dez. 2026` (German short month, matching web).
 pub fn format_day(raw: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.",
-        "Dez.",
-    ];
     let date = raw
         .get(..10)
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
@@ -538,7 +537,12 @@ pub fn format_day(raw: &str) -> String {
     match date {
         Some(d) => {
             use chrono::Datelike;
-            format!("{}. {} {}", d.day(), MONTHS[d.month0() as usize], d.year())
+            let month = if d.month() == 9 {
+                messages::desktop_asse_september_short()
+            } else {
+                crate::i18n::short_month(d.month())
+            };
+            messages::desktop_dates_named_date(d.day(), month, d.year())
         }
         None => raw.to_string(),
     }

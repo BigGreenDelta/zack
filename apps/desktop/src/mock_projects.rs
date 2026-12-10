@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::api::projects::*;
 
@@ -7,22 +8,22 @@ pub(super) fn seed_timeline() -> Vec<TimelineEntry> {
             2,
             "meeting",
             2,
-            "Pilotgespräch mit den Praxen",
+            messages::desktop_mock_projects_pilot_conversation(),
             Some("pilot-transcript"),
         ),
         (
             12,
             "milestone",
             1,
-            "Farnquadrat startet in den Pilotbetrieb",
+            messages::desktop_mock_projects_pilot_milestone(),
             None,
         ),
-        (16, "commit", 3, "Terminübersicht ergänzt", None),
+        (16, "commit", 3, messages::desktop_mock_projects_added_appointments(), None),
         (
             39,
             "decision",
             1,
-            "Kernablauf für die erste Version beschlossen",
+            messages::desktop_mock_projects_core_process(),
             None,
         ),
     ]
@@ -58,7 +59,7 @@ impl Mock {
                     .iter()
                     .any(|project| project.slug == slug)
                 {
-                    return Err(ApiError::local("Dieses Kürzel ist bereits vergeben."));
+                    return Err(ApiError::local(messages::desktop_mock_projects_duplicate_slug()));
                 }
                 let parent_id = parent.and_then(|slug| {
                     self.data
@@ -117,7 +118,7 @@ impl Mock {
             .projects
             .iter_mut()
             .find(|p| p.slug == slug)
-            .ok_or_else(|| ApiError::local("Projekt nicht gefunden."))
+            .ok_or_else(|| ApiError::local(messages::desktop_mock_projects_missing_project()))
     }
 
     pub(super) fn add_timeline(&mut self, entry: NewTimelineEntry) {
@@ -139,7 +140,7 @@ impl Mock {
             .timeline
             .iter()
             .position(|entry| entry.id == id)
-            .ok_or_else(|| ApiError::local("Eintrag nicht gefunden."))?;
+            .ok_or_else(|| ApiError::local(messages::desktop_mock_projects_missing_entry()))?;
         Ok(Outcome {
             undo: Some(Undo::ProjectMock(ProjectUndo::TimelineRemove(
                 self.timeline.remove(index),
