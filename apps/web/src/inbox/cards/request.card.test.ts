@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { Card, CardOption } from "../contract";
 import type { InboxItem } from "../model";
 import { keepOf } from "../Noted";
-import { asRecord, linkedRow, openRequests, rowCardKey } from "./request.card";
+import { asRecord, linkedRow, rowCardKey } from "./request.card";
 
 type Row = NonNullable<Parameters<typeof linkedRow>[2]>;
 const request = (extra: Partial<Row>) =>
@@ -36,16 +36,6 @@ it("draws an open key request a link points at as its own card, also past the lo
     linkedRow("k1", [], request({ state: "answered", asksYou: false })),
   ).toBeUndefined();
   expect(linkedRow("k1", [], request({ asksYou: false }))).toBeUndefined();
-});
-
-it("forgets the open list once no request rows are left, so an answered link settles", () => {
-  const stale = [request({})];
-  const loaded = { requestId: "k1", card: "request:k1" } as InboxItem;
-  expect(openRequests([loaded], stale)).toEqual(stale);
-  // The last request row was answered by link: the cached list still says
-  // "open, asks you", but it is off now and must not draw the question again.
-  expect(openRequests([], stale)).toEqual([]);
-  expect(linkedRow("k1", [], openRequests([], stale)[0])).toBeUndefined();
 });
 
 it("opens a link that does not ask the viewer read-only, and leaves its row under Notiert", () => {

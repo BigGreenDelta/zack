@@ -222,9 +222,14 @@ export function Stack({
   };
 
   const away = new Set(leaving.map((entry) => entry.card.key));
+  // An open card whose write is in flight holds its place empty: the linked
+  // request's settled card takes it, not the rest of the pile or "All done".
+  const holding = !!opened && pending.has(opened);
   const shown = openedCard
     ? [openedCard]
-    : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
+    : holding
+      ? []
+      : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
   // An agent waits on a card that arrived behind the pile: one quiet line
@@ -291,7 +296,9 @@ export function Stack({
     setPendingKey(card.key, true);
     cache(card.items, "hide");
     setArmed(null);
-    setOpened(null);
+    // The linked request stays open in the list, so its settled card
+    // ("Already answered …") shows in place; any other card closes.
+    if (card.key !== link) setOpened(null);
     const write = actions.tagged(tag, run);
     const settled = write.then(
       () => true,
@@ -586,7 +593,7 @@ export function Stack({
     <Noted cards={noted} onChoose={takeNote} onKeepAll={keepAll} />
   );
 
-  if (!head && !selectedCard && !leaving.length)
+  if (!head && !selectedCard && !leaving.length && !holding)
     return (
       <div data-inbox>
         <EmptyState
