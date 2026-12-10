@@ -12,7 +12,7 @@ export {
   parseAuthorization,
   write as authorizedWrite,
 } from "./authorize.ts";
-export { describeChanges, describeOp, statusName } from "./labels.ts";
+export { describeChanges, describeOp, statusLabel } from "./labels.ts";
 export type {
   AgentAttachment,
   AgentCard,

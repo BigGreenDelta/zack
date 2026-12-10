@@ -4,13 +4,11 @@ import {
   type Db,
   deferredTransaction,
   isAreaOn,
-  languageOfActor,
   normalizeOpError,
   recordRequestFollowUp,
   requestArea,
   requestText,
   schema,
-  workspaceLanguage,
 } from "@zack/core";
 import { type AgentModel, classifyRequestReply } from "@zack/core/agent";
 import { takenOver } from "@zack/core/inbox-cards";
@@ -23,7 +21,7 @@ import { SlackApiError, slackClient } from "./client";
 import type { SlackConfig } from "./config";
 import type { Job, Runtime, TurnPayload } from "./conversation";
 import { recordSlackReply } from "./health";
-import { createUserLookup } from "./identity";
+import { createUserLookup, slackLanguage } from "./identity";
 import { once, postOnce, RetryLater, requireSlackDelivery } from "./outbox";
 
 const notificationKey =
@@ -218,11 +216,8 @@ export async function handleThreadReply(
     config,
     payload.team,
   )(payload.user);
-  const language = actor
-    ? await languageOfActor(db, actor)
-    : (await workspaceLanguage(db)) === "de"
-      ? "de"
-      : "en";
+  // The reply's sender: their language, else the workspace's.
+  const language = await slackLanguage(db, actor);
   const text = replyText(payload);
   const stored = job.state?.threadReceipt as Receipt | undefined;
   async function classify() {

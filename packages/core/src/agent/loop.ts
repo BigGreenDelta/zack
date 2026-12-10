@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { t } from "@zack/i18n";
+import { type Language, t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
@@ -285,6 +285,8 @@ async function refsFor(db: Db): Promise<Refs> {
 export async function sourceCards(
   db: Db,
   input: { sessionId: string; sourceId: string },
+  /** The requester's: the cards are theirs to decide. */
+  language: Language,
 ): Promise<AgentCard[]> {
   const actions = await db
     .select()
@@ -312,7 +314,7 @@ export async function sourceCards(
         mode: "propose",
         action: action.id,
         label: action.label,
-        ...describeChanges(action.op, action.input),
+        ...describeChanges(action.op, action.input, language),
       });
   }
   return [...timeline, ...drafts];
@@ -388,9 +390,11 @@ export async function runAgentTurn(options: {
   if (!record) throw new Error("Turn was not started.");
   // The person first, before anything stored is handed out (also after a
   // Slack account was remapped to another Zack person).
+  // Progress lines, card labels and buttons are the requester's to read.
+  const language = await languageOfActor(db, requester);
   if (record.requesterId !== requester.id)
     return {
-      answer: "Das kann nur die Person fortsetzen, die gefragt hat.",
+      answer: t(language, "serverSlack.continueOwnOnly"),
       cards: [],
       stopped: false,
       steps: 0,
@@ -623,7 +627,7 @@ export async function runAgentTurn(options: {
     opName: string,
     input: Record<string, unknown>,
   ): Promise<string> {
-    const label = describeOp(opName, input);
+    const label = describeOp(opName, input, language);
     if (decision.mode === "direct") {
       const { data, events } = await invokeOpWithEvents(
         ctx(requester, tx, deferred),
@@ -701,7 +705,9 @@ export async function runAgentTurn(options: {
         return `Entwurf Z-${item.num} angelegt. Wartet auf Freigabe per Button.`;
       }
       if (item?.suggestion?.id) {
-        const text = `Vorschlag für Z-${item.num}`;
+        const text = t(language, "serverSlack.suggestionLabel", {
+          num: String(item.num),
+        });
         const action = await createAction(tx, {
           sessionId: session.id,
           kind: "suggestion",
@@ -717,7 +723,7 @@ export async function runAgentTurn(options: {
           mode: "suggestion",
           action: action.id,
           label: text,
-          ...describeChanges(opName, input),
+          ...describeChanges(opName, input, language),
         });
         return `Als Vorschlag an Z-${item.num} gespeichert. Wartet auf Klick.`;
       }
@@ -751,7 +757,7 @@ export async function runAgentTurn(options: {
       mode,
       action: action.id,
       label,
-      ...describeChanges(opName, input),
+      ...describeChanges(opName, input, language),
     });
     return `Wartet auf Klick von @${requester.handle}: "${label}". Nicht erneut aufrufen.`;
   }
@@ -862,10 +868,11 @@ export async function runAgentTurn(options: {
     // The cards and the receipt commit together; a replay finds the same cards.
     return {
       text: await commit(use.id, async (tx) => {
-        const made = await sourceCards(tx, {
-          sessionId: session.id,
-          sourceId: source.id,
-        });
+        const made = await sourceCards(
+          tx,
+          { sessionId: session.id, sourceId: source.id },
+          language,
+        );
         addCards(made);
         const drafts = made.filter((card) => card.kind === "draft");
         const timeline = made.length - drafts.length;
@@ -884,8 +891,9 @@ export async function runAgentTurn(options: {
 
   async function execute(use: ToolUse): Promise<{ text: string; ok: boolean }> {
     if (use.name === extractTool.name) {
-      titles.set(use.id, "Werte aus");
-      await progress({ id: use.id, title: "Werte aus", status: "in_progress" });
+      const title = t(language, "serverAgentLabels.analysing");
+      titles.set(use.id, title);
+      await progress({ id: use.id, title, status: "in_progress" });
       return extract(use);
     }
     const tool = toolsByName.get(use.name);
@@ -898,14 +906,14 @@ export async function runAgentTurn(options: {
     const early = decide(op, input, facts);
     if (early.mode === "refuse") return { text: early.reason, ok: false };
     if (early.mode === "read") {
-      const title = describeOp(op.name, input);
+      const title = describeOp(op.name, input, language);
       titles.set(use.id, title);
       await progress({ id: use.id, title, status: "in_progress" });
       const data = await invokeOp(ctx(requester), op.name, input);
       return { text: serialize(data), ok: true };
     }
     await authorize();
-    const title = describeOp(op.name, input);
+    const title = describeOp(op.name, input, language);
     titles.set(use.id, title);
     await progress({ id: use.id, title, status: "in_progress" });
     // The final decision is taken inside the write transaction, on facts read
@@ -936,9 +944,13 @@ export async function runAgentTurn(options: {
         use.id,
         decision.mode === "direct"
           ? title
-          : decision.mode === "delegate"
-            ? `${title} · als Entwurf`
-            : `${title} · wartet auf Klick`,
+          : t(
+              language,
+              decision.mode === "delegate"
+                ? "serverAgentLabels.asDraft"
+                : "serverAgentLabels.awaitingClick",
+              { title },
+            ),
       );
       return {
         text: await act(tx, deferred, decision, op.name, values),
@@ -1074,10 +1086,7 @@ export async function runAgentTurn(options: {
         content: [
           {
             type: "text",
-            text: t(
-              await languageOfActor(runtime.db, requester),
-              "slackThread.chatRefusal",
-            ),
+            text: t(language, "slackThread.chatRefusal"),
           },
         ],
       });

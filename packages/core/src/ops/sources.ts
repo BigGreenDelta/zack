@@ -29,7 +29,7 @@ import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
-import { resolvedWorkspaceLanguage } from "../language.ts";
+import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { startMeeting } from "../meetings/arrive.ts";
 import { extractMeeting, loadMeeting } from "../meetings/process.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -533,6 +533,8 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         if (timelineSuggestions.length)
           meta.timelineSuggestions = timelineSuggestions;
         if (origin) {
+          // Cards for the requester in Slack: worded in their language.
+          const language = await languageOfActor(db, origin.requesterId);
           // The buttons commit with the drafts they belong to. A draft button
           // only ever approves a task that is still a draft.
           for (const [index, entry] of timelineSuggestions.entries())
@@ -542,7 +544,7 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
               actorId: origin.requesterId,
               op: "timeline.add",
               input: entry,
-              label: describeOp("timeline.add", entry),
+              label: describeOp("timeline.add", entry, language),
               meta: { source: source.id, marker: `timeline:${index}` },
             });
           for (const task of made)

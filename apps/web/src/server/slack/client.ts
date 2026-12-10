@@ -54,7 +54,7 @@ export class SlackApiError extends Error {
     readonly code: string,
     readonly retryAfter = 0,
   ) {
-    super(`Slack Web API request failed: ${code}.`);
+    super(`Slack Web API request failed: ${code}.`); // i18n-ignore
   }
 }
 
@@ -83,6 +83,7 @@ export function slackClient(config: SlackConfig) {
     const response = await fetch(url, {
       method: read ? "GET" : "POST",
       headers: {
+        // i18n-ignore
         Authorization: `Bearer ${config.token}`,
         ...(read ? {} : { "content-type": "application/json; charset=utf-8" }),
       },
@@ -277,6 +278,7 @@ export function slackClient(config: SlackConfig) {
       )
         throw new SlackApiError("untrusted_file_host");
       const response = await fetch(target, {
+        // i18n-ignore
         headers: { Authorization: `Bearer ${config.token}` },
         signal: AbortSignal.timeout(15_000),
         redirect: "error",

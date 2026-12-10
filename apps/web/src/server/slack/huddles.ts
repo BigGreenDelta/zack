@@ -1,10 +1,13 @@
 import {
   type Extractor,
   isAreaOn,
+  type Language,
   type MeetingArrival,
   receiveMeeting,
+  resolvedWorkspaceLanguage,
   schema,
 } from "@zack/core";
+import { type PlainKey, t } from "@zack/i18n";
 import { and, eq } from "drizzle-orm";
 import {
   SlackApiError,
@@ -14,7 +17,7 @@ import {
 } from "./client";
 import type { SlackConfig } from "./config";
 import type { Runtime } from "./conversation";
-import { createUserLookup } from "./identity";
+import { createUserLookup, slackLanguage } from "./identity";
 import { RetryLater } from "./outbox";
 
 /**
@@ -70,19 +73,25 @@ async function connection(runtime: Runtime) {
   return row?.enabled ? row : undefined;
 }
 
-async function report(runtime: Runtime, problem: string | null) {
+/** The connection's problem is shown to the whole workspace: its language. */
+async function report(runtime: Runtime, problem: PlainKey | null) {
   await runtime.db
     .update(schema.meetingConnection)
-    .set({ problem, checkedAt: new Date().toISOString() })
+    .set({
+      problem: problem
+        ? t(await resolvedWorkspaceLanguage(runtime.db), problem)
+        : null,
+      checkedAt: new Date().toISOString(),
+    })
     .where(eq(schema.meetingConnection.provider, "slack"));
 }
 
-function scopeProblem(error: unknown) {
+function scopeProblem(error: unknown): PlainKey | undefined {
   if (!(error instanceof SlackApiError)) return undefined;
   if (error.code === "missing_scope" || error.code === "no_permission")
-    return "Zack fehlen Slack-Rechte für Huddles (canvases:read, channels:read): Manifest aktualisieren und die App neu installieren (Schritt 1 und 2).";
+    return "serverSlack.huddleScopes";
   if (error.code === "canvas_disabled_user_team")
-    return "Canvases sind in diesem Slack ausgeschaltet; ohne sie gibt es keine Huddle-Notizen.";
+    return "serverSlack.canvasesOff";
   return undefined;
 }
 
@@ -105,6 +114,7 @@ async function people(
   client: SlackClient,
   team: string,
   ids: string[],
+  language: Language,
 ): Promise<MeetingArrival["participants"]> {
   const result: MeetingArrival["participants"] = [];
   for (const id of [...new Set(ids)].slice(0, 50)) {
@@ -122,7 +132,7 @@ async function people(
         user.profile?.real_name ||
         user.real_name ||
         user.profile?.display_name ||
-        "Unbekannt",
+        t(language, "serverSlack.unknownPerson"),
       slackUserId: id,
       ...(user.profile?.email && !external
         ? { email: user.profile.email.toLowerCase() }
@@ -134,7 +144,11 @@ async function people(
 }
 
 /** The channel's name, for the meeting's title. */
-async function channelInfo(client: SlackClient, channel: string) {
+async function channelInfo(
+  client: SlackClient,
+  channel: string,
+  language: Language,
+) {
   try {
     const { channel: info } = await client.call<{
       channel: {
@@ -144,11 +158,14 @@ async function channelInfo(client: SlackClient, channel: string) {
         is_private?: boolean;
       };
     }>("conversations.info", { channel });
-    if (info.is_im || info.is_mpim) return "Gruppen-Huddle";
-    return info.name && !info.is_private ? `Huddle in #${info.name}` : "Huddle";
+    if (info.is_im || info.is_mpim)
+      return t(language, "serverSlack.groupHuddle");
+    return info.name && !info.is_private
+      ? t(language, "serverSlack.channelHuddle", { name: info.name })
+      : t(language, "serverSlack.huddle");
   } catch (error) {
     if (scopeProblem(error)) throw error;
-    return "Huddle";
+    return t(language, "serverSlack.huddle");
   }
 }
 
@@ -174,6 +191,8 @@ export async function runHuddle(
     );
   const room = payload.room ?? (known?.meta.room as HuddleRoom | undefined);
   if (!room) return;
+  // A huddle's meeting is shared with the workspace: worded in its language.
+  const language = await resolvedWorkspaceLanguage(runtime.db);
   try {
     if (!room.has_ended) return;
     const replies = await client
@@ -192,11 +211,13 @@ export async function runHuddle(
     const waiting =
       !documents.length && Date.now() / 1000 - ended < notesWindowSeconds;
     const title =
-      room.name?.trim() || (await channelInfo(client, payload.channel));
+      room.name?.trim() ||
+      (await channelInfo(client, payload.channel, language));
     const participants = await people(
       client,
       payload.team,
       room.participant_history ?? room.participants ?? [],
+      language,
     );
     const now = new Date();
     await receiveMeeting(
@@ -249,22 +270,26 @@ export async function runHuddleShare(
   extractor?: Extractor,
 ) {
   const client = slackClient(config);
-  const reply = (text: string) =>
-    client.post({ channel: payload.channel, text }).catch(() => undefined);
   // The Meetings area is off: Zack says nothing at all.
   if (!(await isAreaOn(runtime.db, "meetings"))) return;
   const linked = await connection(runtime);
-  if (!linked) {
-    await reply(
-      "Huddle-Notizen sind in Zack nicht eingeschaltet (Einstellungen → Meetings).",
-    );
-    return;
-  }
   const lookup = createUserLookup(runtime.db, client, config, payload.team);
   const { actor } = await lookup(payload.user).catch(() => ({
     actor: undefined,
   }));
+  // The replies go to the person who shared the canvas, in a DM.
+  const language = await slackLanguage(runtime.db, actor);
+  const reply = (key: PlainKey) =>
+    client
+      .post({ channel: payload.channel, text: t(language, key) })
+      .catch(() => undefined);
+  if (!linked) {
+    await reply("serverSlack.huddleNotesOff");
+    return;
+  }
   if (!actor) return;
+  // The meeting itself is shared: worded in the workspace language.
+  const shared = await resolvedWorkspaceLanguage(runtime.db);
   for (const id of payload.files.slice(0, 3)) {
     let text: string | undefined;
     try {
@@ -277,15 +302,21 @@ export async function runHuddleShare(
       return;
     }
     if (!text?.trim()) {
-      await reply(
-        "Ich kann dieses Canvas nicht lesen. Teile es mit mir (Zack) und schick es noch einmal.",
-      );
+      await reply("serverSlack.canvasUnreadable");
       continue;
     }
     const heading = /^#\s+(.+)$/mu.exec(text)?.[1]?.trim();
     const sharedAt = new Date(Number(payload.ts) * 1000);
-    const title = (heading || "Huddle-Notizen").slice(0, 200);
-    const participants = await people(client, payload.team, [payload.user]);
+    const title = (heading || t(shared, "serverSlack.huddleNotes")).slice(
+      0,
+      200,
+    );
+    const participants = await people(
+      client,
+      payload.team,
+      [payload.user],
+      shared,
+    );
     await receiveMeeting(
       { db: runtime.db, bus: runtime.bus, now: new Date(), extractor },
       {
@@ -303,6 +334,6 @@ export async function runHuddleShare(
       },
     );
     // The same words for everyone, whatever became of the canvas.
-    await reply("Danke, ist angekommen.");
+    await reply("serverSlack.received");
   }
 }

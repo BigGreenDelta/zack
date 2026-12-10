@@ -1,4 +1,6 @@
+import type { Language } from "@zack/core";
 import type { AgentCard } from "@zack/core/agent";
+import { t } from "@zack/i18n";
 import type { Block } from "./client";
 import { escapeSlack } from "./client";
 import type { SlackConfig } from "./config";
@@ -162,6 +164,7 @@ function reviewRow(
   no: string,
   style: "primary" | "danger",
   config: SlackConfig,
+  language: Language,
 ): Block[] {
   const shown = detailed(label, card);
   if (!card.large && !card.full && !shown.cut)
@@ -177,31 +180,42 @@ function reviewRow(
               type: "button",
               text: {
                 type: "plain_text",
-                text: "In Zack öffnen",
+                text: t(language, "serverSlack.openInZack"),
                 emoji: false,
               },
               action_id: "zack:link",
               url: itemUrl(config, card.target),
             }
-          : button("Ganz ansehen", "zack:view", card.action, style),
+          : button(
+              t(language, "serverSlack.viewFull"),
+              "zack:view",
+              card.action,
+              style,
+            ),
         button(no, "zack:no", card.action),
       ],
     },
     context(
-      card.large
-        ? "Zu groß für Slack: in Zack ansehen und dort selbst ändern."
-        : "Gekürzt: freigeben geht nach „Ganz ansehen“.",
+      t(language, card.large ? "serverSlack.tooLarge" : "serverSlack.clipped"),
     ),
   ];
 }
 
-export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
+export function cardBlocks(
+  cards: AgentCard[],
+  config: SlackConfig,
+  language: Language,
+) {
   const blocks: Block[] = [];
   for (const card of cards.slice(0, 12)) {
     if (card.kind === "draft")
       blocks.push(
         literal(card.action, [
-          { type: "text", text: "Entwurf ", style: { bold: true } },
+          {
+            type: "text",
+            text: `${t(language, "serverSlack.draft")} `,
+            style: { bold: true },
+          },
           {
             type: "link",
             url: taskUrl(config, card.num),
@@ -209,33 +223,45 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
           },
           { type: "text", text: ` ${card.title.replace(/\s+/g, " ")}` },
         ]),
-        buttonsRow(card.action, "Übernehmen", "Verwerfen", "primary"),
+        buttonsRow(
+          card.action,
+          t(language, "serverSlack.accept"),
+          t(language, "serverSlack.discard"),
+          "primary",
+        ),
       );
     else if (card.mode === "undo")
       blocks.push(
         literal(card.action, [{ type: "text", text: `✓ ${card.label}` }]),
-        buttonsRow(card.action, "Rückgängig"),
+        buttonsRow(card.action, t(language, "serverSlack.undo")),
       );
     else if (card.mode === "confirm")
       blocks.push(
         ...reviewRow(
           card,
-          "Bestätigen: ",
-          "Bestätigen",
-          "Abbrechen",
+          `${t(language, "serverSlack.confirmPrefix")} `,
+          t(language, "serverSlack.confirm"),
+          t(language, "serverSlack.cancel"),
           "danger",
           config,
+          language,
         ),
       );
     else
       blocks.push(
         ...reviewRow(
           card,
-          "Vorschlag: ",
-          card.mode === "suggestion" ? "Übernehmen" : "Ausführen",
-          "Ablehnen",
+          `${t(language, "serverSlack.suggestionPrefix")} `,
+          t(
+            language,
+            card.mode === "suggestion"
+              ? "serverSlack.apply"
+              : "serverSlack.run",
+          ),
+          t(language, "serverSlack.decline"),
           "primary",
           config,
+          language,
         ),
       );
   }
@@ -245,7 +271,7 @@ export function cardBlocks(cards: AgentCard[], config: SlackConfig) {
       elements: [
         {
           type: "mrkdwn",
-          text: `Noch ${cards.length - 12} weitere im Zack-Posteingang.`,
+          text: t(language, "serverSlack.more", { count: cards.length - 12 }),
         },
       ],
     });
@@ -256,21 +282,26 @@ export function answerBlocks(
   answer: string,
   cards: AgentCard[],
   config: SlackConfig,
+  language: Language,
 ): Block[] {
   return [
     { type: "markdown", text: linkTasks(answer, config).slice(0, 11_000) },
-    ...cardBlocks(cards, config),
+    ...cardBlocks(cards, config, language),
   ];
 }
 
 /** The retry button is bound to the failed attempt it belongs to. */
-export function retryBlocks(jobId: string, attempt: number): Block[] {
+export function retryBlocks(
+  jobId: string,
+  attempt: number,
+  language: Language,
+): Block[] {
   return [
     {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: "Das hat nicht geklappt. Nichts wurde doppelt ausgeführt.",
+        text: t(language, "serverSlack.failedNothingTwice"),
       },
     },
     {
@@ -278,7 +309,7 @@ export function retryBlocks(jobId: string, attempt: number): Block[] {
       block_id: `retry:${jobId}:${attempt}`,
       elements: [
         button(
-          "Nochmal versuchen",
+          t(language, "serverSlack.tryAgain"),
           "zack:retry",
           `${jobId}#${attempt}`,
           "primary",
@@ -293,6 +324,7 @@ export function sourceRetryBlocks(
   text: string,
   sourceId: string,
   round: number,
+  language: Language,
 ): Block[] {
   return [
     { type: "section", text: { type: "mrkdwn", text: escapeSlack(text) } },
@@ -301,7 +333,7 @@ export function sourceRetryBlocks(
       block_id: `source:${sourceId}:${round}`,
       elements: [
         button(
-          "Nochmal versuchen",
+          t(language, "serverSlack.tryAgain"),
           "zack:source",
           `${sourceId}#${round}`,
           "primary",

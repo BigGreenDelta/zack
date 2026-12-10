@@ -8,6 +8,8 @@ import {
 
 // Scripted stand-in for the model in local replays without an API key. It maps a
 // few German phrasings to tool calls so the Slack surface can be exercised end to end.
+// Its words play the model's answers and read the agent's German tool results:
+// they are a development fixture, not interface text (i18n-ignore below).
 
 const say = (text: string): AgentModelReply => ({
   content: [{ type: "text", text, citations: null }],
@@ -57,11 +59,12 @@ function lastUserText(request: AgentModelRequest) {
 
 function summarize(results: string[]) {
   const first = results[0] ?? "";
+  // i18n-ignore
   if (first.startsWith("Wartet auf Klick"))
-    return "Das wartet auf deine Bestätigung, siehe Button.";
+    return "Das wartet auf deine Bestätigung, siehe Button."; // i18n-ignore
   if (first.startsWith("Entwürfe") || first.startsWith("Entwurf"))
-    return "Ich habe Entwürfe angelegt. Übernimm sie unten per Button.";
-  if (first.startsWith("Keine neuen")) return "Keine neuen Aufgaben gefunden.";
+    return "Ich habe Entwürfe angelegt. Übernimm sie unten per Button."; // i18n-ignore
+  if (first.startsWith("Keine neuen")) return "Keine neuen Aufgaben gefunden."; // i18n-ignore
   if (first.startsWith("Ausgeführt")) return "Erledigt.";
   try {
     const data = JSON.parse(first);
@@ -74,9 +77,9 @@ function summarize(results: string[]) {
                 `- Z-${task.num} ${task.title}${task.assignee ? ` (@${task.assignee})` : ""}`,
             )
             .join("\n")
-        : "Nichts offen.";
+        : "Nichts offen."; // i18n-ignore
     if (data?.docs?.length)
-      return `Im Wiki: ${data.docs.map((doc: { title: string; slug: string }) => `${doc.title} (/wiki/${doc.slug})`).join(", ")}`;
+      return `Im Wiki: ${data.docs.map((doc: { title: string; slug: string }) => `${doc.title} (/wiki/${doc.slug})`).join(", ")}`; // i18n-ignore
   } catch {
     // Plain text result.
   }
@@ -103,7 +106,7 @@ export function replayModel(): AgentModel {
           action: "status",
           id: Number(match[1]),
           status: "done",
-          note: "Laut Slack erledigt.",
+          note: "Laut Slack erledigt.", // i18n-ignore
         });
       match =
         /(?:wirf|papierkorb|lösch\w*).*z-(\d+)|z-(\d+).*(?:weg|papierkorb)/i.exec(
@@ -136,7 +139,7 @@ export function replayModel(): AgentModel {
           query: match[1].replace(/[?.!]$/, ""),
         });
       return say(
-        "Kurz: Frag mich nach deinen Aufgaben oder lass etwas anlegen.",
+        "Kurz: Frag mich nach deinen Aufgaben oder lass etwas anlegen.", // i18n-ignore
       );
     },
   };

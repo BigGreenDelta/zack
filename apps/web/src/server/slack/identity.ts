@@ -1,10 +1,47 @@
-import { type Actor, type Db, isAreaOn, schema } from "@zack/core";
+import {
+  type Actor,
+  type Db,
+  isAreaOn,
+  type Language,
+  languageOfActor,
+  resolvedWorkspaceLanguage,
+  schema,
+} from "@zack/core";
+import { t } from "@zack/i18n";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { SlackApiError, type SlackClient, type SlackUser } from "./client";
 import type { SlackConfig } from "./config";
 
-export const unmappedHint =
-  "Dein Slack-Konto ist keinem aktiven Zack-Konto zugeordnet. Melde dich in Zack mit derselben E-Mail-Adresse an wie in Slack, dann kann ich für dich arbeiten.";
+export const unmappedHint = (language: Language) =>
+  t(language, "serverSlack.unmapped");
+
+/**
+ * The language of a Slack message for one person: their own choice, else the
+ * workspace's. Someone Zack does not know (no actor) gets the workspace's.
+ * A message for a whole channel uses `resolvedWorkspaceLanguage` directly.
+ */
+export function slackLanguage(
+  db: Db,
+  actor: Actor | string | null | undefined,
+): Promise<Language> {
+  return actor ? languageOfActor(db, actor) : resolvedWorkspaceLanguage(db);
+}
+
+/**
+ * The language for a Slack user by the mapping Zack already keeps, without
+ * asking Slack: for replies that must go out within Slack's three seconds.
+ */
+export async function languageOfSlackUser(
+  db: Db,
+  slackUserId: string,
+): Promise<Language> {
+  const [row] = await db
+    .select({ actor: schema.actor })
+    .from(schema.slackMember)
+    .innerJoin(schema.actor, eq(schema.actor.id, schema.slackMember.actorId))
+    .where(eq(schema.slackMember.slackUserId, slackUserId));
+  return slackLanguage(db, row?.actor);
+}
 
 function displayName(user: SlackUser) {
   return (

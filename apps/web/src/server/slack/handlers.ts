@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
+import { t } from "@zack/i18n";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import {
@@ -17,7 +18,12 @@ import {
   slackProblem,
   slackReceipt,
 } from "./health";
-import { createUserLookup, unmappedHint } from "./identity";
+import {
+  createUserLookup,
+  languageOfSlackUser,
+  slackLanguage,
+  unmappedHint,
+} from "./identity";
 import { slackBodyVerifier } from "./signature";
 import { notificationThread } from "./thread-replies";
 import { runSlackJobs } from "./worker";
@@ -383,11 +389,11 @@ const interactiveActions = new Set([
   "zack:home",
 ]);
 
-function interactionPlan(
+async function interactionPlan(
   config: SlackConfig,
   body: Record<string, unknown>,
   team: string,
-): Plan {
+): Promise<Plan> {
   const user = object(body.user)?.id;
   if (!slackId(user)) return skip("interaction_user_id");
 
@@ -495,10 +501,13 @@ function interactionPlan(
     return async () => {
       const runtime = await getRuntime();
       // Team and project choices are only for mapped people.
-      if (!(await identify(config, team, user))) {
+      const actor = await identify(config, team, user);
+      // The modal and the hint are for the person who opened them.
+      const language = await slackLanguage(runtime.db, actor);
+      if (!actor) {
         if (slackId(channel))
           await slackClient(config)
-            .ephemeral({ channel, user, text: unmappedHint })
+            .ephemeral({ channel, user, text: unmappedHint(language) })
             .catch(() => undefined);
         return skip("unmapped_user");
       }
@@ -508,6 +517,7 @@ function interactionPlan(
         ts: message.ts,
         text: message.text ?? "",
         own: message.user === user,
+        language,
       });
       return ack();
     };
@@ -571,7 +581,12 @@ function interactionPlan(
     if (!title)
       return Response.json({
         response_action: "errors",
-        errors: { title: "Ein Titel fehlt." },
+        errors: {
+          title: t(
+            await languageOfSlackUser((await getRuntime()).db, user),
+            "serverSlack.titleMissing",
+          ),
+        },
       });
     let meta: { channel?: string; ts?: string; pre?: string[] } = {};
     try {
@@ -692,7 +707,7 @@ export async function receiveSlack(
   if (mode === "events")
     return settlePlan(eventPlan(config, body, event, team));
   if (mode === "interactions")
-    return settlePlan(interactionPlan(config, body, team));
+    return settlePlan(await interactionPlan(config, body, team));
 
   const user = body.user_id;
   const channel = body.channel_id;
@@ -710,7 +725,10 @@ export async function receiveSlack(
     return settlePlan(
       Response.json({
         response_type: "ephemeral",
-        text: "So geht’s: /zack Angebot prüfen · /zack hilfe",
+        text: t(
+          await languageOfSlackUser((await getRuntime()).db, user),
+          "serverSlack.commandHint",
+        ),
       }),
     );
   return settlePlan({

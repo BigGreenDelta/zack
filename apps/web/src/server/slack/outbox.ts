@@ -4,7 +4,7 @@ import type { Block, SlackClient } from "./client";
 
 export class RetryLater extends Error {
   constructor(readonly seconds = 3) {
-    super("Retry later.");
+    super("Retry later."); // i18n-ignore
   }
 }
 

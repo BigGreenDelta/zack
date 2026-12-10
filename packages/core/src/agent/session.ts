@@ -1,10 +1,12 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { t } from "@zack/i18n";
 import { and, eq, sql } from "drizzle-orm";
 import { namespaceArea } from "../area-definitions.ts";
 import { areaDisabled, isAreaOn } from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
+import { languageOfActor } from "../language.ts";
 import type { Actor } from "../ops/define.ts";
 import { invokeOpWithEvents, normalizeOpError } from "../ops/index.ts";
 
@@ -244,11 +246,13 @@ export async function decideAction(
     .from(s.agentAction)
     .where(eq(s.agentAction.id, id));
   if (!current) return { status: "missing", message: "Unbekannte Aktion." };
+  // What the click answers is read by the person who clicked.
+  const language = await languageOfActor(db, decider);
   if (current.actorId && current.actorId !== decider.id)
     return {
       status: "forbidden",
       action: current,
-      message: "Das kann nur die Person entscheiden, die gefragt hat.",
+      message: t(language, "serverSlack.decideOwnOnly"),
     };
   if (selections || current.meta?.options) {
     const choices = current.meta?.options;
@@ -265,7 +269,7 @@ export async function decideAction(
       return {
         status: "forbidden",
         action: current,
-        message: "Wähle die angezeigten Antworten.",
+        message: t(language, "serverSlack.chooseShown"),
       };
     }
   }
@@ -355,7 +359,9 @@ export async function decideAction(
           .update(s.agentAction)
           .set({
             status: "failed",
-            result: `Z-${expect.num} hat sich inzwischen geändert. Bitte in Zack ansehen.`,
+            result: t(language, "serverSlack.changedMeanwhile", {
+              num: expect.num,
+            }),
           })
           .where(eq(s.agentAction.id, id))
           .returning();

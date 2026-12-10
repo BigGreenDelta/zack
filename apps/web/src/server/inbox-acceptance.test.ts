@@ -338,7 +338,11 @@ it("puts exactly the four things that wait on Robin first, on every surface", as
     ),
   ).toBe(4);
   const data = await today({ db: database.db, bus: new EventBus() }, robin);
-  const [, waiting] = todayBlocks({ appUrl: origin } as SlackConfig, data);
+  const [, waiting] = todayBlocks(
+    { appUrl: origin } as SlackConfig,
+    data,
+    "de",
+  );
   const [heading, ...lines] = (
     waiting as { text: { text: string } }
   ).text.text.split("\n");

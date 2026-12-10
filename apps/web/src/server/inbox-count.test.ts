@@ -311,7 +311,7 @@ it("shows one number for the pile everywhere", async () => {
 
   // Slack: the waiting section lists exactly the cards of the pile.
   const data = await today({ db, bus: new EventBus() }, owner);
-  const [, waiting] = todayBlocks(config, data);
+  const [, waiting] = todayBlocks(config, data, "de");
   const text = (waiting as { text: { text: string } }).text.text;
   const [heading, ...lines] = text.split("\n");
   expect(heading).toBe(`*Wartet auf dich (${pile.length})*`);
@@ -370,7 +370,7 @@ it("counts a burst of drafts as one card on every surface", async () => {
 
   const data = await today({ db: database.db, bus: new EventBus() }, owner);
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
-  const [, waiting] = todayBlocks(config, data);
+  const [, waiting] = todayBlocks(config, data, "de");
   const [heading, ...lines] = (
     waiting as { text: { text: string } }
   ).text.text.split("\n");
@@ -456,7 +456,7 @@ it("keeps the wiki digest apart from a burst by the same agent on the same day",
 
   const data = await today({ db, bus: new EventBus() }, owner);
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
-  const [, waiting] = todayBlocks(config, data);
+  const [, waiting] = todayBlocks(config, data, "de");
   const [heading, ...lines] = (
     waiting as { text: { text: string } }
   ).text.text.split("\n");
@@ -544,7 +544,7 @@ it("does not count what an agent put on its own person's list, on any surface", 
 
   const data = await today({ db: database.db, bus: new EventBus() }, owner);
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
-  const [, waiting] = todayBlocks(config, data);
+  const [, waiting] = todayBlocks(config, data, "de");
   const [heading, ...lines] = (
     waiting as { text: { text: string } }
   ).text.text.split("\n");
@@ -676,7 +676,7 @@ it("counts a key request, an ended grant, a digest and a burst on the same day a
 
   const data = await today({ db, bus: new EventBus() }, owner);
   expect(waitingCards(data.inbox)).toHaveLength(pile.length);
-  const [, waiting] = todayBlocks(config, data);
+  const [, waiting] = todayBlocks(config, data, "de");
   const [heading, ...lines] = (
     waiting as { text: { text: string } }
   ).text.text.split("\n");

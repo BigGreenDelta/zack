@@ -91,7 +91,8 @@ function requestIp(headers: Headers | undefined) {
 const refused = () =>
   new APIError("FORBIDDEN", {
     code: "ZACK_LOGIN_NOT_ALLOWED",
-    message: "Diese E-Mail-Adresse ist nicht zugelassen.",
+    // Clients word it by the code (apps/web/src/lib/errors.ts, the desktop by status).
+    message: "This email address is not allowed.",
   });
 /** provisionActor's refusal, as Better Auth reports it. */
 const refuse = (error: unknown): never => {
@@ -498,7 +499,7 @@ function createAuth(
             (error: unknown) => {
               if (!(error instanceof OpError)) throw error;
               throw new APIError("FORBIDDEN", {
-                message: "Diese Adresse darf sich nicht anmelden.",
+                message: "This email address is not allowed.",
               });
             },
           );
@@ -744,7 +745,7 @@ function mailFailure(error: unknown): never {
     message:
       error instanceof MailError
         ? error.message
-        : "Die E-Mail konnte nicht gesendet werden.",
+        : "The email could not be sent.",
   });
 }
 /** The access-token claim that binds a token to one agent connection. */
