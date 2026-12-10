@@ -1,6 +1,7 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { cx } from "../ui/cx";
 import { usePhone } from "../ui/media";
+import { useDragEscape } from "../ui/useDragEscape";
 
 export type MatrixPoint = {
   id: string;
@@ -115,6 +116,7 @@ export function ScatterMatrix({
     py: number;
     moved: boolean;
   } | null>(null);
+  const watchEscape = useDragEscape(() => setDragging(null));
 
   const toPctX = (val: number) =>
     maxX === minX ? 50 : 14 + ((val - minX) / (maxX - minX)) * 72;
@@ -252,6 +254,7 @@ export function ScatterMatrix({
                     py: top,
                     moved: false,
                   });
+                  watchEscape(e);
                 }}
                 onPointerMove={(e) => {
                   if (!dragging || dragging.id !== point.id || !onMove) return;
