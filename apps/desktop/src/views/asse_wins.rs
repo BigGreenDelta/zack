@@ -1,7 +1,7 @@
 use crate::i18n::messages;
 use super::asse::*;
 use super::*;
-use crate::api::asse::{AsseEdit, AssePage, AsseLoaded, Win, format_day, win_kind_label};
+use crate::api::asse::{AsseEdit, Win, format_day, win_kind_label};
 use serde_json::json;
 
 impl State {
@@ -145,7 +145,6 @@ pub fn win_card(
 }
 
 fn win_actions(id: &str, hero: bool) -> super::context::Actions {
-    let lookup = crate::api::Page::Asse(AssePage::Wins { kind: None, of: None });
     let id = id.to_owned();
     super::context::Actions::new(move |s| {
         let win = if s.asse.detail_id.is_some() {
@@ -167,10 +166,6 @@ fn win_actions(id: &str, hero: bool) -> super::context::Actions {
                 .and_then(|r| r.as_ref().ok())
                 .and_then(|o| o.latest_wins.iter().chain(&o.pinned_wins).find(|w| w.id == id))
         };
-        let win = win.or_else(|| match &s.action_lookup.record {
-            Some(crate::api::Loaded::Asse(AsseLoaded::Wins(wins))) => wins.iter().find(|w| w.id == id),
-            _ => None,
-        });
         let Some(win) = win else {
             return vec![];
         };
@@ -211,28 +206,14 @@ fn win_actions(id: &str, hero: bool) -> super::context::Actions {
         let remove = win.clone();
         items.push(
             super::context::Item::new(messages::desktop_asse_remove(), move |s, tx| {
-                if let Some(form) = s
-                    .asse
-                    .win_capture
-                    .as_ref()
-                    .filter(|f| f.id.as_ref() == Some(&remove.id))
-                {
-                    s.submit_asse(
-                        AsseEdit::RemoveWin(remove.id.clone()),
-                        Action::WinRemoved { form: form.rev() },
-                        tx,
-                    );
-                } else {
-                    s.open_win_capture(Some(remove.clone()), None, tx);
-                    tx.focus_when_shown("asse-win-remove", true);
-                }
+                s.open_win_capture(Some(remove.clone()), None, tx);
+                tx.focus_when_shown("asse-win-remove", true);
             })
             .disabled(s.pending.is_some())
             .danger(),
         );
         items
     })
-    .resolve_missing(lookup)
 }
 
 pub fn wall_view(state: &State, wide: bool) -> El {
@@ -504,8 +485,17 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .center_y()
                 .radius(999.0)
                 .hover_fill(glut().alpha(0.14))
-                .disabled(!win_actions(&id,false).available(state, messages::desktop_asse_remove()))
-                .on_press_tx(win_actions(&id,false).handler(messages::desktop_asse_remove()))
+                .disabled(state.pending.is_some())
+                .on_press_tx(move |s: &mut State, tx| {
+                    let Some(form) = s.asse.win_capture.as_ref().map(WinForm::rev) else {
+                        return;
+                    };
+                    s.submit_asse(
+                        AsseEdit::RemoveWin(id.clone()),
+                        Action::WinRemoved { form },
+                        tx,
+                    );
+                })
                 .child(label(messages::desktop_asse_remove(), META_STRONG, glut())),
         );
     }

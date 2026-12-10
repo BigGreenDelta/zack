@@ -1565,6 +1565,7 @@ fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
         return None;
     }
     let mut lines = col().w_full().px(4.0).gap(2.0);
+    use super::ideas::IdeaButton;
     for idea in ideas {
         let num = idea.num;
         lines = lines.child(
@@ -1580,7 +1581,7 @@ fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
                 .radius(6.0)
                 .center_y()
                 .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                .on_press_tx(super::ideas::idea_actions(num, false).handler(messages::capture_open()))
+                .idea_reference(num)
                 .child(label(messages::desktop_projects_from_idea(), META, text_3()))
                 .child(label(format!("I-{num}"), MONO, text_3()))
                 .child(label(&idea.title, META, text_2()).max_w(320.0).min_w(0.0).truncate()),

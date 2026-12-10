@@ -631,7 +631,7 @@ fn points(items: &[String], empty: Option<&str>) -> El {
     list
 }
 
-fn task_row(meeting_id: &str, task: &MeetingTask, assignee: bool) -> El {
+fn task_row(task: &MeetingTask, assignee: bool) -> El {
     let num = task.num;
     let status = task.status.clone().unwrap_or_else(|| if task.done { "done".into() } else { "todo".into() });
     let mut meta = Vec::new();
@@ -642,13 +642,7 @@ fn task_row(meeting_id: &str, task: &MeetingTask, assignee: bool) -> El {
         meta.push(messages::desktop_meetings_due(due));
     }
     meta.push(format!("Z-{num}"));
-    let meeting_id = meeting_id.to_owned();
-    let actions = super::context::Actions::new(move |s| {
-        let Some(m) = s.meetings.meeting().filter(|m| m.id == meeting_id) else { return vec![] };
-        if !m.tasks.iter().chain(&m.mentioned).chain(m.follow_ups.iter().flat_map(|f| &f.tasks)).any(|t| t.num == num) { return vec![] }
-        vec![super::context::Item::new(messages::capture_open(), move |s,tx| s.open_task(num,tx)).shortcut("list.open")]
-    });
-    let row = row()
+    row()
         .key(format!("meeting-task-{num}"))
         .role("button")
         .label(&task.title)
@@ -661,15 +655,14 @@ fn task_row(meeting_id: &str, task: &MeetingTask, assignee: bool) -> El {
         .center_y()
         .radius(12.0)
         .hover_fill(fill_1())
-        .on_press_tx(actions.handler(messages::capture_open()))
+        .open_reference(move |s, tx| s.open_task(num, tx))
         .child(el().size(16.0, 16.0).radius(8.0)
             .fill(if status == "done" { minze().alpha(0.8) } else { shade(0.0) })
             .border(1.5, if status == "done" { minze() } else { line_strong() }))
         .child(col().grow(1.0).min_w(0.0)
             .child(label(&task.title, BODY, if status == "done" { text_2() } else { text_1() }).wrap())
             .child(label(meta.join(" · "), META, text_2())))
-        .child(chip(label(status_label(&status), META, text_2())));
-    actions.menu(row)
+        .child(chip(label(status_label(&status), META, text_2())))
 }
 
 pub fn view(state: &State, _look: Look, window: (f32, f32)) -> El {
@@ -936,13 +929,9 @@ fn recent_row(state: &State, meeting: &Row) -> El {
 }
 
 fn meeting_actions(id: &str) -> super::context::Actions {
-    let lookup = Page::Meetings(MeetingsPage::One(id.to_owned()));
     let id = id.to_owned();
     super::context::Actions::new(move |state| {
-        let (orphan, yours, shared, asking) = if let Some(m) = state.meetings.meeting().filter(|m| m.id == id).or_else(|| match &state.action_lookup.record {
-            Some(crate::api::Loaded::Meetings(MeetingsData::One(m))) if m.id == id => Some(m.as_ref()),
-            _ => None,
-        })
+        let (orphan, yours, shared, asking) = if let Some(m) = state.meetings.meeting().filter(|m| m.id == id)
         {
             (false, m.yours, m.shared, m.state == "asking")
         } else if let Some(r) = state
@@ -953,8 +942,6 @@ fn meeting_actions(id: &str) -> super::context::Actions {
             .and_then(|rows| rows.iter().find(|r| r.id == id))
         {
             (r.orphan, r.yours, r.shared, r.state.as_deref() == Some("asking"))
-        } else if state.meetings.meeting().and_then(|m| m.follow_ups.as_ref()).is_some_and(|f| f.meeting.id == id) {
-            (false, false, false, false)
         } else {
             return vec![];
         };
@@ -1025,7 +1012,7 @@ fn meeting_actions(id: &str) -> super::context::Actions {
             );
         }
         items
-    }).resolve_missing(lookup)
+    })
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {
@@ -1101,24 +1088,24 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if !meeting.tasks.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.tasks {
-            list = list.child(task_row(&meeting.id, task, true));
+            list = list.child(task_row(task, true));
         }
         body = body.child(section("meeting-tasks", messages::desktop_meetings_all_tasks(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if !meeting.mentioned.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.mentioned {
-            list = list.child(task_row(&meeting.id, task, false));
+            list = list.child(task_row(task, false));
         }
         body = body.child(section("meeting-mentioned", messages::desktop_meetings_already_exists(), Some(messages::desktop_meetings_accepted_notes()), tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if let Some(follow) = meeting.follow_ups.as_ref().filter(|f| !f.tasks.is_empty()) {
-        let actions = meeting_actions(&follow.meeting.id);
-        let earlier = actions.named_button(state, "meeting-earlier", messages::capture_open(),
-            &format!("{}, {}", follow.meeting.title, when(&follow.meeting.started_at)), Some(&icons::CHEVRON));
-        let mut list = col().w_full().child(row().px(4.0).pb(4.0).child(actions.menu(earlier)));
+        let id = follow.meeting.id.clone();
+        let open = move |s: &mut State, tx: &mut Tx| s.open_meeting(&id, tx);
+        let earlier = ghost("meeting-earlier", &format!("{}, {}", follow.meeting.title, when(&follow.meeting.started_at)), Some(&icons::CHEVRON), open.clone());
+        let mut list = col().w_full().child(row().key(format!("earlier-{}", follow.meeting.id)).px(4.0).pb(4.0).child(super::context::reference(earlier, open)));
         for task in &follow.tasks {
-            list = list.child(task_row(&meeting.id, task, true));
+            list = list.child(task_row(task, true));
         }
         body = body.child(section("meeting-follow-ups", messages::desktop_meetings_from_last_time(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }

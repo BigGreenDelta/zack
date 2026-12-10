@@ -399,10 +399,7 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
 fn routine_actions(id: &str, compact: bool) -> super::context::Actions {
     let id = id.to_owned();
     super::context::Actions::new(move |state| {
-        let Some(routine) = routine_by_id(state, &id, compact).or_else(|| match &state.action_lookup.record {
-            Some(crate::api::Loaded::Asse(crate::api::asse::AsseLoaded::Routines(list))) => list.iter().find(|r| r.id == id),
-            _ => None,
-        }) else {
+        let Some(routine) = routine_by_id(state, &id, compact) else {
             return vec![];
         };
         let paused = routine.paused_at.is_some();
@@ -462,7 +459,7 @@ fn routine_actions(id: &str, compact: bool) -> super::context::Actions {
             }
         }).disabled(state.pending.is_some()).danger());
         items
-    }).resolve_missing(crate::api::Page::Asse(AssePage::Routines(None)))
+    })
 }
 
 fn routine_by_id<'a>(s: &'a State, id: &str, compact: bool) -> Option<&'a Routine> {
@@ -493,7 +490,7 @@ fn run_list(runs: &[RoutineRun]) -> El {
                 .radius(6.0)
                 .hover_fill(fill_2())
                 .focus_ring(2.0, 1.0, strom().alpha(0.7))
-                .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx))
+                .open_reference(move |s: &mut State, tx| s.open_task(num, tx))
                 .child(label(
                     format!("Z-{num} · {}", status.label()),
                     META_STRONG,

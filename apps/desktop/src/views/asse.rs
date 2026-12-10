@@ -1330,7 +1330,6 @@ enum AssetControl {
 }
 
 pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) -> super::context::Actions {
-    let lookup = Page::Asse(AssePage::Detail(id.to_owned()));
     let id = id.to_owned();
     let open = {
         let (id, project) = (id.clone(), project.clone());
@@ -1346,11 +1345,7 @@ pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) ->
             .detail
             .as_ref()
             .and_then(|r| r.as_ref().ok())
-            .filter(|d| d.id == id)
-            .or_else(|| match &s.action_lookup.record {
-                Some(Loaded::Asse(AsseLoaded::Detail(d))) if d.id == id => Some(d),
-                _ => None,
-            });
+            .filter(|d| d.id == id);
         let overview = s.asse.overview.as_ref().and_then(|r| r.as_ref().ok());
         let exists = detail.is_some()
             || overview.is_some_and(|o| {
@@ -1414,7 +1409,6 @@ pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) ->
         );
         items
     })
-    .resolve_missing(lookup)
 }
 
 pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {

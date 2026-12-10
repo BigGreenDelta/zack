@@ -1157,7 +1157,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
                         .center_y()
                         .radius(8.0)
                         .hover_fill(fill_2())
-                        .on_press_tx(move |s: &mut State, tx| s.open_task(tnum, tx))
+                        .open_reference(move |s: &mut State, tx| s.open_task(tnum, tx))
                         .child(ring(&fake_task, 14.0, false))
                         .child(
                             label(
@@ -1700,7 +1700,7 @@ fn tasks_section(idea: &IdeaDetail) -> El {
                 .center_y()
                 .radius(10.0)
                 .hover_fill(fill_2())
-                .on_press_tx(move |s: &mut State, tx| s.open_task(tnum, tx))
+                .open_reference(move |s: &mut State, tx| s.open_task(tnum, tx))
                 .child(ring(&fake, 15.0, false))
                 .child(label(&t.title, META, text_1()).grow(1.0).min_w(0.0).truncate())
                 .child(label(format!("Z-{tnum} · {}", t.status.label()), MONO, text_3())),

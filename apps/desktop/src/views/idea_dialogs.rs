@@ -225,7 +225,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
                     .center_y()
                     .radius(10.0)
                     .hover_fill(fill_2())
-                    .idea_button(num)
+                    .idea_reference(num)
                     .child(label(format!("I-{num}"), MONO, text_3()))
                     .child(label(&item.title, META, text_1()).grow(1.0).min_w(0.0).truncate())
                     .child(super::lists::capsule(stage_label(&item.stage), color)),

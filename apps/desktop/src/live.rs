@@ -23,7 +23,6 @@ pub enum Request {
     Detail(Task),
     Edit(Edit, Option<Task>),
     Load(Page),
-    Resolve(crate::DraftId, Page),
 }
 
 pub enum Response {
@@ -31,7 +30,6 @@ pub enum Response {
     Detail(String, api::Result<(Task, Vec<Comment>)>),
     Edited(api::Result<Outcome>, api::Result<Snapshot>),
     Loaded(Page, api::Result<Loaded>),
-    Resolved(crate::DraftId, api::Result<Loaded>),
     OpenNotification(crate::desktop::Target, Option<String>),
 }
 
@@ -172,9 +170,6 @@ impl Worker {
                 match requests.recv_timeout(timeout) {
                     Ok(Request::Detail(task)) => {
                         publish(Response::Detail(task.id.clone(), detail(&mut http, &task)));
-                    }
-                    Ok(Request::Resolve(token, page)) => {
-                        publish(Response::Resolved(token, http.load(&page)));
                     }
                     Ok(Request::Load(page)) => {
                         let result = http.load(&page);

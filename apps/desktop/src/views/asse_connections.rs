@@ -133,6 +133,16 @@ fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
     }
     let id = node.id.clone();
     let kind = node.kind.clone();
+    let open = move |s: &mut State, tx: &mut Tx| {
+        if kind == "project" {
+            if let Some(slug) = id.strip_prefix("project:") {
+                s.close_asset_detail(tx);
+                s.show_project(slug, tx);
+            }
+        } else if let Some(aid) = id.strip_prefix("asset:") {
+            s.open_asset_detail(aid.into(), tx);
+        }
+    };
     row()
         .key(format!("asse-node-link-{edge_id}-{role_suffix}"))
         .role("button")
@@ -144,16 +154,7 @@ fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
         .radius(6.0)
         .hover_fill(fill_2())
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(move |s: &mut State, tx| {
-            if kind == "project" {
-                if let Some(slug) = id.strip_prefix("project:") {
-                    s.close_asset_detail(tx);
-                    s.show_project(slug, tx);
-                }
-            } else if let Some(aid) = id.strip_prefix("asset:") {
-                asset_actions(aid, None, false).handler(messages::capture_open())(s, tx);
-            }
-        })
+        .open_reference(open)
         .child(label(&node.title, STRONG, strom()).wrap())
 }
 

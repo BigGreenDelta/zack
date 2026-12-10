@@ -280,7 +280,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                     .radius(999.0)
                     .fill(fill_2())
                     .hover_border(line_strong())
-                    .idea_button(num)
+                    .idea_reference(num)
                     .child(label(format!("I-{num}"), MONO, text_3()))
                     .child(label(&item.title, META, text_1()).max_w(210.0).truncate())
                     .child(label(format!("· {}", stage_label(&item.stage)), META, text_3())),
@@ -382,17 +382,15 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
 }
 
 fn action_idea(state: &State, num: u32) -> Option<&crate::api::ideas::IdeaDetail> {
-    state.ideas.current_detail().map(|b| &b.detail).filter(|i| i.num == num).or_else(|| {
-        match &state.action_lookup.record {
-            Some(crate::api::Loaded::Ideas(crate::api::ideas::IdeasLoaded::Detail(b))) if b.detail.num == num => Some(&b.detail),
-            _ => None,
-        }
-    })
+    state.ideas.current_detail().map(|b| &b.detail).filter(|i| i.num == num)
 }
 
 pub(super) fn idea_actions(num: u32, pipeline: bool) -> super::context::Actions {
     use super::context::{Actions, Item};
     Actions::new(move |state| {
+        if pipeline && !state.ideas.active_ideas().iter().any(|i| i.num == num) {
+            return vec![];
+        }
         let detail = action_idea(state, num);
         let info = detail
             .map(|i| (&i.title, &i.stage, i.votes.my_vote, i.archived_at.is_some(), i.draft, i.project.is_some(), i.owner.as_deref()))
@@ -507,7 +505,7 @@ pub(super) fn idea_actions(num: u32, pipeline: bool) -> super::context::Actions 
             );
         }
         items
-    }).resolve_missing(crate::api::Page::Ideas(crate::api::ideas::IdeasPage::Detail(num)))
+    })
 }
 
 pub(super) fn vote_title(voted: bool) -> &'static str {
@@ -520,14 +518,16 @@ fn idea_menu(element: El, num: u32, pipeline: bool) -> El {
 
 pub(super) trait IdeaButton {
     fn idea_button(self, num: u32) -> El;
+    fn idea_reference(self, num: u32) -> El;
 }
 impl IdeaButton for El {
     fn idea_button(self, num: u32) -> El {
-        idea_menu(
-            self.on_press_tx(idea_actions(num, false).handler(messages::capture_open())),
-            num,
-            false,
-        )
+        idea_menu(self.on_press_tx(idea_actions(num, false).handler(messages::capture_open())), num, false)
+    }
+
+    fn idea_reference(self, num: u32) -> El {
+        let row = if self.key_ref().is_some() { self } else { self.key(format!("idea-ref-{num}")) };
+        row.open_reference(move |s, tx| s.open_idea(num, tx))
     }
 }
 
@@ -589,7 +589,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
         .grow(1.0)
         .gap(6.0)
         .radius(10.0)
-        .idea_button(num)
+        .on_press_tx(idea_actions(num, false).handler(messages::capture_open()))
         .child(label(&item.title, TITLE, text_1()).wrap());
     if let Some(summary) = item.summary.as_deref().filter(|s| !s.trim().is_empty()) {
         body = body.child(label(summary, META, text_2()).wrap());
@@ -1487,7 +1487,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                                     .focusable(true)
                                     .press_on_return()
                                     .gap(6.0)
-                                    .idea_button(idea_num)
+                                    .idea_reference(idea_num)
                                     .child(label(format!("I-{idea_num}"), MONO, strom()))
                                     .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                             )
@@ -1526,7 +1526,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                             .focusable(true)
                             .press_on_return()
                             .gap(6.0)
-                            .idea_button(idea_num)
+                            .idea_reference(idea_num)
                             .child(label(format!("I-{idea_num}"), MONO, strom()))
                             .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                     )
@@ -1554,7 +1554,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
 }
 
 fn experiment_menu(card: El, exp: &ExperimentItem) -> El {
-    experiment_actions(&exp.id, exp.idea_num).menu(card.focusable(true))
+    experiment_actions(&exp.id, exp.idea_num).menu(card.key(format!("exp-card-{}", exp.id)).focusable(true))
 }
 
 pub(super) fn experiment_actions(id: &str, num: u32) -> super::context::Actions {
@@ -1631,7 +1631,7 @@ pub(super) fn experiment_actions(id: &str, num: u32) -> super::context::Actions 
             }));
         }
         items
-    }).resolve_missing(crate::api::Page::Ideas(crate::api::ideas::IdeasPage::Detail(num)))
+    })
 }
 
 fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
@@ -1670,7 +1670,6 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
 
     let mut card = tile(
         col()
-            .key(format!("exp-card-{}", exp.id))
             .w_full()
             .padding(16.0)
             .gap(10.0)
@@ -1698,7 +1697,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                                     .focusable(true)
                                     .press_on_return()
                                     .gap(6.0)
-                                    .idea_button(idea_num)
+                                    .idea_reference(idea_num)
                                     .child(label(format!("I-{idea_num}"), MONO, strom()))
                                     .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                             )

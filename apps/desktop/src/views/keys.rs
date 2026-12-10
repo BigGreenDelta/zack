@@ -1159,12 +1159,12 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
     match &state.keys.open {
         Some(Open::Key { bundle, name }) => {
             if let Some((b, key)) = state.keys.bundle(bundle).and_then(|b| b.keys.iter().find(|k| &k.name == name).map(|k| (b, k))) {
-                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me)));
+                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me).key(format!("key-detail-{bundle}-{name}"))));
             }
         }
         Some(Open::Bundle(bundle)) => {
             if let Some(b) = state.keys.bundle(bundle) {
-                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me)));
+                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me).key(format!("collection-detail-{bundle}"))));
             }
         }
         None => {}

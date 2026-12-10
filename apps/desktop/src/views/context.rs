@@ -55,67 +55,26 @@ impl Item {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Lookup {
-    pending: Option<(crate::DraftId, Actions, String)>,
-    pub(super) record: Option<crate::api::Loaded>,
-}
-
-pub(crate) fn resolved(state: &mut State, token: crate::DraftId, result: crate::api::Result<crate::api::Loaded>, tx: &mut Tx) {
-    let Some((_, actions, id)) = state.action_lookup.pending.take_if(|(current, _, _)| *current == token) else {
-        return;
-    };
-    match result {
-        Ok(record) => {
-            state.action_lookup.record = Some(record);
-            actions.run(state, &id, tx, false);
-            state.action_lookup.record = None;
-        }
-        Err(error) => state.error = Some(error.one_line()),
-    }
-}
-
-/// Recheck existence and permissions when an action is activated. Filtered lists
-/// can fetch the object by id and resume the same action on the fresh record.
 #[derive(Clone)]
 pub(super) struct Actions {
     build: Rc<dyn Fn(&State) -> Vec<Item>>,
-    resolve: Option<crate::api::Page>,
 }
 
 impl Actions {
     pub fn new(build: impl Fn(&State) -> Vec<Item> + 'static) -> Self {
-        Self { build: Rc::new(build), resolve: None }
-    }
-
-    pub fn resolve_missing(mut self, page: crate::api::Page) -> Self {
-        self.resolve = Some(page);
-        self
-    }
-
-    fn run(&self, state: &mut State, id: &str, tx: &mut Tx, allow_lookup: bool) {
-        let items = (self.build)(state);
-        if items.is_empty() && allow_lookup && let Some(page) = &self.resolve {
-            let token = crate::DraftId::default();
-            state.action_lookup.pending = Some((token, self.clone(), id.to_owned()));
-            if let Some(mock) = &mut state.mock {
-                use crate::api::Api;
-                let result = mock.load(page);
-                resolved(state, token, result, tx);
-            } else if let Some(worker) = &state.worker {
-                worker.send(crate::live::Request::Resolve(token, page.clone()));
-            }
-        } else if let Some(item) = items.into_iter().find(|item| !item.disabled && item.key() == id) {
-            (item.run)(state, tx);
-        }
+        Self { build: Rc::new(build) }
     }
 
     pub fn handler(&self, id: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
         let actions = self.clone();
         let id = id.into();
         move |s, tx| {
-            s.action_lookup.pending = None;
-            actions.run(s, &id, tx, true);
+            let items = (actions.build)(s);
+            if let Some(item) = items.iter().find(|i| !i.disabled && i.key() == id) {
+                (item.run)(s, tx);
+            } else if items.is_empty() {
+                missing(s);
+            }
         }
     }
 
@@ -162,28 +121,44 @@ impl Actions {
 pub struct Context {
     items: Vec<Item>,
     position: PointerPress,
-    anchor: Option<String>,
+    anchor: String,
+    scope: Option<String>,
     previous_focus: Option<String>,
     selected: usize,
+    requested: Option<usize>,
     typed: String,
     typed_at: f64,
 }
 
 pub(super) fn with_menu(element: El, items: impl Fn(&State) -> Vec<Item> + 'static) -> El {
-    let anchor = element.key_ref().map(str::to_owned);
-    element.on_secondary_press_local(move |state: &mut State, press, tx| {
-        let items = items(state);
-        let position = press.window();
-        if let Some(key) = &anchor {
-            show(state, position, items, Some(key.clone()), tx);
-        } else {
-            // Unkeyed rows can still inherit the modal scope of their keyed content.
-            tx.elements_at(position.x, position.y, move |s: &mut State, hits, tx| {
-                let key = hits.iter().find_map(|hit| hit.key()).map(str::to_owned);
-                show(s, position, items, key, tx);
-            });
-        }
+    let origin = Rc::new(std::cell::RefCell::new(String::new()));
+    let bound = origin.clone();
+    element.bind_path(move |path, bind| {
+        // Rune anchors by key. Include the full row path so identical keys in two sheets stay distinct.
+        let key = format!("context-origin-{}", path.replace('%', "%25").replace('/', "%2F"));
+        bind.child(el().key(&key).absolute(0., 0.).size(0., 0.));
+        *bound.borrow_mut() = key;
+    }).on_secondary_press_local(move |state: &mut State, press, tx| {
+        show(state, press.window(), items(state), origin.borrow().clone(), tx);
     })
+}
+
+fn missing(state: &mut State) {
+    state.error = Some(messages::desktop_task_detail_entry_gone().into());
+}
+
+pub(super) fn reference(element: El, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
+    with_menu(element, move |_| vec![Item::new(messages::capture_open(), open.clone()).shortcut("list.open")])
+}
+
+pub(super) trait OpenReference {
+    fn open_reference(self, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El;
+}
+
+impl OpenReference for El {
+    fn open_reference(self, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
+        reference(self.on_press_tx(open.clone()), open)
+    }
 }
 
 pub(super) fn with_checked_menu(
@@ -204,6 +179,8 @@ pub(super) fn with_checked_menu(
                 item.run = Rc::new(move |state, tx| {
                     if valid(state) {
                         run(state, tx);
+                    } else {
+                        missing(state);
                     }
                 });
                 item
@@ -212,7 +189,7 @@ pub(super) fn with_checked_menu(
     })
 }
 
-fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: Option<String>, tx: &mut Tx) {
+fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: String, tx: &mut Tx) {
     if items.is_empty() {
         return;
     }
@@ -220,8 +197,10 @@ fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: Opt
         items,
         position,
         anchor,
+        scope: state.menu_scope.borrow().clone(),
         previous_focus: tx.focused().map(str::to_owned),
         selected: 0,
+        requested: None,
         typed: String::new(),
         typed_at: 0.0,
     });
@@ -238,15 +217,9 @@ fn close(state: &mut State, tx: &mut Tx) {
     }
 }
 
-fn pick(state: &mut State, index: usize, tx: &mut Tx) {
-    let run = state
-        .context
-        .as_ref()
-        .and_then(|menu| menu.items.get(index))
-        .map(|item| item.run.clone());
-    close(state, tx);
-    if let Some(run) = run {
-        run(state, tx);
+fn pick(state: &mut State, index: usize) {
+    if let Some(menu) = &mut state.context {
+        menu.requested = Some(index);
     }
 }
 
@@ -259,7 +232,7 @@ pub fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => close(state, tx),
         Key::Enter if !tx.key_repeat() => {
             let selected = menu.selected;
-            pick(state, selected, tx);
+            pick(state, selected);
         }
         Key::Up | Key::Down | Key::Tab | Key::Home | Key::End => {
             menu.selected = match event.key {
@@ -302,8 +275,28 @@ pub fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn view(state: &State, (width, height): (f32, f32), overlay_open: bool) -> Option<El> {
+pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Option<El> {
     let menu = state.context.as_ref()?;
+    // Rune settles layout reads against this commit before firing mount handlers. A click
+    // or Enter racing a refresh therefore checks the new row tree before it can dispatch.
+    let present = menu.scope.as_deref() == scope && match scope {
+        Some(scope) => cx.layout_in_with(scope, &menu.anchor, |_| ()).is_some(),
+        None => cx.layout_with(&menu.anchor, |_| ()).is_some(),
+    };
+    if !present || menu.requested.is_some() {
+        return Some(el().key("finish-context-menu").on_mount(move |s: &mut State, tx| {
+            let action = s.context.as_ref().and_then(|m| m.items.get(m.requested?)).map(|item| item.run.clone());
+            close(s, tx);
+            if let Some(run) = action {
+                if present {
+                    run(s, tx);
+                } else {
+                    missing(s);
+                }
+            }
+        }));
+    }
+    let (width, height) = cx.window_size();
     let width_menu = 240.0_f32.min((width - 16.0).max(0.0));
     let height_menu = (menu.items.len() as f32 * 33.0 + 14.0).min((height - 16.0).max(0.0));
     let x = menu
@@ -348,7 +341,7 @@ pub(super) fn view(state: &State, (width, height): (f32, f32), overlay_open: boo
                 } else {
                     Color::TRANSPARENT
                 })
-                .on_press_tx(move |state, tx| pick(state, index, tx))
+                .on_press_tx(move |state, _| pick(state, index))
                 .child(
                     label(
                         &item.title,
@@ -364,10 +357,7 @@ pub(super) fn view(state: &State, (width, height): (f32, f32), overlay_open: boo
                         .map(|hint| label(hint, META, text_3())),
                 )
         }));
-    let mut layer = el().key("context-layer");
-    if overlay_open && let Some(anchor) = &menu.anchor {
-        layer = layer.anchored_backdrop(anchor);
-    }
+    let layer = el().key("context-layer").anchored_backdrop(&menu.anchor);
     Some(
         layer
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -551,7 +541,6 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     let first = state.card_options(state.card().unwrap())[0].label.clone();
     let later = items.iter().position(|item| item.title == first).unwrap();
     let mut tx = Tx::default();
-    show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, None, &mut tx);
     let position = state
         .model
         .data
@@ -564,7 +553,7 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     state.model.data.as_mut().unwrap().inbox.remove(position);
     let replacement = state.card().unwrap().id.clone();
     assert_ne!(replacement, id);
-    pick(&mut state, later, &mut tx);
+    (items[later].run)(&mut state, &mut tx);
     assert_eq!(state.card().unwrap().id, replacement);
     assert!(state.model.skipped.is_empty());
     assert!(state.undo.is_none());
@@ -610,6 +599,28 @@ fn keyboard_menu_respects_meeting_permissions_and_restores_focus() {
 }
 
 #[test]
+fn losing_the_row_or_its_sheet_dismisses_the_menu_before_enter() {
+    for sheet in [false, true] {
+        let mut rt = scene_runtime(if sheet { super::keys::scenes::bundle } else { super::meetings::scenes::list });
+        let row = if sheet { "key-sheet-row-LANTERN_REGION" } else { "meeting-row-m-weekly" };
+        press_focused(&mut rt, row, Key::ContextMenu);
+        assert!(rt.state.context.is_some());
+        rt.update(|s, _| {
+            if sheet {
+                s.keys.open = None;
+            } else {
+                s.meetings.list.as_mut().unwrap().as_mut().unwrap().retain(|m| m.id != "m-weekly");
+            }
+        });
+        rt.frame(0.);
+        assert!(rt.find("context-menu").is_none() && rt.state.context.is_none());
+        let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
+        rt.update(|s, tx| assert!(!key(s, &enter, tx)));
+        assert!(rt.state.keys.open.is_none() && rt.state.meetings.open.is_none());
+    }
+}
+
+#[test]
 fn collection_sheet_menu_accepts_keyboard_focus() {
     let mut rt = scene_runtime(super::keys::scenes::bundle);
     press_focused(&mut rt, "key-sheet-row-LANTERN_REGION", Key::ContextMenu);
@@ -650,10 +661,11 @@ fn routine_history_button_and_menu_invoke_the_same_live_action() {
     press_focused(&mut rt, "asse-routine-runs-r-1", Key::Enter);
     assert!(rt.state.asse.expanded_runs.contains("r-1"));
     press_focused(&mut rt, "asse-routine-r-1", Key::ContextMenu);
-    rt.update(|s, tx| {
+    rt.update(|s, _| {
         let index = s.context.as_ref().unwrap().items.iter().position(|i| i.title == messages::desktop_asse_all_runs()).unwrap();
-        pick(s, index, tx);
+        pick(s, index);
     });
+    rt.frame(0.);
     assert!(!rt.state.asse.expanded_runs.contains("r-1"));
 }
 
@@ -663,12 +675,14 @@ fn removed_meeting_task_cannot_be_opened_from_a_stale_menu() {
     let task = rt.state.meetings.one.as_ref().unwrap().as_ref().unwrap().tasks[0].num;
     press_focused(&mut rt, &format!("meeting-task-{task}"), Key::ContextMenu);
     assert!(rt.state.context.is_some());
-    rt.update(|s, tx| {
+    rt.update(|s, _| {
         let m = s.meetings.one.as_mut().unwrap().as_mut().unwrap();
         m.tasks.clear();
         m.mentioned.clear();
         m.follow_ups = None;
-        pick(s, 0, tx);
+        pick(s, 0);
     });
-    assert!(rt.state.panel.is_none());
+    rt.frame(0.);
+    assert!(rt.state.context.is_none() && rt.state.panel.is_none());
+    assert_eq!(rt.state.error.as_deref(), Some(messages::desktop_task_detail_entry_gone()));
 }

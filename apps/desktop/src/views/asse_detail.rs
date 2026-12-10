@@ -533,7 +533,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
                         .border(1.0, line())
                         .hover_fill(fill_2())
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .open_reference(move |s: &mut State, tx| {
                             s.close_asset_detail(tx);
                             s.open_task(num, tx);
                         })
