@@ -4,6 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
+import { t } from "@zack/i18n";
 import {
   type Credentials,
   invoke,
@@ -355,7 +356,7 @@ export async function runManaged(
     };
     const requireIdle = async () => {
       if (!config.desktop || !(await desktopIdle(config.desktop, root)))
-        deferDesktop("Der Mac ist gerade nicht frei.");
+        deferDesktop(t(ownerLanguage, "desktopChecks.busy"));
     };
     try {
       activity = await executableClaim();
@@ -393,9 +394,7 @@ export async function runManaged(
         desktopLock = await claimRunner(join(homedir(), ".zack-desktop")).catch(
           (error: unknown) => {
             if (!(error instanceof Usage)) throw error;
-            return deferDesktop(
-              "Eine andere Zack-Sitzung nutzt gerade den Mac.",
-            );
+            return deferDesktop(t(ownerLanguage, "desktopChecks.otherSession"));
           },
         );
         const unavailable =
@@ -406,7 +405,7 @@ export async function runManaged(
         if (unavailable) deferDesktop(unavailable.detail);
         await notifyDesktop(task, ownerLanguage, root, runSignal);
         if (await desktopPaused(root))
-          deferDesktop("Die Mac-Steuerung ist pausiert.");
+          deferDesktop(t(ownerLanguage, "desktopChecks.pausedNow"));
         localStop = setInterval(() => {
           void desktopPaused(root).then((paused) => {
             if (started && paused && !localCancellation) {
