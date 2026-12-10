@@ -10,18 +10,43 @@ use std::rc::Rc;
 type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub(super) struct Item {
+    id: Option<String>,
     title: String,
+    shortcut: Option<String>,
     danger: bool,
+    disabled: bool,
     run: Run,
 }
 
 impl Item {
     pub fn new(title: impl Into<String>, run: impl Fn(&mut State, &mut Tx) + 'static) -> Self {
         Self {
+            id: None,
             title: title.into(),
+            shortcut: None,
             danger: false,
+            disabled: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn identified(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.title)
+    }
+
+    pub fn shortcut(mut self, id: &str) -> Self {
+        self.shortcut = Some(crate::keys::hint(id));
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -30,19 +55,110 @@ impl Item {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Actions {
+    build: Rc<dyn Fn(&State) -> Vec<Item>>,
+}
+
+impl Actions {
+    pub fn new(build: impl Fn(&State) -> Vec<Item> + 'static) -> Self {
+        Self { build: Rc::new(build) }
+    }
+
+    pub fn handler(&self, id: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
+        let actions = self.clone();
+        let id = id.into();
+        move |s, tx| {
+            let items = (actions.build)(s);
+            if let Some(item) = items.iter().find(|i| !i.disabled && i.key() == id) {
+                (item.run)(s, tx);
+            } else if items.is_empty() {
+                missing(s);
+            }
+        }
+    }
+
+    pub fn menu(&self, element: El) -> El {
+        let actions = self.clone();
+        with_menu(element, move |s| {
+            (actions.build)(s)
+                .into_iter()
+                .filter(|item| !item.disabled)
+                .map(|mut item| {
+                    item.run = Rc::new(actions.handler(item.key().to_owned()));
+                    item
+                })
+                .collect()
+        })
+    }
+
+    pub fn available(&self, state: &State, id: &str) -> bool {
+        (self.build)(state).iter().any(|i| !i.disabled && i.key() == id)
+    }
+
+    pub fn buttons(&self, state: &State) -> Vec<El> {
+        (self.build)(state).into_iter().map(|item| {
+            ghost(item.key(), &item.title, None, self.handler(item.key())).disabled(item.disabled)
+        }).collect()
+    }
+
+    pub fn button(&self, state: &State, key: &str, title: &str, icon: Option<&'static Icon>) -> El {
+        self.named_button(state, key, title, title, icon)
+    }
+
+    pub fn named_button(
+        &self,
+        state: &State,
+        key: &str,
+        id: &str,
+        caption: &str,
+        icon: Option<&'static Icon>,
+    ) -> El {
+        ghost(key, caption, icon, self.handler(id)).disabled(!self.available(state, id))
+    }
+}
+
 pub struct Context {
     items: Vec<Item>,
     position: PointerPress,
+    anchor: String,
+    scope: Option<String>,
     previous_focus: Option<String>,
     selected: usize,
+    requested: Option<usize>,
     typed: String,
     typed_at: f64,
 }
 
 pub(super) fn with_menu(element: El, items: impl Fn(&State) -> Vec<Item> + 'static) -> El {
-    element.on_secondary_press_local(move |state: &mut State, press, tx| {
-        show(state, press.window(), items(state), tx);
+    let origin = Rc::new(std::cell::RefCell::new(String::new()));
+    let bound = origin.clone();
+    element.bind_path(move |path, bind| {
+        // Rune anchors by key. Include the full row path so identical keys in two sheets stay distinct.
+        let key = format!("context-origin-{}", path.replace('%', "%25").replace('/', "%2F"));
+        bind.child(el().key(&key).absolute(0., 0.).size(0., 0.));
+        *bound.borrow_mut() = key;
+    }).on_secondary_press_local(move |state: &mut State, press, tx| {
+        show(state, press.window(), items(state), origin.borrow().clone(), tx);
     })
+}
+
+fn missing(state: &mut State) {
+    state.error = Some(messages::desktop_task_detail_entry_gone().into());
+}
+
+pub(super) fn reference(element: El, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
+    with_menu(element, move |_| vec![Item::new(messages::capture_open(), open.clone()).shortcut("list.open")])
+}
+
+pub(super) trait OpenReference {
+    fn open_reference(self, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El;
+}
+
+impl OpenReference for El {
+    fn open_reference(self, open: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
+        reference(self.on_press_tx(open.clone()), open)
+    }
 }
 
 pub(super) fn with_checked_menu(
@@ -63,6 +179,8 @@ pub(super) fn with_checked_menu(
                 item.run = Rc::new(move |state, tx| {
                     if valid(state) {
                         run(state, tx);
+                    } else {
+                        missing(state);
                     }
                 });
                 item
@@ -71,15 +189,18 @@ pub(super) fn with_checked_menu(
     })
 }
 
-pub(super) fn show(state: &mut State, position: PointerPress, items: Vec<Item>, tx: &mut Tx) {
+fn show(state: &mut State, position: PointerPress, items: Vec<Item>, anchor: String, tx: &mut Tx) {
     if items.is_empty() {
         return;
     }
     state.context = Some(Context {
         items,
         position,
+        anchor,
+        scope: state.menu_scope.borrow().clone(),
         previous_focus: tx.focused().map(str::to_owned),
         selected: 0,
+        requested: None,
         typed: String::new(),
         typed_at: 0.0,
     });
@@ -96,15 +217,9 @@ fn close(state: &mut State, tx: &mut Tx) {
     }
 }
 
-fn pick(state: &mut State, index: usize, tx: &mut Tx) {
-    let run = state
-        .context
-        .as_ref()
-        .and_then(|menu| menu.items.get(index))
-        .map(|item| item.run.clone());
-    close(state, tx);
-    if let Some(run) = run {
-        run(state, tx);
+fn pick(state: &mut State, index: usize) {
+    if let Some(menu) = &mut state.context {
+        menu.requested = Some(index);
     }
 }
 
@@ -117,7 +232,7 @@ pub fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => close(state, tx),
         Key::Enter if !tx.key_repeat() => {
             let selected = menu.selected;
-            pick(state, selected, tx);
+            pick(state, selected);
         }
         Key::Up | Key::Down | Key::Tab | Key::Home | Key::End => {
             menu.selected = match event.key {
@@ -160,8 +275,28 @@ pub fn key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
+pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Option<El> {
     let menu = state.context.as_ref()?;
+    // Rune settles layout reads against this commit before firing mount handlers. A click
+    // or Enter racing a refresh therefore checks the new row tree before it can dispatch.
+    let present = menu.scope.as_deref() == scope && match scope {
+        Some(scope) => cx.layout_in_with(scope, &menu.anchor, |_| ()).is_some(),
+        None => cx.layout_with(&menu.anchor, |_| ()).is_some(),
+    };
+    if !present || menu.requested.is_some() {
+        return Some(el().key("finish-context-menu").on_mount(move |s: &mut State, tx| {
+            let action = s.context.as_ref().and_then(|m| m.items.get(m.requested?)).map(|item| item.run.clone());
+            close(s, tx);
+            if let Some(run) = action {
+                if present {
+                    run(s, tx);
+                } else {
+                    missing(s);
+                }
+            }
+        }));
+    }
+    let (width, height) = cx.window_size();
     let width_menu = 240.0_f32.min((width - 16.0).max(0.0));
     let height_menu = (menu.items.len() as f32 * 33.0 + 14.0).min((height - 16.0).max(0.0));
     let x = menu
@@ -206,18 +341,25 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
                 } else {
                     Color::TRANSPARENT
                 })
-                .on_press_tx(move |state, tx| pick(state, index, tx))
+                .on_press_tx(move |state, _| pick(state, index))
                 .child(
                     label(
                         &item.title,
                         META_STRONG,
                         if item.danger { glut() } else { text_1() },
                     )
-                    .truncate(),
+                    .truncate()
+                    .grow(1.0),
+                )
+                .children(
+                    item.shortcut
+                        .as_ref()
+                        .map(|hint| label(hint, META, text_3())),
                 )
         }));
+    let layer = el().key("context-layer").anchored_backdrop(&menu.anchor);
     Some(
-        el().key("context-layer")
+        layer
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .child(
                 el().key("context-outside")
@@ -399,7 +541,6 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     let first = state.card_options(state.card().unwrap())[0].label.clone();
     let later = items.iter().position(|item| item.title == first).unwrap();
     let mut tx = Tx::default();
-    show(&mut state, PointerPress { x: 0.0, y: 0.0 }, items, &mut tx);
     let position = state
         .model
         .data
@@ -412,8 +553,136 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     state.model.data.as_mut().unwrap().inbox.remove(position);
     let replacement = state.card().unwrap().id.clone();
     assert_ne!(replacement, id);
-    pick(&mut state, later, &mut tx);
+    (items[later].run)(&mut state, &mut tx);
     assert_eq!(state.card().unwrap().id, replacement);
     assert!(state.model.skipped.is_empty());
     assert!(state.undo.is_none());
+}
+
+#[cfg(test)]
+fn scene_runtime(scene: fn(&mut State)) -> rune::Runtime<State> {
+    use crate::{api::Api, mock::Mock};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.replace(mock.snapshot().unwrap());
+    state.mock = Some(mock);
+    scene(&mut state);
+    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt
+}
+
+#[cfg(test)]
+fn press_focused(rt: &mut rune::Runtime<State>, target: &str, key: Key) {
+    rt.update(|_, tx| tx.focus(target, true));
+    rt.frame(0.);
+    rt.key(KeyEvent { key, mods: Default::default() });
+    rt.frame(0.);
+}
+
+#[test]
+fn keyboard_menu_respects_meeting_permissions_and_restores_focus() {
+    let mut rt = scene_runtime(super::meetings::scenes::list);
+    for (target, orphan) in [("meeting-row-m-weekly", false), ("meeting-row-m-verwaist", true)] {
+        press_focused(&mut rt, target, Key::ContextMenu);
+        let items = &rt.state.context.as_ref().unwrap().items;
+        assert_eq!(items.len() == 1, orphan);
+        assert_eq!(items.iter().any(|i| i.title == messages::capture_open()), !orphan);
+        let (last, rest) = items.split_last().unwrap();
+        assert_eq!(last.title, messages::desktop_meetings_delete());
+        assert!(last.danger && rest.iter().all(|i| !i.danger));
+        rt.update(|s, tx| { key(s, &KeyEvent { key: Key::Escape, mods: Default::default() }, tx); });
+        rt.frame(0.);
+        assert!(rt.state.context.is_none());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some(target)));
+    }
+}
+
+#[test]
+fn losing_the_row_or_its_sheet_dismisses_the_menu_before_enter() {
+    for sheet in [false, true] {
+        let mut rt = scene_runtime(if sheet { super::keys::scenes::bundle } else { super::meetings::scenes::list });
+        let row = if sheet { "key-sheet-row-LANTERN_REGION" } else { "meeting-row-m-weekly" };
+        press_focused(&mut rt, row, Key::ContextMenu);
+        assert!(rt.state.context.is_some());
+        rt.update(|s, _| {
+            if sheet {
+                s.keys.open = None;
+            } else {
+                s.meetings.list.as_mut().unwrap().as_mut().unwrap().retain(|m| m.id != "m-weekly");
+            }
+        });
+        rt.frame(0.);
+        assert!(rt.find("context-menu").is_none() && rt.state.context.is_none());
+        let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
+        rt.update(|s, tx| assert!(!key(s, &enter, tx)));
+        assert!(rt.state.keys.open.is_none() && rt.state.meetings.open.is_none());
+    }
+}
+
+#[test]
+fn collection_sheet_menu_accepts_keyboard_focus() {
+    let mut rt = scene_runtime(super::keys::scenes::bundle);
+    press_focused(&mut rt, "key-sheet-row-LANTERN_REGION", Key::ContextMenu);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("context-0") && !e.inert));
+    rt.update(|_, tx| assert_eq!(tx.focused(), Some("context-0")));
+    rt.click("context-0");
+    assert!(rt.find("key-open-bundle").is_some());
+}
+
+#[test]
+fn project_row_and_context_menu_render_the_same_commands() {
+    let mut rt = scene_runtime(|s| s.show(crate::state::Screen::Projects, &mut Tx::default()));
+    rt.click("project-menu-farnquadrat");
+    let row: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("/project-row-commands/") && e.role == "button")
+        .filter_map(|e| e.label)
+        .collect();
+    press_focused(&mut rt, "project-open-farnquadrat", Key::ContextMenu);
+    let menu: Vec<_> = rt
+        .state
+        .context
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.title.clone())
+        .collect();
+    assert!(row.iter().any(|label| label == messages::desktop_projects_edit()));
+    assert!(row.iter().any(|label| label == messages::web_projects_move()));
+    assert_eq!(row, menu);
+}
+
+#[test]
+fn routine_history_button_and_menu_invoke_the_same_live_action() {
+    let mut rt = scene_runtime(super::asse::scene_routinen);
+    press_focused(&mut rt, "asse-routine-runs-r-1", Key::Enter);
+    assert!(rt.state.asse.expanded_runs.contains("r-1"));
+    press_focused(&mut rt, "asse-routine-r-1", Key::ContextMenu);
+    rt.update(|s, _| {
+        let index = s.context.as_ref().unwrap().items.iter().position(|i| i.title == messages::desktop_asse_all_runs()).unwrap();
+        pick(s, index);
+    });
+    rt.frame(0.);
+    assert!(!rt.state.asse.expanded_runs.contains("r-1"));
+}
+
+#[test]
+fn removed_meeting_task_cannot_be_opened_from_a_stale_menu() {
+    let mut rt = scene_runtime(super::meetings::scenes::one);
+    let task = rt.state.meetings.one.as_ref().unwrap().as_ref().unwrap().tasks[0].num;
+    press_focused(&mut rt, &format!("meeting-task-{task}"), Key::ContextMenu);
+    assert!(rt.state.context.is_some());
+    rt.update(|s, _| {
+        let m = s.meetings.one.as_mut().unwrap().as_mut().unwrap();
+        m.tasks.clear();
+        m.mentioned.clear();
+        m.follow_ups = None;
+        pick(s, 0);
+    });
+    rt.frame(0.);
+    assert!(rt.state.context.is_none() && rt.state.panel.is_none());
+    assert_eq!(rt.state.error.as_deref(), Some(messages::desktop_task_detail_entry_gone()));
 }

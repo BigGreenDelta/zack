@@ -1,5 +1,6 @@
 use crate::i18n::messages;
 use super::*;
+use super::ideas::IdeaButton;
 use crate::{
     api::ideas::{
         decision_reasons, decision_reason_label, find_similar, playbook_assignee_label,
@@ -262,10 +263,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
                     .center_y()
                     .radius(10.0)
                     .hover_fill(fill_2())
-                    .on_press_tx(move |s: &mut State, tx| {
-                        s.ideas.quick = None;
-                        s.open_idea(num, tx);
-                    })
+                    .idea_reference(num)
                     .child(label(format!("I-{num}"), MONO, text_3()))
                     .child(label(&item.title, META, text_1()).grow(1.0).min_w(0.0).truncate())
                     .child(super::lists::capsule(stage_label(&item.stage), color)),
@@ -1257,8 +1255,10 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
         .pt(8.0)
         .gap(8.0)
         .center_y()
-        .children((draft.editing_slug.is_some() && !draft.built_in).then(|| {
-            danger_btn("pb-archive", messages::desktop_idea_dialogs_archive(), |s, tx| s.archive_playbook(tx))
+        .children(draft.editing_slug.as_ref().filter(|_| !draft.built_in).map(|slug| {
+            let actions = super::ideas::playbook_actions(slug);
+            let title = messages::desktop_idea_dialogs_archive();
+            danger_btn("pb-archive", title, actions.handler(title)).disabled(!actions.available(state, title))
         }))
         .child(el().grow(1.0))
         .child(ghost("pb-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {

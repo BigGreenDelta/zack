@@ -201,7 +201,13 @@ impl State {
             self.notice(messages::desktop_activity_undo_in_progress(), false);
             return;
         }
-        if self.pending.is_some() {
+        if let Some(pending) = &self.pending {
+            if matches!(
+                pending.submitted,
+                crate::Submitted::Project(crate::views::projects::Action::Moved)
+            ) {
+                self.projects.undo_move = true;
+            }
             return;
         }
         let Some((id, undo)) = self.activity.undo.last().cloned() else {

@@ -508,9 +508,8 @@ pub fn links(state: &State, panel: &Panel) -> El {
         let from = link.from;
         let to = link.to;
         let caption = format!("Z-{other} {title}");
-        let button = ghost_frame(&format!("link-{other}"), &caption, move |state, tx| {
-            state.open_task(other, tx);
-        })
+        let open = move |s: &mut State, tx: &mut Tx| s.open_task(other, tx);
+        let button = ghost_frame(&format!("link-{other}"), &caption, open)
         .grow(1.0)
         .min_w(0.0)
         .shrink()
@@ -521,7 +520,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(label(verb, META, text_2()))
-                .child(super::context::task_number(button, other))
+                .child(super::context::reference(button, open))
                 .child(round(
                     &format!("unlink-{other}"),
                     messages::desktop_task_detail_unlink(),
@@ -748,12 +747,13 @@ pub fn run_section(
         let mut item = tile(col().w_full().padding(10.0).gap(5.0).radius(12.0));
         if team {
             let num = run.task;
-            item = item.child(super::context::task_number(ghost(
+            let open = move |s: &mut State, tx: &mut Tx| s.open_task(num, tx);
+            item = item.child(super::context::reference(ghost(
                 &format!("open-run-{}", run.id),
                 &format!("Z-{num} · {}", run.title),
                 None,
-                move |state, tx| state.open_task(num, tx),
-            ), num));
+                open,
+            ), open));
         }
         item = item.child(
             row()
