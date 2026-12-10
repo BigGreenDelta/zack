@@ -1,7 +1,10 @@
+import { t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import * as s from "../db/schema.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { RunContext } from "../ops/define.ts";
 import { createTask } from "../ops/tasks.ts";
+import { translateAiProblem } from "./problem.ts";
 
 type Source = typeof s.source.$inferSelect;
 
@@ -21,15 +24,17 @@ export async function handToAgent(
   task?: { num: number },
 ) {
   const voice = source.kind === "voice";
-  const title = voice
-    ? "Sprachnotiz ohne KI auswerten"
-    : "Quelle ohne KI auswerten";
   const [claimed] = await run.db
     .update(s.source)
     .set({ handedOffAt: run.now.toISOString() })
     .where(and(eq(s.source.id, source.id), isNull(s.source.handedOffAt)))
     .returning({ id: s.source.id });
   if (!claimed) return;
+  const language = await resolvedWorkspaceLanguage(run.db);
+  const title = t(
+    language,
+    voice ? "sourceHandoff.voice" : "sourceHandoff.source",
+  );
   const [project] = source.projectId
     ? await run.db
         .select({ slug: s.project.slug })
@@ -37,15 +42,22 @@ export async function handToAgent(
         .where(eq(s.project.id, source.projectId))
     : [];
   // Agents' bodies allow two sentences: the cause and the instruction.
-  const cause = reason.split(/(?<=[.!?])\s+/u)[0];
+  const cause =
+    (translateAiProblem(reason, language) ?? reason).split(
+      /(?<=[.!?])\s+/u,
+    )[0] ?? "";
   const fetch = `zack source get ${source.id} --text`;
   await createTask(
     run,
     {
       title,
       body: voice
-        ? `${cause} Lies den Text mit ${fetch} und ergänze damit Z-${task?.num ?? "?"}.`
-        : `${cause} Lies den Text mit ${fetch} und lege belegte Entwürfe an.`,
+        ? t(language, "sourceHandoff.voiceInstruction", {
+            cause,
+            fetch,
+            task: String(task?.num ?? "?"),
+          })
+        : t(language, "sourceHandoff.sourceInstruction", { cause, fetch }),
       project: project?.slug,
       assignee: null,
       weight: "easy",
@@ -53,5 +65,5 @@ export async function handToAgent(
     },
     voice ? undefined : { id: source.id, draft: false },
   );
-  await run.audit.flush("Auswertung an einen Agenten übergeben.");
+  await run.audit.flush(t("de", "serverErrors.auditAiHandedOff"));
 }

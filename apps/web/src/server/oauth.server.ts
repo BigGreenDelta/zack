@@ -167,5 +167,6 @@ export async function connectedAgent(db: Db, connectionId: string) {
 
 /** RFC 9728 challenge: where to find the authorization server, what to ask for. */
 export function bearerChallenge(origin: string) {
+  // i18n-ignore: HTTP authorization header
   return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="zack:work"`;
 }

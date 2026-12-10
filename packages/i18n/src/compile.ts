@@ -205,6 +205,7 @@ export function emitTypeScript(messages: Compiled[]) {
 const rustText = (value: string) => JSON.stringify(value);
 
 function rustParts(nodes: Node[], plural?: string): string[] {
+  if (!nodes.length) return ["String::new()"];
   return nodes.map((node) => {
     switch (node.type) {
       case "text":

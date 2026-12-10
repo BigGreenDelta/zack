@@ -1,6 +1,7 @@
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import { command } from "./executor.ts";
 import { builtInHarnesses, type Harness } from "./harness.ts";
 
@@ -10,20 +11,6 @@ export type DesktopConfig = {
   idleSeconds: number;
 };
 export type DesktopCheck = { ok: boolean; detail: string };
-const detail = {
-  bridge:
-    "Öffne Peekaboo.app und prüfe den Bridge-Socket in der Runner-Konfiguration.",
-  display:
-    "Aktiviere für Peekaboo unter Datenschutz & Sicherheit die Bildschirmaufnahme.",
-  access:
-    "Aktiviere für Peekaboo unter Datenschutz & Sicherheit die Bedienungshilfen (neuere macOS-Versionen: Gerätesteuerung und Datenzugriff).",
-  events:
-    "Erlaube zielgerichtete Tastatureingaben mit `peekaboo permissions request event-synthesizing`.",
-  console: "Melde dich am Mac in deiner grafischen Sitzung an.",
-  paused:
-    "Die Mac-Steuerung ist pausiert. Aktiviere sie mit `zack runner desktop-resume`.",
-};
-
 export const desktopPausedPath = (root: string) => join(root, "desktop-paused");
 export const desktopPaused = (root: string) =>
   access(desktopPausedPath(root)).then(
@@ -31,23 +18,28 @@ export const desktopPaused = (root: string) =>
     () => false,
   );
 
-export function desktopPermissions(json: string): DesktopCheck[] {
+export function desktopPermissions(
+  json: string,
+  language: Language,
+): DesktopCheck[] {
   try {
     const rows = JSON.parse(json).data?.permissions;
     if (!Array.isArray(rows)) throw new Error();
     const flags = [
-      { name: /screen recording/i, message: detail.display },
-      { name: /accessibility/i, message: detail.access },
-      { name: /event synthesizing/i, message: detail.events },
-    ];
-    return flags.flatMap(({ name, message }) => {
+      { name: /screen recording/i, key: "desktopChecks.display" },
+      { name: /accessibility/i, key: "desktopChecks.access" },
+      { name: /event synthesizing/i, key: "desktopChecks.events" },
+    ] as const;
+    return flags.flatMap(({ name, key }) => {
       const row = rows.find(
         (item) => typeof item.name === "string" && name.test(item.name),
       );
-      return row?.isGranted === true ? [] : [{ ok: false, detail: message }];
+      return row?.isGranted === true
+        ? []
+        : [{ ok: false, detail: t(language, key) }];
     });
   } catch {
-    return [{ ok: false, detail: detail.bridge }];
+    return [{ ok: false, detail: t(language, "desktopChecks.bridge") }];
   }
 }
 
@@ -59,10 +51,11 @@ async function activeConsole() {
 export async function desktopChecks(
   config: DesktopConfig,
   root: string,
+  language: Language,
   signal?: AbortSignal,
 ): Promise<DesktopCheck[]> {
   if (process.platform !== "darwin" || !(await activeConsole()))
-    return [{ ok: false, detail: detail.console }];
+    return [{ ok: false, detail: t(language, "desktopChecks.console") }];
   const paused = await desktopPaused(root);
   const bridge = await command(
     config.peekaboo,
@@ -73,16 +66,16 @@ export async function desktopChecks(
       : AbortSignal.timeout(3500),
   ).catch(() => null);
   const checks = bridge?.stdout
-    ? desktopPermissions(bridge.stdout)
-    : [{ ok: false, detail: detail.bridge }];
-  if (paused) checks.push({ ok: false, detail: detail.paused });
+    ? desktopPermissions(bridge.stdout, language)
+    : [{ ok: false, detail: t(language, "desktopChecks.bridge") }];
+  if (paused)
+    checks.push({ ok: false, detail: t(language, "desktopChecks.paused") });
   return checks.length
     ? checks
     : [
         {
           ok: true,
-          detail:
-            "Peekaboo-Bridge ist bereit. Zack nutzt gezielte Eingaben im Hintergrund.",
+          detail: t(language, "desktopChecks.ready"),
         },
       ];
 }
@@ -125,6 +118,7 @@ export async function desktopIdle(config: DesktopConfig, root: string) {
 
 export async function notifyDesktop(
   task: number,
+  language: Language,
   root: string,
   signal: AbortSignal,
 ) {
@@ -132,7 +126,7 @@ export async function notifyDesktop(
     "/usr/bin/osascript",
     [
       "-e",
-      `display notification "Aufgabe Z-${task} nutzt den Mac im Hintergrund." with title "Zack"`,
+      `display notification "${t(language, "connect.macNotification", { task: String(task) })}" with title "Zack"`,
     ],
     root,
     AbortSignal.any([signal, AbortSignal.timeout(2000)]),

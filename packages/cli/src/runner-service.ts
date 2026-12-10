@@ -304,7 +304,7 @@ async function install(installedByConnect: boolean, signal?: AbortSignal) {
   await saveJson(receiptPath(), { installed: true, boot, installedByConnect });
   const desktop =
     config.desktop &&
-    (await desktopChecks(config.desktop, workerHome(), signal));
+    (await desktopChecks(config.desktop, workerHome(), "en", signal));
   return {
     installed: true,
     boot,

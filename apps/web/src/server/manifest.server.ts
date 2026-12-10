@@ -104,6 +104,7 @@ export async function webManifestResponse(request?: Request) {
       headers: {
         "content-type": "application/manifest+json; charset=utf-8",
         "cache-control": "private, no-cache",
+        // i18n-ignore: HTTP header value
         vary: "Cookie, Accept-Language",
       },
     },

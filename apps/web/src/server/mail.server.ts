@@ -42,11 +42,13 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
   if (!key || !from)
     throw new MailError(
       "ZACK_MAIL_NOT_CONFIGURED",
+      // i18n-ignore: stable agent or HTTP protocol text
       "Email sending is not set up.",
     );
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
+      // i18n-ignore: HTTP authorization header
       authorization: `Bearer ${key}`,
       "content-type": "application/json",
       ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
@@ -63,6 +65,7 @@ async function deliver(to: string, mail: Mail, idempotencyKey?: string) {
   if (!response?.ok)
     throw new MailError(
       "ZACK_MAIL_DELIVERY_FAILED",
+      // i18n-ignore: stable agent or HTTP protocol text
       "The email could not be sent.",
     );
 }

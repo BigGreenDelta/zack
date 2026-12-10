@@ -18,15 +18,15 @@ it("reports each missing Bridge permission without trusting an unknown response"
       },
     });
   expect(
-    desktopPermissions(permissions(false, true, false)).map(
+    desktopPermissions(permissions(false, true, false), "en").map(
       (item) => item.detail,
     ),
   ).toEqual([
-    expect.stringContaining("Bildschirmaufnahme"),
+    expect.stringContaining("Screen Recording"),
     expect.stringContaining("event-synthesizing"),
   ]);
-  expect(desktopPermissions(permissions(true, true, true))).toEqual([]);
-  expect(desktopPermissions("{}")[0].ok).toBe(false);
+  expect(desktopPermissions(permissions(true, true, true), "en")).toEqual([]);
+  expect(desktopPermissions("{}", "en")[0].ok).toBe(false);
 });
 
 it("generates separate opt-in Bridge harnesses with no foreground flags", () => {

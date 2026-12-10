@@ -1,5 +1,6 @@
 import { formatResult } from "@zack/core/output";
 import { docImportExample } from "@zack/core/rules";
+import { formatDate, translator } from "@zack/i18n";
 import { ProfileBusy, profile } from "./client.ts";
 import {
   type connectFlags,
@@ -9,19 +10,6 @@ import {
   SetupSuperseded,
 } from "./connect.ts";
 import { manualText } from "./standing-block.ts";
-
-const accessText: Record<string, string> = {
-  read: "nur lesen",
-  work: "mitarbeiten",
-  admin: "alles, auch löschen",
-};
-
-const clock = (iso: string) =>
-  new Date(iso).toLocaleTimeString("de-DE", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
 
 const terminal = {
   expired:
@@ -160,7 +148,7 @@ Do not ask for a token, password or code, and do not retry with the same link.`)
       );
     else
       console.log(`${message}
-Valid until ${clock(result.expiresAt)}.
+Valid until ${formatDate("en", result.expiresAt, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" })}.
 Show the link in a progress message now, then run \`${followup}\` immediately. Continue in the same turn; browser approval is the only action your human needs to take.`);
     process.exitCode = 10;
     return;
@@ -182,6 +170,7 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     return;
   }
   const { actor } = result;
+  const t = translator(actor.recipientLanguage);
   const access = actor.connection?.access;
   if (command === "login" && result.already && flags.code) {
     const text = `Already connected to ${result.credentials.url} as @${actor.handle}${access ? ` (${access})` : ""}. Nothing to do; the code from the prompt stays unused.`;
@@ -193,7 +182,7 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
             summary: text,
             next: ["zack prime --since last"],
           })
-        : `${text}\n\nTell your human: Ich bin schon mit Zack verbunden (@${actor.handle}).`,
+        : `${text}\n\nTell your human: ${t("connect.already", { handle: actor.handle })}`,
     );
     return;
   }
@@ -225,18 +214,19 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     if (retrySetup(error)) return;
     throw error;
   }
-  const mcpReady = report.mcp.filter(({ state }) =>
-    ["added", "current"].includes(state),
-  );
-  const tell = `Verbunden mit Zack als @${report.agent.handle}${access ? ` (${accessText[access] ?? access})` : ""}.${
-    mcpReady.some(({ state }) => state === "added")
-      ? " Die Zack-Tools gibt es in neuen Sitzungen; bis dahin nutze ich die zack-Kommandozeile."
-      : ""
-  } Trennen oder Rechte ändern: Zack → Agents.`;
+  const accessLabel =
+    access === "read" || access === "work" || access === "admin"
+      ? t(`connect.${access}`)
+      : access;
+  const tell = t("connect.connected", {
+    handle: report.agent.handle,
+    access: accessLabel ? ` (${accessLabel})` : "",
+    added: report.mcp.some(({ state }) => state === "added") ? "yes" : "no",
+  });
   // Codex skips new hooks until the person trusts them; Zack cannot.
   const review =
     report.hooks.codex && report.hooks.codex.state !== "ready"
-      ? "Codex führt Zacks Hooks erst aus, wenn du sie freigibst: Wähle in Codex „Trust all and continue“, sobald es nach den Hooks fragt, oder tippe /hooks und drück t."
+      ? t("connect.trustHooks")
       : undefined;
   if (json) {
     console.log(

@@ -47,6 +47,22 @@ export function describeTaskEvent(
   const before = (event.before ?? {}) as Record<string, unknown>;
   const str = (value: unknown) => (typeof value === "string" ? value : "");
   switch (event.op) {
+    case "source.ingest":
+    case "source.voice": {
+      const handoff =
+        event.op === "source.voice"
+          ? after.sourceId === null
+          : typeof after.sourceId === "string" && after.status === "todo";
+      return {
+        text:
+          handoff &&
+          event.entity === "task" &&
+          event.before == null &&
+          after.assigneeId == null
+            ? t("serverErrors.auditAiHandedOff")
+            : event.op,
+      };
+    }
     case "task.create":
       return { text: t("webTasks.historyCreated") };
     case "task.status":

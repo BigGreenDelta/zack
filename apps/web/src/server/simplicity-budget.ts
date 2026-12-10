@@ -488,6 +488,7 @@ async function freshAgentBrief(): Promise<Measure> {
       .values({
         kind: "human",
         role: "owner",
+        // i18n-ignore: budget test fixture or developer diagnostic
         name: "Demo Owner",
         handle: "demo-owner",
       })
@@ -496,6 +497,7 @@ async function freshAgentBrief(): Promise<Measure> {
       .insert(schema.actor)
       .values({
         kind: "agent",
+        // i18n-ignore: budget test fixture or developer diagnostic
         name: "Demo Agent",
         handle: "demo-agent",
         ownerId: owner.id,
@@ -507,6 +509,7 @@ async function freshAgentBrief(): Promise<Measure> {
         tier: "firma",
         slug: "demo",
         name: "Demo",
+        // i18n-ignore: budget test fixture or developer diagnostic
         statusText: "Prepare the sample release.",
         statusAt: now.toISOString(),
       })
@@ -515,6 +518,7 @@ async function freshAgentBrief(): Promise<Measure> {
       .insert(schema.task)
       .values([
         {
+          // i18n-ignore: budget test fixture or developer diagnostic
           title: "Check the sample release",
           status: "todo",
           projectId: project.id,
@@ -522,11 +526,13 @@ async function freshAgentBrief(): Promise<Measure> {
           assigneeId: agent.id,
         },
         {
+          // i18n-ignore: budget test fixture or developer diagnostic
           title: "Review the setup guide",
           status: "doing",
           projectId: project.id,
           creatorId: owner.id,
           assigneeId: agent.id,
+          // i18n-ignore: budget test fixture or developer diagnostic
           blocker: "Waiting for the example screenshots.",
         },
       ])
@@ -632,6 +638,7 @@ export function budgetFailures(measures: Record<string, Measure>) {
   const operationsBaseline = Object.assign(
     {},
     ...Object.entries(budget)
+      // i18n-ignore: budget test fixture or developer diagnostic
       .filter(([name]) => name.startsWith("Operations / "))
       .map(([, rule]) => rule.baseline),
   ) as Contributors;
@@ -658,10 +665,12 @@ New or expanded: ${changed.join(", ") || "no new names (check the existing UI or
   );
   if (failures.some((failure) => failure.startsWith("Operations")))
     failures.push(
+      // i18n-ignore: budget test fixture or developer diagnostic
       "If your branch adds operations, mark infrequent ones code-only, fold overlapping actions together, or raise each affected limit by exactly the excess and explain why in one line of the PR.",
     );
   else if (failures.length)
     failures.push(
+      // i18n-ignore: budget test fixture or developer diagnostic
       'Fold it behind "more", make it a tab of an existing place, or mark the operation code-only.',
     );
   return failures;

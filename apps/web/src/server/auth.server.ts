@@ -94,6 +94,7 @@ const refused = () =>
   new APIError("FORBIDDEN", {
     code: "ZACK_LOGIN_NOT_ALLOWED",
     // Clients word it by the code (apps/web/src/lib/errors.ts, the desktop by status).
+    // i18n-ignore: stable agent or HTTP protocol text
     message: "This email address is not allowed.",
   });
 /** provisionActor's refusal, as Better Auth reports it. */
@@ -431,6 +432,7 @@ async function replaceDeviceGrant(
       },
       old.id,
     );
+    // i18n-ignore: stable agent or HTTP protocol text
     await audit.flush("Disconnect the replaced agent connection.");
     transaction.events.push(...audit.events);
     await dropClientGrants(db, old.clientId, owner.userId);
@@ -450,6 +452,7 @@ function requireReplacementResource(value: unknown, resource: string) {
   if (value !== resource)
     throw new APIError("BAD_REQUEST", {
       error: "invalid_target",
+      // i18n-ignore: stable agent or HTTP protocol text
       error_description: "A replacement requires the Zack MCP resource.",
     });
 }
@@ -521,6 +524,7 @@ function createAuth(
             (error: unknown) => {
               if (!(error instanceof OpError)) throw error;
               throw new APIError("FORBIDDEN", {
+                // i18n-ignore: stable agent or HTTP protocol text
                 message: "This email address is not allowed.",
               });
             },
@@ -558,6 +562,7 @@ function createAuth(
         ) {
           throw new APIError("FORBIDDEN", {
             code: "ZACK_LOGIN_CODES_ONLY",
+            // i18n-ignore: stable agent or HTTP protocol text
             message: "Only sign-in codes are available.",
           });
         }
@@ -733,6 +738,7 @@ function createAuth(
                   throw new APIError("BAD_REQUEST", {
                     error: "invalid_grant",
                     error_description:
+                      // i18n-ignore: stable agent or HTTP protocol text
                       "This approval was replaced or ended. Connect again.",
                   });
                 // Minted from or with a refresh family: lives only as long
@@ -767,7 +773,8 @@ function mailFailure(error: unknown): never {
     message:
       error instanceof MailError
         ? error.message
-        : "The email could not be sent.",
+        : // i18n-ignore: stable agent or HTTP protocol text
+          "The email could not be sent.",
   });
 }
 /** The access-token claim that binds a token to one agent connection. */

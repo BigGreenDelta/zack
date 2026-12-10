@@ -83,26 +83,43 @@ impl PlatformHealth {
     }
 }
 
-/// Older servers and provider errors without health codes still return a diagnostic.
-pub fn provider_problem(problem: &str) -> String {
-    use crate::i18n::Lang;
-    let known: &[fn(Lang) -> &'static str] = &[
-        messages::server_errors_google_delegation_in,
-        messages::server_errors_google_invalid_grant_in,
-        messages::server_errors_google_forbidden_in,
-        messages::server_errors_google_rate_limited_in,
-        messages::server_errors_google_unreachable_in,
-        messages::server_errors_meeting_slack_not_configured_short_in,
+/// Match stored diagnostic aliases, then use the same meeting copy as the web.
+pub fn meeting_reason(problem: &str, language: crate::i18n::Lang, fallback: &str) -> String {
+    use crate::i18n::{Lang, messages::*};
+    type Wording = fn(Lang) -> &'static str;
+    let reasons: &[(Wording, Wording)] = &[
+        (web_meetings_ai_budget_in, server_errors_ai_budget_in),
+        (web_meetings_ai_no_key_in, server_errors_ai_no_key_in),
+        (web_meetings_ai_invalid_key_in, server_errors_ai_invalid_key_in),
+        (web_meetings_ai_no_credit_in, server_errors_ai_no_credit_in),
+        (web_meetings_ai_outage_in, server_errors_ai_outage_in),
+        (web_meetings_ai_no_model_in, server_errors_ai_no_model_in),
+        (web_meetings_ai_refused_in, server_errors_ai_refused_in),
+        (web_meetings_ai_invalid_output_in, server_errors_ai_invalid_output_in),
+        (web_meetings_ai_failed_in, server_errors_ai_failed_in),
+        (web_meetings_slack_not_configured_in, server_errors_meeting_slack_not_configured_short_in),
+        (web_meetings_google_delegation_in, server_errors_google_delegation_in),
+        (web_meetings_google_key_in, server_errors_google_invalid_grant_in),
+        (web_meetings_google_forbidden_in, server_errors_google_forbidden_in),
+        (web_meetings_google_rate_limit_in, server_errors_google_rate_limited_in),
+        (web_meetings_google_unavailable_in, server_errors_google_unreachable_in),
+        (web_meetings_analysis_failed_in, web_meetings_analysis_failed_in),
     ];
-    if let Some(copy) = known.iter().find(|copy| problem == copy(Lang::De) || problem == copy(Lang::En)) {
-        return copy(crate::i18n::lang()).into();
+    for &(display, stored) in reasons {
+        if [Lang::De, Lang::En].iter().any(|&lang| problem == stored(lang) || problem == display(lang)) {
+            return display(language).into();
+        }
     }
     // Both protocol languages include the HTTP status before the first full stop.
     let status = ["Google responded with error ", "Google antwortet mit Fehler "].into_iter() // i18n-ignore: legacy diagnostics
         .find_map(|prefix| problem.strip_prefix(prefix))
         .and_then(|tail| tail.split_once('.'))
-        .and_then(|(status, _)| status.parse::<i64>().ok());
-    status.map_or_else(|| problem.to_owned(), messages::server_errors_google_status)
+        .map(|(status, _)| status)
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()));
+    if let Some(status) = status {
+        return web_meetings_google_error_in(language, status);
+    }
+    if language == Lang::De { problem } else { fallback }.into()
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
