@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { HookState } from "@zack/core/access";
 import { findNodeAtLocation, parseTree } from "jsonc-parser";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { directory, profile } from "./client.ts";
 import {
   ConfigChanged,
@@ -68,6 +68,65 @@ export async function bridgeCommand() {
     command: process.execPath,
     args: [script, "mcp", "--code", "--profile", profile()],
   };
+}
+
+/** Codex filters stdio environments. Forward the binding only to this CLI's installed bridge. */
+export async function codexRunMcpArgs(env: NodeJS.ProcessEnv) {
+  if (!env.ZACK_RUN_IDENTITY) return [];
+  const raw = await readLocal(mcpPaths.codex()).catch(() => null);
+  if (!raw) return [];
+
+  try {
+    const { mcp_servers } = parseToml(raw) as {
+      mcp_servers?: {
+        zack?: { command?: string; args?: string[]; env_vars?: unknown[] };
+      };
+    };
+    const installed = mcp_servers?.zack;
+    if (!installed) return [];
+    const wanted = await bridgeCommand();
+    if (
+      installed.command !== wanted.command ||
+      installed.args?.[0] !== wanted.args[0] ||
+      installed.args?.[1] !== "mcp"
+    )
+      return [];
+
+    const names = [
+      "XDG_CONFIG_HOME",
+      "ZACK_RUN_URL",
+      "ZACK_RUN_IDENTITY",
+      "ZACK_RUN_PROFILE",
+      "ZACK_RUN_TOKEN",
+      "ZACK_RUN_TOKEN_FILE",
+    ].filter((name) => env[name] !== undefined);
+    const validName = (name: unknown): name is string =>
+      typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+    const current: (string | { name: string; source: string })[] = [];
+    for (const entry of installed.env_vars ?? []) {
+      if (validName(entry)) current.push(entry);
+      else if (
+        entry &&
+        typeof entry === "object" &&
+        "name" in entry &&
+        validName(entry.name) &&
+        "source" in entry &&
+        (entry.source === "local" || entry.source === "remote")
+      )
+        current.push({ name: entry.name, source: entry.source });
+    }
+    const env_vars = [
+      ...current.filter(
+        (entry) =>
+          !names.includes(typeof entry === "string" ? entry : entry.name),
+      ),
+      ...names,
+    ];
+    const override = stringifyToml({ env_vars }).trim().replace(" = ", "=");
+    return ["-c", `mcp_servers.zack.${override}`];
+  } catch {
+    return [];
+  }
 }
 
 const cursorPermissions = () => join(cursorHome(), "permissions.json");

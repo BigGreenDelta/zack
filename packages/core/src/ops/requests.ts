@@ -2785,20 +2785,18 @@ export async function recordTaskRunText(
 ) {
   const { run, id } = await taskHandoffRun(ctx, taskId);
   if (!run || !id) return { runId: run?.id ?? null };
-  const row = await handoffRunRequest(ctx, run, id);
-  if (!row?.handoff || !row.decision || row.decision === "denied")
-    conflict("This hand-over no longer accepts run updates.");
-  await appendHandoffRunText(ctx, row, text, { stand, runId: run.id });
-  // Keep the private thread event separate from the task's public status event.
-  await ctx.audit.flush("Recorded a hand-over work update.");
+  const recordedPrivately = await recordPrivateRunText(
+    ctx,
+    run,
+    id,
+    text,
+    stand,
+  );
   const language = await resolvedWorkspaceLanguage(ctx.db);
   return {
     runId: run.id,
     language,
-    recordedPrivately: {
-      requestId: id,
-      message: "Text recorded privately on the hand-over request.",
-    },
+    recordedPrivately,
     status: t(
       language,
       blocked
@@ -2806,6 +2804,25 @@ export async function recordTaskRunText(
         : "serverErrors.runHandoffStandDone",
       { id },
     ),
+  };
+}
+
+async function recordPrivateRunText(
+  ctx: RunContext,
+  run: NonNullable<Awaited<ReturnType<typeof sessionRun>>>,
+  id: string,
+  text: string,
+  stand?: StandNotes,
+) {
+  const row = await handoffRunRequest(ctx, run, id);
+  if (!row?.handoff || !row.decision || row.decision === "denied")
+    conflict("This hand-over no longer accepts run updates.");
+  await appendHandoffRunText(ctx, row, text, { stand, runId: run.id });
+  // Keep the private thread event separate from the task's public status event.
+  await ctx.audit.flush("Recorded a hand-over work update.");
+  return {
+    requestId: id,
+    message: "Text recorded privately on the hand-over request.",
   };
 }
 
@@ -3006,7 +3023,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  await taskReceipt(ctx, row, "withdrawn");
+  if (!row.question.handoffRequestId) await taskReceipt(ctx, row, "withdrawn");
   if (isQuestion(row)) await clearInbox(ctx, row.id);
   else await notifyOwner(ctx, changed, true);
   if (keyBatch) {
@@ -3538,6 +3555,23 @@ const clarify = defineOp({
     if (linked.assigneeId !== ctx.actor.id)
       forbidden("Clarify a task assigned to you.");
     const q = input.questions;
+    const handoff = await taskHandoffRun(ctx, linked.id);
+    const privateAnswers = handoff.id
+      ? await ctx.db
+          .select({ clarify: request.clarify })
+          .from(request)
+          .where(
+            and(
+              sql`${request.question}->>'handoffRequestId' = ${handoff.id}`,
+              isNotNull(request.answeredAt),
+              isNotNull(request.selections),
+            ),
+          )
+      : [];
+    const answered = [
+      ...(linked.clarifications ?? []),
+      ...privateAnswers.flatMap(({ clarify }) => clarify ?? []),
+    ];
     const normalize = (value: string) => value.trim().toLocaleLowerCase("de");
     if (new Set(q.map((item) => normalize(item.question))).size !== q.length)
       validation("Ask each clarification only once.");
@@ -3548,7 +3582,7 @@ const clarify = defineOp({
         );
       for (const text of [item.question, ...item.options]) requestText(text);
       if (
-        linked.clarifications?.some(
+        answered.some(
           (entry) => normalize(entry.question) === normalize(item.question),
         )
       )
@@ -3570,8 +3604,7 @@ const clarify = defineOp({
       .limit(1);
     if (existing)
       conflict("A clarification card is already open for this task.");
-    const handoff = await taskHandoffRun(ctx, linked.id);
-    return createHumanPrompt(ctx, {
+    const filed = await createHumanPrompt(ctx, {
       title: linked.title,
       activity: "clarifyActivity",
       where: "",
@@ -3581,6 +3614,16 @@ const clarify = defineOp({
       kind: { clarify: q },
       handoffRequestId: handoff.id,
     });
+    if (!handoff.run || !handoff.id) return filed;
+    const recordedPrivately = await recordPrivateRunText(
+      ctx,
+      handoff.run,
+      handoff.id,
+      q
+        .map(({ question, options }) => [question, ...options].join("\n"))
+        .join("\n\n"),
+    );
+    return { ...filed, recordedPrivately };
   },
 });
 

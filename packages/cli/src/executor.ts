@@ -1,7 +1,13 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readJson, saveJson } from "./client.ts";
+import {
+  type Credentials,
+  readJson,
+  runCredentialEnvironment,
+  saveJson,
+} from "./client.ts";
+import { codexRunMcpArgs } from "./connect-harnesses.ts";
 
 export type ExecutorName = "t3" | "claude" | "codex";
 export type RunResult = {
@@ -171,11 +177,14 @@ export function readResult(raw: unknown, branch?: string): RunResult {
   };
 }
 
-export function childEnvironment() {
+export function childEnvironment(credentials?: Credentials) {
   const env = { ...process.env };
-  // The runner owns Zack writes. Don't expose a token from the runner's environment.
   delete env.ZACK_TOKEN;
   delete env.CLAUDECODE;
+  if (credentials) {
+    delete env.ZACK_TOKEN_FILE;
+    Object.assign(env, runCredentialEnvironment(credentials));
+  }
   return env;
 }
 
@@ -443,6 +452,7 @@ async function execute(
         schema,
         "-o",
         output,
+        ...(await codexRunMcpArgs(env)),
         "-",
       ],
       cwd,
@@ -524,13 +534,28 @@ export async function worker(folder: string) {
             : "The executor failed or returned invalid JSON. Inspect the worktree and agent session.",
       );
     }
+    const token = process.env.ZACK_RUN_TOKEN;
+    if (token) {
+      const redact = (value: string) => value.replaceAll(token, "[redacted]");
+      result = {
+        ...result,
+        bullets: result.bullets.map(redact),
+        evidence: redact(result.evidence),
+        branch: result.branch && redact(result.branch),
+        url: result.url?.includes(token) ? undefined : result.url,
+      };
+    }
     await saveJson(join(folder, "result.json"), result);
   } finally {
     clearInterval(timer);
   }
 }
 
-export async function launchWorker(job: Job, folder: string) {
+export async function launchWorker(
+  job: Job,
+  folder: string,
+  credentials?: Credentials,
+) {
   await saveJson(join(folder, "job.json"), job);
   const child = spawn(
     process.execPath,
@@ -538,7 +563,7 @@ export async function launchWorker(job: Job, folder: string) {
     {
       detached: true,
       stdio: "ignore",
-      env: childEnvironment(),
+      env: childEnvironment(credentials),
     },
   );
   await new Promise<void>((resolve, reject) => {

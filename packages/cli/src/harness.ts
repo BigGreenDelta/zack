@@ -2,6 +2,7 @@ import { access, constants, readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
+import { codexRunMcpArgs } from "./connect-harnesses.ts";
 import { blocked, command, readResult, resultSchema } from "./executor.ts";
 
 type Format = "json" | "claude" | "codex" | "gemini" | "t3";
@@ -330,6 +331,7 @@ export async function executeHarness(
     session: session.session ?? "",
   };
   const options = [
+    ...(harness.format === "codex" ? await codexRunMcpArgs(env) : []),
     ...(harness.format === "codex" && session.gitCommonDir
       ? [
           "-c",

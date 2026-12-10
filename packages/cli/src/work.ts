@@ -652,6 +652,10 @@ export async function work(
           );
         }
       },
+      {
+        ...local,
+        launch: (job, folder) => launchWorker(job, folder, credentials),
+      },
     );
   } finally {
     claim?.close();
