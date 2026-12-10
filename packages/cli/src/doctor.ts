@@ -38,14 +38,12 @@ export async function doctor() {
   }[] = [];
   let exit = 0;
   let actor: unknown = null;
-  let observations: Awaited<ReturnType<typeof inspectConnection>> | undefined;
   const add = (name: string, detail: string, code = 0, fix?: string) => {
     checks.push({ name, ok: code === 0, detail, fix });
     if (code && !exit) exit = code;
   };
   try {
-    observations = await inspectConnection(await detectHarnesses());
-    checks.push(...observations);
+    checks.push(...(await inspectConnection(await detectHarnesses())));
   } catch {
     checks.push({
       name: "connected harnesses",
@@ -201,13 +199,9 @@ export async function doctor() {
       "token",
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
-    await reportHooks(credentials, actor, observations);
-    const view = (await invoke(
-      credentials,
-      "session.list",
-      {},
-    )) as OpOutput<"session.list">;
-    for (const detail of wakeLines(view))
+    await reportHooks(credentials, actor);
+    const view = await invoke(credentials, "session.list", {});
+    for (const detail of wakeLines(view as OpOutput<"session.list">))
       checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =

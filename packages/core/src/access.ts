@@ -144,9 +144,10 @@ export type ConnectionHooks = HarnessHooks & {
     daemon?: boolean;
   };
   workerId?: string;
+  resume?: ("cursor" | "gemini" | "antigravity")[];
 };
 export function harnessHooks(value: ConnectionHooks) {
-  const { wakeCheck, workerId, ...hooks } = value;
+  const { wakeCheck, workerId, resume, ...hooks } = value;
   return hooks;
 }
 

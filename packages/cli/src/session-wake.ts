@@ -12,7 +12,7 @@ import { resolveExecutable } from "./harness.ts";
 import { guardHomeWrite, mkdir, open, rm } from "./home-fs.ts";
 import type { Harness } from "./hook-events.ts";
 import { executableClaim } from "./local.ts";
-import { workerHome } from "./worker-config.ts";
+import { runnerConfig, workerHome } from "./worker-config.ts";
 
 type Api = <N extends OpName>(
   name: N,
@@ -225,7 +225,7 @@ export async function resumeRegistered(
   const binary = await localWakeExecutable(harness, thread);
   if (!binary)
     throw new Error("Resume command unavailable in the runner environment.");
-  const env = childEnvironment();
+  const env = childEnvironment((await runnerConfig()).autoUpdate);
   delete env.ZACK_TOKEN_FILE;
   env.ZACK_AUTOMATIC_WAKE = "1";
   env.ZACK_WAKE_DISPATCH = batch;

@@ -262,32 +262,19 @@ function refreshDue(ledger: ConnectLedger) {
 function reportDue(ledger: ConnectLedger) {
   return ledger.reportAfter !== undefined && Date.now() >= ledger.reportAfter;
 }
-function maintenanceDue(
-  ledger: ConnectLedger | null,
-  force = false,
-  hooksOnly = false,
-) {
-  return (
-    ledger?.profile === profile() &&
-    (force ||
-      refreshDue(ledger) ||
-      (!hooksOnly &&
-        (reportDue(ledger) || ledger.skillsAttempt !== embeddedVersion)))
-  );
-}
-// Hook and one-shot command processes must not wait on a harness trust probe.
-export async function scheduleHookRefresh() {
-  if (maintenanceDue(await readConnectLedger()))
-    backgroundCli("__zack-refresh-blocks", "--if-outdated");
-}
-
 export async function updateStandingBlocks(
   onlyIfOutdated = false,
-  hooksOnly = false,
+  mode: "all" | "hooks" | "background" = "all",
 ) {
   const due = (ledger: ConnectLedger | null) =>
-    maintenanceDue(ledger, !onlyIfOutdated, hooksOnly);
+    ledger?.profile === profile() &&
+    (!onlyIfOutdated ||
+      refreshDue(ledger) ||
+      (mode !== "hooks" &&
+        (reportDue(ledger) || ledger.skillsAttempt !== embeddedVersion)));
   if (!due(await readConnectLedger())) return;
+  if (mode === "background")
+    return backgroundCli("__zack-refresh-blocks", "--if-outdated");
   const snapshot = await withConnectLock(
     async () => {
       const ledger = await readConnectLedger();
@@ -297,7 +284,7 @@ export async function updateStandingBlocks(
         ledger.reportAfter = 0;
         await saveConnectLedger(ledger);
       }
-      if (hooksOnly) return;
+      if (mode === "hooks") return;
       if (!onlyIfOutdated || ledger.skillsAttempt !== embeddedVersion) {
         ledger.skillsAttempt = embeddedVersion;
         await saveConnectLedger(ledger);
@@ -318,12 +305,8 @@ export async function updateStandingBlocks(
   const credentials = await getCredentials().catch(() => null);
   if (!credentials || credentials.url !== snapshot.identity.url) return;
   const { reportHooks } = await import("./connect.ts");
-  if (
-    !(await reportHooks({ ...credentials, skipUpdate: true }).catch(
-      () => false,
-    ))
-  )
-    return;
+  const quiet = { ...credentials, skipUpdate: true };
+  if (!(await reportHooks(quiet).catch(() => false))) return;
   await withConnectLock(async () => {
     const current = await readConnectLedger();
     if (!current || current.reportAfter !== snapshot.reportAfter) return;
@@ -405,6 +388,32 @@ function* recordedHooks(ledger: ConnectLedger | null, harness: Harness) {
     yield [path, entries.filter((e) => e.path === path)] as const;
 }
 
+export async function observeWake(
+  ledger: ConnectLedger | null,
+  harness: Harness,
+  cached?: HookStatus,
+) {
+  let trust: HookStatus | undefined, daemon: boolean | undefined;
+  for (const [path, entries] of recordedHooks(ledger, harness)) {
+    const state =
+      cached && path === hookPaths[harness]()
+        ? cached
+        : await inspectWakeHooks(harness, path, entries).catch(() => undefined);
+    if (!state) continue;
+    if (state.state !== "ready") {
+      if (!trust || trust.state === "unknown") trust = state;
+      continue;
+    }
+    trust = state;
+    if (harness !== "codex") break;
+    daemon = await codexDaemonRunning(await localWakeExecutable("codex"), {
+      env: { ...process.env, CODEX_HOME: dirname(path) },
+    });
+    if (daemon) break;
+  }
+  return { name: harness, trust, daemon, hooks: trust?.state };
+}
+
 export async function inspectConnection(harnesses: Harness[]) {
   const ledger = await readConnectLedger();
   const identity = await readHookIdentity(ledger?.profile ?? profile());
@@ -418,23 +427,7 @@ export async function inspectConnection(harnesses: Harness[]) {
       block.state === "present"
         ? `standing block v${block.version}`
         : `standing block ${block.state}`;
-    let trust: HookStatus | undefined, daemon: boolean | undefined;
-    for (const [path, entries] of recordedHooks(ledger, harness)) {
-      const state = await inspectWakeHooks(harness, path, entries).catch(
-        () => undefined,
-      );
-      if (!state) continue;
-      if (state.state !== "ready") {
-        if (!trust || trust.state === "unknown") trust = state;
-        continue;
-      }
-      trust = state;
-      if (harness !== "codex") break;
-      daemon = await codexDaemonRunning(await localWakeExecutable("codex"), {
-        env: { ...process.env, CODEX_HOME: dirname(path) },
-      });
-      if (daemon) break;
-    }
+    const { trust, daemon } = await observeWake(ledger, harness);
     const skill = (
       await Promise.all([
         stat(join(skillRoot(harness), "zack", "SKILL.md")).catch(() => null),

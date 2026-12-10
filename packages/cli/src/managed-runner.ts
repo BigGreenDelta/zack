@@ -33,7 +33,11 @@ import { mkdir, writeFile } from "./home-fs.ts";
 import { executableClaim, streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
-import { managedResumePrompt, wakeLocalSessions } from "./session-wake.ts";
+import {
+  localWakeExecutable,
+  managedResumePrompt,
+  wakeLocalSessions,
+} from "./session-wake.ts";
 import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
@@ -423,7 +427,7 @@ export async function runManaged(
         started = true;
       };
       if (t3) await beforeLaunch();
-      const env = childEnvironment();
+      const env = childEnvironment(config.autoUpdate);
       env.ZACK_MANAGED_RUN = run.id;
       delete env.ZACK_TOKEN_FILE;
       delete env.ZACK_PROFILE;
@@ -834,7 +838,11 @@ export async function runManaged(
     installed = discovered.filter(
       (name) => !config.harnesses[name].desktop || desktopOK,
     );
+    const resume: NonNullable<OpInput<"worker.pulse">["resume"]> = [];
+    for (const name of ["cursor", "gemini", "antigravity"] as const)
+      if (await localWakeExecutable(name)) resume.push(name);
     const worker = await api("worker.pulse", {
+      resume,
       workerId,
       machine,
       platform: process.platform,
@@ -924,11 +932,9 @@ export async function runManaged(
           nextUpdate = Date.now() + 10 * 60_000;
           // Recheck local trust and daemon state on the existing maintenance cadence.
           const { reportHooks } = await import("./connect.ts");
-          try {
-            await reportHooks(await fresh());
-          } catch {
-            /* Diagnostics can retry at the next maintenance pass. */
-          }
+          await fresh()
+            .then((c) => reportHooks(c))
+            .catch(() => undefined);
           const problems: NonNullable<RunnerStatus["updateProblems"]> = [];
           if (!trustedHttp(credentials.url)) {
             problems.push("insecure");

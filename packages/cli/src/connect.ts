@@ -27,9 +27,9 @@ import {
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import {
-  inspectConnection,
   installConnection,
   localMemoryInventory,
+  observeWake,
 } from "./connect-install.ts";
 import {
   readConnectLedger,
@@ -892,7 +892,7 @@ async function declare(
 export async function reportHooks(
   credentials: Credentials,
   actor?: unknown,
-  observations?: Awaited<ReturnType<typeof inspectConnection>>,
+  installed?: Awaited<ReturnType<typeof installConnection>>["hooks"],
 ) {
   actor ??= await invoke(credentials, "me", {});
   const connection = (actor as import("@zack/core").OpOutput<"me">)?.connection;
@@ -904,8 +904,8 @@ export async function reportHooks(
     ledger.identity.url !== credentials.url
   )
     return;
-  const rows = (observations ?? (await inspectConnection([]))).filter((r) =>
-    ledger.harnesses.includes(r.name),
+  const rows = await Promise.all(
+    ledger.harnesses.map((h) => observeWake(ledger, h, installed?.[h])),
   );
   const hooks = Object.fromEntries(
     rows.filter((r) => r.hooks).map((r) => [r.name, r.hooks]),
@@ -917,20 +917,18 @@ export async function reportHooks(
       ledger.refreshRetry?.version === embeddedVersion &&
       ledger.refreshRetry.attempts >= 3,
     runnerExpected:
-      (await runnerInstalled()) ||
-      (ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile())),
+      ledger.runnerExpected ??
+      ((await runnerInstalled()) ||
+        !!ledger.runnerProfiles?.includes(profile())),
     ...(daemon !== undefined && { daemon }),
   };
-  if (
-    isDeepStrictEqual(hooks, connection.hooks) &&
-    isDeepStrictEqual(wakeCheck, connection.wakeCheck)
-  )
-    return true;
-  const snapshot = { id: connection.id, hooks, wakeCheck };
-  return invoke(credentials, "connection.update", snapshot).then(
-    Boolean,
-    () => false,
-  );
+  const snapshot = { hooks, wakeCheck };
+  const current = { hooks: connection.hooks, wakeCheck: connection.wakeCheck };
+  if (isDeepStrictEqual(snapshot, current)) return true;
+  return !!(await invoke(credentials, "connection.update", {
+    id: connection.id,
+    ...snapshot,
+  }).catch(() => false));
 }
 
 /**
@@ -1127,7 +1125,7 @@ export async function finishConnect(
       await saveConnectLedger(ledger);
     }
   }, deadline);
-  await reportHooks(credentials, actor);
+  await reportHooks(credentials, actor, hooks);
   signal?.throwIfAborted();
   if (runner.state === "installed" || runner.state === "current") {
     runner.detail +=

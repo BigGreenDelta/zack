@@ -50,24 +50,26 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
           (ctx.connectionId === row.id && ctx.via === "cli"),
       )
       .map((row) => {
-        const {
-          worker,
-          hooks: { codex, workerId, wakeCheck, ...others },
-        } = row;
-        const otherReady = Object.values(others).includes("ready");
+        const { worker, hooks } = row;
+        const { codex, resume = [], wakeCheck } = hooks;
+        const otherReady =
+          hooks["claude-code"] === "ready" ||
+          resume.some((h) => hooks[h] === "ready");
+        const observed = wakeCheck?.version ?? row.version ?? worker?.version;
         const ready = otherReady || codex === "ready";
         const outdated =
           !!ctx.distributionVersion &&
-          (wakeCheck?.version ?? row.version) !== ctx.distributionVersion &&
+          !!observed &&
+          observed !== "unknown" &&
+          observed !== ctx.distributionVersion &&
           worker?.version !== ctx.distributionVersion;
         let reason = "active";
         if (!row.enabled || worker?.state === "paused") reason = "paused";
         else if (wakeCheck?.refreshFailed) reason = "refresh_failed";
         else if (outdated) reason = "cli_outdated";
         else if (!worker && !wakeCheck?.runnerExpected) reason = "listener";
-        else if (!ready && Object.values(row.hooks).includes("review"))
-          reason = "hooks_untrusted";
         else if (!worker) reason = "runner_stopped";
+        else if (!ready && codex === "review") reason = "hooks_untrusted";
         else if (!ready) reason = "hooks_missing";
         else if (wakeCheck?.daemon === false && !otherReady)
           reason = "codex_daemon_stopped";
