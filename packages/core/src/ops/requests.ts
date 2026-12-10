@@ -96,7 +96,13 @@ import {
   keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
-import { activeActor, routable, storedKeyRef } from "./recipients.ts";
+import {
+  activeActor,
+  activeRecipient,
+  mayLearn,
+  routable,
+  storedKeyRef,
+} from "./recipients.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
@@ -126,7 +132,7 @@ import {
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
 import { cardNext, requestLine as line, requestText } from "./request-text.ts";
-import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
+import { outcomeCursor, waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
 
@@ -1551,6 +1557,7 @@ async function persistFallback(ctx: RunContext, row: Request) {
 }
 
 type RequestWaitRow = ReturnType<typeof presentation> & {
+  outcomeCursor: number | null;
   followUp?: Awaited<ReturnType<typeof unreadRequestFollowUps>>[number];
   followUps?: Awaited<ReturnType<typeof unreadRequestFollowUps>>;
 };
@@ -1578,7 +1585,10 @@ async function settleWaitDeadline(
         ? await persistFallback({ ...ctx, db, now, audit }, row)
         : row;
     return {
-      result: presentation(updated, now, ctx.origin),
+      result: {
+        ...presentation(updated, now, ctx.origin),
+        outcomeCursor: await outcomeCursor({ ...ctx, db }, id),
+      },
       events: audit.events,
     };
   });
@@ -1674,14 +1684,35 @@ const wait = defineOp({
         ctx,
         seconds,
         (event) => related.has(event.id) || event.op === "sweep",
-        async () => {
-          const batch = found((await readKeyRequest()) ?? undefined, "Request");
-          for (const item of batch.items) {
-            related.add(item.id);
-            if (item.reviewId) related.add(item.reviewId);
-          }
-          return batch;
-        },
+        () =>
+          writeTransaction(ctx.db, async (db) => {
+            const batch = found(
+              (await keyRequesterStatus(
+                db,
+                id,
+                ctx.actor.id,
+                now(),
+                ctx.origin,
+              )) ?? undefined,
+              "Request",
+            );
+            for (const item of batch.items) {
+              related.add(item.id);
+              if (item.reviewId) related.add(item.reviewId);
+            }
+            return {
+              ...batch,
+              ...(batch.pending.length
+                ? {}
+                : {
+                    outcomeCursor: await outcomeCursor(
+                      { ...ctx, db },
+                      id,
+                      true,
+                    ),
+                  }),
+            };
+          }),
         (batch) =>
           batch.pending.length ? Date.parse(batch.deadline) - +now() : 0,
       );
@@ -1690,20 +1721,29 @@ const wait = defineOp({
       ctx,
       seconds,
       (event) => event.entity === "request" && event.id === id,
-      async (): Promise<RequestWaitRow> => {
-        const row = await requestById(ctx, id);
-        // The released receiver of a hand-over waits for the asker's replies too.
-        const role = await handoffRole(ctx, row);
-        if (role !== "asker" && role !== "receiver" && role !== "returned")
-          forbidden("Only the requester can wait for this answer.");
-        const current: RequestWaitRow = presentation(row, now(), ctx.origin);
-        const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
-        if (followUps.length) {
-          current.followUp = followUps[0];
-          current.followUps = followUps;
-        }
-        return current;
-      },
+      () =>
+        writeTransaction(ctx.db, async (db): Promise<RequestWaitRow> => {
+          const snapshot = { ...ctx, db };
+          const row = await requestById(snapshot, id);
+          // The released receiver of a hand-over waits for the asker's replies too.
+          const role = await handoffRole(snapshot, row);
+          if (role !== "asker" && role !== "receiver" && role !== "returned")
+            forbidden("Only the requester can wait for this answer.");
+          const current: RequestWaitRow = {
+            ...presentation(row, now(), ctx.origin),
+            outcomeCursor: await outcomeCursor(snapshot, id),
+          };
+          const followUps = await unreadRequestFollowUps(
+            snapshot,
+            id,
+            since ?? 0,
+          );
+          if (followUps.length) {
+            current.followUp = followUps[0];
+            current.followUps = followUps;
+          }
+          return current;
+        }),
       (row) =>
         row.state === "pending" &&
         row.status !== "rejected" &&
@@ -1835,6 +1875,50 @@ export async function requestBriefing(ctx: OpContext) {
       }),
     )
   ).filter((row) => row !== null);
+}
+
+/** A machine-specific release ends with its grant. Only a fresh owner decision may select another installation. */
+export async function reopenInstallationHandoffs(
+  ctx: RunContext,
+  connectionId: string,
+) {
+  const rows = await ctx.db
+    .select({ row: request, ownerId: actor.ownerId })
+    .from(request)
+    .innerJoin(actor, eq(actor.id, request.targetId))
+    .where(
+      and(
+        sql`${request.handoff}->>'connectionId' = ${connectionId}`,
+        inArray(request.decision, [...releasedRequestDecisions]),
+        unanswered,
+        isNull(request.closedAt),
+        isNull(request.fallbackAt),
+        gt(request.deadline, ctx.now.toISOString()),
+      ),
+    );
+  for (const { row, ownerId } of rows) {
+    if (!row.handoff || !ownerId) continue;
+    const audit = ctx.audit.sibling();
+    audit.restrictTo([row.ownerId, ownerId]);
+    const held = await audit.update("request", row, {
+      handoff: { ...row.handoff, ownerNotifiedAt: ctx.now.toISOString() },
+      reviewerId: ownerId,
+      decision: null,
+      decidedAt: null,
+      autonomy: null,
+      question: {
+        ...questionWithCopy(row, {
+          blocker: "handoffInstallationDisconnected",
+        }),
+        blocker: t("en", "serverInbox.handoffInstallationDisconnected"),
+      },
+    });
+    const owner = await activeRecipient(ctx.db, ownerId);
+    if (owner && (await mayLearn(ctx.db, owner, { taskId: row.taskId })))
+      await notifyOwner({ ...ctx, audit }, held, true);
+    await audit.flush("Reopen the handoff for a new installation release.");
+    ctx.audit.adopt(audit);
+  }
 }
 
 async function reviewExpiredReleases(ctx: RunContext, filter?: SQLWrapper) {
@@ -2435,6 +2519,9 @@ const decide = defineOp({
       row.decision
     )
       conflict("This handoff is no longer waiting for approval.");
+    let destination:
+      | Awaited<ReturnType<typeof resolveInstallation>>
+      | undefined;
     if (decision !== "deny") {
       const [target] = await ctx.db
         .select()
@@ -2447,6 +2534,12 @@ const decide = defineOp({
           ),
         );
       if (!target) conflict("The selected agent is unavailable.");
+      if (row.handoff.machine && row.handoff.connectionId)
+        destination = await resolveInstallation(
+          ctx,
+          target,
+          row.handoff.machine,
+        );
       if (decision === "always") {
         if (
           !mayStand(needOf(row), row.ownerId !== ctx.actor.id) ||
@@ -2494,6 +2587,13 @@ const decide = defineOp({
       }
     }
     const result = await ctx.audit.update("request", row, {
+      ...(destination && {
+        handoff: { ...row.handoff, ...destination },
+        question: {
+          ...questionWithCopy(row, { blocker: "handoffAgentCanTakeOver" }),
+          blocker: t("en", "serverInbox.handoffAgentCanTakeOver"),
+        },
+      }),
       decision:
         decision === "deny"
           ? "denied"

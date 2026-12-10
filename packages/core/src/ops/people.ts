@@ -41,6 +41,8 @@ export function publicActor(actor: Actor, money: boolean) {
     inviteEmail,
     removedAt: _removedAt,
     workerDelivery: _delivery,
+    wakeEnabled: _wakeEnabled,
+    wakeAfter: _wakeAfter,
     runDefault: _run,
     workspaceRunDefault: _workspaceRun,
     ...profile

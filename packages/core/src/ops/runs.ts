@@ -1272,7 +1272,38 @@ const continueRun = defineRunOp({
       deadline,
       leaseUntil: lease(ctx, deadline, true),
     });
-    return { ...withLeaseTime(ctx, resumed), answer: run.resumeAnswer };
+    const signal =
+      run.resumeSignalCursor == null
+        ? null
+        : await ctx.db.query.agentSignal.findFirst({
+            where: eq(s.agentSignal.cursor, run.resumeSignalCursor),
+            columns: {
+              cursor: true,
+              kind: true,
+              actorId: true,
+              taskId: true,
+              requestId: true,
+              keyBatchId: true,
+              key: true,
+            },
+          });
+    return {
+      ...withLeaseTime(ctx, resumed),
+      answer: run.resumeSignalCursor === null ? run.resumeAnswer : null,
+      signal: signal && {
+        cursor: signal.cursor,
+        kind: signal.kind,
+        sender: signal.actorId,
+        task: signal.taskId,
+        request: signal.requestId,
+        batch:
+          signal.keyBatchId ??
+          (run.waitingRequestId !== signal.requestId
+            ? run.waitingRequestId
+            : null),
+        key: signal.key,
+      },
+    };
   },
 });
 

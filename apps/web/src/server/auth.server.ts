@@ -26,7 +26,9 @@ import {
   peekInvitation,
   provisionActor,
   redeemInvitation,
+  reopenInstallationHandoffs,
   schema,
+  startJobs,
   writeTransaction,
 } from "@zack/core";
 import { accessLevels, levelScope } from "@zack/core/access";
@@ -313,6 +315,7 @@ const tokenTransaction = new AsyncLocalStorage<{
   db: Db;
   replacing: boolean;
   events: LiveEvent[];
+  afterCommit: ((db: Db) => Promise<void>)[];
 }>();
 
 const deviceReplacement = new AsyncLocalStorage<{ connectionId: string }>();
@@ -354,9 +357,10 @@ export async function handleAuth(
   if (path !== "/api/auth/oauth2/token") return auth.handler(request);
   const { db, bus } = await getRuntime();
   const events: LiveEvent[] = [];
+  const afterCommit: ((db: Db) => Promise<void>)[] = [];
   try {
     const result = await writeTransaction(db, (tx) => {
-      const state = { db: tx, replacing: false, events };
+      const state = { db: tx, replacing: false, events, afterCommit };
       return tokenTransaction.run(state, async () => {
         const response = await auth.handler(request);
         if (state.replacing && !response.ok) throw response;
@@ -364,6 +368,7 @@ export async function handleAuth(
       });
     });
     bus.publish(events);
+    startJobs(afterCommit, { db });
     return result;
   } catch (error) {
     if (error instanceof Response) return error;
@@ -414,12 +419,29 @@ async function replaceDeviceGrant(
       via: "cli",
     });
     await audit.update("agent_connection", old, { revokedAt: at });
+    await reopenInstallationHandoffs(
+      {
+        db,
+        actor: owner,
+        now: new Date(at),
+        via: "cli",
+        audit,
+        afterCommit: transaction.afterCommit,
+      },
+      old.id,
+    );
+    await audit.flush("Disconnect the replaced agent connection.");
     transaction.events.push(...audit.events);
     await dropClientGrants(db, old.clientId, owner.userId);
   }
+  // Keep the original credentials and bindings usable until token exchange commits.
+  await db
+    .update(schema.harnessSession)
+    .set({ connectionId: row.id, state: "replacing" })
+    .where(eq(schema.harnessSession.connectionId, old.id));
   await db
     .update(schema.agentConnection)
-    .set({ issuedAt: new Date().toISOString() })
+    .set({ issuedAt: new Date().toISOString(), wakeEnabled: old.wakeEnabled })
     .where(eq(schema.agentConnection.id, row.id));
 }
 

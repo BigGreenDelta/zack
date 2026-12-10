@@ -55,6 +55,8 @@ import { connectionAudience } from "./key-destinations.ts";
 export { harnessName };
 
 import { availableHandle, publicActor } from "./people.ts";
+import { reopenInstallationHandoffs } from "./requests.ts";
+import { visibleSessions } from "./sessions.ts";
 
 /** Default approval span in days; `null` means until someone disconnects. */
 // One approval per machine: a connection lasts until disconnected; a machine
@@ -488,9 +490,16 @@ async function connect<T>(
     scopes: scopesFor(level),
     replacesConnection: replaces?.id,
     expiresAt: expiry(ctx, days),
+    wakeEnabled: earlier?.wakeEnabled ?? true,
     capabilities: earlier?.capabilities ?? [],
     hooks: earlier?.hooks ?? {},
   });
+  if (!replaces && earlier && earlier.agentId === agent.id) {
+    await ctx.db
+      .update(s.harnessSession)
+      .set({ connectionId: connection.id, state: "replacing" })
+      .where(eq(s.harnessSession.connectionId, earlier.id));
+  }
   // Tokens carry the hierarchy explicitly, plus refresh.
   const result = await approve(
     [...scopesFor(level), "offline_access"].join(" "),
@@ -611,6 +620,8 @@ function view(
     agent: agent.handle,
     agentName: agent.name,
     workFrom: agent.workFrom ?? "anyone",
+    wakeEnabled: row.wakeEnabled,
+    agentWakeEnabled: agent.wakeEnabled,
     owner: owner.handle,
     client: client.name,
     verifiedHost: verifiedHost(client.clientId),
@@ -634,8 +645,7 @@ export function verifiedHost(clientId: string) {
 const list = defineOp({
   name: "connection.list",
   mcp: "code-only",
-  summary:
-    "List agent connections: who, from where, since when, last use, access.",
+  summary: "List agent connections and recent sessions.",
   kind: "read",
   input: z.strictObject({
     agent: actorRef.optional().describe("Only this agent's connections."),
@@ -686,7 +696,9 @@ const list = defineOp({
         await ctx.db.select().from(s.actor).where(eq(s.actor.kind, "human"))
       ).map((person) => [person.id, person]),
     );
+    const sessions = await visibleSessions(ctx);
     return rows.map(({ connection, agent, client, pairing }) => ({
+      sessions: sessions.filter((row) => row.connectionId === connection.id),
       ...view(
         connection,
         agent,
@@ -716,8 +728,7 @@ async function manage(ctx: OpContext, id: string) {
 const update = defineOp({
   name: "connection.update",
   mcp: "code-only",
-  summary:
-    "Change what a connected agent may do, for how long, or what it can do from that machine.",
+  summary: "Set access, expiry, capabilities or waking.",
   kind: "write",
   positional: ["id"],
   input: z.strictObject({
@@ -731,6 +742,8 @@ const update = defineOp({
       .describe(
         `What the agent can do from this machine, in plain words (e.g. ${suggestedCapabilities.slice(0, 3).join(", ")}). Replaces the list.`,
       ),
+    wakeEnabled: z.boolean().optional(),
+    agentWakeEnabled: z.boolean().optional(),
     workFrom: z
       .enum(["owner", "anyone"])
       .optional()
@@ -749,13 +762,27 @@ const update = defineOp({
   }),
   async handler(
     ctx,
-    { id, access: level, days: span, capabilities, workFrom, hooks },
+    {
+      id,
+      access: level,
+      days: span,
+      capabilities,
+      workFrom,
+      hooks,
+      wakeEnabled,
+      agentWakeEnabled,
+    },
   ) {
     // An agent may declare its own capabilities and hook status; everything
     // else is the human's.
     const own = id === ctx.connectionId;
     const connection =
-      own && level === undefined && span === undefined && !workFrom
+      own &&
+      level === undefined &&
+      span === undefined &&
+      !workFrom &&
+      wakeEnabled === undefined &&
+      agentWakeEnabled === undefined
         ? found(
             (
               await ctx.db
@@ -772,21 +799,27 @@ const update = defineOp({
       span === undefined &&
       !capabilities &&
       !workFrom &&
-      !hooks
+      !hooks &&
+      wakeEnabled === undefined &&
+      agentWakeEnabled === undefined
     )
       validation("Pass access, days, capabilities, workFrom or hooks.");
-    if (workFrom) {
+    if (workFrom || agentWakeEnabled !== undefined) {
       const [agent] = await ctx.db
         .select()
         .from(s.actor)
         .where(eq(s.actor.id, connection.agentId));
-      if (agent && agent.workFrom !== workFrom)
-        await ctx.audit.update("actor", agent, { workFrom });
+      if (agent)
+        await ctx.audit.update("actor", agent, {
+          workFrom,
+          wakeEnabled: agentWakeEnabled,
+        });
     }
     const updated = await ctx.audit.update("agent_connection", connection, {
       scopes: level === undefined ? undefined : scopesFor(level),
       expiresAt: span === undefined ? undefined : expiry(ctx, span),
       capabilities: capabilities && [...new Set(capabilities)],
+      wakeEnabled,
       hooks: hooks && { ...connection.hooks, ...hooks },
     });
     return {
@@ -795,6 +828,8 @@ const update = defineOp({
       expiresAt: updated.expiresAt,
       capabilities: updated.capabilities,
       hooks: updated.hooks,
+      wakeEnabled: updated.wakeEnabled,
+      agentWakeEnabled,
       ...(workFrom ? { workFrom } : {}),
     };
   },
@@ -808,6 +843,7 @@ export async function disconnect(
   await ctx.audit.update("agent_connection", connection, {
     revokedAt: stamp(ctx),
   });
+  await reopenInstallationHandoffs(ctx, connection.id);
   const [owner] = await ctx.db
     .select()
     .from(s.actor)
