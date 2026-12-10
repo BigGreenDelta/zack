@@ -240,8 +240,15 @@ describe("explicit versus inferred", () => {
     const undo = result.cards[0];
     if (undo.kind !== "action") throw new Error("expected an undo card");
     expect(
-      (await decideAction({ db: database.db }, undo.action, jonas, true, "slack"))
-        .status,
+      (
+        await decideAction(
+          { db: database.db },
+          undo.action,
+          jonas,
+          true,
+          "slack",
+        )
+      ).status,
     ).toBe("forbidden");
     const undone = await decideAction(
       { db: database.db },
@@ -281,7 +288,11 @@ describe("explicit versus inferred", () => {
     );
     const result = await turn(
       scripted(
-        call("zack_task", { action: "assign", id: target.num, assignee: "jonas" }),
+        call("zack_task", {
+          action: "assign",
+          id: target.num,
+          assignee: "jonas",
+        }),
       ),
       `Kümmer dich um Z-${target.num}`,
     );
@@ -380,8 +391,15 @@ describe("explicit versus inferred", () => {
     expect(card).toMatchObject({ kind: "action", mode: "propose" });
     if (card.kind !== "action") throw new Error("expected an action card");
     expect(
-      (await decideAction({ db: database.db }, card.action, jonas, true, "slack"))
-        .status,
+      (
+        await decideAction(
+          { db: database.db },
+          card.action,
+          jonas,
+          true,
+          "slack",
+        )
+      ).status,
     ).toBe("forbidden");
     const [approved, again] = await Promise.all([
       decideAction({ db: database.db }, card.action, lea, true, "slack"),
@@ -998,9 +1016,9 @@ describe("resuming and stopping", () => {
         request: "erste",
       });
     // The refusal is worded for the person who tried: here in German …
-    expect((await run("C1:100.1", { ...jonas, language: "de" })).answer).toContain(
-      "nur die Person",
-    );
+    expect(
+      (await run("C1:100.1", { ...jonas, language: "de" })).answer,
+    ).toContain("nur die Person");
     // … and in the workspace's English for someone who chose nothing.
     expect((await run("C1:100.1", jonas)).answer).toContain(
       "Only the person who asked",

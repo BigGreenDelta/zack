@@ -1038,7 +1038,9 @@ describe("reliability", () => {
       .where(eq(schema.inboxItem.taskId, task.id));
     const key = `notify:${item.id}`;
     // The post went out, then the process died before storing its ts.
-    await database.db.insert(schema.slackPost).values({ key, channel: "DJONAS" });
+    await database.db
+      .insert(schema.slackPost)
+      .values({ key, channel: "DJONAS" });
     const posted = slack.say("DJONAS", "UZACK", "Neu für dich", undefined, {
       bot_id: "BZACK",
       metadata: { event_type: "zack_post", event_payload: { key } },
@@ -3199,7 +3201,9 @@ it("notifies each handoff route revision exactly once after a reroute", async ()
   await scan();
   expect(messages("UJONAS")).toHaveLength(2);
   expect(messages("ULEA")).toHaveLength(1);
-  expect((await inbox(jonas)).map(({ id }) => id)).toEqual([initialInbox[0].id]);
+  expect((await inbox(jonas)).map(({ id }) => id)).toEqual([
+    initialInbox[0].id,
+  ]);
   expect(await inbox(lea)).toEqual([]);
   expect(pushes.map(({ endpoint: target }) => target)).toEqual([
     endpoint(jonas.handle),

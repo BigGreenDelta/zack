@@ -66,7 +66,10 @@ const human = (handle: string, name: string): Actor => ({
 });
 const robin = human("robin", "Robin Albrecht");
 const jonas = human("jonas", "Jonas Weber");
-const agent: Actor = { ...human("claude-robin", "Claude (Robin)"), kind: "agent" };
+const agent: Actor = {
+  ...human("claude-robin", "Claude (Robin)"),
+  kind: "agent",
+};
 const project = (name: string, tier: Project["tier"]): Project => ({
   id: name,
   slug: name.toLowerCase(),

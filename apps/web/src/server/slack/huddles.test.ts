@@ -274,7 +274,10 @@ it("takes the notes of a DM huddle when someone shares the canvas with Zack", as
   });
   const meeting = await settled("canvas:FDM");
   // The sharer's meeting: a name in the canvas text grants nothing.
-  expect(meeting).toMatchObject({ title: "1:1 Robin und Mara", ownerId: robin.id });
+  expect(meeting).toMatchObject({
+    title: "1:1 Robin und Mara",
+    ownerId: robin.id,
+  });
   expect(meeting.participants.map((person) => person.name)).toEqual(["Robin"]);
   expect(slack.replies("DROBIN").at(-1)?.text).toContain("Danke");
 });

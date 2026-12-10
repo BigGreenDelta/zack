@@ -189,7 +189,10 @@ it("validates normalized quotes, references, confidence, and the uploader's inbo
     Array.from({ length: 7 }, (_, index) => draftTitle(index + 2)),
   );
   const assigned = drafts.find((task) => task.title === draftTitle(8));
-  expect(assigned).toMatchObject({ projectId: project.id, assigneeId: mara.id });
+  expect(assigned).toMatchObject({
+    projectId: project.id,
+    assigneeId: mara.id,
+  });
   expect(drafts.find((task) => task.title === draftTitle(7))).toMatchObject({
     projectId: null,
     assigneeId: null,

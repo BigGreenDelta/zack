@@ -180,7 +180,12 @@ suite("key history", () => {
     me,
     actor: (id) =>
       id === "robin"
-        ? ({ id: "robin", kind: "human", name: "Robin", handle: "robin" } as never)
+        ? ({
+            id: "robin",
+            kind: "human",
+            name: "Robin",
+            handle: "robin",
+          } as never)
         : undefined,
   });
   const created = (bundle: string) =>
@@ -195,7 +200,8 @@ suite("key history", () => {
     ).toBe("hat die Sammlung die eigenen Schlüssel von Robin angelegt");
     // A project may be called personal-something; it is no one's own.
     expect(
-      describeHistory(created("personal-abteilung"), lookup("jonas"), "de").text,
+      describeHistory(created("personal-abteilung"), lookup("jonas"), "de")
+        .text,
     ).toBe("hat die Sammlung „personal-abteilung“ angelegt");
   });
 

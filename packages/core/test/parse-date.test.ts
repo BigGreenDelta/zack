@@ -303,7 +303,12 @@ describe("time.parse, history.list date range, and search actor open tasks", () 
     [owner] = await database.db
       .insert(schema.actor)
       .values([
-        { kind: "human", role: "owner", handle: "robin", name: "Robin Albrecht" },
+        {
+          kind: "human",
+          role: "owner",
+          handle: "robin",
+          name: "Robin Albrecht",
+        },
         { kind: "human", role: "member", handle: "mara", name: "Mara Meyer" },
       ])
       .returning();

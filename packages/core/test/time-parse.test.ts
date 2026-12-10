@@ -119,7 +119,9 @@ describe("time.phrase", () => {
     database = await createTestDb();
     [person] = await database.db
       .insert(schema.actor)
-      .values([{ kind: "human", role: "owner", handle: "robin", name: "Robin" }])
+      .values([
+        { kind: "human", role: "owner", handle: "robin", name: "Robin" },
+      ])
       .returning();
     const client = await callOp(ctx(), "client.create", {
       name: "Kanzlei Morgenfeld",

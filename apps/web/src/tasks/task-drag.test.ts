@@ -72,7 +72,10 @@ describe("drop to operation", () => {
       verdict({}, { kind: "project", slug: "kompass", name: "Kompass" }),
     ).toEqual({ op: { op: "project", slug: "kompass" } });
     expect(
-      verdict({}, { kind: "person", handle: "mara", name: "Mara", agent: false }),
+      verdict(
+        {},
+        { kind: "person", handle: "mara", name: "Mara", agent: false },
+      ),
     ).toEqual({ op: { op: "assign", assignee: "mara" } });
   });
 
@@ -139,7 +142,10 @@ describe("targets that stay dark: the drop would change nothing", () => {
     [{ status: "doing", plannedOn: null }, { kind: "today" }],
     [{ status: "backlog" }, { kind: "backlog" }],
     [{ assignee: null }, { kind: "pinboard" }],
-    [{ project: "kompass" }, { kind: "project", slug: "kompass", name: "Kompass" }],
+    [
+      { project: "kompass" },
+      { kind: "project", slug: "kompass", name: "Kompass" },
+    ],
     [
       { assignee: "mara" },
       { kind: "person", handle: "mara", name: "Mara", agent: false },
@@ -292,7 +298,10 @@ describe("a drop, through the targets it was registered on", () => {
 
   it("writes the innermost target's operation once", async () => {
     const { runs, target, drop } = board();
-    drop(task({ assignee: "mara", weight: "easy" }), [target(bot), target(robin)]);
+    drop(task({ assignee: "mara", weight: "easy" }), [
+      target(bot),
+      target(robin),
+    ]);
     await flush();
     expect(runs.map(([, op]) => op)).toEqual([
       { op: "assign", assignee: "claude-robin" },

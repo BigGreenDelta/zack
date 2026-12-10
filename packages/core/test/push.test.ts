@@ -224,7 +224,10 @@ it("routes personal task events to the right recipients and suppresses self-noti
   expect(await notifications()).toEqual([]);
   // So is a draft Robin's own agent proposes to Robin (inbox-cards.ts
   // ownAgentDraft): it waits for nobody until Robin looks.
-  await callOp(helper, "task.create", { title: "A proposal", assignee: "robin" });
+  await callOp(helper, "task.create", {
+    title: "A proposal",
+    assignee: "robin",
+  });
   expect(await notifications()).toEqual([]);
   const draft = await callOp(helper, "task.create", {
     title: "A draft",
@@ -254,9 +257,9 @@ it("never waits for delivery to finish before committing the task", async () => 
   });
   expect(jobs).toHaveLength(1);
   expect(
-    (await callOp(context(robin), "inbox.list", { includeAllKinds: true })).some(
-      (item) => item.task === result.num,
-    ),
+    (
+      await callOp(context(robin), "inbox.list", { includeAllKinds: true })
+    ).some((item) => item.task === result.num),
   ).toBe(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
   reject(new Error("relay unreachable"));

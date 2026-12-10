@@ -149,10 +149,7 @@ describe("five German meetings", () => {
       [
         ["Jonas Weber", "Okay, Sprint-Planung. Was liegt an?"],
         ["Mara Lindqvist", "Ich baue den PDF-Export bis Mittwoch fertig."],
-        [
-          "Jonas Weber",
-          "Robin, kannst du mit dem Kunden die Abnahme klären?",
-        ],
+        ["Jonas Weber", "Robin, kannst du mit dem Kunden die Abnahme klären?"],
         ["Robin Albrecht", "Ja, mache ich, wenn ich den Termin bekomme."],
         [
           "Jonas Weber",
@@ -287,9 +284,13 @@ describe("five German meetings", () => {
     const { proposed } = await tasksOf(meeting.id);
     expect(proposed).toHaveLength(2);
     await expect(
-      callOp({ db: database.db, actor: jonas, via: "api", now }, "meeting.get", {
-        id: meeting.id,
-      }),
+      callOp(
+        { db: database.db, actor: jonas, via: "api", now },
+        "meeting.get",
+        {
+          id: meeting.id,
+        },
+      ),
     ).rejects.toThrow();
   });
 
