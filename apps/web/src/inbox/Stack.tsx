@@ -298,7 +298,8 @@ export function Stack({
     setArmed(null);
     // The linked request stays open in the list, so its settled card
     // ("Already answered …") shows in place; any other card closes.
-    if (card.key !== link) setOpened(null);
+    const linkCard = card.key === link;
+    if (!linkCard) setOpened(null);
     const write = actions.tagged(tag, run);
     const settled = write.then(
       () => true,
@@ -315,17 +316,21 @@ export function Stack({
       .catch(async () => {
         await rollback(step);
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
+        // A failed write brings the question back closed, as before.
+        if (linkCard) setOpened((key) => (key === card.key ? null : key));
       })
-      // The card stays out until the server's own lists have been read again:
-      // the Inbox, and the requests a linked card (`?r=`) is drawn from, so an
-      // answered link turns straight into its settled card, not the old
+      // The card stays out until the server's own list has been read again;
+      // for the linked request (`?r=`) also the requests it is drawn from, so
+      // an answer turns it straight into its settled card, not the old
       // question or a loading card.
       .finally(() =>
         Promise.all([
           client.invalidateQueries({ queryKey: shellQueries.inbox.queryKey }),
-          client.invalidateQueries({ queryKey: opKey("request.list") }),
-          focus && card.key === `request:${focus}`
-            ? client.query(opQuery("request.list", { id: focus }))
+          linkCard && focus
+            ? Promise.all([
+                client.invalidateQueries({ queryKey: opKey("request.list") }),
+                client.query(opQuery("request.list", { id: focus })),
+              ])
             : undefined,
         ])
           .catch(() => undefined)
