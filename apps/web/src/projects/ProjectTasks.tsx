@@ -18,7 +18,7 @@ import {
   type TaskCard,
 } from "../tasks/model";
 import { TaskList, type TaskSection } from "../tasks/TaskList";
-import { useDropByKey } from "../tasks/task-drag";
+import { type BatchDrop, useDropByKey } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
 import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -38,7 +38,6 @@ export const projectTasksQuery = (slug: string, filters: AlleSearch = {}) =>
   });
 
 type TaskGroup = { project: Project; tasks: TaskCard[] };
-type SideMove = { task: TaskCard; side: Side };
 
 /** Own tasks first, then one section per sub-project. */
 function sections(
@@ -87,8 +86,8 @@ export function ProjectTasks({
   const t = useT();
   const client = useQueryClient();
   const actions = useTaskActions();
-  const pendingRef = useRef<SideMove | null>(null);
-  const [pending, setPending] = useState<SideMove>();
+  const pendingRef = useRef(false);
+  const [pending, setPending] = useState(false);
   const [filters, setFilters] = useRememberedFilters(
     me.id,
     `projekt.${project.slug}`,
@@ -99,48 +98,48 @@ export function ProjectTasks({
     placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
   });
   const loading = isPending || isPlaceholderData;
-  const moveSide = (task: TaskCard, side: Side) => {
+  const moveSide = (task: TaskCard, side: Side, batch?: BatchDrop) => {
     if (pendingRef.current) return;
-    const move = { task, side };
-    pendingRef.current = move;
-    setPending(move);
-    return actions
-      .run({
-        task,
-        name: "task.update",
-        input: { id: task.num, side },
-        undoLabel: t(
-          side === "sales"
-            ? "projectTaskSide.movedSales"
-            : "projectTaskSide.movedProduct",
-        ),
-        inline: true,
-      })
-      .then(() => {
+    pendingRef.current = true;
+    setPending(true);
+    const write = batch
+      ? batch()
+      : actions
+          .run({
+            task,
+            name: "task.update",
+            input: { id: task.num, side },
+            undoLabel: t(
+              side === "sales"
+                ? "projectTaskSide.movedSales"
+                : "projectTaskSide.movedProduct",
+            ),
+            inline: true,
+          })
+          .then(() => [task.num]);
+    return write
+      .then((changed) => {
         const queryKey = opKey("task.list");
         // Keep the committed side in cached rows if the refresh fails.
         client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
-          rows?.some((row) => row.num === task.num && row.side !== side)
-            ? rows.map((row) => (row.num === task.num ? { ...row, side } : row))
+          rows?.some((row) => changed.includes(row.num) && row.side !== side)
+            ? rows.map((row) =>
+                changed.includes(row.num) ? { ...row, side } : row,
+              )
             : undefined,
         );
-        return client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        return client
+          .invalidateQueries({ queryKey }, { cancelRefetch: false })
+          .then(() => changed);
       })
       .finally(() => {
-        pendingRef.current = null;
-        setPending(undefined);
+        pendingRef.current = false;
+        setPending(false);
       });
   };
   const groups = [project, ...subprojects].map((p) => ({
     project: p,
-    tasks:
-      data
-        ?.filter((task) => task.project === p.slug)
-        .map((task) =>
-          task.num === pending?.task.num
-            ? { ...task, side: pending.side }
-            : task,
-        ) ?? [],
+    tasks: data?.filter((task) => task.project === p.slug) ?? [],
   }));
 
   // Nothing to filter in an empty project; the bar stays while a filter is on.
@@ -208,8 +207,12 @@ function ProductTaskSides({
   filters: AlleSearch;
   filtered: boolean;
   loading: boolean;
-  pending?: SideMove;
-  moveSide: (task: TaskCard, side: Side) => Promise<void> | undefined;
+  pending: boolean;
+  moveSide: (
+    task: TaskCard,
+    side: Side,
+    batch?: BatchDrop,
+  ) => Promise<number[]> | undefined;
 }) {
   const t = useT();
   const me = useMe();
@@ -239,29 +242,53 @@ function ProductTaskSides({
     task.status !== "trash" &&
     task.project !== null &&
     bySlug.get(task.project)?.project.tier === "produkt";
-  const move = (num: number, side: Side, focusRow = false) => {
+  const move = (
+    num: number,
+    side: Side,
+    focusRow = false,
+    batch?: BatchDrop,
+  ) => {
     const task = tasks.find((task) => task.num === num);
     if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
-    const saving = moveSide(task, side);
+    const saving = moveSide(task, side, batch);
     if (!saving) return;
-    setActive(side);
-    setSelection(focusRow ? { side, num } : undefined);
-    void saving.catch(() => {
-      const original = task.side ?? "produkt";
-      setActive(original);
-      setSelection(focusRow ? { side: original, num } : undefined);
-      playSound("error");
-      toast.error(t("projectTaskSide.moveFailed"));
-    });
+    void saving
+      .then(([first]) => {
+        if (first === undefined) return;
+        setActive(side);
+        setSelection(focusRow ? { side, num: first } : undefined);
+      })
+      .catch(() => {
+        const original = task.side ?? "produkt";
+        setActive(original);
+        setSelection(focusRow ? { side: original, num } : undefined);
+        playSound("error");
+        toast.error(t("projectTaskSide.moveFailed"));
+      });
     return saving;
   };
   // Shift+←/→ and the row menu land like a drop: same lock, refusal and cue.
   const dropByKey = useDropByKey();
-  const moveByKey = (task: TaskCard, side: Side) =>
-    dropByKey(task, { kind: "side", side }, (held, op) =>
-      op.op === "side" ? move(held.num, op.side, true) : undefined,
+  const moveByKey = (
+    task: TaskCard,
+    side: Side,
+    members?: TaskCard[],
+    current?: (num: number) => TaskCard | undefined,
+  ) =>
+    dropByKey(
+      task,
+      { kind: "side", side, newestFirst },
+      (held, op, write) =>
+        op.op === "side" ? move(held.num, op.side, true, write) : undefined,
+      members,
+      current,
+      editable,
     );
-  const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
+  const drag = useTaskSideDrag(
+    (num, side, write) => move(num, side, false, write),
+    (task) => editable(task) && !pending,
+    newestFirst,
+  );
   const moving = tasks.find((task) => task.num === drag.preview?.num);
   const placeholder =
     moving && (moving.side ?? "produkt") !== drag.preview?.target
@@ -333,16 +360,6 @@ function ProductTaskSides({
                     .filter((task) => (task.side ?? "produkt") === side).length;
               section.tasks.splice(index, 0, previewTask);
             }
-            // The side edit is the latest change until the server supplies its timestamp.
-            if (newestFirst && pending?.side === side) {
-              const index = section.tasks.findIndex(
-                (task) =>
-                  task.num === pending.task.num &&
-                  task.updatedAt === pending.task.updatedAt,
-              );
-              if (index >= 0)
-                section.tasks.unshift(...section.tasks.splice(index, 1));
-            }
           }
           // With a filter on, the number is what is shown, not the project's.
           const count = filtered
@@ -373,6 +390,7 @@ function ProductTaskSides({
                     event.shiftKey) &&
                   (event.target as Element).closest("a[href]")
                 ) {
+                  if (event.button === 0) setActive(side);
                   event.preventDefault();
                   return;
                 }
@@ -405,6 +423,7 @@ function ProductTaskSides({
                 )}
               >
                 <TaskList
+                  selectionKey={side}
                   sections={rows}
                   hideProject
                   keyboard={!loading && active === side}

@@ -157,7 +157,7 @@ export function undoVisibleToast() {
 }
 
 /** A toast with an undo action; the `Z` key does the same. */
-export function undoToast(message: string, undo: () => void) {
+export function undoToast(message: string, undo: () => void, shortcut = true) {
   let ran = false;
   const run = () => {
     if (ran) return;
@@ -173,14 +173,15 @@ export function undoToast(message: string, undo: () => void) {
       action: {
         label: (
           <>
-            {t(documentLanguage(), "webUi.undo")} <Kbd shortcut="undo" />
+            {t(documentLanguage(), "webUi.undo")}{" "}
+            {shortcut && <Kbd shortcut="undo" />}
           </>
         ),
         onClick: run,
       },
     }),
   );
-  newestUndo = { run, expires: Date.now() + 6000 };
+  if (shortcut) newestUndo = { run, expires: Date.now() + 6000 };
   return id;
 }
 

@@ -139,7 +139,7 @@ impl Edit {
                 Some((day, _)) => messages::desktop_activity_planned(day),
                 None => messages::desktop_activity_unplanned().into(),
             }),
-            Self::Restore(task, _) => (task.num, messages::desktop_activity_restored().into()),
+            Self::Restore(task, ..) => (task.num, messages::desktop_activity_restored().into()),
             Self::Idea(edit) => return edit.caption.clone(),
             Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
             Self::Clear(..) => return Some(messages::desktop_activity_seen().into()),

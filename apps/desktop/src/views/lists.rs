@@ -238,7 +238,7 @@ fn meta_line(state: &State, task: &Task) -> El {
 
 pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     let screen = state.model.screen;
-    let selected = state.model.selected == index;
+    let selected = state.lists.selection.marked(task.num, state.model.selected == index);
     let finishing = state.finishing(&task.id);
     let draft = task.status == Status::Draft;
     let urgent = task.priority == Priority::High && !finishing;
@@ -379,10 +379,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     item = item.child(right);
     let opened = task.clone();
     let item = item.on_press_tx(move |state: &mut State, tx| {
-        if let Some(current) = state.model.tasks().iter().position(|task| task.id == opened.id) {
-            state.model.selected = current;
-        }
-        state.open_panel(opened.clone(), tx);
+        state.press_task(opened.clone(), tx);
     });
     super::context::task(super::task_drag::source(item, state, task), task)
 }
@@ -551,7 +548,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                     .key(format!("board-{}", task.id))
                     .role("button")
                     .label(&task.title)
-                    .a11y_selected(state.lists.board_selected == Some(task.num))
+                    .a11y_selected(state.lists.selection.marked(task.num, state.lists.board_selected == Some(task.num)))
                     .focusable(true)
                     .press_on_return()
                     .w_full()
@@ -563,8 +560,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
             .press_scale(0.98)
             .motion(rune::tok::motion::SNAPPY)
             .on_press_tx(move |state: &mut State, tx| {
-                state.lists.board_selected = Some(opened.num);
-                state.open_panel(opened.clone(), tx);
+                state.press_task(opened.clone(), tx);
             })
             .child(
                 row()
@@ -583,7 +579,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                         20.0,
                     )),
             );
-            if state.lists.board_selected == Some(task.num) {
+            if state.lists.selection.marked(task.num, state.lists.board_selected == Some(task.num)) {
                 card = lit(card);
             }
             if task.priority == Priority::High {
