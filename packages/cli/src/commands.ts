@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { ManifestEntry } from "@zack/core/contract";
+import { docImportExample } from "@zack/core/rules";
 
 export type Command = {
   path: string[];
@@ -28,7 +29,7 @@ const shortcuts: Record<
 
 export function commandTree(manifest: ManifestEntry[]): Command[] {
   const commands: Command[] = manifest.map((op) => ({
-    path: op.name.split("."),
+    path: op.name.replace(/^key\./, "keys.").split("."),
     op,
   }));
   for (const [command, { name, defaults }] of Object.entries(shortcuts)) {
@@ -53,6 +54,16 @@ type Field = {
 };
 
 export class Usage extends Error {}
+
+/** Names that match a pattern may come as one list, A,B, as well as one flag each. */
+function listValue(pattern: string | undefined, value: string) {
+  if (!pattern || !value.includes(",")) return [value];
+  const re = new RegExp(pattern, "u");
+  const parts = value.split(",").map((part) => part.trim());
+  return !re.test(value) && parts.every((part) => re.test(part))
+    ? parts
+    : [value];
+}
 const flags = (op: ManifestEntry) =>
   Object.entries((op.input.properties ?? {}) as Record<string, Field>).map(
     ([key, schema]) => ({
@@ -100,7 +111,24 @@ function fileField(op: ManifestEntry) {
   );
 }
 
-function exampleValue(key: string, field: Field): string {
+const keyExamples: Record<string, string> = {
+  bundle: "staging",
+  name: "SPEECH_KEY",
+  names: "SPEECH_KEY",
+  variables: "SPEECH_KEY",
+  purpose: '"Speech tests"',
+  query: "praxis",
+  person: "jonas",
+  reason: '"Run the speech tests"',
+  minutes: "30",
+  maxMinutes: "30",
+  to: "staging",
+  members: "jonas",
+  publicKey: '"ssh-ed25519 AAAA… jonas@laptop"',
+};
+
+function exampleValue(key: string, field: Field, op?: string): string {
+  if (op?.startsWith("key.") && keyExamples[key]) return keyExamples[key];
   const example: Record<string, string> = {
     assignee: "alex",
     body: '"Check the tests"',
@@ -156,13 +184,15 @@ export function commandExample(command: Command) {
   const placed = gap === -1 ? positionals : positionals.slice(0, gap);
   const positionValues = placed.flatMap((key) => {
     const position = required.find((field) => field.key === key);
-    return position ? [exampleValue(key, position.schema)] : [];
+    return position
+      ? [exampleValue(key, position.schema, command.op.name)]
+      : [];
   });
   const flagValues = required
     .filter(({ key }) => !placed.includes(key))
     .flatMap(({ key, flag, schema }) => [
       `--${flag}`,
-      exampleValue(key, schema),
+      exampleValue(key, schema, command.op.name),
     ]);
   const preview =
     command.op.kind === "destructive" &&
@@ -330,7 +360,9 @@ export function parseInput(
         else
           input[key] = [
             ...(Array.isArray(input[key]) ? input[key] : []),
-            decode(array.items ?? {}, value),
+            ...listValue(array.items?.pattern, value).map((item) =>
+              decode(array.items ?? {}, item),
+            ),
           ];
       } else input[key] = decode(schema, next());
     }
@@ -338,20 +370,32 @@ export function parseInput(
   }
   return (async () => {
     if (json !== undefined) {
+      // doc import takes --input only: each refusal shows the form it takes.
+      const form =
+        command.op.name === "doc.import"
+          ? ` Example: ${docImportExample()}`
+          : "";
       if (providedFlags || positionalValues.length)
         throw new Usage(
-          "Supply --input by itself or use flags and positionals.",
+          `Supply --input by itself or use flags and positionals.${form}`,
         );
       const text = json === "-" ? await stdin() : json;
       let data: unknown;
       try {
         data = JSON.parse(text);
       } catch {
-        throw new Usage("Invalid JSON input.");
+        throw new Usage(`Invalid JSON input.${form}`);
       }
       if (!data || typeof data !== "object" || Array.isArray(data))
-        throw new Usage("JSON input must be an object.");
+        throw new Usage(`JSON input must be an object.${form}`);
       return { input: { ...data, ...command.defaults }, outputJson, out };
+    }
+    if (command.op.name === "key.request" && positionalValues.length > 1) {
+      if (input.name !== undefined || input.names !== undefined)
+        throw new Usage(
+          "Supply key names together as positionals or with --names.",
+        );
+      input.names = positionalValues.splice(0);
     }
     const available = positionals.filter((key) => !Object.hasOwn(input, key));
     for (const [i, value] of positionalValues.entries()) {
@@ -371,6 +415,16 @@ export function parseInput(
         throw new Usage("Cannot read the text file. Check its path and size.");
       }
     } else if (target && input[target] === "-") input[target] = await stdin();
+    const missing = (command.op.cli.positional ?? []).find(
+      (key) =>
+        command.op.input.required?.includes(key) &&
+        !Object.hasOwn(input, key) &&
+        !Object.hasOwn(command.defaults ?? {}, key),
+    );
+    if (missing)
+      throw new Usage(
+        `Missing <${missing}>. Usage: zack ${commandUsage(command)}`,
+      );
     return { input, outputJson, out };
   })();
 }

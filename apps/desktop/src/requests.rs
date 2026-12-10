@@ -6,9 +6,11 @@
 //! and fields decode, and a request this version cannot read leaves a card that can still be
 //! cleared. The German text matches the web's `apps/web/src/inbox/cards/request.card.tsx`.
 
+use crate::i18n::{Lang, messages};
 use crate::api::{InboxItem, InboxKind, Snapshot};
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,10 +35,21 @@ pub struct Question {
     pub recommended: String,
     pub reason: String,
     pub fallback: String,
+    #[serde(rename = "generatedCopy")]
+    pub generated_copy: Option<RequestCopy>,
     /// Several of the options may be chosen; the server then takes only `selections`.
     pub multiple: bool,
     /// Taken back by the asker (`request.stop` with a reason): a notice, nothing to answer.
     pub withdrawal: Option<Withdrawal>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RequestCopy {
+    activity: Option<String>,
+    fallback: Option<String>,
+    blocker: Option<String>,
+    answer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -74,6 +87,8 @@ pub struct ApprovalPayload {
 #[serde(default)]
 pub struct Approval {
     pub payload: Option<ApprovalPayload>,
+    /// `ssh`: a person's SSH key, worded for the reader when drawn (`Request::ssh_person`).
+    pub resource: Option<String>,
     /// A key request (`resource: key-review`): which keys, for whom, for how long.
     pub review: Option<KeyReview>,
 }
@@ -176,6 +191,21 @@ pub struct Handoff {
     pub returned_at: Option<String>,
     /// Who gave it back, last one last.
     pub returned_by: Vec<String>,
+    /// The replies between asker, receiver and their owners, oldest first.
+    pub thread: Vec<HandoffTurn>,
+}
+
+/// One reply in a hand-over's thread.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HandoffTurn {
+    pub by: String,
+    pub at: String,
+    pub text: String,
+    /// `asker`, `receiver` or `owner`.
+    pub side: String,
+    /// This reply settled the hand-over.
+    pub r#final: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -186,6 +216,21 @@ pub struct Prompt {
     pub cwd: String,
     pub session: String,
     pub interactive: bool,
+}
+
+/// The keys an answer released now, and those it sent on to a collection's owner.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct KeyOutcome {
+    pub released: Vec<String>,
+    pub waiting: Vec<KeysWaiting>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct KeysWaiting {
+    pub handle: String,
+    pub keys: Vec<String>,
 }
 
 /// One request as `request.list` presents it.
@@ -207,12 +252,20 @@ pub struct Request {
     pub prompt: Option<Prompt>,
     pub decision: Option<String>,
     pub answer: Option<String>,
+    /// The options picked: of a multiple choice, or one per clarification.
+    pub selections: Option<Vec<String>>,
     /// The asking agent's handle.
     pub from: Option<String>,
     /// The agent a handoff goes to.
     pub to: Option<String>,
     /// The linked task's number.
     pub task: Option<u32>,
+    /// The linked task's title: the secondary line under the asking agent's words.
+    pub task_title: Option<String>,
+    pub answered_at: Option<String>,
+    pub fallback_at: Option<String>,
+    /// A Freigabe's or a takeover's verdict: `yes`, `change` or `no` (a takeover that can't be done).
+    pub verdict: Option<String>,
     pub closed_at: Option<String>,
     pub stopped_at: Option<String>,
     /// Who a hand-over goes to (an agent, or the person who took it over).
@@ -228,6 +281,60 @@ pub struct Request {
     pub autonomy: Option<String>,
     /// What the agent that did a hand-over showed for it.
     pub evidence: Option<String>,
+    /// What the answer on a key card did, from its recorded lease changes: names only.
+    pub key_outcome: Option<KeyOutcome>,
+    /// Who answered, when and through which door (`ui`, `desktop`, `slack`, `api`, `cli`, `mcp`).
+    pub answered_by: Option<String>,
+    pub answered_via: Option<String>,
+    /// Whether it asks this reader now (`asksYou`, the server's Inbox role): only then is a link
+    /// its card to answer; anyone else in its audience reads it.
+    pub asks_you: bool,
+}
+
+/// Where an answered request went, as the web's settled card says it: "Beantwortet von @mara ·
+/// 09.12.26, 14:03 · in Slack". `None` while nobody answered.
+pub fn settled_line(request: &Request) -> Option<String> {
+    settled_line_in(request, crate::i18n::lang())
+}
+
+/// [`settled_line`] in a given language: the released keys, then who answered, when and through
+/// which door; a request nobody answered says what happened by its deadline.
+pub fn settled_line_in(request: &Request, l: crate::i18n::Lang) -> Option<String> {
+    use crate::i18n::{messages as m, Lang};
+    // The web's short date and time (en-GB, de-DE).
+    let pattern = match l { Lang::En => "%d/%m/%Y, %H:%M", Lang::De => "%d.%m.%y, %H:%M" };
+    let date = |at: &str| {
+        crate::api::parse_time(at)
+            .map(|t| t.with_timezone(&chrono::Local).format(pattern).to_string())
+            .unwrap_or_else(|| at.to_string())
+    };
+    let mut parts = Vec::new();
+    // What the answer released and sent on, as the server recorded it. Names only.
+    if let Some(outcome) = &request.key_outcome {
+        if !outcome.released.is_empty() {
+            parts.push(m::inbox_waiting_keys_in(l, outcome.released.join(", ")));
+        }
+        for next in &outcome.waiting {
+            parts.push(m::inbox_waiting_keys_waiting_in(l, &next.handle, next.keys.join(", ")));
+        }
+    }
+    if let Some(at) = request.answered_at.as_deref() {
+        // A hand-over its reviewer denied says so, not "answered".
+        let denied = request.decision.as_deref() == Some("denied");
+        parts.push(match (request.answered_by.as_deref(), denied) {
+            (Some(who), true) => m::inbox_waiting_denied_by_in(l, date(at), who),
+            (None, true) => m::inbox_waiting_denied_in(l, date(at)),
+            (Some(who), false) => m::inbox_waiting_answered_by_in(l, date(at), who),
+            (None, false) => m::inbox_waiting_answered_in(l, date(at)),
+        });
+        if let Some(door) = request.answered_via.as_deref() {
+            parts.push(m::inbox_waiting_door_in(l, door));
+        }
+    } else if request.state == RequestState::Fallback {
+        let fallback = if request.ssh_person().is_some() { m::server_inbox_key_approval_fallback_in(l) } else { &request.question.fallback };
+        parts.push(m::inbox_waiting_no_answer_in(l, date(&request.deadline), fallback));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -243,7 +350,7 @@ impl RequestPage {
     pub fn readable(&self) -> Vec<Request> {
         self.requests
             .iter()
-            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .filter_map(|row| serde_json::from_value::<Request>(row.clone()).ok())
             .collect()
     }
 }
@@ -260,6 +367,102 @@ pub enum Form {
 }
 
 impl Request {
+    /// The person of an SSH key approval, whose wording is the reader's (as the web's
+    /// `renderSshApproval`), applied when it is drawn. The stored request keeps its text; agents
+    /// read that.
+    fn ssh_person(&self) -> Option<&str> {
+        let payload = self.approval.as_ref().filter(|a| a.resource.as_deref() == Some("ssh"))?.payload.as_ref()?;
+        Some(payload.values.iter().find(|fact| fact.name == "person").and_then(|fact| fact.value.as_str()).unwrap_or_default())
+    }
+
+    pub fn question_text(&self, language: Lang) -> Cow<'_, str> {
+        if self.recovery_run_id.is_some() {
+            messages::server_inbox_recovery_question_in(language).into()
+        } else if let Some(person) = self.ssh_person() {
+            // The key's name, not a sentence: "SSH @handle" reads the same in every language.
+            let key = format!("SSH @{person}"); // i18n-ignore
+            messages::server_inbox_key_approval_target_in(language, key).into()
+        } else {
+            self.question.question.as_str().into()
+        }
+    }
+
+    /// An approval's `target` as the reader sees it: an SSH key's in their words.
+    pub fn target_text<'a>(&'a self, target: &'a str, language: Lang) -> Cow<'a, str> {
+        if self.ssh_person().is_some() { self.question_text(language) } else { target.into() }
+    }
+
+    pub fn activity_text(&self) -> &str {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.activity.as_deref()) {
+            Some("promptActivity") => messages::server_inbox_prompt_activity(),
+            Some("approvalActivity") => messages::server_inbox_approval_activity(),
+            Some("actionActivity") => messages::server_inbox_action_activity(),
+            Some("clarifyActivity") => messages::server_inbox_clarify_activity(),
+            _ if self.ssh_person().is_some() => messages::server_inbox_ssh_fingerprint_check(),
+            _ => &self.question.activity,
+        }
+    }
+
+    pub fn fallback_text(&self) -> &str {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.fallback.as_deref()) {
+            Some("recoveryFallback") => messages::server_inbox_recovery_fallback(),
+            Some("promptFallback") => messages::server_inbox_prompt_fallback(),
+            Some("handoffFallback") => messages::server_inbox_handoff_fallback(),
+            Some("approvalFallback") => messages::server_inbox_approval_fallback(),
+            Some("actionFallback") => messages::server_inbox_action_fallback(),
+            Some("clarifyFallback") => messages::server_inbox_clarify_fallback(),
+            _ if self.ssh_person().is_some() => messages::server_inbox_key_approval_fallback(),
+            _ => &self.question.fallback,
+        }
+    }
+
+    pub fn blocker_text(&self) -> Cow<'_, str> {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.blocker.as_deref()) {
+            Some("recoveryBlocker") => messages::server_inbox_recovery_blocker().into(),
+            Some("handoffDeadlineExpired") => messages::server_inbox_handoff_deadline_expired().into(),
+            Some("handoffNoAgent") => {
+                let capability = self.handoff.as_ref().and_then(|handoff| handoff.capability.as_deref()).unwrap_or_default();
+                messages::server_inbox_handoff_no_agent(capability).into()
+            }
+            Some("handoffAgentOffline") => messages::server_inbox_handoff_agent_offline().into(),
+            Some("handoffAgentCanTakeOver") => messages::server_inbox_handoff_agent_can_take_over().into(),
+            Some("handoffWaitingAgent") => messages::server_inbox_handoff_waiting_agent().into(),
+            Some("handoffReturned") => messages::server_inbox_handoff_returned(self.answer_text().unwrap_or_default()).into(),
+            _ => self.question.blocker.as_str().into(),
+        }
+    }
+
+    pub fn answer_text(&self) -> Option<&str> {
+        self.answer_text_in(crate::i18n::lang())
+    }
+
+    fn answer_text_in(&self, language: Lang) -> Option<&str> {
+        let copy = self.question.generated_copy.as_ref();
+        match copy.and_then(|copy| copy.answer.as_deref()) {
+            Some("handoffDenied") => Some(messages::server_inbox_handoff_denied_in(language)),
+            Some("handoffPrivateChannel") => Some(messages::server_inbox_handoff_private_channel_in(language)),
+            Some("handoffStopped") => Some(messages::server_inbox_handoff_stopped_in(language)),
+            Some("standingApprovalRemoved") => Some(messages::server_inbox_standing_approval_removed_in(language)),
+            Some("requestTaskTrashed") => Some(messages::server_inbox_request_task_trashed_in(language)),
+            _ => self.answer.as_deref(),
+        }
+    }
+
+    fn option_text<'a>(&self, option: &'a str, language: Lang) -> &'a str {
+        if self.recovery_run_id.is_some()
+            && [Lang::De, Lang::En].into_iter().any(|locale| {
+                option == messages::server_inbox_recovery_take_over_self_in(locale)
+            })
+        {
+            messages::server_inbox_recovery_take_over_self_in(language)
+        } else {
+            option
+        }
+    }
+
     pub fn form(&self) -> Form {
         if self.approval.is_some() {
             Form::Approval
@@ -267,7 +470,7 @@ impl Request {
             Form::Action
         } else if self.clarify.as_ref().is_some_and(|c| !c.is_empty()) {
             Form::Clarify
-        } else if self.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_none()) && self.to.is_some() {
+        } else if self.handoff.is_some() && !self.taken_over() && self.to.is_some() {
             Form::Handoff
         } else if self.prompt.is_some() {
             Form::Prompt
@@ -297,9 +500,18 @@ impl Request {
         self.state == RequestState::Fallback
     }
 
-    /// The person took this hand-over over from a lost run: they deliver it, or give it back.
+    /// A person took this hand-over over from a lost run: its target and its reviewer, decided
+    /// once. The server's one test (`takenOver` in `packages/core/src/inbox-cards.ts`), mirrored.
+    pub fn taken_over(&self) -> bool {
+        self.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some())
+            && self.target_id.is_some()
+            && self.reviewer_id == self.target_id
+            && self.decision.as_deref() == Some("once")
+    }
+
+    /// This person took the hand-over over: they deliver it, or give it back.
     pub fn took_over(&self, me: &str) -> bool {
-        self.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some()) && self.target_id.as_deref() == Some(me)
+        self.taken_over() && self.target_id.as_deref() == Some(me)
     }
 
     /// A key request this person decides: the keys, the collections and the sentence.
@@ -309,7 +521,11 @@ impl Request {
     }
 
     pub fn who(&self) -> &str {
-        self.from.as_deref().unwrap_or("Ein Agent")
+        self.who_in(crate::i18n::lang())
+    }
+
+    fn who_in(&self, language: crate::i18n::Lang) -> &str {
+        self.from.as_deref().unwrap_or(messages::desktop_requests_an_agent_in(language))
     }
 
     /// A harness prompt that can only be answered in its terminal.
@@ -322,29 +538,29 @@ impl Request {
 pub fn eyebrow(request: Option<&Request>) -> &'static str {
     if let Some(request) = request {
         if request.question.withdrawal.is_some() || request.state == RequestState::Withdrawn {
-            return "Zurückgezogen";
+            return messages::desktop_requests_withdrawn();
         }
         if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
-            return "Zurückgegeben";
+            return messages::desktop_requests_returned();
         }
         if request.key_review().is_some() {
-            return "Schlüssel-Anfrage";
+            return messages::desktop_requests_key_request();
         }
         if request.recovery_run_id.is_some() {
-            return "Verlorener Lauf";
+            return messages::desktop_requests_lost_run();
         }
-        if request.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some()) {
-            return "Übergabe übernommen";
+        if request.taken_over() {
+            return messages::desktop_requests_taken_over();
         }
     }
     match request.map(Request::form) {
-        None => "Anfrage",
-        Some(Form::Ask) => "Frage an dich",
-        Some(Form::Approval) => "Freigabe",
-        Some(Form::Action) => "Kurz übernehmen",
-        Some(Form::Clarify) => "Auftrag klären",
-        Some(Form::Handoff) => "Übergabe prüfen",
-        Some(Form::Prompt) => "Sitzung wartet",
+        None => messages::desktop_requests_request(),
+        Some(Form::Ask) => messages::desktop_requests_question_for_you(),
+        Some(Form::Approval) => messages::desktop_requests_approval(),
+        Some(Form::Action) => messages::desktop_requests_step_in(),
+        Some(Form::Clarify) => messages::desktop_requests_clarify_task(),
+        Some(Form::Handoff) => messages::desktop_requests_review_handoff(),
+        Some(Form::Prompt) => messages::desktop_requests_session_waiting(),
     }
 }
 
@@ -352,49 +568,51 @@ pub fn eyebrow(request: Option<&Request>) -> &'static str {
 pub fn why(request: &Request) -> String {
     let who = request.who();
     if let Some((_, card)) = request.key_review() {
-        return format!("Wofür: {}", card.reason);
+        return messages::desktop_requests_purpose(&card.reason);
     }
-    if request.handoff.as_ref().is_some_and(|h| h.recovered_run_id.is_some()) {
-        return "Du hast diese Übergabe übernommen.".into();
+    if request.taken_over() {
+        return messages::desktop_requests_you_took_over().into();
     }
     match request.form() {
         Form::Ask => {
-            let meanwhile = request.question.activity.trim();
+            let meanwhile = request.activity_text().trim();
             if meanwhile.is_empty() {
-                format!("{who} wartet auf deine Antwort.")
+                messages::desktop_requests_waiting(who)
             } else {
-                format!("{who} wartet auf deine Antwort. Währenddessen: {meanwhile}")
+                messages::desktop_requests_waiting_meanwhile(meanwhile, who)
             }
         }
-        Form::Approval => format!(
-            "{who} will einen Schritt tun, der sich nicht zurücknehmen lässt, und wartet auf dich."
-        ),
-        Form::Action => format!("{who} braucht kurz deine Hände."),
-        Form::Clarify => format!("{who} braucht eine Entscheidung, bevor es weitergeht."),
-        Form::Handoff => format!("{who} übergibt dir diese Aufgabe zur Prüfung."),
-        Form::Prompt => format!("{who}: eine Sitzung läuft. Nichts wartet auf dich."),
+        Form::Approval => messages::desktop_requests_irreversible(who),
+        Form::Action => messages::desktop_requests_needs_hand(who),
+        Form::Clarify => messages::desktop_requests_needs_decision(who),
+        Form::Handoff => messages::desktop_requests_hands_over(who),
+        Form::Prompt => messages::desktop_requests_session_running(who),
     }
 }
 
-const KINDS: [(&str, &str); 5] = [
-    ("move-money", "Geld bewegen"),
-    ("send-external", "Extern senden"),
-    ("delete", "Löschen"),
-    ("other", "Sonstige Aktion"),
-    ("run-task", "Aufgabe per Runner starten"),
-];
+fn action_name(kind: &str, language: crate::i18n::Lang) -> &str {
+    match kind {
+        "move-money" => messages::desktop_requests_move_money_in(language),
+        "send-external" => messages::desktop_requests_send_external_in(language),
+        "delete" => messages::desktop_requests_delete_in(language),
+        "other" => messages::desktop_requests_other_action_in(language),
+        "run-task" => messages::desktop_requests_run_task_in(language),
+        other => other,
+    }
+}
 
 /// Exactly what an approval is bound to: shown in full, never cut.
 pub fn facts(request: &Request) -> Vec<(String, String)> {
     let Some(payload) = request.approval.as_ref().and_then(|a| a.payload.as_ref()) else {
         return Vec::new();
     };
-    let kind = KINDS
-        .iter()
-        .find(|(key, _)| *key == payload.kind)
-        .map_or(payload.kind.as_str(), |(_, label)| label);
-    std::iter::once(("Art der Aktion".to_string(), kind.to_string()))
+    let kind = action_name(&payload.kind, crate::i18n::lang());
+    std::iter::once((messages::desktop_requests_action_type().to_string(), kind.to_string()))
         .chain(payload.values.iter().map(|fact| {
+            if fact.name == "pruefung" && request.ssh_person().is_some() {
+                let check = messages::server_inbox_ssh_fingerprint_check();
+                return (messages::server_inbox_ssh_check_name().to_string(), check.to_string());
+            }
             let value = match &fact.value {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
@@ -406,22 +624,21 @@ pub fn facts(request: &Request) -> Vec<(String, String)> {
 
 /// "Ohne Antwort bis 9.12., 18:00 · …": line two of three, what happens if nobody answers.
 pub fn until(request: &Request) -> Option<String> {
-    let fallback = request.question.fallback.trim();
+    let fallback = request.fallback_text().trim();
     match request.form() {
         Form::Approval if request.expired() => {
-            Some("Freigabe abgelaufen. Der Schritt bleibt angehalten.".into())
+            Some(messages::desktop_requests_expired().into())
         }
+        Form::Action if request.expired() => settled_status(request),
         Form::Handoff | Form::Clarify | Form::Action | Form::Approval if fallback.is_empty() => None,
         _ if request.terminal_only() => None,
-        _ if request.expired() => Some(format!(
-            "Ersatz angewendet · {fallback} Du kannst noch antworten."
-        )),
+        _ if request.expired() => Some(messages::desktop_requests_fallback_applied(fallback)),
         _ => {
             let at = deadline_label(&request.deadline)?;
             Some(if fallback.is_empty() {
-                format!("Antwort bis {at}")
+                messages::desktop_requests_reply_by(at)
             } else {
-                format!("Ohne Antwort bis {at} · {fallback}")
+                messages::desktop_requests_without_reply(fallback, at)
             })
         }
     }
@@ -429,7 +646,7 @@ pub fn until(request: &Request) -> Option<String> {
 
 pub fn deadline_label(at: &str) -> Option<String> {
     let at = crate::api::parse_time(at)?.with_timezone(&chrono::Local);
-    Some(at.format("%-d.%-m., %H:%M").to_string())
+    Some(at.format(messages::desktop_keys_until_format()).to_string())
 }
 
 /// A credential typed into the card. It is moved, never copied, out of the field, never shown
@@ -453,7 +670,7 @@ impl Clone for Secret {
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret([redacted])")
+        f.write_str("Secret([redacted])") // i18n-ignore: redacted debug representation
     }
 }
 
@@ -476,6 +693,10 @@ pub fn wipe(mut bytes: Vec<u8>) {
 pub enum Reply {
     /// One option or a short free text (`request.answer reply`).
     Text(String),
+    /// Confirm completion of a requested action (`request.answer`).
+    ActionDone,
+    /// Acknowledge a pending terminal alert (`request.answer`).
+    Acknowledge,
     /// A Freigabe: yes, no, or change with a note.
     Verdict(&'static str, Option<String>),
     /// One option per clarification, in order.
@@ -515,50 +736,47 @@ impl RequestEdit {
 
     /// The toast after it went through: what happened and where it went.
     pub fn caption(&self) -> String {
-        let who = self.item.request.as_ref().map_or("Der Agent", |r| r.who());
+        let who = self.item.request.as_ref().map_or(messages::desktop_requests_the_agent(), |r| r.who());
         let what = match &self.reply {
-            Reply::Text(text) if text == "Erledigt" => "Erledigt".to_string(),
-            Reply::Text(text) if text == "Gesehen" => "Gesehen".to_string(),
-            Reply::Text(text) => format!("„{text}“"),
-            Reply::Verdict("yes", _) => "Freigegeben".into(),
-            Reply::Verdict("no", _) => "Abgelehnt".into(),
-            Reply::Verdict(..) => "Änderung erbeten".into(),
-            Reply::Selections(picked) => picked.iter().map(|p| format!("„{p}“")).collect::<Vec<_>>().join(", "),
+            Reply::ActionDone => messages::labels_status_done().to_string(),
+            Reply::Acknowledge => messages::desktop_requests_seen().to_string(),
+            Reply::Text(text) => messages::common_quoted(text),
+            Reply::Verdict("yes", _) => messages::desktop_requests_approved().into(),
+            Reply::Verdict("no", _) if self.item.request.as_ref().is_some_and(|r| r.action.is_some()) => {
+                crate::i18n::messages::inbox_takeover_cannot_done().into()
+            }
+            Reply::Verdict("no", _) => messages::desktop_requests_declined().into(),
+            Reply::Verdict(..) => messages::desktop_requests_change_requested().into(),
+            Reply::Selections(picked) => picked.iter().map(|p| messages::common_quoted(p)).collect::<Vec<_>>().join(", "),
             Reply::Credential(_) => match self.item.request.as_ref().and_then(|r| r.credential_delivery()) {
-                Some(Some(slot)) => format!("Zugangsdaten an „{slot}“ übergeben"),
-                _ => "Zugangsdaten übergeben".into(),
+                Some(Some(slot)) => messages::desktop_requests_credentials_to_slot(slot),
+                _ => messages::desktop_requests_credential_delivered_status().into(),
             },
-            Reply::Decide("once" | "always") => "Erlaubt".into(),
-            Reply::Decide(_) => "Abgelehnt".into(),
-            Reply::Seen => return "Gesehen".into(),
+            Reply::Decide("once" | "always") => messages::desktop_requests_allowed().into(),
+            Reply::Decide(_) => messages::desktop_requests_declined().into(),
+            Reply::Seen => return messages::desktop_requests_seen().into(),
             // A key decision's own sentence comes from `key.status` once it went through.
-            Reply::Keys(keys) => return format!("{} für {} freigegeben", list_names(keys), key_agent(&self.item)),
-            Reply::KeysDeclined(_) => return format!("Anfrage von {} abgelehnt", key_agent(&self.item)),
-            Reply::Return(_) => return "Zurückgegeben".into(),
+            Reply::Keys(keys) => return messages::desktop_requests_approved_for_agent(key_agent(&self.item), list_names(keys)),
+            Reply::KeysDeclined(_) => return messages::desktop_requests_declined_agent(key_agent(&self.item)),
+            Reply::Return(_) => return messages::desktop_requests_returned().into(),
         };
-        format!("{what} · {who} arbeitet weiter")
+        messages::desktop_requests_working_on(what, who)
     }
 }
 
 /// "SPEECH_KEY", "SPEECH_KEY und SEARCH_KEY", "A, B und C" (the web's `listNames`).
 pub fn list_names(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} und {last}", rest.join(", ")),
-    }
+    crate::api::keys::list_names(names)
 }
 
-/// "10 Minuten", "2 Stunden", "1 Tag" (the web's `minutesText`).
+/// The largest exact unit for a whole number of minutes.
 pub fn minutes_text(minutes: u32) -> String {
     if minutes > 0 && minutes % 1440 == 0 {
-        let days = minutes / 1440;
-        format!("{days} {}", if days == 1 { "Tag" } else { "Tage" })
+        messages::desktop_requests_days(i64::from(minutes / 1440))
     } else if minutes > 0 && minutes % 60 == 0 {
-        let hours = minutes / 60;
-        format!("{hours} {}", if hours == 1 { "Stunde" } else { "Stunden" })
+        messages::desktop_requests_hours(i64::from(minutes / 60))
     } else {
-        format!("{minutes} {}", if minutes == 1 { "Minute" } else { "Minuten" })
+        messages::desktop_requests_minutes(i64::from(minutes))
     }
 }
 
@@ -567,18 +785,18 @@ fn key_agent(item: &InboxItem) -> String {
     match item.request.as_deref().and_then(Request::key_review) {
         Some((_, card)) if card.agent.kind == "agent" => format!("@{}", card.agent.handle),
         Some((_, card)) => card.person.name.clone(),
-        None => "den Agent".into(),
+        None => messages::desktop_requests_agent_recipient().into(),
     }
 }
 
 /// Where a key lives, in words: „praxis“, or someone's own keys.
 fn collection_words(part: &KeyPart) -> String {
-    if part.personal { format!("den eigenen von {}", part.owner.name) } else { format!("„{}“", part.bundle) }
+    if part.personal { messages::desktop_requests_personal_collection(&part.owner.name) } else { messages::common_quoted(&part.bundle) }
 }
 
 /// A collection's heading on the card: "Sammlung praxis", or "Robins eigene Schlüssel".
 pub fn collection_heading(part: &KeyPart) -> String {
-    if part.personal { format!("{}s eigene Schlüssel", part.owner.name) } else { format!("Sammlung {}", part.bundle) }
+    if part.personal { messages::desktop_requests_personal_keys(&part.owner.name) } else { messages::desktop_requests_collection(&part.bundle) }
 }
 
 /// Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“ und SPEECH_KEY aus …".
@@ -586,9 +804,9 @@ fn from_collections(parts: &[(&KeyPart, Vec<String>)]) -> String {
     parts
         .iter()
         .filter(|(_, keys)| !keys.is_empty())
-        .map(|(part, keys)| format!("{} aus {}", list_names(keys), collection_words(part)))
+        .map(|(part, keys)| messages::desktop_requests_keys_from(collection_words(part), list_names(keys)))
         .collect::<Vec<_>>()
-        .join(" und ")
+        .join(messages::desktop_requests_and_separator())
 }
 
 /// The value the server offered for a key of a collection: `collection/NAME` since keys are
@@ -625,7 +843,7 @@ pub fn key_groups<'a>(card: &'a KeyCard, offered_values: &[String]) -> Vec<KeyGr
     let rest: Vec<(String, String)> =
         offered_values.iter().filter(|v| !placed.contains(v)).map(|v| (v.clone(), v.clone())).collect();
     if !rest.is_empty() {
-        groups.push(KeyGroup { heading: "Weitere".into(), part: None, choices: rest });
+        groups.push(KeyGroup { heading: messages::desktop_requests_other().into(), part: None, choices: rest });
     }
     groups.retain(|g| !g.choices.is_empty());
     groups
@@ -637,20 +855,20 @@ pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     let all: Vec<String> = card.items.iter().flat_map(|part| part.keys.clone()).collect();
     let keys = if all.len() > 2 {
         match card.items.as_slice() {
-            [only] => format!("{} Schlüssel aus {}", all.len(), collection_words(only)),
-            _ => format!("{} Schlüssel", all.len()),
+            [only] => messages::desktop_requests_count_from(collection_words(only), all.len()),
+            _ => messages::desktop_requests_key_count(all.len()),
         }
     } else {
         from_collections(&card.items.iter().map(|part| (part, part.keys.clone())).collect::<Vec<_>>())
     };
     if card.agent.kind != "agent" {
         return if card.person.id == me {
-            format!("Du möchtest {keys} nutzen.")
+            messages::desktop_requests_you_want_keys(keys)
         } else {
-            format!("{} möchte {keys} nutzen.", card.person.name)
+            messages::desktop_requests_person_wants_keys(keys, &card.person.name)
         };
     }
-    format!("@{} möchte {keys} nutzen.", card.agent.handle)
+    messages::desktop_requests_agent_wants_keys(&card.agent.handle, keys)
 }
 
 pub fn key_machine_label(machine: Option<&str>, installation: bool) -> String {
@@ -725,21 +943,21 @@ pub fn key_timing(card: &KeyCard, ticked: &[String]) -> String {
         }
     }
     if later.is_empty() {
-        return format!("Gilt {time} ab deiner Freigabe.");
+        return messages::desktop_requests_applies_for(time);
     }
     if now.is_empty() && later.len() == 1 {
         let name = &later[0].0;
-        return format!("Gilt {time}, sobald auch {name} freigibt, denn es ist die Sammlung von {name}.");
+        return messages::desktop_requests_applies_owner(name, time);
     }
     let mut parts = Vec::new();
     if !now.is_empty() {
         let count: usize = now.iter().map(|part| chosen(part).len()).sum();
-        parts.push(format!("{} {} ab deiner Freigabe", named(&now), if count > 1 { "gelten" } else { "gilt" }));
+        parts.push(messages::desktop_requests_applies_on_approval(count as i64, named(&now)));
     }
     for (name, items) in &later {
-        parts.push(format!("{} erst, wenn auch {name} freigibt", named(items)));
+        parts.push(messages::desktop_requests_applies_after(named(items), name));
     }
-    format!("Je {time}: {}.", parts.join(", "))
+    messages::desktop_requests_applies_separately(parts.join(", "), time)
 }
 
 /// What the person decides on, in full (the web's `keyFacts`).
@@ -749,19 +967,18 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
         let removed = if vouched.removed.is_empty() {
             String::new()
         } else {
-            format!(" und {} herausgenommen", list_names(&vouched.removed))
+            messages::desktop_requests_removed_keys(list_names(&vouched.removed))
         };
-        facts.push(("Schon entschieden".to_string(), format!("{} hat zugestimmt{removed}.", card.person.name)));
+        facts.push((messages::desktop_requests_already_decided().to_string(), messages::desktop_requests_approved_by(&card.person.name, removed)));
     }
     for part in &card.items {
         let name = collection_heading(part);
         let purpose = if !part.purpose.is_empty() && !part.personal { format!(" · {}", part.purpose) } else { String::new() };
         facts.push((name, format!("{}{purpose}", list_names(&part.keys))));
     }
-    use crate::i18n::messages;
     facts.push((messages::key_extensions_machine().into(), key_machine_label(card.machine.as_deref(), card.installation)));
     if let Some(task) = card.task {
-        facts.push(("Aufgabe".into(), format!("Z-{task}")));
+        facts.push((messages::desktop_requests_task().into(), format!("Z-{task}")));
     }
     facts
 }
@@ -770,9 +987,9 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
 /// for a person "„Breit“ · Antwort ist bei mara".
 pub fn answered_task(task: &crate::api::Task, answer: &str) -> String {
     match task.creator.as_deref().filter(|c| !c.is_empty()) {
-        Some(who) if task.creator_kind.as_deref() == Some("agent") => format!("„{answer}“ · {who} arbeitet weiter"),
-        Some(who) => format!("„{answer}“ · Antwort ist bei {who}"),
-        None => format!("„{answer}“ · Beantwortet"),
+        Some(who) if task.creator_kind.as_deref() == Some("agent") => messages::desktop_requests_answer_agent(answer, who),
+        Some(who) => messages::desktop_requests_answer_person(answer, who),
+        None => messages::desktop_requests_answered(answer),
     }
 }
 
@@ -831,6 +1048,8 @@ pub enum Field {
     Decline,
     /// "Zurückgeben" on a hand-over the person took over: the reason it goes back with.
     Return,
+    /// "Geht nicht" on a takeover: the reason the agent reads (`verdict no`).
+    Cannot,
 }
 
 impl Field {
@@ -841,24 +1060,27 @@ impl Field {
             Field::Credential => "request-credential",
             Field::Decline => "request-decline",
             Field::Return => "request-return",
+            Field::Cannot => "request-cannot",
         }
     }
     pub fn caption(self) -> &'static str {
         match self {
-            Field::Reply => "Antworten",
-            Field::Change => "Ändern",
-            Field::Credential => "Zugangsdaten übergeben",
-            Field::Decline => "Mit Nachricht ablehnen",
-            Field::Return => "Zurückgeben",
+            Field::Reply => messages::desktop_requests_reply(),
+            Field::Change => messages::desktop_requests_change(),
+            Field::Credential => messages::desktop_requests_credentials_delivered(),
+            Field::Decline => messages::desktop_requests_decline_with_message(),
+            Field::Return => messages::desktop_requests_send_back(),
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            Field::Reply => "Eigene Antwort",
-            Field::Change => "Was soll sich ändern?",
-            Field::Credential => "Zugangsdaten",
-            Field::Decline => "Nachricht an den Agent",
-            Field::Return => "Grund für die Rückgabe",
+            Field::Reply => messages::desktop_requests_own_reply(),
+            Field::Change => messages::desktop_requests_what_to_change(),
+            Field::Credential => messages::desktop_requests_credentials(),
+            Field::Decline => messages::desktop_requests_message_to_agent(),
+            Field::Return => messages::desktop_requests_return_reason(),
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         }
     }
 }
@@ -867,7 +1089,7 @@ impl Field {
 /// the keys of a key request the person unticked.
 pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], may_grant: bool) -> (Vec<Choice>, Vec<Field>) {
     let seen = || {
-        let mut seen = Choice::new("Gesehen", Reply::Seen);
+        let mut seen = Choice::new(messages::desktop_requests_seen(), Reply::Seen);
         seen.side = Some(Side::Right);
         seen
     };
@@ -895,27 +1117,28 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             let label = if extension {
                 messages::key_extensions_extend_button().into()
             } else if values.len() == review.keys.len() {
-                if review.keys.len() == 1 { "Freigeben".to_string() } else { "Alle freigeben".to_string() }
+                if review.keys.len() == 1 { messages::desktop_requests_approve().to_string() } else { messages::desktop_requests_approve_all().to_string() }
             } else {
-                format!("{} von {} freigeben", values.len(), review.keys.len())
+                messages::desktop_requests_approve_count(values.len(), review.keys.len())
             };
             let mut yes = Choice::new(label, Reply::Keys(values));
             yes.side = Some(Side::Right);
             yes.arm = true;
             yes.hint_text = Some(match card.items.iter().find_map(|part| part.next.as_ref()) {
-                Some(next) => format!("danach {}", next.name),
+                Some(next) => messages::desktop_requests_next_approver(&next.name),
                 None if extension => messages::key_extensions_expiry_unchanged().into(),
                 None => minutes_text(card.minutes),
             });
             out.push(yes);
         }
-        let mut no = Choice::new("Ablehnen", Reply::KeysDeclined(None));
+        let mut no = Choice::new(messages::desktop_requests_decline(), Reply::KeysDeclined(None));
         no.side = Some(Side::Down);
         no.danger = true;
         out.push(no);
         return (out, vec![Field::Decline]);
     }
-    if request.took_over(me) && expired {
+    // A takeover past its deadline: the agent went on with its fallback.
+    if (request.took_over(me) || request.action.is_some()) && expired {
         return (vec![seen()], vec![]);
     }
     match request.form() {
@@ -926,21 +1149,23 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             }
             let mut out = Vec::new();
             if payload.is_some() {
-                let mut yes = Choice::new("Freigeben", Reply::Verdict("yes", None));
+                let mut yes = Choice::new(messages::desktop_requests_approve(), Reply::Verdict("yes", None));
                 yes.side = Some(Side::Right);
                 yes.arm = true;
                 out.push(yes);
             }
-            let mut no = Choice::new("Nein", Reply::Verdict("no", None));
+            let mut no = Choice::new(messages::desktop_requests_no(), Reply::Verdict("no", None));
             no.side = Some(Side::Down);
             no.danger = true;
             out.push(no);
             (out, if payload.is_some() { vec![Field::Change] } else { vec![] })
         }
+        // One click releases the agent either way: done, or can't with a reason.
         Form::Action => {
-            let mut done = Choice::new("Erledigt", Reply::Text("Erledigt".into()));
+            let mut done = Choice::new(crate::i18n::messages::inbox_takeover_done(), Reply::ActionDone);
             done.side = Some(Side::Right);
-            (vec![done], vec![])
+            done.recommended = true;
+            (vec![done], vec![Field::Cannot])
         }
         Form::Clarify => {
             let clarify = request.clarify.as_deref().unwrap_or_default();
@@ -956,7 +1181,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                     chosen.push(option.clone());
                     let mut choice = Choice::new(option, Reply::Selections(chosen));
                     choice.recommended = *option == current.recommended;
-                    choice.hint = choice.recommended.then_some("Empfohlen");
+                    choice.hint = choice.recommended.then_some(messages::desktop_requests_recommended());
                     choice.side = choice.recommended.then_some(Side::Right);
                     choice.step = !last;
                     choice
@@ -969,10 +1194,10 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if expired || request.decision.is_some() || !mine {
                 return (vec![seen()], vec![]);
             }
-            let mut once = Choice::new("Einmal erlauben", Reply::Decide("once"));
+            let mut once = Choice::new(messages::desktop_requests_allow_once(), Reply::Decide("once"));
             once.side = Some(Side::Right);
             once.arm = true;
-            let mut deny = Choice::new("Ablehnen", Reply::Decide("deny"));
+            let mut deny = Choice::new(messages::desktop_requests_decline(), Reply::Decide("deny"));
             deny.side = Some(Side::Down);
             deny.arm = true;
             deny.danger = true;
@@ -980,7 +1205,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             if let Some(handoff) = request.handoff.as_ref().filter(|handoff| {
                 may_grant && handoff.shared && handoff.form == "text"
             }) && let Some(capability) = handoff.capability.as_ref().filter(|tag| !tag.is_empty()) {
-                let mut always = Choice::new("Bis Mitternacht erlauben", Reply::Decide("always"));
+                let mut always = Choice::new(messages::desktop_requests_allow_until_midnight(), Reply::Decide("always"));
                 always.hint_text = Some(capability.clone());
                 always.arm = true;
                 options.push(always);
@@ -992,9 +1217,9 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                 let pending = request.prompt.as_ref().is_some_and(|p| !p.interactive)
                     && request.state == RequestState::Pending;
                 let mut only = if pending {
-                    Choice::new("Gesehen", Reply::Text("Gesehen".into()))
+                    Choice::new(messages::desktop_requests_seen(), Reply::Acknowledge)
                 } else {
-                    Choice::new("Gesehen", Reply::Seen)
+                    Choice::new(messages::desktop_requests_seen(), Reply::Seen)
                 };
                 only.side = Some(Side::Right);
                 return (vec![only], vec![]);
@@ -1017,9 +1242,9 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                     // Multiple choice is answered with selections; this version picks one
                     // (ticking several is an open difference, see the README).
                     let reply = if q.multiple { Reply::Selections(vec![option.clone()]) } else { Reply::Text(option.clone()) };
-                    let mut choice = Choice::new(option, reply);
+                    let mut choice = Choice::new(request.option_text(option, crate::i18n::lang()), reply);
                     choice.recommended = *option == q.recommended;
-                    choice.hint = choice.recommended.then_some("Empfohlen");
+                    choice.hint = choice.recommended.then_some(messages::desktop_requests_recommended());
                     choice.side = choice.recommended.then_some(Side::Right);
                     choice
                 })
@@ -1041,6 +1266,14 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
 /// read offers none.
 pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String], may_grant: bool) -> (Vec<Choice>, Vec<Field>) {
     match &item.request {
+        // A card waits only if the person can do something on it the server accepts. One that
+        // does not (the server's role) has one action, "Gesehen": its row is cleared, nothing is
+        // sent to the request, by its button or by "Alle abhaken". As the web's `asRecord`.
+        Some(_) if item.is_record() => {
+            let mut seen = Choice::new(messages::desktop_requests_seen(), Reply::Seen);
+            seen.side = Some(Side::Right);
+            (vec![seen], vec![])
+        }
         Some(request) => choices(request, me, picked, off, may_grant),
         // Not read yet (a failed or still missing lookup): the next refresh tries again, and
         // nothing on the card lets a person clear a question that may still be waiting.
@@ -1050,8 +1283,20 @@ pub fn item_choices(item: &InboxItem, me: &str, picked: &[String], off: &[String
 
 /// The harvest a draft belongs to: the source it was taken from, as the web's `batch`. Only
 /// records are grouped by it; a harvested draft that names a person is a card like any other.
-pub fn harvest(item: &InboxItem) -> Option<&str> {
-    (item.kind == InboxKind::Draft).then_some(item.task.as_ref()?.source_id.as_deref()?)
+///
+/// Drafts without a source that an agent made for the person (not an agent's own note, whose
+/// assignee is an agent) are one line by their agent, `drafts:<handle>`: the server keeps a
+/// person's own agents' drafts out of the pile (`ownAgentDraft` in `inbox-cards.ts`).
+pub fn harvest(item: &InboxItem) -> Option<String> {
+    if item.kind != InboxKind::Draft {
+        return None;
+    }
+    let task = item.task.as_ref()?;
+    if let Some(source) = &task.source_id {
+        return Some(source.clone());
+    }
+    let from = item.from.as_deref()?;
+    (task.assignee_kind.as_deref() != Some("agent")).then(|| format!("drafts:{from}"))
 }
 
 /// The deadline or due date a card is ordered by (ISO date or time), as the web's cards set
@@ -1078,11 +1323,22 @@ pub fn from_agent(item: &InboxItem, data: &Snapshot) -> bool {
     data.actor(None, item.from.as_deref()).map_or(item.from_kind.as_deref() == Some("agent"), |a| a.agent())
 }
 
-/// The one order of the pile, as the web's `inbox/order.ts`: people before agents; then the
-/// earlier deadline; then arrival; then key. The pile holds blockers only, so no kind is special.
+/// Whether an agent is stopped on this card until the person acts (the web's `waiting`, the
+/// server's `cardOrder`): a request card the server says waits for this person (its `role`,
+/// `requestRole` in `packages/core/src/inbox-cards.ts`). Never decided here a second time.
+pub fn waiting(item: &InboxItem) -> bool {
+    item.request.is_some() && !item.is_record()
+}
+
+/// The one order of the pile, as the web's `inbox/order.ts`: first what an agent waits on, by
+/// deadline; then people before agents; then the earlier deadline; then arrival; then key.
 pub fn compare(a: &InboxItem, b: &InboxItem, data: &Snapshot) -> std::cmp::Ordering {
-    from_agent(a, data)
-        .cmp(&from_agent(b, data))
+    // A draft (one or a bundle) is a proposal: after everything an agent is blocked on.
+    let proposal = |item: &InboxItem| item.kind == InboxKind::Draft || item.is_burst();
+    waiting(b)
+        .cmp(&waiting(a))
+        .then_with(|| from_agent(a, data).cmp(&from_agent(b, data)))
+        .then_with(|| proposal(a).cmp(&proposal(b)))
         .then_with(|| match (due(a), due(b)) {
             (Some(x), Some(y)) => x.cmp(&y),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -1127,11 +1383,11 @@ pub fn sender(item: &InboxItem, data: &Snapshot) -> Sender {
         Some(owner) => {
             let name = data
                 .actor(Some(owner), None)
-                .map_or_else(|| "jemand anderem".to_string(), |o| o.name.clone());
+                .map_or_else(|| messages::desktop_requests_someone_else().to_string(), |o| o.name.clone());
             Sender::TheirAgent(handle, name)
         }
         None if item.kind == InboxKind::Request => Sender::MyAgent(handle),
-        None => Sender::TheirAgent(handle, "jemand anderem".into()),
+        None => Sender::TheirAgent(handle, messages::desktop_requests_someone_else().into()),
     }
 }
 
@@ -1142,8 +1398,8 @@ impl Sender {
     /// "Dein Agent", "Agent von Mara Feld", "" for people.
     pub fn relation(&self) -> Option<String> {
         match self {
-            Sender::MyAgent(_) => Some("Dein Agent".into()),
-            Sender::TheirAgent(_, owner) => Some(format!("Agent von {owner}")),
+            Sender::MyAgent(_) => Some(messages::desktop_requests_your_agent().into()),
+            Sender::TheirAgent(_, owner) => Some(messages::desktop_requests_agent_of(owner)),
             Sender::Person(_) | Sender::System => None,
         }
     }
@@ -1155,30 +1411,150 @@ impl Sender {
     }
 }
 
+/// How a request that no longer waits ended, for a link that opens it: done, can't, answered,
+/// expired with what the agent did instead, withdrawn, or closed with its task.
+pub fn settled_status(request: &Request) -> Option<String> {
+    use crate::i18n::messages as m;
+    let agent = request.from.clone().unwrap_or_default();
+    let at = request
+        .answered_at
+        .as_deref()
+        .or(request.fallback_at.as_deref())
+        .unwrap_or(&request.deadline);
+    let at = chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| at.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+        .unwrap_or_else(|_| at.to_string());
+    if let Some(withdrawal) = &request.question.withdrawal {
+        return Some(m::inbox_settled_withdrawn(&withdrawal.by, &withdrawal.reason));
+    }
+    if request.closed_at.is_some() {
+        return Some(m::inbox_settled_closed().into());
+    }
+    if request.action.is_some() && request.answered_at.is_some() {
+        return Some(if request.verdict.as_deref() == Some("no") {
+            m::inbox_settled_cannot(&at, request.answer.as_deref().unwrap_or_default())
+        } else {
+            m::inbox_settled_done(&agent, &at)
+        });
+    }
+    // Who answered (or denied), when and through which door, as the web's settled card.
+    if request.answered_at.is_some() || request.state == RequestState::Answered {
+        return settled_line(request).or_else(|| Some(m::inbox_settled_answered(&at)));
+    }
+    if request.state == RequestState::Fallback {
+        return Some(m::inbox_settled_expired(&agent, &at, request.fallback_text()));
+    }
+    // Open, but it asks someone else: this reader only reads it.
+    (request.state == RequestState::Pending).then(|| m::inbox_link_read_only().into())
+}
+
+/// What an answered request said, under its status on a link: the verdict, then the answer or
+/// the options picked, as the web's settled card lists them. A takeover's status says what was
+/// done; who answered, when and where follows, as for every answer.
+pub fn settled_lines(request: &Request) -> Vec<String> {
+    use crate::i18n::messages as m;
+    if request.action.is_some() {
+        return request.answered_at.as_ref().and_then(|_| settled_line(request)).into_iter().collect();
+    }
+    let mut lines: Vec<String> = request.verdict.as_deref().map(m::inbox_settled_verdict).into_iter().collect();
+    let picked = request.selections.as_deref().unwrap_or_default();
+    match request.clarify.as_deref().filter(|c| !c.is_empty()) {
+        Some(clarify) => lines.extend(clarify.iter().zip(picked).map(|(c, p)| format!("{} · {p}", c.question))),
+        None if request.question.multiple && !picked.is_empty() => lines.push(picked.join(" · ")),
+        None => lines.extend(request.answer.as_deref().filter(|a| !a.is_empty()).map(m::inbox_settled_reply)),
+    }
+    lines
+}
+
 /// The text of a system notification for a new blocker: the question itself, not the kind.
-pub fn notification(item: &InboxItem) -> (String, String) {
+pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, String) {
     if let Some(request) = &item.request {
         let title = match request.form() {
-            Form::Approval => "Freigabe erforderlich",
-            Form::Action => "Kurz übernehmen",
-            Form::Clarify => "Auftrag klären",
-            Form::Handoff => "Übergabe prüfen",
-            Form::Prompt => "Sitzung wartet auf dich",
-            Form::Ask => "Frage an dich",
+            Form::Approval => messages::desktop_requests_needs_approval_in(language),
+            Form::Action => messages::desktop_requests_step_in_in(language),
+            Form::Clarify => messages::desktop_requests_clarify_task_in(language),
+            Form::Handoff => messages::desktop_requests_review_handoff_in(language),
+            Form::Prompt => messages::desktop_requests_session_waiting_for_you_in(language),
+            Form::Ask => messages::desktop_requests_question_for_you_in(language),
         };
-        let body = if request.question.question.trim().is_empty() {
-            facts(request).first().map(|(_, v)| v.clone()).unwrap_or_default()
+        let question = request.question_text(language);
+        let body = if question.trim().is_empty() {
+            request.approval.as_ref().and_then(|approval| approval.payload.as_ref())
+                .map(|payload| action_name(&payload.kind, language).to_owned()).unwrap_or_default()
         } else {
-            request.question.question.clone()
+            question.into_owned()
         };
-        return (format!("{title} · {}", request.who()), body);
+        return (messages::desktop_requests_notification_title_in(language, title, request.who_in(language)), body);
     }
-    let title = item.task.as_ref().map_or("Neuer Eintrag", |t| t.title.as_str());
-    ("Neu in deiner Inbox".into(), title.into())
+    let title = item.task.as_ref().map_or(messages::desktop_requests_new_item_in(language), |t| t.title.as_str());
+    (messages::desktop_requests_new_in_inbox_in(language).into(), title.into())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_request_copy_preserves_untranslated_protocol_values() {
+        let option = messages::server_inbox_recovery_take_over_self_in(Lang::De);
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "recoveryRunId": "run-1",
+            "question": {
+                "question": "Server question",
+                "options": [option],
+                "generatedCopy": { "answer": "handoffDenied" }
+            },
+            "answer": "Server answer"
+        })).unwrap();
+        assert_eq!(request.question_text(Lang::En), messages::server_inbox_recovery_question_in(Lang::En));
+        assert_eq!(request.option_text(option, Lang::En), messages::server_inbox_recovery_take_over_self_in(Lang::En));
+        assert_eq!(request.answer_text_in(Lang::De), Some(messages::server_inbox_handoff_denied_in(Lang::De)));
+        assert_eq!(request.question.options, [option]);
+        assert_eq!(request.answer.as_deref(), Some("Server answer"));
+        let (choices, _) = choices(&request, "reader", &[], &[], false);
+        assert!(matches!(&choices[0].reply, Reply::Text(text) if text == option));
+    }
+
+    #[test]
+    fn ssh_approval_is_worded_for_the_reader() {
+        let stored = messages::server_inbox_ssh_fingerprint_check_in(Lang::De);
+        let page: RequestPage = serde_json::from_value(serde_json::json!({ "requests": [{
+            "question": { "question": "Schlüssel: SSH @robin", "activity": stored, "fallback": "Keine Freigabe." },
+            "approval": { "resource": "ssh", "payload": { "kind": "other", "target": "Schlüssel: SSH @robin", "values": [
+                { "name": "fingerprint", "value": "SHA256:abc" },
+                { "name": "person", "value": "robin" },
+                { "name": "pruefung", "value": stored }
+            ] } }
+        }] })).unwrap();
+        // Read while the reader's language was still another: the wording follows the reader
+        // when it is drawn and when its notification is composed, never the decoding.
+        let request = page.readable().remove(0);
+        let item = InboxItem { request: Some(Box::new(request.clone())), ..Default::default() };
+        for (language, target) in [(Lang::En, "Key: SSH @robin"), (Lang::De, "Schlüssel: SSH @robin")] {
+            assert_eq!(request.question_text(language), target);
+            assert_eq!(request.target_text("Schlüssel: SSH @robin", language), target);
+            assert_eq!(notification(&item, language).1, target);
+        }
+        // The Inbox headline and the opened card's details read the same accessors.
+        assert_eq!(crate::views::inbox_cards::title(&item), messages::server_inbox_key_approval_target("SSH @robin"));
+        assert_eq!(request.activity_text(), messages::server_inbox_ssh_fingerprint_check());
+        assert_eq!(request.fallback_text(), messages::server_inbox_key_approval_fallback());
+        let check = (messages::server_inbox_ssh_check_name().to_string(), messages::server_inbox_ssh_fingerprint_check().to_string());
+        assert_eq!(facts(&request)[3], check);
+        assert_eq!(request.question.question, "Schlüssel: SSH @robin", "the stored request keeps its text");
+    }
+
+    #[test]
+    fn notification_uses_the_recipient_language_and_preserves_the_question() {
+        use crate::i18n::Lang;
+        let item = InboxItem {
+            request: Some(Box::new(serde_json::from_value(serde_json::json!({
+                "question": { "question": "Welche Option?" }
+            })).unwrap())),
+            ..Default::default()
+        };
+        assert_eq!(notification(&item, Lang::En), ("Question for you · An agent".into(), "Welche Option?".into()));
+        assert_eq!(notification(&item, Lang::De), ("Frage an dich · Ein Agent".into(), "Welche Option?".into()));
+    }
+
     #[test]
     fn a_partial_approval_payload_offers_no_yes() {
         let request: Request = serde_json::from_value(serde_json::json!({
@@ -1198,7 +1574,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let yes = |request: &Request| choices(request, "me", &[], &[], true).0.iter().any(|c| c.label == "Freigeben");
+        let yes = |request: &Request| choices(request, "me", &[], &[], true).0.iter().any(|c| c.label == messages::desktop_requests_approve());
         assert!(yes(&approval(serde_json::json!([{ "name": "Betrag", "value": 12 }, { "name": "An", "value": "a@b.example" }]))));
         for broken in [
             serde_json::json!([{ "name": "Betrag", "value": 12 }, { "value": "a@b.example" }]),
@@ -1296,6 +1672,128 @@ mod tests {
 
 
     #[test]
+    fn a_denied_hand_over_says_it_was_denied_not_answered() {
+        use crate::i18n::Lang;
+        let base = json!({ "id": "h1", "state": "answered", "answeredBy": "mara", "answeredAt": "2026-12-09T13:03:00Z",
+            "question": { "question": "Export übernehmen?" }, "handoff": { "capability": "export" } });
+        let mut denied = base.clone();
+        denied["decision"] = json!("denied");
+        let line = settled_line_in(&request(denied), Lang::De).unwrap();
+        assert!(line.starts_with("Abgelehnt von @mara"), "{line}");
+        let line = settled_line_in(&request(base), Lang::De).unwrap();
+        assert!(line.starts_with("Beantwortet von @mara"), "{line}");
+    }
+
+    #[test]
+    fn a_takeover_declined_in_slack_says_who_and_where() {
+        let declined = request(json!({ "id": "t1", "state": "answered", "verdict": "no", "answer": "Kein Zugang",
+            "answeredBy": "mara", "answeredVia": "slack", "answeredAt": "2026-12-09T13:03:00Z",
+            "question": { "question": "DNS setzen" }, "action": { "where": "DNS" } }));
+        assert!(settled_status(&declined).unwrap().contains("Kein Zugang"));
+        let lines = settled_lines(&declined).join("\n");
+        assert!(lines.contains("@mara") && lines.contains("Slack"), "{lines}");
+    }
+
+    #[test]
+    fn what_an_agent_waits_on_comes_first_by_deadline_and_a_terminal_prompt_does_not() {
+        let data = data();
+        let ask = |id: &str, deadline: &str, extra: serde_json::Value| {
+            let mut card = item(id, InboxKind::Request, "bot", None);
+            card.task = None;
+            let mut value = json!({
+                "id": id, "deadline": deadline, "from": "bot", "ownerId": "me",
+                "question": {"question": "Welche?", "options": ["A", "B"], "recommended": "A"}
+            });
+            for (key, v) in extra.as_object().unwrap() {
+                value[key] = v.clone();
+            }
+            card.request = Some(Box::new(request(value)));
+            card
+        };
+        let noted = |mut card: InboxItem| {
+            card.role = crate::api::Role::Record;
+            card
+        };
+        let mut digest = item("digest", InboxKind::Assigned, "mara", Some("me"));
+        digest.created_at = Some("2026-12-01T00:00:00Z".into());
+        let mut cards = vec![
+            digest,
+            ask("keys-late", "2026-12-04T00:00:00Z", json!({"approval": {"review": {"batch": "b", "stage": "person", "keys": ["praxis/DATABASE_URL"]}}})),
+            // Waits for nobody: the server says so (`role`), the order reads it.
+            noted(ask("prompt", "2026-12-02T00:00:00Z", json!({"prompt": {"harness": "claude", "interactive": false}}))),
+            // A harness stopped on a question it can take an answer to here: it waits too.
+            ask("session", "2026-12-02T12:00:00Z", json!({"prompt": {"harness": "claude", "interactive": true}})),
+            ask("keys-soon", "2026-12-03T00:00:00Z", json!({})),
+            noted(ask("expired", "2026-12-01T00:00:00Z", json!({"state": "fallback"}))),
+        ];
+        cards.sort_by(|a, b| compare(a, b, &data));
+        let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["session", "keys-soon", "keys-late", "digest", "expired", "prompt"]);
+    }
+
+    #[test]
+    fn a_request_card_that_does_not_wait_offers_only_gesehen() {
+        // An expired recovery of a lost run under Notiert: its answers are refused by the server.
+        let mut card = item("recovery", InboxKind::Request, "bot", None);
+        card.task = None;
+        card.request = Some(Box::new(request(json!({
+            "id": "recovery", "deadline": "2026-12-01T00:00:00Z", "from": "bot", "ownerId": "me",
+            "recoveryRunId": "run-1", "state": "fallback",
+            "question": {"question": "Lauf verloren", "options": ["Selbst übernehmen", "Abbrechen"], "recommended": "Selbst übernehmen"}
+        }))));
+        card.role = crate::api::Role::Record;
+        let (options, fields) = item_choices(&card, "me", &[], &[], true);
+        assert!(matches!(options.as_slice(), [Choice { reply: Reply::Seen, .. }]), "{options:?}");
+        assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn a_released_key_request_names_only_keys_that_became_grants() {
+        use crate::i18n::Lang;
+        // Jonas released both; LEA_KEY is Lea's collection and went on to Lea.
+        let row = request(json!({
+            "id": "r5", "state": "answered",
+            "keyOutcome": {"released": ["team/SPEECH_KEY"], "waiting": [{"handle": "lea", "keys": ["leas/LEA_KEY"]}]}
+        }));
+        assert_eq!(
+            settled_line_in(&row, Lang::En).unwrap(),
+            "Keys · team/SPEECH_KEY · Waiting for @lea · leas/LEA_KEY"
+        );
+        // The collection changed before the yes: the server refused, so nothing reads as released.
+        let refused = request(json!({
+            "id": "r6", "state": "answered", "answeredAt": "2026-12-09 13:03:00+00",
+            "keyOutcome": {"released": [], "waiting": []}
+        }));
+        assert!(!settled_line_in(&refused, Lang::En).unwrap().contains("Keys"));
+    }
+
+    #[test]
+    fn a_settled_request_says_who_answered_when_and_through_which_door() {
+        use crate::i18n::Lang;
+        let answered = request(json!({
+            "id": "r1", "state": "answered", "answeredBy": "mara", "answeredVia": "desktop",
+            "answeredAt": "2026-12-09 13:03:00+00",
+            "keyOutcome": {"released": ["praxis/MAIL_TOKEN"], "waiting": []}
+        }));
+        let de = settled_line_in(&answered, Lang::De).unwrap();
+        assert!(de.starts_with("Schlüssel · praxis/MAIL_TOKEN · Beantwortet von @mara · 09.12.26, "), "{de}");
+        assert!(de.ends_with(" · in der Desktop-App"), "{de}");
+        let en = settled_line_in(&answered, Lang::En).unwrap();
+        assert!(en.starts_with("Keys · praxis/MAIL_TOKEN · Answered by @mara · 09/12/2026, "), "{en}");
+        assert!(en.ends_with(" · in the desktop app"), "{en}");
+        // An older answer from the desktop app reads as a plain API call.
+        let api = request(json!({ "id": "r3", "state": "answered", "answeredVia": "api", "answeredAt": "2026-12-09 13:03:00+00" }));
+        assert!(settled_line_in(&api, Lang::En).unwrap().ends_with(" · via the API"));
+        let missed = request(json!({
+            "id": "r4", "state": "fallback", "deadline": "2026-12-09 13:03:00+00",
+            "question": {"question": "Welche?", "fallback": "Ich nehme CSV."}
+        }));
+        let line = settled_line_in(&missed, Lang::De).unwrap();
+        assert!(line.starts_with("Ohne Antwort bis 09.12.26, ") && line.ends_with(" · Ich nehme CSV."), "{line}");
+        assert_eq!(settled_line(&request(json!({ "id": "r2" }))), None);
+    }
+
+    #[test]
     fn people_come_before_agents_then_deadline_then_age() {
         let data = data();
         let mut cards = vec![
@@ -1314,7 +1812,8 @@ mod tests {
         cards.push(asked);
         cards.sort_by(|a, b| compare(a, b, &data));
         let order: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(order, ["person", "question", "agent-old", "their-agent"]);
+        // The open question is one an agent waits on: it comes first.
+        assert_eq!(order, ["question", "person", "agent-old", "their-agent"]);
     }
 
     #[test]
