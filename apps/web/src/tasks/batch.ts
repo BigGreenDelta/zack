@@ -1,23 +1,25 @@
 import type { ChainStep } from "./actions";
 
-/** A refusal translated by the drop target before any operation was sent. */
 export class BatchRefusal extends Error {}
+export type TaskJob = { num: number; step: () => ChainStep | null };
 
-/** Keep receipts even when a later operation or another member fails. */
 export async function applyBatch(
-  jobs: readonly (() => ChainStep[])[],
+  jobs: readonly TaskJob[],
   send: (op: ChainStep) => Promise<{ events: string[] }>,
 ) {
   const events: string[] = [];
-  const failures: unknown[] = [];
-  let changed = 0;
-  for (const job of jobs) {
+  const changed: number[] = [];
+  const failures: { num: number; error: unknown }[] = [];
+  for (const { num, step } of jobs) {
     try {
-      const steps = job();
-      for (const step of steps) events.push(...(await send(step)).events);
-      if (steps.length) changed++;
+      const op = step();
+      const receipt = op && (await send(op));
+      if (receipt?.events.length) {
+        changed.push(num);
+        events.push(...receipt.events);
+      }
     } catch (error) {
-      failures.push(error);
+      failures.push({ num, error });
     }
   }
   return { changed, failures, events };

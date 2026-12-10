@@ -121,9 +121,7 @@ function TrashRow({ task }: { task: TaskCard }) {
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
   // Errors are shown as a toast by the action runner.
   const restore = (status: "backlog" | "todo") =>
-    multi?.ids.has(task.num) && multi.selected.length > 1
-      ? void multi.restore(status)
-      : void actions.restore(task, "", status).catch(() => undefined);
+    void actions.restore(task, "", status).catch(() => undefined);
   const buttons = (
     <>
       <Button

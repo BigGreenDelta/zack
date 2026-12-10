@@ -18,7 +18,7 @@ import {
   type TaskCard,
 } from "../tasks/model";
 import { TaskList, type TaskSection } from "../tasks/TaskList";
-import { useDropByKey } from "../tasks/task-drag";
+import { type BatchDrop, useDropByKey } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
 import { IconPlus } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
@@ -99,29 +99,35 @@ export function ProjectTasks({
     placeholderData: project.tier === "produkt" ? keepPreviousData : undefined,
   });
   const loading = isPending || isPlaceholderData;
-  const moveSide = (task: TaskCard, side: Side) => {
+  const moveSide = (task: TaskCard, side: Side, batch?: BatchDrop) => {
     if (pendingRef.current) return;
     const move = { task, side };
     pendingRef.current = move;
     setPending(move);
-    return actions
-      .run({
-        task,
-        name: "task.update",
-        input: { id: task.num, side },
-        undoLabel: t(
-          side === "sales"
-            ? "projectTaskSide.movedSales"
-            : "projectTaskSide.movedProduct",
-        ),
-        inline: true,
-      })
-      .then(() => {
+    const write = batch
+      ? batch()
+      : actions
+          .run({
+            task,
+            name: "task.update",
+            input: { id: task.num, side },
+            undoLabel: t(
+              side === "sales"
+                ? "projectTaskSide.movedSales"
+                : "projectTaskSide.movedProduct",
+            ),
+            inline: true,
+          })
+          .then(() => [task.num]);
+    return write
+      .then((changed) => {
         const queryKey = opKey("task.list");
         // Keep the committed side in cached rows if the refresh fails.
         client.setQueriesData<TaskCard[]>({ queryKey }, (rows) =>
-          rows?.some((row) => row.num === task.num && row.side !== side)
-            ? rows.map((row) => (row.num === task.num ? { ...row, side } : row))
+          rows?.some((row) => changed.includes(row.num) && row.side !== side)
+            ? rows.map((row) =>
+                changed.includes(row.num) ? { ...row, side } : row,
+              )
             : undefined,
         );
         return client.invalidateQueries({ queryKey }, { cancelRefetch: false });
@@ -209,7 +215,11 @@ function ProductTaskSides({
   filtered: boolean;
   loading: boolean;
   pending?: SideMove;
-  moveSide: (task: TaskCard, side: Side) => Promise<void> | undefined;
+  moveSide: (
+    task: TaskCard,
+    side: Side,
+    batch?: BatchDrop,
+  ) => Promise<void> | undefined;
 }) {
   const t = useT();
   const me = useMe();
@@ -239,10 +249,15 @@ function ProductTaskSides({
     task.status !== "trash" &&
     task.project !== null &&
     bySlug.get(task.project)?.project.tier === "produkt";
-  const move = (num: number, side: Side, focusRow = false) => {
+  const move = (
+    num: number,
+    side: Side,
+    focusRow = false,
+    batch?: BatchDrop,
+  ) => {
     const task = tasks.find((task) => task.num === num);
     if (!task || !editable(task) || (task.side ?? "produkt") === side) return;
-    const saving = moveSide(task, side);
+    const saving = moveSide(task, side, batch);
     if (!saving) return;
     setActive(side);
     setSelection(focusRow ? { side, num } : undefined);
@@ -260,12 +275,16 @@ function ProductTaskSides({
   const moveByKey = (task: TaskCard, side: Side, members?: TaskCard[]) =>
     dropByKey(
       task,
-      { kind: "side", side },
-      (held, op) =>
-        op.op === "side" ? move(held.num, op.side, true) : undefined,
+      { kind: "side", side, newestFirst },
+      (held, op, write) =>
+        op.op === "side" ? move(held.num, op.side, true, write) : undefined,
       members,
     );
-  const drag = useTaskSideDrag(move, (task) => editable(task) && !pending);
+  const drag = useTaskSideDrag(
+    (num, side, write) => move(num, side, false, write),
+    (task) => editable(task) && !pending,
+    newestFirst,
+  );
   const moving = tasks.find((task) => task.num === drag.preview?.num);
   const placeholder =
     moving && (moving.side ?? "produkt") !== drag.preview?.target
@@ -377,6 +396,7 @@ function ProductTaskSides({
                     event.shiftKey) &&
                   (event.target as Element).closest("a[href]")
                 ) {
+                  if (event.button === 0) setActive(side);
                   event.preventDefault();
                   return;
                 }

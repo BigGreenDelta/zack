@@ -7,7 +7,7 @@ struct Payload(u32);
 const PREVIEW_WIDTH: f32 = 300.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Target {
+pub(crate) enum Target {
     Today,
     Backlog,
     Pinboard,
@@ -287,43 +287,41 @@ pub(super) fn target(element: El, state: &State, target: Target) -> El {
         })
 }
 
+fn group_job(task: &Task, decision: Verdict, target: &Target, today: &str) -> Result<Option<Edit>, String> {
+    let edit = match (decision, target) {
+        (Verdict::Refuse(reason), _) => return Err(reason),
+        (Verdict::Plan, _) => Edit::Plan(task.clone(), Some(today.into())),
+        (Verdict::Assign(handle), _) => Edit::Assign(task.clone(), handle),
+        (Verdict::Release, _) => Edit::Release(task.clone()),
+        (Verdict::Status(Status::Done), _) if task.status == Status::Review => Edit::Approve(task.clone()),
+        (Verdict::Status(status), _) => Edit::Status(task.clone(), status, None),
+        (Verdict::Project, Target::Project(slug)) => Edit::Update(task.clone(), crate::api::Field::Project(Some(slug.clone()))),
+        (Verdict::Side, Target::Side(side)) => Edit::Update(task.clone(), crate::api::Field::Side(side)),
+        _ => return Ok(None),
+    };
+    Ok(Some(edit))
+}
+
+pub(crate) fn drop_selection(state: &mut State, num: u32, target: &Target, tx: &mut Tx) -> bool {
+    if state.lists.selection.ids.len() < 2 || !state.lists.selection.ids.contains(&num) {
+        return false;
+    }
+    let Some(data) = &state.model.data else { return true };
+    let today = today_date().to_string();
+    let mut rows = state.selected_targets(num);
+    if rows.iter().any(|task| !liftable(state, task)) { return true; }
+    if matches!(target, Target::Status(Status::Done)) { rows.reverse(); }
+    let jobs = rows.iter().map(|task| {
+        (task.num, group_job(task, decision(state, task, data, target, &today), target, &today))
+    }).collect();
+    state.submit(Edit::Selection(jobs), crate::Submitted::None, tx);
+    true
+}
+
 fn land(state: &mut State, payload: Payload, target: &Target, tx: &mut Tx) {
+    if drop_selection(state, payload.0, target, tx) { return; }
     let Some((data, task)) = lookup(state, payload) else { return };
     let today = today_date().to_string();
-    if state.lists.selection.ids.len() > 1 && state.lists.selection.ids.contains(&task.num) {
-        let jobs = state.selection_rows()
-            .into_iter()
-            .filter(|t| state.lists.selection.ids.contains(&t.num))
-            .filter_map(|task| {
-                let edit = match decision(state, task, data, target, &today) {
-                    Verdict::Inert => return None,
-                    Verdict::Refuse(reason) => return Some(Err(reason)),
-                    Verdict::Plan => Edit::Plan(task.clone(), Some(today.clone())),
-                    Verdict::Assign(handle) => Edit::Assign(task.clone(), handle),
-                    Verdict::Release => Edit::Release(task.clone()),
-                    Verdict::Status(Status::Done) if task.status == Status::Review => {
-                        Edit::Approve(task.clone())
-                    }
-                    Verdict::Status(status) => Edit::Status(task.clone(), status, None),
-                    Verdict::Project => {
-                        let Target::Project(slug) = target else {
-                            return None;
-                        };
-                        Edit::Update(task.clone(), crate::api::Field::Project(Some(slug.clone())))
-                    }
-                    Verdict::Side => {
-                        let Target::Side(side) = target else {
-                            return None;
-                        };
-                        Edit::Update(task.clone(), crate::api::Field::Side(side))
-                    }
-                };
-                Some(Ok(edit))
-            })
-            .collect();
-        state.submit(Edit::Selection(jobs), crate::Submitted::None, tx);
-        return;
-    }
     let task = task.clone();
     let mut submitted = crate::Submitted::None;
     let edit = match decision(state, &task, data, target, &today) {
@@ -464,6 +462,39 @@ mod tests {
             );
         }
         assert!(state.last_undo().is_none());
+    }
+
+    #[test]
+    fn three_rows_keep_source_order_on_the_board_and_the_project_side() {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        let project = mock.data.projects.iter().find(|p| p.tier.as_deref() == Some("produkt")).unwrap().clone();
+        for row in mock.data.tasks.iter_mut().take(3) {
+            row.project_id = Some(project.id.clone());
+            row.project = Some(project.slug.clone());
+            row.side = Some("produkt".into());
+            row.status = Status::Todo;
+        }
+        let ids = mock.data.tasks.iter().take(3).map(|t| t.num).collect();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        state.model.show_project(&project.slug);
+        state.projects.side = Some("produkt");
+        state.lists.selection.ids = ids;
+        let source: Vec<_> = state.selection_order().into_iter().filter(|n| state.lists.selection.ids.contains(n)).collect();
+        assert_eq!(source.len(), 3);
+        let mut tx = Tx::default();
+        land(&mut state, Payload(source[1]), &Target::Side("sales"), &mut tx);
+        state.projects.side = Some("sales");
+        assert_eq!(state.selection_order().into_iter().filter(|n| source.contains(n)).collect::<Vec<_>>(), source);
+        state.model.screen = Screen::Alle;
+        state.model.board = true;
+        state.lists.selection.ids = source.iter().copied().collect();
+        land(&mut state, Payload(source[1]), &Target::Status(Status::Done), &mut tx);
+        // The mock appends completed tasks; the server returns the latest first.
+        let newest: Vec<_> = state.model.data.as_ref().unwrap().done.iter().rev()
+            .filter(|t| source.contains(&t.num)).map(|t| t.num).collect();
+        assert_eq!(newest, source);
     }
 
     #[test]

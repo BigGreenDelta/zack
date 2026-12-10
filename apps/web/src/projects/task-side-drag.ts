@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { Side } from "../tasks/model";
 import {
+  type BatchDrop,
   type DragTask,
   type RunDrop,
   useDraggingTask,
@@ -16,8 +17,12 @@ function useSideTarget<E extends HTMLElement>(
   side: Side,
   run: RunDrop,
   accepts: (task: DragTask) => boolean,
+  newestFirst: boolean,
 ) {
-  const drop = useTaskDrop<E>({ kind: "side", side }, { run, accepts });
+  const drop = useTaskDrop<E>(
+    { kind: "side", side, newestFirst },
+    { run, accepts },
+  );
   const element = useRef<E | null>(null);
   const { ref } = drop;
   const bind = useCallback(
@@ -36,17 +41,33 @@ function useSideTarget<E extends HTMLElement>(
  * other side, that side shows a gap where it lands; rows glide into place.
  */
 export function useTaskSideDrag(
-  move: (num: number, side: Side) => unknown,
+  move: (num: number, side: Side, write?: BatchDrop) => unknown,
   accepts: (task: DragTask) => boolean,
+  newestFirst: boolean,
 ) {
   const scope = useRef<HTMLDivElement>(null);
   // The save promise, so the task stays down until it has settled.
-  const run: RunDrop = (task, op) =>
-    op.op === "side" ? move(task.num, op.side) : undefined;
-  const sales = useSideTarget<HTMLElement>("sales", run, accepts);
-  const product = useSideTarget<HTMLElement>("produkt", run, accepts);
-  const salesTab = useSideTarget<HTMLButtonElement>("sales", run, accepts);
-  const productTab = useSideTarget<HTMLButtonElement>("produkt", run, accepts);
+  const run: RunDrop = (task, op, write) =>
+    op.op === "side" ? move(task.num, op.side, write) : undefined;
+  const sales = useSideTarget<HTMLElement>("sales", run, accepts, newestFirst);
+  const product = useSideTarget<HTMLElement>(
+    "produkt",
+    run,
+    accepts,
+    newestFirst,
+  );
+  const salesTab = useSideTarget<HTMLButtonElement>(
+    "sales",
+    run,
+    accepts,
+    newestFirst,
+  );
+  const productTab = useSideTarget<HTMLButtonElement>(
+    "produkt",
+    run,
+    accepts,
+    newestFirst,
+  );
   const held = useDraggingTask();
   const target: Side | undefined =
     sales.over || salesTab.over

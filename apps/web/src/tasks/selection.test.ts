@@ -18,9 +18,13 @@ it("keeps an anchor while extending and shrinking across groups", () => {
 });
 
 it("retains the successful receipts for a single reverse-order undo", async () => {
-  const jobs = [4, 2, 7].map((id) => () => [
-    { name: "task.status" as const, input: { id, status: "backlog" as const } },
-  ]);
+  const jobs = [4, 2, 7].map((id) => ({
+    num: id,
+    step: () => ({
+      name: "task.status" as const,
+      input: { id, status: "backlog" as const },
+    }),
+  }));
   const changed = new Set<string>();
   const result = await applyBatch(jobs, async (op) => {
     const id = String((op.input as { id: number }).id);
@@ -28,9 +32,25 @@ it("retains the successful receipts for a single reverse-order undo", async () =
     changed.add(id);
     return { events: [id] };
   });
-  expect(result.changed).toBe(2);
+  expect(result.changed).toEqual([4, 7]);
+  expect(result.failures[0].num).toBe(2);
   expect(result.failures).toHaveLength(1);
   expect(result.events.toReversed()).toEqual(["7", "4"]);
   for (const id of result.events.toReversed()) changed.delete(id);
   expect(changed.size).toBe(0);
+});
+
+it("keeps unchanged backlog rows out of the changed count and undo receipt", async () => {
+  const jobs = [4, 7].map((num) => ({
+    num,
+    step: () => ({
+      name: "task.status" as const,
+      input: { id: num, status: "backlog" as const },
+    }),
+  }));
+  expect(await applyBatch(jobs, async () => ({ events: [] }))).toEqual({
+    changed: [],
+    events: [],
+    failures: [],
+  });
 });

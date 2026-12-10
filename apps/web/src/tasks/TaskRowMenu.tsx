@@ -40,10 +40,16 @@ export function TaskRowMenu({
   task,
   onOpen,
   extra,
+  contextAt,
+  onClose,
+  groupItems,
 }: {
   task: TaskCard;
   onOpen: (task: TaskCard) => void;
   extra?: MenuEntry;
+  contextAt?: { x: number; y: number };
+  onClose?: () => void;
+  groupItems?: MenuEntry[];
 }) {
   const multi = useListSelection();
   const context = useContext(RowMenuContext);
@@ -221,11 +227,12 @@ export function TaskRowMenu({
         ];
 
   const entries: MenuEntry[] =
-    multi && multi.selected.length > 1 && multi.ids.has(task.num)
+    groupItems ??
+    (multi && multi.selected.length > 1 && multi.ids.has(task.num)
       ? multi.entries
       : extra
         ? [extra, "separator" as const, ...items]
-        : items;
+        : items);
   return (
     <>
       {context?.menu === "sheet" && (
@@ -258,20 +265,35 @@ export function TaskRowMenu({
         </BottomSheet>
       )}
       <Menu
-        open={context ? context.menu === "menu" : undefined}
+        open={contextAt ? true : context ? context.menu === "menu" : undefined}
         onOpenChange={
-          context ? (open) => context.setMenu(open ? "menu" : null) : undefined
+          contextAt
+            ? (open) => {
+                if (!open) onClose?.();
+              }
+            : context
+              ? (open) => context.setMenu(open ? "menu" : null)
+              : undefined
         }
         label={t("webTasks.actions")}
         trigger={
-          <Button
-            variant="ghost"
-            size="sm"
-            square
-            aria-label={t("webTasks.actionsFor", { title: task.title })}
-            className="max-sm:size-11 pointer-coarse:size-11"
-            icon={<IconMore size={16} />}
-          />
+          contextAt ? (
+            <button
+              type="button"
+              className="fixed size-px pointer-events-none opacity-0"
+              style={{ left: contextAt.x, top: contextAt.y }}
+              tabIndex={-1}
+            />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              square
+              aria-label={t("webTasks.actionsFor", { title: task.title })}
+              className="max-sm:size-11 pointer-coarse:size-11"
+              icon={<IconMore size={16} />}
+            />
+          )
         }
         items={entries}
       />

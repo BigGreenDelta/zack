@@ -76,6 +76,135 @@ mod tests {
         selection.reconcile(&[9, 4]);
         assert_eq!(selection.ids, [4, 9].into());
     }
+    #[test]
+    fn project_selection_waits_for_the_scoped_refresh() {
+        use crate::api::{Api, Loaded, Page};
+        let mut mock = crate::mock::Mock::new();
+        let data = mock.snapshot().unwrap();
+        let task = data
+            .tasks
+            .iter()
+            .find(|t| data.project(t).is_some())
+            .unwrap()
+            .clone();
+        let slug = data.project(&task).unwrap().slug.clone();
+        let mut state = State::new();
+        state.model.data = Some(data.clone());
+        state.model.show_project(&slug);
+        state.projects.side = Some(if task.side.as_deref() == Some("sales") {
+            "sales"
+        } else {
+            "produkt"
+        });
+        state.lists.selection.ids.insert(task.num);
+        let mut workspace = data;
+        workspace.tasks.retain(|t| t.num != task.num);
+        state.snapshot(Ok(workspace));
+        assert!(state.lists.selection.ids.contains(&task.num));
+        state.loaded(
+            Page::ProjectTasks(slug.clone()),
+            Ok(Loaded::ProjectTasks(vec![task.clone()])),
+        );
+        assert!(state.lists.selection.ids.contains(&task.num));
+        state.loaded(Page::ProjectTasks(slug), Ok(Loaded::ProjectTasks(vec![])));
+        assert!(state.lists.selection.ids.is_empty());
+    }
+
+    #[test]
+    fn unchanged_and_refused_tasks_have_individual_receipts() {
+        use crate::api::{Api, Outcome, Undo, selection_outcome};
+        let mut mock = crate::mock::Mock::new();
+        let data = mock.snapshot().unwrap();
+        let backlog: Vec<_> = data
+            .tasks
+            .iter()
+            .filter(|t| t.status == Status::Backlog)
+            .take(2)
+            .collect();
+        assert_eq!(backlog.len(), 2);
+        let jobs = backlog
+            .iter()
+            .map(|t| {
+                (
+                    t.num,
+                    Ok(Some(Edit::Status((*t).clone(), Status::Backlog, None))),
+                )
+            })
+            .collect();
+        let result = mock.edit(Edit::Selection(jobs)).unwrap();
+        assert_eq!(
+            result.notice.as_deref(),
+            Some(crate::i18n::messages::task_selection_no_change())
+        );
+        assert!(result.undo.is_none());
+        let task = backlog[0];
+        let result = selection_outcome(
+            vec![
+                (task.num, Ok(Some(Edit::Plan(task.clone(), None)))),
+                (123, Err("denied".into())),
+            ],
+            |_| {
+                Ok(Outcome {
+                    undo: Undo::events(vec!["event".into()]),
+                    ..Default::default()
+                })
+            },
+        );
+        assert!(result.notice.unwrap().contains("Z-123 · denied"));
+        assert!(result.undo.is_some());
+    }
+
+    #[test]
+    fn assigning_a_mixed_selection_offers_agents_and_refuses_only_hard_tasks() {
+        use crate::api::Api;
+        let mut mock = crate::mock::Mock::new();
+        let data = mock.snapshot().unwrap();
+        let agent = data
+            .actors
+            .iter()
+            .find(|a| a.agent())
+            .unwrap()
+            .handle
+            .clone();
+        let mut hard = data
+            .tasks
+            .iter()
+            .find(|t| t.weight.as_deref() == Some("hard"))
+            .unwrap()
+            .clone();
+        let easy = data
+            .tasks
+            .iter()
+            .find(|t| {
+                t.num != hard.num
+                    && t.weight.as_deref() != Some("hard")
+                    && t.assignee.as_ref() != Some(&agent)
+            })
+            .unwrap()
+            .clone();
+        hard.weight = Some("hard".into());
+        let mut state = State::new();
+        state.model.data = Some(data);
+        for targets in [[hard.clone(), easy.clone()], [easy.clone(), hard.clone()]] {
+            let pick = crate::Pick::Selection(
+                Box::new(crate::Pick::Assign(targets[0].clone())),
+                targets.to_vec(),
+            );
+            assert!(
+                crate::views::pick_options(&state, &pick)
+                    .iter()
+                    .any(|(_, v)| v.as_ref() == Some(&agent))
+            );
+            let edit = state.selection_edit(
+                &targets,
+                Edit::Assign(targets[0].clone(), Some(agent.clone())),
+            );
+            let outcome = mock.edit(edit).unwrap();
+            assert!(outcome.notice.unwrap().contains(&hard.reference()));
+            assert!(outcome.undo.is_some());
+            mock.edit(Edit::Undo(outcome.undo.unwrap())).unwrap();
+        }
+    }
 }
 
 use crate::{
@@ -128,24 +257,16 @@ impl State {
                 })
                 .collect();
         }
+        if self.model.screen == Screen::Alle && self.model.board {
+            return crate::list_tools::BOARD.iter().flat_map(|status| {
+                tasks.iter().copied().filter(move |t| t.status == *status)
+            }).collect();
+        }
         tasks
     }
 
     pub(crate) fn selection_order(&self) -> Vec<u32> {
-        let tasks = self.selection_rows();
-        if self.model.screen == Screen::Alle && self.model.board {
-            crate::list_tools::BOARD
-                .iter()
-                .flat_map(|status| {
-                    tasks
-                        .iter()
-                        .filter(move |t| t.status == *status)
-                        .map(|t| t.num)
-                })
-                .collect()
-        } else {
-            tasks.iter().map(|t| t.num).collect()
-        }
+        self.selection_rows().iter().map(|t| t.num).collect()
     }
 
     fn trash_list_focused(&self) -> bool {
@@ -175,7 +296,9 @@ impl State {
         } else {
             Gesture::Open
         };
-        self.lists.selection.reconcile(&order);
+        if self.model.screen != Screen::Project || !self.projects.loading_tasks {
+            self.lists.selection.reconcile(&order);
+        }
         self.lists.selection.anchor = self
             .lists
             .selection
@@ -225,7 +348,9 @@ impl State {
             self.lists.board_selected = Some(task.num);
         }
         let order = self.selection_order();
-        self.lists.selection.reconcile(&order);
+        if self.model.screen != Screen::Project || !self.projects.loading_tasks {
+            self.lists.selection.reconcile(&order);
+        }
         let Some(first) = order.first().copied() else {
             return false;
         };
@@ -300,41 +425,65 @@ impl State {
         true
     }
 
-    pub fn expand_selected_edit(&self, edit: Edit) -> Edit {
-        if self.panel.is_some() || self.lists.selection.ids.len() < 2 {
-            return edit;
-        }
-        let num = match &edit {
-            Edit::Status(t, ..)
-            | Edit::Restore(t, ..)
-            | Edit::Assign(t, _)
-            | Edit::Plan(t, _)
-            | Edit::Update(t, Field::Side(_) | Field::Project(_))
-            | Edit::Approve(t) => t.num,
-            _ => return edit,
-        };
+    pub fn selected_targets(&self, num: u32) -> Vec<Task> {
         if !self.lists.selection.ids.contains(&num) {
-            return edit;
+            return Vec::new();
         }
-        let jobs = self
-            .selection_rows()
+        self.selection_rows()
             .into_iter()
             .filter(|t| self.lists.selection.ids.contains(&t.num))
+            .cloned()
+            .collect()
+    }
+
+    pub fn selection_edit(&self, tasks: &[Task], edit: Edit) -> Edit {
+        if tasks.is_empty() {
+            return edit;
+        }
+        let jobs = tasks
+            .iter()
             .map(|t| {
-                Ok(match &edit {
-                    Edit::Status(_, Status::Done, _) if t.status == Status::Review => {
-                        Edit::Approve(t.clone())
+                let job = match &edit {
+                    Edit::Assign(_, Some(handle))
+                        if t.weight.as_deref() == Some("hard")
+                            && self
+                                .model
+                                .data
+                                .as_ref()
+                                .and_then(|d| d.actor(None, Some(handle)))
+                                .is_some_and(|a| a.agent()) =>
+                    {
+                        Err(crate::i18n::messages::task_drag_hard_needs_person().into())
                     }
-                    Edit::Status(_, s, n) => Edit::Status(t.clone(), *s, n.clone()),
-                    Edit::Restore(_, reason, status) => {
-                        Edit::Restore(t.clone(), reason.clone(), *status)
+                    Edit::Plan(..) if !crate::plan::plannable(t) => {
+                        Err(crate::i18n::messages::desktop_capture_cannot_plan().into())
                     }
-                    Edit::Assign(_, v) => Edit::Assign(t.clone(), v.clone()),
-                    Edit::Plan(_, v) => Edit::Plan(t.clone(), v.clone()),
-                    Edit::Update(_, v) => Edit::Update(t.clone(), v.clone()),
-                    Edit::Approve(_) => Edit::Approve(t.clone()),
-                    _ => unreachable!(),
-                })
+                    Edit::Update(_, Field::Side(_))
+                        if !self
+                            .model
+                            .data
+                            .as_ref()
+                            .and_then(|d| d.project(t))
+                            .is_some_and(|p| p.tier.as_deref() == Some("produkt")) =>
+                    {
+                        Err(crate::i18n::messages::errors_side_products_only().into())
+                    }
+                    _ => Ok(Some(match &edit {
+                        Edit::Status(_, Status::Done, _) if t.status == Status::Review => {
+                            Edit::Approve(t.clone())
+                        }
+                        Edit::Status(_, s, n) => Edit::Status(t.clone(), *s, n.clone()),
+                        Edit::Restore(_, reason, status) => {
+                            Edit::Restore(t.clone(), reason.clone(), *status)
+                        }
+                        Edit::Assign(_, v) => Edit::Assign(t.clone(), v.clone()),
+                        Edit::Plan(_, v) => Edit::Plan(t.clone(), v.clone()),
+                        Edit::Update(_, v) => Edit::Update(t.clone(), v.clone()),
+                        Edit::Approve(_) => Edit::Approve(t.clone()),
+                        _ => unreachable!(),
+                    })),
+                };
+                (t.num, job)
             })
             .collect();
         Edit::Selection(jobs)

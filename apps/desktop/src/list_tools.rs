@@ -180,7 +180,9 @@ impl State {
             } else {
                 crate::Submitted::BoardDrop
             };
-            self.task_status_as(task, status, submitted, tx);
+            if !crate::views::task_drag::drop_selection(self, num, &crate::views::task_drag::Target::Status(status), tx) {
+                self.task_status_as(task, status, submitted, tx);
+            }
         }
     }
 

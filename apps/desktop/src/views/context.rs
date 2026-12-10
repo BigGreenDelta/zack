@@ -443,7 +443,8 @@ fn selected_actions(num: u32) -> Actions {
             ].into_iter().map(|(id, status, label)| {
                 let task = task.clone();
                 Item::new(label, move |s, tx| {
-                    s.submit(Edit::Restore(task.clone(), String::new(), status), Submitted::Restored, tx);
+                    let edit = s.selection_edit(&s.selected_targets(num), Edit::Restore(task.clone(), String::new(), status));
+                    s.submit(edit, Submitted::Restored, tx);
                 }).identified(id).shortcut(id)
             }).collect();
         }
@@ -455,7 +456,7 @@ fn selected_actions(num: u32) -> Actions {
             (
                 "task.backlog",
                 Status::Backlog,
-                messages::labels_status_backlog(),
+                messages::web_tasks_to_backlog(),
             ),
             (
                 "list.deleteSelection",
@@ -466,7 +467,8 @@ fn selected_actions(num: u32) -> Actions {
             let task = task.clone();
             items.push(
                 Item::new(label, move |s, tx| {
-                    s.submit(Edit::Status(task.clone(), next, None), Submitted::None, tx)
+                    let edit = s.selection_edit(&s.selected_targets(num), Edit::Status(task.clone(), next, None));
+                    s.submit(edit, Submitted::None, tx)
                 })
                 .identified(id)
                 .shortcut(id),
@@ -476,12 +478,12 @@ fn selected_actions(num: u32) -> Actions {
             (
                 "task.plan",
                 crate::Pick::Plan(task.clone()),
-                messages::capture_plan_for(),
+                messages::web_tasks_plan_day(),
             ),
             (
                 "task.assign",
                 crate::Pick::Assign(task.clone()),
-                messages::capture_assign_to(),
+                messages::web_tasks_assign_ellipsis(),
             ),
             (
                 "task.project",
@@ -506,7 +508,7 @@ fn selected_actions(num: u32) -> Actions {
             items.push(
                 Item::new(label, move |s, _| {
                     s.picker = Some(crate::Picker {
-                        pick: pick.clone(),
+                        pick: crate::Pick::Selection(Box::new(pick.clone()), s.selected_targets(num)),
                         selected: 0,
                     })
                 })

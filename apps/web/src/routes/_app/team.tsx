@@ -236,7 +236,13 @@ function PersonBlock({
   return (
     <SelectionContext.Provider value={multi}>
       <section
-        onFocus={activate}
+        onFocus={(event) => {
+          activate();
+          const num =
+            event.target.closest<HTMLElement>("[data-team-task]")?.dataset
+              .teamTask;
+          if (num) setCursor(Number(num));
+        }}
         ref={drop.ref}
         aria-label={agent ? person.handle : person.name}
         className={cx(

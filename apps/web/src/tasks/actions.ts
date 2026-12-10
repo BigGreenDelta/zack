@@ -2,11 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput, OpName } from "@zack/core";
 import { useMemo } from "react";
 import { useLanguage, useT } from "../i18n";
-import { errorText, opKey, opWithEvents } from "../lib/api";
+import { ApiError, errorText, opKey, opWithEvents } from "../lib/api";
 import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
-import { applyBatch, BatchRefusal } from "./batch";
+import { applyBatch, BatchRefusal, type TaskJob } from "./batch";
 import { dueLabel, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
@@ -21,6 +21,7 @@ type UndoEntry = {
   /** Who made it: a caller that must undo exactly its own write (`tagged`). */
   tag?: object;
 };
+let undoQueue = Promise.resolve();
 let activeTag: object | undefined;
 /** Most recent undoable action last. Shared by every list, the panel and `Z`. */
 const undoStack: UndoEntry[] = [];
@@ -85,22 +86,49 @@ export function useTaskActions() {
       void client.invalidateQueries({ queryKey: opKey("comment.list") });
     };
 
-    const undoEntry = async (entry: UndoEntry): Promise<boolean> => {
-      const index = undoStack.indexOf(entry);
-      if (index >= 0) undoStack.splice(index, 1);
-      if (entry.toastId !== undefined) toast.dismiss(entry.toastId);
-      try {
-        for (const id of [...entry.events].reverse())
-          await mutateAsync({ name: "history.revert", input: { id } });
+    const undoEntry = (entry: UndoEntry) => {
+      const revert = async () => {
+        if (!undoStack.includes(entry)) return false;
+        const errors = [];
+        for (let i = entry.events.length - 1; i >= 0; i--) {
+          try {
+            await sendNow({
+              name: "history.revert",
+              input: { id: entry.events[i] },
+            });
+            entry.events.splice(i, 1);
+          } catch (error) {
+            // i18n-ignore: legacy server conflict identifies an event reverted in history.
+            if (
+              error instanceof ApiError &&
+              error.code === "conflict" &&
+              error.message === "This event has already been reverted."
+            )
+              entry.events.splice(i, 1);
+            else errors.push(errorText(error, language));
+          }
+        }
+        if (entry.toastId !== undefined) toast.dismiss(entry.toastId);
+        refresh(entry.num);
+        if (entry.events.length) {
+          playSound("error");
+          entry.toastId = undoToast(
+            [...new Set(errors)].join(", "),
+            () => void undoEntry(entry),
+            undoStack.at(-1) === entry,
+          );
+          return false;
+        }
+        undoStack.splice(undoStack.indexOf(entry), 1);
         toast(t("webTasks.undone"));
         return true;
-      } catch (error) {
-        playSound("error");
-        toast.error(errorText(error, language));
-        return false;
-      } finally {
-        refresh(entry.num);
-      }
+      };
+      const result = undoQueue.then(revert);
+      undoQueue = result.then(
+        () => {},
+        () => {},
+      );
+      return result;
     };
 
     const run: Run = async ({
@@ -180,29 +208,29 @@ export function useTaskActions() {
 
     return {
       run,
-      batch: async (jobs: (() => ChainStep[])[]) => {
+      batch: async (jobs: TaskJob[]) => {
         const { events, failures, changed } = await applyBatch(jobs, sendNow);
         const label = failures.length
           ? t("taskSelection.failed", {
-              changed,
+              changed: changed.length,
               failed: failures.length,
-              reason: [
-                ...new Set(
-                  failures.map((error) =>
-                    error instanceof BatchRefusal
-                      ? error.message
-                      : errorText(error, language),
-                  ),
-                ),
-              ].join(", "),
+              reason: failures
+                .map(
+                  ({ num, error }) =>
+                    `${taskId(num)} · ${error instanceof BatchRefusal ? error.message : errorText(error, language)}`,
+                )
+                .join(", "),
             })
-          : t("taskSelection.applied", { count: changed });
+          : changed.length
+            ? t("taskSelection.applied", { count: changed.length })
+            : t("taskSelection.noChange");
         if (events.length) {
           const entry: UndoEntry = { events };
           undoStack.push(entry);
           entry.toastId = undoToast(label, () => void undoEntry(entry));
         } else toast(label);
         refresh();
+        return changed;
       },
       /** Runs `start` so that every write it starts carries `tag`. */
       tagged: <T>(tag: object, start: () => T): T => {

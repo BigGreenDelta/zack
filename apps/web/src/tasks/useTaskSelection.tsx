@@ -10,6 +10,7 @@ import { useT } from "../i18n";
 import { pass, useActiveScope, useShortcut } from "../keyboard/registry";
 import { bindTaskCopy } from "../keyboard/shortcuts";
 import { useMe, useProjects } from "../shell/data";
+import { useOpenTask } from "../shell/shell-state";
 import { Dialog } from "../ui/Dialog";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
@@ -17,6 +18,7 @@ import { type ChainStep, useTaskActions } from "./actions";
 import type { Side, TaskCard } from "./model";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
+import { TaskRowMenu } from "./TaskRowMenu";
 
 type Field = "plan" | "assignee" | "side" | "project";
 
@@ -28,6 +30,7 @@ export function useTaskSelection(
   listKey = "list",
 ) {
   const t = useT();
+  const openTask = useOpenTask();
   const actions = useTaskActions();
   const scope = useActiveScope();
   const me = useMe();
@@ -69,6 +72,11 @@ export function useTaskSelection(
       /* Storage may be disabled. */
     }
   };
+  const [rowMenu, setRowMenu] = useState<{
+    id: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [picker, setPicker] = useState<{
     field: Field;
@@ -124,10 +132,12 @@ export function useTaskSelection(
     enabled,
   );
   useShortcut("close", clear, {
-    enabled: keyboard && !menuOpen && !!selected.length,
+    enabled: keyboard && !menuOpen && !rowMenu && !!selected.length,
   });
   const apply = (tasks: TaskCard[], step: (task: TaskCard) => ChainStep) =>
-    actions.batch(tasks.map((task) => () => [step(task)]));
+    actions.batch(
+      tasks.map((task) => ({ num: task.num, step: () => step(task) })),
+    );
   const status = (value: "done" | "trash" | "backlog" | "doing" | "todo") =>
     apply(selected, (task) =>
       value === "done" && task.status === "review"
@@ -142,109 +152,104 @@ export function useTaskSelection(
       input: { id: task.num, status: value },
     }));
   const field = (field: Field) => setPicker({ field, tasks: selected });
-  const commands = {
-    done: {
-      label: t("labels.statusDone"),
-      shortcut: "task.done",
-      onSelect: () => status("done"),
-    },
-    start: {
-      label: t("webTasks.start"),
-      shortcut: "task.start",
-      onSelect: () => status("doing"),
-    },
-    backlog: {
-      label: t("webTasks.toBacklog"),
-      shortcut: "task.backlog",
-      onSelect: () => status("backlog"),
-    },
-    plan: {
-      label: t("webTasks.planDay"),
-      shortcut: "task.plan",
-      onSelect: () => field("plan"),
-    },
-    assign: {
-      label: t("webTasks.assignEllipsis"),
-      shortcut: "task.assign",
-      onSelect: () => field("assignee"),
-    },
-    project: {
-      label: t("capture.chooseProject"),
-      shortcut: "task.project",
-      onSelect: () => field("project"),
-    },
-    side: { label: t("capture.chooseSide"), onSelect: () => field("side") },
-    trash: {
-      label: t("webTasks.toTrash"),
-      shortcut: "list.deleteSelection",
-      onSelect: () => status("trash"),
-    },
-    todo: {
-      label: t("labels.statusTodo"),
-      shortcut: "task.today",
-      onSelect: () => status("todo"),
-    },
-  } satisfies Record<string, Exclude<MenuEntry, "separator">>;
-  const canPlan = selected.some((task) =>
-    ["todo", "doing", "backlog"].includes(task.status),
-  );
-  const canMoveSide = selected.some(
-    (task) =>
-      task.project && projects.bySlug.get(task.project)?.tier === "produkt",
-  );
-  const entries = recovery
+  const product = (task: TaskCard) =>
+    task.project && projects.bySlug.get(task.project)?.tier === "produkt";
+  const entries: Exclude<MenuEntry, "separator">[] = recovery
     ? [
         {
-          ...commands.backlog,
           label: t("webViews.restore"),
+          shortcut: "task.backlog",
           onSelect: () => restore("backlog"),
         },
         {
-          ...commands.todo,
           label: t("webViews.toToday"),
+          shortcut: "task.today",
           onSelect: () => restore("todo"),
         },
       ]
-    : Object.values(commands).filter(
-        (entry) =>
-          (entry !== commands.plan || canPlan) &&
-          (entry !== commands.side || canMoveSide),
-      );
-  const batchKeys = { enabled: keyboard && !!selected.length && !recovery };
-  useShortcut("task.backlog", () => restore("backlog"), {
-    enabled: keyboard && recovery,
-  });
-  useShortcut("task.today", () => restore("todo"), {
-    enabled: keyboard && recovery,
-  });
-  useShortcut("task.today", commands.todo.onSelect, batchKeys);
-  useShortcut("task.done", commands.done.onSelect, batchKeys);
-  useShortcut("task.start", commands.start.onSelect, batchKeys);
-  useShortcut("task.backlog", commands.backlog.onSelect, batchKeys);
-  useShortcut(
-    "task.plan",
-    () => (canPlan ? commands.plan.onSelect() : undefined),
-    batchKeys,
-  );
-  useShortcut("task.assign", commands.assign.onSelect, batchKeys);
-  useShortcut("task.project", commands.project.onSelect, batchKeys);
-  useShortcut(
-    "list.deleteSelection",
-    () => {
-      if (selected.length) return commands.trash.onSelect();
-      const task = rows.find((row) => row.num === cursor);
-      if (!task || task.status === "trash") return pass;
-      return apply([task], (row) => ({
-        name: "task.status",
-        input: { id: row.num, status: "trash" },
-      }));
-    },
-    { enabled: keyboard && !recovery },
-  );
-  useShortcut("task.drop", commands.trash.onSelect, {
+    : [
+        {
+          label: t("labels.statusDone"),
+          shortcut: "task.done",
+          onSelect: () => status("done"),
+        },
+        {
+          label: t("webTasks.start"),
+          shortcut: "task.start",
+          onSelect: () => status("doing"),
+        },
+        {
+          label: t("labels.statusTodo"),
+          shortcut: "task.today",
+          onSelect: () => status("todo"),
+        },
+        {
+          label: t("webTasks.toBacklog"),
+          shortcut: "task.backlog",
+          onSelect: () => status("backlog"),
+        },
+        {
+          label: t("webTasks.planDay"),
+          shortcut: "task.plan",
+          disabled: !selected.some((task) =>
+            ["todo", "doing", "backlog"].includes(task.status),
+          ),
+          onSelect: () => field("plan"),
+        },
+        {
+          label: t("webTasks.assignEllipsis"),
+          shortcut: "task.assign",
+          onSelect: () => field("assignee"),
+        },
+        {
+          label: t("capture.chooseProject"),
+          shortcut: "task.project",
+          onSelect: () => field("project"),
+        },
+        {
+          label: t("capture.chooseSide"),
+          disabled: !selected.some(product),
+          onSelect: () => field("side"),
+        },
+        {
+          label: t("webTasks.toTrash"),
+          shortcut: "list.deleteSelection",
+          onSelect: () => status("trash"),
+        },
+      ];
+  const menuEntries = entries.filter((entry) => !entry.disabled);
+  const bind = (id: Exclude<MenuEntry, "separator">["shortcut"]) => {
+    const entry = entries.find((entry) => entry.shortcut === id);
+    return () => {
+      if (entry && !entry.disabled) entry.onSelect();
+    };
+  };
+  const batchKeys = { enabled: keyboard && !!selected.length };
+  const command = (
+    id: NonNullable<Exclude<MenuEntry, "separator">["shortcut"]>,
+  ) => [id, bind(id), batchKeys] as const;
+  useShortcut(...command("task.done"));
+  useShortcut(...command("task.start"));
+  useShortcut(...command("task.today"));
+  useShortcut(...command("task.backlog"));
+  useShortcut(...command("task.plan"));
+  useShortcut(...command("task.assign"));
+  useShortcut(...command("task.project"));
+  useShortcut("task.drop", bind("list.deleteSelection"), {
     enabled:
       batchKeys.enabled && selected.every((task) => task.status === "backlog"),
   });
+  useShortcut(
+    "list.deleteSelection",
+    () => {
+      if (selected.length) return bind("list.deleteSelection")();
+      const task = rows.find((row) => row.num === cursor);
+      if (!task || task.status === "trash") return pass;
+      return actions.setStatus(task, "trash", t("webTasks.toTrash"));
+    },
+    { enabled: keyboard },
+  );
+  const contextTask = rowMenu && rows.find((task) => task.num === rowMenu.id);
   function click(event: MouseEvent, id: number) {
     if (event.altKey || event.button !== 0) return false;
     const gesture = event.shiftKey
@@ -269,16 +274,28 @@ export function useTaskSelection(
     ids,
     selected,
     click,
-    entries,
-    restore,
+    entries: menuEntries,
     contextMenu(event: MouseEvent, id: number) {
-      if (selected.length > 1 && ids.has(id)) {
-        event.preventDefault();
-        setMenuOpen(true);
-      }
+      event.preventDefault();
+      focus(id);
+      setRowMenu({ id, x: event.clientX, y: event.clientY });
     },
     bar: (
       <>
+        {rowMenu && contextTask && (
+          <TaskRowMenu
+            key={contextTask.num}
+            task={contextTask}
+            onOpen={(task) => openTask(task.num)}
+            contextAt={rowMenu}
+            onClose={() => setRowMenu(null)}
+            groupItems={
+              selected.length > 1 && ids.has(contextTask.num)
+                ? menuEntries
+                : undefined
+            }
+          />
+        )}
         {keyboard && !!selected.length && (
           <div className="fixed bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-4 glass-sheet rounded-control px-4 py-2 shadow-lg">
             <span role="status">
@@ -287,7 +304,7 @@ export function useTaskSelection(
             <Menu
               open={menuOpen}
               onOpenChange={setMenuOpen}
-              items={entries}
+              items={menuEntries}
               trigger={<button type="button">{t("webTasks.actions")}</button>}
             />
             <button type="button" onClick={clear}>
@@ -303,7 +320,12 @@ export function useTaskSelection(
           >
             <PickerCommand
               kind={picker.field}
-              values={{}}
+              values={{
+                project: picker.tasks.find(product)?.project,
+                weight: picker.tasks.every((t) => t.weight === "hard")
+                  ? "hard"
+                  : undefined,
+              }}
               onSelect={(value) => {
                 const { field, tasks } = picker;
                 setPicker(null);

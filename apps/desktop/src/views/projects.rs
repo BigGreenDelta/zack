@@ -76,6 +76,7 @@ enum Confirm {
 
 #[derive(Default)]
 pub struct Projects {
+    pub(crate) loading_tasks: bool,
     pub tab: Tab,
     pub(crate) side: Option<&'static str>,
     create: Option<NewProject>,
@@ -466,6 +467,7 @@ impl State {
 
     pub fn load_project_tasks(&mut self) {
         if let Some(project) = self.model.current_project() {
+            self.projects.loading_tasks = true;
             self.load(crate::api::Page::ProjectTasks(project.slug.clone()));
         }
     }
@@ -486,13 +488,12 @@ impl State {
         if self.pending.is_some() {
             return;
         }
+        if super::task_drag::drop_selection(self, num, &super::task_drag::Target::Side(side), tx) {
+            return;
+        }
         let Some((index, task)) = self.model.tasks().into_iter().enumerate()
             .find(|(_, task)| task.num == num && task_move_target(self, task) == Some(side))
             .map(|(index, task)| (index, task.clone())) else { return };
-        if self.lists.selection.ids.len() > 1 && self.lists.selection.ids.contains(&num) {
-            self.submit(Edit::Update(task, Field::Side(side)), Submitted::None, tx);
-            return;
-        }
         let original = if side == "sales" { "produkt" } else { "sales" };
         self.projects.side = Some(side);
         if focus {
