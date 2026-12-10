@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { manifest, skillSetBundle } from "@zack/core";
+import { installedPackage, render } from "../../scripts/publication/notices.ts";
 import pkg from "./package.json";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -40,7 +41,8 @@ const notice = credits.slice(credits.indexOf("## MIT License"));
 if (!notice.startsWith("## MIT License") || notice.includes("*/"))
   throw new Error("docs/agents/CREDITS.md lacks a usable MIT notice block.");
 // The package tarball carries Zack's licence and the notices of the
-// JavaScript packages bundled into zack.mjs.
+// JavaScript packages; zack.mjs itself carries the licence and the notices of
+// the packages bundled into it, printed by `zack --licenses`.
 const packageNotices = {
   LICENSE: new URL("../../LICENSE", import.meta.url),
   "THIRD_PARTY_NOTICES.txt": new URL(
@@ -49,6 +51,29 @@ const packageNotices = {
   ),
 };
 
+const noticesPlaceholder = "__ZACK_EMBEDDED_NOTICES__";
+
+/** Zack's licence, the notices of the packages the bundle contains, and the skills' notices. */
+async function bundledNotices(inputs: string[]) {
+  const dirs = new Set<string>();
+  for (const input of inputs) {
+    const m = input.match(
+      /^(.*\/node_modules\/\.bun\/[^/]+\/node_modules\/(?:@[^/]+\/)?[^/]+)\//,
+    );
+    if (m) dirs.add(m[1]);
+  }
+  const packages = [...dirs].map(installedPackage);
+  return [
+    (await readFile(packageNotices.LICENSE, "utf8")).trim(),
+    render(
+      "Third-party notices: JavaScript packages bundled into the Zack CLI",
+      "the CLI build",
+      packages,
+    ).trim(),
+    `Third-party notices for Zack's bundled agent skills\n\n${notice.trim()}`,
+  ].join(`\n\n${"=".repeat(78)}\n\n`);
+}
+
 const stage = await mkdtemp(join(tmpdir(), "zack-package-"));
 try {
   const built = await Bun.build({
@@ -56,7 +81,8 @@ try {
     target: "node",
     outdir: stage,
     naming: "zack.mjs",
-    banner: `/*! Zack is MIT-licensed. The notices for the bundled JavaScript packages are in THIRD_PARTY_NOTICES.txt in the npm package and at /third-party-notices.txt on every Zack server.\n\nThird-party notices for Zack's bundled agent skills\n${notice}*/`,
+    metafile: true,
+    banner: `/*! Zack is MIT-licensed. \`zack --licenses\` prints the licence and the notices of the packages bundled into this file. */`,
     plugins: [
       {
         name: "embed-zack-catalog",
@@ -74,6 +100,10 @@ try {
 export const embeddedVersion = ${JSON.stringify(version)};`,
             loader: "js",
           }));
+          build.onLoad({ filter: /[/\\]embedded-notices\.ts$/ }, () => ({
+            contents: `export const embeddedNotices = ${JSON.stringify(noticesPlaceholder)};`,
+            loader: "js",
+          }));
           build.onLoad({ filter: /[/\\]embedded-skills\.ts$/ }, () => ({
             contents: `export const embeddedSkillSet = ${JSON.stringify(skillSetBundle(version))};`,
             loader: "js",
@@ -85,7 +115,17 @@ export const embeddedVersion = ${JSON.stringify(version)};`,
   if (!built.success)
     throw new AggregateError(built.logs, "The Zack CLI build failed.");
   const executable = join(stage, "zack.mjs");
-  const bytes = await readFile(executable);
+  const output = await readFile(executable, "utf8");
+  const placeholder = JSON.stringify(noticesPlaceholder);
+  if (output.split(placeholder).length !== 2)
+    throw new Error(
+      "The notices placeholder must appear exactly once in zack.mjs.",
+    );
+  const inputs = Object.keys(built.metafile?.inputs ?? {});
+  if (inputs.length === 0) throw new Error("The CLI build reported no inputs.");
+  const embedded = JSON.stringify(await bundledNotices(inputs));
+  const bytes = Buffer.from(output.replace(placeholder, () => embedded));
+  await writeFile(executable, bytes);
   await chmod(executable, 0o755);
   for (const [name, source] of Object.entries(packageNotices))
     await writeFile(join(stage, name), await readFile(source));
