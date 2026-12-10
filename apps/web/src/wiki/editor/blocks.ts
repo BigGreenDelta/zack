@@ -1,4 +1,6 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
+import type { Node as PmNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import type { Translate } from "../../i18n";
 
 /** A block type people can turn text into ("Umwandeln in"). */
@@ -95,3 +97,56 @@ export function keyCaps(keys: string, mac: boolean) {
     .split("-")
     .map((part) => names[part]?.[mac ? 0 : 1] ?? part.toUpperCase());
 }
+
+/**
+ * Containers whose Markdown cannot hold an image block: after save and
+ * reload it would sit in a cell's paragraph or leave its list item.
+ */
+const closedToImages = new Set([
+  "table",
+  "bulletList",
+  "orderedList",
+  "taskList",
+]);
+
+/**
+ * Where files dropped at `pos` go: the nearest boundary between blocks, so
+ * a drop on a word never splits its paragraph. A drop in a table or list
+ * goes beside the whole table or list; elsewhere the innermost container
+ * that may hold an image wins (a quote, a callout), otherwise the page.
+ * A position that already is such a boundary stays where it is.
+ */
+export function blockBoundary(doc: PmNode, pos: number) {
+  const $pos = doc.resolve(pos);
+  const image = doc.type.schema.nodes.image;
+  const fits = (parent: PmNode, index: number) =>
+    !image || parent.canReplaceWith(index, index, image);
+  let depth = $pos.depth;
+  for (let d = 1; d <= $pos.depth; d++)
+    if (closedToImages.has($pos.node(d).type.name)) {
+      depth = d;
+      break;
+    }
+  if (
+    depth === $pos.depth &&
+    !$pos.parent.isTextblock &&
+    fits($pos.parent, $pos.index())
+  )
+    return pos;
+  for (; depth > 0; depth--) {
+    const start = $pos.before(depth);
+    const end = $pos.after(depth);
+    const after = pos - start > end - pos;
+    const index = $pos.index(depth - 1) + (after ? 1 : 0);
+    if (fits($pos.node(depth - 1), index)) return after ? end : start;
+  }
+  return pos;
+}
+
+/**
+ * Where `pos` is after a change and every transaction plugins appended to
+ * it, such as a table repair. It stays after anything inserted exactly
+ * there, so the next file lands behind the one before.
+ */
+export const mapThrough = (pos: number, transactions: readonly Transaction[]) =>
+  transactions.reduce((at, tr) => tr.mapping.map(at, 1), pos);
