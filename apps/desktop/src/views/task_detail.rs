@@ -616,6 +616,42 @@ pub fn links(state: &State, panel: &Panel) -> El {
     group
 }
 
+fn task_history_caption(event: &crate::api::HistoryEvent, language: crate::i18n::Lang) -> &str {
+    let task = &event.after;
+    let handoff = match event.op.as_str() {
+        "source.ingest" => task["sourceId"].is_string() && task["status"] == "todo",
+        "source.voice" => task.get("sourceId").is_some_and(|id| id.is_null()),
+        _ => false,
+    };
+    if handoff && event.entity == "task" && event.before.is_null()
+        && task["assigneeId"].is_null()
+    {
+        messages::server_errors_audit_ai_handed_off_in(language)
+    } else {
+        event.summary.as_deref().unwrap_or(&event.op)
+    }
+}
+
+#[test]
+fn historical_source_handoff_uses_the_reader_language() {
+    use crate::i18n::Lang;
+    let mut event = crate::api::HistoryEvent {
+        op: "source.ingest".into(), entity: "task".into(),
+        summary: Some(messages::server_errors_audit_ai_handed_off_in(Lang::De).into()),
+        after: serde_json::json!({"status":"todo","sourceId":"source","assigneeId":null}),
+        ..Default::default()
+    };
+    for language in [Lang::En, Lang::De] {
+        assert_eq!(task_history_caption(&event, language), messages::server_errors_audit_ai_handed_off_in(language));
+    }
+    event.after["status"] = serde_json::json!("draft");
+    assert_eq!(task_history_caption(&event, Lang::En), event.summary.as_deref().unwrap());
+    // An agent's unassigned voice handoff can itself be a draft.
+    event.op = "source.voice".into();
+    event.after["sourceId"] = serde_json::Value::Null;
+    assert_eq!(task_history_caption(&event, Lang::En), messages::server_errors_audit_ai_handed_off_in(Lang::En));
+}
+
 pub fn history(state: &State, panel: &Panel) -> El {
     let open = panel.extra.history.is_some();
     let mut group = col().w_full().gap(8.0).child(ghost(
@@ -641,7 +677,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
                 let caption = if event.for_owner_id.is_some() {
                     super::history::event_text(event, state.model.data.as_ref(), &[])
                 } else {
-                    event.summary.as_deref().unwrap_or(&event.op).to_owned()
+                    task_history_caption(event, crate::i18n::lang()).to_owned()
                 };
                 let actor = event.actor.as_deref().unwrap_or(messages::desktop_task_detail_system());
                 let when = ago(Some(&event.at)).unwrap_or_default();

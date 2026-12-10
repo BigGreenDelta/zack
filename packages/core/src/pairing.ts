@@ -7,11 +7,16 @@
  * Zack, signed in, is the approval. Ten minutes, one use, work access (no
  * delete, no admin), visible and revocable on the Agents page at once.
  */
+import { t } from "@zack/i18n";
+
+/** Relay when no server-supplied sentence or recipient language is available. */
+export const pairingRelayFallback = t("en", "connect.relayFallback");
+
 export const pairingMinutes = 10;
 /** 24 random bytes: guessing one of the live codes is not a strategy. */
 const pairingPattern = /^zp_[A-Za-z0-9_-]{32}$/;
 export const isPairingCode = (value: string) => pairingPattern.test(value);
-/** The one sentence an agent relays when its code does not work. */
+/** Legacy HTTP message for an invalid, expired or reused pairing code. */
 export const pairingFailure =
   "Dieser Verbindungs-Prompt gilt nicht mehr (abgelaufen oder schon benutzt). Kopier in Zack unter Agents einen neuen Prompt und gib ihn mir.";
 

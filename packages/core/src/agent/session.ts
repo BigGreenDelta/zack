@@ -1,8 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { t } from "@zack/i18n";
 import { and, eq, sql } from "drizzle-orm";
-import { namespaceArea } from "../area-definitions.ts";
-import { areaDisabled, isAreaOn } from "../areas.ts";
+import { type Area, namespaceArea } from "../area-definitions.ts";
+import { AreaDisabledError, areaDisabled, isAreaOn } from "../areas.ts";
 import { type Db, deferredTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
@@ -221,7 +221,12 @@ export async function createAction(
 export type ActionOutcome =
   | { status: "done" | "declined"; action: AgentActionRow; message: string }
   | { status: "failed"; action: AgentActionRow; message: string }
-  | { status: "forbidden"; action: AgentActionRow; message: string }
+  | {
+      status: "forbidden";
+      action: AgentActionRow;
+      message: string;
+      area?: Area;
+    }
   | { status: "already"; action: AgentActionRow; message: string }
   | { status: "missing"; message: string };
 
@@ -287,6 +292,7 @@ export async function decideAction(
         return {
           status: "forbidden",
           action: current,
+          area,
           message: areaDisabled(area).message,
         };
     const [claimed] = await tx
@@ -406,6 +412,8 @@ export async function decideAction(
           return {
             status: "forbidden",
             action: current,
+            area:
+              failure instanceof AreaDisabledError ? failure.area : undefined,
             message: failure.message,
           };
         }

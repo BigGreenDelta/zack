@@ -20,6 +20,7 @@ export async function executeInWorker(
   if (Buffer.byteLength(code) > codeLimits.source)
     return {
       output: [],
+      // i18n-ignore: stable agent or HTTP protocol text
       error: { code: "limit", message: "Program exceeds 16 KiB." },
     };
   if (active >= codeLimits.concurrent)
@@ -27,6 +28,7 @@ export async function executeInWorker(
       output: [],
       error: {
         code: "limit",
+        // i18n-ignore: stable agent or HTTP protocol text
         message: "Code execution is busy. Retry shortly.",
       },
     };
@@ -78,7 +80,8 @@ export async function executeInWorker(
             error: {
               code: writeStarted ? "unsettled" : "limit",
               message: writeStarted
-                ? "An operation exceeded the program deadline. Check Zack before retrying."
+                ? // i18n-ignore: stable agent or HTTP protocol text
+                  "An operation exceeded the program deadline. Check Zack before retrying."
                 : codeTimeout,
               operation,
               mayCommit: writeStarted ? true : undefined,
@@ -87,7 +90,9 @@ export async function executeInWorker(
         },
         Math.max(0, expiresAt - performance.now()),
       );
+      // i18n-ignore: stable agent or HTTP protocol text
       worker.once("error", () => resolve(failure("Code sandbox failed.")));
+      // i18n-ignore: stable agent or HTTP protocol text
       worker.once("exit", () => resolve(failure("Code sandbox exited early.")));
       worker.on(
         "message",
@@ -107,11 +112,13 @@ export async function executeInWorker(
           const { operation, input } = message;
           const method = operations.get(operation);
           if (!method || inFlight || (dryRun && method.kind !== "read")) {
+            // i18n-ignore: stable agent or HTTP protocol text
             resolve(failure("Code sandbox requested an invalid operation."));
             return;
           }
           if (completed.length >= codeLimits.calls) {
             resolve(
+              // i18n-ignore: stable agent or HTTP protocol text
               failure(`Program exceeds ${codeLimits.calls} operation calls.`),
             );
             return;
@@ -133,6 +140,7 @@ export async function executeInWorker(
               if (Buffer.byteLength(data) > codeLimits.reply)
                 throw new OpError(
                   "validation",
+                  // i18n-ignore: stable agent or HTTP protocol text
                   "Operation response exceeds 512 KiB. Narrow the query.",
                 );
               return {

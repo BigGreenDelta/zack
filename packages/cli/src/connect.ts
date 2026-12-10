@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { capabilityLimit } from "@zack/core/access";
-import { isPairingCode, pairingFailure } from "@zack/core/pairing";
+import { isPairingCode, pairingRelayFallback } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
   type Credentials,
@@ -334,6 +334,7 @@ export type LoginResult =
   | { state: "declined" }
   | { state: "superseded" };
 type Actor = {
+  recipientLanguage: import("@zack/i18n").Language;
   handle: string;
   name?: string;
   ownerId?: string;
@@ -372,7 +373,9 @@ async function pairWithCode(
   const body = await response.json().catch(() => null);
   if (!response.ok || typeof body?.access_token !== "string")
     throw new PairingRefused(
-      typeof body?.message === "string" ? body.message : pairingFailure,
+      typeof body?.tellHuman === "string"
+        ? body.tellHuman
+        : pairingRelayFallback,
     );
   await storeTokens(
     {
@@ -390,7 +393,12 @@ async function pairWithCode(
     },
   );
   const connected = await currentConnection(url);
-  if (!connected) throw new PairingRefused(pairingFailure);
+  if (!connected)
+    throw new PairingRefused(
+      typeof body.verificationFailure === "string"
+        ? body.verificationFailure
+        : pairingRelayFallback,
+    );
   return connected;
 }
 

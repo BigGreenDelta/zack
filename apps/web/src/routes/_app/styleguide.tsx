@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { type Translate, t as translate } from "@zack/i18n";
 import { type ReactNode, useState } from "react";
+import { useT } from "../../i18n";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import type { Actor, Project, TaskCard } from "../../tasks/model";
 import { TaskCheck, TaskRow } from "../../tasks/TaskRow";
@@ -27,7 +29,11 @@ import { Tooltip } from "../../ui/Tooltip";
 
 /** Hidden page: every primitive and state, including worst-case data. */
 export const Route = createFileRoute("/_app/styleguide")({
-  head: () => ({ meta: [{ title: "Styleguide · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [
+      { title: translate(match.context.language, "styleguide.pageTitle") },
+    ],
+  }),
   component: Styleguide,
 });
 
@@ -64,12 +70,10 @@ const human = (handle: string, name: string): Actor => ({
   dailyCapacityMinutes: null,
   createdAt: "2026-01-01T00:00:00.000Z",
 });
+// i18n-ignore: fictional actor name
 const robin = human("robin", "Robin Albrecht");
-const jonas = human("jonas", "Jonas Weber");
-const agent: Actor = {
-  ...human("claude-robin", "Claude (Robin)"),
-  kind: "agent",
-};
+const guest = human("guest", "R.");
+const agent: Actor = { ...human("robin-agent", "Robin"), kind: "agent" };
 const project = (name: string, tier: Project["tier"]): Project => ({
   id: name,
   slug: name.toLowerCase(),
@@ -95,159 +99,167 @@ const project = (name: string, tier: Project["tier"]): Project => ({
   open: { total: 0, sales: 0, produkt: 0 },
   createdAt: "2026-01-01T00:00:00.000Z",
 });
-const praxis = project("Praxisfunk", "produkt");
-const longProject = project(
-  "Kanzlei Morgenfeld · Mandantenportal und Datenmigration der Altakten",
-  "beratung",
-);
+const praxis = project("Demo", "produkt");
+function exampleRows(t: Translate) {
+  const longProject = project(
+    t("styleguide.sampleProjectClientPortalAndMigration"),
+    "beratung",
+  );
 
-let next = 900;
-const card = (fields: Partial<TaskCard>): TaskCard => ({
-  id: String(next),
-  num: next++,
-  title: "Demo-Termin mit Praxis Dr. Hagen vorbereiten",
-  previousRun: null,
-  stand: null,
-  clarifications: null,
-  preview: null,
-  status: "todo",
-  weight: "easy",
-  priority: "mid",
-  assignee: "robin",
-  assigneeKind: "human",
-  creator: "robin",
-  creatorKind: "human",
-  project: "praxisfunk",
-  side: null,
-  tags: [],
-  plannedOn: null,
-  dueOn: null,
-  expiresAt: null,
-  trashedAt: null,
-  blocker: null,
-  updatedAt: new Date().toISOString(),
-  voiceFileId: null,
-  trackedSeconds: 0,
-  timing: [],
-  idea: null,
-  experimentId: null,
-  record: false,
-  unconfirmed: false,
-  ...fields,
-});
-const inDays = (days: number) =>
-  new Date(Date.now() + days * 86_400_000).toISOString();
+  let next = 900;
+  const card = (fields: Partial<TaskCard>): TaskCard => ({
+    id: String(next),
+    num: next++,
+    title: t("styleguide.prepareForTheDemo"),
+    previousRun: null,
+    stand: null,
+    clarifications: null,
+    preview: null,
+    status: "todo",
+    weight: "easy",
+    priority: "mid",
+    assignee: "robin",
+    assigneeKind: "human",
+    creator: "robin",
+    creatorKind: "human",
+    project: "demo",
+    side: null,
+    tags: [],
+    plannedOn: null,
+    dueOn: null,
+    expiresAt: null,
+    trashedAt: null,
+    blocker: null,
+    updatedAt: new Date().toISOString(),
+    voiceFileId: null,
+    trackedSeconds: 0,
+    timing: [],
+    idea: null,
+    experimentId: null,
+    record: false,
+    unconfirmed: false,
+    ...fields,
+  });
+  const inDays = (days: number) =>
+    new Date(Date.now() + days * 86_400_000).toISOString();
 
-const rows: {
-  label: string;
-  task: TaskCard;
-  props?: Partial<Parameters<typeof TaskRow>[0]>;
-}[] = [
-  {
-    label: "Offen",
-    task: card({ side: "sales", dueOn: inDays(2).slice(0, 10) }),
-  },
-  {
-    label: "In Arbeit, hohe Priorität",
-    task: card({ status: "doing", priority: "high", weight: "hard" }),
-  },
-  {
-    label: "Ausgewählt",
-    task: card({ weight: "big", side: "produkt" }),
-    props: { selected: true },
-  },
-  {
-    label: "Blockiert",
-    task: card({
-      blocker: "Warten auf die überarbeitete SLA-Anlage vom Anbieter.",
-    }),
-  },
-  {
-    label: "Entwurf vom Agent",
-    task: card({ status: "draft", creator: "claude-robin" }),
-    props: { creator: agent },
-  },
-  {
-    label: "Wartet auf Freigabe",
-    task: card({ status: "review", weight: "big", assignee: "jonas" }),
-    props: { assignee: jonas },
-  },
-  {
-    label: "Backlog, läuft morgen ab",
-    task: card({ status: "backlog", expiresAt: inDays(1) }),
-  },
-  {
-    label: "Niemand zugewiesen",
-    task: card({ assignee: null }),
-    props: { assignee: undefined },
-  },
-  {
-    label: "Worst case: lange Wörter, langes Projekt, alles gesetzt",
-    task: card({
-      title:
-        "Datenschutz-Folgenabschätzungsdokumentationsanforderungsliste für das Mandantenportal mit der externen Beraterin durchgehen",
-      status: "doing",
-      priority: "high",
-      weight: "big",
-      side: "sales",
-      dueOn: inDays(30).slice(0, 10),
-      creator: "claude-robin",
-    }),
-    props: { project: longProject, creator: agent },
-  },
-  {
-    label: "Worst case: ein Zeichen, kein Projekt",
-    task: card({ title: "x", project: null }),
-    props: { project: undefined },
-  },
-];
+  const rows: {
+    label: string;
+    task: TaskCard;
+    props?: Partial<Parameters<typeof TaskRow>[0]>;
+  }[] = [
+    {
+      label: t("desktopTime.invoiceOpen"),
+      task: card({ side: "sales", dueOn: inDays(2).slice(0, 10) }),
+    },
+    {
+      label: t("styleguide.inProgressHighPriority"),
+      task: card({ status: "doing", priority: "high", weight: "hard" }),
+    },
+    {
+      label: t("styleguide.selected"),
+      task: card({ weight: "big", side: "produkt" }),
+      props: { selected: true },
+    },
+    {
+      label: t("desktopGraph.blocked"),
+      task: card({
+        blocker: t("styleguide.waitingForTheProviderToSend"),
+      }),
+    },
+    {
+      label: t("styleguide.agentDraft"),
+      task: card({ status: "draft", creator: "robin-agent" }),
+      props: { creator: agent },
+    },
+    {
+      label: t("labels.statusReview"),
+      task: card({ status: "review", weight: "big", assignee: "guest" }),
+      props: { assignee: guest },
+    },
+    {
+      label: t("styleguide.backlogExpiresTomorrow"),
+      task: card({ status: "backlog", expiresAt: inDays(1) }),
+    },
+    {
+      label: t("webViews.unassigned"),
+      task: card({ assignee: null }),
+      props: { assignee: undefined },
+    },
+    {
+      label: t("styleguide.worstCaseLongWordsLongProject"),
+      task: card({
+        title: t("styleguide.reviewTheDataProtectionImpactAssessment"),
+        status: "doing",
+        priority: "high",
+        weight: "big",
+        side: "sales",
+        dueOn: inDays(30).slice(0, 10),
+        creator: "robin-agent",
+      }),
+      props: { project: longProject, creator: agent },
+    },
+    {
+      label: t("styleguide.worstCaseOneCharacterNoProject"),
+      task: card({ title: "x", project: null }),
+      props: { project: undefined },
+    },
+  ];
+
+  return rows;
+}
 
 function Styleguide() {
+  const t = useT();
+  const rows = exampleRows(t);
   const [dialog, setDialog] = useState(false);
   const [sheet, setSheet] = useState(false);
   const ring = useMetalRing({ kind: "gold", width: 1.5 });
   return (
     <PageColumn>
-      <PageHeader title="Styleguide" meta="Alle Bausteine und Zustände" />
+      <PageHeader
+        title={t("styleguide.styleGuide")}
+        meta={t("styleguide.allComponentsAndStates")}
+      />
 
-      <Section title="Buttons">
+      <Section title={t("styleguide.buttons")}>
         <Row>
           <Button
             variant="primary"
             icon={<IconPlus size={14} />}
             shortcut="newTask"
           >
-            Neue Aufgabe
+            {t("desktopApp.newTask")}
           </Button>
-          <Button variant="secondary">Sekundär</Button>
-          <Button variant="ghost">Ghost</Button>
+          <Button variant="secondary">{t("styleguide.secondary")}</Button>
+          <Button variant="ghost">{t("styleguide.ghost")}</Button>
           <Button variant="danger" icon={<IconTrash size={14} />}>
-            Löschen
+            {t("desktopTime.delete")}
           </Button>
           <Button
             variant="secondary"
             square
-            aria-label="Starten"
+            aria-label={t("serverSlack.start")}
             icon={<IconPlay size={14} />}
           />
         </Row>
         <Row>
           <Button variant="primary" size="sm">
-            Klein
+            {t("styleguide.small")}
           </Button>
           <Button variant="primary" size="lg">
-            Groß
+            {t("labels.weightBig")}
           </Button>
           <Button variant="primary" disabled>
-            Deaktiviert
+            {t("styleguide.disabled")}
           </Button>
           <Button variant="secondary" disabled>
-            Deaktiviert
+            {t("styleguide.disabled")}
           </Button>
         </Row>
       </Section>
 
-      <Section title="Metall">
+      <Section title={t("styleguide.metal")}>
         <Row>
           {(["chrome", "gold", "rose", "gunmetal"] as const).map((kind) => (
             <MetalFill
@@ -263,56 +275,66 @@ function Styleguide() {
             {...ring.props}
             className={`${ring.className} rounded-card px-4 py-3 text-meta`}
           >
-            Goldener Ring, statisch
+            {t("styleguide.staticGoldRing")}
           </span>
           <MetalFill kind="gold" className="h-4 w-[3px] rounded-full" />
-          <span className="text-meta text-text-2">Prioritätsbalken</span>
+          <span className="text-meta text-text-2">
+            {t("styleguide.priorityBar")}
+          </span>
           <MetalFill kind="rose" className="size-1.5 rounded-full" />
-          <span className="text-meta text-text-2">Sales</span>
+          <span className="text-meta text-text-2">{t("labels.sideSales")}</span>
           <MetalFill kind="gunmetal" className="size-1.5 rounded-full" />
-          <span className="text-meta text-text-2">Produkt</span>
+          <span className="text-meta text-text-2">
+            {t("labels.sideProduct")}
+          </span>
         </Row>
       </Section>
 
-      <Section title="Chips">
+      <Section title={t("styleguide.chips")}>
         <Row>
-          <Chip>Standard</Chip>
-          <Chip tone="draft">Entwurf</Chip>
-          <Chip tone="gold">Freigabe</Chip>
-          <Chip tone="warn">Blockiert</Chip>
+          <Chip>{t("styleguide.default")}</Chip>
+          <Chip tone="draft">{t("serverSlack.draft")}</Chip>
+          <Chip tone="gold">{t("serverSlack.kindApproval")}</Chip>
+          <Chip tone="warn">{t("desktopGraph.blocked")}</Chip>
           <Chip tone="danger">1d</Chip>
           <Chip tone="ok" icon={<IconCheck size={12} />}>
-            Erledigt
+            {t("serverSlack.actionDone")}
           </Chip>
         </Row>
         <Row>
           <FieldChip
-            label="Wer"
-            value="Robin Albrecht"
+            label={t("labels.fieldAssignee")}
+            value={robin.name ?? robin.handle}
             icon={<Avatar actor={robin} size="xs" />}
           />
-          <FieldChip label="Projekt" icon={<IconFolder size={14} />} />
           <FieldChip
-            label="Gewicht"
-            value="Groß"
+            label={t("serverSlack.fieldProject")}
+            icon={<IconFolder size={14} />}
+          />
+          <FieldChip
+            label={t("labels.fieldWeight")}
+            value={t("labels.weightBig")}
             icon={<WeightGlyph weight="big" />}
           />
-          <FieldChip label="Fällig" icon={<IconCalendar size={14} />} />
+          <FieldChip
+            label={t("labels.fieldDue")}
+            icon={<IconCalendar size={14} />}
+          />
         </Row>
       </Section>
 
-      <Section title="Avatare">
+      <Section title={t("styleguide.avatars")}>
         <Row>
           <Avatar actor={robin} size="lg" me />
-          <Avatar actor={jonas} size="lg" />
+          <Avatar actor={guest} size="lg" />
           <Avatar actor={agent} size="lg" />
           <Avatar actor={robin} size="md" me />
-          <Avatar actor={jonas} size="sm" />
+          <Avatar actor={guest} size="sm" />
           <Avatar actor={agent} size="xs" />
         </Row>
       </Section>
 
-      <Section title="Tasten">
+      <Section title={t("styleguide.keys")}>
         <Row>
           <Kbd shortcut="palette" />
           <Kbd shortcut="nav.heute" />
@@ -321,38 +343,58 @@ function Styleguide() {
         </Row>
       </Section>
 
-      <Section title="Eingaben">
+      <Section title={t("styleguide.inputs")}>
         <div className="grid max-w-md gap-3">
-          <Input placeholder="name@firma.example" aria-label="Beispiel" />
-          <Input defaultValue="Zu lang" aria-label="Fehler" aria-invalid />
-          <FieldMessage>Zu lang: 168/120 Zeichen. Bitte kürzen.</FieldMessage>
-          <Input placeholder="Deaktiviert" aria-label="Deaktiviert" disabled />
-          <Textarea placeholder="Wächst mit dem Text" aria-label="Mehrzeilig" />
+          <Input
+            placeholder={t("styleguide.nameExampleCom")}
+            aria-label={t("styleguide.example")}
+          />
+          <Input
+            defaultValue={t("errors.tooLongSubject")}
+            aria-label={t("styleguide.error")}
+            aria-invalid
+          />
+          <FieldMessage>
+            {t("styleguide.tooLong168120CharactersPlease")}
+          </FieldMessage>
+          <Input
+            placeholder={t("styleguide.disabled")}
+            aria-label={t("styleguide.disabled")}
+            disabled
+          />
+          <Textarea
+            placeholder={t("styleguide.growsWithTheText")}
+            aria-label={t("styleguide.multiline")}
+          />
         </div>
       </Section>
 
-      <Section title="Menüs, Popover, Tooltip">
+      <Section title={t("styleguide.menusPopoverTooltip")}>
         <Row>
           <Menu
-            label="Aktionen"
-            trigger={<Button>Menü</Button>}
+            label={t("desktopTime.actions")}
+            trigger={<Button>{t("styleguide.menu")}</Button>}
             items={[
               {
-                label: "Starten",
+                label: t("serverSlack.start"),
                 icon: <IconPlay />,
                 shortcut: "task.start",
                 onSelect: () => {},
               },
               {
-                label: "Zuweisen",
+                label: t("desktopShortcuts.assign"),
                 icon: <IconUser />,
                 shortcut: "task.assign",
                 onSelect: () => {},
               },
-              { label: "Nicht verfügbar", onSelect: () => {}, disabled: true },
+              {
+                label: t("styleguide.unavailable"),
+                onSelect: () => {},
+                disabled: true,
+              },
               "separator",
               {
-                label: "In den Papierkorb",
+                label: t("desktopShell.trash"),
                 icon: <IconTrash />,
                 tone: "danger",
                 onSelect: () => {},
@@ -360,72 +402,87 @@ function Styleguide() {
             ]}
           />
           <Popover
-            trigger={<Button>Popover</Button>}
+            trigger={<Button>{t("styleguide.popover")}</Button>}
             className="w-64 p-4 text-meta text-text-2"
           >
-            Popover schweben auf Glas und folgen ihrem Auslöser.
+            {t("styleguide.popoversFloatOnGlassAndFollow")}
           </Popover>
-          <Tooltip content="Neue Aufgabe" shortcut="newTask">
-            <Button variant="ghost">Tooltip</Button>
+          <Tooltip content={t("desktopApp.newTask")} shortcut="newTask">
+            <Button variant="ghost">{t("styleguide.tooltip")}</Button>
           </Tooltip>
         </Row>
       </Section>
 
-      <Section title="Dialog, Sheet, Toast">
+      <Section title={t("styleguide.dialogSheetToast")}>
         <Row>
-          <Button onClick={() => setDialog(true)}>Dialog</Button>
-          <Button onClick={() => setSheet(true)}>Sheet</Button>
-          <Button
-            onClick={() =>
-              toast("Angelegt · Z-48", { description: "Rückruf Praxis Hagen" })
-            }
-          >
-            Toast
+          <Button onClick={() => setDialog(true)}>
+            {t("styleguide.dialog")}
+          </Button>
+          <Button onClick={() => setSheet(true)}>
+            {t("styleguide.sheet")}
           </Button>
           <Button
             onClick={() =>
-              undoToast("Erledigt · Z-12", () => toast("Rückgängig gemacht."))
+              toast(t("styleguide.createdZ48"), {
+                description: t("styleguide.scheduleACallback"),
+              })
             }
           >
-            Toast mit Rückgängig
+            {t("styleguide.toast")}
           </Button>
-          <Button onClick={() => toast.error("Keine Verbindung zum Server.")}>
-            Fehler
+          <Button
+            onClick={() =>
+              undoToast(t("styleguide.doneZ12"), () =>
+                toast(t("webWiki.rueckgaengigGemacht")),
+              )
+            }
+          >
+            {t("styleguide.toastWithUndo")}
+          </Button>
+          <Button onClick={() => toast.error(t("errors.offline"))}>
+            {t("styleguide.error")}
           </Button>
         </Row>
         <Dialog
           open={dialog}
           onOpenChange={setDialog}
-          title="Dialog"
-          description="Für seltene Entscheidungen."
+          title={t("styleguide.dialog")}
+          description={t("styleguide.forOccasionalDecisions")}
         >
           <div className="flex justify-end gap-2 p-5">
             <Button variant="ghost" onClick={() => setDialog(false)}>
-              Abbrechen
+              {t("webAsse.abbrechen")}
             </Button>
             <Button variant="primary" onClick={() => setDialog(false)}>
-              Bestätigen
+              {t("serverSlack.confirm")}
             </Button>
           </div>
         </Dialog>
-        <Sheet open={sheet} onOpenChange={setSheet} title="Sheet" scope="modal">
+        <Sheet
+          open={sheet}
+          onOpenChange={setSheet}
+          title={t("styleguide.sheet")}
+          scope="modal"
+        >
           <div className="p-6 text-body text-text-2">
-            Das Panel für Details, 480 px breit.
+            {t("styleguide.theDetailPanelIs480Px")}
           </div>
         </Sheet>
       </Section>
 
-      <Section title="Leerer Zustand">
+      <Section title={t("styleguide.emptyState")}>
         <div className="rounded-card border border-line">
           <EmptyState
-            action={<Button variant="secondary">Aufgabe hinzufügen</Button>}
+            action={
+              <Button variant="secondary">{t("styleguide.addTask")}</Button>
+            }
           >
-            Alles erledigt.
+            {t("webInbox.allDone")}
           </EmptyState>
         </div>
       </Section>
 
-      <Section title="Aufgaben">
+      <Section title={t("desktopProjects.tasks")}>
         <Row>
           {(["draft", "todo", "doing", "review", "done"] as const).map(
             (status) => (

@@ -10,6 +10,7 @@ import {
   type AgentModelReply,
   type AuthorizedWrite,
   authorizedWrite,
+  createAction,
   FakeAgentModel,
   unresolvedMention,
 } from "@zack/core/agent";
@@ -2491,6 +2492,43 @@ async function robinRequests() {
   };
   return { ctx, robin };
 }
+
+it("words a disabled area's ephemeral reply for the person clicking the card", async () => {
+  const { robin } = await robinRequests();
+  const action = await createAction(database.db, {
+    kind: "propose",
+    actorId: robin.id,
+    op: "idea.create",
+    input: { title: "Test" },
+    label: "Create idea",
+  });
+  const enable = (enabled: boolean) =>
+    database.db
+      .update(schema.workspaceArea)
+      .set({ enabled })
+      .where(eq(schema.workspaceArea.area, "ideas"));
+  await enable(false);
+  try {
+    await database.db
+      .update(schema.actor)
+      .set({ language: "en" })
+      .where(eq(schema.actor.id, robin.id));
+    await click("UROBIN", action.id, true, {
+      channel: "DROBIN",
+      ts: slack.say("DROBIN", "UROBIN", "Test"),
+    });
+    const sent = slack.called("chat.postEphemeral").at(-1);
+    expect(sent?.args.text).toBe(
+      "Ideas is turned off in this workspace. The workspace owner can turn it on under Settings → Areas.",
+    );
+  } finally {
+    await enable(true);
+    await database.db
+      .update(schema.actor)
+      .set({ language: robin.language })
+      .where(eq(schema.actor.id, robin.id));
+  }
+});
 
 async function postQuestion(
   ctx: Awaited<ReturnType<typeof robinRequests>>["ctx"],

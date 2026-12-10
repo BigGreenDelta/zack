@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
+import { type Language, t as translate } from "@zack/i18n";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -53,6 +54,36 @@ import {
 import { type Choice, TaskChoice } from "./TaskChoice";
 import { LiveDigits, RunAway, useTimer } from "./Timer";
 import { WeekGrid } from "./Week";
+
+// The calendar API identifies statutory holidays by their canonical German names.
+const holidayKeys = [
+  "desktopTimeHolidays.allSaints",
+  "desktopTimeHolidays.ascension",
+  "desktopTimeHolidays.assumption",
+  "desktopTimeHolidays.boxingDay",
+  "desktopTimeHolidays.childrensDay",
+  "desktopTimeHolidays.christmas",
+  "desktopTimeHolidays.corpusChristi",
+  "desktopTimeHolidays.easterMonday",
+  "desktopTimeHolidays.easterSunday",
+  "desktopTimeHolidays.epiphany",
+  "desktopTimeHolidays.goodFriday",
+  "desktopTimeHolidays.labourDay",
+  "desktopTimeHolidays.liberationAnniversary",
+  "desktopTimeHolidays.newYear",
+  "desktopTimeHolidays.pentecostMonday",
+  "desktopTimeHolidays.pentecostSunday",
+  "desktopTimeHolidays.reformation",
+  "desktopTimeHolidays.repentance",
+  "desktopTimeHolidays.unityDay",
+  "desktopTimeHolidays.womensDay",
+] as const;
+
+function holidayLabel(name: string | null | undefined, language: Language) {
+  if (!name) return null;
+  const key = holidayKeys.find((key) => translate("de", key) === name);
+  return key ? translate(language, key) : name;
+}
 
 type Layout = "liste" | "raster" | "kalender";
 const layouts: [Layout, PlainKey][] = [
@@ -265,7 +296,7 @@ export function MyTime({
           workday={(sheet?.capacitySeconds[weekdayIndex(day)] ?? 0) > 0}
           target={sheet?.target?.[weekdayIndex(day)] ?? 0}
           off={
-            sheet?.holidays[weekdayIndex(day)] ??
+            holidayLabel(sheet?.holidays[weekdayIndex(day)], language) ??
             (sheet?.absences[weekdayIndex(day)]
               ? t(
                   awayLabels[
@@ -483,7 +514,7 @@ function Strip({
         const absence = sheet?.absences[i];
         // Facts only: a holiday or an absence has a name; nothing is "missing".
         const off =
-          sheet?.holidays[i] ??
+          holidayLabel(sheet?.holidays[i], language) ??
           (absence
             ? `${t(awayLabels[absence.kind])}${absence.halfDay ? " ½" : ""}`
             : null);

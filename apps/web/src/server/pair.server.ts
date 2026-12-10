@@ -1,5 +1,10 @@
 import { pairingState, redeemPairing } from "@zack/core";
-import { isPairingCode, pairingFailure } from "@zack/core/pairing";
+import {
+  isPairingCode,
+  pairingFailure,
+  pairingRelayFallback,
+} from "@zack/core/pairing";
+import { t } from "@zack/i18n";
 import { getAuth } from "./auth.server";
 import { createGrants } from "./grants.server";
 import { boundedBody } from "./http.server";
@@ -46,8 +51,6 @@ const reply = (status: number, body: Record<string, unknown>) =>
     status,
     headers: { "cache-control": "no-store" },
   });
-const refused = (status: number, error: string) =>
-  reply(status, { error, message: pairingFailure });
 
 async function input(request: Request) {
   const type = request.headers.get("content-type") ?? "";
@@ -83,17 +86,37 @@ export async function pairExchange(request: Request, origin: string) {
   if (!allowed(caller(request)))
     return reply(429, {
       error: "slow_down",
+      tellHuman: pairingRelayFallback,
+      // i18n-ignore: stable agent or HTTP protocol text
       message: "Too many attempts. Wait a minute.",
     });
   const body = await input(request);
   const code = text(body.code, 64);
-  if (!isPairingCode(code)) return refused(400, "invalid_code");
+  const invalid = () =>
+    reply(400, { error: "invalid_code", message: pairingFailure });
+  if (!isPairingCode(code)) return invalid();
   const { db, bus } = await getRuntime();
+  const { state, language } = await pairingState(db, code);
+  if (!language) return invalid();
+  const refused = (status: number, error: string) =>
+    reply(status, {
+      error,
+      message: pairingFailure,
+      tellHuman: t(language, "connect.pairingExpired"),
+    });
+  const signInFailure = t(language, "connect.signInFailed");
+  const unavailable = (status: 429 | 503) =>
+    reply(status, {
+      error: status === 429 ? "slow_down" : "temporarily_unavailable",
+      tellHuman:
+        status === 429 ? t(language, "connect.rateLimited") : signInFailure,
+      message:
+        // i18n-ignore: stable agent or HTTP protocol text
+        "Zack couldn't sign in the agent right now. Try again in a moment.",
+    });
+  if (state === "expired") return refused(410, "expired_code");
   const grants = await createGrants(new Headers());
   const runtime = { db, bus, grants, origin };
-  const state = await pairingState(db, code);
-  if (state === "unknown") return refused(400, "invalid_code");
-  if (state === "expired") return refused(410, "expired_code");
   if (state === "used") {
     // A second use ends what the first one made and tells its owner.
     await redeemPairing(runtime, code, "");
@@ -138,21 +161,13 @@ export async function pairExchange(request: Request, origin: string) {
     });
     const client = await registered.json().catch(() => null);
     if (!registered.ok || typeof client?.client_id !== "string")
-      return reply(503, {
-        error: "temporarily_unavailable",
-        message:
-          "Zack couldn't sign in the agent right now. Try again in a moment.",
-      });
+      return unavailable(503);
     clientId = client.client_id;
     device = await startDevice(clientId);
   }
   const started = await device.json().catch(() => null);
   if (!device.ok || typeof started?.device_code !== "string")
-    return reply(device.status === 429 ? 429 : 503, {
-      error: device.status === 429 ? "slow_down" : "temporarily_unavailable",
-      message:
-        "Zack couldn't sign in the agent right now. Try again in a moment.",
-    });
+    return unavailable(device.status === 429 ? 429 : 503);
   const result = await redeemPairing(runtime, code, started.user_code);
   if (result.state !== "connected")
     return refused(
@@ -175,14 +190,10 @@ export async function pairExchange(request: Request, origin: string) {
   const finished = await result.finish(
     typeof tokens?.access_token === "string",
   );
-  if (!finished)
-    return reply(503, {
-      error: "temporarily_unavailable",
-      message:
-        "Zack couldn't sign in the agent right now. Try again in a moment.",
-    });
+  if (!finished) return unavailable(503);
   return reply(200, {
     ...tokens,
+    verificationFailure: signInFailure,
     client_id: clientId,
     url: origin,
     agent: result.agent.handle,

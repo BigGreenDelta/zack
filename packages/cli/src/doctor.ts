@@ -77,9 +77,9 @@ export async function doctor() {
         advisory: true,
         ok: false,
         detail: {
-          insecure: "Automatische Updates brauchen HTTPS.",
-          skill: "Zack-Skill konnte nicht aktualisiert werden.",
-          cli: "Zack-CLI konnte nicht automatisch aktualisiert werden.",
+          insecure: "Automatic updates require HTTPS.",
+          skill: "Could not update the Zack skill.",
+          cli: "Could not update the Zack CLI automatically.",
         }[problem],
       });
     }
@@ -93,7 +93,7 @@ export async function doctor() {
   }
   const setup = await runnerConfig().catch(() => undefined);
   if (setup?.desktop)
-    for (const check of await desktopChecks(setup.desktop, workerHome()))
+    for (const check of await desktopChecks(setup.desktop, workerHome(), "en"))
       checks.push({ ...check, name: "macOS desktop", advisory: true });
   const config = await getConfig();
   let url: string | undefined;

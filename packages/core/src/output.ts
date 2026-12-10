@@ -347,12 +347,12 @@ export function formatResult(
       return data.markdown;
     if (name === "doc.get" && typeof data.bodyMd === "string") {
       const header = [
-        `${data.title} (${data.slug})${data.draft ? " [Entwurf]" : ""}${data.faded ? " [ausgeblendet]" : ""}${data.stale ? " [prüfen]" : ""}`,
+        `${data.title} (${data.slug})${data.draft ? " [draft]" : ""}${data.faded ? " [faded]" : ""}${data.stale ? " [stale]" : ""}`,
         `Kind: ${data.kind ?? "note"} · Project: ${data.project ?? "none"} · Owner: ${data.owner ? `@${data.owner}` : "none"} · Updated: ${data.updatedAt}`,
       ];
       const parts = [header.join("\n")];
       if (typeof data.standMd === "string" && data.standMd.trim()) {
-        parts.push(`## Stand\n${data.standMd.trim()}`);
+        parts.push(`## Current status\n${data.standMd.trim()}`);
       }
       if (typeof data.agentNotes === "string" && data.agentNotes.trim()) {
         parts.push(`## Agent notes\n${data.agentNotes.trim()}`);
@@ -370,14 +370,14 @@ export function formatResult(
               : "",
             ...steps.map(
               (st, idx) =>
-                `${idx + 1}. ${st.title}${st.requiresApproval ? " [braucht Freigabe]" : ""}`,
+                `${idx + 1}. ${st.title}${st.requiresApproval ? " [approval required]" : ""}`,
             ),
           ]
             .filter(Boolean)
             .join("\n"),
         );
       }
-      if (data.bodyMd.trim()) parts.push(`## Inhalt\n${data.bodyMd.trim()}`);
+      if (data.bodyMd.trim()) parts.push(`## Content\n${data.bodyMd.trim()}`);
       const verlauf = recordRows(data.verlauf);
       if (verlauf.length) {
         const older =
@@ -386,14 +386,14 @@ export function formatResult(
             : 0;
         parts.push(
           [
-            `## Verlauf (${verlauf.length}${older ? ` + ${older} older` : ""})`,
+            `## History (${verlauf.length}${older ? ` + ${older} older` : ""})`,
             ...verlauf.map(
               (e) =>
                 `- ${String(e.at ?? "").slice(0, 10)} [${e.kind}] (${e.source}${e.saidBy ? `, ${e.saidBy}` : ""}): ${singleLine(e.text)}`,
             ),
             ...(older > 0
               ? [
-                  `More Verlauf: repeat doc.get with {"slug":"${data.slug}","allVerlauf":true}.`,
+                  `More history: repeat doc.get with {"slug":"${data.slug}","allVerlauf":true}.`,
                 ]
               : []),
           ].join("\n"),

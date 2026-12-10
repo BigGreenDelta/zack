@@ -55,10 +55,16 @@ export function requireEnabled(areas: AreaState, area: Area) {
   if (!areas[area]) throw areaDisabled(area);
 }
 
+export class AreaDisabledError extends OpError {
+  constructor(readonly area: Area) {
+    super("area_disabled", disabledAreaMessage(area, "de"));
+  }
+}
+
 export function areaDisabled(area: Area) {
   // German as before: the web names the area by matching this sentence
   // (apps/web/src/lib/errors.ts). Moving it to English needs a code per area.
-  return new OpError("area_disabled", disabledAreaMessage(area, "de"));
+  return new AreaDisabledError(area);
 }
 
 export function visibleManifest(
