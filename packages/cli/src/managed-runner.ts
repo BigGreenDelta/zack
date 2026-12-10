@@ -931,6 +931,20 @@ export async function runManaged(
           Date.now() >= nextUpdate
         ) {
           nextUpdate = Date.now() + 10 * 60_000;
+          // Recheck local trust and daemon state on the existing maintenance cadence.
+          const { inspectConnection } = await import("./connect-install.ts");
+          const { reportHooks } = await import("./connect.ts");
+          try {
+            const rows = await inspectConnection([]);
+            if (rows.length)
+              await reportHooks(
+                await fresh(),
+                await api("me", {}),
+                Object.fromEntries(rows.map((r) => [r.name, r.hooks])),
+              );
+          } catch {
+            /* Diagnostics can retry at the next maintenance pass. */
+          }
           const problems: NonNullable<RunnerStatus["updateProblems"]> = [];
           if (!trustedHttp(credentials.url)) {
             problems.push("insecure");

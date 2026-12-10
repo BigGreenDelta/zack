@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { profile, saveJson } from "./client.ts";
+import { getCredentials, invoke, profile, saveJson } from "./client.ts";
 import {
   codexReview,
   cursorHasFileAllowlist,
@@ -26,6 +27,7 @@ import {
   saveConnectLedger,
   withConnectLock,
 } from "./connect-ledger.ts";
+import { embeddedVersion } from "./embedded.ts";
 import { rm } from "./home-fs.ts";
 import {
   antigravityHome,
@@ -131,14 +133,12 @@ export async function installConnection(
   identity: StandingIdentity,
   harnesses: Harness[],
   options: {
-    beforeWrite?: () => Promise<void>;
     signal?: AbortSignal;
     deadline?: number;
   } = {},
 ) {
   const { signal } = options;
   return withConnectLock(async () => {
-    await options.beforeWrite?.();
     signal?.throwIfAborted();
     const ledger = (await readConnectLedger()) ?? newLedger(identity);
     const previousProfile = ledger.profile;
@@ -195,14 +195,47 @@ export async function installConnection(
       }
     }
     signal?.throwIfAborted();
+    if (ledger.harnesses.every((harness) => hooks[harness])) {
+      ledger.hooksVersion = embeddedVersion;
+      await saveConnectLedger(ledger);
+    }
     return { skills, mcp, changes, hooks };
   }, options.deadline);
 }
 
-export async function updateStandingBlocks() {
+// Hook and one-shot command processes must not wait on a harness trust probe.
+export async function scheduleHookRefresh() {
+  const ledger = await readConnectLedger();
+  if (
+    !ledger ||
+    ledger.profile !== profile() ||
+    ledger.hooksVersion === embeddedVersion
+  )
+    return;
+  const child = spawn(
+    process.execPath,
+    [
+      process.argv[1],
+      "__zack-refresh-blocks",
+      "--if-outdated",
+      "--profile",
+      profile(),
+    ],
+    { detached: true, stdio: "ignore", windowsHide: true },
+  );
+  child.on("error", () => undefined);
+  child.unref();
+}
+
+export async function updateStandingBlocks(onlyIfOutdated = false) {
+  const due = (ledger: ConnectLedger | null) =>
+    ledger &&
+    ledger.profile === profile() &&
+    (!onlyIfOutdated || ledger.hooksVersion !== embeddedVersion);
+  if (!due(await readConnectLedger())) return;
   return withConnectLock(async () => {
     const ledger = await readConnectLedger();
-    if (!ledger) return;
+    if (!ledger || !due(ledger)) return;
     const files = new ConnectFiles(ledger);
     for (const entry of ledger.entries.filter(
       ({ id }) => id === "standing block",
@@ -215,12 +248,26 @@ export async function updateStandingBlocks() {
           standingBlock(ledger.identity),
         );
     }
-    if (ledger.profile === profile()) {
-      for (const harness of ledger.harnesses) {
-        if (ledger.entries.some(({ id }) => id.startsWith(`hook ${harness} `)))
-          await installHooks(files, harness).catch(() => undefined);
-      }
+    for (const { harness, root } of ledger.skills)
+      await installConnectSkill(skillClient(harness), root, true);
+    const hooks: Partial<Record<Harness, HookStatus["state"]>> = {};
+    for (const harness of ledger.harnesses) {
+      if (ledger.entries.some(({ id }) => id.startsWith(`hook ${harness} `)))
+        hooks[harness] = (await installHooks(files, harness)).state;
     }
+    ledger.hooksVersion = embeddedVersion;
+    await saveConnectLedger(ledger);
+    // Diagnostics are best effort and do not hold the setup lock over network I/O.
+    void (async () => {
+      const credentials = await getCredentials();
+      if (!credentials || credentials.url !== ledger.identity.url) return;
+      const { reportHooks } = await import("./connect.ts");
+      await reportHooks(
+        credentials,
+        await invoke(credentials, "me", {}),
+        hooks,
+      );
+    })().catch(() => undefined);
   });
 }
 

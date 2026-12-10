@@ -106,6 +106,20 @@ export function localWakeExecutable(harness: Harness, thread?: string) {
   return resolveExecutable(name);
 }
 
+export async function codexDaemonRunning(
+  binary: Awaited<ReturnType<typeof localWakeExecutable>>,
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; signal?: AbortSignal } = {},
+) {
+  if (!binary) return false;
+  return promisify(execFile)(
+    binary.command,
+    [...binary.prefix, "app-server", "daemon", "version"],
+    { ...options, timeout: 5000 },
+  )
+    .then(({ stdout }) => JSON.parse(stdout).status === "running")
+    .catch(() => false);
+}
+
 export class QueuedWake extends Error {}
 
 async function queueHoldingMessage(output: string) {
@@ -222,18 +236,7 @@ export async function resumeRegistered(
   const queue =
     !thread &&
     harness === "codex" &&
-    (await promisify(execFile)(
-      binary.command,
-      [...binary.prefix, "app-server", "daemon", "version"],
-      {
-        env,
-        cwd,
-        signal,
-        timeout: 5000,
-      },
-    )
-      .then(({ stdout }) => JSON.parse(stdout).status === "running")
-      .catch(() => false));
+    (await codexDaemonRunning(binary, { env, cwd, signal }));
   const args = thread
     ? [
         "thread",

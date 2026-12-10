@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { capabilityLimit, type HookState } from "@zack/core/access";
 import { isPairingCode, pairingFailure } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
@@ -46,6 +47,7 @@ import {
   linuxServiceEnv,
   manageRunner,
 } from "./runner-service.ts";
+import { codexDaemonRunning, localWakeExecutable } from "./session-wake.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -889,7 +891,16 @@ export async function reportHooks(
   hooks: Partial<Record<Harness, HookState | undefined>>,
 ) {
   const connection = (actor as { connection?: unknown } | null)?.connection as
-    | { id?: string; hooks?: Partial<Record<string, HookState>> }
+    | {
+        id?: string;
+        hooks?: Partial<Record<string, HookState>>;
+        version?: string;
+        wakeCheck?: {
+          machine?: string;
+          runnerExpected?: boolean;
+          daemon?: boolean;
+        };
+      }
     | null
     | undefined;
   const changed = Object.fromEntries(
@@ -897,10 +908,35 @@ export async function reportHooks(
       ([harness, state]) => state && connection?.hooks?.[harness] !== state,
     ),
   );
-  if (!connection?.id || !Object.keys(changed).length) return;
+  if (!connection?.id) return;
+  const ledger = await readConnectLedger();
+  if (
+    !ledger ||
+    ledger.profile !== profile() ||
+    ledger.identity.url !== credentials.url
+  )
+    return;
+  const wakeCheck = {
+    version: embeddedVersion,
+    machine: hostname().slice(0, 120),
+    runnerExpected:
+      ledger.runnerExpected ?? !!ledger.runnerProfiles?.includes(profile()),
+    ...(ledger.harnesses.includes("codex") && {
+      daemon: await codexDaemonRunning(await localWakeExecutable("codex")),
+    }),
+  };
+  if (
+    !Object.keys(changed).length &&
+    connection.version === wakeCheck.version &&
+    connection.wakeCheck?.machine === wakeCheck.machine &&
+    connection.wakeCheck.runnerExpected === wakeCheck.runnerExpected &&
+    connection.wakeCheck.daemon === wakeCheck.daemon
+  )
+    return;
   await invoke(credentials, "connection.update", {
     id: connection.id,
-    hooks: changed,
+    ...(Object.keys(changed).length && { hooks: changed }),
+    wakeCheck,
   }).catch(() => undefined);
 }
 
@@ -1002,10 +1038,12 @@ export async function finishConnect(
     credentials.cacheKey === `${profile()}:${current.oauth?.clientId}`;
   const ownsOptions = ownsProfile(saved);
   const cli: ConnectReport["cli"] = { version: embeddedVersion };
+  let replaced = false;
   const updateCli = async () => {
     signal?.throwIfAborted();
     try {
       const result = await update(url, signal);
+      replaced = result.updated;
       cli.version = result.version;
       if (result.note) cli.note = result.note;
       else if (result.command) cli.note = `Update with: ${result.command}`;
@@ -1033,30 +1071,36 @@ export async function finishConnect(
   const person = Array.isArray(people)
     ? people.find((row) => row.id === actor.ownerId)?.name
     : undefined;
-  const install = () =>
-    installConnection(
-      {
-        url,
-        handle: actor.handle,
-        person: typeof person === "string" ? person : undefined,
-      },
-      harnesses,
-      {
-        signal,
-        deadline,
-        beforeWrite: options.approval
-          ? async () => {
-              const current = await readProfile();
-              if (
-                !ownsProfile(current) ||
-                current.approvedCode !== options.approval
-              )
-                throw new SetupSuperseded();
-              await updateCli();
-            }
-          : undefined,
-      },
+  const install = async (): Promise<
+    Awaited<ReturnType<typeof installConnection>>
+  > => {
+    if (options.approval) {
+      const current = await readProfile();
+      if (!ownsProfile(current) || current.approvedCode !== options.approval)
+        throw new SetupSuperseded();
+      await updateCli();
+    }
+    const identity = {
+      url,
+      handle: actor.handle,
+      person: typeof person === "string" ? person : undefined,
+    };
+    if (!replaced)
+      return installConnection(identity, harnesses, { signal, deadline });
+    // The parent retains its profile lock and cancellation deadline across the handover.
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        process.argv[1],
+        "__zack-install-connection",
+        JSON.stringify({ identity, harnesses, deadline }),
+        "--profile",
+        profile(),
+      ],
+      { signal },
     );
+    return JSON.parse(stdout);
+  };
   const { skills, mcp, changes, hooks } = options.approval
     ? await withProfileLock(install, deadline)
     : await install();
@@ -1082,6 +1126,14 @@ export async function finishConnect(
     harnesses,
     ownsOptions ? saved.can : undefined,
   );
+  const runner = await setUpRunner(options.runner ?? true, url, options.budget);
+  await withConnectLock(async () => {
+    const ledger = await readConnectLedger();
+    if (ledger && ledger.profile === profile() && ledger.identity.url === url) {
+      ledger.runnerExpected = runner.state !== "skipped";
+      await saveConnectLedger(ledger);
+    }
+  }, deadline);
   await reportHooks(
     credentials,
     actor,
@@ -1090,7 +1142,6 @@ export async function finishConnect(
     ),
   );
   signal?.throwIfAborted();
-  const runner = await setUpRunner(options.runner ?? true, url, options.budget);
   if (runner.state === "installed" || runner.state === "current") {
     runner.detail +=
       " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";

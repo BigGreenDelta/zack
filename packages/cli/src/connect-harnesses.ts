@@ -11,6 +11,7 @@ import { directory, profile } from "./client.ts";
 import {
   ConfigChanged,
   type ConnectFiles,
+  entryHash,
   readLocal,
 } from "./connect-ledger.ts";
 import { mkdir, mkdtemp, rm, writeFile } from "./home-fs.ts";
@@ -234,7 +235,11 @@ export function hookEntries(harness: Harness): HookEntry[] {
       "--profile",
       profile(),
     ]);
-    const seconds = event === "session-start" || event === "stop" ? 12 : 5;
+    // Codex trust covers the exact definition installed by earlier releases.
+    const seconds =
+      harness !== "codex" && (event === "session-start" || event === "stop")
+        ? 12
+        : 5;
     const timeout = harness === "gemini" ? 1000 * seconds : seconds;
     const model = { type: "command", timeout, command };
     const handler =
@@ -300,12 +305,28 @@ export async function installHooks(
     );
   const scope = harness === "antigravity" ? "zack" : "hooks";
   const changed: string[] = [];
-  for (const { event, group, id } of hooks) {
+  for (const { event, group, id, command } of hooks) {
+    let definition = group;
+    // Keep an already-installed twelve-second Codex definition trusted, too.
+    if (harness === "codex" && (id === "session-start" || id === "stop")) {
+      const prior = {
+        ...group,
+        hooks: [{ type: "command", timeout: 12, command }],
+      };
+      if (
+        files.ledger.entries.some(
+          (entry) =>
+            entry.id === `hook codex ${id}` &&
+            entry.json?.hash === entryHash(prior),
+        )
+      )
+        definition = prior;
+    }
     const state = await files.json(
       `hook ${harness} ${id}`,
       path,
       [scope, event],
-      group,
+      definition,
       true,
     );
     changed.push(state);

@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import type { OpKind } from "./contract.ts";
 import { OpError } from "./errors.ts";
 
@@ -139,3 +140,6 @@ export function requireAccess(
       "Ask your human to raise this agent's access under Agents in Zack, or leave this step to them.",
     );
 }
+
+export const wakeModeText = (state: string) =>
+  t("en", "agentsConnect.wakeMode", { state });

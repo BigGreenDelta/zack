@@ -1,4 +1,5 @@
-import type { HookState } from "@zack/core/access";
+import type { OpOutput } from "@zack/core";
+import { type HookState, wakeModeText } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -18,6 +19,19 @@ import type { Harness } from "./hook-events.ts";
 import { inspectRunner } from "./runner-service.ts";
 import { inspectSkillSet } from "./skill-set.ts";
 import { runnerConfig, workerHome } from "./worker-config.ts";
+
+export async function wakeLines(credentials: Credentials) {
+  const rows = (await invoke(
+    credentials,
+    "connection.list",
+    {},
+  )) as OpOutput<"connection.list">;
+  return rows.flatMap((row) =>
+    row.wakeStatus
+      ? [`${row.client ?? row.agent}: ${wakeModeText(row.wakeStatus)}`]
+      : [],
+  );
+}
 
 export async function doctor() {
   const checks: {
@@ -191,6 +205,8 @@ export async function doctor() {
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
     await reportHooks(credentials, actor, hooks);
+    for (const detail of await wakeLines(credentials).catch(() => []))
+      checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =
       error instanceof RemoteError &&

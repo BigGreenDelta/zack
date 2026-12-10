@@ -13,7 +13,6 @@ import {
 import { forbidden } from "../errors.ts";
 import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
-
 import { readableSignals } from "./recipients.ts";
 import { keyReviewBatch, requestTaskVisibility } from "./request-access.ts";
 import {
@@ -21,6 +20,7 @@ import {
   receiveSessionSignals,
   recordReceipt,
 } from "./session-delivery.ts";
+import { connectionWakeStatus } from "./wake-status.ts";
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 const touch = defineOp({
@@ -260,7 +260,15 @@ const list = defineOp({
   kind: "read",
   mcp: "code-only",
   input: z.strictObject({ waiting: z.boolean().optional() }),
-  handler: (ctx, { waiting }) => visibleSessions(ctx, waiting),
+  async handler(ctx, { waiting }) {
+    const rows = await visibleSessions(ctx, waiting);
+    const wake =
+      waiting || !rows.length ? undefined : await connectionWakeStatus(ctx);
+    return rows.map((row) => ({
+      ...row,
+      wakeStatus: wake?.get(row.connectionId)?.reason ?? null,
+    }));
+  },
 });
 export const sessionOps = [touch, list] as const;
 

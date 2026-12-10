@@ -260,7 +260,11 @@ export async function invokeOpWithEvents(
     (name === "connection.revoke" ||
       (name === "connection.update" &&
         Object.keys(own).every(
-          (key) => key === "id" || key === "capabilities" || key === "hooks",
+          (key) =>
+            key === "id" ||
+            key === "capabilities" ||
+            key === "hooks" ||
+            key === "wakeCheck",
         )));
   if (!aboutItself) requireAccess(ctx, name, operation.kind);
   try {

@@ -347,8 +347,18 @@ const me = defineOp({
                       .select({
                         capabilities: s.agentConnection.capabilities,
                         hooks: s.agentConnection.hooks,
+                        version: s.oauthClient.softwareVersion,
+                        wakeCheck: sql<{
+                          machine?: string;
+                          runnerExpected?: boolean;
+                          daemon?: boolean;
+                        } | null>`jsonb_strip_nulls(jsonb_build_object('machine',${s.oauthClient.metadata}->'wake'->>'machine','runnerExpected',${s.oauthClient.metadata}->'wake'->'runnerExpected'='true'::jsonb,'daemon',case ${s.oauthClient.metadata}->'wake'->'daemon' when 'true'::jsonb then true when 'false'::jsonb then false end))`,
                       })
                       .from(s.agentConnection)
+                      .innerJoin(
+                        s.oauthClient,
+                        eq(s.oauthClient.clientId, s.agentConnection.clientId),
+                      )
                       .where(eq(s.agentConnection.id, ctx.connectionId))
                   )[0]
                 : undefined) ?? { capabilities: [], hooks: {} }),

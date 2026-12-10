@@ -191,6 +191,7 @@ pub struct Connection {
     pub work_from: String,
     #[serde(default)]
     pub sessions: Vec<HarnessSession>,
+    pub wake_status: Option<String>,
     pub wake_enabled: Option<bool>,
     pub agent_wake_enabled: Option<bool>,
     /// Per harness whether it runs Zack's hooks: "ready", "review" or "unknown", in the
