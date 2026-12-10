@@ -6,6 +6,7 @@ import { useShortcut } from "../../keyboard/registry";
 import { ProjectArchive, useArchivedProjects } from "../../projects/Archive";
 import { CreateProject } from "../../projects/CreateProject";
 import { archivedProjectsQuery, useProjectActions } from "../../projects/data";
+import { MoveProject } from "../../projects/MoveProject";
 import { ProjectRow } from "../../projects/ProjectRow";
 import { ProjectSettings } from "../../projects/ProjectSettings";
 import { rootProjects, useProjects } from "../../shell/data";
@@ -90,6 +91,7 @@ function Projects() {
     (project: Project) => setCreating(project.id),
     [],
   );
+  const [moving, setMoving] = useState<Project | null>(null);
   const [editing, setEditing] = useState<Project | null>(null);
   const onEdit = useCallback((project: Project) => setEditing(project), []);
   const onArchive = useCallback(
@@ -236,6 +238,7 @@ function Projects() {
                       onAddChild={onAddChild}
                       onArchive={onArchive}
                       onEdit={onEdit}
+                      onMove={setMoving}
                     />
                     {(project.children.length > 0 ||
                       creating === project.id) && (
@@ -251,6 +254,7 @@ function Projects() {
                             onAddChild={onAddChild}
                             onArchive={onArchive}
                             onEdit={onEdit}
+                            onMove={setMoving}
                           />
                         ))}
                         <CreateProject
@@ -272,6 +276,7 @@ function Projects() {
         })}
       </div>
       <ProjectArchive open={archiveOpen} onOpenChange={setArchiveOpen} />
+      {moving && <MoveProject source={moving} close={() => setMoving(null)} />}
       {editing && (
         <ProjectSettings
           project={editing}
