@@ -1,4 +1,14 @@
-import { and, eq, gt, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  isNotNull,
+  isNull,
+  or,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import { isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -91,8 +101,11 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
   });
 }
 
+export const workTaskId = sql<
+  string | null
+>`${s.request.handoff}->>'workTaskId'`;
 export const workRequestFor = (id: string | SQLWrapper) =>
-  sql`${s.request.handoff}->>'workTaskId' = (${id})::text`;
+  sql`${workTaskId} = (${id})::text`;
 
 /** Bind the requesting agent's frozen instructions to the original task and project. */
 export function releasedHandoff(now: Date, runId?: string) {
@@ -108,15 +121,33 @@ export function releasedHandoff(now: Date, runId?: string) {
   )`;
 }
 
-export async function pendingWorkRequest(ctx: RunContext, taskId: string) {
+/** A delivered answer belongs to this run only if its receiver delivered it during the run. */
+export function handoffRunRequest(
+  ctx: RunContext,
+  run: Pick<
+    typeof s.agentRun.$inferSelect,
+    "taskId" | "agentId" | "firstLaunchedAt" | "createdAt"
+  >,
+  requestId: string,
+) {
   return ctx.db.query.request.findFirst({
     where: and(
-      workRequestFor(taskId),
-      eq(s.request.targetId, ctx.actor.id),
-      gt(s.request.deadline, ctx.now.toISOString()),
-      isNull(s.request.answeredAt),
+      eq(s.request.id, requestId),
+      workRequestFor(run.taskId),
+      eq(s.request.targetId, run.agentId),
       isNull(s.request.closedAt),
       isNull(s.request.stoppedAt),
+      isNull(s.request.fallbackAt),
+      or(
+        and(
+          isNull(s.request.answeredAt),
+          gt(s.request.deadline, ctx.now.toISOString()),
+        ),
+        and(
+          isNotNull(s.request.evidence),
+          gte(s.request.answeredAt, run.firstLaunchedAt ?? run.createdAt),
+        ),
+      ),
     ),
   });
 }

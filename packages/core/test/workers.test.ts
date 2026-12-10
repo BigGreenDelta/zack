@@ -1267,6 +1267,22 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     where: "Branch",
     open: "Test",
   });
+  const clarification = {
+    task: child,
+    questions: [
+      {
+        question: "Welcher Beleg zählt?",
+        options: ["Erster", "Zweiter"],
+        recommended: "Erster",
+      },
+    ],
+    deadline: at(86400 + 90000).toISOString(),
+  };
+  const filed = await callOp(tick(agent, 6), "request.clarify", clarification);
+  await callOp(tick(owner, 7), "request.answer", {
+    id: filed.id,
+    selections: ["Erster"],
+  });
   await callOp(tick(other, 44), "worker.pulse", next);
   await callOp(tick(owner, 46), "sweep", {});
   const card = (
@@ -1319,6 +1335,14 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     id: card.id,
     reply: `@${other.handle}`,
   });
+  await callOp(tick(owner, 48), "task.stand", {
+    id: child,
+    goal: "Prüfung abschließen",
+    done: "Lauf neu zugewiesen",
+    next: "Zusätzlichen Beleg prüfen",
+    where: "Aufgabenverlauf",
+    open: "Zweiter Beleg",
+  });
   const resumed = await callOp(tick(other, 49), "run.start", {
     ...start,
     workerId: next.workerId,
@@ -1327,7 +1351,8 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
   });
   expect(resumed.instructions).toMatchObject({
     previousRun: { id: run.id },
-    stand: { next: "Fertig prüfen" },
+    stand: { next: "Zusätzlichen Beleg prüfen", by: owner.id },
+    previousStand: { next: "Fertig prüfen", runId: run.id },
     handoff: { fromAgentId: sender.id, need: input.need },
   });
   const turn = {
@@ -1336,6 +1361,10 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     turnLeaseId: resumed.turnLeaseId ?? undefined,
   };
   await callOp(tick(other, 50), "run.heartbeat", { ...turn, launch: true });
+  await expect
+    .soft(callOp(tick(other, 50), "request.clarify", clarification))
+    .rejects.toThrow("already has an answer");
+
   await callOp(tick(other, 51), "run.finish", {
     ...turn,
     outcome: "done",

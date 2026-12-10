@@ -49,6 +49,7 @@ import {
 import { renderManual } from "../manual.ts";
 import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
+import { runOutputReaders, snapshotRunIdentity } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
   checkTimeChange,
@@ -1019,8 +1020,22 @@ const historyList = defineOp({
       .orderBy(desc(s.event.at), desc(s.event.createdAt), desc(s.event.id))
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
-    const facts = await keyFacts(ctx.db, rows);
+    const runIdentities = rows.map((row) =>
+      row.entity === "agent_run"
+        ? snapshotRunIdentity(row.after ?? row.before)
+        : undefined,
+    );
+    const [facts, mayReadOutput] = await Promise.all([
+      keyFacts(ctx.db, rows),
+      runOutputReaders(
+        ctx,
+        runIdentities.filter((run) => run !== undefined),
+      ),
+    ]);
     return rows.map(({ before, after, changes: _changes, ...row }, i) => {
+      const run = runIdentities[i];
+      const outputReadable =
+        row.entity !== "agent_run" || (!!run && mayReadOutput(run));
       const forOwnerId = delegatedTaskOwner({ ...row, before, after });
       return {
         ...row,
@@ -1039,12 +1054,14 @@ const historyList = defineOp({
           money,
           row.entity,
           ctx.actor.id,
+          outputReadable,
         ),
         after: publicSnapshot(
           visibleRecordFields(areas, row.entity, after),
           money,
           row.entity,
           ctx.actor.id,
+          outputReadable,
         ),
       };
     });

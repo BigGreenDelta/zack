@@ -1,11 +1,13 @@
+import { t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { actor, agentRun } from "../db/schema.ts";
+import { actor } from "../db/schema.ts";
 import { forbidden, validation } from "../errors.ts";
 import { fieldLimits } from "../text-limits.ts";
-import { defineOp, type OpContext } from "./define.ts";
+import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, stamp, type Task, taskRef } from "./fields.ts";
 import { requestLine, requestText } from "./request-text.ts";
+import { recordTaskRunText } from "./requests.ts";
 
 const stand = z.strictObject({
   id: taskRef,
@@ -24,6 +26,7 @@ const stand = z.strictObject({
     "Open issues, if-then contingencies and what to leave untouched.",
   ),
 });
+const standNotes = stand.omit({ id: true });
 
 /** Resolve delegation inside the write transaction. Classic tokens can outlive the owner. */
 export async function ownerAssignee(ctx: OpContext, task: Task) {
@@ -65,44 +68,63 @@ export const taskStand = defineOp({
       forbidden(
         "Agents may update Stand for tasks assigned to them or their owner.",
       );
-    for (const note of Object.values(notes)) requestText(note);
-    const [active] = await ctx.db
-      .select({ id: agentRun.id })
-      .from(agentRun)
-      .where(
-        and(
-          eq(agentRun.taskId, task.id),
-          eq(agentRun.agentId, ctx.actor.id),
-          eq(agentRun.state, "running"),
-        ),
-      )
-      .limit(1);
-    const sender = task.assignedBy ?? task.creatorId;
-    const first =
-      task.assigneeId === ctx.actor.id &&
-      sender !== ctx.actor.id &&
-      !task.assignmentTakenAt;
-    const takenFrom = first || task.assignmentTakenAt ? sender : undefined;
-    const takenOverAt = first
-      ? stamp(ctx)
-      : (task.assignmentTakenAt ?? undefined);
-    const value = {
-      ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
-      ...notes,
-      by: ctx.actor.id,
-      ...(forOwnerId ? { forOwnerId } : {}),
-      at: stamp(ctx),
-      current: true,
-      runId: active?.id ?? null,
-    };
-    await ctx.audit.update("task", task, {
-      stand: value,
-      ...(first ? { assignmentTakenAt: takenOverAt } : {}),
-      updatedAt: stamp(ctx),
-    });
-    return value;
+    const { runId, status, language, recordedPrivately } =
+      await recordTaskRunText(
+        ctx,
+        task.id,
+        Object.entries(notes)
+          .map(([field, text]) => `${field}: ${text}`)
+          .join("\n"),
+        { stand: notes },
+      );
+    if (status && runId && language) {
+      notes = {
+        goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
+        done: status,
+        where: t(language, "serverErrors.runStandWhere", { id: runId }),
+        next: t(language, "serverErrors.runHandoffStandNext"),
+        open: t(language, "serverErrors.runHandoffStandOpen"),
+      };
+    }
+    const written = await writeTaskStand(ctx, task, notes, runId, forOwnerId);
+    return { ...written, ...(recordedPrivately && { recordedPrivately }) };
   },
 });
+
+export async function writeTaskStand(
+  ctx: RunContext,
+  task: Task,
+  notes: z.output<typeof standNotes>,
+  runId: string | null,
+  forOwnerId?: string,
+) {
+  const parsed = standNotes.parse(notes);
+  for (const note of Object.values(parsed)) requestText(note);
+  const sender = task.assignedBy ?? task.creatorId;
+  const first =
+    task.assigneeId === ctx.actor.id &&
+    sender !== ctx.actor.id &&
+    !task.assignmentTakenAt;
+  const takenFrom = first || task.assignmentTakenAt ? sender : undefined;
+  const takenOverAt = first
+    ? stamp(ctx)
+    : (task.assignmentTakenAt ?? undefined);
+  const value = {
+    ...(takenOverAt ? { takenOverAt, takenFrom } : {}),
+    ...parsed,
+    by: ctx.actor.id,
+    ...(forOwnerId ? { forOwnerId } : {}),
+    at: stamp(ctx),
+    current: true,
+    runId,
+  };
+  await ctx.audit.update("task", task, {
+    stand: value,
+    ...(first ? { assignmentTakenAt: takenOverAt } : {}),
+    updatedAt: stamp(ctx),
+  });
+  return value;
+}
 
 export function requireStand(
   ctx: OpContext,

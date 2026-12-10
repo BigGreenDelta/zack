@@ -39,6 +39,7 @@ import {
   inboxItem,
   keyBundle,
   request,
+  type StandNotes,
   task,
 } from "../db/schema.ts";
 import {
@@ -58,7 +59,7 @@ import {
 } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
-import { sessionRun } from "../run-fields.ts";
+import { runHandoffId, sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -78,7 +79,11 @@ import {
   workspaceUrl,
 } from "./fields.ts";
 import { authorizedRelease, grantExpiry } from "./handoff-consent.ts";
-import { deliverWorkTask, workRequestFor } from "./handoff-work.ts";
+import {
+  deliverWorkTask,
+  handoffRunRequest,
+  workRequestFor,
+} from "./handoff-work.ts";
 import { personOf } from "./key-bundles.ts";
 import { relatedKeyActivity } from "./key-related.ts";
 import { redactKeyReview } from "./key-review-privacy.ts";
@@ -487,6 +492,7 @@ export async function offerRecovery(
   ctx: RunContext,
   linked: typeof task.$inferSelect,
   run: typeof agentRun.$inferSelect,
+  handoff?: { requestId: string; status: string },
 ) {
   const agent = await ctx.db.query.actor.findFirst({
     where: eq(actor.id, run.agentId),
@@ -497,9 +503,12 @@ export async function offerRecovery(
   });
   if (!owner || !(await canSeeRequestTask({ ...ctx, actor: owner }, linked.id)))
     return;
-  const original = await ctx.db.query.request.findFirst({
-    where: workRequestFor(linked.id),
-  });
+  const original =
+    handoff &&
+    (await ctx.db.query.request.findFirst({
+      where: eq(request.id, handoff.requestId),
+    }));
+  const blocker = handoff?.status ?? linked.blocker;
   const agents = await ctx.db
     .select({ handle: actor.handle })
     .from(actor)
@@ -524,12 +533,12 @@ export async function offerRecovery(
     deadline: new Date(+ctx.now + 7 * 86400000).toISOString(),
     question: {
       generatedCopy: {
-        blocker: linked.blocker == null ? "recoveryBlocker" : undefined,
+        blocker: blocker == null ? "recoveryBlocker" : undefined,
         fallback: "recoveryFallback",
       },
       question: t("en", "serverInbox.recoveryQuestion"),
       activity: linked.title,
-      blocker: linked.blocker ?? t("en", "serverInbox.recoveryBlocker"),
+      blocker: blocker ?? t("en", "serverInbox.recoveryBlocker"),
       options: [...agents.map((item) => `@${item.handle}`), takeOverSelf],
       recommended: takeOverSelf,
       reason: "",
@@ -1437,36 +1446,52 @@ const answer = defineOp({
     if (row.handoff)
       await taskReceipt(ctx, row, credential ? "secret" : "done");
     if (row.clarify && selections && row.taskId) {
-      const [linked] = await ctx.db
-        .select()
-        .from(task)
-        .where(eq(task.id, row.taskId));
-      if (linked) {
-        const answered = row.clarify.map((question, index) => ({
-          question: question.question,
-          answer: selections[index],
-          askedBy: row.requesterId,
-          answeredBy: ctx.actor.id,
-          requestId: row.id,
-        }));
-        const previous = (linked.clarifications ?? []).filter(
-          (entry) => !answered.some((item) => item.question === entry.question),
-        );
-        await ctx.audit.update("task", linked, {
-          clarifications: [...previous, ...answered].slice(-6),
-          updatedAt: ctx.now.toISOString(),
+      const answered = row.clarify.map((question, index) => ({
+        question: question.question,
+        answer: selections[index],
+        askedBy: row.requesterId,
+        answeredBy: ctx.actor.id,
+        requestId: row.id,
+      }));
+      if (row.question.handoffRequestId) {
+        const parent = await ctx.db.query.request.findFirst({
+          where: eq(request.id, row.question.handoffRequestId),
         });
-        const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-        for (const entry of answered)
-          await ctx.audit.insert("comment", {
-            taskId: linked.id,
-            authorId: ctx.actor.id,
-            body: t(wsLanguage, "serverInbox.clarifiedComment", {
-              question: entry.question,
-              answer: entry.answer,
-            }),
-            kind: "answer",
+        if (parent?.handoff)
+          await appendHandoffRunText(
+            ctx,
+            parent,
+            answered
+              .map(({ question, answer }) => `${question} → ${answer}`)
+              .join("\n"),
+            { runId: row.runId ?? undefined },
+          );
+      } else {
+        const [linked] = await ctx.db
+          .select()
+          .from(task)
+          .where(eq(task.id, row.taskId));
+        if (linked) {
+          const previous = (linked.clarifications ?? []).filter(
+            (entry) =>
+              !answered.some((item) => item.question === entry.question),
+          );
+          await ctx.audit.update("task", linked, {
+            clarifications: [...previous, ...answered].slice(-6),
+            updatedAt: ctx.now.toISOString(),
           });
+          const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+          for (const entry of answered)
+            await ctx.audit.insert("comment", {
+              taskId: linked.id,
+              authorId: ctx.actor.id,
+              body: t(wsLanguage, "serverInbox.clarifiedComment", {
+                question: entry.question,
+                answer: entry.answer,
+              }),
+              kind: "answer",
+            });
+        }
       }
     }
     await clearInbox(ctx, id);
@@ -2742,9 +2767,129 @@ const deliver = defineOp({
   },
 });
 
+async function taskHandoffRun(ctx: RunContext, taskId: string) {
+  // Match by agent and task across installations so a worker using a different
+  // credential cannot publish hand-over text to the shared task. A run is live
+  // while running with an unexpired lease and no end time, including a pending
+  // cancellation. Suspended, completed, cancelled and replaced runs stop routing.
+  if (ctx.actor.kind !== "agent") return {};
+  const run = await ctx.db.query.agentRun.findFirst({
+    where: and(
+      eq(agentRun.taskId, taskId),
+      eq(agentRun.agentId, ctx.actor.id),
+      eq(agentRun.state, "running"),
+      isNull(agentRun.endedAt),
+      gt(agentRun.leaseUntil, ctx.now.toISOString()),
+    ),
+  });
+  if (!run) return {};
+  return { run, id: await runHandoffId(ctx, run) };
+}
+
+/** Write an active hand-over run's task text to its request and return safe task copy. */
+export async function recordTaskRunText(
+  ctx: RunContext,
+  taskId: string,
+  text: string,
+  { blocked = false, stand }: { blocked?: boolean; stand?: StandNotes } = {},
+) {
+  const { run, id } = await taskHandoffRun(ctx, taskId);
+  if (!run || !id) return { runId: run?.id ?? null };
+  const recordedPrivately = await recordPrivateRunText(
+    ctx,
+    run,
+    id,
+    text,
+    stand,
+  );
+  const language = await resolvedWorkspaceLanguage(ctx.db);
+  return {
+    runId: run.id,
+    language,
+    recordedPrivately,
+    status: t(
+      language,
+      blocked
+        ? "serverErrors.runHandoffBlocked"
+        : "serverErrors.runHandoffStandDone",
+      { id },
+    ),
+  };
+}
+
+async function recordPrivateRunText(
+  ctx: RunContext,
+  run: typeof agentRun.$inferSelect,
+  id: string,
+  text: string,
+  stand?: StandNotes,
+) {
+  const row = await handoffRunRequest(ctx, run, id);
+  if (!row?.handoff || !row.decision || row.decision === "denied")
+    conflict("This hand-over no longer accepts run updates.");
+  await appendHandoffRunText(ctx, row, text, { stand, runId: run.id });
+  // Keep the private thread event separate from the task's public status event.
+  await ctx.audit.flush("Recorded a hand-over work update.");
+  return {
+    requestId: id,
+    message: "Text recorded privately on the hand-over request.",
+  };
+}
+
+async function appendHandoffRunText(
+  ctx: RunContext,
+  row: Request,
+  value: string,
+  {
+    wakeAsker = false,
+    stand,
+    runId,
+  }: { wakeAsker?: boolean; stand?: StandNotes; runId?: string } = {},
+) {
+  const handoff = found(row.handoff ?? undefined, "Hand-over");
+  const text = requestText(value);
+  await ctx.audit.update("request", row, {
+    handoff: {
+      ...handoff,
+      thread: [
+        ...(handoff.thread ?? []),
+        {
+          by: ctx.actor.handle,
+          actorId: ctx.actor.id,
+          at: ctx.now.toISOString(),
+          text,
+          ...(stand ? { stand } : {}),
+          ...(runId ? { runId } : {}),
+          ...(ctx.actor.kind === "human"
+            ? { side: "owner", person: true }
+            : { side: "receiver" }),
+        },
+      ],
+    },
+  });
+  if (!wakeAsker) return;
+  await queueSignal(ctx.db, {
+    agentId: row.requesterId,
+    taskId: row.taskId,
+    requestId: row.id,
+    actorId: ctx.actor.id,
+    kind: "request_follow_up",
+    message: text,
+    connectionId: handoff.fromConnectionId ?? null,
+    at: ctx.now.toISOString(),
+  });
+  const askingRun =
+    row.runId &&
+    (await ctx.db.query.agentRun.findFirst({
+      where: eq(agentRun.id, row.runId),
+    }));
+  if (askingRun) await wakeTaskSession(ctx.db, askingRun, ctx.now);
+}
+
 /**
- * A finished run delivers the hand-over its task works. Result and evidence
- * go into the request only; the work task gets the receipt (taskReceipt).
+ * The run's dispatch scope and current work link were checked by run.finish.
+ * A cancellation ends that release for new actions, but the same run can
+ * still put its follow-ups on the request as it finishes.
  */
 export async function finishHandoffWork(
   ctx: RunContext,
@@ -2752,14 +2897,34 @@ export async function finishHandoffWork(
   bullets: string[],
   evidence: string,
   workTaskId: string | null,
+  {
+    completed = true,
+    followUps = [],
+  }: {
+    completed?: boolean;
+    followUps?: string[];
+  } = {},
 ) {
-  if (!row.handoff || !row.decision || row.decision === "denied") return;
-  if (row.handoff.form === "credential") {
+  if (!row.handoff || !row.decision || row.decision === "denied") return false;
+  const credential = row.handoff.form === "credential";
+  if (followUps.length)
+    await appendHandoffRunText(
+      ctx,
+      row,
+      followUps.map((text) => `Follow-up: ${text}`).join("\n"),
+      { wakeAsker: true },
+    );
+  if (!completed) return false;
+  if (row.answeredAt) {
+    await taskReceipt(ctx, row, credential ? "secret" : "done", workTaskId);
+    return true;
+  }
+  if (credential) {
     await returnHandoffWithReason(ctx, row.id, {
       key: "serverInbox.handoffPrivateChannel",
     });
     await taskReceipt(ctx, row, "returned", workTaskId);
-    return;
+    return true;
   }
   await deliver.handler(ctx, {
     id: row.id,
@@ -2767,6 +2932,7 @@ export async function finishHandoffWork(
     evidence: evidence.slice(0, 240),
   });
   await taskReceipt(ctx, row, "done", workTaskId);
+  return true;
 }
 
 /** The receiver acts only while released, and only in its addressed session. */
@@ -2867,7 +3033,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
     stoppedAt: ctx.now.toISOString(),
     question: { ...row.question, withdrawal },
   });
-  await taskReceipt(ctx, row, "withdrawn");
+  if (!row.question.handoffRequestId) await taskReceipt(ctx, row, "withdrawn");
   if (isQuestion(row)) await clearInbox(ctx, row.id);
   else await notifyOwner(ctx, changed, true);
   if (keyBatch) {
@@ -3260,6 +3426,7 @@ async function createHumanPrompt(
     taskId: string | null;
     deadline: string;
     kind: HumanPrompt;
+    handoffRequestId?: string;
   },
 ) {
   const owner = await requestOwner(ctx);
@@ -3273,6 +3440,7 @@ async function createHumanPrompt(
     deadline: deadlineFor(ctx, input.deadline),
     question: {
       question: requestText(input.title),
+      handoffRequestId: input.handoffRequestId,
       generatedCopy: { activity: input.activity, fallback: input.fallback },
       activity: requestText(t("en", `serverInbox.${input.activity}`)),
       blocker: requestText(input.where),
@@ -3397,6 +3565,23 @@ const clarify = defineOp({
     if (linked.assigneeId !== ctx.actor.id)
       forbidden("Clarify a task assigned to you.");
     const q = input.questions;
+    const handoff = await taskHandoffRun(ctx, linked.id);
+    const privateAnswers = handoff.id
+      ? await ctx.db
+          .select({ clarify: request.clarify })
+          .from(request)
+          .where(
+            and(
+              sql`${request.question}->>'handoffRequestId' = ${handoff.id}`,
+              isNotNull(request.answeredAt),
+              isNotNull(request.selections),
+            ),
+          )
+      : [];
+    const answered = [
+      ...(linked.clarifications ?? []),
+      ...privateAnswers.flatMap(({ clarify }) => clarify ?? []),
+    ];
     const normalize = (value: string) => value.trim().toLocaleLowerCase("de");
     if (new Set(q.map((item) => normalize(item.question))).size !== q.length)
       validation("Ask each clarification only once.");
@@ -3407,7 +3592,7 @@ const clarify = defineOp({
         );
       for (const text of [item.question, ...item.options]) requestText(text);
       if (
-        linked.clarifications?.some(
+        answered.some(
           (entry) => normalize(entry.question) === normalize(item.question),
         )
       )
@@ -3429,7 +3614,7 @@ const clarify = defineOp({
       .limit(1);
     if (existing)
       conflict("A clarification card is already open for this task.");
-    return createHumanPrompt(ctx, {
+    const filed = await createHumanPrompt(ctx, {
       title: linked.title,
       activity: "clarifyActivity",
       where: "",
@@ -3437,7 +3622,18 @@ const clarify = defineOp({
       taskId: linked.id,
       deadline: input.deadline,
       kind: { clarify: q },
+      handoffRequestId: handoff.id,
     });
+    if (!handoff.run || !handoff.id) return filed;
+    const recordedPrivately = await recordPrivateRunText(
+      ctx,
+      handoff.run,
+      handoff.id,
+      q
+        .map(({ question, options }) => [question, ...options].join("\n"))
+        .join("\n\n"),
+    );
+    return { ...filed, recordedPrivately };
   },
 });
 

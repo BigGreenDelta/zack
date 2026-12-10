@@ -45,7 +45,7 @@ import {
 } from "./portfolio-fields.ts";
 import { recordSql } from "./records.ts";
 import { requestParticipant } from "./request-access.ts";
-
+import { recordTaskRunText } from "./requests.ts";
 import {
   getRoutine,
   routineSuggestionInput,
@@ -65,8 +65,13 @@ const commentAdd = defineOp({
   async handler(ctx, { id, text }) {
     checkText(ctx, "comment", text);
     const task = await getTask(ctx, id);
-    const created = await addComment(ctx, task, { body: text });
-    return created;
+    const { status, recordedPrivately } = await recordTaskRunText(
+      ctx,
+      task.id,
+      text,
+    );
+    const created = await addComment(ctx, task, { body: status ?? text });
+    return { ...created, ...(recordedPrivately && { recordedPrivately }) };
   },
 });
 const commentList = defineOp({
@@ -408,7 +413,10 @@ async function inboxReader(
         weekActor: weekPerson.handle,
         body: sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         status: s.task.status,
-        blocker: s.task.blocker,
+        blocker: sql<
+          string | null
+        >`case when ${s.request.recoveryRunId} is not null
+          then ${s.request.question}->>'blocker' else ${s.task.blocker} end`,
         from: sql<
           string | null
         >`case when ${delegated} then ${assignmentOwner.handle} else coalesce(${portfolioAuthor.handle}, ${author.handle}, ${creator.handle}, ${ideaCommentAuthor.handle}, ${ideaCreator.handle}) end`,
