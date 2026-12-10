@@ -557,7 +557,10 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             )),
     )
     .child(content);
-    super::sheets::dismissible_scrim("settings-overlay", State::close_settings).child(
+    super::sheets::scrim_with_close("settings-overlay", State::close_settings).modal_trap()
+        .on_escape(|s: &mut State, tx| {
+            if s.settings_dirty() { tx.blur(); } else { s.close_settings(tx); }
+        }).child(
         col()
             .pin(Some(0.0), Some(36.0), Some(0.0), Some(18.0))
             .padding(12.0)

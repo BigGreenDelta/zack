@@ -2857,7 +2857,11 @@ pub(super) fn modal_shell_with_drop(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(body),
     );
+    let surface = key.to_owned();
     sheets::scrim_with_close(&format!("{key}-overlay"), close).modal_trap()
+        .on_escape(move |s: &mut State, tx| {
+            if s.time_modal_draft(&surface) { tx.blur(); } else { close(s, tx); }
+        })
         .child(
             col()
                 .pin(Some(16.0), Some(24.0), Some(16.0), Some(24.0))

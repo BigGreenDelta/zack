@@ -819,6 +819,21 @@ impl State {
             tx.blur();
             return true;
         }
+        let edited = |fields: &[&TextEdit]| fields.iter().any(|field| field.has_history());
+        let dirty = if let Some(form) = &self.asse.routine_form {
+            edited(&[&form.title, &form.body, &form.time, &form.every_weeks])
+        } else if let Some(form) = &self.asse.metric_form {
+            edited(&[&form.label, &form.value, &form.date])
+        } else if let Some(form) = &self.asse.editing {
+            edited(&[&form.title, &form.summary, &form.relationship, &form.use_for,
+                &form.last_contact, &form.expected_effect, &form.tags, &form.notes])
+        } else {
+            self.asse.inline_add.as_ref().is_some_and(|form| !form.title.text.is_empty())
+        };
+        if dirty {
+            tx.blur();
+            return true;
+        }
         if self.asse.routine_form.take().is_some() {
             tx.blur();
             return true;
@@ -3065,14 +3080,14 @@ mod tests {
         assert!(state.panel.is_some());
 
         // Escape closes WinCapture first without closing the panel underneath.
-        assert!(state.back(&mut tx));
+        crate::capture_draft_tests::escape(&mut state, &mut tx);
         assert!(state.asse.win_capture.is_none());
         assert!(state.panel.is_some());
 
         // Same when composer is open.
         state.open_composer(&mut tx);
         state.open_win_capture(None, None, &mut tx);
-        assert!(state.back(&mut tx));
+        crate::capture_draft_tests::escape(&mut state, &mut tx);
         assert!(state.asse.win_capture.is_none());
         assert!(state.composer);
     }

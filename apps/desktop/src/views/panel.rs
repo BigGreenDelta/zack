@@ -34,10 +34,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         .child(label(task.reference(), MONO, text_3()))
         .child(el().grow(1.0))
         .child(super::task_detail::more_button())
-        .child(round("close-panel", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
-            s.panel = None;
-            tx.blur();
-        }));
+        .child(round("close-panel", messages::common_close(), &icons::CLOSE, request_close));
     let mut body = col()
         .w_full()
         .grow(1.0)
@@ -117,15 +114,44 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     // Clicks beside the sheet close it.
     super::file_drop::Place::Refuse.target(overlay_fade(el().key("detail-overlay")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap()))
+        .on_escape(State::panel_escape)
         .child(
             layer()
                 .fill(shade(0.25))
-                .on_press_tx(|s: &mut State, tx| {
-                    s.panel = None;
-                    tx.blur();
-                }),
+                .on_press_tx(request_close),
         )
         .child(sheet)
+}
+
+fn request_close(state: &mut State, tx: &mut Tx) {
+    if let Some(panel) = &mut state.panel
+        && (!panel.input.text.is_empty() || panel.has_draft_on_escape()
+            || panel.extra.inline.as_ref().is_some_and(|inline| inline.dirty()))
+    {
+        panel.confirm_discard = true;
+        tx.focus_when_shown("task-discard-stay", true);
+    } else {
+        state.panel = None;
+        tx.blur();
+    }
+}
+
+pub(super) fn discard_dialog(panel: &Panel, look: Look) -> Option<El> {
+    panel.confirm_discard.then(|| super::time::modal_shell(
+        "task-discard", messages::web_tasks_not_saved_title(), 480.0, look,
+        |s, _| { if let Some(panel) = &mut s.panel { panel.confirm_discard = false; } },
+        col().gap(12.0)
+            .children(panel.extra.inline.as_ref().and_then(|inline| inline.error.as_deref())
+                .map(|error| label(error, BODY, text_2()).wrap()))
+            .child(row().w_full().justify_end().gap(8.0)
+                .child(ghost("task-discard-leave", messages::web_tasks_discard_and_leave(), None, |s, tx| {
+                    s.panel = None;
+                    tx.blur();
+                }))
+                .child(ghost("task-discard-stay", messages::web_tasks_stay_and_keep(), None, |s, _| {
+                    if let Some(panel) = &mut s.panel { panel.confirm_discard = false; }
+                }))),
+    ))
 }
 
 fn status_capsule(task: &Task, finishing: bool) -> El {

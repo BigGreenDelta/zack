@@ -6,10 +6,6 @@ use crate::{
 };
 use rune::{Curve, Easing, ScrollSpec};
 
-pub(super) fn scrim(key: &str) -> El {
-    scrim_with_close(key, |s, tx| { s.back(tx); })
-}
-
 pub(super) fn scrim_with_close(key: &str, close: fn(&mut State, &mut Tx)) -> El {
     super::file_drop::Place::Refuse.target(overlay_fade(el()
         .key(key)
@@ -228,7 +224,7 @@ pub fn composer(state: &State, look: Look) -> El {
             }),
     );
     sheet = rise(sheet, look, 40.0);
-    scrim("composer-overlay").modal_trap().child(
+    scrim_with_close("composer-overlay", State::close_composer).modal_trap().on_escape(State::composer_escape).child(
         col()
             .pin(Some(0.0), None, Some(0.0), Some(26.0))
             .items_center()
@@ -697,7 +693,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
         look,
         -16.0,
     );
-    scrim("palette-overlay").modal_trap().child(
+    dismissible_scrim("palette-overlay", State::dismiss_palette).child(
         col()
             .pin(Some(0.0), Some(86.0), Some(0.0), None)
             .items_center()
@@ -898,5 +894,5 @@ pub fn picker(state: &State, picker: &Picker, look: Look) -> El {
         look,
         14.0,
     );
-    scrim("picker-overlay").modal_trap().child(layer().center().child(sheet))
+    dismissible_scrim("picker-overlay", |s, _| { s.picker = None; }).child(layer().center().child(sheet))
 }

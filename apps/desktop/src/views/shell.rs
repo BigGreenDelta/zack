@@ -75,7 +75,8 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
                 messages::common_close(),
                 &icons::CLOSE,
                 |state, tx| {
-                    state.back(tx);
+                    state.shell.help = false;
+                    tx.blur();
                 },
             )),
     )
@@ -91,7 +92,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
             .child(groups),
     )
     .child(footer);
-    sheets::scrim("help-overlay").modal_trap().child(
+    sheets::dismissible_scrim("help-overlay", |s, tx| { s.shell.help = false; tx.blur(); }).child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))
             .center()

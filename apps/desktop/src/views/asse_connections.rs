@@ -273,5 +273,11 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::dismissible_scrim("asse-connect-overlay", |s, tx| { s.asse.connect = None; tx.blur(); }).child(layer().center().child(dialog))
+    super::sheets::scrim_with_close("asse-connect-overlay", |s, tx| { s.asse.connect = None; tx.blur(); })
+        .modal_trap().on_escape(|s: &mut State, tx| {
+            if s.asse.connect.as_ref().is_some_and(|form| form.label.text.is_empty() && form.note.text.is_empty()) {
+                s.asse.connect = None;
+            }
+            tx.blur();
+        }).child(layer().center().child(dialog))
 }

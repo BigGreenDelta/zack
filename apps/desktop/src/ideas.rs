@@ -993,14 +993,32 @@ impl State {
         tx.focus("quick-idea-title", true);
     }
 
+    pub fn idea_page_escape(&mut self, tx: &mut Tx) {
+        if self.ideas.detail_draft.as_ref().is_some_and(|draft| [
+            &draft.title, &draft.summary, &draft.brief_for_whom, &draft.brief_problem,
+            &draft.brief_today, &draft.brief_solution, &draft.brief_why_now, &draft.notes,
+            &draft.new_assumption, &draft.ev_text, &draft.ev_source, &draft.ev_value,
+            &draft.ev_link, &draft.comment,
+        ].iter().any(|field| field.has_history())
+            || draft.editing_assumption.as_ref().is_some_and(|form| form.statement.has_history()))
+        {
+            tx.blur();
+        } else if self.ideas.open.is_some() {
+            self.close_idea_detail(tx);
+        } else {
+            tx.blur();
+        }
+    }
+
     pub fn close_idea_dialogs(&mut self, tx: &mut Tx) -> bool {
+        // Reverse the rendered order within this group of dialogs.
         if self.ideas.archive_confirm.take().is_some()
-            || self.ideas.quick.take().is_some()
-            || self.ideas.decision.take().is_some()
-            || self.ideas.start_exp.take().is_some()
-            || self.ideas.start_draft_confirm.take().is_some()
-            || self.ideas.conclude_exp.take().is_some()
             || self.ideas.playbook_dialog.take().is_some()
+            || self.ideas.conclude_exp.take().is_some()
+            || self.ideas.start_draft_confirm.take().is_some()
+            || self.ideas.start_exp.take().is_some()
+            || self.ideas.decision.take().is_some()
+            || self.ideas.quick.take().is_some()
         {
             tx.blur();
             return true;

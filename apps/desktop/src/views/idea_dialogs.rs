@@ -13,6 +13,27 @@ use crate::{
 };
 use rune::ScrollSpec;
 
+fn dialog_has_draft(state: &State, key: &str) -> bool {
+    let ideas = &state.ideas;
+    let edited = |fields: &[&TextEdit]| fields.iter().any(|field| field.has_history());
+    match key {
+        "quick-idea-dialog" => ideas.quick.as_ref().is_some_and(|form|
+            !form.title.text.is_empty() || !form.summary.text.is_empty()),
+        "decision-dialog" => ideas.decision.as_ref().is_some_and(|form| edited(&[
+            &form.failed_assumption, &form.learning, &form.revisit_trigger, &form.revisit_on, &form.project_name,
+        ])),
+        "start-exp-dialog" => ideas.start_exp.as_ref().is_some_and(|form| edited(&[
+            &form.title, &form.hypothesis, &form.metric, &form.threshold, &form.threshold_reason, &form.due_on,
+        ])),
+        "conclude-exp-dialog" => ideas.conclude_exp.as_ref().is_some_and(|form| edited(&[&form.result, &form.learning])),
+        "playbook-dialog" => ideas.playbook_dialog.as_ref().is_some_and(|form| edited(&[
+            &form.name, &form.slug, &form.when_to_use, &form.hypothesis_template, &form.metric,
+            &form.default_threshold, &form.typical_duration_days, &form.duration_label, &form.notice,
+        ]) || form.steps.iter().any(|step| edited(&[&step.title, &step.day_offset]))),
+        _ => false,
+    }
+}
+
 pub fn overlays(state: &State, look: Look, size: (f32, f32)) -> Vec<El> {
     let mut out = Vec::new();
     if let Some(draft) = &state.ideas.quick {
@@ -112,7 +133,11 @@ pub fn dialog_shell(
             .child(body),
     )
     .children(footer);
-    sheets::scrim(&format!("{key}-overlay")).modal_trap().child(
+    let surface = key.to_owned();
+    sheets::scrim_with_close(&format!("{key}-overlay"), |s, tx| { s.close_idea_dialogs(tx); })
+        .modal_trap().on_escape(move |s: &mut State, tx| {
+            if dialog_has_draft(s, &surface) { tx.blur(); } else { s.close_idea_dialogs(tx); }
+        }).child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))
             .center()

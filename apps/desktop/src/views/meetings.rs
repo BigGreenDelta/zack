@@ -283,6 +283,14 @@ impl State {
 
     /// Esc: the innermost layer of the page first.
     pub fn meetings_back(&mut self, tx: &mut Tx) -> bool {
+        if self.meetings.connect.as_ref().is_some_and(|form| !form.admin.text.is_empty() || !form.key.text.is_empty())
+            || (self.meetings.connect.is_none() && !self.meetings.sharing && !self.meetings.filing
+                && self.meetings.deleting.is_none()
+                && self.meetings.drafts.values().any(|draft| draft.title.has_history() || draft.body.has_history()))
+        {
+            tx.blur();
+            return true;
+        }
         if self.meetings.connect.take().is_some()
             || std::mem::take(&mut self.meetings.sharing)
             || std::mem::take(&mut self.meetings.filing)

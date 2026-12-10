@@ -82,6 +82,10 @@ impl Timeline {
 }
 
 impl State {
+    pub fn timeline_has_draft(&self) -> bool {
+        self.timeline.form.as_ref().is_some_and(|form| !form.title.text.is_empty() || form.date.has_history())
+    }
+
     pub fn timeline_editor_open(&self) -> bool {
         self.timeline.form.is_some()
     }

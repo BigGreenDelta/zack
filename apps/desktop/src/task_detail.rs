@@ -51,6 +51,12 @@ pub struct Inline {
     pub error: Option<String>,
 }
 
+impl Inline {
+    pub fn dirty(&self) -> bool {
+        self.value.text != self.original
+    }
+}
+
 #[derive(Default)]
 pub struct Extra {
     pub inline: Option<Inline>,

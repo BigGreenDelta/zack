@@ -94,7 +94,7 @@ pub(super) fn key_file(path: &Path) -> Result<Option<EnvBlock>, &'static str> {
         .map_err(unreadable)?;
     let result = std::str::from_utf8(&bytes).ok().filter(|text| {
         text.len() as u64 <= MAX_KEY_FILE_BYTES
-            && !text.chars().any(|c| (c.is_ascii_control() && !matches!(c, '\t' | '\r' | '\n')) || c == '\u{fffd}')
+            && !text.chars().any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\r' | '\n'))
     }).map(|text| {
         let parsed = crate::api::keys::parse_env_block(text.trim_start_matches('\u{feff}'));
         (!parsed.entries.is_empty() || !parsed.invalid.is_empty() || !parsed.empty.is_empty())
@@ -115,7 +115,7 @@ mod tests {
         let transcript = dir.path().join("notes.txt");
         std::fs::write(&transcript, "Notes from the rehearsal.").unwrap();
         let env = dir.path().join(".env");
-        std::fs::write(&env, "FIXTURE_KEY=fixture-only").unwrap();
+        std::fs::write(&env, "FIXTURE_KEY=fixture-only\u{fffd}").unwrap();
         let binary = dir.path().join("binary.txt");
         std::fs::write(&binary, b"FIXTURE_KEY=fixture-only\0").unwrap();
         let large = dir.path().join("large.txt");
@@ -159,7 +159,7 @@ mod tests {
                     assert!(form.block.is_none() && form.error.is_some());
                 }
                 assert!(state.pending.is_none());
-                state.keys_back(&mut tx);
+                state.leave_keys();
                 assert!(state.keys.add.is_none());
             }
         }

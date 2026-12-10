@@ -26,6 +26,12 @@ pub fn button() -> El {
     )
 }
 
+fn close(state: &mut State, tx: &mut Tx) {
+    state.capture.visible = false;
+    state.capture.form = None;
+    tx.blur();
+}
+
 pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     let mut fields = col().w_full().gap(12.0);
     if let Some(file) = &form.file {
@@ -218,7 +224,7 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     )
     .child(row().w_full().gap(8.0).center_y()
         .child(label(messages::desktop_capture_file_transcript_or_audio(), PANEL, text_1()).grow(1.0))
-        .child(ghost("close-transcript", messages::common_close(), None, |state, tx| { state.back(tx); })))
+        .child(ghost("close-transcript", messages::common_close(), None, close)))
     .child(label(if state.area_on("meetings") {
         messages::desktop_capture_meeting_import_hint()
     } else {
@@ -227,7 +233,9 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     .child(col().key("transcript-scroll").w_full().min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false }).child(fields))
 ;
-    sheets::scrim("transcript-overlay").modal_trap().child(
+    sheets::scrim_with_close("transcript-overlay", close).modal_trap().on_escape(|s: &mut State, tx| {
+        if s.capture.form.as_ref().is_some_and(Form::has_text) { tx.blur(); } else { close(s, tx); }
+    }).child(
         col()
             .pin(Some(16.0), Some(18.0), Some(16.0), Some(18.0))
             .center()

@@ -125,6 +125,17 @@ impl State {
         self.timeline.reset_view();
     }
 
+    pub fn project_page_escape(&mut self, tx: &mut Tx) {
+        if self.projects.stand.as_ref().is_some_and(|form| form.input.has_history())
+            || self.projects.create.as_ref().is_some_and(|form| !form.name.text.is_empty())
+            || (self.projects.tab == Tab::Timeline && self.timeline_has_draft())
+        {
+            tx.blur();
+        } else if !self.close_timeline_form(tx) && !self.close_project_form(tx) {
+            tx.blur();
+        }
+    }
+
     pub fn close_project_forms(&mut self) {
         self.projects.create = None;
         self.projects.details = None;
@@ -243,7 +254,7 @@ impl State {
     }
 
     pub fn close_project_form(&mut self, tx: &mut Tx) -> bool {
-        if self.projects.details.take().is_some() || self.projects.confirm.take().is_some() {
+        if self.projects.confirm.take().is_some() || self.projects.details.take().is_some() {
             self.projects.error = None;
             tx.blur();
             return true;
@@ -1412,6 +1423,15 @@ fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
     super::file_drop::Place::Refuse.target(
         overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().modal_trap()
     )
+        .on_escape(|s: &mut State, tx| {
+            if s.projects.confirm.is_none()
+                && s.projects.details.as_ref().is_some_and(|form| form.name.text != form.original.name)
+            {
+                tx.blur();
+            } else {
+                s.close_project_form(tx);
+            }
+        })
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
             .on_press_tx(|s: &mut State, tx| { s.close_project_form(tx); }))
         .child(super::sheets::rise(overlay_sheet(col().key(key).role("dialog").label(caption).w(570.0)

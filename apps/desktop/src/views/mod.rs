@@ -661,6 +661,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(panel) = &state.panel {
         overlays.push(panel::view(state, panel, look, insets, cx.window_size().0));
+        overlays.extend(panel::discard_dialog(panel, look));
     }
     if state.composer {
         overlays.push(sheets::composer(state, look));
@@ -706,6 +707,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         root = root.children(toasts);
     }
     file_drop::Place::Refuse.target(root)
+        .on_escape(State::page_escape)
         .children(context::view(state, cx.window_size()))
         .children(file_drop::hint(state, look))
 }
