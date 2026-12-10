@@ -1,4 +1,5 @@
 import type { ErrorCode } from "@zack/core";
+import { timeAfterNowHint } from "@zack/core/errors";
 import { type Language, translator } from "@zack/i18n";
 import type { PlainKey } from "../i18n";
 
@@ -361,7 +362,11 @@ const german = {
     germanWords.test(message) && !englishWords.test(message),
 };
 
-/** Text for any error, by message where it is known, else by code. */
+/**
+ * Text for any error, by message where it is known, else by code. One hint
+ * names what the message does not (a time after now); other hints are English
+ * for agents and are not shown.
+ */
 export function translateError(
   code: ErrorCode,
   message: string,
@@ -391,6 +396,9 @@ export function translateError(
     return message;
   return (
     knownError(message, t) ??
+    (code === "validation" && hint === timeAfterNowHint
+      ? t("errors.timeAfterNow")
+      : undefined) ??
     (language === "de" && german.test(message)
       ? message
       : t(byCode[code] ?? byCode.internal))

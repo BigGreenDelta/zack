@@ -399,19 +399,17 @@ describe("the page Für Agenten", () => {
       bodyMd: "Rechnungen gehen über das Buchhaltungsprogramm.",
     });
     const text = `- Kundenzusagen als Entscheidung mit Kundennamen festhalten.\n- Lies [[rechnungen]] bevor du eine Rechnung anlegst.\n${"Weitere Regel. ".repeat(200)}`;
-    await callOp(
-      context(owner, new Date("2026-12-09T09:00:00Z")),
-      "doc.update",
-      {
-        slug: agentPageSlug,
-        standMd: text,
-      },
-    );
+    // Later than the seeded page's own stamp, which is the real clock.
+    const changed = new Date(Date.now() + 2 * 86_400_000);
+    await callOp(context(owner, changed), "doc.update", {
+      slug: agentPageSlug,
+      standMd: text,
+    });
     const { manual = "" } = await primeAs(agent);
     const team = manual.slice(manual.indexOf("## Team rules"));
     expect(team).toMatch(
       new RegExp(
-        `^## Team rules \\(wiki page ${agentPageSlug}, written by people in this team; last change 2026-12-09 by @${owner.handle}\\)`,
+        `^## Team rules \\(wiki page ${agentPageSlug}, written by people in this team; last change ${changed.toISOString().slice(0, 10)} by @${owner.handle}\\)`,
       ),
     );
     expect(team).toContain("> - Kundenzusagen als Entscheidung");
