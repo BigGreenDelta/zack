@@ -30,6 +30,7 @@ export function slackLanguage(
 /**
  * The language for a Slack user by the mapping Zack already keeps, without
  * asking Slack: for replies that must go out within Slack's three seconds.
+ * Only an active human's mapping counts.
  */
 export async function languageOfSlackUser(
   db: Db,
@@ -39,7 +40,13 @@ export async function languageOfSlackUser(
     .select({ actor: schema.actor })
     .from(schema.slackMember)
     .innerJoin(schema.actor, eq(schema.actor.id, schema.slackMember.actorId))
-    .where(eq(schema.slackMember.slackUserId, slackUserId));
+    .where(
+      and(
+        eq(schema.slackMember.slackUserId, slackUserId),
+        eq(schema.actor.kind, "human"),
+        isNull(schema.actor.disabledAt),
+      ),
+    );
   return slackLanguage(db, row?.actor);
 }
 

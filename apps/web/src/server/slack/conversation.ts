@@ -4,6 +4,7 @@ import {
   type EventBus,
   type Extractor,
   isAreaOn,
+  type Language,
   languageOfActor,
   OpError,
   schema,
@@ -478,6 +479,7 @@ export async function runTurn(
           payload,
           requester,
           session.meta,
+          language,
         ),
       );
       await db
@@ -501,6 +503,7 @@ export async function runTurn(
       sessionId: session.id,
       turnId,
       requester,
+      language,
       via: "slack",
       request: await requestText(lookup, payload),
       authorizer: deps.authorizer,
@@ -803,6 +806,7 @@ async function buildMessage(
   payload: TurnPayload,
   requester: Actor,
   meta: Record<string, unknown> | null,
+  language: Language,
 ) {
   const messages = await readThread(client, payload);
   const ownPosts = messages.filter(
@@ -844,7 +848,7 @@ async function buildMessage(
   const attachments = await collectAttachments(client, lookup, payload);
   return composeUserMessage({
     requester,
-    language: await languageOfActor(db, requester),
+    language,
     now: new Date(),
     // What the model is told about the place; agent-facing, not shown.
     place:

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAreaOn, type SlackReceipt, schema } from "@zack/core";
-import { t } from "@zack/i18n";
+import { isLanguage, type Language, t } from "@zack/i18n";
 import { sql } from "drizzle-orm";
 import { getRuntime } from "../runtime.server";
 import {
@@ -389,11 +389,11 @@ const interactiveActions = new Set([
   "zack:home",
 ]);
 
-async function interactionPlan(
+function interactionPlan(
   config: SlackConfig,
   body: Record<string, unknown>,
   team: string,
-): Promise<Plan> {
+): Plan {
   const user = object(body.user)?.id;
   if (!slackId(user)) return skip("interaction_user_id");
 
@@ -577,23 +577,30 @@ async function interactionPlan(
         values[block]?.v?.value ?? values[block]?.v?.selected_option?.value;
       return typeof value === "string" ? value : undefined;
     };
-    const title = field("title")?.trim();
-    if (!title)
-      return Response.json({
-        response_action: "errors",
-        errors: {
-          title: t(
-            await languageOfSlackUser((await getRuntime()).db, user),
-            "serverSlack.titleMissing",
-          ),
-        },
-      });
-    let meta: { channel?: string; ts?: string; pre?: string[] } = {};
+    let meta: {
+      channel?: string;
+      ts?: string;
+      pre?: string[];
+      language?: unknown;
+    } = {};
     try {
       meta = object(JSON.parse(view.private_metadata ?? "{}")) ?? {};
     } catch {
       meta = {};
     }
+    const title = field("title")?.trim();
+    // Answered at once in the modal's own language; a modal opened before it
+    // carried one gets the German it always had.
+    if (!title)
+      return Response.json({
+        response_action: "errors",
+        errors: {
+          title: t(
+            isLanguage(meta.language) ? meta.language : "de",
+            "serverSlack.titleMissing",
+          ),
+        },
+      });
     const text = field("body")?.trim();
     // Text kept as it came from someone else's message is not the person's own.
     const kept = Array.isArray(meta.pre) ? meta.pre : [];
@@ -617,6 +624,26 @@ async function interactionPlan(
     };
   }
   return skip("unsupported_interaction", typeof body.type !== "string");
+}
+
+/**
+ * The hint for a bare `/zack` goes out within Slack's acknowledgement window:
+ * the person's language when the mapping answers quickly, else the German it
+ * always had.
+ */
+async function commandLanguage(user: string): Promise<Language> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Language>((resolve) => {
+    timer = setTimeout(() => resolve("de"), 300);
+  });
+  try {
+    return await Promise.race([
+      getRuntime().then((runtime) => languageOfSlackUser(runtime.db, user)),
+      late,
+    ]).catch(() => "de" as const);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function receiveSlack(
@@ -707,7 +734,7 @@ export async function receiveSlack(
   if (mode === "events")
     return settlePlan(eventPlan(config, body, event, team));
   if (mode === "interactions")
-    return settlePlan(await interactionPlan(config, body, team));
+    return settlePlan(interactionPlan(config, body, team));
 
   const user = body.user_id;
   const channel = body.channel_id;
@@ -725,10 +752,7 @@ export async function receiveSlack(
     return settlePlan(
       Response.json({
         response_type: "ephemeral",
-        text: t(
-          await languageOfSlackUser((await getRuntime()).db, user),
-          "serverSlack.commandHint",
-        ),
+        text: t(await commandLanguage(user), "serverSlack.commandHint"),
       }),
     );
   return settlePlan({

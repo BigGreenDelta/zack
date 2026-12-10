@@ -97,7 +97,7 @@ const texts = (t: Translate) => ({
     apply: [t("webInbox.accept"), undefined],
     open: [t("webInbox.open"), undefined],
     read: [t("webInbox.markRead"), undefined],
-    evaluate: [t("webInbox.review"), undefined],
+    evaluate: [t("webInbox.analyse"), undefined],
     done: [t("webInbox.done"), undefined],
     reopen: [t("webInbox.reopen"), undefined],
     keepParked: [t("webInbox.keepParked"), undefined],

@@ -3,7 +3,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
-import { useActors } from "../../shell/data";
 import { useTaskActions } from "../../tasks/actions";
 import { useTimeSettings } from "../../time/actions";
 import {
@@ -41,7 +40,6 @@ function groupKey(item: InboxItem) {
 
 function useCards(items: InboxItem[]): Card[] {
   const t = useT();
-  const { byHandle } = useActors();
   const language = useLanguage();
   const actions = useTaskActions();
   const navigate = useNavigate();
@@ -99,9 +97,7 @@ function useCards(items: InboxItem[]): Card[] {
       eyebrow: t("webInbox.weekEyebrow"),
       title: item.title ?? t("webInbox.timesheet"),
       from: actor ? { handle: actor, kind: "human" as const } : null,
-      why: t("webInbox.weekSubmittedWhy", {
-        who: byHandle.get(actor)?.name ?? actor,
-      }),
+      why: t("webInbox.weekSubmittedWhy", { who: actor }),
       body: sheet
         ? t("webInbox.hoursLogged", { hours: duration(sheet.totalSeconds) })
         : undefined,
