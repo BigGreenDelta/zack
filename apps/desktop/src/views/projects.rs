@@ -78,7 +78,10 @@ pub struct Projects {
     pub tab: Tab,
     side: Option<&'static str>,
     create: Option<NewProject>,
-    menu: Option<String>,
+    pub(crate) undo_move: bool,
+    pub(super) moving: Option<super::project_placement::MoveForm>,
+    pub(super) over: Option<(String, super::project_placement::Position)>,
+    pub(super) menu: Option<String>,
     selected: Option<String>,
     stand: Option<Stand>,
     error: Option<String>,
@@ -103,6 +106,7 @@ pub enum Action {
     Created(String, crate::DraftId, String),
     Stand(crate::DraftId, String),
     Focus,
+    Moved,
     Archive(String),
     Updated(DetailsRevision),
     Restored(String),
@@ -112,7 +116,9 @@ pub enum Action {
 
 impl State {
     pub fn project_modal_open(&self) -> bool {
-        self.projects.details.is_some() || self.projects.confirm.is_some()
+        self.projects.moving.is_some()
+            || self.projects.details.is_some()
+            || self.projects.confirm.is_some()
     }
 
     pub fn project_editor_open(&self) -> bool {
@@ -126,6 +132,7 @@ impl State {
     }
 
     pub fn close_project_forms(&mut self) {
+        self.projects.moving = None;
         self.projects.create = None;
         self.projects.details = None;
         self.projects.confirm = None;
@@ -243,7 +250,10 @@ impl State {
     }
 
     pub fn close_project_form(&mut self, tx: &mut Tx) -> bool {
-        if self.projects.details.take().is_some() || self.projects.confirm.take().is_some() {
+        if self.projects.moving.take().is_some()
+            || self.projects.details.take().is_some()
+            || self.projects.confirm.take().is_some()
+        {
             self.projects.error = None;
             tx.blur();
             return true;
@@ -284,7 +294,7 @@ impl State {
                     tx.focus("project-stand-edit", true);
                 }
             }
-            Action::Focus => {}
+            Action::Focus | Action::Moved => {}
             Action::Updated(sent) => {
                 if let Some(editor) = self
                     .projects
@@ -405,6 +415,7 @@ impl State {
             color: (details.color != original.color).then(|| details.color.clone()),
             focus: (details.focus != original.focus).then(|| details.focus.clone()),
             parent: details.parent_changed.then(|| details.parent.clone()),
+            ..Default::default()
         };
         if patch.is_empty() {
             self.close_project_form(tx);
@@ -720,6 +731,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
     if selected {
         button = lit(button);
     }
+    button = super::project_placement::row(button, state, &slug);
     let mut row_item = col()
         .w_full()
         .gap(4.0)
@@ -744,6 +756,13 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         let edit_slug = slug.clone();
         let mut actions = row().gap(7.0).pl(14.0).child(ghost(
             "project-edit", messages::desktop_projects_edit(), None, move |s, tx| s.change_project(&edit_slug, tx),
+        ));
+        let move_slug = slug.clone();
+        actions = actions.child(ghost(
+            "project-move",
+            messages::web_projects_move(),
+            None,
+            move |s, tx| super::project_placement::open(s, &move_slug, tx),
         ));
         if project.parent_id.is_none() {
             let parent = (slug.clone(), project.name.clone());
@@ -1316,8 +1335,8 @@ pub(super) fn context_menu(element: El, project: &Project) -> El {
             })];
             if state.pending.is_none() {
                 let slug = project.slug.clone();
-                items.push(Item::new(messages::desktop_projects_edit_details_action(), move |s, tx| {
-                    s.change_project(&slug, tx)
+                items.push(Item::new(messages::web_projects_move(), move |s, tx| {
+                    super::project_placement::open(s, &slug, tx)
                 }));
                 let slug = project.slug.clone();
                 items.push(Item::new(messages::desktop_projects_edit_status(), move |s, tx| {
@@ -1408,7 +1427,7 @@ fn archive(state: &State) -> El {
             .child(list))
 }
 
-fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
+pub(super) fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
     overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center()
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
             .on_press_tx(|s: &mut State, tx| { s.close_project_form(tx); }))
@@ -1420,6 +1439,9 @@ fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
 }
 
 pub(super) fn editor(state: &State, look: Look) -> Option<El> {
+    if state.projects.moving.is_some() {
+        return super::project_placement::dialog(state, look);
+    }
     if let Some(confirm) = &state.projects.confirm {
         let Confirm::Archive { name, .. } = confirm;
         let caption = messages::desktop_projects_archive_project();

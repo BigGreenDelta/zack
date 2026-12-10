@@ -9,7 +9,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 impl State {
-    fn start_edit_asset(&mut self, asset: &AssetDetail, tx: &mut Tx) {
+    pub(super) fn fill_asset_edit(&mut self, asset: &AssetDetail) {
         let mut title = TextEdit::default();
         title.text = asset.title.clone();
         let mut summary = TextEdit::default();
@@ -47,7 +47,6 @@ impl State {
             notes,
             error: None,
         });
-        tx.focus("asse-edit-title", true);
     }
 
     fn save_asset_edit(&mut self, tx: &mut Tx) {
@@ -238,9 +237,15 @@ fn detail_content(state: &State, asset: &AssetDetail, close_btn: El) -> El {
     bar = bar.child(el().grow(1.0));
     if state.asse.editing.is_none() && asset.archived_at.is_none() {
         let edit_asset = asset.clone();
-        bar = bar.child(ghost("asse-detail-edit", messages::desktop_asse_edit(), None, move |s, tx| {
-            s.start_edit_asset(&edit_asset, tx);
-        }));
+        bar = bar.child(ghost(
+            "asse-detail-edit",
+            messages::desktop_asse_edit(),
+            None,
+            move |s, tx| {
+                s.fill_asset_edit(&edit_asset);
+                tx.focus("asse-edit-title", true);
+            },
+        ));
     }
     bar = bar.child(close_btn);
 

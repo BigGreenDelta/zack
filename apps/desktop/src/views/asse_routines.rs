@@ -447,7 +447,102 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
         card = card.child(run_list(slice));
     }
 
-    card.children(extra)
+    let id = routine.id.clone();
+    let valid = id.clone();
+    let paused = routine.paused_at.is_some();
+    let scope = routine.asset_id.clone();
+    super::context::with_checked_menu(
+        card.children(extra).focusable(true),
+        move |s| routine_by_id(s, &valid).is_some_and(|r| r.paused_at.is_some() == paused),
+        move |state| {
+            let mut items = Vec::new();
+            if state.pending.is_none() {
+                let run = id.clone();
+                items.push(super::context::Item::new(
+                    messages::desktop_asse_run_now(),
+                    move |s, tx| {
+                        s.submit_asse(AsseEdit::RunRoutine(run.clone()), Action::RoutineRan, tx)
+                    },
+                ));
+                let toggle = id.clone();
+                items.push(super::context::Item::new(
+                    if paused {
+                        messages::desktop_asse_resume()
+                    } else {
+                        messages::desktop_asse_pause()
+                    },
+                    move |s, tx| {
+                        let edit = if paused {
+                            AsseEdit::ResumeRoutine(toggle.clone())
+                        } else {
+                            AsseEdit::PauseRoutine(toggle.clone())
+                        };
+                        s.submit_asse(edit, Action::RoutineToggled, tx);
+                    },
+                ));
+            }
+            let edit = id.clone();
+            let scope = scope.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_edit(),
+                move |s, tx| {
+                    if let Some(routine) = routine_by_id(s, &edit).cloned() {
+                        if compact {
+                            s.show_heute_routines(tx);
+                        }
+                        let scope = if s.asse.detail_id.is_some() {
+                            scope.clone()
+                        } else {
+                            None
+                        };
+                        s.open_routine_form(Some(&routine), scope, tx);
+                    }
+                },
+            ));
+            if routine_by_id(state, &id).is_some_and(|r| r.total > 0) {
+                let id = id.clone();
+                items.push(super::context::Item::new(
+                    messages::desktop_asse_all_runs(),
+                    move |s, tx| {
+                        if compact {
+                            s.show_heute_routines(tx);
+                        }
+                        if !s.asse.expanded_runs.remove(&id) {
+                            s.asse.expanded_runs.insert(id.clone());
+                            s.load(crate::api::Page::Asse(AssePage::RoutineRuns(id.clone())));
+                        }
+                    },
+                ));
+            }
+            items
+        },
+    )
+}
+
+fn routine_by_id<'a>(s: &'a State, id: &str) -> Option<&'a Routine> {
+    s.asse
+        .routines
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .into_iter()
+        .flatten()
+        .chain(
+            s.asse
+                .detail_routines
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            s.asse
+                .overview
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .into_iter()
+                .flat_map(|o| &o.routines),
+        )
+        .find(|r| r.id == id)
 }
 
 fn run_list(runs: &[RoutineRun]) -> El {

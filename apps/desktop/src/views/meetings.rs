@@ -873,7 +873,90 @@ fn recent_row(state: &State, meeting: &Row) -> El {
         }
         line = line.child(button);
     }
-    line
+    let asking = meeting.state.as_deref() == Some("asking");
+    let shared = meeting.shared;
+    let yours = meeting.yours;
+    let orphan = meeting.orphan;
+    let checked = id.clone();
+    super::context::with_checked_menu(
+        line.focusable(true),
+        move |s| {
+            s.meetings
+                .list
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.id == checked
+                            && r.orphan == orphan
+                            && r.yours == yours
+                            && r.shared == shared
+                            && (r.state.as_deref() == Some("asking")) == asking
+                    })
+                })
+        },
+        move |state| {
+            let mut items = Vec::new();
+            if !orphan {
+                let id = id.clone();
+                items.push(super::context::Item::new(
+                    messages::capture_open(),
+                    move |s, tx| s.open_meeting(&id, tx),
+                ));
+            }
+            if yours && !orphan && state.pending.is_none() {
+                if asking {
+                    for (title, read) in [
+                        (messages::desktop_meetings_analyse(), true),
+                        (messages::desktop_meetings_do_not_analyse(), false),
+                    ] {
+                        let id = id.clone();
+                        items.push(super::context::Item::new(title, move |s, tx| {
+                            let edit = if read {
+                                MeetingEdit::Read { id: id.clone() }
+                            } else {
+                                MeetingEdit::Skip { id: id.clone() }
+                            };
+                            s.meeting_submit(edit, Action::Write, tx);
+                        }));
+                    }
+                }
+                if !shared {
+                    let id = id.clone();
+                    items.push(super::context::Item::new(
+                        messages::desktop_meetings_share(),
+                        move |s, tx| {
+                            s.open_meeting(&id, tx);
+                            s.meetings.sharing = true;
+                            tx.focus("meeting-share-cancel", true);
+                            tx.scroll_into_view("meeting-sharing");
+                        },
+                    ));
+                }
+                let id = id.clone();
+                items.push(super::context::Item::new(
+                    messages::labels_field_project(),
+                    move |s, tx| {
+                        s.open_meeting(&id, tx);
+                        s.meetings.filing = true;
+                        tx.focus("meeting-file", true);
+                        tx.scroll_into_view("meeting-filing");
+                    },
+                ));
+            }
+            if (orphan || yours) && state.pending.is_none() {
+                let id = id.clone();
+                items.push(
+                    super::context::Item::new(messages::desktop_meetings_delete(), move |s, tx| {
+                        s.meetings.deleting = Some(id.clone());
+                        tx.focus(format!("meeting-delete-{id}"), true);
+                    })
+                    .danger(),
+                );
+            }
+            items
+        },
+    )
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {

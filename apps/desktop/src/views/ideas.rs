@@ -280,7 +280,7 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
                     .radius(999.0)
                     .fill(fill_2())
                     .hover_border(line_strong())
-                    .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
+                    .idea_button(num)
                     .child(label(format!("I-{num}"), MONO, text_3()))
                     .child(label(&item.title, META, text_1()).max_w(210.0).truncate())
                     .child(label(format!("· {}", stage_label(&item.stage)), META, text_3())),
@@ -381,6 +381,116 @@ fn wand_view(state: &State, bundle: &crate::api::ideas::IdeasBundle, content_w: 
     page.child(grid)
 }
 
+fn idea_items(state: &State, num: u32, pipeline: bool) -> Vec<super::context::Item> {
+    use super::context::Item;
+    let Some(idea) = state
+        .ideas
+        .all_ideas()
+        .iter()
+        .chain(state.ideas.active_ideas())
+        .find(|i| i.num == num)
+    else {
+        return Vec::new();
+    };
+    let mut items = vec![
+        Item::new(messages::capture_open(), move |s, tx| s.open_idea(num, tx))
+            .shortcut("list.open"),
+    ];
+    if state.pending.is_none() {
+        let voted = idea.my_vote;
+        items.push(Item::new(
+            if voted {
+                messages::desktop_ideas_withdraw_vote()
+            } else {
+                messages::desktop_ideas_vote()
+            },
+            move |s, tx| {
+                if let Some(i) = s
+                    .ideas
+                    .all_ideas()
+                    .iter()
+                    .chain(s.ideas.active_ideas())
+                    .find(|i| i.num == num && i.my_vote == voted)
+                {
+                    s.toggle_idea_vote(num, i.my_vote, tx);
+                }
+            },
+        ));
+        if pipeline {
+            let from = PipelineCol::of_stage(&idea.stage);
+            let col = PipelineCol::ALL.iter().position(|p| *p == from).unwrap();
+            for (dest, key) in [
+                (col.checked_sub(1), "task.moveLeft"),
+                (Some(col + 1), "task.moveRight"),
+            ] {
+                if let Some(dest) = dest.and_then(|i| PipelineCol::ALL.get(i)).copied() {
+                    items.push(
+                        Item::new(
+                            messages::desktop_ideas_move_idea_to(dest.label()),
+                            move |s, tx| {
+                                if s.ideas.all_ideas().iter().any(|i| {
+                                    i.num == num && PipelineCol::of_stage(&i.stage) == from
+                                }) {
+                                    s.pipeline_move(num, dest, tx)
+                                }
+                            },
+                        )
+                        .shortcut(key),
+                    );
+                }
+            }
+        }
+    }
+    items.push(Item::new(
+        messages::desktop_idea_detail_copy_link(),
+        move |s, tx| s.copy_idea_link(num, tx),
+    ));
+    if idea.archived_at.is_none() && state.pending.is_none() {
+        items.push(
+            Item::new(messages::desktop_idea_detail_archive(), move |s, _| {
+                if let Some(i) = s
+                    .ideas
+                    .all_ideas()
+                    .iter()
+                    .find(|i| i.num == num && i.archived_at.is_none())
+                {
+                    s.ideas.archive_confirm =
+                        Some((crate::DraftId::default(), num, i.title.clone()));
+                }
+            })
+            .danger(),
+        );
+    }
+    items
+}
+
+fn idea_menu(element: El, num: u32, pipeline: bool) -> El {
+    super::context::with_checked_menu(
+        element,
+        move |s| {
+            s.ideas
+                .all_ideas()
+                .iter()
+                .chain(s.ideas.active_ideas())
+                .any(|i| i.num == num)
+        },
+        move |s| idea_items(s, num, pipeline),
+    )
+}
+
+trait IdeaButton {
+    fn idea_button(self, num: u32) -> El;
+}
+impl IdeaButton for El {
+    fn idea_button(self, num: u32) -> El {
+        idea_menu(
+            self.on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx)),
+            num,
+            false,
+        )
+    }
+}
+
 fn wand_card(state: &State, item: &IdeaListItem) -> El {
     let data = state.model.data.as_ref();
     let owner = item
@@ -438,7 +548,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
         .grow(1.0)
         .gap(6.0)
         .radius(10.0)
-        .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
+        .idea_button(num)
         .child(label(&item.title, TITLE, text_1()).wrap());
     if let Some(summary) = item.summary.as_deref().filter(|s| !s.trim().is_empty()) {
         body = body.child(label(summary, META, text_2()).wrap());
@@ -489,7 +599,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
     if item.overdue_experiments > 0 {
         card = card.border(1.0, glut().alpha(0.45));
     }
-    card
+    idea_menu(card, num, false)
 }
 
 // ============================================================================
@@ -747,7 +857,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
     } else if item.overdue_experiments > 0 {
         card = card.border(1.0, glut().alpha(0.45));
     }
-    card
+    idea_menu(card, num, true)
 }
 
 // ============================================================================
@@ -969,6 +1079,9 @@ pub fn scatter_matrix(
             pill = pill.on_press_tx(move |s: &mut State, tx| select_cb(s, &pid, tx));
         }
 
+        if key == "ideas-matrix" && let Ok(num) = point.id.parse() {
+            pill = idea_menu(pill,num,false);
+        }
         canvas = canvas.child(pill);
     }
 
@@ -1243,7 +1356,7 @@ fn matrix_view(state: &State, content_w: f32) -> El {
                             .press_on_return()
                             .gap(6.0)
                             .center_y()
-                            .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
+                            .idea_button(num)
                             .child(label(format!("I-{num}"), MONO, text_3()))
                             .child(label(&item.title, META, text_1()).max_w(190.0).truncate()),
                     )
@@ -1325,7 +1438,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
             let exp_title = exp.title.clone();
             let exp_slug = exp.playbook_slug.clone();
             let idea_num = exp.idea_num;
-            draft_sec = draft_sec.child(
+            draft_sec = draft_sec.child(experiment_menu(
                 tile(col().w_full().padding(14.0).gap(8.0).radius(16.0))
                     .child(
                         row()
@@ -1339,7 +1452,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                                     .focusable(true)
                                     .press_on_return()
                                     .gap(6.0)
-                                    .on_press_tx(move |s: &mut State, tx| s.open_idea(idea_num, tx))
+                                    .idea_button(idea_num)
                                     .child(label(format!("I-{idea_num}"), MONO, strom()))
                                     .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                             )
@@ -1361,7 +1474,8 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                             })),
                     )
                     .child(label(clean_math(&exp.hypothesis), BODY, text_1()).wrap()),
-            );
+                exp,
+            ));
         }
         page = page.child(draft_sec);
     }
@@ -1390,7 +1504,7 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
                             .focusable(true)
                             .press_on_return()
                             .gap(6.0)
-                            .on_press_tx(move |s: &mut State, tx| s.open_idea(idea_num, tx))
+                            .idea_button(idea_num)
                             .child(label(format!("I-{idea_num}"), MONO, strom()))
                             .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                     )
@@ -1409,12 +1523,71 @@ fn experiments_view(state: &State, experiments: &[ExperimentItem]) -> El {
             if let Some(at) = &exp.concluded_at {
                 card = card.child(label(messages::desktop_ideas_finished_on(format_short_date(at)), META, text_3()));
             }
-            fin_sec = fin_sec.child(card);
+            fin_sec = fin_sec.child(experiment_menu(card, exp));
         }
         page = page.child(fin_sec);
     }
 
     page
+}
+
+fn experiment_menu(card: El, exp: &ExperimentItem) -> El {
+    use super::context::Item;
+    let exp = exp.clone();
+    let valid = exp.id.clone();
+    let stage = exp.state.clone();
+    super::context::with_checked_menu(
+        card.focusable(true),
+        move |s| {
+            s.ideas
+                .overview
+                .as_ref()
+                .and_then(|o| o.as_ref().ok())
+                .is_some_and(|o| {
+                    o.experiments
+                        .iter()
+                        .any(|e| e.id == valid && e.state == stage)
+                })
+        },
+        move |_| {
+            let num = exp.idea_num;
+            let mut items = vec![Item::new(messages::capture_open(), move |s, tx| {
+                s.open_idea(num, tx)
+            })];
+            let exp = exp.clone();
+            if exp.state == "laeuft" {
+                items.push(Item::new(
+                    messages::desktop_ideas_review_experiment(),
+                    move |s, tx| {
+                        s.open_conclude_experiment(
+                            exp.id.clone(),
+                            exp.title.clone(),
+                            exp.hypothesis.clone(),
+                            exp.threshold.clone(),
+                            exp.initial_threshold.clone(),
+                            tx,
+                        )
+                    },
+                ));
+            } else if exp.state == "entwurf" {
+                items.push(Item::new(messages::desktop_ideas_start(), move |s, tx| {
+                    let warning = s
+                        .ideas
+                        .current_detail()
+                        .filter(|b| b.detail.num == num)
+                        .map(|b| b.detail.prototype_warning);
+                    s.start_draft_experiment(
+                        exp.id.clone(),
+                        exp.title.clone(),
+                        exp.playbook_slug.as_deref(),
+                        warning,
+                        tx,
+                    );
+                }));
+            }
+            items
+        },
+    )
 }
 
 fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
@@ -1487,7 +1660,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
                                     .focusable(true)
                                     .press_on_return()
                                     .gap(6.0)
-                                    .on_press_tx(move |s: &mut State, tx| s.open_idea(idea_num, tx))
+                                    .idea_button(idea_num)
                                     .child(label(format!("I-{idea_num}"), MONO, strom()))
                                     .child(label(&exp.idea_title, META_STRONG, strom()).truncate()),
                             )
@@ -1566,7 +1739,7 @@ fn running_experiment_card(state: &State, exp: &ExperimentItem) -> El {
     if exp.is_overdue {
         card = card.border(1.0, glut().alpha(0.45));
     }
-    card
+    experiment_menu(card, exp)
 }
 
 // ============================================================================
@@ -1742,31 +1915,43 @@ fn archive_view(state: &State, content_w: f32) -> El {
         };
         let stand = format_short_date(item.decided_at.as_deref().unwrap_or(&item.updated_at));
 
-        table = table.child(
-            row()
-                .key(format!("archive-row-{num}"))
-                .role("button")
-                .label(&item.title)
-                .focusable(true)
-                .press_on_return()
-                .w_full()
-                .px(8.0)
-                .py(10.0)
-                .gap(6.0)
-                .items_start()
-                .radius(12.0)
-                .hover_fill(fill_1())
-                .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
-                .child(el().w(46.0).px(6.0).child(label(format!("I-{num}"), MONO, text_3())))
-                .child(title_col)
-                .child(
-                    el().w(96.0)
-                        .px(4.0)
-                        .child(super::lists::capsule(stage_label(&item.stage), stage_tone_color(&item.stage))),
-                )
-                .child(
-                    el().w(EVIDENCE_WIDTH).px(4.0).child(
-                        label(evidence_text, META, if item.evidence.einsatz > 0 { minze() } else { text_3() })
+        table =
+            table.child(
+                row()
+                    .key(format!("archive-row-{num}"))
+                    .role("button")
+                    .label(&item.title)
+                    .focusable(true)
+                    .press_on_return()
+                    .w_full()
+                    .px(8.0)
+                    .py(10.0)
+                    .gap(6.0)
+                    .items_start()
+                    .radius(12.0)
+                    .hover_fill(fill_1())
+                    .idea_button(num)
+                    .child(
+                        el().w(46.0)
+                            .px(6.0)
+                            .child(label(format!("I-{num}"), MONO, text_3())),
+                    )
+                    .child(title_col)
+                    .child(el().w(96.0).px(4.0).child(super::lists::capsule(
+                        stage_label(&item.stage),
+                        stage_tone_color(&item.stage),
+                    )))
+                    .child(
+                        el().w(EVIDENCE_WIDTH).px(4.0).child(
+                            label(
+                                evidence_text,
+                                META,
+                                if item.evidence.einsatz > 0 {
+                                    minze()
+                                } else {
+                                    text_3()
+                                },
+                            )
                             .key(format!("archive-evidence-{num}"))
                             .wrap(),
                     ),
@@ -1911,7 +2096,7 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
         );
     }
 
-    tile(
+    let card = tile(
         col()
             .key(format!("playbook-card-{}", pb.slug))
             .grow(1.0)
@@ -1943,7 +2128,31 @@ fn playbook_card(state: &State, pb: &PlaybookItem) -> El {
         &format!("pb-steps-{}", pb.slug),
         label(messages::desktop_ideas_playbook_card_steps(pb.steps.len() as i64), META_STRONG, text_2()),
         steps,
-    ))
+    ));
+    let slug = pb.slug.clone();
+    let valid = slug.clone();
+    super::context::with_checked_menu(
+        card.focusable(true),
+        move |s| s.ideas.playbooks().iter().any(|p| p.slug == valid),
+        move |_| {
+            let copy = slug.clone();
+            let edit = slug.clone();
+            vec![
+                super::context::Item::new(messages::desktop_ideas_copy(), move |s, tx| {
+                    if let Some(pb) = s.ideas.playbooks().iter().find(|p| p.slug == copy).cloned() {
+                        s.copy_playbook(&pb, tx)
+                    }
+                }),
+                super::context::Item::new(messages::desktop_ideas_edit(), move |s, tx| {
+                    if let Some(pb) = s.ideas.playbooks().iter().find(|p| p.slug == edit) {
+                        s.ideas.playbook_dialog =
+                            Some(PlaybookDraft::from_item(Some(pb), s.workspace_language()));
+                        tx.focus("pb-name", true);
+                    }
+                }),
+            ]
+        },
+    )
 }
 
 pub mod scenes {

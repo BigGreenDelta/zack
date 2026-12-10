@@ -848,6 +848,35 @@ fn decline_note(state: &State, item: &InboxItem) -> El {
         .on_submit(move |s: &mut State, tx| s.key_page_decline(&id, tx))
 }
 
+fn bundle_menu(element: El, bundle: &Bundle, compact: bool, open: bool) -> El {
+    let name = bundle.name.clone();
+    let valid = name.clone();
+    super::context::with_checked_menu(
+        element,
+        move |s| s.keys.bundle(&valid).is_some(),
+        move |s| {
+            let mut items = Vec::new();
+            if compact {
+                let toggle = name.clone();
+                items.push(super::context::Item::new(
+                    if open {
+                        messages::desktop_wiki_collapse()
+                    } else {
+                        messages::desktop_wiki_expand()
+                    },
+                    move |s, _| s.toggle_key_bundle(&toggle),
+                ));
+            }
+            let manage = name.clone();
+            let title = messages::desktop_keys_manage(bundle_label(s.keys.bundle(&name).unwrap()));
+            items.push(super::context::Item::new(title, move |s, tx| {
+                s.open_key_bundle(&manage, tx)
+            }));
+            items
+        },
+    )
+}
+
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {
     let toggle_name = bundle.name.clone();
     let manage_name = bundle.name.clone();
@@ -900,8 +929,12 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         row().w(86.0).justify_end()
             .child(label(count_label, META, text_3())),
     );
-    let head = row().w_full().gap(4.0).py(2.0).center_y()
-        .child(toggle)
+    let head = row()
+        .w_full()
+        .gap(4.0)
+        .py(2.0)
+        .center_y()
+        .child(bundle_menu(toggle, bundle, true, open))
         .child(round(
             &format!("key-bundle-manage-{}", bundle.name),
             &messages::desktop_keys_manage(bundle_label(bundle)),
@@ -957,7 +990,12 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     for key in keys {
         list = list.child(key_line(bundle, key, me));
     }
-    col().key(format!("key-group-{}", bundle.name)).w_full().gap(4.0).child(head).child(list)
+    col()
+        .key(format!("key-group-{}", bundle.name))
+        .w_full()
+        .gap(4.0)
+        .child(bundle_menu(head, bundle, false, false))
+        .child(list)
 }
 
 fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
@@ -975,14 +1013,109 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
     if !key.services.is_empty() {
         name_col = name_col.child(label(key.services.join(", "), META, text_3()));
     }
-    row().key(format!("key-row-{}-{}", bundle.name, key.name)).role("button").label(&key.name)
-        .focusable(true).press_on_return().w_full().min_h(46.0).px(12.0).gap(12.0).center_y().radius(14.0)
+    let element = row()
+        .key(format!("key-row-{}-{}", bundle.name, key.name))
+        .role("button")
+        .label(&key.name)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(46.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(14.0)
         .hover_fill(fill_1())
         .on_press_tx(move |s: &mut State, tx| s.open_key(&bundle_name, &key_name, tx))
         .child(icon(&icons::KEY, 14.0, text_3()))
         .child(name_col)
         .children((!grants.is_empty()).then(|| el().size(6.0, 6.0).radius(3.0).fill(strom())))
-        .child(label(note, META, if grants.is_empty() { text_3() } else { text_2() }))
+        .child(label(
+            note,
+            META,
+            if grants.is_empty() {
+                text_3()
+            } else {
+                text_2()
+            },
+        ));
+    key_menu(element, bundle, key)
+}
+
+fn key_menu(element: El, bundle: &Bundle, key: &keys::KeyRow) -> El {
+    let mine = bundle.mine;
+    let usable = bundle.usable;
+    let bundle = bundle.name.clone();
+    let name = key.name.clone();
+    let valid = (bundle.clone(), name.clone());
+    super::context::with_checked_menu(
+        element,
+        move |s| {
+            s.keys
+                .bundle(&valid.0)
+                .is_some_and(|b| b.mine == mine && b.usable == usable && b.keys.iter().any(|k| k.name == valid.1))
+        },
+        move |state| {
+            let (bundle, name) = (bundle.clone(), name.clone());
+            let open = {
+                let (b, n) = (bundle.clone(), name.clone());
+                move |s: &mut State, tx: &mut Tx| s.open_key(&b, &n, tx)
+            };
+            let mut items = vec![
+                super::context::Item::new(messages::capture_open(), open.clone())
+                    .shortcut("list.open"),
+            ];
+            let b = bundle.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_keys_collection(),
+                move |s, tx| s.open_key_bundle(&b, tx),
+            ));
+            if usable && state.pending.is_none() {
+                for (title,copy) in [(messages::desktop_keys_reveal(),false),(messages::desktop_keys_copy(),true)] {
+                    let (b,n)=(bundle.clone(),name.clone());
+                    items.push(super::context::Item::new(title,move |s,tx| {
+                        if s.pending.is_none(){
+                            s.open_key(&b,&n,tx);
+                            s.reveal_key(&b,&n,copy,tx);
+                        }
+                    }));
+                }
+            }
+            if mine {
+                let edit = open.clone();
+                items.push(super::context::Item::new(
+                    messages::desktop_keys_new_value(),
+                    move |s, tx| {
+                        edit(s, tx);
+                        tx.focus("key-new-value", true);
+                    },
+                ));
+                if let Some(overview)=state.keys.overview() {
+                    for target in overview.bundles.iter().filter(|b|b.mine && b.name != bundle && !b.keys.iter().any(|k|k.name==name)) {
+                        let (from,n,to)=(bundle.clone(),name.clone(),target.name.clone());
+                        items.push(super::context::Item::new(format!("{} {}",messages::desktop_keys_move_to(),bundle_label(target)),move |s,tx| {
+                            if s.keys.bundle(&to).is_some_and(|b|b.mine && !b.keys.iter().any(|k|k.name==n)) {
+                                s.keys_submit(KeysEdit::Move{bundle:from.clone(),name:n.clone(),to:to.clone()},Action::Moved{name:n.clone(),to:to.clone()},tx);
+                            }
+                        }));
+                    }
+                }
+                items.push(
+                    super::context::Item::new(
+                        messages::desktop_keys_delete_more(),
+                        move |s, tx| {
+                            open(s, tx);
+                            s.keys.erase = true;
+                            tx.focus("key-erase-cancel", true);
+                            tx.scroll_into_view("key-erase-confirm");
+                        },
+                    )
+                    .danger(),
+                );
+            }
+            items
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,10 +1444,24 @@ fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
     }
     for key in &bundle.keys {
         let (b, n) = (bundle.name.clone(), key.name.clone());
-        list = list.child(row().key(format!("key-sheet-row-{}", key.name)).role("button").label(&key.name).focusable(true).press_on_return()
-            .w_full().min_h(36.0).px(8.0).center_y().radius(10.0).hover_fill(fill_1())
-            .on_press_tx(move |s: &mut State, tx| s.open_key(&b, &n, tx))
-            .child(label(&key.name, MONO, text_1()).wrap()));
+        list = list.child(key_menu(
+            row()
+                .key(format!("key-sheet-row-{}", key.name))
+                .role("button")
+                .label(&key.name)
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .min_h(36.0)
+                .px(8.0)
+                .center_y()
+                .radius(10.0)
+                .hover_fill(fill_1())
+                .on_press_tx(move |s: &mut State, tx| s.open_key(&b, &n, tx))
+                .child(label(&key.name, MONO, text_1()).wrap()),
+            bundle,
+            key,
+        ));
     }
     sheet.child(part(messages::desktop_keys_key(), None, list))
 }

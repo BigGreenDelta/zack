@@ -85,8 +85,7 @@ pub fn connection_list(
             body = body.child(label(&edge.note, META, text_3()).w_full().wrap());
         }
 
-        list = list.child(
-            tile(
+        let card = tile(
                 row()
                     .key(format!("asse-conn-{}", edge.id))
                     .w_full()
@@ -112,8 +111,18 @@ pub fn connection_list(
                     },
                 )
                 .disabled(state.pending.is_some()),
-            ),
-        );
+            );
+        let id=edge.id.clone();
+        let checked=id.clone();
+        list=list.child(super::context::with_checked_menu(card.focusable(true),move |s| {
+            s.pending.is_none() && (s.asse.map.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|m|m.edges.iter().any(|e|e.id==checked))
+                || s.asse.detail.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|d|d.links.iter().any(|e|e.id==checked)))
+        },move |_| {
+            let id=id.clone();
+            vec![super::context::Item::new(messages::desktop_asse_remove_connection(),move |s,tx|
+                s.submit_asse(AsseEdit::RemoveLink(id.clone()),Action::LinkRemoved,tx)).danger()]
+        }));
+
     }
     list
 }

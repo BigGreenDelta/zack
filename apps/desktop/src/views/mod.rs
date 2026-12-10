@@ -8,6 +8,7 @@ pub(crate) mod handoffs;
 pub(crate) mod settings;
 pub(super) mod areas;
 pub(crate) mod projects;
+mod project_placement;
 pub(crate) mod timeline;
 pub(crate) mod graph;
 mod inbox;

@@ -11,6 +11,7 @@ type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub(super) struct Item {
     title: String,
+    shortcut: Option<String>,
     danger: bool,
     run: Run,
 }
@@ -19,9 +20,15 @@ impl Item {
     pub fn new(title: impl Into<String>, run: impl Fn(&mut State, &mut Tx) + 'static) -> Self {
         Self {
             title: title.into(),
+            shortcut: None,
             danger: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn shortcut(mut self, id: &str) -> Self {
+        self.shortcut = Some(crate::keys::hint(id));
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -213,7 +220,13 @@ pub(super) fn view(state: &State, (width, height): (f32, f32)) -> Option<El> {
                         META_STRONG,
                         if item.danger { glut() } else { text_1() },
                     )
-                    .truncate(),
+                    .truncate()
+                    .grow(1.0),
+                )
+                .children(
+                    item.shortcut
+                        .as_ref()
+                        .map(|hint| label(hint, META, text_3())),
                 )
         }));
     Some(
@@ -416,4 +429,103 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
     assert_eq!(state.card().unwrap().id, replacement);
     assert!(state.model.skipped.is_empty());
     assert!(state.undo.is_none());
+}
+
+#[test]
+fn object_menus_follow_the_focused_object_and_keep_delete_last() {
+    use crate::api::Api;
+    type Scene = fn(&mut State);
+    let cases: [(Scene, &str, Vec<&str>); 6] = [
+        (
+            super::ideas::scenes::wand,
+            "wand-open-1",
+            vec![
+                messages::capture_open(),
+                messages::desktop_idea_detail_copy_link(),
+                messages::desktop_idea_detail_archive(),
+            ],
+        ),
+        (
+            super::ideas::scenes::pipeline,
+            "pipeline-card-1",
+            vec![
+                messages::capture_open(),
+                messages::desktop_idea_detail_archive(),
+            ],
+        ),
+        (
+            super::asse::scene_overview,
+            "asse-ov-product-11111111-1111-4111-8111-000000000001",
+            vec![
+                messages::capture_open(),
+                messages::desktop_asse_edit(),
+                messages::desktop_asse_connect_to(),
+                messages::desktop_asse_record_win_short(),
+            ],
+        ),
+        (
+            super::keys::scenes::page,
+            "key-row-lantern-test-LANTERN_TEST_TOKEN",
+            vec![
+                messages::capture_open(),
+                messages::desktop_keys_collection(),
+            ],
+        ),
+        (
+            super::meetings::scenes::list,
+            "meeting-row-m-weekly",
+            vec![
+                messages::capture_open(),
+                messages::desktop_meetings_delete(),
+            ],
+        ),
+        (
+            super::meetings::scenes::list,
+            "meeting-row-m-verwaist",
+            vec![messages::desktop_meetings_delete()],
+        ),
+    ];
+    for (scene, target, expected) in cases {
+        let mut state = State::new();
+        let mut mock = crate::mock::Mock::new();
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        scene(&mut state);
+        let mut rt =
+            rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        rt.update(|_, tx| tx.focus(target, true));
+        rt.frame(0.);
+        rt.key(KeyEvent {
+            key: Key::ContextMenu,
+            mods: Default::default(),
+        });
+        rt.frame(0.);
+        let menu = rt
+            .state
+            .context
+            .as_ref()
+            .unwrap_or_else(|| panic!("{target}"));
+        let titles: Vec<_> = menu.items.iter().map(|item| item.title.as_str()).collect();
+        for title in expected {
+            assert!(titles.contains(&title), "{target}: {titles:?}");
+        }
+        assert!(menu.items.iter().rev().skip(1).all(|item| !item.danger));
+        if target.ends_with("verwaist") {
+            assert_eq!(titles.len(), 1);
+        }
+        rt.update(|s, tx| {
+            assert!(key(
+                s,
+                &KeyEvent {
+                    key: Key::Escape,
+                    mods: Default::default()
+                },
+                tx
+            ));
+        });
+        rt.frame(0.);
+        assert!(rt.state.context.is_none());
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some(target)));
+    }
 }
