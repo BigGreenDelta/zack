@@ -268,10 +268,11 @@ function RunDetails({ run }: { run: AgentRun }) {
             {t("webTasks.latestOutput")}
           </summary>
           <pre className="mt-1 whitespace-pre-wrap break-words">
-            {activity.data?.output ??
-              (activity.isError
+            {activity.data
+              ? (activity.data.output ?? "")
+              : activity.isError
                 ? errorText(activity.error, language)
-                : t("webTasks.loading"))}
+                : t("webTasks.loading")}
           </pre>
         </details>
       )}

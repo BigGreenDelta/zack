@@ -163,7 +163,11 @@ const revertibleFields = {
 };
 const bookkeepingFields = new Set(["updatedAt", "updatedBy", "lastActivityAt"]);
 
-function snapshot(entity: Entity, row: s.Snapshot | null) {
+function snapshot(
+  entity: Entity,
+  row: s.Snapshot | null,
+  runOutputReadable = true,
+) {
   if (!row) return null;
   if (entity === "ssh_registration") {
     const { publicKey: _key, ...rest } = row;
@@ -186,7 +190,7 @@ function snapshot(entity: Entity, row: s.Snapshot | null) {
   if (entity === "agent_run") {
     // History keeps no pointer into requests or signals (internalRunFields).
     const { outputTail: _output, turnLeaseId: _lease, ...rest } = row;
-    return publicRun(rest);
+    return publicRun(rest, runOutputReadable);
   }
   if (entity === "key_version") {
     const { ciphertext: _ciphertext, wrapped: _wrapped, ...metadata } = row;
@@ -769,6 +773,7 @@ export function publicSnapshot(
   money = false,
   entity?: string,
   viewerId?: string,
+  runOutputReadable = true,
 ) {
   if (!value) return null;
   const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
@@ -777,7 +782,7 @@ export function publicSnapshot(
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
       : entity === "agent_run"
-        ? (snapshot("agent_run", rest) as s.Snapshot)
+        ? (snapshot("agent_run", rest, runOutputReadable) as s.Snapshot)
         : rest;
   if (entity === "request" && data.handoff)
     data.handoff = publicHandoff(data.handoff as s.Snapshot);
