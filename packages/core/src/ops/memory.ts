@@ -1,4 +1,4 @@
-import { t } from "@zack/i18n";
+import { type Translate, t, translator } from "@zack/i18n";
 import {
   and,
   count,
@@ -587,8 +587,7 @@ async function upkeepTask(
     "id" | "slug" | "title" | "projectId" | "ownerId" | "createdBy"
   >,
   tag: string,
-  taskTitle: string,
-  body: string,
+  wording: UpkeepWording,
 ) {
   const [open] = await ctx.db
     .select({ id: s.task.id })
@@ -601,6 +600,9 @@ async function upkeepTask(
     )
     .limit(1);
   if (open) return false;
+  const [taskTitle, body] = wording(
+    translator(await resolvedWorkspaceLanguage(ctx.db)),
+  );
   const [creator] = await ctx.db
     .select()
     .from(s.actor)
@@ -645,12 +647,14 @@ async function hasOpenSuggestion(ctx: OpContext, docId: string) {
   return Boolean(open);
 }
 
+type UpkeepWording = (translate: Translate) => [title: string, body: string];
+
 type ModelWork = {
   job: MemoryJob;
   doc: Doc;
   duplicate?: Doc;
   input: MemoryJobInput[MemoryJob];
-  fallback: [tag: string, title: string, body: string];
+  fallback: [tag: string, wording: UpkeepWording];
 };
 
 /**
@@ -1581,8 +1585,10 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       },
       fallback: [
         `upkeep:stand:${doc.id}`,
-        `Stand von „${doc.title}“ aktualisieren`,
-        `Seite \`${doc.slug}\` hat neue Verlauf-Einträge. Lies sie mit \`doc.get ${doc.slug}\` und schlage per \`doc.update\` einen kurzen Stand vor.`,
+        (translate) => [
+          translate("wikiUpkeep.refreshTitle", { title: doc.title }),
+          translate("wikiUpkeep.refreshBody", { slug: doc.slug }),
+        ],
       ],
     });
   }
@@ -1635,8 +1641,16 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       },
       fallback: [
         `upkeep:dup:${primary.id}:${duplicate.id}`,
-        `Doppelte Seiten „${primary.title}“ und „${duplicate.title}“ prüfen`,
-        `\`${primary.slug}\` und \`${duplicate.slug}\` beschreiben dasselbe. Schlage für \`${primary.slug}\` per \`doc.update\` einen gemeinsamen Stand vor.`,
+        (translate) => [
+          translate("wikiUpkeep.duplicateTitle", {
+            first: primary.title,
+            second: duplicate.title,
+          }),
+          translate("wikiUpkeep.duplicateBody", {
+            first: primary.slug,
+            second: duplicate.slug,
+          }),
+        ],
       ],
     });
   }
@@ -1682,8 +1696,10 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       },
       fallback: [
         `upkeep:check:${doc.id}`,
-        `Fakten von „${doc.title}“ gegen ihre Quellen prüfen`,
-        `Prüfe den Stand von \`${doc.slug}\` gegen seine Quellen: Verlauf, genannte Aufgaben, Meetings, Kommentare. Was eine Quelle anders sagt, schreibst du mit \`doc.remember\` zurück (source, sourceRef auf die Quelle, quote mit dem entscheidenden Satz, standMd, expectedUpdatedAt). Auf einer Seite deiner Person gilt die Änderung sofort; auf jeder anderen wird sie ein Vorschlag für deren Person. Was keine Quelle belegt, schreibst du als Kommentar an diese Aufgabe.`,
+        (translate) => [
+          translate("wikiUpkeep.factsTitle", { title: doc.title }),
+          translate("wikiUpkeep.factsBody", { slug: doc.slug }),
+        ],
       ],
     };
     if (model) {
