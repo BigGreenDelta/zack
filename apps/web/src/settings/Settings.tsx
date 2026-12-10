@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useRouter, useSearch } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
@@ -24,26 +24,48 @@ import { VersionLine } from "./VersionLine";
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    settingsDocument?: string;
+  }
+}
+
 let requestOpen: (() => void) | undefined;
+// History state survives reloads. This ID belongs to the current document.
+let settingsDocument: string | undefined;
 
 /** Opens Settings from the rail, command palette, or an Inbox action. */
 export const openSettings = () => requestOpen?.();
 
 function useSetSettingsOpen() {
-  const navigate = useNavigate();
+  const router = useRouter();
   return useCallback(
-    (open: boolean) =>
-      void navigate({
+    (open: boolean) => {
+      if (open) settingsDocument ??= Math.random().toString(36);
+      else if (
+        settingsDocument &&
+        router.history.location.state.settingsDocument === settingsDocument
+      ) {
+        router.history.back();
+        return;
+      }
+
+      void router.navigate({
         to: ".",
         search: (previous) => ({
           ...previous,
           settings: open ? true : undefined,
         }),
         hash: true,
+        state: (previous) => ({
+          ...previous,
+          settingsDocument: open ? settingsDocument : undefined,
+        }),
         replace: !open,
         resetScroll: false,
-      }),
-    [navigate],
+      });
+    },
+    [router],
   );
 }
 
