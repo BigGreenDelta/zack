@@ -138,7 +138,7 @@ export function History({
           }
         />
       </div>
-      <ol className="flex-1 overflow-y-auto overscroll-contain px-3 py-3">
+      <ol className="scroll-fade flex-1 overflow-y-auto overscroll-contain px-3 py-3">
         {versions?.map((version, index) => {
           const actor = byHandle.get(version.actor);
           const current = index === 0;
@@ -149,7 +149,7 @@ export function History({
                 className={
                   current
                     ? "size-2.5 shrink-0 rounded-full bg-strom shadow-[0_0_10px_rgb(111_157_255/0.8)]"
-                    : "size-2.5 shrink-0 rounded-full border border-white/35"
+                    : "size-2.5 shrink-0 rounded-full border border-contrast/35"
                 }
               />
               <span className="min-w-0 flex-1">

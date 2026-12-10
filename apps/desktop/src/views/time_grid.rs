@@ -536,7 +536,7 @@ pub fn calendar_view(state: &State) -> El {
                 el().pin(Some(0.0), Some((h - start_hour) as f32 * HOUR_HEIGHT), Some(0.0), None)
                     .h(HOUR_HEIGHT)
                     .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                    .hover_fill(Color::WHITE.alpha(0.03))
+                    .hover_fill(contrast().alpha(0.03))
                     .on_drag(range_drag(slot_date.clone(), day_idx, day.start_ms, start_hour, end_hour))
                     .on_press_tx(move |s: &mut State, tx| {
                         open_calendar_hour(s, &slot_date, slot_start, tx);

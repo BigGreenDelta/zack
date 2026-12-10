@@ -8,6 +8,7 @@ use crate::{
         profile::ProfileEdit,
     },
     preferences::{Preferences, Sound},
+    theme::Appearance,
 };
 use rune_notify::{Notification, Permission};
 use std::sync::atomic::Ordering;
@@ -255,8 +256,44 @@ fn toggle_raw(
             .radius(999.0)
             .fill(if on { strom().alpha(0.55) } else { fill_2() })
             .border(1.0, if on { strom() } else { line_strong() })
-            .child(el().size(19.0, 19.0).radius(999.0).fill(text_1())),
+            .child(el().size(19.0, 19.0).radius(999.0).fill(if theme::plain() { Color::WHITE } else { text_1() })),
         )
+}
+
+/// "Darstellung": Glut im Glas or one of the plain looks, for this device (the web's
+/// `settings/look.ts`). It applies at once; the window's own controls follow light or dark.
+fn look_choices(state: &State) -> El {
+    Appearance::ALL.into_iter().fold(row().gap(6.0).wrap(), |controls, look| {
+        let active = state.preferences.look == look;
+        let caption = match look {
+            Appearance::Glut => messages::settings_look_glut(),
+            Appearance::Dark => messages::settings_look_dark(),
+            Appearance::Light => messages::settings_look_light(),
+        };
+        let button = ghost_frame(&format!("settings-look-{}", look.name()), caption, move |s, tx| {
+            if s.preferences.look == look {
+                return;
+            }
+            let next = Preferences { look, ..s.preferences };
+            if s.update_prefs(next) {
+                theme::set_appearance(look);
+                tx.set_color_scheme(look.color_scheme());
+                s.play_user_sound(Sound::Toggle);
+            }
+        })
+        .checked(active);
+        let button = if active {
+            button
+                .fill(strom().alpha(0.27))
+                .hover_fill(strom().alpha(0.27))
+                .border(1.0, strom().alpha(0.75))
+                .hover_border(strom().alpha(0.75))
+                .child(icon(&icons::CHECK, 14.0, text_1()))
+        } else {
+            button
+        };
+        controls.child(button.child(label(caption, META_STRONG, text_1())))
+    })
 }
 
 fn language_choices(state: &State, selected: Option<&str>, workspace: bool) -> El {
@@ -429,7 +466,10 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label(messages::settings_sounds(), EYEBROW, text_2()))
+                .child(label(messages::settings_this_device(), EYEBROW, text_2()))
+                .child(label(messages::settings_look(), META_STRONG, text_2()).pt(4.0))
+                .child(look_choices(state))
+                .child(label(messages::settings_look_hint(), META, text_3()).wrap().pb(4.0))
                 .child(toggle_raw(
                     "ui-sounds",
                     messages::sounds_interface(),

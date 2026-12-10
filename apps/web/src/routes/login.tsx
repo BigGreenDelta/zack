@@ -133,7 +133,7 @@ function Login() {
       {/* Chrome needs darkness around it: a soft shade behind mark and sheet. */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_60%_at_50%_42%,rgb(3_4_12/0.62),transparent_72%)]"
+        className="pointer-events-none absolute inset-0 [background:var(--vignette)]"
       />
       <div className="relative flex w-full max-w-[420px] flex-col items-center">
         <Wordmark
@@ -257,7 +257,7 @@ function Login() {
         </nav>
         <Link
           to="/desktop-app"
-          className="mt-3 rounded-full px-3 py-1.5 text-meta font-medium text-text underline decoration-white/30 underline-offset-4 outline-none hover-fine:decoration-white focus-visible:outline-solid"
+          className="mt-3 rounded-full px-3 py-1.5 text-meta font-medium text-text underline decoration-contrast/30 underline-offset-4 outline-none hover-fine:decoration-contrast focus-visible:outline-solid"
         >
           {t("login.desktopApp")}
         </Link>

@@ -315,7 +315,7 @@ function PersonBlock({
       </div>
 
       {agents.length > 0 && (
-        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-[rgb(8_10_24/0.32)] p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
+        <div className="relative mt-5 flex flex-col gap-3 rounded-[14px] bg-lane p-3.5 before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:[background:var(--schimmer-line)]">
           {agents.map(({ agent: bot, work: botWork }) => (
             <AgentLine key={bot.id} agent={bot} work={botWork} />
           ))}
@@ -395,7 +395,7 @@ function Group({
           tone === "warn"
             ? "text-bernstein"
             : tone === "gold"
-              ? "text-[#ff9a7e]"
+              ? "text-glut-ink"
               : "text-text-3",
         )}
       >

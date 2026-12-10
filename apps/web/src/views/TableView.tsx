@@ -454,7 +454,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   key={column.key}
                   scope="col"
                   aria-sort={ariaSort(sort, column.key)}
-                  className="sticky top-0 z-10 bg-[rgb(10_13_30/0.94)] p-0 text-left font-normal shadow-[inset_0_-1px_0_var(--color-line-strong)] first:rounded-l-[12px] last:rounded-r-[12px]"
+                  className="sticky top-0 z-10 bg-bg/95 p-0 text-left font-normal shadow-[inset_0_-1px_0_var(--color-line-strong)] first:rounded-l-[12px] last:rounded-r-[12px]"
                 >
                   <button
                     type="button"

@@ -299,6 +299,19 @@ describe("the human click is the rule", () => {
     });
     if (!("suggestionId" in first) || !("suggestionId" in second))
       throw new Error("expected suggestions");
+    // Only the recipient sees them in full; anyone else gets a count, and
+    // agents still see every open one so they do not file it twice.
+    const ownerView = await callOp(ctx(), "doc.get", { slug: doc.slug });
+    expect(ownerView.suggestions).toHaveLength(2);
+    expect(ownerView.suggestionsWaiting).toEqual([]);
+    const memberView = await callOp(ctx(member), "doc.get", { slug: doc.slug });
+    expect(memberView.suggestions).toEqual([]);
+    expect(memberView.suggestionsWaiting).toEqual([
+      { recipient: owner.handle, count: 2 },
+    ]);
+    const agentView = await callOp(ctx(agent), "doc.get", { slug: doc.slug });
+    expect(agentView.suggestions).toHaveLength(2);
+    expect(agentView.suggestions[0]).not.toHaveProperty("recipientId");
     await expect(
       callOp(ctx(member), "suggestion.apply", { id: first.suggestionId }),
     ).rejects.toMatchObject({ code: "forbidden" });

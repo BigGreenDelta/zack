@@ -115,11 +115,21 @@ export function Wordmark({
     >
       <defs>
         <linearGradient id={id} x1="0" y1="0" x2="0.25" y2="1">
-          <stop offset="0" stopColor="#fff" />
-          <stop offset="1" stopColor="#b8c6e6" />
+          {/* The plain looks (looks.css) set it in the text colour. */}
+          <stop offset="0" style={{ stopColor: "var(--wordmark-top, #fff)" }} />
+          <stop
+            offset="1"
+            style={{ stopColor: "var(--wordmark-bottom, #b8c6e6)" }}
+          />
         </linearGradient>
       </defs>
-      <g fill={`url(#${id})`} filter="drop-shadow(0 1px 2px rgb(0 0 10 / 0.5))">
+      <g
+        fill={`url(#${id})`}
+        style={{
+          filter:
+            "var(--wordmark-shadow, drop-shadow(0 1px 2px rgb(0 0 10 / 0.5)))",
+        }}
+      >
         {shape.blocks.map((block) => (
           <rect
             key={`${block.x}:${block.y}`}

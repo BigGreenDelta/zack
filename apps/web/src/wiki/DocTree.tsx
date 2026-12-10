@@ -91,7 +91,7 @@ export function useSections() {
 const rowBase =
   "group/row relative flex h-[34px] items-center rounded-[10px] text-[14px] font-medium outline-none transition-colors duration-150 pointer-coarse:h-11 pointer-coarse:text-body";
 const rowAction =
-  "press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9";
+  "press flex size-6 items-center justify-center rounded-control text-text-3 outline-none hover-fine:bg-contrast/[0.08] hover-fine:text-text focus-visible:outline-solid pointer-coarse:size-9";
 
 /**
  * The page tree (Seitenbaum): search, "Neue Seite", Angeheftet, then one
@@ -378,7 +378,7 @@ export function DocTree({
               expanded ? t("webWiki.zuklappen") : t("webWiki.aufklappen")
             }
             onClick={() => toggle(node)}
-            className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-white/[0.08] hover-fine:text-text pointer-coarse:size-8"
+            className="absolute z-[1] flex size-5 items-center justify-center rounded-[5px] text-text-3 outline-none hover-fine:bg-contrast/[0.08] hover-fine:text-text pointer-coarse:size-8"
             style={{ left: 4 + depth * 14 }}
           >
             <IconChevron

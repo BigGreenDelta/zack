@@ -69,7 +69,7 @@ function RunStatus({ run, bare = false }: { run: AgentRun; bare?: boolean }) {
       ) : bare ? (
         t("webTasks.started")
       ) : (
-        <span className="flex items-center gap-2 text-[#cfe0ff]">
+        <span className="flex items-center gap-2 text-strom-ink">
           <span className="livebar" aria-hidden="true" />
           {t("webTasks.running")}
         </span>
@@ -209,7 +209,7 @@ function TaskRunHistoryContent({ task }: { task: number }) {
             <RunDetails run={run} />
             {run.url && (
               <a
-                className="mt-1 inline-block rounded-[4px] text-text underline decoration-white/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
+                className="mt-1 inline-block rounded-[4px] text-text underline decoration-contrast/35 underline-offset-2 outline-none hover-fine:decoration-text focus-visible:outline-solid"
                 href={run.url}
               >
                 {t("webTasks.pullRequest")}

@@ -1518,7 +1518,7 @@ pub(super) fn rating_bars(caption: &str, value: u8) -> El {
         bars = bars.child(el().size(7.0, 7.0).radius(2.0).fill(if step <= value {
             text_2()
         } else {
-            Color::WHITE.alpha(0.14)
+            contrast().alpha(0.14)
         }));
     }
     bars
@@ -2475,7 +2475,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         .radius(8.0)
                         .fill(fill_2())
                         .border(1.0, line_strong())
-                        .hover_fill(Color::WHITE.alpha(0.14))
+                        .hover_fill(contrast().alpha(0.14))
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
                         .asset_open(id, None, false)
                         .children(automated.then(|| bead(strom(), 7.0)))
@@ -2512,7 +2512,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         1.0,
                         if selected { strom() } else { line_strong() },
                     )
-                    .hover_fill(Color::WHITE.alpha(0.14))
+                    .hover_fill(contrast().alpha(0.14))
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
                     .on_press_tx(move |s: &mut State, _| {
                         s.asse.matrix_cell = if selected { None } else { Some((value, effort)) };

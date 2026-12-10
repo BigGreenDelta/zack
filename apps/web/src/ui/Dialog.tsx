@@ -72,7 +72,7 @@ export function Dialog({
       <Base.Portal>
         <Base.Backdrop
           className={cx(
-            "fixed inset-0 z-40 bg-[rgb(3_4_10/0.5)]",
+            "fixed inset-0 z-40 bg-scrim/50",
             animated &&
               "transition-opacity duration-200 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0",
           )}
@@ -96,7 +96,7 @@ export function Dialog({
             className={
               hideTitle
                 ? "sr-only"
-                : "shrink-0 px-6 pt-6 pr-16 text-panel font-semibold text-balance"
+                : "shrink-0 px-6 pt-6 pr-16 pb-1 text-panel font-semibold text-balance"
             }
           >
             {title}
@@ -118,11 +118,11 @@ export function Dialog({
             </div>
           )}
           {description && (
-            <Base.Description className="shrink-0 px-6 pt-1.5 text-body text-text-2">
+            <Base.Description className="shrink-0 px-6 pt-0.5 pb-1 text-body text-text-2">
               {description}
             </Base.Description>
           )}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+          <div className="scroll-fade flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
             {children}
           </div>
         </Base.Popup>
@@ -166,11 +166,11 @@ export function Sheet({
       }}
     >
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-30 bg-[rgb(3_4_10/0.34)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 max-sm:bg-[rgb(2_3_9/0.6)]" />
+        <Drawer.Backdrop className="fixed inset-0 z-30 bg-scrim/35 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0 max-sm:bg-scrim/60" />
         <Drawer.Viewport className="fixed inset-0 z-30 flex justify-end p-2.5 max-sm:items-end max-sm:p-0 max-sm:pt-[calc(var(--safe-top)+10px)]">
           <Drawer.Popup
             className={cx(
-              "glass-sheet rim relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-panel bg-[rgb(14_17_31/0.84)] outline-none",
+              "glass-sheet rim relative flex h-full w-full max-w-[480px] flex-col overflow-hidden rounded-panel bg-sheet outline-none",
               "transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:duration-[240ms] data-[swiping]:duration-0 data-[swiping]:select-none",
               "sm:[transform:translateX(var(--drawer-swipe-movement-x,0px))] sm:data-[ending-style]:[transform:translateX(calc(100%+24px))] sm:data-[starting-style]:[transform:translateX(calc(100%+24px))]",
               "max-sm:max-w-none max-sm:rounded-t-[30px] max-sm:rounded-b-none max-sm:[transform:translateY(var(--drawer-swipe-movement-y,0px))] max-sm:data-[ending-style]:[transform:translateY(100%)] max-sm:data-[starting-style]:[transform:translateY(100%)]",
@@ -179,7 +179,7 @@ export function Sheet({
           >
             <span
               aria-hidden="true"
-              className="relative mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-white/30 sm:hidden"
+              className="relative mx-auto mt-2.5 -mb-1 h-[5px] w-10 shrink-0 rounded-full bg-contrast/30 sm:hidden"
             />
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
             {children}
@@ -211,11 +211,11 @@ export function BottomSheet({
   return (
     <Drawer.Root open={open} onOpenChange={onOpenChange} swipeDirection="down">
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-40 bg-[rgb(2_3_9/0.6)] opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />
+        <Drawer.Backdrop className="fixed inset-0 z-40 bg-scrim/60 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 data-[swiping]:duration-0" />
         <Drawer.Viewport className="fixed inset-0 z-40 flex items-end justify-center px-2 pt-[calc(var(--safe-top)+10px)] pb-2">
           <Drawer.Popup
             className={cx(
-              "glass-sheet rim relative flex max-h-full w-full max-w-[520px] flex-col overflow-hidden rounded-[30px] bg-[rgb(18_21_38/0.86)] outline-none [transform:translateY(var(--drawer-swipe-movement-y,0px))] transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateY(calc(100%+16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateY(calc(100%+16px))] data-[swiping]:duration-0 data-[swiping]:select-none motion-reduce:transition-opacity motion-reduce:data-[ending-style]:opacity-0 motion-reduce:data-[starting-style]:opacity-0",
+              "glass-sheet rim relative flex max-h-full w-full max-w-[520px] flex-col overflow-hidden rounded-[30px] bg-sheet outline-none [transform:translateY(var(--drawer-swipe-movement-y,0px))] transition-transform duration-[460ms] ease-[var(--ease-out)] data-[ending-style]:[transform:translateY(calc(100%+16px))] data-[ending-style]:duration-[240ms] data-[starting-style]:[transform:translateY(calc(100%+16px))] data-[swiping]:duration-0 data-[swiping]:select-none motion-reduce:transition-opacity motion-reduce:data-[ending-style]:opacity-0 motion-reduce:data-[starting-style]:opacity-0",
               className,
             )}
           >
@@ -223,7 +223,7 @@ export function BottomSheet({
               aria-hidden="true"
               className="flex h-11 shrink-0 touch-pan-x items-center justify-center"
             >
-              <span className="pointer-events-none h-[5px] w-10 rounded-full bg-white/30" />
+              <span className="pointer-events-none h-[5px] w-10 rounded-full bg-contrast/30" />
             </div>
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
             {children}

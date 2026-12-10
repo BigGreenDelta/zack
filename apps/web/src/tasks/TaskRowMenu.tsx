@@ -246,7 +246,7 @@ export function TaskRowMenu({
           }}
           title={t("webTasks.actions")}
         >
-          <div className="min-h-0 overflow-y-auto p-2">
+          <div className="scroll-fade min-h-0 overflow-y-auto p-2">
             {entries.map((item) =>
               item === "separator" ? null : (
                 <button

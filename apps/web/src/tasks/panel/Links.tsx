@@ -211,7 +211,7 @@ function LinkSearch({
           placeholder={t("webTasks.linkSearchPlaceholder")}
           className="h-10 min-w-0 flex-1 bg-transparent px-3 text-meta text-text outline-none placeholder:text-text-3"
         />
-        <fieldset className="flex rounded-control bg-white/[0.04] p-0.5 text-[12px]">
+        <fieldset className="flex rounded-control bg-contrast/[0.04] p-0.5 text-[12px]">
           <legend className="sr-only">{t("webTasks.linkKindLegend")}</legend>
           {(["relates", "blocks"] as const).map((value) => (
             <button
@@ -221,7 +221,7 @@ function LinkSearch({
               onClick={() => setKind(value)}
               className={cx(
                 "rounded-[6px] px-2 py-1 outline-none focus-visible:outline-solid",
-                kind === value ? "bg-white/[0.1] text-text" : "text-text-2",
+                kind === value ? "bg-contrast/[0.1] text-text" : "text-text-2",
               )}
             >
               {value === "relates"
@@ -242,7 +242,7 @@ function LinkSearch({
             key={result.num}
             value={String(result.num)}
             onSelect={() => onPick(result.num, kind)}
-            className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-white/[0.07]"
+            className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-contrast/[0.07]"
           >
             <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
               {taskId(result.num)}

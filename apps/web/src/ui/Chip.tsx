@@ -7,12 +7,12 @@ const hair = "shadow-[inset_0_0_0_1px_var(--color-line)]";
 const tones: Record<Tone, string> = {
   default: cx("bg-fill-1 text-text-2", hair),
   // Not yet real: dashed until a human approves it.
-  draft: "border border-dashed border-white/35 text-text-2",
+  draft: "border border-dashed border-contrast/35 text-text-2",
   // Needs the owner: lit by Glut.
-  gold: "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+  gold: "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
   warn: "bg-bernstein/12 text-bernstein shadow-[inset_0_0_0_1px_rgb(255_196_90/0.36)]",
   danger:
-    "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
+    "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
   ok: "bg-minze/12 text-minze shadow-[inset_0_0_0_1px_rgb(98_230_180/0.34)]",
 };
 

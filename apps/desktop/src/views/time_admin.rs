@@ -1056,7 +1056,7 @@ fn freigaben(state: &State) -> El {
             .gap(16.0)
             .radius(22.0),
     )
-    .border(1.0, Color::WHITE.alpha(0.09))
+    .border(1.0, contrast().alpha(0.09))
     .child(
         row()
             .w_full()
@@ -1370,7 +1370,7 @@ pub fn billing_view(state: &State) -> El {
                     .radius(14.0)
                     .on_press_tx(move |s: &mut State, _| s.time_pick_client(pick.clone())),
             )
-            .border(1.0, if picked { strom().alpha(0.45) } else { Color::WHITE.alpha(0.07) })
+            .border(1.0, if picked { strom().alpha(0.45) } else { contrast().alpha(0.07) })
             .child(
                 row()
                     .w_full()
@@ -1992,7 +1992,7 @@ fn budgets_section(state: &State) -> Option<El> {
             .child(label(format!("{} %", (ratio * 100.0).round() as i64), STRONG, if over { glut() } else { text_1() }));
         list = list.child(
             tile(col().key(format!("billing-budget-{}", pb.slug)).w_full().px(16.0).py(12.0).gap(8.0).radius(14.0))
-                .border(1.0, if over { glut().alpha(0.5) } else { Color::WHITE.alpha(0.07) })
+                .border(1.0, if over { glut().alpha(0.5) } else { contrast().alpha(0.07) })
                 .child(head)
                 .child(
                     row()

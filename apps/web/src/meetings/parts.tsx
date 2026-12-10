@@ -144,7 +144,7 @@ export function TaskRow({
             status === "done"
               ? "bg-minze/80"
               : status === "draft"
-                ? "border border-dashed border-white/45"
+                ? "border border-dashed border-contrast/45"
                 : "shadow-[inset_0_0_0_1.5px_var(--color-line-strong)]",
           )}
         />

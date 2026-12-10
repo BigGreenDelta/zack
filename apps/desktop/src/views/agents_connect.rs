@@ -377,7 +377,7 @@ pub fn segment(
         .on_press_tx(press)
         .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
     if active {
-        button = lit(button.fill(Color::WHITE.alpha(0.06)));
+        button = lit(button.fill(contrast().alpha(0.06)));
     }
     button
 }

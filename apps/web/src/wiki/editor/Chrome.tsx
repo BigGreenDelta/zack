@@ -16,7 +16,7 @@ import { blockTypes, currentBlock, keyCaps } from "./blocks";
 import { allowedHref } from "./nodes";
 
 const bar =
-  "glass-float flex items-center gap-0.5 rounded-[14px] bg-[rgb(24_28_48/0.92)] p-1 shadow-[0_10px_30px_rgb(0_0_10/0.45)]";
+  "glass-float flex items-center gap-0.5 rounded-[14px] bg-popover p-1 shadow-[0_10px_30px_rgb(0_0_10/0.45)]";
 const tool =
   "press flex h-8 min-w-8 items-center justify-center rounded-[9px] px-1.5 text-[14px] font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid aria-pressed:bg-fill-3 aria-pressed:text-text pointer-coarse:h-10 pointer-coarse:min-w-10";
 
@@ -579,7 +579,7 @@ export function TableBar({ editor }: { editor: Editor }) {
       className={cx(
         tool,
         "shrink-0 px-2 text-[13px] whitespace-nowrap",
-        danger && "text-[#ffb7a3]",
+        danger && "text-glut-ink",
       )}
     >
       {text}

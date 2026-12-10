@@ -233,7 +233,7 @@ const Row = memo(function Row({
           {showDate ? shortDate : ""}
         </span>
         <span
-          className="absolute flex -translate-x-1/2 items-center justify-center rounded-full bg-[#0b0e20]"
+          className="absolute flex -translate-x-1/2 items-center justify-center rounded-full bg-deep"
           style={{
             left: SPINE_X,
             width: level === 3 ? 20 : 26,
@@ -246,7 +246,7 @@ const Row = memo(function Row({
               level === 1
                 ? "border-strom/70 bg-[rgb(111_157_255/0.2)] shadow-[0_0_14px_rgb(111_157_255/0.4)]"
                 : "border-line-strong bg-fill-1",
-              "group-hover:border-white/40",
+              "group-hover:border-contrast/40",
             )}
           />
           <KindIcon
@@ -331,10 +331,10 @@ function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
       {silent && (
         <span
           aria-hidden="true"
-          className="absolute inset-y-1 flex w-[5px] -translate-x-1/2 justify-center bg-[#0b0e20]"
+          className="absolute inset-y-1 flex w-[5px] -translate-x-1/2 justify-center bg-deep"
           style={{ left: SPINE_X }}
         >
-          <span className="h-full w-0 border-l border-dashed border-white/20" />
+          <span className="h-full w-0 border-l border-dashed border-contrast/20" />
         </span>
       )}
       <span

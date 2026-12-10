@@ -448,7 +448,7 @@ function BoardColumn({
         target.phase === "over" || target.phase === "refused"
           ? dropClass[target.phase]
           : cx(
-              "bg-[rgb(8_10_24/0.3)]",
+              "bg-lane",
               target.phase === "ready"
                 ? dropClass.ready
                 : "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.05)]",
@@ -545,7 +545,7 @@ const BoardCard = memo(function BoardCard({
         (multi?.ids.size ? multi.ids.has(task.num) : selected)
           ? "glass-lit"
           : "glass-tile",
-        draft && "border border-dashed border-[rgb(190_200_255/0.38)]",
+        draft && "border border-dashed border-contrast/40",
         done && "opacity-75",
       )}
     >
@@ -565,7 +565,7 @@ const BoardCard = memo(function BoardCard({
         className={cx(
           "line-clamp-3 text-[14.5px] leading-[20px] font-semibold break-words",
           done ? "text-text-3 line-through" : "text-text",
-          draft && "font-medium text-white/90",
+          draft && "font-medium text-contrast/90",
         )}
       >
         {task.title}

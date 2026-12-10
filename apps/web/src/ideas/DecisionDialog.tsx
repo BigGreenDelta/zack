@@ -159,7 +159,7 @@ function DecisionForm({
   return (
     <form
       onSubmit={submit}
-      className="flex max-h-[78dvh] flex-col gap-4 overflow-y-auto px-6 pt-4 pb-6"
+      className="scroll-fade flex max-h-[78dvh] flex-col gap-4 overflow-y-auto px-6 pt-4 pb-6"
     >
       <div className="segmented w-fit">
         {(

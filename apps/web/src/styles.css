@@ -2,6 +2,7 @@
 @import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
 @import "./wiki/wiki.css";
+@import "./looks.css";
 
 /*
  * "Glut im Glas" (docs/DESIGN.md). Glass is structure, chrome is what you
@@ -36,6 +37,27 @@
   --color-bernstein: #ffc45a; /* blocked */
   --color-minze: #62e6b4; /* approve */
   --color-silber: #dfe6f5; /* chrome as a flat color */
+
+  /*
+   * Foreground ink for overlays (`border-contrast/35`, `bg-contrast/30`):
+   * white on the dark looks, dark ink on the light one.
+   */
+  --color-contrast: #fff;
+  /* Text tinted by a light, readable on the ground. */
+  --color-glut-ink: #ffb7a3;
+  --color-glut-ink-soft: #ffd9cd;
+  --color-strom-ink: #cfe0ff;
+  /* Surfaces older screens wrote as raw values; the plain looks redefine them. */
+  --color-sheet: rgb(14 17 31 / 0.85);
+  --color-popover: rgb(24 28 48 / 0.88);
+  --color-scrim: rgb(3 4 10);
+  --color-control: rgb(40 46 78 / 0.55);
+  --color-control-hover: rgb(58 66 104 / 0.62);
+  --color-control-active: rgb(30 35 62 / 0.6);
+  --color-well-focus: rgb(0 0 12 / 0.42);
+  --color-lane: rgb(8 10 24 / 0.3);
+  --color-deep: #0c0e1f;
+  --color-glut-deep: rgb(60 24 22 / 0.7);
 
   /* Names older screens use; they resolve to the lights above. */
   --color-ok: #62e6b4;
@@ -140,14 +162,35 @@
   );
   --rim: linear-gradient(
     145deg,
-    rgb(255 255 255 / 0.5) 0%,
-    rgb(255 255 255 / 0.14) 18%,
-    rgb(255 255 255 / 0.03) 45%,
-    rgb(255 255 255 / 0.05) 70%,
-    rgb(255 255 255 / 0.28) 100%
+    rgb(from var(--color-contrast) r g b / 0.5) 0%,
+    rgb(from var(--color-contrast) r g b / 0.14) 18%,
+    rgb(from var(--color-contrast) r g b / 0.03) 45%,
+    rgb(from var(--color-contrast) r g b / 0.05) 70%,
+    rgb(from var(--color-contrast) r g b / 0.28) 100%
   );
   /* Fine grain keeps the dark gradients from banding. */
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* A card that lies on top: the Inbox stack, waiting keys. */
+  --card-face: linear-gradient(
+    180deg,
+    rgb(33 38 66 / 0.97),
+    rgb(16 19 35 / 0.98)
+  );
+  --card-shadow:
+    0 30px 60px -20px rgb(0 0 10 / 0.85), 0 4px 12px rgb(0 0 10 / 0.3);
+  /* Darkens the backdrop behind a lone card (sign-in, access, download). */
+  --vignette: radial-gradient(
+    60% 60% at 50% 42%,
+    rgb(3 4 12 / 0.62),
+    transparent 72%
+  );
+  --vignette-wide: radial-gradient(
+    64% 70% at 50% 44%,
+    rgb(3 4 12 / 0.7),
+    transparent 76%
+  );
+  /* The main pane sits a little below the rail. */
+  --pane-depth: inset 14px 0 30px -18px rgb(0 0 10 / 0.6);
   /* Height the on-screen keyboard takes from the bottom (set by AppShell). */
   --keyboard: 0px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -212,7 +255,7 @@
   /* Scrollbars stay out of the way. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+    scrollbar-color: rgb(from var(--color-contrast) r g b / 0.14) transparent;
   }
 }
 
@@ -250,56 +293,100 @@
  * things that float over content (sheet, float) blur what is behind them.
  */
 @utility glass-clear {
-  background-color: rgb(9 11 24 / 0.5);
-  background-image: var(--grain);
+  background-color: var(
+    --look-glass-clear-background-color,
+    rgb(9 11 24 / 0.5)
+  );
+  background-image: var(--look-glass-clear-background-image, var(--grain));
 }
 @utility glass-smoke {
-  background-color: rgb(7 8 17 / 0.64);
+  background-color: var(
+    --look-glass-smoke-background-color,
+    rgb(7 8 17 / 0.64)
+  );
   /* Denser toward the bottom, where the backdrop is brightest behind rows. */
-  background-image:
-    linear-gradient(180deg, transparent 44%, rgb(4 5 14 / 0.66)), var(--grain);
+  background-image: var(
+    --look-glass-smoke-background-image,
+    linear-gradient(180deg, transparent 44%, rgb(4 5 14 / 0.66)),
+    var(--grain)
+  );
 }
 @utility glass-sheet {
-  background-color: rgb(17 20 34 / 0.8);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-  backdrop-filter: blur(30px) saturate(180%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.14),
-    inset 0 0 0 1px rgb(255 255 255 / 0.07),
-    var(--shadow-sheet);
+  background-color: var(
+    --look-glass-sheet-background-color,
+    rgb(17 20 34 / 0.8)
+  );
+  -webkit-backdrop-filter: var(
+    --look-glass-sheet-wk-backdrop-filter,
+    blur(30px) saturate(180%)
+  );
+  backdrop-filter: var(
+    --look-glass-sheet-backdrop-filter,
+    blur(30px) saturate(180%)
+  );
+  box-shadow: var(
+    --look-glass-sheet-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.14),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.07),
+    var(--shadow-sheet)
+  );
 }
 @utility glass-float {
-  background-color: rgb(26 30 52 / 0.56);
-  -webkit-backdrop-filter: blur(18px) saturate(190%);
-  backdrop-filter: blur(18px) saturate(190%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.16),
-    inset 0 0 0 1px rgb(255 255 255 / 0.07),
-    inset 0 -10px 18px -12px rgb(255 255 255 / 0.12),
-    var(--shadow-float);
+  background-color: var(
+    --look-glass-float-background-color,
+    rgb(26 30 52 / 0.56)
+  );
+  -webkit-backdrop-filter: var(
+    --look-glass-float-wk-backdrop-filter,
+    blur(18px) saturate(190%)
+  );
+  backdrop-filter: var(
+    --look-glass-float-backdrop-filter,
+    blur(18px) saturate(190%)
+  );
+  box-shadow: var(
+    --look-glass-float-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.16),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.07),
+    inset 0 -10px 18px -12px rgb(from var(--color-contrast) r g b / 0.12),
+    var(--shadow-float)
+  );
 }
 /* The name older screens use for anything that floats. */
 @utility glass {
-  background-color: rgb(17 20 34 / 0.8);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-  backdrop-filter: blur(30px) saturate(180%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.14),
-    inset 0 0 0 1px rgb(255 255 255 / 0.07),
-    var(--shadow-sheet);
+  background-color: var(--look-glass-background-color, rgb(17 20 34 / 0.8));
+  -webkit-backdrop-filter: var(
+    --look-glass-wk-backdrop-filter,
+    blur(30px) saturate(180%)
+  );
+  backdrop-filter: var(--look-glass-backdrop-filter, blur(30px) saturate(180%));
+  box-shadow: var(
+    --look-glass-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.14),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.07),
+    var(--shadow-sheet)
+  );
 }
 /* A card or tile that lies on a pane: a lighter fill and a top highlight. */
 @utility glass-tile {
   /* A little smoke under the sheen keeps small text readable over the lights. */
-  background-color: rgb(10 13 30 / 0.3);
-  background-image: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.075),
-    rgb(255 255 255 / 0.04)
+  background-color: var(
+    --look-glass-tile-background-color,
+    rgb(10 13 30 / 0.3)
   );
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.13),
-    inset 0 0 0 1px rgb(255 255 255 / 0.06);
+  background-image: var(
+    --look-glass-tile-background-image,
+    linear-gradient(
+      180deg,
+      rgb(from var(--color-contrast) r g b / 0.075),
+      rgb(from var(--color-contrast) r g b / 0.04)
+    )
+  );
+  box-shadow: var(
+    --look-glass-tile-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.13),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.06)
+  );
 }
 /* A native select dressed as a glass capsule (the option list stays native). */
 @utility select-capsule {
@@ -316,7 +403,7 @@
     var(--color-fill-1);
   box-shadow:
     inset 0 0 0 1px var(--color-line),
-    inset 0 1px 0 rgb(255 255 255 / 0.08);
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.08);
   @media (pointer: coarse) {
     height: 42px;
   }
@@ -343,7 +430,7 @@
   padding: 3px;
   border-radius: 999px;
   /* Smoked, not clear: it sits in page headers, over the brightest light. */
-  background-color: rgb(10 13 30 / 0.5);
+  background-color: var(--look-segmented-background-color, rgb(10 13 30 / 0.5));
   box-shadow: inset 0 0 0 1px var(--color-line);
   @media (pointer: coarse) {
     height: 42px;
@@ -376,34 +463,46 @@
   &[aria-pressed="true"],
   &[aria-selected="true"] {
     color: var(--color-text);
-    background-image: linear-gradient(
-      180deg,
-      rgb(255 255 255 / 0.17),
-      rgb(255 255 255 / 0.08)
+    background-image: var(
+      --look-segment-background-image,
+      linear-gradient(
+        180deg,
+        rgb(from var(--color-contrast) r g b / 0.17),
+        rgb(from var(--color-contrast) r g b / 0.08)
+      )
     );
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.24),
-      0 4px 12px -6px rgb(0 0 10 / 0.7);
+    box-shadow: var(
+      --look-segment-box-shadow,
+      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.24),
+      0 4px 12px -6px rgb(0 0 10 / 0.7)
+    );
   }
 }
 /* The selected thing in a list: a lit strip of glass. */
 @utility glass-lit {
-  background-image: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.14),
-    rgb(255 255 255 / 0.075)
+  background-image: var(
+    --look-glass-lit-background-image,
+    linear-gradient(
+      180deg,
+      rgb(from var(--color-contrast) r g b / 0.14),
+      rgb(from var(--color-contrast) r g b / 0.075)
+    )
   );
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.22),
-    inset 0 0 0 1px rgb(255 255 255 / 0.07),
-    0 10px 30px -14px rgb(0 0 10 / 0.7);
+  box-shadow: var(
+    --look-glass-lit-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.22),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.07),
+    0 10px 30px -14px rgb(0 0 10 / 0.7)
+  );
 }
 /* A sunken field: inputs, search, wells. */
 @utility well {
   background-color: var(--color-well);
-  box-shadow:
+  box-shadow: var(
+    --look-well-box-shadow,
     inset 0 0 0 1px var(--color-line),
-    inset 0 2px 6px rgb(0 0 10 / 0.35);
+    inset 0 2px 6px rgb(0 0 10 / 0.35)
+  );
 }
 
 /*
@@ -437,53 +536,65 @@
  */
 @utility chrome {
   color: var(--color-on-chrome);
-  background-color: #cfd8ea;
-  background-image: var(--chrome-texture);
+  background-color: var(--look-chrome-background-color, #cfd8ea);
+  background-image: var(--look-chrome-background-image, var(--chrome-texture));
   background-size: 260% auto;
   background-position: 30% 40%;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.95),
-    inset 0 0 0 1px rgb(255 255 255 / 0.22),
+  box-shadow: var(
+    --look-chrome-box-shadow,
+    inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.95),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.22),
     inset 0 -2px 3px rgb(0 0 12 / 0.55),
     0 1px 1px rgb(0 0 10 / 0.6),
-    0 10px 24px -8px rgb(60 110 255 / 0.55);
+    0 10px 24px -8px rgb(60 110 255 / 0.55)
+  );
 }
 @utility chrome-face {
   color: var(--color-on-chrome);
-  background-color: #e4eaf7;
-  background-image:
+  background-color: var(--look-chrome-face-background-color, #e4eaf7);
+  background-image: var(
+    --look-chrome-face-background-image,
     linear-gradient(
       180deg,
-      rgb(255 255 255 / 0.8),
+      rgb(from var(--color-contrast) r g b / 0.8),
       rgb(232 238 250 / 0.62) 55%,
-      rgb(255 255 255 / 0.78)
+      rgb(from var(--color-contrast) r g b / 0.78)
     ),
-    var(--chrome-texture);
+    var(--chrome-texture)
+  );
   background-size:
     auto,
     220% auto;
   background-position:
     0 0,
     40% 55%;
-  box-shadow:
+  box-shadow: var(
+    --look-chrome-face-box-shadow,
     inset 0 1px 0 #fff,
-    inset 0 0 0 1px rgb(255 255 255 / 0.5),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.5),
     inset 0 -2px 3px rgb(20 30 70 / 0.35),
     0 1px 1px rgb(0 0 10 / 0.5),
-    0 10px 26px -8px rgb(70 120 255 / 0.6);
+    0 10px 26px -8px rgb(70 120 255 / 0.6)
+  );
 }
 /* A drop of chrome: "new" and the voice memo. */
 @utility chrome-orb {
   color: var(--color-on-chrome);
-  background-color: #dfe6f5;
-  background-image:
+  background-color: var(--look-chrome-orb-background-color, #dfe6f5);
+  background-image: var(
+    --look-chrome-orb-background-image,
     radial-gradient(
       120% 70% at 50% 0%,
-      rgb(255 255 255 / 0.95) 0 30%,
-      rgb(255 255 255 / 0) 62%
+      rgb(from var(--color-contrast) r g b / 0.95) 0 30%,
+      rgb(from var(--color-contrast) r g b / 0) 62%
     ),
-    linear-gradient(180deg, rgb(255 255 255 / 0.55), rgb(226 233 248 / 0.5)),
-    var(--chrome-texture);
+    linear-gradient(
+      180deg,
+      rgb(from var(--color-contrast) r g b / 0.55),
+      rgb(226 233 248 / 0.5)
+    ),
+    var(--chrome-texture)
+  );
   background-size:
     auto,
     auto,
@@ -492,12 +603,14 @@
     0 0,
     0 0,
     62% 30%;
-  box-shadow:
+  box-shadow: var(
+    --look-chrome-orb-box-shadow,
     inset 0 1px 0 #fff,
-    inset 0 0 0 1px rgb(255 255 255 / 0.55),
+    inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.55),
     inset 0 -3px 5px rgb(12 20 60 / 0.5),
     0 1px 1px rgb(0 0 10 / 0.6),
-    0 10px 26px -6px rgb(70 120 255 / 0.75);
+    0 10px 26px -6px rgb(70 120 255 / 0.75)
+  );
 }
 
 /* Schimmer belongs to agents: a ring of it around a dark body. */
@@ -523,10 +636,13 @@
 
 /* Page titles are lit from above. */
 @utility text-lit {
-  background: linear-gradient(180deg, #fff 35%, #b9c7ec);
+  background: var(
+    --look-text-lit-background,
+    linear-gradient(180deg, #fff 35%, #b9c7ec)
+  );
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
+  color: var(--look-text-lit-color, transparent);
 }
 
 /* Content fades out under the floating dock instead of being cut off. */
@@ -539,6 +655,57 @@
     #000 calc(100% - var(--fade, 96px)),
     transparent calc(100% - 12px)
   );
+}
+
+/*
+ * A scroll area inside a sheet: content fades out at an edge only while
+ * there is more beyond it, instead of being cut hard against the title or
+ * the sheet's bottom edge. Where scroll-driven animations are missing, or
+ * nothing scrolls, there is no fade.
+ */
+@property --scroll-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes scroll-fade {
+  0% {
+    --scroll-fade-top: 0px;
+    --scroll-fade-bottom: 20px;
+  }
+  4% {
+    --scroll-fade-top: 20px;
+  }
+  96% {
+    --scroll-fade-bottom: 20px;
+  }
+  100% {
+    --scroll-fade-top: 20px;
+    --scroll-fade-bottom: 0px;
+  }
+}
+@utility scroll-fade {
+  @supports (animation-timeline: scroll()) {
+    -webkit-mask-image: linear-gradient(
+      transparent,
+      #000 var(--scroll-fade-top),
+      #000 calc(100% - var(--scroll-fade-bottom)),
+      transparent
+    );
+    mask-image: linear-gradient(
+      transparent,
+      #000 var(--scroll-fade-top),
+      #000 calc(100% - var(--scroll-fade-bottom)),
+      transparent
+    );
+    animation: scroll-fade linear both;
+    animation-timeline: scroll(self);
+  }
 }
 
 @layer components {
@@ -670,7 +837,7 @@
     height: var(--ring, 22px);
     border-radius: 50%;
     color: transparent;
-    box-shadow: inset 0 0 0 1.6px rgb(235 240 255 / 0.5);
+    box-shadow: inset 0 0 0 1.6px rgb(from var(--color-contrast) r g b / 0.5);
     transition:
       box-shadow 140ms ease-out,
       background-color 140ms ease-out,
@@ -746,7 +913,7 @@
   }
   .state-ring[data-state="draft"] {
     box-shadow: none;
-    border: 1.6px dashed rgb(235 240 255 / 0.55);
+    border: 1.6px dashed rgb(from var(--color-contrast) r g b / 0.55);
   }
   .state-ring[data-state="done"] {
     color: var(--color-on-chrome);
@@ -763,7 +930,7 @@
     border-radius: 50%;
     background: radial-gradient(
       circle,
-      rgb(255 255 255 / 0.8) 0 40%,
+      rgb(from var(--color-contrast) r g b / 0.8) 0 40%,
       transparent 70%
     );
   }
@@ -773,8 +940,8 @@
   /* The ring answers the pointer where it can be pressed. */
   @media (hover: hover) and (pointer: fine) {
     button:hover > .state-ring[data-state="open"] {
-      color: rgb(255 255 255 / 0.75);
-      background-color: rgb(255 255 255 / 0.1);
+      color: rgb(from var(--color-contrast) r g b / 0.75);
+      background-color: rgb(from var(--color-contrast) r g b / 0.1);
       box-shadow: inset 0 0 0 1.6px #fff;
     }
   }
@@ -807,7 +974,7 @@
     height: 3px;
     overflow: hidden;
     border-radius: 3px;
-    background: rgb(255 255 255 / 0.14);
+    background: rgb(from var(--color-contrast) r g b / 0.14);
   }
   .livebar::before {
     content: "";
@@ -825,7 +992,7 @@
     background: linear-gradient(
       90deg,
       transparent,
-      rgb(255 255 255 / 0.9),
+      rgb(from var(--color-contrast) r g b / 0.9),
       transparent
     );
     animation: live-sweep 1.8s ease-in-out infinite;
@@ -890,10 +1057,10 @@
     width: var(--block, 13px);
     aspect-ratio: 1;
     border-radius: 27%;
-    background: rgb(255 255 255 / 0.08);
+    background: rgb(from var(--color-contrast) r g b / 0.08);
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.13),
-      inset 0 1px 0 rgb(255 255 255 / 0.14);
+      inset 0 0 0 1px rgb(from var(--color-contrast) r g b / 0.13),
+      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.14);
   }
   .day-blocks.fit i {
     flex-shrink: 1;
@@ -903,20 +1070,20 @@
     background:
       var(--chrome-texture) var(--bx, 40%) var(--by, 40%) / 1100% auto;
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.95),
+      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.95),
       inset 0 -1.5px 1.5px rgb(0 0 12 / 0.6),
       0 0 10px rgb(130 165 255 / 0.45);
   }
   .day-blocks i[data-state="doing"] {
     background: #6289ea;
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.6),
+      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.6),
       0 0 10px rgb(111 157 255 / 0.7);
   }
   .day-blocks i[data-state="agent"] {
     background: var(--schimmer);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.6),
+      inset 0 1px 0 rgb(from var(--color-contrast) r g b / 0.6),
       0 0 10px rgb(160 140 255 / 0.6);
   }
   .day-blocks i[data-state="blocked"] {
@@ -1039,7 +1206,7 @@
     background: linear-gradient(
       105deg,
       transparent 30%,
-      rgb(255 255 255 / 0.6) 45%,
+      rgb(from var(--color-contrast) r g b / 0.6) 45%,
       transparent 60%
     );
     transform: translateX(-120%);
@@ -1164,7 +1331,7 @@
   background: linear-gradient(
     90deg,
     var(--color-strom) var(--p, 0%),
-    rgb(255 255 255 / 0.16) var(--p, 0%)
+    rgb(from var(--color-contrast) r g b / 0.16) var(--p, 0%)
   );
 }
 .scrub::-moz-range-track {
@@ -1173,7 +1340,7 @@
   background: linear-gradient(
     90deg,
     var(--color-strom) var(--p, 0%),
-    rgb(255 255 255 / 0.16) var(--p, 0%)
+    rgb(from var(--color-contrast) r g b / 0.16) var(--p, 0%)
   );
 }
 .scrub::-webkit-slider-thumb {

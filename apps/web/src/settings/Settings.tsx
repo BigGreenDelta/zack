@@ -14,6 +14,7 @@ import { FieldMessage, Input } from "../ui/Input";
 import { IconChevron, IconLogout } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { Areas } from "./Areas";
+import { type Look, looks, setLook, useLook } from "./look";
 import { PushSettings } from "./PushSettings";
 import { setPref, usePrefs } from "./prefs";
 import { playSound, unlockSoundFromGesture } from "./sound";
@@ -23,6 +24,12 @@ import { VersionLine } from "./VersionLine";
 /** The server's rule for handles (`slug` in packages/core). */
 export const handlePattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
 export const handleRule = "settings.handleRule" satisfies PlainKey;
+
+const lookLabels = {
+  glut: "settings.lookGlut",
+  dark: "settings.lookDark",
+  light: "settings.lookLight",
+} as const satisfies Record<Look, PlainKey>;
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -64,7 +71,7 @@ function useSetSettingsOpen() {
   );
 }
 
-/** Settings: name and handle (stored on the actor), sounds (this device), push, sign out. */
+/** Settings: name and handle (stored on the actor), look and sounds (this device), push, sign out. */
 export function SettingsDialog() {
   const t = useT();
   const isOpen = useSearch({
@@ -110,6 +117,7 @@ function SettingsForm({ close }: { close: () => void }) {
   const client = useQueryClient();
   const signOut = useSignOut();
   const prefs = usePrefs();
+  const look = useLook();
   const [name, setName] = useState(me.name);
   const [handle, setHandle] = useState(me.handle);
   const [error, setError] = useState<string | null>(null);
@@ -211,10 +219,26 @@ function SettingsForm({ close }: { close: () => void }) {
 
       <LanguageSettings />
 
-      <section aria-labelledby="sound" className="flex flex-col gap-1">
-        <h3 id="sound" className="pb-1 text-eyebrow font-semibold text-text-3">
-          {t("settings.sounds")}
+      <section aria-labelledby="device" className="flex flex-col gap-3">
+        <h3 id="device" className="text-eyebrow font-semibold text-text-3">
+          {t("settings.thisDevice")}
         </h3>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-meta font-medium text-text-2">
+            {t("settings.look")}
+          </span>
+          <Choice
+            disabled={false}
+            label={t("settings.look")}
+            value={look}
+            onChange={(value) => setLook(value)}
+            options={looks.map((value) => ({
+              value,
+              label: t(lookLabels[value]),
+            }))}
+          />
+          <p className="text-[12px] text-text-3">{t("settings.lookHint")}</p>
+        </div>
         <Toggle
           label={t("sounds.interface")}
           hint={t("sounds.interfaceHint")}

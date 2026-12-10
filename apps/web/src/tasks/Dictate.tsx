@@ -133,7 +133,7 @@ export function DictateButton({
         className={cx(
           "press relative grid size-8 place-items-center rounded-full outline-none transition-colors duration-150 focus-visible:outline-solid disabled:opacity-45 pointer-coarse:size-11",
           live
-            ? "bg-[rgb(60_24_22/0.7)] shadow-[0_0_0_1.5px_var(--color-glut)]"
+            ? "bg-glut-deep shadow-[0_0_0_1.5px_var(--color-glut)]"
             : "text-text-3 hover-fine:bg-fill-2 hover-fine:text-text",
         )}
       >

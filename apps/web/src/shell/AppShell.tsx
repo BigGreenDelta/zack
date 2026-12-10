@@ -120,7 +120,7 @@ const tabs = [
 ] as const;
 
 const tabItem =
-  "relative z-10 flex flex-col items-center justify-center gap-[3px] rounded-full text-[11px] leading-none font-semibold text-white/85 outline-none transition-[color,transform] duration-150 ease-out active:scale-[0.94] focus-visible:outline-solid aria-[current=page]:text-white";
+  "relative z-10 flex flex-col items-center justify-center gap-[3px] rounded-full text-[11px] leading-none font-semibold text-contrast/85 outline-none transition-[color,transform] duration-150 ease-out active:scale-[0.94] focus-visible:outline-solid aria-[current=page]:text-contrast";
 
 /**
  * The phone dock: a lens of glass under the thumb with the three places you
@@ -138,7 +138,7 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
       aria-label={t("shell.navigation")}
       className="fixed inset-x-3.5 bottom-[var(--dock-bottom)] z-20 flex items-center gap-2.5 md:hidden"
     >
-      <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-[rgb(18_22_42/0.66)] p-[5px]">
+      <div className="glass-float relative grid h-16 flex-1 grid-cols-4 rounded-full bg-popover p-[5px]">
         <span
           aria-hidden="true"
           className="glass-lit absolute top-[5px] bottom-[5px] left-[5px] w-[calc((100%-10px)/4)] rounded-full transition-transform duration-[280ms] ease-[var(--ease-out)] motion-reduce:transition-none"
@@ -303,7 +303,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main
             id="main"
             data-file-drop="page"
-            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_rgb(255_255_255/0.07),inset_14px_0_30px_-18px_rgb(0_0_10/0.6)]"
+            className="md:glass-smoke max-md:fade-bottom relative min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [--fade:150px] max-md:pt-[var(--safe-top)] max-md:pb-[var(--dock)] md:shadow-[inset_1px_0_0_var(--color-line),var(--pane-depth)]"
           >
             {children}
           </main>

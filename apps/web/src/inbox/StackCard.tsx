@@ -185,12 +185,12 @@ export function StackCard({
         }}
         className={cx(
           // No backdrop blur: the card moves under the finger every frame.
-          "rim relative h-full touch-pan-y overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",
+          "rim relative h-full touch-pan-y overflow-hidden rounded-stack [background:var(--card-face)] shadow-[var(--card-shadow)] transition-[filter] duration-300 select-none",
           depth === 1 && "brightness-[0.8]",
           depth > 1 && "brightness-[0.62]",
           // A draft is not real yet: a dashed line runs inside its edge.
           draft &&
-            "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-[rgb(200_210_255/0.42)]",
+            "after:pointer-events-none after:absolute after:inset-[7px] after:rounded-[20px] after:border-[1.2px] after:border-dashed after:border-contrast/40",
           interactive && "cursor-grab active:cursor-grabbing",
         )}
       >

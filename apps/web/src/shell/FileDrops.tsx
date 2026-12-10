@@ -65,7 +65,7 @@ export function FileDrops() {
     <div
       aria-hidden="true"
       className={cx(
-        "pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-[rgb(3_4_10/0.55)] transition-opacity duration-150 ease-[var(--ease-out)]",
+        "pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-scrim/55 transition-opacity duration-150 ease-[var(--ease-out)]",
         hint ? "opacity-100" : "opacity-0",
       )}
     >

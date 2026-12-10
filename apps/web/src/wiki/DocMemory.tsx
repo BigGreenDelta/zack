@@ -123,6 +123,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
     Boolean(doc.standMd) ||
     Boolean(doc.agentNotes) ||
     doc.suggestions.length > 0 ||
+    doc.suggestionsWaiting.length > 0 ||
     doc.draft ||
     doc.stale ||
     doc.faded;
@@ -178,7 +179,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
       {doc.draft && (
         <div
           role="status"
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] border border-dashed border-white/35 bg-fill-1 px-4 py-3 text-meta"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] border border-dashed border-contrast/35 bg-fill-1 px-4 py-3 text-meta"
         >
           <span className="min-w-0 flex-1 text-text">
             {t("webWiki.entwurfErscheintErstNach")}
@@ -249,7 +250,27 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
         </div>
       )}
 
-      {/* Open Suggestions */}
+      {/* Others' suggestions: only the person they wait on decides them. */}
+      {doc.suggestionsWaiting.length > 0 && (
+        <p className="flex flex-wrap items-center gap-x-1.5 text-meta text-text-3">
+          {doc.suggestionsWaiting.map((waiting, index) => {
+            const recipient = byHandle.get(waiting.recipient);
+            return (
+              <span key={waiting.recipient}>
+                {index > 0 && "· "}
+                {t("webWiki.suggestionsWaitingFor", { count: waiting.count })}{" "}
+                {recipient ? (
+                  <ActorName actor={recipient} />
+                ) : (
+                  `@${waiting.recipient}`
+                )}
+              </span>
+            );
+          })}
+        </p>
+      )}
+
+      {/* Open Suggestions: the viewer's own */}
       {doc.suggestions.length > 0 && (
         <section
           id="vorschlaege"
@@ -309,7 +330,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   </div>
                 </div>
                 {sug.standMd && (
-                  <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 text-[13.5px] whitespace-pre-wrap text-text">
+                  <div className="mt-2 rounded-[10px] bg-well p-2.5 text-[13.5px] whitespace-pre-wrap text-text">
                     <span className="mb-1 block text-[11.5px] font-semibold text-text-3">
                       {t("webWiki.vorgeschlagenerStand")}
                     </span>
@@ -317,7 +338,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   </div>
                 )}
                 {sug.agentNotes && (
-                  <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 font-mono text-[12.5px] whitespace-pre-wrap text-text-2">
+                  <div className="mt-2 rounded-[10px] bg-well p-2.5 font-mono text-[12.5px] whitespace-pre-wrap text-text-2">
                     <span className="mb-1 block font-sans text-[11.5px] font-semibold text-text-3">
                       {t("webWiki.vorgeschlageneAgentenNotizen")}
                     </span>
@@ -325,7 +346,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
                   </div>
                 )}
                 {sug.playbook && (
-                  <div className="mt-2 rounded-[10px] bg-black/20 p-2.5 text-[13px] text-text-2">
+                  <div className="mt-2 rounded-[10px] bg-well p-2.5 text-[13px] text-text-2">
                     <span className="font-semibold text-text">
                       {t("webWiki.playbookVorschlag")}
                     </span>{" "}

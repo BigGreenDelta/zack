@@ -148,19 +148,7 @@ fn block_shortcut(block: edit::Block) -> String {
 }
 
 fn diagram_style() -> rune_mermaid::DiagramStyle {
-    let mut style = rune_mermaid::DiagramStyle::neutral(true);
-    style.text = hex("#f6f8fc");
-    style.muted = text_2();
-    style.surface = hex("#0a0d1e").alpha(0.42);
-    style.surface_border = Color::WHITE.alpha(0.07);
-    style.node_fill = hex("#1c2242");
-    style.node_border = hex("#5f77c4");
-    style.line = hex("#8ea5e8");
-    style.cluster_fill = hex("#10142a");
-    style.note_fill = hex("#231f45");
-    style.note_border = hex("#6d5fc4");
-    style.max_width = 640.0;
-    style
+    theme::diagram_style(640.0)
 }
 
 /// A version shown read-only: the same parsed text, blocks and marks as the live page in the
@@ -206,7 +194,7 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
     }
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
-        code_bg: Color::WHITE.alpha(0.08),
+        code_bg: contrast().alpha(0.08),
         code_block_bg: shade(0.42),
         link: strom(),
         quote_bar: strom(),
@@ -222,10 +210,10 @@ fn read_only_text(edit: &TextEdit, n: usize) -> El {
         .decorations(decorations)
         .pill_style(|id| match doc::parse_check_pill(id) {
             Some(chk) => PillStyle::new()
-                .bg(if chk.checked { hex("#d8e0f0") } else { Color::TRANSPARENT })
+                .bg(if chk.checked { checked_fill() } else { Color::TRANSPARENT })
                 .fg(if chk.checked { on_chrome() } else { Color::TRANSPARENT })
                 .icon(&icons::CHECK)
-                .ring(if chk.checked { Color::TRANSPARENT } else { Color::WHITE.alpha(0.48) }, 1.4)
+                .ring(if chk.checked { Color::TRANSPARENT } else { contrast().alpha(0.48) }, 1.4)
                 .radius(5.0)
                 .pad_x(2.0)
                 .margin_x(4.0),
@@ -341,7 +329,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
     // 3. Configure the rich `text_input`.
     let rich_style = RichStyle {
         code_fg: Some(text_1()),
-        code_bg: Color::WHITE.alpha(0.08),
+        code_bg: contrast().alpha(0.08),
         code_block_bg: shade(0.42),
         link: strom(),
         quote_bar: strom(),
@@ -365,7 +353,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
             if let Some(chk) = doc::parse_check_pill(id) {
                 if chk.checked {
                     PillStyle::new()
-                        .bg(hex("#d8e0f0"))
+                        .bg(checked_fill())
                         .fg(on_chrome())
                         .icon(&icons::CHECK)
                         .radius(5.0)
@@ -376,7 +364,7 @@ pub fn body(state: &State, page: &Page, look: Look) -> El {
                         .bg(Color::TRANSPARENT)
                         .fg(Color::TRANSPARENT)
                         .icon(&icons::CHECK)
-                        .ring(Color::WHITE.alpha(0.48), 1.4)
+                        .ring(contrast().alpha(0.48), 1.4)
                         .radius(5.0)
                         .pad_x(2.0)
                         .margin_x(4.0)
@@ -796,7 +784,7 @@ fn render_table(page: &Page, eid: u64, rows: &[Vec<String>], has_header: bool) -
             .w_full()
             .h(rh)
             .items_stretch()
-            .fill(if is_head { Color::WHITE.alpha(0.07) } else { Color::TRANSPARENT });
+            .fill(if is_head { contrast().alpha(0.07) } else { Color::TRANSPARENT });
         if r_idx > 0 {
             r_el = r_el.border_sides([1.0, 0.0, 0.0, 0.0], line());
         }

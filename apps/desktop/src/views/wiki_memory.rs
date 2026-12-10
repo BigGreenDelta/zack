@@ -245,6 +245,13 @@ pub fn top(state: &State, page: &Page) -> El {
                 })),
         );
     }
+    if !m.suggestions_waiting().is_empty() {
+        let mut waiting = row().key("wiki-suggestions-waiting").w_full().gap(12.0).flex_wrap();
+        for w in m.suggestions_waiting() {
+            waiting = waiting.child(label(messages::desktop_wiki_memory_suggestions_waiting_for(w.count, &w.recipient), META, text_3()));
+        }
+        out = out.child(waiting);
+    }
     if !m.suggestions().is_empty() {
         let mut list = col().key("wiki-suggestions").label(messages::desktop_wiki_memory_pending_suggestions()).w_full().gap(8.0);
         for sug in m.suggestions() {

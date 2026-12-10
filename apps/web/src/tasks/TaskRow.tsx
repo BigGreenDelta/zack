@@ -245,7 +245,7 @@ export const TaskRow = memo(function TaskRow({
             : "hover-fine:bg-fill-1 active:bg-fill-1",
           // A draft is not real yet: dashed and a little quieter.
           draft &&
-            "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-[rgb(190_200_255/0.4)]",
+            "before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-0.5 before:rounded-[inherit] before:border before:border-dashed before:border-contrast/40",
         )}
       >
         {high && (
@@ -294,7 +294,7 @@ export const TaskRow = memo(function TaskRow({
               done
                 ? "strike w-fit text-text-3"
                 : draft
-                  ? "w-full font-normal text-white/85"
+                  ? "w-full font-normal text-contrast/85"
                   : "w-full font-medium text-text",
             )}
           >
@@ -408,7 +408,7 @@ export const TaskRow = memo(function TaskRow({
                 </span>
               )}
               {working && !task.blocker && (
-                <span className="flex shrink-0 items-center gap-[7px] text-[#cfe0ff]">
+                <span className="flex shrink-0 items-center gap-[7px] text-strom-ink">
                   <span className="font-mono text-[0.9em]">
                     {assignee.handle}
                   </span>
@@ -519,7 +519,7 @@ export const TaskRow = memo(function TaskRow({
                 />
               ) : (
                 <span
-                  className="block size-5 rounded-full border border-dashed border-white/30"
+                  className="block size-5 rounded-full border border-dashed border-contrast/30"
                   title={t("webViews.unassigned")}
                 />
               )}

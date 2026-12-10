@@ -596,7 +596,7 @@ fn week_to_approve(state: &State, item: &crate::api::InboxItem, more: bool) -> E
     let sheet = state.time_inbox_sheet();
     let busy = state.pending.is_some();
     let card = tile(col().key(format!("inbox-time-{}", item.id)).w_full().padding(22.0).gap(6.0).radius(24.0))
-        .border(1.0, Color::WHITE.alpha(0.09))
+        .border(1.0, contrast().alpha(0.09))
         .child(label(messages::desktop_time_approve_week(), META, text_3()))
         .child(label(item.title.clone().unwrap_or_else(|| messages::desktop_time_timesheet().into()), TITLE, text_1()).wrap())
         .child(label(messages::desktop_time_week_submitted_by(&actor), META, text_2()).wrap())
@@ -789,7 +789,7 @@ pub fn capacity_bar(seconds: i64, capacity: i64) -> El {
         .w_full()
         .h(6.0)
         .radius(999.0)
-        .fill(Color::WHITE.alpha(0.12));
+        .fill(contrast().alpha(0.12));
     if ratio > 0.0 {
         bar = bar.child(el().h(6.0).grow(ratio).radius(999.0).fill(strom()));
     }
@@ -1055,7 +1055,7 @@ pub fn task_choice_widget(
             .padding(4.0)
             .gap(2.0)
             .radius(12.0)
-            .fill(hex("#111422").alpha(0.92))
+            .fill(sheet_fill().alpha(0.92))
             .border(1.0, line_strong());
         for (i, opt) in options.into_iter().enumerate() {
             let pick_cb = on_pick.clone();
@@ -2628,7 +2628,7 @@ fn der_tag_section(state: &State) -> El {
                                 .gap(10.0)
                                 .center_y()
                                 .radius(12.0)
-                                .fill(Color::WHITE.alpha(0.025))
+                                .fill(contrast().alpha(0.025))
                                 .border(1.0, line())
                                 .child(
                                     label(

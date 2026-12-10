@@ -176,7 +176,8 @@ function Banner({
     <div
       className={cx(
         "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[16px] py-3 pr-3 pl-4 text-body",
-        tone === "draft" && "border border-dashed border-white/35 text-text-2",
+        tone === "draft" &&
+          "border border-dashed border-contrast/35 text-text-2",
         tone === "gold" &&
           "bg-[linear-gradient(180deg,rgb(255_111_74/0.14),rgb(255_111_74/0.05))] text-text shadow-[inset_0_0_0_1px_rgb(255_111_74/0.4)]",
         tone === "warn" &&
@@ -586,7 +587,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 className={cx(
                   "press flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 pr-2.5 pl-3 text-meta font-semibold shadow-[inset_0_0_0_1px_var(--color-line),inset_0_1px_0_rgb(255_255_255/0.12)] outline-none transition-[background-color,transform] duration-150 ease-out focus-visible:outline-solid hover-fine:bg-fill-3 max-sm:h-11 max-sm:pr-3 max-sm:pl-3 pointer-coarse:h-11",
                   task.blocker && !closed && "text-bernstein",
-                  review && !task.blocker && "text-[#ffd9cd]",
+                  review && !task.blocker && "text-glut-ink-soft",
                 )}
               >
                 <span className="whitespace-nowrap">{statusText}</span>
@@ -629,7 +630,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
       </PanelHeader>
 
-      <div className="relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
+      <div className="scroll-fade relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
         <div
           className={cx(
             "flex items-center gap-2",
@@ -761,7 +762,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         )}
         {review && (
           <Banner tone="gold">
-            <span className="flex-1 font-semibold text-[#ffd9cd]">
+            <span className="flex-1 font-semibold text-glut-ink-soft">
               {t("labels.statusReview")}
               {!canApprove && approver && (
                 <span className="block text-meta font-normal text-text-2">
@@ -882,7 +883,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                       me={assignee.handle === me.handle}
                     />
                   ) : (
-                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed border-white/35 text-text-2">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full border border-dashed border-contrast/35 text-text-2">
                       <IconUser size={12} />
                     </span>
                   )}
@@ -949,7 +950,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
-                  ? "bg-glut/15 text-[#ffd9cd] shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
+                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_rgb(255_111_74/0.45)] [&>span:first-child]:text-glut"
                   : undefined,
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}

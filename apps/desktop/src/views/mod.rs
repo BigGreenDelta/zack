@@ -86,7 +86,8 @@ impl Look {
         let reduced = cx.is_reduced_motion();
         state.sound_engine.set_reduced_motion(reduced);
         Self {
-            vibrancy: (crate::glass() && !reduced_transparency) || mica,
+            // The plain looks draw no material: a flat ground, as on the web.
+            vibrancy: ((crate::glass() && !reduced_transparency) || mica) && !theme::plain(),
             blur: !cx.renderer_kind().is_cpu() && !reduced_transparency,
             reduced,
         }
@@ -199,7 +200,7 @@ pub fn mic(state: &State, spot: crate::dictate::Spot) -> Option<El> {
         .on_press_tx(move |s: &mut State, tx| s.dictate(spot, tx))
         .child(inside);
     if live {
-        button = button.fill(hex("#3c1816").alpha(0.7)).border(1.5, glut());
+        button = button.fill(glut_deep()).border(1.5, glut());
     }
     if busy {
         button = button.opacity(0.45).disabled(true);
@@ -274,8 +275,7 @@ pub fn empty(caption: &str, key: &str) -> El {
             el().size(44.0, 44.0)
                 .radius(999.0)
                 .center()
-                .gradient(hex("#ffffff"), hex("#aeb8cc"))
-                .shadow(0.0, 18.0, hex("#9fc0ff").alpha(0.55))
+                .apply(|e| theme::chrome_drop(e, "#aeb8cc", 18.0, 0.55))
                 .child(icon(&icons::CHECK, 20.0, on_chrome())),
         )
         .child(label(caption, LEDE, text_2()))
@@ -520,6 +520,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("wiki-playbook", wiki::scenes::playbook),
     ("wiki-agent-draft", wiki::scenes::agent_draft),
     ("wiki-archive-view", wiki::scenes::archive),
+    ("wiki-archived", wiki::scenes::archived),
     ("wiki-import-view", wiki::scenes::import),
     ("zeit-day", time::scene_day),
     ("zeit-week", time::scene_week),
@@ -831,7 +832,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
         .child(icon(label_for(screen), 16.0, if active { text_1() } else { text_2() }))
         .child(label(caption, if active { STRONG } else { BODY }, text_1()).grow(1.0));
     if active {
-        item = lit(item.fill(Color::WHITE.alpha(0.06)));
+        item = lit(item.fill(contrast().alpha(0.06)));
     }
     if let Some(count) = badge.filter(|n| *n > 0) {
         item = item.child(
@@ -840,8 +841,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
                 .px(6.0)
                 .center()
                 .radius(999.0)
-                .gradient(hex("#ffffff"), hex("#c3ccdc"))
-                .shadow(0.0, 8.0, hex("#9fc0ff").alpha(0.45))
+                .apply(|e| theme::chrome_drop(e, "#c3ccdc", 8.0, 0.45))
                 .child(label(count.to_string(), TextStyle::new(11.5, 650.0).mono(), on_chrome())),
         );
     }
@@ -1080,7 +1080,7 @@ fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El
             .truncate(),
     );
     if active {
-        item = lit(item.fill(Color::WHITE.alpha(0.06)));
+        item = lit(item.fill(contrast().alpha(0.06)));
     }
     let item = task_drag::target(item, state, task_drag::Target::project(project));
     projects::context_menu(item, project)

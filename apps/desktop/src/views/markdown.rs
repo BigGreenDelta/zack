@@ -370,7 +370,7 @@ fn inline(source: &str) -> (String, Vec<Span>, Vec<(std::ops::Range<usize>, Stri
             if let Some(end) = body.find('`') {
                 let start = text.len();
                 text.push_str(&body[..end]);
-                spans.push(Span::new(start, text.len()).mono().color(text_1()).bg(Color::WHITE.alpha(0.08), 3.0));
+                spans.push(Span::new(start, text.len()).mono().color(text_1()).bg(contrast().alpha(0.08), 3.0));
                 rest = &body[end + 1..];
                 continue;
             }
@@ -437,19 +437,7 @@ fn marker(content: El, body: El, depth: usize) -> El {
 
 /// The web's Mermaid colours (`apps/web/src/wiki/editor/mermaid.ts`).
 fn diagram_style() -> rune_mermaid::DiagramStyle {
-    let mut style = rune_mermaid::DiagramStyle::neutral(true);
-    style.text = hex("#f6f8fc");
-    style.muted = text_2();
-    style.surface = hex("#0a0d1e").alpha(0.42);
-    style.surface_border = Color::WHITE.alpha(0.07);
-    style.node_fill = hex("#1c2242");
-    style.node_border = hex("#5f77c4");
-    style.line = hex("#8ea5e8");
-    style.cluster_fill = hex("#10142a");
-    style.note_fill = hex("#231f45");
-    style.note_border = hex("#6d5fc4");
-    style.max_width = 700.0;
-    style
+    theme::diagram_style(700.0)
 }
 
 fn code_card(code: &str, note: Option<String>) -> El {
@@ -562,11 +550,10 @@ fn check_box(done: bool, line: usize, interactive: bool) -> El {
         el().size(16.0, 16.0)
             .radius(5.0)
             .center()
-            .gradient(hex("#ffffff"), hex("#b3bdd0"))
-            .shadow(0.0, 8.0, hex("#9fc0ff").alpha(0.5))
+            .apply(|e| theme::chrome_drop(e, "#b3bdd0", 8.0, 0.5))
             .child(icon(&icons::CHECK, 11.0, on_chrome()))
     } else {
-        el().size(16.0, 16.0).radius(5.0).border(1.4, Color::WHITE.alpha(0.45))
+        el().size(16.0, 16.0).radius(5.0).border(1.4, contrast().alpha(0.45))
     };
     if interactive {
         box_ = box_
@@ -592,7 +579,7 @@ fn table(rows: &[Vec<String>]) -> El {
             .w_full()
             .min_h(40.0)
             .items_stretch()
-            .fill(if index == 0 { Color::WHITE.alpha(0.07) } else { Color::TRANSPARENT });
+            .fill(if index == 0 { contrast().alpha(0.07) } else { Color::TRANSPARENT });
         if index > 0 {
             line_ = line_.border_sides([1.0, 0.0, 0.0, 0.0], line());
         }

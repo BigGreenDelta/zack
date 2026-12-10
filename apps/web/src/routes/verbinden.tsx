@@ -298,7 +298,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
             onClick={() =>
               code ? setWrongAccount(!wrongAccount) : void signOut()
             }
-            className="text-text-2 underline decoration-white/30 underline-offset-2"
+            className="text-text-2 underline decoration-contrast/30 underline-offset-2"
           >
             {t("agentsConnect.wrongAccount")}
           </button>
