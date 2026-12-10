@@ -26,13 +26,11 @@ export const handleRule = "settings.handleRule" satisfies PlainKey;
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
-    settingsDocument?: string;
+    settingsPushed?: true;
   }
 }
 
 let requestOpen: (() => void) | undefined;
-// History state survives reloads. This ID belongs to the current document.
-let settingsDocument: string | undefined;
 
 /** Opens Settings from the rail, command palette, or an Inbox action. */
 export const openSettings = () => requestOpen?.();
@@ -41,11 +39,8 @@ function useSetSettingsOpen() {
   const router = useRouter();
   return useCallback(
     (open: boolean) => {
-      if (open) settingsDocument ??= Math.random().toString(36);
-      else if (
-        settingsDocument &&
-        router.history.location.state.settingsDocument === settingsDocument
-      ) {
+      if (open && router.latestLocation.search.settings === true) return;
+      if (!open && router.history.location.state.settingsPushed) {
         router.history.back();
         return;
       }
@@ -59,7 +54,7 @@ function useSetSettingsOpen() {
         hash: true,
         state: (previous) => ({
           ...previous,
-          settingsDocument: open ? settingsDocument : undefined,
+          settingsPushed: open ? true : undefined,
         }),
         replace: !open,
         resetScroll: false,
