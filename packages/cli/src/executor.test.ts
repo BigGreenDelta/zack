@@ -96,7 +96,7 @@ console.log(JSON.stringify({structured_output: {outcome: "blocked", bullets: [],
       { mode: 0o755 },
     );
     await start("claude");
-    await worker(folder, "en");
+    await worker(folder);
     const argumentsPath = join(folder, "claude-arguments");
     const readArgs = async () =>
       JSON.parse(await readFile(argumentsPath, "utf8"));
@@ -261,7 +261,7 @@ echo '{"structured_output":{"outcome":"blocked","bullets":[],"evidence":"Fixture
       { mode: 0o755 },
     );
     await saveJson(join(folder, "job.json"), job);
-    await worker(folder, "en");
+    await worker(folder);
     expect(
       (await readFile(join(folder, "launched-commit"), "utf8")).trim(),
     ).toBe(baseCommit);

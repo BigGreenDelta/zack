@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
-import { t } from "@zack/i18n";
 import {
   type Credentials,
   directory,
@@ -346,7 +345,8 @@ export async function dispatch(
               ...input,
               outcome: cancelled ? "cancelled" : "blocked",
               infrastructureFailure: "invalid-report",
-              evidence: t(ownerLanguage, "runner.executorRejected"),
+              evidence:
+                "Zack rejected the executor report. Inspect the worktree and agent session.",
             });
           });
           if (options.once) results.push(record);
@@ -419,7 +419,9 @@ export async function dispatch(
         checkout.baseCommit !== input.baseCommit
       ) {
         await execution.save(join(folder, "result.json"), {
-          ...blocked(t(ownerLanguage, "runner.checkoutNotReceived")),
+          ...blocked(
+            "The runner did not receive the requested repository and commit.",
+          ),
           infrastructureFailure: "launch",
         });
         track(task.num, monitor({ ...run, task: task.num }, folder));
@@ -463,10 +465,10 @@ export async function dispatch(
         continue;
       }
       try {
-        await execution.launch(job, folder, ownerLanguage);
+        await execution.launch(job, folder);
       } catch {
         await execution.save(join(folder, "result.json"), {
-          ...blocked(t(ownerLanguage, "runner.workerLaunchFailed")),
+          ...blocked("The local run worker could not start."),
           infrastructureFailure: "launch",
         });
       }

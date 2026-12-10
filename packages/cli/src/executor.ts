@@ -133,11 +133,7 @@ export function command(
 
 const line = (value: string, size: number) =>
   value.replace(/\s+/g, " ").trim().slice(0, size);
-export function readResult(
-  language: Language,
-  raw: unknown,
-  branch?: string,
-): RunResult {
+export function readResult(raw: unknown, branch?: string): RunResult {
   const segments =
     typeof raw === "string"
       ? JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
@@ -149,7 +145,9 @@ export function readResult(
     typeof segments.evidence !== "string" ||
     !segments.evidence.trim()
   )
-    return blocked(t(language, "runner.invalidEvidence"));
+    return blocked(
+      "The executor did not provide a valid result with evidence.",
+    );
   const url = typeof segments.pr === "string" ? URL.parse(segments.pr) : null;
   return {
     outcome: segments.outcome,
@@ -333,15 +331,9 @@ export async function waitForT3(
       response.output &&
       typeof response.output === "object"
     ) {
-      const result = readResult(language, response.output, job.branch);
+      const result = readResult(response.output, job.branch);
       if (result.branch) {
-        const verified = await verifyCommit(
-          result,
-          job,
-          base,
-          deadline,
-          language,
-        );
+        const verified = await verifyCommit(result, job, base, deadline);
         return verified.outcome === result.outcome
           ? verified
           : t3Blocked(language, "runner.t3MissingCommit", thread);
@@ -362,7 +354,6 @@ async function execute(
   job: Job,
   folder: string,
   signal: AbortSignal,
-  language: Language,
 ): Promise<RunResult> {
   const schema = join(folder, "schema.json");
   await saveJson(schema, resultSchema);
@@ -380,7 +371,7 @@ async function execute(
     ]);
   } catch {
     return {
-      ...blocked(t(language, "runner.checkoutFailed")),
+      ...blocked("Could not check out the approved repository and commit."),
       infrastructureFailure: "launch",
     };
   }
@@ -432,15 +423,16 @@ async function execute(
       prompt,
       env,
     );
-    if (response.code !== 0) return blocked(t(language, "runner.claudeExit"));
+    if (response.code !== 0)
+      return blocked(
+        "Claude exited before reporting a result. Check Claude Code authentication and permissions.",
+      );
     const reply = JSON.parse(response.stdout);
     result = reply.is_error
-      ? blocked(t(language, "runner.claudeFailed"))
-      : readResult(
-          language,
-          reply.structured_output ?? reply.result,
-          job.branch,
-        );
+      ? blocked(
+          "Claude did not complete the run. Check the saved Claude session.",
+        )
+      : readResult(reply.structured_output ?? reply.result, job.branch);
   } else {
     const output = join(folder, "last.json");
     const common = await git(cwd, signal, [
@@ -477,10 +469,13 @@ async function execute(
       await saveJson(join(folder, "external.json"), {
         id: JSON.parse(started).thread_id,
       });
-    if (response.code !== 0) return blocked(t(language, "runner.codexExit"));
-    result = readResult(language, await readFile(output, "utf8"), job.branch);
+    if (response.code !== 0)
+      return blocked(
+        "Codex exited before reporting a result. Check Codex authentication and sandbox permissions.",
+      );
+    result = readResult(await readFile(output, "utf8"), job.branch);
   }
-  return verifyCommit(result, job, base, signal, language);
+  return verifyCommit(result, job, base, signal);
 }
 
 async function verifyCommit(
@@ -488,7 +483,6 @@ async function verifyCommit(
   job: Job,
   base: string,
   signal: AbortSignal,
-  language: Language,
 ) {
   if (result.outcome !== "done") return result;
   const commit = await git(job.repo, signal, [
@@ -498,20 +492,21 @@ async function verifyCommit(
   ]).catch(() => null);
   if (commit && commit !== base) return result;
   return {
-    ...blocked(t(language, "runner.noBranchCommit")),
+    ...blocked(
+      "No commit was found on the run branch. The worktree was kept for inspection.",
+    ),
     branch: job.branch,
   };
 }
 
-export async function worker(folder: string, language: Language) {
+export async function worker(folder: string) {
   const job: Job = await readJson(join(folder, "job.json"));
   if (!job || job.executor === "t3")
     throw new Error("Local worker state is missing or invalid.");
   const controller = new AbortController();
   const check = async () => {
     const control = await readJson(join(folder, "control.json"));
-    if (control?.cancelled)
-      controller.abort(new Error(t(language, "runner.cancelled")));
+    if (control?.cancelled) controller.abort(new Error("Run cancelled."));
     else if (
       Date.now() >=
       Math.min(
@@ -519,26 +514,26 @@ export async function worker(folder: string, language: Language) {
         Date.parse(job.deadline) - 12_000,
       )
     )
-      controller.abort(new Error(t(language, "runner.leaseEnded")));
+      controller.abort(new Error("The run lease or time limit ended."));
   };
   const timer = setInterval(() => {
     void check().catch(() =>
-      controller.abort(new Error(t(language, "runner.leaseUnreadable"))),
+      controller.abort(new Error("Cannot read the run lease.")),
     );
   }, 1000);
   try {
     await check();
     let result: RunResult;
     try {
-      result = await execute(job, folder, controller.signal, language);
+      result = await execute(job, folder, controller.signal);
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       result = blocked(
         controller.signal.aborted
           ? controller.signal.reason.message
           : missing
-            ? t(language, "runner.missingExecutable")
-            : t(language, "runner.executorFailed"),
+            ? "The executor or a required executable could not be found."
+            : "The executor failed or returned invalid JSON. Inspect the worktree and agent session.",
       );
     }
     await saveJson(join(folder, "result.json"), result);
@@ -547,15 +542,11 @@ export async function worker(folder: string, language: Language) {
   }
 }
 
-export async function launchWorker(
-  job: Job,
-  folder: string,
-  language: Language,
-) {
+export async function launchWorker(job: Job, folder: string) {
   await saveJson(join(folder, "job.json"), job);
   const child = spawn(
     process.execPath,
-    [process.argv[1], "__run-worker", folder, language],
+    [process.argv[1], "__run-worker", folder],
     {
       detached: true,
       stdio: "ignore",

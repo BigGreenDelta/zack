@@ -250,7 +250,7 @@ export async function runT3Turn(
         };
       if (reply.status === "completed" && reply.output)
         return {
-          result: readResult(input.ownerLanguage, reply.output, input.branch),
+          result: readResult(reply.output, input.branch),
           externalRef: threadId,
           providerRunId: runId,
         };

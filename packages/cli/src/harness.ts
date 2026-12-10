@@ -395,7 +395,7 @@ export async function executeHarness(
       harness.format === "codex"
         ? await readFile(outputFile, "utf8")
         : decoded.report;
-    const result = readResult(session.ownerLanguage, report, session.branch);
+    const result = readResult(report, session.branch);
     if (result.outcome === "needs_input" && !harness.resume)
       return {
         result: blocked(t(session.ownerLanguage, "runner.inputNoResume")),

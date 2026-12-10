@@ -125,7 +125,6 @@ it("dispatches mapped eligible work once, then reattaches to an existing worker 
       prompt: expect.stringContaining("Human guidance"),
     }),
     "/state/run-a",
-    "en",
   );
   expect(launch.mock.calls[0][0].prompt).toContain(
     "Selected answer: Docs only",
