@@ -148,6 +148,7 @@ export function runnerPrompt(
       handoff: instructions.handoff,
       previousRun: instructions.previousRun,
       stand: instructions.stand ?? null,
+      previousStand: instructions.previousStand,
       clarifications: instructions.clarifications ?? [],
     }),
     ...(context

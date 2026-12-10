@@ -1440,36 +1440,52 @@ const answer = defineOp({
     if (row.handoff)
       await taskReceipt(ctx, row, credential ? "secret" : "done");
     if (row.clarify && selections && row.taskId) {
-      const [linked] = await ctx.db
-        .select()
-        .from(task)
-        .where(eq(task.id, row.taskId));
-      if (linked) {
-        const answered = row.clarify.map((question, index) => ({
-          question: question.question,
-          answer: selections[index],
-          askedBy: row.requesterId,
-          answeredBy: ctx.actor.id,
-          requestId: row.id,
-        }));
-        const previous = (linked.clarifications ?? []).filter(
-          (entry) => !answered.some((item) => item.question === entry.question),
-        );
-        await ctx.audit.update("task", linked, {
-          clarifications: [...previous, ...answered].slice(-6),
-          updatedAt: ctx.now.toISOString(),
+      const answered = row.clarify.map((question, index) => ({
+        question: question.question,
+        answer: selections[index],
+        askedBy: row.requesterId,
+        answeredBy: ctx.actor.id,
+        requestId: row.id,
+      }));
+      if (row.question.handoffRequestId) {
+        const parent = await ctx.db.query.request.findFirst({
+          where: eq(request.id, row.question.handoffRequestId),
         });
-        const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-        for (const entry of answered)
-          await ctx.audit.insert("comment", {
-            taskId: linked.id,
-            authorId: ctx.actor.id,
-            body: t(wsLanguage, "serverInbox.clarifiedComment", {
-              question: entry.question,
-              answer: entry.answer,
-            }),
-            kind: "answer",
+        if (parent?.handoff)
+          await appendHandoffRunText(
+            ctx,
+            parent,
+            answered
+              .map(({ question, answer }) => `${question} → ${answer}`)
+              .join("\n"),
+            { runId: row.runId ?? undefined },
+          );
+      } else {
+        const [linked] = await ctx.db
+          .select()
+          .from(task)
+          .where(eq(task.id, row.taskId));
+        if (linked) {
+          const previous = (linked.clarifications ?? []).filter(
+            (entry) =>
+              !answered.some((item) => item.question === entry.question),
+          );
+          await ctx.audit.update("task", linked, {
+            clarifications: [...previous, ...answered].slice(-6),
+            updatedAt: ctx.now.toISOString(),
           });
+          const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
+          for (const entry of answered)
+            await ctx.audit.insert("comment", {
+              taskId: linked.id,
+              authorId: ctx.actor.id,
+              body: t(wsLanguage, "serverInbox.clarifiedComment", {
+                question: entry.question,
+                answer: entry.answer,
+              }),
+              kind: "answer",
+            });
+        }
       }
     }
     await clearInbox(ctx, id);
@@ -2651,6 +2667,15 @@ const deliver = defineOp({
   },
 });
 
+async function taskHandoffRun(ctx: RunContext, taskId: string) {
+  const run =
+    ctx.actor.kind === "agent" ? await sessionRun(ctx, taskId) : undefined;
+  // Suspended and expired turns leave task writes ordinary. A live turn keeps
+  // its final task writes private through a cancel request; run.finish routes its own report.
+  if (!run || run.endedAt || Date.parse(run.leaseUntil) <= +ctx.now) return {};
+  return { run, id: await runHandoffId(ctx, run) };
+}
+
 /** Write an active hand-over run's task text to its request and return safe task copy. */
 export async function recordTaskRunText(
   ctx: RunContext,
@@ -2658,41 +2683,22 @@ export async function recordTaskRunText(
   text: string,
   { blocked = false, stand }: { blocked?: boolean; stand?: StandNotes } = {},
 ) {
-  if (ctx.actor.kind !== "agent") return { runId: null };
-  const run = await ctx.db.query.agentRun.findFirst({
-    columns: {
-      id: true,
-      taskId: true,
-      agentId: true,
-      state: true,
-      scopeEventId: true,
-      createdAt: true,
-      firstLaunchedAt: true,
-    },
-    where: and(
-      eq(agentRun.taskId, taskId),
-      eq(agentRun.agentId, ctx.actor.id),
-      inArray(agentRun.state, ["running", "needs_input"]),
-      isNull(agentRun.endedAt),
-    ),
-    orderBy: [
-      desc(sql`${agentRun.state} = 'running'`),
-      desc(agentRun.createdAt),
-    ],
-  });
-  if (!run) return { runId: null };
-  const id = await runHandoffId(ctx, run);
-  if (!id) return { runId: run.state === "running" ? run.id : null };
+  const { run, id } = await taskHandoffRun(ctx, taskId);
+  if (!run || !id) return { runId: run?.id ?? null };
   const row = await handoffRunRequest(ctx, run, id);
   if (!row?.handoff || !row.decision || row.decision === "denied")
     conflict("This hand-over no longer accepts run updates.");
-  await appendHandoffRunText(ctx, row, text, { stand });
+  await appendHandoffRunText(ctx, row, text, { stand, runId: run.id });
   // Keep the private thread event separate from the task's public status event.
   await ctx.audit.flush("Recorded a hand-over work update.");
   const language = await resolvedWorkspaceLanguage(ctx.db);
   return {
     runId: run.id,
     language,
+    recordedPrivately: {
+      requestId: id,
+      message: "Text recorded privately on the hand-over request.",
+    },
     status: t(
       language,
       blocked
@@ -2710,7 +2716,8 @@ async function appendHandoffRunText(
   {
     wakeAsker = false,
     stand,
-  }: { wakeAsker?: boolean; stand?: StandNotes } = {},
+    runId,
+  }: { wakeAsker?: boolean; stand?: StandNotes; runId?: string } = {},
 ) {
   const handoff = found(row.handoff ?? undefined, "Hand-over");
   const text = requestText(value);
@@ -2725,7 +2732,10 @@ async function appendHandoffRunText(
           at: ctx.now.toISOString(),
           text,
           ...(stand ? { stand } : {}),
-          side: "receiver",
+          ...(runId ? { runId } : {}),
+          ...(ctx.actor.kind === "human"
+            ? { side: "owner", person: true }
+            : { side: "receiver" }),
         },
       ],
     },
@@ -3289,6 +3299,7 @@ async function createHumanPrompt(
     taskId: string | null;
     deadline: string;
     kind: HumanPrompt;
+    handoffRequestId?: string;
   },
 ) {
   const owner = await requestOwner(ctx);
@@ -3302,6 +3313,7 @@ async function createHumanPrompt(
     deadline: deadlineFor(ctx, input.deadline),
     question: {
       question: requestText(input.title),
+      handoffRequestId: input.handoffRequestId,
       generatedCopy: { activity: input.activity, fallback: input.fallback },
       activity: requestText(t("en", `serverInbox.${input.activity}`)),
       blocker: requestText(input.where),
@@ -3458,6 +3470,7 @@ const clarify = defineOp({
       .limit(1);
     if (existing)
       conflict("A clarification card is already open for this task.");
+    const handoff = await taskHandoffRun(ctx, linked.id);
     return createHumanPrompt(ctx, {
       title: linked.title,
       activity: "clarifyActivity",
@@ -3466,6 +3479,7 @@ const clarify = defineOp({
       taskId: linked.id,
       deadline: input.deadline,
       kind: { clarify: q },
+      handoffRequestId: handoff.id,
     });
   },
 });

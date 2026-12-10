@@ -68,15 +68,15 @@ export const taskStand = defineOp({
       forbidden(
         "Agents may update Stand for tasks assigned to them or their owner.",
       );
-    for (const note of Object.values(notes)) requestText(note);
-    const { runId, status, language } = await recordTaskRunText(
-      ctx,
-      task.id,
-      Object.entries(notes)
-        .map(([field, text]) => `${field}: ${text}`)
-        .join("\n"),
-      { stand: notes },
-    );
+    const { runId, status, language, recordedPrivately } =
+      await recordTaskRunText(
+        ctx,
+        task.id,
+        Object.entries(notes)
+          .map(([field, text]) => `${field}: ${text}`)
+          .join("\n"),
+        { stand: notes },
+      );
     if (status && runId && language) {
       notes = {
         goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
@@ -86,7 +86,8 @@ export const taskStand = defineOp({
         open: t(language, "serverErrors.runHandoffStandOpen"),
       };
     }
-    return writeTaskStand(ctx, task, notes, runId, forOwnerId);
+    const written = await writeTaskStand(ctx, task, notes, runId, forOwnerId);
+    return { ...written, ...(recordedPrivately && { recordedPrivately }) };
   },
 });
 

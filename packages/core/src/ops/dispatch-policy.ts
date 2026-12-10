@@ -370,13 +370,12 @@ export async function instructionsForDispatch(
       where: workRequestFor(task.id),
     });
     if (row?.handoff) {
-      const current = task.stand;
-      const notes =
-        current &&
-        row.handoff.thread?.findLast(
-          (turn) =>
-            turn.stand && turn.actorId === current.by && turn.at === current.at,
-        )?.stand;
+      const replacedRunId = task.previousRun?.id;
+      const previousTurn = replacedRunId
+        ? row.handoff.thread?.findLast(
+            (turn) => turn.runId === replacedRunId && turn.stand,
+          )
+        : undefined;
       return {
         scope: assignment.scope,
         instructions: {
@@ -394,7 +393,16 @@ export async function instructionsForDispatch(
           answer: null,
           comments: [] as string[],
           edited: undefined as EditedText[] | undefined,
-          stand: current ? { ...current, ...notes } : undefined,
+          stand: task.stand ?? undefined,
+          previousStand:
+            previousTurn?.stand && replacedRunId
+              ? {
+                  ...previousTurn.stand,
+                  by: previousTurn.actorId,
+                  at: previousTurn.at,
+                  runId: replacedRunId,
+                }
+              : undefined,
           clarifications: task.clarifications ?? undefined,
         },
       };

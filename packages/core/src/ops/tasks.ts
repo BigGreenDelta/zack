@@ -1385,31 +1385,6 @@ const update = defineOp({
     // An emptied body is null, never an empty string that reads as text.
     if (body != null && !body.trim()) body = null;
     if (body === task.body) body = undefined;
-    const prose = [
-      title === undefined ? undefined : `Title: ${title}`,
-      body === undefined ? undefined : `Description: ${body ?? "(clear)"}`,
-      options === undefined
-        ? undefined
-        : `Options: ${options?.join("\n") || "(clear)"}`,
-      fields.tags === undefined
-        ? undefined
-        : `Tags: ${fields.tags.join(", ") || "(clear)"}`,
-    ].filter((line) => line !== undefined);
-    if (prose.length) {
-      const { status } = await recordTaskRunText(
-        ctx,
-        task.id,
-        prose.join("\n"),
-      );
-      if (status) {
-        title = undefined;
-        body = undefined;
-        options = undefined;
-        delete fields.tags;
-        delete fields.multiple;
-        await addComment(ctx, task, { body: status });
-      }
-    }
     const change: Partial<typeof s.task.$inferInsert> = { ...fields };
     let suggestedSide: NonNullable<Task["side"]> | undefined;
     if (project !== undefined || side !== undefined) {
@@ -1446,6 +1421,49 @@ const update = defineOp({
       const updatedSide = suggestedSide ? baseSide : nextSide;
       if (updatedSide !== task.side) change.side = updatedSide;
     }
+    if (idea !== undefined || experiment !== undefined) {
+      const resolved = await resolveTaskIdeaLinks(
+        ctx,
+        { ideaId: task.ideaId, experimentId: task.experimentId },
+        { idea, experiment },
+      );
+      if (resolved.ideaId !== task.ideaId) change.ideaId = resolved.ideaId;
+      if (resolved.experimentId !== task.experimentId)
+        change.experimentId = resolved.experimentId;
+    }
+    if (fields.weight === "hard" && task.assigneeId) {
+      const [person] = await ctx.db
+        .select()
+        .from(s.actor)
+        .where(eq(s.actor.id, task.assigneeId));
+      checkAssignee("hard", person);
+    }
+    if (fields.multiple !== undefined && options === undefined)
+      validation("Send the options together with their selection mode.");
+    if (options === null && fields.multiple)
+      validation("Multiple choice requires options.");
+    const prose = [
+      title === undefined ? undefined : `Title: ${title}`,
+      body === undefined ? undefined : `Description: ${body ?? "(clear)"}`,
+      options === undefined
+        ? undefined
+        : `Options: ${options?.join("\n") || "(clear)"}`,
+      fields.tags === undefined
+        ? undefined
+        : `Tags: ${fields.tags.join(", ") || "(clear)"}`,
+    ].filter((line) => line !== undefined);
+    const { status: privateStatus, recordedPrivately } = prose.length
+      ? await recordTaskRunText(ctx, task.id, prose.join("\n"))
+      : {};
+    if (privateStatus) {
+      title = undefined;
+      body = undefined;
+      options = undefined;
+      delete change.tags;
+      delete change.multiple;
+      await addComment(ctx, task, { body: privateStatus });
+    }
+    const receipt = recordedPrivately ? { recordedPrivately } : {};
     const patch = {
       ...(title === undefined ? {} : { title }),
       ...(body === undefined ? {} : { body }),
@@ -1479,28 +1497,7 @@ const update = defineOp({
     } else {
       Object.assign(change, patch);
     }
-    if (idea !== undefined || experiment !== undefined) {
-      const resolved = await resolveTaskIdeaLinks(
-        ctx,
-        { ideaId: task.ideaId, experimentId: task.experimentId },
-        { idea, experiment },
-      );
-      if (resolved.ideaId !== task.ideaId) change.ideaId = resolved.ideaId;
-      if (resolved.experimentId !== task.experimentId)
-        change.experimentId = resolved.experimentId;
-    }
-    if (fields.weight === "hard" && task.assigneeId) {
-      const [person] = await ctx.db
-        .select()
-        .from(s.actor)
-        .where(eq(s.actor.id, task.assigneeId));
-      checkAssignee("hard", person);
-    }
-    if (fields.multiple !== undefined && options === undefined)
-      validation("Send the options together with their selection mode.");
     if (options !== undefined) {
-      if (!options && fields.multiple)
-        validation("Multiple choice requires options.");
       change.multiple = options ? (fields.multiple ?? task.multiple) : false;
       change.selections = null;
       change.options = options;
@@ -1515,7 +1512,7 @@ const update = defineOp({
     ) {
       change.expiresAt = expiry(ctx, fields.dueOn);
     }
-    if (!Object.keys(change).length) return { ...task, suggestion };
+    if (!Object.keys(change).length) return { ...task, suggestion, ...receipt };
     const result = await ctx.audit.update("task", task, {
       ...change,
       updatedAt: stamp(ctx),
@@ -1527,7 +1524,7 @@ const update = defineOp({
       if (options && !["draft", "done", "trash"].includes(task.status))
         await notify(ctx, result, "answer", result.assigneeId);
     }
-    return { ...result, suggestion };
+    return { ...result, suggestion, ...receipt };
   },
 });
 const setStatus = defineOp({
@@ -1572,13 +1569,19 @@ const setStatus = defineOp({
         (task.status === "doing" && ["todo", "backlog"].includes(status)))
     )
       requireStand(ctx, task);
-    const privateNote =
-      note && (await recordTaskRunText(ctx, task.id, note)).status;
+    const routed = note
+      ? await recordTaskRunText(ctx, task.id, note)
+      : undefined;
     const result = await transition(ctx, task, status);
-    if (note) await addComment(ctx, result, { body: privateNote || note });
-    if (note && !privateNote && result.playbookDocId)
+    if (note) await addComment(ctx, result, { body: routed?.status ?? note });
+    if (note && !routed?.status && result.playbookDocId)
       await recordPlaybookLearning(ctx, result, note);
-    return result;
+    return {
+      ...result,
+      ...(routed?.recordedPrivately && {
+        recordedPrivately: routed.recordedPrivately,
+      }),
+    };
   },
 });
 const claim = defineOp({
@@ -1743,11 +1746,12 @@ const decline = defineOp({
     const note = reason || undefined;
     checkText(ctx, "declineReason", note);
     const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-    const privateNote =
-      note && (await recordTaskRunText(ctx, task.id, note)).status;
+    const routed = note
+      ? await recordTaskRunText(ctx, task.id, note)
+      : undefined;
     const comment = note
       ? t(wsLanguage, "serverErrors.taskDeclinedNote", {
-          note: privateNote || note,
+          note: routed?.status ?? note,
         })
       : t(wsLanguage, "serverErrors.taskDeclined");
     checkText(ctx, "comment", comment);
@@ -1767,7 +1771,12 @@ const decline = defineOp({
     await transferExpiryCards(ctx, changed);
     const receipt = await addComment(ctx, changed, { body: comment });
     await notify(ctx, changed, "declined", assigneeId, receipt.id);
-    return changed;
+    return {
+      ...changed,
+      ...(routed?.recordedPrivately && {
+        recordedPrivately: routed.recordedPrivately,
+      }),
+    };
   },
 });
 const block = defineOp({
@@ -1784,9 +1793,14 @@ const block = defineOp({
     checkText(ctx, "comment", text);
     // Your own task waits while blocked: the next one starts from its Stand.
     if (task.assigneeId === ctx.actor.id) requireStand(ctx, task);
-    const { status } = await recordTaskRunText(ctx, task.id, text, {
-      blocked: true,
-    });
+    const { status, recordedPrivately } = await recordTaskRunText(
+      ctx,
+      task.id,
+      text,
+      {
+        blocked: true,
+      },
+    );
     const blocker = status ?? text;
     const changed = await ctx.audit.update("task", task, {
       blocker,
@@ -1826,7 +1840,11 @@ const block = defineOp({
         mentions.notified.push(owner.handle);
       }
     }
-    return { ...changed, mentions };
+    return {
+      ...changed,
+      mentions,
+      ...(recordedPrivately && { recordedPrivately }),
+    };
   },
 });
 const unblock = defineOp({

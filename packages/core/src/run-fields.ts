@@ -66,7 +66,7 @@ function indexLinks(links: { key: string; id: string }[]) {
 
 /** Resolve a page of runs against both the current work tasks and their assignments. */
 export async function runHandoffs(
-  ctx: Pick<OpContext, "db" | "actor" | "now" | "connectionId">,
+  ctx: OpContext,
   runs: readonly RunAssignment[],
 ) {
   const taskIds = [...new Set(runs.map((run) => run.taskId))];

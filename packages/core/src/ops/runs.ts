@@ -173,20 +173,12 @@ async function loseChangedRun(
   ctx: RunContext,
   task: Task,
   run: Run,
-  handoffId: string | undefined,
   deferred = false,
 ) {
   const language = await runLanguage(ctx, run);
   const message = t(language, "serverErrors.runScopeChanged");
   if (!deferred)
-    await recordUncertainty(
-      ctx,
-      task,
-      run,
-      handoffId
-        ? handoffBlocker(language, handoffId)
-        : uncertaintyFor(language),
-    );
+    await recordUncertainty(ctx, task, run, uncertaintyFor(language));
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
@@ -254,7 +246,7 @@ async function expireRun(
     return;
   }
   if (await scopeChanged(ctx, task, run)) {
-    await loseChangedRun(ctx, task, run, handoffId);
+    await loseChangedRun(ctx, task, run);
     await ctx.audit.flush(t(language, "serverErrors.auditRunScopeChanged"));
     return;
   }
@@ -922,7 +914,7 @@ const finish = defineRunOp({
     }
     if (suspendedT3(run) && (cancelled || changed))
       return requestRunCancellation(ctx, run);
-    if (changed) return loseChangedRun(ctx, task, run, handoffId, deferred);
+    if (changed) return loseChangedRun(ctx, task, run, deferred);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
     if (
@@ -1238,10 +1230,7 @@ const continueRun = defineRunOp({
     const task = await taskForRun(ctx, run);
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       return {
-        ...withLeaseTime(
-          ctx,
-          await loseChangedRun(ctx, task, run, await runHandoffId(ctx, run)),
-        ),
+        ...withLeaseTime(ctx, await loseChangedRun(ctx, task, run)),
         answer: null,
       };
     // A queued signal's answer is checked again now (rule E): if its subject

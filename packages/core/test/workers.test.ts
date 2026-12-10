@@ -1295,6 +1295,14 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
     id: card.id,
     reply: `@${other.handle}`,
   });
+  await callOp(tick(owner, 48), "task.stand", {
+    id: child,
+    goal: "Prüfung abschließen",
+    done: "Lauf neu zugewiesen",
+    next: "Zusätzlichen Beleg prüfen",
+    where: "Aufgabenverlauf",
+    open: "Zweiter Beleg",
+  });
   const resumed = await callOp(tick(other, 49), "run.start", {
     ...start,
     workerId: next.workerId,
@@ -1303,7 +1311,8 @@ it("dispatches a released cross-owner handoff, recovers it to an authorized repl
   });
   expect(resumed.instructions).toMatchObject({
     previousRun: { id: run.id },
-    stand: { next: "Fertig prüfen" },
+    stand: { next: "Zusätzlichen Beleg prüfen", by: owner.id },
+    previousStand: { next: "Fertig prüfen", runId: run.id },
     handoff: { fromAgentId: sender.id, need: input.need },
   });
   const turn = {
