@@ -146,13 +146,16 @@ export function DocTree({
   );
 
   // Opening a page shows where it is: its parents and its own children
-  // unfold. Only when the page changes; folding it afterwards is the reader's call.
+  // unfold. Once per opened page; folding any of them afterwards is the
+  // reader's call, like in Notion, even while a subpage is open.
+  const unfolded = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs per opened page
   useEffect(() => {
     if (!current) return;
     setFocused(current);
     const doc = docs.find((d) => d.slug === current);
-    if (!doc) return;
+    if (!doc || unfolded.current === current) return;
+    unfolded.current = current;
     const ids = [...ancestors(docs, doc).map((d) => d.id), doc.id];
     if (ids.some((id) => collapsed.has(id)))
       setCollapsed(new Set([...collapsed].filter((id) => !ids.includes(id))));

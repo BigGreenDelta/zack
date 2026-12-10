@@ -613,8 +613,8 @@ fn hits(state: &State) -> El {
 
 fn rows(state: &State) -> El {
     let sections = state.wiki.sections(state.model.data.as_ref());
-    let collapsed = state.wiki.shown_collapsed();
-    let visible = model::visible_rows(&sections, &collapsed);
+    let collapsed = &state.wiki.collapsed;
+    let visible = model::visible_rows(&sections, collapsed);
     let current = state.wiki.current();
     let focused = state.wiki.focused.as_deref().or(current).or(visible.first().map(|r| r.node.doc.slug.as_str()));
     let mut list = col()
@@ -707,7 +707,7 @@ fn rows(state: &State) -> El {
             .gap(1.0)
             .child(head);
         for row_ in visible.iter().filter(|r| r.section == index) {
-            block = block.child(tree_row(state, row_, current, focused, &collapsed));
+            block = block.child(tree_row(state, row_, current, focused, collapsed));
         }
         list = list.child(block);
     }
