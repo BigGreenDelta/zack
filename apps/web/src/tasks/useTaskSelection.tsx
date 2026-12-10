@@ -234,17 +234,14 @@ export function useTaskSelection(
     };
   };
   const batchKeys = { enabled: keyboard && !!selected.length };
-  const command = (
-    id: NonNullable<Exclude<MenuEntry, "separator">["shortcut"]>,
-  ) => [id, bind(id), batchKeys] as const;
-  useShortcut(...command("task.done"));
-  useShortcut(...command("task.start"));
-  useShortcut(...command("task.today"));
-  useShortcut(...command("task.backlog"));
-  useShortcut(...command("task.plan"));
-  useShortcut(...command("task.assign"));
-  useShortcut(...command("task.project"));
-  useShortcut(...command("task.drop"));
+  useShortcut("task.done", bind("task.done"), batchKeys);
+  useShortcut("task.start", bind("task.start"), batchKeys);
+  useShortcut("task.today", bind("task.today"), batchKeys);
+  useShortcut("task.backlog", bind("task.backlog"), batchKeys);
+  useShortcut("task.plan", bind("task.plan"), batchKeys);
+  useShortcut("task.assign", bind("task.assign"), batchKeys);
+  useShortcut("task.project", bind("task.project"), batchKeys);
+  useShortcut("task.drop", bind("task.drop"), batchKeys);
   useShortcut(
     "list.deleteSelection",
     () => {
