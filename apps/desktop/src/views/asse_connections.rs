@@ -1,5 +1,6 @@
 //! How portfolio entries are connected (`asset.map` edges, `link.add`, `link.remove`), as the
 //! web's asse/Connections.tsx: the list in an entry's detail and the dialog that adds one.
+use crate::i18n::messages;
 use super::asse::*;
 use super::*;
 use crate::api::asse::{AsseEdit, MapNode, PortfolioLink};
@@ -12,15 +13,15 @@ impl State {
         };
         let label_text = form.label.text.trim().to_string();
         if form.from.is_empty() || form.to.is_empty() {
-            form.error = Some("Wähl Ausgang und Ziel für die Verbindung.".into());
+            form.error = Some(messages::desktop_asse_endpoints_required().into());
             return;
         }
         if form.from == form.to {
-            form.error = Some("Wähl zwei verschiedene Einträge.".into());
+            form.error = Some(messages::desktop_asse_different_endpoints().into());
             return;
         }
         if label_text.is_empty() {
-            form.error = Some("Beschreib kurz, wie beide zusammenhängen.".into());
+            form.error = Some(messages::desktop_asse_reason_prompt().into());
             return;
         }
         form.error = None;
@@ -100,7 +101,7 @@ pub fn connection_list(
             .child(
                 round(
                     &format!("asse-conn-remove-{}", edge.id),
-                    "Verbindung entfernen",
+                    messages::desktop_asse_remove_connection(),
                     &icons::TRASH,
                     move |s, tx| {
                         s.submit_asse(
@@ -119,7 +120,7 @@ pub fn connection_list(
 
 fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
     let Some(node) = node else {
-        return label("Archivierter Eintrag", META, text_3());
+        return label(messages::desktop_asse_archived_record(), META, text_3());
     };
     if node.kind == "idea" {
         return label(&node.title, STRONG, text_1()).wrap();
@@ -156,9 +157,9 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
     };
     let map = state.asse.map.as_ref();
     let from_label = node_title(map, (!form.from.is_empty()).then_some(form.from.as_str()))
-        .unwrap_or_else(|| "Ausgang wählen".into());
+        .unwrap_or_else(|| messages::desktop_asse_choose_source().into());
     let to_label = node_title(map, (!form.to.is_empty()).then_some(form.to.as_str()))
-        .unwrap_or_else(|| "Ziel wählen".into());
+        .unwrap_or_else(|| messages::desktop_asse_choose_target().into());
 
     let mut body = col().w_full().gap(12.0);
     if !form.fixed_from {
@@ -166,10 +167,10 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Von", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_from(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-connect-from",
-                    "Von",
+                    messages::desktop_asse_from(),
                     &from_label,
                     AssePick::ConnectFrom,
                 )),
@@ -180,10 +181,10 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Mit", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_with(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-connect-to",
-                    "Mit",
+                    messages::desktop_asse_with(),
                     &to_label,
                     AssePick::ConnectTo,
                 )),
@@ -192,13 +193,13 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Verbindung", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_connection(), META_STRONG, text_2()))
                 .child(
                     input(
                         &form.label,
                         "asse-connect-label",
-                        "Verbindung",
-                        "z. B. öffnet die Tür zu",
+                        messages::desktop_asse_connection(),
+                        messages::desktop_asse_note_example(),
                     )
                     .max_len(crate::text_limits::LINK_LABEL)
                     .on_edit(|s: &mut State| &mut s.asse.connect.as_mut().unwrap().label)
@@ -209,12 +210,12 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(label("Notiz", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_note(), META_STRONG, text_2()))
                 .child(
                     super::asse_detail::long_text(
                         &form.note,
                         "asse-connect-note",
-                        "Optional",
+                        messages::desktop_asse_optional(),
                         70.0,
                         crate::text_limits::LINK_NOTE,
                     )
@@ -236,7 +237,7 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             col()
                 .key("asse-connect-dialog")
                 .role("dialog")
-                .label("Verbinden mit …")
+                .label(messages::desktop_asse_connect_to())
                 .w(460.0)
                 .padding(20.0)
                 .gap(14.0)
@@ -251,8 +252,8 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
             row()
                 .w_full()
                 .center_y()
-                .child(label("Verbinden mit …", PANEL, text_1()).grow(1.0))
-                .child(round("asse-connect-close", "Schließen", &icons::CLOSE, |s, tx| {
+                .child(label(messages::desktop_asse_connect_to(), PANEL, text_1()).grow(1.0))
+                .child(round("asse-connect-close", messages::common_close(), &icons::CLOSE, |s, tx| {
                     s.asse.connect = None;
                     tx.blur();
                 })),
@@ -263,12 +264,12 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
                 .w_full()
                 .justify_end()
                 .gap(8.0)
-                .child(ghost("asse-connect-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("asse-connect-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
                     s.asse.connect = None;
                     tx.blur();
                 }))
                 .child(
-                    primary(state, "asse-connect-submit", "Verbinden", 116.0, State::submit_connect)
+                    primary(state, "asse-connect-submit", messages::desktop_asse_connect(), 116.0, State::submit_connect)
                         .disabled(!can_submit),
                 ),
         ),

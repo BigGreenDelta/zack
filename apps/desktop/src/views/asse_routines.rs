@@ -1,9 +1,10 @@
+use crate::i18n::messages;
 use super::asse::*;
 use super::*;
 use crate::api::{
     Status,
     asse::{
-        AsseEdit, AssePage, Routine, RoutineRun, WEEKDAYS, format_day, format_schedule,
+        AsseEdit, AssePage, Routine, RoutineRun, format_day, format_schedule,
         routine_weight_label, skip_label,
     },
 };
@@ -105,29 +106,29 @@ impl State {
             .map(|(idx, _)| (idx + 1) as u8)
             .collect();
         if chosen.is_empty() {
-            form.error = Some("Wähl mindestens einen Wochentag.".into());
+            form.error = Some(messages::desktop_asse_weekday_required().into());
             return;
         }
         let title = form.title.text.trim().to_string();
         if title.is_empty() {
-            form.error = Some("Bitte gib einen Aufgabentitel ein.".into());
+            form.error = Some(messages::desktop_asse_task_title_required().into());
             return;
         }
         if form.project.is_empty() {
-            form.error = Some("Bitte wähl ein Projekt.".into());
+            form.error = Some(messages::desktop_asse_project_required().into());
             return;
         }
         let time = form.time.text.trim().to_string();
         if !valid_hhmm(&time) {
-            form.error = Some("Uhrzeit bitte als HH:MM eingeben (z. B. 09:00).".into());
+            form.error = Some(messages::desktop_asse_clock_required().into());
             return;
         }
         let Ok(weeks) = form.every_weeks.text.trim().parse::<u8>() else {
-            form.error = Some("Abstand in Wochen muss zwischen 1 und 52 liegen.".into());
+            form.error = Some(messages::desktop_asse_week_interval_range().into());
             return;
         };
         if !(1..=52).contains(&weeks) {
-            form.error = Some("Abstand in Wochen muss zwischen 1 und 52 liegen.".into());
+            form.error = Some(messages::desktop_asse_week_interval_range().into());
             return;
         }
         let asset_id = form
@@ -188,12 +189,12 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
         if asset_id.is_some() {
             ghost(
                 "asse-routine-new",
-                "Neue Routine",
+                messages::desktop_asse_new_routine(),
                 Some(&icons::PLUS),
                 move |s, tx| s.open_routine_form(None, target_asset.clone(), tx),
             )
         } else {
-            primary(state, "asse-routine-new", "Neue Routine", 148.0, |s, tx| {
+            primary(state, "asse-routine-new", messages::desktop_asse_new_routine(), 148.0, |s, tx| {
                 s.open_routine_form(None, None, tx);
             })
         }
@@ -207,7 +208,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
         })
         .w_full()
         .gap(12.0)
-        .child(heading("Routinen", new_btn));
+        .child(heading(messages::desktop_asse_routines(), new_btn));
 
     if editing_id == Some("new") {
         if let Some(form) = &state.asse.routine_form {
@@ -227,26 +228,26 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             return root
                 .child(
                     label(
-                        "Die Routinen konnten nicht geladen werden. Lade die Seite neu.",
+                        messages::desktop_asse_routines_failed(),
                         BODY,
                         glut(),
                     )
                     .role("alert")
                     .wrap(),
                 )
-                .child(row().child(ghost("asse-routines-retry", "Erneut versuchen", None, move |s, _| {
+                .child(row().child(ghost("asse-routines-retry", messages::desktop_asse_retry(), None, move |s, _| {
                     s.load(crate::api::Page::Asse(AssePage::Routines(scoped.clone())));
                 })));
         }
         None => {
-            return root.child(label("Routinen werden geladen …", BODY, text_2()).role("status"));
+            return root.child(label(messages::desktop_asse_routines_loading(), BODY, text_2()).role("status"));
         }
     };
 
     if routines.is_empty() && editing_id.is_none() {
         return root.child(empty_tile(
             "asse-routines-empty",
-            "Plane hier eine Aufgabe, die regelmäßig wiederkommen soll.",
+            messages::desktop_asse_routine_create_hint(),
             None,
         ));
     }
@@ -275,7 +276,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             .child(
                 ghost(
                     &format!("asse-routine-run-{}", routine.id),
-                    "Jetzt ausführen",
+                    messages::desktop_asse_run_now(),
                     Some(&icons::PLAY),
                     move |s, tx| {
                         s.submit_asse(
@@ -290,7 +291,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             .child(
                 ghost(
                     &format!("asse-routine-toggle-{}", routine.id),
-                    if paused { "Fortsetzen" } else { "Pausieren" },
+                    if paused { messages::desktop_asse_resume() } else { messages::desktop_asse_pause() },
                     None,
                     move |s, tx| {
                         let edit = if paused {
@@ -305,7 +306,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             )
             .child(ghost(
                 &format!("asse-routine-edit-{}", routine.id),
-                "Bearbeiten",
+                messages::desktop_asse_edit(),
                 None,
                 move |s, tx| s.open_routine_form(Some(&edit_copy), edit_scope.clone(), tx),
             ));
@@ -313,7 +314,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             actions = actions.child(super::projects::selected_button(
                 ghost(
                     &format!("asse-routine-runs-{}", routine.id),
-                    "Alle Läufe",
+                    messages::desktop_asse_all_runs(),
                     None,
                     move |s, _| {
                         if s.asse.expanded_runs.remove(&rid_hist) {
@@ -334,12 +335,12 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
             let hist_view = match state.asse.routine_runs.get(&routine.id) {
                 Some(Ok(runs)) => run_list(runs),
                 Some(Err(_)) => label(
-                    "Die Läufe konnten nicht geladen werden. Lade die Seite neu.",
+                    messages::desktop_asse_runs_failed(),
                     META,
                     glut(),
                 )
                 .wrap(),
-                None => label("Läufe werden geladen …", META, text_2()).role("status"),
+                None => label(messages::desktop_asse_runs_loading(), META, text_2()).role("status"),
             };
             footer = footer.child(hist_view);
         }
@@ -369,7 +370,7 @@ pub fn section_view(state: &State, asset_id: Option<&str>, wide: bool) -> El {
 pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
     let is_agent = routine.assignee_kind == "agent";
     let badge = if routine.paused_at.is_some() {
-        Some(chip(label("Pausiert", META, text_2())))
+        Some(chip(label(messages::desktop_asse_paused(), META, text_2())))
     } else if is_agent {
         Some(agent_mark(&format!("@{}", routine.assignee)))
     } else {
@@ -408,7 +409,7 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
     );
 
     if routine.agent_written {
-        card = card.child(label("Erstellt Entwürfe zur Freigabe.", META, text_2()).wrap());
+        card = card.child(label(messages::desktop_asse_drafts_hint(), META, text_2()).wrap());
     }
     if !is_agent && !compact {
         card = card.child(
@@ -427,16 +428,16 @@ pub fn routine_card(routine: &Routine, compact: bool, extra: Option<El>) -> El {
             .gap(10.0)
             .flex_wrap()
             .child(label(
-                format!("{} von {} erledigt", routine.completed, routine.total),
+                messages::desktop_asse_completed_routines(routine.completed, routine.total),
                 META_STRONG,
                 text_1(),
             ));
         if let Some(since) = &routine.since {
-            line = line.child(label(format!("Seit {}", format_day(since)), META, text_3()));
+            line = line.child(label(messages::desktop_asse_since_routine(format_day(since)), META, text_3()));
         }
         line
     } else {
-        row().child(label("Wartet auf den ersten Lauf", META, text_3()))
+        row().child(label(messages::desktop_asse_first_run_pending(), META, text_3()))
     };
     card = card.child(stats);
 
@@ -518,12 +519,12 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
     let project_name = data
         .and_then(|d| d.projects.iter().find(|p| p.slug == form.project))
         .map(|p| p.name.as_str())
-        .unwrap_or("Projekt wählen");
+        .unwrap_or(messages::desktop_asse_choose_project());
     let assignee_name = data
         .and_then(|d| d.actors.iter().find(|a| a.handle == form.assignee))
         .map(|a| {
             if a.agent() {
-                format!("{} · Agent", a.name)
+                messages::desktop_asse_agent_name(&a.name)
             } else {
                 a.name.clone()
             }
@@ -553,7 +554,7 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                         })
                 })
         })
-        .unwrap_or("Ohne Hebel");
+        .unwrap_or(messages::desktop_asse_no_lever());
 
     let mut card = tile(
         col()
@@ -567,13 +568,13 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
         col()
             .w_full()
             .gap(4.0)
-            .child(label("Aufgabentitel", META_STRONG, text_2()))
+            .child(label(messages::desktop_asse_task_title(), META_STRONG, text_2()))
             .child(
                 input(
                     &form.title,
                     "asse-routine-title",
-                    "Aufgabentitel",
-                    "Was soll regelmäßig passieren?",
+                    messages::desktop_asse_task_title(),
+                    messages::desktop_asse_routine_prompt(),
                 )
                 .on_edit(|s: &mut State| &mut s.asse.routine_form.as_mut().unwrap().title),
             ),
@@ -582,12 +583,12 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
         col()
             .w_full()
             .gap(4.0)
-            .child(label("Beschreibung", META_STRONG, text_2()))
+            .child(label(messages::errors_field_timeline_body(), META_STRONG, text_2()))
             .child(
                 super::compose_fields::multiline(
                     &form.body,
                     "asse-routine-body",
-                    "Was gehört dazu?",
+                    messages::desktop_asse_routine_description(),
                     76.0,
                 )
                 .on_edit(|s: &mut State| &mut s.asse.routine_form.as_mut().unwrap().body),
@@ -603,10 +604,10 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     .w(0.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(label("Projekt", META_STRONG, text_2()))
+                    .child(label(messages::labels_field_project(), META_STRONG, text_2()))
                     .child(select_field(
                         "asse-routine-project",
-                        "Projekt",
+                        messages::labels_field_project(),
                         project_name,
                         AssePick::RoutineProject,
                     )),
@@ -617,10 +618,10 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     .w(0.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(label("Zuständig", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_assignee(), META_STRONG, text_2()))
                     .child(select_field(
                         "asse-routine-assignee",
-                        "Zuständig",
+                        messages::desktop_asse_assignee(),
                         &assignee_name,
                         AssePick::RoutineAssignee,
                     )),
@@ -636,10 +637,10 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                 .w(0.0)
                 .min_w(0.0)
                 .gap(4.0)
-                .child(label("Gewicht", META_STRONG, text_2()))
+                .child(label(messages::labels_field_weight(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-routine-weight",
-                    "Gewicht",
+                    messages::labels_field_weight(),
                     routine_weight_label(&form.weight),
                     AssePick::RoutineWeight,
                 )),
@@ -651,10 +652,10 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                 .w(0.0)
                 .min_w(0.0)
                 .gap(4.0)
-                .child(label("Hebel", META_STRONG, text_2()))
+                .child(label(messages::desktop_asse_lever(), META_STRONG, text_2()))
                 .child(select_field(
                     "asse-routine-lever",
-                    "Hebel",
+                    messages::desktop_asse_lever(),
                     lever_name,
                     AssePick::RoutineLever,
                 )),
@@ -670,9 +671,9 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     .w(0.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(label("Uhrzeit (Berlin)", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_berlin_time(), META_STRONG, text_2()))
                     .child(
-                        input(&form.time, "asse-routine-time", "Uhrzeit (Berlin)", "09:00")
+                        input(&form.time, "asse-routine-time", messages::desktop_asse_berlin_time(), "09:00")
                             .max_len(5)
                             .on_edit(|s: &mut State| &mut s.asse.routine_form.as_mut().unwrap().time),
                     ),
@@ -683,12 +684,12 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                     .w(0.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(label("Abstand in Wochen", META_STRONG, text_2()))
+                    .child(label(messages::desktop_asse_week_interval(), META_STRONG, text_2()))
                     .child(
                         input(
                             &form.every_weeks,
                             "asse-routine-weeks",
-                            "Abstand in Wochen",
+                            messages::desktop_asse_week_interval(),
                             "1",
                         )
                         .max_len(2)
@@ -700,7 +701,8 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
     );
 
     let mut days = row().w_full().gap(5.0).flex_wrap();
-    for (idx, day_name) in WEEKDAYS.iter().enumerate() {
+    for idx in 0..7 {
+        let day_name = crate::i18n::short_weekday(idx);
         let active = form.weekdays[idx];
         days = days.child(super::projects::selected_button(
             ghost(
@@ -720,7 +722,7 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
         col()
             .w_full()
             .gap(5.0)
-            .child(label("Wochentage", META_STRONG, text_2()))
+            .child(label(messages::desktop_asse_weekdays(), META_STRONG, text_2()))
             .child(days),
     );
 
@@ -734,7 +736,7 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
             row()
                 .key("asse-routine-remove")
                 .role("button")
-                .label("Entfernen")
+                .label(messages::desktop_asse_remove())
                 .focusable(true)
                 .press_on_return()
                 .h(36.0)
@@ -753,17 +755,17 @@ fn routine_form_view(state: &State, form: &RoutineForm) -> El {
                         tx,
                     );
                 })
-                .child(label("Entfernen", META_STRONG, glut())),
+                .child(label(messages::desktop_asse_remove(), META_STRONG, glut())),
         );
     }
     actions = actions
         .child(el().grow(1.0))
-        .child(ghost("asse-routine-cancel", "Abbrechen", None, |s, tx| {
+        .child(ghost("asse-routine-cancel", messages::desktop_asse_cancel(), None, |s, tx| {
             s.asse.routine_form = None;
             tx.blur();
         }))
         .child(
-            primary(state, "asse-routine-save", "Speichern", 112.0, State::save_routine_form)
+            primary(state, "asse-routine-save", messages::settings_save(), 112.0, State::save_routine_form)
                 .disabled(state.pending.is_some()),
         );
     card.child(actions)

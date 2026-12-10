@@ -83,7 +83,12 @@ pub fn set_lang(lang: Lang) {
 /// (else English). Called on every account change, so a language never
 /// outlives the person it belonged to.
 pub fn apply_server(own: Option<&str>, workspace: Option<&str>) {
-    set_lang(decide(own, workspace, fallback()));
+    set_lang(server_language(own, workspace));
+}
+
+pub fn server_language(own: Option<&str>, workspace: Option<&str>) -> Lang {
+    let current = lang();
+    if FORCED.load(Ordering::Relaxed) == 0 { decide(own, workspace, fallback()) } else { current }
 }
 
 /// Nobody is signed in: the system's language, else English.
@@ -180,6 +185,64 @@ pub fn int(lang: Lang, value: i64) -> String {
         out.insert(0, '-');
     }
     out
+}
+
+pub fn short_month(month: u32) -> &'static str {
+    match month {
+        1 => messages::desktop_dates_jan_short(),
+        2 => messages::desktop_dates_feb_short(),
+        3 => messages::desktop_dates_mar_short(),
+        4 => messages::desktop_dates_apr_short(),
+        5 => messages::desktop_dates_may_short(),
+        6 => messages::desktop_dates_jun_short(),
+        7 => messages::desktop_dates_jul_short(),
+        8 => messages::desktop_dates_aug_short(),
+        9 => messages::desktop_dates_sep_short(),
+        10 => messages::desktop_dates_oct_short(),
+        11 => messages::desktop_dates_nov_short(),
+        _ => messages::desktop_dates_dec_short(),
+    }
+}
+
+pub fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => messages::desktop_dates_january(),
+        2 => messages::desktop_dates_february(),
+        3 => messages::desktop_dates_march(),
+        4 => messages::desktop_dates_april(),
+        5 => messages::desktop_dates_may(),
+        6 => messages::desktop_dates_june(),
+        7 => messages::desktop_dates_july(),
+        8 => messages::desktop_dates_august(),
+        9 => messages::desktop_dates_september(),
+        10 => messages::desktop_dates_october(),
+        11 => messages::desktop_dates_november(),
+        _ => messages::desktop_dates_december(),
+    }
+}
+
+pub fn short_weekday(index: usize) -> &'static str {
+    match index {
+        0 => messages::desktop_dates_mon_short(),
+        1 => messages::desktop_dates_tue_short(),
+        2 => messages::desktop_dates_wed_short(),
+        3 => messages::desktop_dates_thu_short(),
+        4 => messages::desktop_dates_fri_short(),
+        5 => messages::desktop_dates_sat_short(),
+        _ => messages::desktop_dates_sun_short(),
+    }
+}
+
+pub fn full_weekday(day: chrono::Weekday) -> &'static str {
+    match day {
+        chrono::Weekday::Mon => messages::desktop_dates_monday(),
+        chrono::Weekday::Tue => messages::desktop_dates_tuesday(),
+        chrono::Weekday::Wed => messages::desktop_dates_wednesday(),
+        chrono::Weekday::Thu => messages::desktop_dates_thursday(),
+        chrono::Weekday::Fri => messages::desktop_dates_friday(),
+        chrono::Weekday::Sat => messages::desktop_dates_saturday(),
+        chrono::Weekday::Sun => messages::desktop_dates_sunday(),
+    }
 }
 
 #[cfg(test)]

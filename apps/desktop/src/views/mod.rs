@@ -45,8 +45,9 @@ pub use sheets::due_options;
 
 pub use sheets::{palette_entries, pick_options, run_palette};
 
+use crate::i18n::messages;
 use crate::{
-    State, icons,
+    State, i18n, icons,
     state::Screen,
     theme::{self, *},
 };
@@ -169,12 +170,12 @@ pub fn mic(state: &State, spot: crate::dictate::Spot) -> Option<El> {
     let busy = state.dictate.active.is_some() && active.is_none() || state.voice.recording.is_some();
     let (caption, inside, live) = match active.map(|d| &d.phase) {
         Some(Phase::Listening { seconds, level }) => (
-            format!("Diktat beenden ({seconds} s)"),
+            messages::desktop_app_stop_dictation(seconds),
             el().size(10.0, 10.0).radius(2.0).fill(glut()).scale(1.0 + level * 0.25),
             true,
         ),
-        Some(Phase::Writing) => ("Wird abgeschrieben …".to_string(), label("…", META, text_2()), false),
-        None => ("Diktieren".to_string(), icon(&icons::MIC, 15.0, text_3()), false),
+        Some(Phase::Writing) => (messages::desktop_app_transcribing().to_string(), label("…", META, text_2()), false),
+        None => (messages::desktop_app_dictate().to_string(), icon(&icons::MIC, 15.0, text_3()), false),
     };
     let mut button = el().key(spot.key())
         .role("button")
@@ -277,19 +278,11 @@ pub fn empty(caption: &str, key: &str) -> El {
         .child(label(caption, LEDE, text_2()))
 }
 
-const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-const SHORT_DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const MONTHS: [&str; 12] = [
-    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
-    "November", "Dezember",
-];
-
 pub fn long_date(date: NaiveDate) -> String {
-    format!(
-        "{}, {}. {}",
-        WEEKDAYS[date.weekday().num_days_from_monday() as usize],
+    i18n::messages::desktop_dates_long_date(
         date.day(),
-        MONTHS[date.month0() as usize]
+        i18n::month_name(date.month()),
+        i18n::full_weekday(date.weekday()),
     )
 }
 
@@ -302,12 +295,19 @@ pub fn due_label(due: &str) -> Option<(String, bool)> {
     let date = NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()?;
     let days = (date - today_date()).num_days();
     Some(match days {
-        ..0 => (format!("{}.{}.", date.day(), date.month()), true),
-        0 => ("Heute".into(), true),
-        1 => ("Morgen".into(), false),
-        2..=6 => (SHORT_DAYS[date.weekday().num_days_from_monday() as usize].into(), false),
-        _ => (format!("{}.{}.", date.day(), date.month()), false),
+        ..0 => (formatted_due_date(date), true),
+        0 => (i18n::messages::dates_today().into(), true),
+        1 => (i18n::messages::dates_tomorrow().into(), false),
+        2..=6 => (i18n::short_weekday(date.weekday().num_days_from_monday() as usize).into(), false),
+        _ => (formatted_due_date(date), false),
     })
+}
+
+fn formatted_due_date(date: NaiveDate) -> String {
+    match i18n::lang() {
+        i18n::Lang::En => date.format("%-d/%-m").to_string(),
+        i18n::Lang::De => date.format("%-d.%-m.").to_string(),
+    }
 }
 
 /// "vor 3 Minuten" style ages for comments and cards.
@@ -315,13 +315,11 @@ pub fn ago(at: Option<&str>) -> Option<String> {
     let at = crate::api::parse_time(at?)?;
     let minutes = (chrono::Utc::now() - at).num_minutes().max(0);
     Some(match minutes {
-        0 => "gerade eben".into(),
-        1 => "vor 1 Minute".into(),
-        2..=59 => format!("vor {minutes} Minuten"),
-        60..=119 => "vor 1 Stunde".into(),
-        120..=1439 => format!("vor {} Stunden", minutes / 60),
-        1440..=2879 => "gestern".into(),
-        _ => format!("vor {} Tagen", minutes / 1440),
+        0 => i18n::messages::dates_just_now().into(),
+        1..=59 => i18n::messages::desktop_dates_minutes_ago(minutes),
+        60..=1439 => i18n::messages::desktop_dates_hours_ago(minutes / 60),
+        1440..=2879 => i18n::messages::desktop_dates_yesterday_lower().into(),
+        _ => i18n::messages::desktop_dates_days_ago(minutes / 1440),
     })
 }
 
@@ -439,7 +437,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         use crate::api::Api;
         if let Some(mock) = &mut state.mock {
             if let Some(task) = mock.data.tasks.iter_mut().find(|task| task.num == 51) {
-                task.title = "Übergabe".into();
+                task.title = messages::desktop_app_handoff().into();
             }
             if let Ok(snapshot) = mock.snapshot() {
                 state.model.replace(snapshot);
@@ -591,10 +589,10 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     let body = if state.model.data.is_none() {
         let status = match state.sync_error.as_ref() {
             Some(error) if error.code == "invalid_response" => {
-                "Zacks Antwort konnte nicht gelesen werden. Zack versucht es weiter."
+                messages::desktop_app_snapshot_unreadable()
             }
-            Some(_) => "Verbindung fehlgeschlagen. Zack versucht es weiter.",
-            None => "Zack wird verbunden …",
+            Some(_) => messages::desktop_app_connection_failed(),
+            None => messages::desktop_app_connecting(),
         };
         col()
             .key("connecting")
@@ -701,7 +699,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     let sync_error = state.sync_error.as_ref().map(crate::api::ApiError::one_line);
     let error = state.error.as_ref().or(sync_error.as_ref());
     let error = if state.wiki_exit_waiting_for_uploads() {
-        Some(error_toast("Dateilinks werden noch eingefügt.", look, true))
+        Some(error_toast(messages::desktop_app_adding_file_links(), look, true))
     } else {
         error.map(|message| toast(message, look))
     };
@@ -721,7 +719,7 @@ fn pill(state: &State, look: Look) -> El {
         row()
             .key("new-task")
             .role("button")
-            .label("Neue Aufgabe")
+            .label(messages::desktop_app_new_task())
             .focusable(true)
             .press_on_return()
             .h(52.0)
@@ -741,7 +739,7 @@ fn pill(state: &State, look: Look) -> El {
     )
     .child(theme::orb(state.art.as_ref(), 36.0).child(icon(&icons::PLUS, 18.0, on_chrome())))
     .w(420.0)
-    .child(label("Neue Aufgabe", LEDE, text_1()).grow(1.0))
+    .child(label(messages::desktop_app_new_task(), LEDE, text_1()).grow(1.0))
     .child(keycap("C"));
     if !look.reduced && !state.composer {
         pill = pill.transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()));
@@ -772,7 +770,7 @@ fn error_toast(message: &str, look: Look, upload_exit: bool) -> El {
     .child(bead(glut(), 8.0))
     .child(label(message, META, text_1()).wrap().min_w(0.0).shrink())
     .children(upload_exit.then(|| ghost(
-        "wiki-exit-without-links", "Ohne Dateilinks fortfahren", None, State::wiki_allow_exit_without_uploads,
+        "wiki-exit-without-links", messages::desktop_app_continue_without_links(), None, State::wiki_allow_exit_without_uploads,
     )));
     if !look.reduced {
         toast = sheets::overlay_motion(toast, look, Transition::offset(0.0, 10.0));
@@ -940,12 +938,15 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             }
         }
     }
-    let mut more = col().w_full().px(12.0).pt(6.0).pb(6.0).gap(2.0);
+    let mut more = col()
+        .w_full().min_h(0.0).shrink()
+        .px(12.0).pt(6.0).pb(6.0).gap(2.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
     for item in Screen::MORE.into_iter().filter(|item| *item != Screen::Projects && state.screen_visible(*item)) {
         more = more.child(nav_item(state, item, screen == item, None));
     }
-    // The navigation stays whole; only the project tree between it scrolls, fading where rows
-    // hide, so a short window never cuts an entry in half under the account block.
+    // The project tree scrolls between the nav groups. In a short window the lower group can
+    // also scroll, keeping the timer and account controls within reach.
     let tree = col()
         .key("rail-projects")
         .w_full()
@@ -1066,7 +1067,7 @@ pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
         .gap(6.0)
         .child(label(title, PAGE, text_1()).truncate());
     if let Some(lede) = lede {
-        left = left.child(label(lede, LEDE, text_2()).truncate());
+        left = left.child(label(lede, LEDE, text_2()).w_full().wrap());
     }
     row()
         .w_full()
@@ -1079,7 +1080,7 @@ pub fn header(title: &str, lede: Option<String>, right: Option<El>) -> El {
 }
 
 pub fn browser_button() -> El {
-    round("open-browser", "Im Browser öffnen", &icons::EXTERNAL, State::open_in_browser)
+    round("open-browser", messages::desktop_app_open_in_browser(), &icons::EXTERNAL, State::open_in_browser)
 }
 
 /// The activity notice ("Timer gestartet · Rückgängig") sits centred in the header
@@ -1095,7 +1096,7 @@ fn activity_toast(state: &State) -> Option<El> {
                 row().key("activity-toast").role("status").max_w(440.0)
                     .padding(10.0).gap(8.0).center_y().radius(16.0)
                     .child(label(caption, META_STRONG, text_1()).wrap())
-                    .children((*undo).then(|| ghost("activity-undo", "Rückgängig", None, State::undo_last))),
+                    .children((*undo).then(|| ghost("activity-undo", messages::desktop_app_undo(), None, State::undo_last))),
             )),
     )
 }

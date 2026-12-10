@@ -2,6 +2,7 @@
 //! notes, Verlauf, agents' suggestions and drafts, playbooks, import batches with review and
 //! revert, sleeping projects and the owner's periods. A child of `mock`, on its documents.
 
+use crate::i18n::messages;
 use super::{Doc, Mock, conflict, missing, validation};
 use crate::api::Result;
 use serde_json::{Value, json};
@@ -138,24 +139,24 @@ impl Mock {
             *store.fields(&doc) = Fields {
                 kind: Some("entity"),
                 verified_at: Some(ago(12)),
-                stand: Some("Die Schnittstelle läuft stabil seit dem Update vom 2. Dezember. Offen: das Zertifikat des Gateways läuft Ende Januar ab.".into()),
+                stand: Some(messages::desktop_mock_wiki_gateway_status().into()),
                 stand_at: Some(ago(6)),
                 sources: 2,
-                notes: Some("Gateway: svc/gateway, Deploy über `make deploy-gateway`.\nZertifikat: /etc/gateway/tls, Erneuerung nur mit Wartungsfenster.".into()),
+                notes: Some(messages::desktop_mock_wiki_gateway_notes().into()),
                 ..Fields::default()
             };
-            store.entry(&doc, 9, "decision", "Updates nur noch dienstags einspielen.", "Teamrunde 29.11.", "jonas", false);
-            store.entry(&doc, 6, "learning", "Nach einem Neustart braucht das Gateway rund zwei Minuten, bis die Readiness-Checks grün sind.", "Z-41", AGENT, true);
-            store.entry(&doc, 2, "note", "Die Praxis wünscht eine Erinnerung eine Woche vor dem Wartungsfenster.", "Mail vom 07.12.", "mara", false);
+            store.entry(&doc, 9, "decision", messages::desktop_mock_wiki_tuesday_updates(), messages::desktop_mock_wiki_team_meeting(), "jonas", false);
+            store.entry(&doc, 6, "learning", messages::desktop_mock_wiki_readiness(), "Z-41", AGENT, true);
+            store.entry(&doc, 2, "note", messages::desktop_mock_wiki_maintenance_reminder(), messages::desktop_mock_wiki_mail_source(), "mara", false);
             let sug = store.id("sug");
             store.suggestions.push(Suggestion {
                 id: sug,
                 doc: doc.clone(),
-                stand: Some("Die Schnittstelle läuft stabil. Das Zertifikat des Gateways ist bis Ende Januar 2027 erneuert.".into()),
+                stand: Some(messages::desktop_mock_wiki_certificate_renewed().into()),
                 notes: None,
                 body: None,
                 title: None,
-                reason: Some("Call 08.12.: Zertifikat erneuert".into()),
+                reason: Some(messages::desktop_mock_wiki_certificate_call().into()),
                 author: AGENT.into(),
                 resolved: None,
                 import: None,
@@ -167,30 +168,30 @@ impl Mock {
                 stale: true,
                 verified_at: Some(ago(120)),
                 playbook: Some(json!({
-                    "purpose": "Eine neue Version ausliefern, ohne dass jemand etwas vergisst.",
-                    "whenToUse": "Vor jedem Release.",
-                    "requires": ["Changelog", "Zugang zum Repository"],
+                    "purpose": messages::desktop_mock_wiki_playbook_purpose(),
+                    "whenToUse": messages::desktop_mock_wiki_playbook_when(),
+                    "requires": [messages::desktop_mock_wiki_changelog(), messages::desktop_mock_wiki_repository_access()],
                     "steps": [
-                        { "title": "Changelog schreiben", "body": "Alle Änderungen seit dem letzten Tag sammeln." },
-                        { "title": "Tag setzen", "requiresApproval": true, "dayOffset": 1 },
-                        { "title": "Im Team ankündigen", "dayOffset": 1 },
+                        { "title": messages::desktop_mock_wiki_write_changelog(), "body": messages::desktop_mock_wiki_changelog_details() },
+                        { "title": messages::desktop_mock_wiki_create_tag(), "requiresApproval": true, "dayOffset": 1 },
+                        { "title": messages::desktop_mock_wiki_notify_team(), "dayOffset": 1 },
                     ],
                 })),
                 ..Fields::default()
             };
-            store.entry(&doc, 30, "learning", "Den Tag erst setzen, wenn die Prüfungen grün sind.", "Z-12", "jonas", false);
+            store.entry(&doc, 30, "learning", messages::desktop_mock_wiki_tag_after_checks(), "Z-12", "jonas", false);
         }
         if let Some(doc) = id(self, "bereitschaft") {
             store.fields(&doc).draft = true;
-            store.entry(&doc, 1, "note", "Die Telefonliste liegt jetzt im Wiki statt im Postfach.", "Z-44", AGENT, true);
+            store.entry(&doc, 1, "note", messages::desktop_mock_wiki_phone_list(), "Z-44", AGENT, true);
         }
         if let (Some(handbook), Some(onboarding)) = (id(self, "farnquadrat-handbuch"), id(self, "onboarding")) {
             let batch = store.id("import");
             let event = store.id("import-event");
             for (doc, text, source, confidence) in [
-                (&handbook, "Das Wartungsfenster ist dienstags von 6 bis 7 Uhr.", "meeting:2026-12-08", 0.92),
-                (&handbook, "Die Praxis meldet Störungen über die Hotline, nicht per Mail.", "meeting:2026-12-08", 0.81),
-                (&onboarding, "Neue Leute bekommen am ersten Tag einen Zugang zum Ticketsystem.", "meeting:2026-12-08", 0.88),
+                (&handbook, messages::desktop_mock_wiki_maintenance_window(), "meeting:2026-12-08", 0.92),
+                (&handbook, messages::desktop_mock_wiki_report_outage(), "meeting:2026-12-08", 0.81),
+                (&onboarding, messages::desktop_mock_wiki_ticket_access(), "meeting:2026-12-08", 0.88),
             ] {
                 let id = store.entry(doc, 1, "note", text, source, AGENT, true);
                 if let Some(entry) = store.entries.iter_mut().find(|e| e.id == id) {
@@ -203,7 +204,7 @@ impl Mock {
             store.suggestions.push(Suggestion {
                 id: sug,
                 doc: onboarding.clone(),
-                stand: Some("Neue Leute bekommen ihre Zugänge am ersten Tag; das Ticketsystem ist neu dabei.".into()),
+                stand: Some(messages::desktop_mock_wiki_access_status().into()),
                 notes: None,
                 body: None,
                 title: None,
@@ -214,22 +215,22 @@ impl Mock {
             });
             store.batches.push(Batch {
                 id: batch,
-                label: "Teamrunde 08.12.".into(),
+                label: messages::desktop_mock_wiki_import_meeting().into(),
                 actor: AGENT.into(),
                 at: ago(1),
                 event,
                 reverted: false,
                 created: Vec::new(),
-                tasks: vec![(77, "Hotline-Nummer im Handbuch ergänzen".into(), "draft")],
-                sidecar: vec![json!({ "doc": "onboarding", "title": "Onboarding", "text": "Vielleicht gibt es künftig ein Patenprogramm.", "source": "meeting:2026-12-08", "confidence": 0.4 })],
+                tasks: vec![(77, messages::desktop_mock_wiki_add_hotline().into(), "draft")],
+                sidecar: vec![json!({ "doc": "onboarding", "title": "Onboarding", "text": messages::desktop_mock_wiki_buddy_programme(), "source": "meeting:2026-12-08", "confidence": 0.4 })], // i18n-ignore: fixture document name
                 filed: 3,
                 dropped: 1,
             });
         }
         store.projects.push(Project {
             slug: "messestand".into(),
-            name: "Messestand".into(),
-            status: Some("Wartet auf die Zusage für 2027".into()),
+            name: messages::desktop_mock_wiki_trade_show().into(),
+            status: Some(messages::desktop_mock_wiki_awaiting_confirmation().into()),
             dormant_at: Some(ago(20)),
         });
         self.memory = store;
@@ -354,10 +355,10 @@ impl Mock {
         let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
         Some(match op {
             "doc.remember" => (|| {
-                let slug = text("doc").ok_or_else(|| validation("doc is required."))?;
+                let slug = text("doc").ok_or_else(|| validation(messages::desktop_mock_wiki_doc_required()))?;
                 let doc = self.get(&slug)?.id.clone();
                 let (Some(fact), Some(source)) = (text("text"), text("source")) else {
-                    return Err(validation("text and source are required."));
+                    return Err(validation(messages::desktop_mock_wiki_text_source_required()));
                 };
                 let me = self.me.1.clone();
                 let id = self.memory.entry(&doc, 0, &text("kind").unwrap_or("note".into()), &fact, &source, &me, false);
@@ -377,13 +378,13 @@ impl Mock {
             })(),
             "suggestion.apply" | "suggestion.dismiss" => (|| {
                 let id = text("id").unwrap_or_default();
-                let sug = self.memory.suggestions.iter().find(|s| s.id == id).cloned().ok_or_else(|| missing("Suggestion"))?;
+                let sug = self.memory.suggestions.iter().find(|s| s.id == id).cloned().ok_or_else(|| missing(messages::desktop_mock_wiki_suggestion_entity()))?;
                 if sug.resolved.is_some() {
-                    return Err(conflict("This suggestion has already been resolved."));
+                    return Err(conflict(messages::desktop_mock_wiki_resolved()));
                 }
                 let apply = op == "suggestion.apply";
                 if apply {
-                    let slug = self.docs.iter().find(|d| d.id == sug.doc).map(|d| d.slug.clone()).ok_or_else(|| missing("Document"))?;
+                    let slug = self.docs.iter().find(|d| d.id == sug.doc).map(|d| d.slug.clone()).ok_or_else(|| missing(messages::desktop_mock_wiki_document_entity()))?;
                     if sug.body.is_some() || sug.title.is_some() {
                         let (body, title) = (sug.body.clone(), sug.title.clone());
                         self.write(&slug, true, |d| {
@@ -413,7 +414,7 @@ impl Mock {
             "doc.playbook" => (|| {
                 let slug = text("slug").unwrap_or_default();
                 self.get(&slug)?;
-                let project = text("project").ok_or_else(|| validation("Pass playbook to set it, project to run it, or both."))?;
+                let project = text("project").ok_or_else(|| validation(messages::desktop_mock_wiki_playbook_input()))?;
                 self.memory.runs.push((slug, project.clone()));
                 Ok((json!({ "run": { "project": project, "tasks": [] } }), vec![]))
             })(),
@@ -441,7 +442,7 @@ impl Mock {
             }
             "project.restore" => (|| {
                 let slug = text("slug").unwrap_or_default();
-                let p = self.memory.projects.iter_mut().find(|p| p.slug == slug).ok_or_else(|| missing("Project"))?;
+                let p = self.memory.projects.iter_mut().find(|p| p.slug == slug).ok_or_else(|| missing(messages::desktop_mock_wiki_project_entity()))?;
                 p.dormant_at = None;
                 Ok((json!({ "slug": slug }), vec![]))
             })(),
@@ -523,8 +524,8 @@ impl Mock {
         let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
         let batch = text("importId").unwrap_or_default();
         match self.memory.batches.iter().find(|b| b.id == batch) {
-            None => return Err(missing("Import batch")),
-            Some(b) if b.reverted => return Err(conflict("This import batch has already been reverted.")),
+            None => return Err(missing(messages::desktop_mock_wiki_import_entity())),
+            Some(b) if b.reverted => return Err(conflict(messages::desktop_mock_wiki_import_reverted())),
             _ => {}
         }
         let doc = self.get(&text("doc").unwrap_or_default())?.id.clone();
@@ -541,18 +542,18 @@ impl Mock {
                 }
             }
             "accept" | "reject" | "edit" => {
-                let id = text("entryId").ok_or_else(|| validation("entryId is required."))?;
+                let id = text("entryId").ok_or_else(|| validation(messages::desktop_mock_wiki_entry_id_required()))?;
                 let edited = text("text");
                 if decision == "edit" && edited.is_none() {
-                    return Err(validation("text is required to edit."));
+                    return Err(validation(messages::desktop_mock_wiki_text_required()));
                 }
-                let e = self.memory.entries.iter_mut().find(|e| e.id == id && mine(e)).ok_or_else(|| missing("Entry"))?;
+                let e = self.memory.entries.iter_mut().find(|e| e.id == id && mine(e)).ok_or_else(|| missing(messages::desktop_mock_wiki_entry_entity()))?;
                 e.state = if decision == "reject" { "rejected" } else { "accepted" };
                 if let Some(edited) = edited {
                     e.text = edited;
                 }
             }
-            _ => return Err(validation("Unknown decision.")),
+            _ => return Err(validation(messages::desktop_mock_wiki_unknown_decision())),
         }
         Ok((json!({ "ok": true }), vec![]))
     }
@@ -560,9 +561,9 @@ impl Mock {
     /// Reverting the import event: facts reverted, its draft pages archived, its tasks gone,
     /// its open suggestions closed; nothing deleted.
     fn revert_batch(&mut self, event: &str) -> Result<(Value, Vec<String>)> {
-        let Some(batch) = self.memory.batches.iter_mut().find(|b| b.event == event) else { return Err(missing("Event")) };
+        let Some(batch) = self.memory.batches.iter_mut().find(|b| b.event == event) else { return Err(missing(messages::desktop_mock_wiki_event_entity())) };
         if batch.reverted {
-            return Err(conflict("This event has already been reverted."));
+            return Err(conflict(messages::desktop_mock_wiki_already_reverted()));
         }
         batch.reverted = true;
         batch.tasks.clear();

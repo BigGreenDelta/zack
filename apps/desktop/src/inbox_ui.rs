@@ -2,6 +2,7 @@
 //! clarification steps, the free-text fields of a request card, the "Notiert" list and the
 //! receipt that says where the last answer went. And the State actions behind them.
 
+use crate::i18n::messages;
 use crate::{
     State, Submitted,
     api::{Comment, Edit, InboxItem, InboxKind, Task},
@@ -606,7 +607,7 @@ impl State {
             .map(|r| r.question.question.clone())
             .filter(|q| !q.is_empty())
             .or_else(|| item.task.as_ref().map(|t| t.title.clone()))
-            .unwrap_or_else(|| "Anfrage".into());
+            .unwrap_or_else(|| messages::desktop_requests_request().into());
         let edit = RequestEdit { item, reply };
         let text = edit.caption();
         let request = edit.request_id().map(str::to_string);

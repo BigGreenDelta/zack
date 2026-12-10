@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     State, Submitted,
     api::{Edit, Field, InboxAction, InboxKind, Status, Undo},
@@ -23,53 +24,53 @@ impl Edit {
     pub fn undo_caption(&self, by_agent: bool) -> Option<String> {
         let (num, action) = match self {
             Self::Area(_, name, enabled) => {
-                return Some(format!("{name} {}", if *enabled { "eingeschaltet" } else { "ausgeschaltet" }));
+                return Some(if *enabled { messages::settings_area_on(name) } else { messages::settings_area_off(name) });
             }
 
             Self::Status(task, status, _) => (
                 task.num,
                 match task.status_after_change(*status, by_agent) {
-                    Status::Done => "Erledigt",
-                    Status::Doing => "Gestartet",
-                    Status::Backlog => "In den Backlog",
-                    Status::Trash => "In den Papierkorb",
-                    Status::Review => "Zur Freigabe geschickt",
-                    Status::Todo if task.status == Status::Doing => "Pausiert",
-                    Status::Todo if task.status == Status::Done => "Wieder geöffnet",
-                    Status::Todo => "In Heute geholt",
-                    Status::Draft => "Entwurf",
-                    Status::Unknown => "Status geändert",
+                    Status::Done => messages::labels_status_done(),
+                    Status::Doing => messages::desktop_activity_started(),
+                    Status::Backlog => messages::desktop_activity_moved_to_backlog(),
+                    Status::Trash => messages::desktop_activity_moved_to_trash(),
+                    Status::Review => messages::desktop_activity_sent_for_approval(),
+                    Status::Todo if task.status == Status::Doing => messages::desktop_activity_paused(),
+                    Status::Todo if task.status == Status::Done => messages::desktop_activity_reopened(),
+                    Status::Todo => messages::desktop_activity_moved_to_today(),
+                    Status::Draft => messages::labels_status_draft(),
+                    Status::Unknown => messages::desktop_activity_status_changed(),
                 }
                 .into(),
             ),
-            Self::Approve(task) => (task.num, "Freigegeben".into()),
+            Self::Approve(task) => (task.num, messages::desktop_activity_approved().into()),
             Self::Reject(task) => (
                 task.num,
                 if task.status == Status::Draft {
-                    "Verworfen"
+                    messages::desktop_activity_discarded()
                 } else {
-                    "Zurückgegeben"
+                    messages::desktop_activity_handed_back()
                 }
                 .into(),
             ),
-            Self::Claim(task) => (task.num, "Aufgabe genommen".into()),
-            Self::Release(task) => (task.num, "Zurück an die Pinnwand".into()),
+            Self::Claim(task) => (task.num, messages::desktop_activity_claimed().into()),
+            Self::Release(task) => (task.num, messages::desktop_activity_returned_to_pinboard().into()),
             Self::Assign(task, assignee) => (
                 task.num,
                 assignee.as_ref().map_or_else(
-                    || "Zuweisung entfernt".into(),
-                    |handle| format!("Zugewiesen an @{handle}"),
+                    || messages::desktop_activity_unassigned().into(),
+                    |handle| messages::desktop_activity_assigned(handle),
                 ),
             ),
-            Self::Block(task, _) => (task.num, "Blocker gesetzt".into()),
-            Self::Unblock(task) => (task.num, "Blocker aufgehoben".into()),
+            Self::Block(task, _) => (task.num, messages::desktop_activity_blocker_set().into()),
+            Self::Unblock(task) => (task.num, messages::desktop_activity_blocker_cleared().into()),
             Self::Update(task, field) => (
                 task.num,
                 match field {
-                    Field::Priority(_) => "Priorität geändert",
-                    Field::Weight(_) => "Gewicht geändert",
-                    Field::Due(_) => "Fälligkeit geändert",
-                    Field::Project(_) => "Projekt geändert",
+                    Field::Priority(_) => messages::desktop_activity_priority_changed(),
+                    Field::Weight(_) => messages::desktop_activity_weight_changed(),
+                    Field::Due(_) => messages::desktop_activity_due_changed(),
+                    Field::Project(_) => messages::desktop_activity_project_changed(),
                     Field::Side("sales") => crate::i18n::messages::project_task_side_moved_sales(),
                     Field::Side(_) => crate::i18n::messages::project_task_side_moved_product(),
                 }
@@ -77,85 +78,85 @@ impl Edit {
             ),
             // Where the answer went and what happens next: the one who asked hears it.
             Self::Answer(task, answer) => (task.num, crate::requests::answered_task(task, answer)),
-            Self::Comment(task, _) => (task.num, "Kommentiert".into()),
+            Self::Comment(task, _) => (task.num, messages::desktop_activity_commented().into()),
             Self::Suggestion(task, _, apply) => (
                 task.num,
-                if *apply { "Übernommen" } else { "Verworfen" }.into(),
+                if *apply { messages::desktop_activity_adopted() } else { messages::desktop_activity_discarded() }.into(),
             ),
             Self::Inbox(item, action) => {
                 if let Some(idea) = &item.idea {
                     let action = match (item.kind, action) {
-                        (InboxKind::ExperimentDue, InboxAction::Accept) => "Experiment geöffnet",
-                        (InboxKind::ExperimentDue, InboxAction::Drop) => "Erledigt",
-                        (InboxKind::IdeaRevisit, InboxAction::Accept) => "Idee wieder geöffnet",
-                        (InboxKind::IdeaRevisit, InboxAction::Drop) => "Weiter geparkt",
-                        (InboxKind::IdeaDraft, InboxAction::Accept) => "Idee übernommen (Funke)",
-                        (InboxKind::IdeaDraft, InboxAction::Drop) => "Ideen-Vorschlag verworfen",
-                        (InboxKind::IdeaSuggestion, InboxAction::Accept) => "Ideen-Vorschlag übernommen",
-                        (InboxKind::IdeaSuggestion, InboxAction::Drop) => "Ideen-Vorschlag verworfen",
+                        (InboxKind::ExperimentDue, InboxAction::Accept) => messages::desktop_activity_experiment_opened(),
+                        (InboxKind::ExperimentDue, InboxAction::Drop) => messages::labels_status_done(),
+                        (InboxKind::IdeaRevisit, InboxAction::Accept) => messages::desktop_activity_idea_reopened(),
+                        (InboxKind::IdeaRevisit, InboxAction::Drop) => messages::desktop_activity_still_parked(),
+                        (InboxKind::IdeaDraft, InboxAction::Accept) => messages::desktop_activity_idea_accepted(),
+                        (InboxKind::IdeaDraft, InboxAction::Drop) => messages::desktop_activity_idea_suggestion_discarded(),
+                        (InboxKind::IdeaSuggestion, InboxAction::Accept) => messages::desktop_activity_idea_suggestion_accepted(),
+                        (InboxKind::IdeaSuggestion, InboxAction::Drop) => messages::desktop_activity_idea_suggestion_discarded(),
                         _ => return None,
                     };
                     return Some(format!("{action} · I-{}", idea.num));
                 }
                 let task = item.task.as_ref()?;
                 let action = match (item.kind, action) {
-                    (InboxKind::Expiry, InboxAction::Accept) => "Verlängert",
-                    (InboxKind::Expiry, InboxAction::Drop) => "In den Papierkorb",
-                    (InboxKind::Draft | InboxKind::Approval, InboxAction::Accept) => "Freigegeben",
-                    (InboxKind::Suggestion, InboxAction::Accept) => "Übernommen",
-                    (InboxKind::Draft | InboxKind::Suggestion, InboxAction::Drop) => "Verworfen",
-                    (_, InboxAction::Accept) => "Angenommen",
-                    (_, InboxAction::Later) => "Später",
-                    (_, InboxAction::Pass(_)) => "Weitergegeben",
-                    (_, InboxAction::Drop) => "Zurückgegeben",
-                    (_, InboxAction::Answer(_)) => "Beantwortet",
+                    (InboxKind::Expiry, InboxAction::Accept) => messages::desktop_activity_extended(),
+                    (InboxKind::Expiry, InboxAction::Drop) => messages::desktop_activity_moved_to_trash(),
+                    (InboxKind::Draft | InboxKind::Approval, InboxAction::Accept) => messages::desktop_activity_approved(),
+                    (InboxKind::Suggestion, InboxAction::Accept) => messages::desktop_activity_adopted(),
+                    (InboxKind::Draft | InboxKind::Suggestion, InboxAction::Drop) => messages::desktop_activity_discarded(),
+                    (_, InboxAction::Accept) => messages::desktop_activity_accepted(),
+                    (_, InboxAction::Later) => messages::desktop_activity_later(),
+                    (_, InboxAction::Pass(_)) => messages::desktop_activity_handed_over(),
+                    (_, InboxAction::Drop) => messages::desktop_activity_handed_back(),
+                    (_, InboxAction::Answer(_)) => messages::desktop_activity_answered(),
                 };
                 (task.num, action.into())
             }
             Self::Panel(Write::Update(num, patch)) => {
                 let caption = if patch.get("side").is_some() {
-                    "Seite geändert"
+                    messages::desktop_activity_side_changed()
                 } else if patch.get("dueOn").is_some() {
-                    "Fälligkeit geändert"
+                    messages::desktop_activity_due_changed()
                 } else if patch.get("options").is_some() {
-                    "Antwortoptionen geändert"
+                    messages::desktop_activity_answers_changed()
                 } else {
-                    "Aufgabe geändert"
+                    messages::desktop_activity_task_changed()
                 };
                 (*num, caption.into())
             }
             Self::Panel(Write::Link { task, remove, .. }) => (
                 *task,
                 if *remove {
-                    "Verknüpfung entfernt"
+                    messages::desktop_activity_link_removed()
                 } else {
-                    "Verknüpft"
+                    messages::desktop_activity_linked()
                 }
                 .into(),
             ),
-            Self::Extend(task) => (task.num, "Verlängert".into()),
+            Self::Extend(task) => (task.num, messages::desktop_activity_extended().into()),
             Self::Plan(task, on) => (task.num, match on.as_deref().and_then(crate::views::due_label) {
-                Some((day, _)) => format!("Eingeplant für {day}"),
-                None => "Tagesplanung entfernt".into(),
+                Some((day, _)) => messages::desktop_activity_planned(day),
+                None => messages::desktop_activity_unplanned().into(),
             }),
-            Self::Restore(task, _) => (task.num, "Zurückgeholt".into()),
+            Self::Restore(task, _) => (task.num, messages::desktop_activity_restored().into()),
             Self::Idea(edit) => return edit.caption.clone(),
             Self::Request(edit) if edit.reply.undoable() => return Some(edit.caption()),
-            Self::Clear(..) => return Some("Gesehen".into()),
+            Self::Clear(..) => return Some(messages::desktop_activity_seen().into()),
             Self::Drafts { approve, rows, .. } => {
                 let count = rows.len();
                 return Some(match (approve, count) {
-                    (true, 1) => "Entwurf übernommen".into(),
-                    (true, n) => format!("{n} Entwürfe übernommen"),
-                    (false, 1) => "Entwurf verworfen".into(),
-                    (false, n) => format!("{n} Entwürfe verworfen"),
+                    (true, 1) => messages::desktop_activity_draft_accepted().into(),
+                    (true, n) => messages::desktop_activity_drafts_accepted(n as i64),
+                    (false, 1) => messages::desktop_activity_draft_discarded().into(),
+                    (false, n) => messages::desktop_activity_drafts_discarded(n as i64),
                 });
             }
             Self::Records(items) => {
                 return Some(if items.len() == 1 {
-                    "1 Eintrag festgeschrieben".into()
+                    messages::desktop_activity_record_kept().into()
                 } else {
-                    format!("{} Einträge festgeschrieben", items.len())
+                    messages::desktop_activity_records_kept(items.len() as i64)
                 });
             }
             _ => return None,
@@ -171,6 +172,12 @@ impl State {
         self.activity.notice_until = None;
     }
 
+    pub fn clear_activity_notice(&mut self) {
+        self.activity.notice = None;
+        self.activity.notice_receipt = None;
+        self.activity.notice_until = None;
+    }
+
     pub fn record_undo(&mut self, undo: Undo, caption: Option<String>) {
         self.activity.next += 1;
         let id = self.activity.next;
@@ -180,9 +187,7 @@ impl State {
             self.notice(caption, true);
             self.activity.notice_receipt = Some(id);
         } else if self.activity.notice.as_ref().is_some_and(|(_, can_undo)| *can_undo) {
-            self.activity.notice = None;
-            self.activity.notice_receipt = None;
-            self.activity.notice_until = None;
+            self.clear_activity_notice();
         }
     }
 
@@ -193,14 +198,14 @@ impl State {
 
     pub fn undo_last(&mut self, tx: &mut Tx) {
         if self.activity.running.is_some() {
-            self.notice("Rückgängig läuft noch.", false);
+            self.notice(messages::desktop_activity_undo_in_progress(), false);
             return;
         }
         if self.pending.is_some() {
             return;
         }
         let Some((id, undo)) = self.activity.undo.last().cloned() else {
-            self.notice("Nichts zum Rückgängigmachen.", false);
+            self.notice(messages::desktop_activity_nothing_to_undo(), false);
             return;
         };
         self.activity.running = Some(id);
@@ -269,7 +274,7 @@ impl State {
             self.inbox_ui.receipt = None;
         }
         if self.error.is_none() {
-            self.notice("Rückgängig gemacht.", false);
+            self.notice(messages::desktop_activity_undone(), false);
         } else {
             self.activity.notice = None;
         }
@@ -365,4 +370,16 @@ fn captionless_undo_dismisses_stale_undo_toast() {
         state.undo.as_ref(),
         Some(Undo::Remote { events, .. }) if events == &["evt-routine"]
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn clearing_the_activity_notice_keeps_undo_available() {
+    let mut state = State::new();
+    state.record_undo(Undo::events(vec!["evt-task".into()]).unwrap(), Some("Erledigt".into()));
+    let receipt = state.last_undo();
+    state.clear_activity_notice();
+    assert_eq!(state.activity.notice, None);
+    assert_eq!(state.last_undo(), receipt);
+    assert!(matches!(state.undo.as_ref(), Some(Undo::Remote { events, .. }) if events == &["evt-task"]));
 }

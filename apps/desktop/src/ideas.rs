@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     DraftId, State, Submitted,
     api::{
@@ -34,17 +35,17 @@ impl IdeaTab {
 
     /// The name in the view switch: the page is called Ideen, its first view is the wall of them.
     pub fn switch_label(self) -> &'static str {
-        if self == Self::Wand { "Ideen" } else { self.label() }
+        if self == Self::Wand { messages::nav_ideas() } else { self.label() }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Wand => "Wand",
-            Self::Pipeline => "Pipeline",
-            Self::Matrix => "Matrix",
-            Self::Experimente => "Experimente",
-            Self::Archiv => "Archiv",
-            Self::Vorlagen => "Vorlagen",
+            Self::Wand => messages::desktop_ideas_wall(),
+            Self::Pipeline => messages::desktop_ideas_pipeline(),
+            Self::Matrix => messages::desktop_ideas_matrix(),
+            Self::Experimente => messages::desktop_ideas_experiments(),
+            Self::Archiv => messages::desktop_ideas_archive(),
+            Self::Vorlagen => messages::desktop_ideas_templates(),
         }
     }
 
@@ -61,12 +62,12 @@ impl IdeaTab {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Wand => "Jede Idee als Karte, neu festgehaltene zuerst (Funke).",
-            Self::Pipeline => "Ideen nach Stufe: Funke, Auswahl, Validierung, Bauen.",
-            Self::Matrix => "Wert gegen Aufwand, aus den Bewertungen des Teams.",
-            Self::Experimente => "Laufende Tests einer Annahme. Zählt nur Einsatz (Geld, Termin, echte Daten), keine bloße Meinung.",
-            Self::Archiv => "Geparkte und verworfene Ideen, mit Grund.",
-            Self::Vorlagen => "Fertige Abläufe für Experimente; sie legen die Aufgaben an.",
+            Self::Wand => messages::desktop_ideas_wall_hint(),
+            Self::Pipeline => messages::desktop_ideas_pipeline_hint(),
+            Self::Matrix => messages::desktop_ideas_matrix_hint(),
+            Self::Experimente => messages::desktop_ideas_experiments_hint(),
+            Self::Archiv => messages::desktop_ideas_archive_hint(),
+            Self::Vorlagen => messages::desktop_ideas_templates_hint(),
         }
     }
 }
@@ -84,10 +85,10 @@ impl WandFilter {
     pub const ALL: [Self; 4] = [Self::Aktiv, Self::Funke, Self::Auswahl, Self::Validierung];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Aktiv => "Aktiv",
-            Self::Funke => "Funke",
-            Self::Auswahl => "Auswahl",
-            Self::Validierung => "Validierung",
+            Self::Aktiv => messages::desktop_ideas_active(),
+            Self::Funke => messages::desktop_ideas_spark(),
+            Self::Auswahl => messages::desktop_ideas_selection(),
+            Self::Validierung => messages::desktop_ideas_validation(),
         }
     }
     pub fn matches(self, stage: &str) -> bool {
@@ -112,9 +113,9 @@ impl WandSort {
     pub const ALL: [Self; 3] = [Self::Newest, Self::Votes, Self::Wert];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Newest => "Neueste",
-            Self::Votes => "Meiste Stimmen",
-            Self::Wert => "Höchster Wert",
+            Self::Newest => messages::desktop_ideas_newest(),
+            Self::Votes => messages::desktop_ideas_most_votes(),
+            Self::Wert => messages::desktop_ideas_highest_value(),
         }
     }
 }
@@ -131,10 +132,10 @@ impl PipelineCol {
     pub const ALL: [Self; 4] = [Self::Funke, Self::Auswahl, Self::Validierung, Self::Entschieden];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Funke => "Funke",
-            Self::Auswahl => "Auswahl",
-            Self::Validierung => "Validierung",
-            Self::Entschieden => "Entschieden",
+            Self::Funke => messages::desktop_ideas_spark(),
+            Self::Auswahl => messages::desktop_ideas_selection(),
+            Self::Validierung => messages::desktop_ideas_validation(),
+            Self::Entschieden => messages::desktop_ideas_decided(),
         }
     }
     pub fn stage_str(self) -> &'static str {
@@ -175,11 +176,11 @@ impl ArchiveFilter {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Alle => "Alle",
-            Self::Meine => "Meine",
-            Self::Entschieden => "Entschieden",
-            Self::Geparkt => "Geparkt",
-            Self::Verworfen => "Verworfen",
+            Self::Alle => messages::nav_all(),
+            Self::Meine => messages::desktop_ideas_mine(),
+            Self::Entschieden => messages::desktop_ideas_decided(),
+            Self::Geparkt => messages::desktop_ideas_parked(),
+            Self::Verworfen => messages::desktop_ideas_rejected(),
         }
     }
 }
@@ -269,12 +270,20 @@ pub enum ExpDialogMode {
     EditExisting { id: String, running: bool, initial_threshold: String },
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ExperimentChanges {
+    pub hypothesis: bool,
+    pub metric: bool,
+    pub threshold: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct StartExpDraft {
     pub id: DraftId,
     pub idea_num: u32,
     pub idea_title: String,
     pub mode: ExpDialogMode,
+    pub changes: ExperimentChanges,
     pub title: TextEdit,
     pub hypothesis: TextEdit,
     pub metric: TextEdit,
@@ -285,6 +294,48 @@ pub struct StartExpDraft {
     pub override_warning: bool,
     pub prototype_warning: bool,
     pub error: Option<String>,
+}
+
+impl StartExpDraft {
+    pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
+        let ExpDialogMode::StartPlaybook(playbook) = &mut self.mode else { return };
+        let translated = playbook.localized(language).into_owned();
+        if !self.changes.hypothesis {
+            self.hypothesis.replace_text(&translated.hypothesis_template);
+        }
+        if !self.changes.metric {
+            self.metric.replace_text(&translated.metric);
+        }
+        if !self.changes.threshold {
+            self.threshold.replace_text(&translated.default_threshold);
+        }
+        *playbook = translated;
+    }
+
+    fn playbook_payload(&self, playbook: &PlaybookItem, start_now: bool) -> serde_json::Value {
+        let mut payload = json!({
+            "playbook": playbook.slug,
+            "assumptions": self.assumption_ids,
+        });
+        payload[if start_now { "id" } else { "idea" }] = json!(self.idea_num);
+        for (edited, key, field) in [
+            (self.changes.hypothesis, "hypothesis", &self.hypothesis),
+            (self.changes.metric, "metric", &self.metric),
+            (self.changes.threshold, "threshold", &self.threshold),
+        ] {
+            if edited {
+                payload[key] = json!(field.text.trim());
+            }
+        }
+        // Save the date preview even for a draft. The server assigns a due date only on start.
+        if !self.due_on.text.trim().is_empty() {
+            payload["dueOn"] = json!(self.due_on.text.trim());
+        }
+        if playbook.slug == "prototyp-48h" && self.prototype_warning && self.override_warning {
+            payload["overrideWarning"] = json!(true);
+        }
+        payload
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -312,6 +363,7 @@ pub struct ConcludeExpDraft {
 #[derive(Clone, Debug)]
 pub struct PlaybookStepDraft {
     pub title: TextEdit,
+    pub preset_title: bool,
     pub weight: &'static str,
     pub default_assignee: &'static str,
     pub day_offset: TextEdit,
@@ -320,6 +372,8 @@ pub struct PlaybookStepDraft {
 #[derive(Clone, Debug)]
 pub struct PlaybookDraft {
     pub id: DraftId,
+    pub preset_hypothesis: bool,
+    pub preset_duration: bool,
     pub editing_slug: Option<String>,
     pub built_in: bool,
     pub name: TextEdit,
@@ -336,7 +390,27 @@ pub struct PlaybookDraft {
 }
 
 impl PlaybookDraft {
-    pub fn from_item(item: Option<&PlaybookItem>) -> Self {
+    pub fn typical_days(&self) -> u32 {
+        self.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180)
+    }
+
+    pub fn default_duration_label(&self, language: crate::i18n::Lang) -> String {
+        messages::server_playbooks_default_duration_days_in(language, i64::from(self.typical_days()))
+    }
+
+    pub fn refresh_workspace_defaults(&mut self, language: crate::i18n::Lang) {
+        if self.preset_hypothesis {
+            self.hypothesis_template.replace_text(messages::desktop_ideas_hypothesis_example_sentence_in(language));
+        }
+        if self.preset_duration {
+            self.duration_label.replace_text(messages::desktop_ideas_seven_days_in(language));
+        }
+        for step in self.steps.iter_mut().filter(|step| step.preset_title) {
+            step.title.replace_text(messages::desktop_ideas_first_step_in(language));
+        }
+    }
+
+    pub fn from_item(item: Option<&PlaybookItem>, language: crate::i18n::Lang) -> Self {
         let edit_of = |s: &str| {
             let mut t = TextEdit::default();
             t.text = s.to_owned();
@@ -348,6 +422,7 @@ impl PlaybookDraft {
                 .iter()
                 .map(|s| PlaybookStepDraft {
                     title: edit_of(&s.title),
+                    preset_title: false,
                     weight: match s.weight.as_str() {
                         "hard" => "hard",
                         "big" => "big",
@@ -362,28 +437,33 @@ impl PlaybookDraft {
                 })
                 .collect(),
             None => vec![PlaybookStepDraft {
-                title: edit_of("Erster Schritt"),
+                title: edit_of(""),
+                preset_title: true,
                 weight: "easy",
                 default_assignee: "agent",
                 day_offset: edit_of("0"),
             }],
         };
-        Self {
+        let mut draft = Self {
             id: DraftId::default(),
             editing_slug: item.map(|p| p.slug.clone()),
+            preset_hypothesis: item.is_none(),
+            preset_duration: item.is_none(),
             built_in: item.is_some_and(|p| p.built_in),
             name: edit_of(item.map_or("", |p| p.name.as_str())),
             slug: edit_of(item.map_or("", |p| p.slug.as_str())),
             when_to_use: edit_of(item.map_or("", |p| p.when_to_use.as_str())),
-            hypothesis_template: edit_of(item.map_or("Mindestens X % von Y tun Z.", |p| p.hypothesis_template.as_str())),
+            hypothesis_template: edit_of(item.map_or("", |p| p.hypothesis_template.as_str())),
             metric: edit_of(item.map_or("", |p| p.metric.as_str())),
             default_threshold: edit_of(item.map_or("", |p| p.default_threshold.as_str())),
             typical_duration_days: edit_of(&item.map_or(7, |p| p.typical_duration_days).to_string()),
-            duration_label: edit_of(item.map_or("7 Tage", |p| p.duration_label.as_str())),
+            duration_label: edit_of(item.map_or("", |p| p.duration_label.as_str())),
             notice: edit_of(item.and_then(|p| p.notice.as_deref()).unwrap_or("")),
             steps,
             error: None,
-        }
+        };
+        draft.refresh_workspace_defaults(language);
+        draft
     }
 }
 
@@ -1093,7 +1173,7 @@ impl State {
                 if let Some(IdeaOutcome::CopiedPlaybook { playbook }) = outcome {
                     self.load_ideas_overview();
                     if self.model.screen == Screen::Ideen && !self.ideas.has_dialog() {
-                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&playbook)));
+                        self.ideas.playbook_dialog = Some(PlaybookDraft::from_item(Some(&playbook), self.workspace_language()));
                     }
                     return;
                 }
@@ -1170,7 +1250,7 @@ impl State {
             }
             IdeaAction::PromoteTask => {
                 if let Some(IdeaOutcome::PromotedTask { num }) = outcome {
-                    self.notice(format!("Aufgabe Z-{num} angelegt"), false);
+                    self.notice(messages::desktop_ideas_task_created(num), false);
                 }
             }
             IdeaAction::Generic => {}
@@ -1252,7 +1332,7 @@ impl State {
         self.submit_idea(
             "idea.create",
             body,
-            Some("Idee auf der Wand".into()),
+            Some(messages::desktop_ideas_idea_on_wall().into()),
             true,
             IdeaAction::WandCreate { title: raw_title, summary: raw_summary },
             tx,
@@ -1268,7 +1348,7 @@ impl State {
         let raw_summary = draft.summary.text.clone();
         let title = raw_title.trim().to_string();
         if title.is_empty() {
-            draft.error = Some("Bitte gib einen Titel ein.".into());
+            draft.error = Some(messages::desktop_ideas_title_required().into());
             return;
         }
         draft.error = None;
@@ -1280,7 +1360,7 @@ impl State {
         self.submit_idea(
             "idea.create",
             body,
-            Some("Idee gespeichert".into()),
+            Some(messages::desktop_ideas_idea_saved().into()),
             true,
             IdeaAction::QuickCreate {
                 draft: draft_id,
@@ -1315,7 +1395,7 @@ impl State {
             self.submit_idea(
                 "idea.reopen",
                 json!({ "id": num, "stage": target.stage_str() }),
-                Some(format!("I-{num} wieder geöffnet ({})", target.label())),
+                Some(messages::desktop_ideas_idea_reopened(num, target.label())),
                 true,
                 IdeaAction::Generic,
                 tx,
@@ -1325,7 +1405,7 @@ impl State {
         self.submit_idea(
             "idea.stage",
             json!({ "id": num, "stage": target.stage_str() }),
-            Some(format!("I-{num} nach „{}“ verschoben", target.label())),
+            Some(messages::desktop_ideas_idea_moved(num, target.label())),
             true,
             IdeaAction::Generic,
             tx,
@@ -1340,11 +1420,11 @@ impl State {
         let learning = draft.learning.text.trim().to_string();
         let trigger = draft.revisit_trigger.text.trim().to_string();
         if matches!(draft.decision, "geparkt" | "verworfen") && learning.is_empty() {
-            draft.error = Some("Halte kurz fest, was wir gelernt haben oder wiederverwenden können.".into());
+            draft.error = Some(messages::desktop_ideas_insight_required().into());
             return;
         }
         if draft.decision == "geparkt" && trigger.is_empty() {
-            draft.error = Some("Nenne einen konkreten Auslöser („Wieder ansehen, wenn …“).".into());
+            draft.error = Some(messages::desktop_ideas_trigger_required().into());
             return;
         }
         let draft_id = draft.id;
@@ -1372,7 +1452,7 @@ impl State {
             self.submit_idea(
                 "idea.promote",
                 body,
-                Some(format!("I-{num} als Projekt gestartet")),
+                Some(messages::desktop_ideas_project_started(num)),
                 false,
                 IdeaAction::Decision { draft: draft_id, num },
                 tx,
@@ -1397,9 +1477,9 @@ impl State {
             }
         }
         let caption = match decision {
-            "bauen" => format!("I-{num} auf Bauen gesetzt"),
-            "geparkt" => format!("I-{num} geparkt"),
-            _ => format!("I-{num} verworfen"),
+            "bauen" => messages::desktop_ideas_idea_build(num),
+            "geparkt" => messages::desktop_ideas_idea_parked(num),
+            _ => messages::desktop_ideas_idea_discarded(num),
         };
         self.submit_idea(
             "idea.decide",
@@ -1431,6 +1511,7 @@ impl State {
             idea_num: detail.num,
             idea_title: detail.title,
             mode: ExpDialogMode::PickPlaybook,
+            changes: ExperimentChanges::default(),
             title: TextEdit::default(),
             hypothesis: TextEdit::default(),
             metric: TextEdit::default(),
@@ -1443,7 +1524,7 @@ impl State {
             error: None,
         };
         if let Some(pb) = preselected {
-            apply_playbook_to_draft(&mut draft, pb);
+            apply_playbook_to_draft(&mut draft, pb, self.workspace_language());
         }
         self.ideas.start_exp = Some(draft);
         tx.focus("exp-hypothesis", true);
@@ -1467,6 +1548,7 @@ impl State {
                 running: exp.state == "laeuft",
                 initial_threshold: exp.threshold.clone(),
             },
+            changes: ExperimentChanges::default(),
             title: edit_of(&exp.title),
             hypothesis: edit_of(&exp.hypothesis),
             metric: edit_of(&exp.metric),
@@ -1491,7 +1573,7 @@ impl State {
         let threshold = draft.threshold.text.trim().to_string();
         let due_on = draft.due_on.text.trim().to_string();
         if hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
-            draft.error = Some("Hypothese, Messgröße und Schwelle ausfüllen.".into());
+            draft.error = Some(messages::desktop_ideas_experiment_fields_required().into());
             return;
         }
         match draft.mode.clone() {
@@ -1499,32 +1581,17 @@ impl State {
             ExpDialogMode::StartPlaybook(pb) => {
                 let show_warn = pb.slug == "prototyp-48h" && draft.prototype_warning;
                 if show_warn && !draft.override_warning {
-                    draft.error = Some("Bitte bestätige zuerst den Hinweis zum Prototyp.".into());
+                    draft.error = Some(messages::desktop_ideas_prototype_ack().into());
                     return;
                 }
-                let mut body = json!({
-                    "id": draft.idea_num,
-                    "playbook": pb.slug,
-                    "hypothesis": hyp,
-                    "metric": metric,
-                    "threshold": threshold,
-                    "assumptions": draft.assumption_ids,
-                });
-                if !due_on.is_empty() {
-                    body["dueOn"] = json!(due_on);
-                }
-                if show_warn {
-                    body["overrideWarning"] = json!(true);
-                }
+                let body = draft.playbook_payload(&pb, start_now);
                 let op = if start_now { "experiment.start" } else { "experiment.create" };
-                if !start_now {
-                    body.as_object_mut().unwrap().remove("id");
-                    body["idea"] = json!(draft.idea_num);
-                }
+                let shown = pb.localized(crate::i18n::lang());
+                let name = &shown.name;
                 let caption = if start_now {
-                    format!("Experiment „{}“ gestartet ({} Aufgaben angelegt)", pb.name, pb.steps.len())
+                    messages::desktop_ideas_experiment_named_started(pb.steps.len() as i64, name)
                 } else {
-                    format!("Experiment-Entwurf „{}“ angelegt", pb.name)
+                    messages::desktop_ideas_experiment_named_draft(name)
                 };
                 self.submit_idea(
                     op,
@@ -1538,7 +1605,7 @@ impl State {
             ExpDialogMode::CreateDraft => {
                 let title = draft.title.text.trim().to_string();
                 if title.is_empty() {
-                    draft.error = Some("Bitte gib einen Titel für das Experiment ein.".into());
+                    draft.error = Some(messages::desktop_ideas_experiment_title_required().into());
                     return;
                 }
                 let mut body = json!({
@@ -1554,9 +1621,9 @@ impl State {
                     body["dueOn"] = json!(due_on);
                 }
                 let caption = if start_now {
-                    "Experiment gestartet".into()
+                    messages::desktop_ideas_experiment_started().into()
                 } else {
-                    "Experiment-Entwurf gespeichert".into()
+                    messages::desktop_ideas_experiment_draft_saved().into()
                 };
                 self.submit_idea(
                     "experiment.create",
@@ -1589,7 +1656,7 @@ impl State {
                 self.submit_idea(
                     "experiment.update",
                     body,
-                    Some("Experiment aktualisiert".into()),
+                    Some(messages::desktop_ideas_experiment_updated().into()),
                     true,
                     IdeaAction::StartExp { draft: draft_id },
                     tx,
@@ -1619,7 +1686,7 @@ impl State {
         self.submit_idea(
             "experiment.start",
             json!({ "id": exp_id }),
-            Some("Experiment gestartet".into()),
+            Some(messages::desktop_ideas_experiment_started().into()),
             false,
             IdeaAction::Generic,
             tx,
@@ -1636,7 +1703,7 @@ impl State {
         self.submit_idea(
             "experiment.start",
             json!({ "id": exp_id, "overrideWarning": true }),
-            Some("Experiment gestartet".into()),
+            Some(messages::desktop_ideas_experiment_started().into()),
             false,
             IdeaAction::StartDraftExp { draft: draft_id },
             tx,
@@ -1675,7 +1742,7 @@ impl State {
         let result = draft.result.text.trim().to_string();
         let learning = draft.learning.text.trim().to_string();
         if result.is_empty() || learning.is_empty() {
-            draft.error = Some("Bitte Ergebnis und Erkenntnis eintragen.".into());
+            draft.error = Some(messages::desktop_ideas_result_required().into());
             return;
         }
         draft.error = None;
@@ -1688,7 +1755,7 @@ impl State {
         self.submit_idea(
             "experiment.conclude",
             body,
-            Some("Experiment ausgewertet".into()),
+            Some(messages::desktop_ideas_experiment_evaluated().into()),
             true,
             IdeaAction::ConcludeExp { draft: draft_id },
             tx,
@@ -1696,6 +1763,7 @@ impl State {
     }
 
     pub fn submit_playbook(&mut self, tx: &mut Tx) {
+        let language = self.workspace_language();
         let Some(draft) = &mut self.ideas.playbook_dialog else {
             return;
         };
@@ -1705,13 +1773,13 @@ impl State {
         let metric = draft.metric.text.trim().to_string();
         let threshold = draft.default_threshold.text.trim().to_string();
         if name.is_empty() || when_to_use.is_empty() || hyp.is_empty() || metric.is_empty() || threshold.is_empty() {
-            draft.error = Some("Bitte alle Pflichtfelder ausfüllen.".into());
+            draft.error = Some(messages::desktop_ideas_required_fields().into());
             return;
         }
-        let days = draft.typical_duration_days.text.trim().parse::<u32>().unwrap_or(7).clamp(1, 180);
-        let duration_label = {
-            let s = draft.duration_label.text.trim();
-            if s.is_empty() { format!("{days} Tage") } else { s.to_owned() }
+        let days = draft.typical_days();
+        let duration_label = match draft.duration_label.text.trim() {
+            "" => draft.default_duration_label(language),
+            label => label.to_owned(),
         };
         let notice = {
             let s = draft.notice.text.trim();
@@ -1720,17 +1788,22 @@ impl State {
         let steps: Vec<PlaybookStep> = draft
             .steps
             .iter()
-            .filter(|s| !s.title.text.trim().is_empty())
-            .map(|s| PlaybookStep {
-                title: s.title.text.trim().chars().take(100).collect(),
-                body: None,
-                weight: s.weight.into(),
-                default_assignee: s.default_assignee.into(),
-                day_offset: s.day_offset.text.trim().parse::<u32>().unwrap_or(0).min(90),
+            .filter_map(|s| {
+                let title = s.title.text.trim();
+                if title.is_empty() {
+                    return None;
+                }
+                Some(PlaybookStep {
+                    title: title.chars().take(100).collect(),
+                    body: None,
+                    weight: s.weight.into(),
+                    default_assignee: s.default_assignee.into(),
+                    day_offset: s.day_offset.text.trim().parse::<u32>().unwrap_or(0).min(90),
+                })
             })
             .collect();
         if steps.is_empty() {
-            draft.error = Some("Mindestens einen Schritt anlegen.".into());
+            draft.error = Some(messages::desktop_ideas_step_required().into());
             return;
         }
         draft.error = None;
@@ -1750,7 +1823,7 @@ impl State {
                     "steps": steps,
                     "notice": notice,
                 }),
-                Some("Vorlage gespeichert".into()),
+                Some(messages::desktop_ideas_template_saved().into()),
                 false,
                 IdeaAction::PlaybookSave { draft: draft_id },
                 tx,
@@ -1761,7 +1834,7 @@ impl State {
                 if s.is_empty() { slugify_german(&name) } else { s.to_owned() }
             };
             if slug.is_empty() {
-                draft.error = Some("Bitte einen gültigen Slug eingeben.".into());
+                draft.error = Some(messages::desktop_ideas_slug_required().into());
                 return;
             }
             self.submit_idea(
@@ -1778,7 +1851,7 @@ impl State {
                     "steps": steps,
                     "notice": notice,
                 }),
-                Some("Vorlage angelegt".into()),
+                Some(messages::desktop_ideas_template_created().into()),
                 false,
                 IdeaAction::PlaybookSave { draft: draft_id },
                 tx,
@@ -1787,6 +1860,7 @@ impl State {
     }
 
     pub fn copy_playbook(&mut self, pb: &PlaybookItem, tx: &mut Tx) {
+        let shown = pb.localized(crate::i18n::lang());
         let suffix = ((self.shell.clock * 1000.0) as u64 % 899) + 100;
         let new_slug: String = format!("{}-kopie-{suffix}", pb.slug).chars().take(75).collect();
         self.submit_idea(
@@ -1794,9 +1868,8 @@ impl State {
             json!({
                 "slug": pb.slug,
                 "newSlug": new_slug,
-                "name": format!("{} (Kopie)", pb.name),
             }),
-            Some(format!("Vorlage „{}“ kopiert", pb.name)),
+            Some(messages::desktop_ideas_playbook_copied(&shown.name)),
             false,
             IdeaAction::PlaybookCopy,
             tx,
@@ -1815,7 +1888,7 @@ impl State {
         self.submit_idea(
             "playbook.archive",
             json!({ "slug": slug }),
-            Some(format!("Vorlage „{name}“ archiviert")),
+            Some(messages::desktop_ideas_playbook_archived(name)),
             true,
             IdeaAction::PlaybookArchive { draft: draft_id },
             tx,
@@ -1851,7 +1924,7 @@ impl State {
         self.submit_idea(
             "idea.update",
             json!({ "id": detail.num, "title": clean_title, "summary": clean_summary }),
-            Some("Gespeichert".into()),
+            Some(messages::desktop_ideas_saved().into()),
             true,
             IdeaAction::SaveHeader {
                 num: detail.num,
@@ -1893,7 +1966,7 @@ impl State {
                 "briefSolution": opt(&saved[3]),
                 "briefWhyNow": opt(&saved[4]),
             }),
-            Some("Steckbrief gespeichert".into()),
+            Some(messages::desktop_ideas_profile_saved().into()),
             true,
             IdeaAction::SaveBrief {
                 num: draft.num,
@@ -1925,7 +1998,7 @@ impl State {
         self.submit_idea(
             "idea.update",
             json!({ "id": detail.num, "notesMd": clean }),
-            Some("Notizen gespeichert".into()),
+            Some(messages::desktop_ideas_notes_saved().into()),
             true,
             IdeaAction::SaveNotes {
                 num: detail.num,
@@ -1991,7 +2064,7 @@ impl State {
                 "importance": draft.new_assumption_imp,
                 "uncertainty": draft.new_assumption_unc,
             }),
-            Some("Annahme hinzugefügt".into()),
+            Some(messages::desktop_ideas_assumption_added().into()),
             true,
             IdeaAction::AddAssumption { num: draft.num, text: raw_text },
             tx,
@@ -2022,7 +2095,7 @@ impl State {
                 "uncertainty": edit.uncertainty,
                 "state": edit.state,
             }),
-            Some("Annahme gespeichert".into()),
+            Some(messages::desktop_ideas_assumption_saved().into()),
             true,
             IdeaAction::SaveAssumption { num, id: edit.id, statement: raw_stmt },
             tx,
@@ -2068,7 +2141,7 @@ impl State {
                     "assumption": draft.ev_assumption,
                     "experiment": draft.ev_experiment,
                 }),
-                Some("Beleg aktualisiert".into()),
+                Some(messages::desktop_ideas_evidence_updated().into()),
                 true,
                 action,
                 tx,
@@ -2089,7 +2162,7 @@ impl State {
                     "assumption": draft.ev_assumption,
                     "experiment": draft.ev_experiment,
                 }),
-                Some(format!("Beleg ({strength_label}) festgehalten")),
+                Some(messages::desktop_ideas_evidence_captured(strength_label)),
                 true,
                 action,
                 tx,
@@ -2154,7 +2227,7 @@ impl State {
                 s.ideas.copied_until = Some(at);
                 tx.wake_at_key(COPY_LINK_WAKE, at);
                 s.play_user_sound(crate::preferences::Sound::Copy);
-                s.notice(format!("Link kopiert (zack://ideen/I-{num})"), false);
+                s.notice(messages::desktop_ideas_copied_idea_link(num), false);
             } else {
                 s.play_user_sound(crate::preferences::Sound::Error);
             }
@@ -2168,7 +2241,7 @@ impl State {
         self.submit_idea(
             "idea.archive",
             json!({ "id": num }),
-            Some(format!("I-{num} archiviert")),
+            Some(messages::desktop_ideas_idea_archived(num)),
             true,
             IdeaAction::ArchiveIdea { draft: draft_id, num },
             tx,
@@ -2300,14 +2373,13 @@ impl State {
     }
 }
 
-pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem) {
-    draft.hypothesis.text = pb.hypothesis_template.clone();
-    draft.metric.text = pb.metric.clone();
-    draft.threshold.text = pb.default_threshold.clone();
-    draft.due_on.text = add_days_iso(pb.typical_duration_days);
+pub fn apply_playbook_to_draft(draft: &mut StartExpDraft, pb: PlaybookItem, language: crate::i18n::Lang) {
+    draft.due_on.replace_text(&add_days_iso(pb.typical_duration_days));
     draft.override_warning = false;
     draft.error = None;
+    draft.changes = ExperimentChanges::default();
     draft.mode = ExpDialogMode::StartPlaybook(pb);
+    draft.refresh_workspace_defaults(language);
 }
 
 pub fn stage_tone_color(stage: &str) -> rune::Color {
@@ -2366,6 +2438,64 @@ mod tests {
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         (state, tx)
+    }
+
+    #[test]
+    fn built_in_experiment_sends_only_edited_text_and_previews_workspace_copy() {
+        use crate::i18n::Lang;
+        let (mut state, mut tx) = mock_state_on_ideen();
+        state.open_idea(4, &mut tx);
+        state.open_start_experiment(Some("markt-wettbewerbscheck".into()), &mut tx);
+        let draft = state.ideas.start_exp.as_mut().unwrap();
+        let ExpDialogMode::StartPlaybook(pb) = &draft.mode else { panic!("template preview") };
+        assert_eq!(draft.hypothesis.text, messages::server_playbooks_markt_wettbewerbscheck_hypothesis_template_in(Lang::De));
+        for start_now in [false, true] {
+            let unchanged = draft.playbook_payload(pb, start_now);
+            for field in ["hypothesis", "metric", "threshold"] {
+                assert!(unchanged.get(field).is_none());
+            }
+        }
+
+        // Even editing a field to the other language's stock wording is a supplied value.
+        let edited = messages::server_playbooks_markt_wettbewerbscheck_metric_in(Lang::De);
+        draft.metric.replace_text(edited);
+        draft.changes.metric = true;
+        draft.refresh_workspace_defaults(Lang::En);
+        let ExpDialogMode::StartPlaybook(pb) = &draft.mode else { panic!("template preview") };
+        assert_eq!(draft.hypothesis.text, messages::server_playbooks_markt_wettbewerbscheck_hypothesis_template_in(Lang::En));
+        assert_eq!(draft.metric.text, edited);
+        let changed = draft.playbook_payload(pb, true);
+        assert!(changed.get("hypothesis").is_none());
+        assert_eq!(changed["metric"], edited);
+        assert!(changed.get("threshold").is_none());
+        assert_eq!(pb.steps[0].title, messages::server_playbooks_markt_wettbewerbscheck_step1_title_in(Lang::En));
+    }
+
+    #[test]
+    fn new_playbook_saves_workspace_defaults() {
+        for (language, hypothesis, duration, title) in [
+            ("de", "Mindestens X % von Y tun Z.", "7 Tage", "Erster Schritt"),
+            ("en", "At least X% of Y do Z.", "7 days", "First step"),
+        ] {
+            let (mut state, mut tx) = mock_state_on_ideen();
+            state.model.data.as_mut().unwrap().me.workspace_language = Some(language.into());
+            let mut draft = PlaybookDraft::from_item(None, state.workspace_language());
+            assert_eq!(draft.hypothesis_template.text, hypothesis);
+            assert_eq!(draft.duration_label.text, duration);
+            assert_eq!(draft.steps[0].title.text, title);
+            draft.slug.text = "test-template".into();
+            draft.name.text = "Test".into();
+            draft.when_to_use.text = "When testing".into();
+            draft.metric.text = "Clicks".into();
+            draft.default_threshold.text = "10".into();
+            state.ideas.playbook_dialog = Some(draft);
+            state.submit_playbook(&mut tx);
+
+            let saved = state.ideas.playbooks().iter().find(|p| p.slug == "test-template").unwrap();
+            assert_eq!(saved.hypothesis_template, hypothesis);
+            assert_eq!(saved.duration_label, duration);
+            assert_eq!(saved.steps[0].title, title);
+        }
     }
 
     #[test]

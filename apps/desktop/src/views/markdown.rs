@@ -3,6 +3,7 @@
 //! and attachments from Zack's file store, and Mermaid diagrams. HTML artifacts stay a card that
 //! opens the browser (the one wiki block that needs it).
 
+use crate::i18n::messages;
 use super::*;
 use rune::{Span, TextStyle};
 
@@ -118,7 +119,7 @@ fn cells(line: &str) -> Vec<String> {
     }
     out.into_iter()
         .map(|cell| {
-            let cell = cell.trim().replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n");
+            let cell = cell.trim().replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n"); // i18n-ignore: Markdown line break syntax
             cell
         })
         .collect()
@@ -470,10 +471,10 @@ fn mermaid(code: &str) -> El {
     match rune_mermaid::try_render(code, &diagram_style()) {
         Ok(diagram) => col().key("wiki-mermaid").w_full().items_center().child(diagram),
         Err(rune_mermaid::MermaidError::UnsupportedDiagram { header }) => {
-            code_card(code, Some(format!("Diagramme vom Typ „{header}“ zeichnet Zack hier nicht. Der Quelltext bleibt erhalten.")))
+            code_card(code, Some(messages::desktop_markdown_unsupported_diagram(header)))
                 .key("wiki-mermaid-source")
         }
-        Err(error) => code_card(code, Some(format!("Das Diagramm lässt sich nicht zeichnen: {error}"))).key("wiki-mermaid-source"),
+        Err(error) => code_card(code, Some(messages::desktop_markdown_diagram_error(error))).key("wiki-mermaid-source"),
     }
 }
 
@@ -490,10 +491,10 @@ fn artifact() -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(label("HTML-Artefakt", STRONG, text_1()))
-                .child(label("Interaktive Seiten laufen im Browser.", META, text_3()).wrap()),
+                .child(label(messages::desktop_markdown_artifact(), STRONG, text_1()))
+                .child(label(messages::desktop_markdown_interactive(), META, text_3()).wrap()),
         )
-        .child(ghost("doc-open-browser", "Im Browser öffnen", Some(&icons::EXTERNAL), State::open_in_browser))
+        .child(ghost("doc-open-browser", messages::desktop_markdown_open_browser(), Some(&icons::EXTERNAL), State::open_in_browser))
 }
 
 fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
@@ -511,8 +512,8 @@ fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
             col().w_full().items_start().gap(6.0).child(
                 el().key(format!("wiki-image-{id}"))
                     .role("button")
-                    .label(if alt.is_empty() { "Bild öffnen" } else { alt })
-                    .help("Öffnen")
+                    .label(if alt.is_empty() { messages::desktop_markdown_open_image() } else { alt })
+                    .help(messages::desktop_markdown_open())
                     .focusable(true)
                     .press_on_return()
                     .w_full()
@@ -525,7 +526,7 @@ fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
                     .on_press_tx(move |s: &mut State, tx| s.wiki_open_file(&open, tx)),
             ).children((!alt.is_empty()).then(|| label(alt, META, text_3())))
         }
-        Some(crate::wiki::Image::Ready(picture)) if picture.error().is_some() => file_card(alt, src, Some("Dieses Bildformat zeigt Zack hier nicht an.")),
+        Some(crate::wiki::Image::Ready(picture)) if picture.error().is_some() => file_card(alt, src, Some(messages::desktop_markdown_unsupported_image())),
         Some(crate::wiki::Image::Failed(message)) => file_card(alt, src, Some(message)),
         _ => tile(
             row()
@@ -535,13 +536,13 @@ fn image(state: &State, alt: &str, src: &str, width: Option<u32>) -> El {
                 .radius(14.0)
                 .center(),
         )
-        .child(label("Bild wird geladen …", META, text_3())),
+        .child(label(messages::desktop_markdown_loading_image(), META, text_3())),
     }
 }
 
 fn file_card(name: &str, src: &str, note: Option<&str>) -> El {
     let id = crate::wiki::doc::file_id(src).unwrap_or_default().to_string();
-    let name = if name.is_empty() { "Datei".to_string() } else { name.to_string() };
+    let name = if name.is_empty() { messages::desktop_markdown_file().to_string() } else { name.to_string() };
     let (open, save, keep) = (id.clone(), id.clone(), name.clone());
     tile(row().key(format!("wiki-file-{id}")).w_full().min_h(56.0).px(14.0).py(10.0).gap(12.0).center_y().radius(16.0))
         .child(icon(&icons::LINK, 16.0, text_2()))
@@ -552,8 +553,8 @@ fn file_card(name: &str, src: &str, note: Option<&str>) -> El {
                 .child(label(&name, STRONG, text_1()).truncate())
                 .children(note.map(|n| label(n, META, text_3()).wrap())),
         )
-        .child(ghost(&format!("wiki-file-open-{id}"), "Öffnen", None, move |s: &mut State, tx| s.wiki_open_file(&open, tx)))
-        .child(ghost(&format!("wiki-file-save-{id}"), "Speichern …", None, move |s: &mut State, tx| s.wiki_save_file(&save, &keep, tx)))
+        .child(ghost(&format!("wiki-file-open-{id}"), messages::desktop_markdown_open(), None, move |s: &mut State, tx| s.wiki_open_file(&open, tx)))
+        .child(ghost(&format!("wiki-file-save-{id}"), messages::desktop_markdown_save_more(), None, move |s: &mut State, tx| s.wiki_save_file(&save, &keep, tx)))
 }
 
 fn check_box(done: bool, line: usize, interactive: bool) -> El {
@@ -571,7 +572,7 @@ fn check_box(done: bool, line: usize, interactive: bool) -> El {
         box_ = box_
             .key(format!("wiki-check-{line}"))
             .role("checkbox")
-            .label(if done { "Erledigt" } else { "Offen" })
+            .label(if done { messages::labels_status_done() } else { messages::desktop_markdown_unresolved() })
             .checked(done)
             .focusable(true)
             .press_on_return()

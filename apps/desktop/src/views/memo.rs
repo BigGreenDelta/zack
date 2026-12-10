@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::memo_audio::Player;
 use crate::{api::Task, voice::Playback};
@@ -11,7 +12,7 @@ fn player_caption(player: Option<&Player>) -> String {
         return "0:00".into();
     };
     if player.failed() {
-        return "Nicht abspielbar".into();
+        return messages::desktop_voice_unplayable().into();
     }
     let position = time(player.time() as usize);
     player.duration().map_or_else(
@@ -30,7 +31,7 @@ fn position(key: &str, player: &Player) -> Option<El> {
     Some(
         el().key(key)
             .role("slider")
-            .label("Position")
+            .label(messages::desktop_voice_position())
             .range_value(seconds, 0.0, duration)
             .w(84.0)
             .h(24.0)
@@ -72,7 +73,7 @@ pub fn controls(state: &State) -> El {
             row = row
                 .child(ghost(
                     "record-voice",
-                    "Aufnahme stoppen",
+                    messages::desktop_voice_stop_recording(),
                     None,
                     State::record_voice,
                 ))
@@ -81,11 +82,11 @@ pub fn controls(state: &State) -> El {
                     el().w(80.0)
                         .h(6.0)
                         .radius(3.0)
-                        .label("Mikrofonpegel")
+                        .label(messages::desktop_voice_mic_level())
                         .child(el().w(80.0 * level).h(6.0).radius(3.0).fill(glut())),
                 ));
         } else {
-            row = row.child(label("Warte auf Mikrofon …", META, text_2()).role("status"));
+            row = row.child(label(messages::desktop_voice_waiting_for_microphone(), META, text_2()).role("status"));
         }
     } else if let Some(attachment) = &state.voice.attachment {
         let playing = attachment.player.as_ref().is_some_and(Player::is_playing);
@@ -93,9 +94,9 @@ pub fn controls(state: &State) -> El {
             .child(round(
                 "preview-voice",
                 if playing {
-                    "Pausieren"
+                    messages::desktop_voice_pause()
                 } else {
-                    "Vorschau der Sprachnotiz"
+                    messages::desktop_voice_preview()
                 },
                 if playing { &icons::PAUSE } else { &icons::PLAY },
                 State::preview_voice,
@@ -118,7 +119,7 @@ pub fn controls(state: &State) -> El {
                 text_2(),
             ))
             .children((!state.voice.busy() && state.pending.is_none()).then(|| {
-                ghost("discard-voice", "Verwerfen", None, |state, _| {
+                ghost("discard-voice", messages::desktop_voice_discard(), None, |state, _| {
                     state.discard_voice()
                 })
             }));
@@ -126,13 +127,13 @@ pub fn controls(state: &State) -> El {
         row = row
             .child(ghost(
                 "record-voice",
-                "Sprachnotiz aufnehmen",
+                messages::desktop_voice_record_memo(),
                 Some(&icons::MIC),
                 State::record_voice,
             ))
             .child(ghost(
                 "pick-voice",
-                "Datei wählen",
+                messages::desktop_voice_choose_file(),
                 None,
                 State::choose_source_file,
             ));
@@ -156,10 +157,10 @@ pub fn player(state: &State, task: &Task, context: &str) -> Option<El> {
         .filter(|played| played.id() == file);
     let playing = matches!(playback, Some(Playback::Ready { player, .. }) if player.is_playing());
     let caption = match playback {
-        Some(Playback::Loading(..)) => "Wird geladen …".into(),
-        Some(Playback::Failed(_)) => "Nicht abspielbar".into(),
+        Some(Playback::Loading(..)) => messages::desktop_voice_loading().into(),
+        Some(Playback::Failed(_)) => messages::desktop_voice_unplayable().into(),
         Some(Playback::Ready { player, .. }) => player_caption(Some(player)),
-        None => "Sprachnotiz".into(),
+        None => messages::desktop_voice_voice_memo().into(),
     };
     Some(well(
         row()
@@ -171,9 +172,9 @@ pub fn player(state: &State, task: &Task, context: &str) -> Option<El> {
             .child(round(
                 &key,
                 if playing {
-                    "Pausieren"
+                    messages::desktop_voice_pause()
                 } else {
-                    "Sprachnotiz abspielen"
+                    messages::desktop_voice_play_memo()
                 },
                 if playing { &icons::PAUSE } else { &icons::PLAY },
                 move |state, tx| state.play_memo(&file, tx),
@@ -190,7 +191,7 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
     let audio = player(state, task, "panel")?;
     let mut card = tile(
         col()
-            .label("Sprachnotiz")
+            .label(messages::desktop_voice_voice_memo())
             .w_full()
             .padding(12.0)
             .radius(18.0)
@@ -208,7 +209,7 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
                 if let Some(text) = text {
                     card = card.child(ghost(
                         "memo-transcript",
-                        "Transkript",
+                        messages::desktop_voice_transcript(),
                         Some(&icons::CHEVRON),
                         |state, _| {
                             state.voice.collapsed = !state.voice.collapsed;
@@ -225,10 +226,10 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
                     }
                 }
                 let status = match memo.status.as_str() {
-                    "processing" if text.is_some() => "Aufgabentext wird erstellt …",
-                    "processing" => "Sprachnotiz wird transkribiert …",
-                    "ready" => "Titel und Beschreibung kannst du direkt bearbeiten.",
-                    "untranscribed" => "Transkription nicht eingerichtet.",
+                    "processing" if text.is_some() => messages::desktop_voice_writing_task(),
+                    "processing" => messages::desktop_voice_transcribing(),
+                    "ready" => messages::desktop_voice_edit_suggestion_hint(),
+                    "untranscribed" => messages::desktop_voice_transcription_not_set_up(),
                     _ => memo.reason(true),
                 };
                 card = card.child(label(status, META, text_2()).wrap().role("status"));
@@ -240,7 +241,7 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
                     let id = memo.id.clone();
                     card = card.child(ghost(
                         "retry-memo",
-                        "Erneut versuchen",
+                        messages::desktop_voice_retry(),
                         None,
                         move |state, tx| {
                             state.retry_source(id.clone(), false, tx);
@@ -250,7 +251,7 @@ pub fn detail(state: &State, task: &Task) -> Option<El> {
             }
             Err(_) => {
                 card = card
-                    .child(label("Transkript konnte nicht geladen werden.", META, text_2()).wrap())
+                    .child(label(messages::desktop_voice_cannot_load_transcript(), META, text_2()).wrap())
             }
         }
     }
@@ -267,10 +268,10 @@ pub fn created(state: &State) -> Option<El> {
             .gap(10.0)
             .center_y()
             .radius(16.0)
-            .child(label(format!("Angelegt · Z-{num}"), META_STRONG, text_1()))
+            .child(label(messages::desktop_voice_task_created(num), META_STRONG, text_1()))
             .child(ghost(
                 "open-created-task",
-                "Öffnen",
+                messages::desktop_voice_open(),
                 None,
                 move |state, tx| {
                     state.voice.created = None;
