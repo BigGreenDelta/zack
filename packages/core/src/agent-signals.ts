@@ -420,6 +420,7 @@ export async function addressAgentChanges(
       chained: options.chained,
       key: options.key,
       keyBatchId: options.keyBatchId,
+      sourceEventId: entry.id,
     };
     const key = options.batchKey
       ? `${agentId}|${options.batchKey}`
