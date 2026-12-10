@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { manifest, skillSetBundle } from "@zack/core";
 import { installedPackage, render } from "../../scripts/publication/notices.ts";
@@ -57,12 +57,32 @@ const noticesPlaceholder = "__ZACK_EMBEDDED_NOTICES__";
 async function bundledNotices(inputs: string[]) {
   const dirs = new Set<string>();
   for (const input of inputs) {
-    const m = input.match(
-      /^(.*\/node_modules\/\.bun\/[^/]+\/node_modules\/(?:@[^/]+\/)?[^/]+)\//,
+    // Inputs are relative to where the build started; resolve them first.
+    const m = resolve(input).match(
+      /^(.*[/\\]node_modules[/\\]\.bun[/\\][^/\\]+[/\\]node_modules[/\\](?:@[^/\\]+[/\\])?[^/\\]+)[/\\]/,
     );
     if (m) dirs.add(m[1]);
   }
   const packages = [...dirs].map(installedPackage);
+  if (packages.length === 0)
+    throw new Error(
+      "The CLI bundle lists no packages: its notices would be empty.",
+    );
+  // Apache-2.0's text names no copyright holder, so a package that ships no
+  // file may point to the copy another bundled package ships; any other gap
+  // stops the build.
+  const shipping = packages.filter((p) => p.texts.length > 0);
+  for (const p of packages)
+    if (p.texts.length === 0) {
+      const copy = shipping.find((o) => o.license === p.license);
+      if (p.license !== "Apache-2.0" || !copy)
+        throw new Error(
+          `${p.name} ${p.version} is bundled into the CLI but ships no licence text.`,
+        );
+      p.texts = [
+        `${p.name} ships no licence file; it declares Apache-2.0, whose full text is printed with ${copy.name}.`,
+      ];
+    }
   return [
     (await readFile(packageNotices.LICENSE, "utf8")).trim(),
     render(
