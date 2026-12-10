@@ -400,7 +400,7 @@ export async function runManaged(
         );
         const unavailable =
           config.desktop &&
-          (await desktopChecks(config.desktop, root)).find(
+          (await desktopChecks(config.desktop, root, ownerLanguage)).find(
             (check) => !check.ok,
           );
         if (unavailable) deferDesktop(unavailable.detail);
@@ -831,12 +831,14 @@ export async function runManaged(
       const actor = await api("me", {});
       if (actor.kind !== "agent")
         throw new Usage("Sign in as an agent before starting the runner.");
-      ownerLanguage = actor.recipientLanguage;
+      ownerLanguage = actor.recipientLanguage ?? "en";
       status.agent = actor.handle;
     }
     const desktopOK =
       config.desktop &&
-      (await desktopChecks(config.desktop, root)).every((check) => check.ok);
+      (await desktopChecks(config.desktop, root, ownerLanguage)).every(
+        (check) => check.ok,
+      );
     installed = discovered.filter(
       (name) => !config.harnesses[name].desktop || desktopOK,
     );

@@ -18,7 +18,7 @@ use crate::{
     Submitted,
     api::{
         Edit, Loaded, Outcome, Page, Result,
-        meetings::{self, PlatformHealth, provider_problem, Meeting, MeetingEdit, MeetingTask, MeetingsData, MeetingsPage, Platform, Proposal, Row, Status, Wording},
+        meetings::{self, PlatformHealth, meeting_reason, Meeting, MeetingEdit, MeetingTask, MeetingsData, MeetingsPage, Platform, Proposal, Row, Status, Wording},
     },
     requests::Secret,
 };
@@ -744,7 +744,7 @@ fn sentence(platform: &Platform) -> String {
         return health;
     }
     if let Some(problem) = &platform.problem {
-        return provider_problem(problem);
+        return meeting_reason(problem, crate::i18n::lang(), messages::web_meetings_connection_problem());
     }
     if !platform.connected {
         return messages::desktop_meetings_disconnected().into();
@@ -889,7 +889,7 @@ fn model(status: &Status) -> El {
         messages::desktop_meetings_ai(),
         Some(messages::desktop_meetings_ai_hint()),
         card(col().gap(6.0)
-            .child(label(model.problem.as_deref().map(crate::api::agents::localize_ai_problem).unwrap_or(messages::desktop_meetings_analysis_ready()), BODY,
+            .child(label(model.problem.as_deref().map_or_else(|| messages::desktop_meetings_analysis_ready().into(), |reason| meeting_reason(reason, crate::i18n::lang(), messages::web_meetings_die_ki_ist_gerade())), BODY,
                 if model.problem.is_some() { bernstein() } else { text_1() }).wrap())
             .child(label(messages::desktop_meetings_jobs(jobs.join(", "), waiting), META, text_2()).wrap())),
     )
@@ -1065,7 +1065,8 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         "processing" => body = body.child(card(label(messages::desktop_meetings_analysing(), BODY, text_2()).key("meeting-waiting"))),
         "agent" => {
             let stored = meeting.agent.as_ref().and_then(|a| a.reason.as_ref()).and_then(|r| r.as_str());
-            let reason = meeting_analysis_reason(stored, crate::i18n::lang());
+            let fallback = messages::web_meetings_die_ki_ist_gerade();
+            let reason = stored.map_or_else(|| fallback.to_owned(), |r| meeting_reason(r, crate::i18n::lang(), fallback));
             body = body.child(card(label(messages::desktop_meetings_awaiting_reason(reason), BODY, text_2()).key("meeting-agent").wrap()));
         }
         _ => {}
@@ -1134,26 +1135,12 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         .child(body)
 }
 
-fn meeting_analysis_reason(stored: Option<&str>, language: crate::i18n::Lang) -> &str {
-    use crate::i18n::Lang;
-    let fallback = messages::desktop_meetings_ai_unavailable_in(language);
-    let Some(reason) = stored else { return fallback };
-    if let Some(copy) = crate::api::agents::known_ai_problem(reason, language) {
-        return copy;
-    }
-    if [Lang::De, Lang::En].iter().any(|&lang| reason == messages::web_meetings_analysis_failed_in(lang)) {
-        return messages::web_meetings_analysis_failed_in(language);
-    }
-    if language == Lang::De { reason } else { fallback }
-}
-
 #[test]
 fn historical_meeting_reason_uses_the_reader_language() {
     use crate::i18n::Lang;
     let stored = messages::server_errors_ai_no_key_in(Lang::De);
     for language in [Lang::En, Lang::De] {
-        assert_eq!(meeting_analysis_reason(Some(stored), language), messages::server_errors_ai_no_key_in(language));
-        assert_eq!(meeting_analysis_reason(None, language), messages::desktop_meetings_ai_unavailable_in(language));
+        assert_eq!(meeting_reason(stored, language, messages::web_meetings_die_ki_ist_gerade_in(language)), messages::web_meetings_ai_no_key_in(language));
     }
 }
 

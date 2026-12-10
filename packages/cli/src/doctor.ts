@@ -93,7 +93,7 @@ export async function doctor() {
   }
   const setup = await runnerConfig().catch(() => undefined);
   if (setup?.desktop)
-    for (const check of await desktopChecks(setup.desktop, workerHome()))
+    for (const check of await desktopChecks(setup.desktop, workerHome(), "en"))
       checks.push({ ...check, name: "macOS desktop", advisory: true });
   const config = await getConfig();
   let url: string | undefined;
