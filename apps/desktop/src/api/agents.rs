@@ -145,6 +145,30 @@ pub const SUGGESTED_CAPABILITIES: [(&str, fn(crate::i18n::Lang) -> &'static str)
 pub const CAPABILITY_ITEMS: usize = 12;
 pub const CAPABILITY_LENGTH: usize = 80;
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSession {
+    #[serde(default)]
+    pub session: String,
+    pub task_num: Option<u64>,
+    pub harness: String,
+    pub machine: String,
+    pub state: String,
+    pub last_seen: String,
+    #[serde(default)]
+    pub wakes: Vec<SessionWake>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWake {
+    pub at: String,
+    pub status: String,
+    pub kind: String,
+    pub reason_code: Option<String>,
+    pub output_path: Option<String>,
+}
+
 /// One agent connection (`connection.list`): who, from where, since when, what it may do.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +189,10 @@ pub struct Connection {
     pub capabilities: Vec<String>,
     #[serde(default = "anyone")]
     pub work_from: String,
+    #[serde(default)]
+    pub sessions: Vec<HarnessSession>,
+    pub wake_enabled: Option<bool>,
+    pub agent_wake_enabled: Option<bool>,
     /// Per harness whether it runs Zack's hooks: "ready", "review" or "unknown", in the
     /// order the web shows them (the column is `jsonb`, which orders keys by length, then bytes).
     #[serde(default, deserialize_with = "ordered")]

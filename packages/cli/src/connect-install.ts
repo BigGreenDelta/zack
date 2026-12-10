@@ -40,6 +40,7 @@ import {
   hookIdentityPath,
   readHookIdentity,
 } from "./hook-runtime.ts";
+import { removeConnectedRunner } from "./runner-service.ts";
 import {
   changeSkillSet,
   installConnectSkill,
@@ -244,6 +245,14 @@ export async function removeConnection(onlyHooks = false) {
       ({ id }) => !onlyHooks || id.startsWith("hook "),
     );
     if (!onlyHooks) {
+      if (ledger.runnerProfiles?.includes(profile())) {
+        if (await removeConnectedRunner())
+          messages.push("Removed the runner service installed by connect.");
+        ledger.runnerProfiles = ledger.runnerProfiles.filter(
+          (name) => name !== profile(),
+        );
+        await saveConnectLedger(ledger);
+      }
       for (const { harness, root } of [...ledger.skills]) {
         const [skill] = await changeSkillSet(
           "remove",
@@ -266,7 +275,10 @@ export async function removeConnection(onlyHooks = false) {
       else await rm(hookIdentityPath(ledger.profile), { force: true });
     }
     await saveConnectLedger(
-      onlyHooks || ledger.entries.length || ledger.skills.length
+      onlyHooks ||
+        ledger.runnerProfiles?.length ||
+        ledger.entries.length ||
+        ledger.skills.length
         ? ledger
         : null,
     );

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +8,7 @@ import {
   directory,
   fetchApi,
   invoke,
+  localSessionId,
   NetworkError,
   profile,
   RemoteError,
@@ -20,6 +20,13 @@ import {
 import { Usage } from "./commands.ts";
 import { mkdir } from "./home-fs.ts";
 import { streamEvents } from "./local.ts";
+import {
+  dispatchSessionBatch,
+  type LocalSession,
+  readLocalSession,
+  replayDispatches,
+  waitPointers,
+} from "./session-wake.ts";
 
 /** Start one turn in an explicitly named local session. The executable and flags
  * are fixed. Only the addressed result is passed to the resumed harness. */
@@ -70,57 +77,182 @@ export function sessionResume(args: string[]) {
   const [harness, id] = args.splice(pos, 3).slice(1);
   if (
     !id ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id) ||
+    !(
+      harness === "t3"
+        ? /^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/
+        : /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+    ).test(id) ||
     !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
   )
     throw new Usage("Use --resume claude|codex|cursor|gemini|t3 SESSION_ID.");
-  return async (result: unknown, signal: AbortSignal) => {
-    const prompt =
-      "Zack delivered the following task data to this session. Continue your existing assignment within its permissions.\n" +
-      JSON.stringify(result);
-    const command = harness === "cursor" ? "agent" : harness;
-    const argv =
-      harness === "codex"
-        ? ["exec", "resume", id, "-"]
-        : harness === "t3"
-          ? ["thread", "send", id, "-"]
-          : harness === "claude"
-            ? ["--resume", id, "-p"]
-            : harness === "gemini"
-              ? ["--resume", id, "--prompt", "Read the Zack update from stdin."]
-              : ["--resume", id, "--print", prompt];
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(command, argv, {
-        shell: false,
-        stdio: ["pipe", "ignore", "inherit"],
-        signal,
-      });
-      child.once("error", reject);
-      child.stdin.on("error", (error) => {
-        if ((error as NodeJS.ErrnoException).code !== "EPIPE") reject(error);
-      });
-      child.once("close", (code, reason) =>
-        code === 0
-          ? resolve()
-          : reject(
-              new Error(
-                `${harness} could not resume session ${id} (${reason ?? code}).`,
-              ),
-            ),
-      );
-      child.stdin.end(harness === "cursor" ? undefined : prompt);
-    });
-  };
+  return { session: id, harness };
 }
 
-type AgentPage = Extract<OpOutput<"request.wait">, { events: unknown[] }>;
-type Delivery = AgentPage & { batchId: string };
+type PendingPage = { cursor: number; events: { cursor: number }[] };
+// A polling response can contain answers and prose. Only the server reservation
+// supplies pointers to forward. JSON encoding keeps record text on one line.
+type Delivery = {
+  cursor: number;
+  batchId: string;
+  events: ReturnType<typeof waitPointers>;
+};
+type Resume = ReturnType<typeof sessionResume>;
+
+async function registeredSession(
+  credentials: Credentials,
+  resume: Resume,
+  signal: AbortSignal,
+) {
+  const id = resume?.session ?? localSessionId();
+  if (!id) return;
+  const identity = (await invoke(credentials, "me", {})) as OpOutput<"me">;
+  const sessions = (await invoke(credentials, "session.list", {
+    waiting: true,
+  })) as OpOutput<"session.list">;
+  const target = sessions.find(
+    (row) =>
+      row.connectionId === identity.connection?.id &&
+      (resume?.harness === "t3"
+        ? row.thread === id
+        : resume
+          ? row.session === id &&
+            row.harness ===
+              (resume.harness === "claude" ? "claude-code" : resume.harness)
+          : row.session === id || row.thread === id),
+  );
+  if (resume && !target)
+    throw new Usage(
+      "Resume requires a registered session of this harness on this installation.",
+    );
+  if (!target) return;
+  const local = resume && (await readLocalSession(target.id));
+  if (
+    resume &&
+    (!local ||
+      local.harness !== target.harness ||
+      local.session !== target.session ||
+      (resume.harness === "t3" && local.thread !== resume.session))
+  )
+    throw new Usage("The resume target has no matching local registration.");
+  if (local)
+    await replayDispatches(
+      (name, input) =>
+        invoke(credentials, name, input) as Promise<OpOutput<typeof name>>,
+      local,
+      target.id,
+      signal,
+    );
+  return { ...target, local };
+}
+
+async function deliverWaitBatch(
+  credentials: Credentials,
+  batch: string,
+  target: { id: string; local?: LocalSession | null } | undefined,
+  events: Delivery["events"],
+  signal: AbortSignal,
+  print: () => void | Promise<void>,
+) {
+  if (target?.local) {
+    const status = await dispatchSessionBatch(
+      (name, input) =>
+        invoke(credentials, name, input) as Promise<OpOutput<typeof name>>,
+      target.local,
+      target.id,
+      batch,
+      events,
+      signal,
+    );
+    if (!status) return false;
+    if (status !== "delivered" && status !== "queued")
+      throw new Usage(
+        "The session did not confirm delivery. Read the Agents wake log.",
+      );
+    await print();
+    return true;
+  }
+  const receipt = async (status: "handed" | "delivered" | "uncertain") =>
+    (await invoke(credentials, "session.receipt", {
+      batch,
+      status,
+    })) as OpOutput<"session.receipt">;
+  if (!(await receipt("handed")).accepted) return false;
+  try {
+    await print();
+  } catch (error) {
+    await receipt("uncertain");
+    throw error;
+  }
+  await receipt("delivered");
+  return true;
+}
+
+function retryDeferred(until: string, signal: AbortSignal) {
+  return delay(
+    Math.max(50, Math.min(60000, Date.parse(until) - Date.now())),
+    undefined,
+    { signal },
+  );
+}
+
+export async function waitForFocusedAnswer(
+  credentials: Credentials,
+  focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
+  signal: AbortSignal,
+  print: (events: Delivery["events"]) => void,
+) {
+  const target = await registeredSession(credentials, focused.resume, signal);
+  if (target && focused.family === "task")
+    await invoke(credentials, "session.receive", {
+      session: target.id,
+      task: focused.id,
+      mode: "bind",
+    });
+  const observed = await waitForAnswer(
+    credentials,
+    focused.family,
+    focused.id,
+    signal,
+    focused.since,
+  );
+  if (!observed?.cursors.length) return;
+  while (!signal.aborted) {
+    const batch = (await invoke(credentials, "session.receive", {
+      session: target?.id,
+      mode: "wait",
+      [focused.family]: focused.id,
+      ...observed,
+    })) as OpOutput<"session.receive">;
+    const batchId = batch.id;
+    if (batchId) {
+      const events = waitPointers(batch.events);
+      if (
+        !(await deliverWaitBatch(
+          credentials,
+          batchId,
+          target,
+          events,
+          signal,
+          () => print(events),
+        ))
+      ) {
+        await delay(1000, undefined, { signal });
+        continue;
+      }
+    }
+    const outstanding = batch.deferred;
+    if (!outstanding?.length) return;
+    observed.cursors = outstanding.map((row) => row.cursor);
+    await retryDeferred(outstanding[0].until, signal);
+  }
+}
 
 export async function waitForAgent(
   credentials: Credentials,
   since: string,
   signal: AbortSignal,
   print: (page: Delivery) => void | Promise<void>,
+  resume?: Resume,
 ) {
   const identity = await responseData<{ id: string }>(
     await fetchApi(
@@ -153,13 +285,44 @@ export async function waitForAgent(
         throw new Usage("Another zack wait listener is using this checkpoint.");
       throw error;
     }
+    const target = await registeredSession(credentials, resume, signal);
     const saved = since === "last" ? await readJson(path) : undefined;
-    const cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
-    const deliver = async (batch: Delivery) => {
-      await print(batch);
-      await saveJson(path, { cursor: batch.cursor });
+    let cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
+    const deliver = async (batch: PendingPage) => {
+      const claim = (await invoke(credentials, "session.receive", {
+        session: target?.id,
+        mode: "wait",
+        cursors: batch.events.map((event) => event.cursor),
+      })) as OpOutput<"session.receive">;
+      const events = waitPointers(claim.events);
+      // A bounded claim may represent only a prefix of the polled page.
+      const firstDeferred = claim.deferred?.[0];
+      const through = Math.min(
+        events.at(-1)?.cursor ?? batch.cursor,
+        firstDeferred ? firstDeferred.cursor - 1 : batch.cursor,
+      );
+      const batchId = claim.id;
+      if (events.length && batchId) {
+        const sent = await deliverWaitBatch(
+          credentials,
+          batchId,
+          target,
+          events,
+          signal,
+          () => print({ batchId, cursor: through, events }),
+        );
+        if (!sent) return false;
+      }
+      await saveJson(path, {
+        cursor: through,
+        ...(firstDeferred && { pending: batch }),
+      });
+      if (firstDeferred && !events.length)
+        await retryDeferred(firstDeferred.until, signal);
+      cursor = through;
+      return !!events.length;
     };
-    if (saved?.pending) return await deliver(saved.pending);
+    if (saved?.pending && (await deliver(saved.pending))) return;
 
     let retry = 500;
     while (!signal.aborted) {
@@ -180,17 +343,15 @@ export async function waitForAgent(
             Extract<OpOutput<"request.wait">, { events: unknown[] }>
           >(response);
         if (page.events.length) {
-          const batchId =
-            page.batchId ??
-            createHash("sha256")
-              .update(
-                JSON.stringify([key, page.events.map((event) => event.cursor)]),
-              )
-              .digest("hex");
-          const batch = { ...page, batchId };
+          const batch = {
+            cursor: page.cursor,
+            events: page.events.map(({ cursor }) => ({ cursor })),
+          };
           await saveJson(path, { cursor, pending: batch });
-          await deliver(batch);
-          return;
+          if (await deliver(batch)) return;
+        } else if (page.cursor > cursor) {
+          cursor = page.cursor;
+          await saveJson(path, { cursor });
         }
         retry = 500;
       } catch (error) {
@@ -207,13 +368,19 @@ export async function waitForAgent(
 
 /** The stream carries invalidations only. Re-read the authorized result on open,
  * matching events, deadline and reconnect, including updates from other servers. */
-export async function waitForAnswer(
+async function waitForAnswer(
   credentials: Credentials,
   kind: "task" | "request",
   id: string,
   signal: AbortSignal,
   since?: number,
-) {
+): Promise<
+  | {
+      focus: "outcome" | "follow-up" | "task-answer" | "task-end";
+      cursors: number[];
+    }
+  | undefined
+> {
   while (!signal.aborted) {
     const controller = new AbortController();
     const combined = AbortSignal.any([signal, controller.signal]);
@@ -232,7 +399,8 @@ export async function waitForAnswer(
       combined,
       (event) => {
         if (
-          (event.entity === kind && event.id === subject) ||
+          (event.entity === kind &&
+            (kind === "request" || event.id === subject)) ||
           keyReviews.has(event.id) ||
           (kind === "task" && event.taskId === subject) ||
           event.op === "sweep"
@@ -258,7 +426,11 @@ export async function waitForAnswer(
             since,
           })) as Extract<OpOutput<"request.wait">, { id: string }>;
           if ("pending" in row) {
-            if (!row.pending.length) return row;
+            if (!row.pending.length)
+              return {
+                focus: "outcome",
+                cursors: row.outcomeCursor ? [row.outcomeCursor] : [],
+              };
             keyReviews = new Set(
               row.items.flatMap((item) =>
                 item.reviewId ? [item.id, item.reviewId] : [item.id],
@@ -272,10 +444,10 @@ export async function waitForAnswer(
             row.status !== "rejected"
           ) {
             return {
-              id,
-              status: row.status,
-              followUp: row.followUp,
-              followUps: row.followUps,
+              focus: "follow-up",
+              cursors: (row.followUps ?? [row.followUp]).map(
+                (item) => item.cursor,
+              ),
             };
           } else if (
             row.state !== "pending" ||
@@ -283,31 +455,8 @@ export async function waitForAnswer(
             row.status === "canceled"
           )
             return {
-              id,
-              ...(row.question.withdrawal && {
-                state: "withdrawn",
-                withdrawn: row.question.withdrawal,
-              }),
-              status: row.status,
-              answer:
-                row.selections ??
-                row.answer ??
-                (row.state === "fallback"
-                  ? row.question.fallback
-                  : row.handoff?.returnedAt
-                    ? row.question.blocker
-                    : null),
-              ...(row.question.generatedCopy?.answer && {
-                answerCode: row.question.generatedCopy.answer,
-              }),
-              answerText: row.answerText,
-              ...(row.followUps && {
-                followUp: row.followUp,
-                followUps: row.followUps,
-              }),
-              verdict: row.verdict,
-              evidence: row.evidence,
-              credentialRef: row.credentialRef,
+              focus: "outcome",
+              cursors: row.outcomeCursor ? [row.outcomeCursor] : [],
             };
           else remaining = Math.max(50, Date.parse(row.deadline) - Date.now());
         } else {
@@ -315,16 +464,10 @@ export async function waitForAnswer(
             id,
           })) as OpOutput<"task.get">;
           subject = row.id;
-          if (
-            row.answer ||
-            !row.options?.length ||
-            row.status === "done" ||
-            row.status === "trash"
-          )
+          if (row.answer || row.status === "done" || row.status === "trash")
             return {
-              id: row.num,
-              status: row.answer ? "completed" : "canceled",
-              answer: row.selections ?? row.answer,
+              focus: row.answer ? "task-answer" : "task-end",
+              cursors: row.answerCursor ? [row.answerCursor] : [],
             };
         }
         if (combined.aborted) break;

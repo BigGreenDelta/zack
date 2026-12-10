@@ -198,7 +198,9 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
     approvedKeys: ["KEEP_KEY"],
     reply: "Use the test endpoint.",
   });
-  const decided = await waiting;
+  const final = await waiting;
+  if (!("pending" in final)) throw new Error("Expected a key batch");
+  const { outcomeCursor, ...decided } = final;
   expect(decided).toEqual(await b("key.status", { id }));
   expect(decided).toMatchObject({
     id,
@@ -208,7 +210,14 @@ it("waits on the batch through both reviewers and leaves one unread partial deci
     notes: ["Use the test endpoint."],
   });
   expect(await b("request.wait", { since: cursor, seconds: 0 })).toMatchObject({
-    events: [{ kind: "outcome", requestId: id, outcome: decided }],
+    events: [
+      {
+        cursor: outcomeCursor,
+        kind: "outcome",
+        requestId: id,
+        outcome: decided,
+      },
+    ],
   });
   expect((await b("prime", {})).requests).toContainEqual(decided);
   await b("request.ack", { id, outcome: "answered" });
@@ -275,7 +284,8 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
     reply,
   );
   const followUp = await b("run.continue", { id: run.id, runner: run.runner });
-  expect(followUp.answer).toContain(reply);
+  expect(followUp).toMatchObject({ answer: null, signal: { request: first } });
+  expect(JSON.stringify(followUp)).not.toContain(reply);
   expect((await b("key.status", { id: asked.id })).pending).toHaveLength(1);
   const continuedTurn = {
     ...turn,
@@ -298,8 +308,10 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
   if (!second) throw new Error("Missing second review");
   await a("request.answer", { id: second, verdict: "yes" });
   const resumed = await b("run.continue", { id: run.id, runner: run.runner });
-  expect(resumed.answer).toContain(asked.id);
-  expect(resumed.answer).toContain("Approved: wait-managed/WORK_KEY.");
+  expect(resumed).toMatchObject({
+    answer: null,
+    signal: { request: second, batch: asked.id },
+  });
 });
 
 it("wakes a concrete key review only for its own follow-up", async () => {
@@ -397,13 +409,14 @@ it("wakes a concrete key review only for its own follow-up", async () => {
   });
   await followUp(owner, first, "Focused review question");
   const focused = await b("run.continue", lease);
-  expect(focused.answer).toContain("Focused review question");
+  expect(focused).toMatchObject({ answer: null, signal: { request: first } });
   const next = { ...lease, turnLeaseId: focused.turnLeaseId ?? undefined };
   await b("run.heartbeat", { ...next, launch: true });
   await b("run.finish", { ...next, ...waiting, waitingRequestId: asked.id });
-  expect((await b("run.continue", lease)).answer).toContain(
-    "Sibling review question",
-  );
+  expect(await b("run.continue", lease)).toMatchObject({
+    answer: null,
+    signal: { request: second },
+  });
 });
 
 it("returns refused, withdrawn and expired batches from the focused wait", async () => {
@@ -441,7 +454,12 @@ it("returns refused, withdrawn and expired batches from the focused wait", async
       if (state === "refused" || state === "withdrawn") now = before;
       else now = new Date(+before + 86400001);
       const { id } = result;
-      const value = await b("request.wait", { id, seconds: 0 });
+      const final = await b("request.wait", { id, seconds: 0 });
+      if (!("pending" in final)) throw new Error("Expected a key batch");
+      const { outcomeCursor, ...value } = final;
+      expect(
+        outcomeCursor === null || Number.isSafeInteger(outcomeCursor),
+      ).toBe(true);
       expect(value).toEqual(await b("key.status", { id }));
       expect(value).toMatchObject({ pending: [], items: [{ state }] });
     }
