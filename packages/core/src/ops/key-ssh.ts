@@ -1,5 +1,5 @@
-import { t } from "@zack/i18n";
 import { createHash } from "node:crypto";
+import { t } from "@zack/i18n";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { actor, request, sshRegistration } from "../db/schema.ts";

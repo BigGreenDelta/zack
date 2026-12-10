@@ -473,7 +473,6 @@ export async function runTurn(
         turnId,
         requester.id,
         await buildMessage(
-          db,
           client,
           lookup,
           payload,
@@ -800,7 +799,6 @@ function format(
 }
 
 async function buildMessage(
-  db: Db,
   client: SlackClient,
   lookup: Lookup,
   payload: TurnPayload,
