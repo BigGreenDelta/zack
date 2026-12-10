@@ -253,6 +253,8 @@ export function extractRust(file: string, source: string): RustFinding[] {
     if (!/[\s]|^[A-ZÄÖÜ]|[äöüß]/.test(text.trim())) continue;
     if (/\.(png|jpg|svg|json|toml|txt|md|ttf|otf|woff2?)$/i.test(text))
       continue;
+    // SVG markup (icons): tags and path data, never words.
+    if (/^\s*<(g|path|svg|circle|rect)\b/.test(text)) continue;
     const before = `${lines[line - 1] ?? ""}`;
     if (/i18n-ignore/.test(before) || /i18n-ignore/.test(lines[line - 2] ?? ""))
       continue;
