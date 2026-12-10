@@ -254,8 +254,16 @@ export const intakeSchema = z.strictObject({
 });
 export const intakeBatch = {
   existingPages: [
-    { slug: "stadtwerke-moewenquell", title: "Stadtwerke Möwenquell", aliases: ["SMQ"] },
-    { slug: "baeckerei-mohnkranz", title: "Bäckerei Mohnkranz", aliases: ["Mohnkranz"] },
+    {
+      slug: "stadtwerke-moewenquell",
+      title: "Stadtwerke Möwenquell",
+      aliases: ["SMQ"],
+    },
+    {
+      slug: "baeckerei-mohnkranz",
+      title: "Bäckerei Mohnkranz",
+      aliases: ["Mohnkranz"],
+    },
     { slug: "kundenportal", title: "Kundenportal", aliases: ["Portal"] },
     {
       slug: "monatsabschluss",
