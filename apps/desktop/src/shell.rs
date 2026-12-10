@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     Pick, Picker, Screen, State, Submitted,
     api::{Edit, Status, Task},
@@ -26,12 +27,14 @@ impl Shell {
 #[derive(Clone)]
 pub enum TaskCommand {
     Status(Status),
+    ApproveDraft,
+    DiscardDraft,
     Assign,
     Priority,
     Project,
     Block,
     Open,
-    /// Due tomorrow (the web's "Auf morgen setzen").
+    /// Due tomorrow (the web’s due-tomorrow action).
     Tomorrow,
     /// The due-date picker.
     Due,
@@ -73,34 +76,34 @@ pub fn task_commands(task: &Task, panel_open: bool) -> Vec<(&'static str, TaskCo
     use TaskCommand as Command;
     let mut list = Vec::new();
     if task.status == Status::Draft {
-        list.push(("Entwurf freigeben", Command::Status(Status::Todo)));
-        list.push(("Entwurf verwerfen", Command::Status(Status::Done)));
+        list.push((messages::desktop_shell_approve_draft(), Command::ApproveDraft));
+        list.push((messages::desktop_shell_discard_draft(), Command::DiscardDraft));
     } else {
         list.push(if task.status == Status::Doing {
-            ("Pausieren", Command::Status(Status::Todo))
+            (messages::desktop_shell_pause(), Command::Status(Status::Todo))
         } else {
-            ("Starten", Command::Status(Status::Doing))
+            (messages::desktop_shell_start(), Command::Status(Status::Doing))
         });
-        list.push(("Als erledigt markieren", Command::Status(Status::Done)));
-        list.push(("Auf morgen setzen", Command::Tomorrow));
-        list.push(("Fällig setzen …", Command::Due));
+        list.push((messages::desktop_shell_done(), Command::Status(Status::Done)));
+        list.push((messages::desktop_shell_tomorrow(), Command::Tomorrow));
+        list.push((messages::desktop_shell_set_due(), Command::Due));
         if crate::plan::plannable(task) {
-            list.push(("Für Tag einplanen …", Command::Plan));
+            list.push((messages::desktop_shell_plan(), Command::Plan));
         }
-        list.push(("Zuweisen …", Command::Assign));
+        list.push((messages::desktop_shell_assign(), Command::Assign));
         list.push(if task.blocker.is_some() {
-            ("Blocker aufheben", Command::Block)
+            (messages::desktop_shell_unblock(), Command::Block)
         } else {
-            ("Blocker setzen …", Command::Block)
+            (messages::desktop_shell_block(), Command::Block)
         });
-        list.push(("In den Backlog", Command::Status(Status::Backlog)));
-        list.push(("In anderes Projekt …", Command::Project));
-        list.push(("Priorität ändern …", Command::Priority));
+        list.push((messages::desktop_shell_backlog(), Command::Status(Status::Backlog)));
+        list.push((messages::desktop_shell_move_project(), Command::Project));
+        list.push((messages::desktop_shell_change_priority(), Command::Priority));
     }
     if !panel_open {
-        list.push(("Details öffnen", Command::Open));
+        list.push((messages::desktop_shell_details(), Command::Open));
     }
-    list.push(("In den Papierkorb", Command::Status(Status::Trash)));
+    list.push((messages::desktop_shell_trash(), Command::Status(Status::Trash)));
     list
 }
 
@@ -154,6 +157,8 @@ impl State {
         };
         let pick = match action {
             TaskCommand::Status(status) => return self.task_status(task, status, tx),
+            TaskCommand::ApproveDraft => return self.task_status(task, Status::Todo, tx),
+            TaskCommand::DiscardDraft => return self.task_status(task, Status::Done, tx),
             TaskCommand::Open => return self.open_task(num, tx),
             TaskCommand::Block if task.blocker.is_some() => {
                 return self.submit(Edit::Unblock(task), Submitted::None, tx);

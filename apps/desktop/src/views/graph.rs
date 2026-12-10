@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
@@ -90,11 +91,11 @@ impl State {
     fn graph_write(&mut self, link: Link, remove: bool, tx: &mut Tx) {
         self.graph.error = None;
         let message = if remove {
-            format!("Verknüpfung Z-{} – Z-{} entfernt", link.from, link.to)
+            messages::desktop_graph_link_removed(link.from, link.to)
         } else if link.kind == "blocks" {
-            format!("Z-{} blockiert Z-{}", link.from, link.to)
+            messages::desktop_graph_blocks_task(link.from, link.to)
         } else {
-            format!("Z-{} mit Z-{} verbunden", link.from, link.to)
+            messages::desktop_graph_linked_tasks(link.from, link.to)
         };
         let editor = if remove { None } else { self.graph.editor.as_ref().map(|editor| editor.id) };
         self.submit(
@@ -260,8 +261,8 @@ fn edges(
 
 fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El {
     let task = task_info(data, num);
-    let status = task.map(|t| t.status.label()).unwrap_or("Aufgabe");
-    let title = task.map(|t| t.title.as_str()).unwrap_or("Aufgabe");
+    let status = task.map(|t| t.status.label()).unwrap_or(messages::desktop_graph_task());
+    let title = task.map(|t| t.title.as_str()).unwrap_or(messages::desktop_graph_task());
     let selected = state.graph.selected == Some(num);
     let text_style = rune::TextStyle::new(14.0 * zoom, 550.0).lh(17.0 * zoom);
     let mut node = tile(
@@ -314,8 +315,8 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
         row().w_full().justify_end().child(
             el().key(format!("graph-select-{num}"))
                 .role("button")
-                .label("Verknüpfungen")
-                .help("Verknüpfungen dieser Aufgabe")
+                .label(messages::desktop_graph_links())
+                .help(messages::desktop_graph_task_links())
                 .a11y_selected(selected)
                 .focusable(true)
                 .press_on_return()
@@ -343,7 +344,7 @@ fn node(state: &State, data: &Snapshot, num: u32, at: [f32; 2], zoom: f32) -> El
 fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {
     let title = task_info(data, num)
         .map(|t| t.title.as_str())
-        .unwrap_or("Aufgabe");
+        .unwrap_or(messages::desktop_graph_task());
     let mut panel = tile(
         col()
             .key("graph-links")
@@ -355,7 +356,7 @@ fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {
     .child(label(format!("Z-{num} · {title}"), TITLE, text_1()).wrap())
     .child(row().child(ghost(
         "graph-new-link",
-        "Verknüpfen mit …",
+        messages::desktop_graph_link_with(),
         Some(&icons::LINK),
         move |s, tx| s.link_picker(Some(num), tx),
     )));
@@ -365,15 +366,15 @@ fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {
     {
         let other = if link.from == num { link.to } else { link.from };
         let relation = if link.kind != "blocks" {
-            "Verknüpft"
+            messages::desktop_graph_linked()
         } else if link.from == num {
-            "Blockiert"
+            messages::desktop_graph_blocked()
         } else {
-            "Blockiert durch"
+            messages::desktop_graph_blocked_by()
         };
         let other_title = task_info(data, other)
             .map(|t| t.title.as_str())
-            .unwrap_or("Aufgabe");
+            .unwrap_or(messages::desktop_graph_task());
         let target = link.clone();
         let key = format!("graph-unlink-{}-{}-{}", link.from, link.to, link.kind);
         panel = panel.child(
@@ -394,7 +395,7 @@ fn details(state: &State, data: &Snapshot, links: &[Link], num: u32) -> El {
                 .child(
                     round(
                         &key,
-                        "Verknüpfung entfernen",
+                        messages::desktop_graph_remove_link(),
                         &icons::TRASH,
                         move |s, tx| s.graph_write(target.clone(), true, tx),
                     )
@@ -415,15 +416,15 @@ pub fn view(state: &State, data: &Snapshot) -> El {
     let empty_state = |body: El| {
         body.child(empty(
             if scope.is_some() {
-                "Keine Verknüpfungen in diesem Projekt."
+                messages::desktop_graph_empty_project()
             } else {
-                "Noch keine Verknüpfungen."
+                messages::desktop_graph_no_links()
             },
             "graph-empty",
         ))
         .child(row().justify_center().child(ghost(
             "graph-new-link",
-            "Verknüpfung anlegen",
+            messages::desktop_graph_create_link(),
             Some(&icons::LINK),
             |s, tx| s.link_picker(None, tx),
         )))
@@ -435,12 +436,12 @@ pub fn view(state: &State, data: &Snapshot) -> El {
             return root
                 .child(label(error.one_line(), META, glut()).wrap())
                 .child(
-                    row().child(ghost("graph-retry", "Erneut versuchen", None, |s, _| {
+                    row().child(ghost("graph-retry", messages::desktop_graph_retry(), None, |s, _| {
                         s.load_graph()
                     })),
                 );
         }
-        None => return root.child(label("Graph wird geladen …", META, text_2())),
+        None => return root.child(label(messages::desktop_graph_loading(), META, text_2())),
     };
     let zoom = 1.15_f32.powi(i32::from(state.graph.zoom));
     let loose = data
@@ -467,7 +468,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
         rune::canvas(edges(links, &positions, zoom, state.graph.selected))
             .absolute(0.0, 0.0)
             .size(width, height)
-            .label("Verknüpfungen zwischen Aufgaben"),
+            .label(messages::desktop_graph_links_between_tasks()),
     );
     for (num, at) in positions {
         drawing = drawing.child(node(state, data, num, at, zoom));
@@ -479,7 +480,7 @@ pub fn view(state: &State, data: &Snapshot) -> El {
         .center_y()
         .child(
             ghost("graph-zoom-out", "−", None, |s, tx| s.graph_zoom(-1, tx))
-                .label("Verkleinern")
+                .label(messages::desktop_graph_zoom_out())
                 .disabled(state.graph.zoom == -3),
         )
         .child(
@@ -489,20 +490,20 @@ pub fn view(state: &State, data: &Snapshot) -> El {
                 None,
                 |s, tx| s.graph_zoom(0, tx),
             )
-            .label("Zoom zurücksetzen"),
+            .label(messages::desktop_graph_reset_zoom()),
         )
         .child(
             ghost("graph-zoom-in", "+", None, |s, tx| s.graph_zoom(1, tx))
-                .label("Vergrößern")
+                .label(messages::desktop_graph_zoom_in())
                 .disabled(state.graph.zoom == 3),
         )
         .child(bead(bernstein(), 6.0))
-        .child(label("Blockiert", META, text_2()))
+        .child(label(messages::desktop_graph_blocked(), META, text_2()))
         .child(el().grow(1.0))
         .children(state.graph.selected.is_none().then(|| {
             ghost(
                 "graph-new-link",
-                "Verknüpfung anlegen",
+                messages::desktop_graph_create_link(),
                 Some(&icons::LINK),
                 |s, tx| s.link_picker(None, tx),
             )
@@ -592,9 +593,9 @@ impl State {
 pub fn editor(state: &State, look: Look) -> Option<El> {
     let editor = state.graph.editor.as_ref()?;
     let title = if editor.from.is_some() {
-        "Verknüpfen mit …"
+        messages::desktop_graph_link_with()
     } else {
-        "Aufgabe für die Verknüpfung wählen"
+        messages::desktop_graph_choose_task()
     };
     let mut tasks = col()
         .key("graph-link-results")
@@ -628,10 +629,10 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
         );
     }
     if !found {
-        tasks = tasks.child(label("Keine passenden Aufgaben.", META, text_2()));
+        tasks = tasks.child(label(messages::desktop_graph_no_match(), META, text_2()));
     }
     let mut options = row().gap(6.0);
-    for (kind, caption) in [("relates", "Verknüpft"), ("blocks", "Blockiert")] {
+    for (kind, caption) in [("relates", messages::desktop_graph_linked()), ("blocks", messages::desktop_graph_blocked())] {
         options = options.child(projects::selected_button(
             ghost(&format!("graph-kind-{kind}"), caption, None, move |s, _| {
                 if let Some(editor) = &mut s.graph.editor {
@@ -661,15 +662,15 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
     .children(
         editor
             .from
-            .map(|from| label(format!("Von Z-{from}"), META, text_2())),
+            .map(|from| label(messages::desktop_graph_from_task(from), META, text_2())),
     )
     .children(editor.from.is_some().then_some(options))
     .child(
         input(
             &editor.query,
             "graph-link-search",
-            "Aufgaben suchen",
-            "Titel oder Z-Nummer",
+            messages::desktop_graph_search_tasks(),
+            messages::desktop_graph_search_prompt(),
         )
         .on_edit(|s: &mut State| &mut s.graph.editor.as_mut().unwrap().query)
         .on_submit(State::choose_first_graph_task),
@@ -684,7 +685,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
     )
     .child(row().w_full().justify_end().child(ghost(
         "graph-link-cancel",
-        "Abbrechen",
+        messages::desktop_graph_cancel(),
         None,
         |s, tx| {
             s.close_graph_editor(tx);

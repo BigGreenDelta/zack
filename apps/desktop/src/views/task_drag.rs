@@ -286,7 +286,7 @@ fn land(state: &mut State, payload: Payload, target: &Target, tx: &mut Tx) {
             let Target::Project(slug) = target else { return };
             let Some(project) = data.projects.iter().find(|p| &p.slug == slug) else { return };
             let caption = crate::i18n::messages::task_drag_moved_to_project(&project.name);
-            submitted = crate::Submitted::TaskDrop(format!("{caption} · {}", task.reference()));
+            submitted = crate::Submitted::TaskDrop(crate::i18n::messages::desktop_app_task_drop_undo(caption, task.reference()));
             Edit::Update(task, crate::api::Field::Project(Some(slug.clone())))
         }
         Verdict::Status(status) => {
@@ -298,7 +298,7 @@ fn land(state: &mut State, payload: Payload, target: &Target, tx: &mut Tx) {
             } else {
                 if status == Status::Done {
                     let done = crate::i18n::messages::labels_status_done();
-                    submitted = crate::Submitted::TaskDrop(format!("{done} · {}", task.reference()));
+                    submitted = crate::Submitted::TaskDrop(crate::i18n::messages::desktop_app_task_drop_undo(done, task.reference()));
                 }
                 Edit::Status(task, status, None)
             }

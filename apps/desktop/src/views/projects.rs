@@ -1,17 +1,13 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
     api::{Edit, Field, Project, Snapshot, Status, Task, projects::{ProjectEdit, ProjectPatch}},
 };
 use chrono::Utc;
-use crate::i18n::messages;
 
 
-const TIERS: [(&str, &str); 3] = [
-    ("firma", "Firma"),
-    ("produkt", "Produkte"),
-    ("beratung", "Beratung"),
-];
+const TIERS: [&str; 3] = ["firma", "produkt", "beratung"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -233,7 +229,7 @@ impl State {
             return;
         }
         if stand.input.text.encode_utf16().count() > 600 {
-            self.projects.error = Some("Höchstens 600 Zeichen.".into());
+            self.projects.error = Some(messages::desktop_projects_status_max().into());
             return;
         }
         self.submit(
@@ -398,7 +394,7 @@ impl State {
     fn save_details(&mut self, tx: &mut Tx) {
         let Some(details) = &self.projects.details else { return };
         if details.name.text.trim().is_empty() {
-            self.projects.error = Some("Gib dem Projekt einen Namen.".into());
+            self.projects.error = Some(messages::desktop_projects_name_required().into());
             return;
         }
         let original = &details.original;
@@ -573,7 +569,7 @@ impl State {
         let Some(data) = &self.model.data else { return };
         let rows: Vec<_> = TIERS
             .into_iter()
-            .flat_map(|(tier, _)| roots(data, tier))
+            .flat_map(|tier| roots(data, tier))
             .flat_map(|project| std::iter::once(project).chain(children(data, project)))
             .collect();
         if rows.is_empty() {
@@ -603,9 +599,9 @@ fn project_tier(project: &Project) -> &'static str {
 
 fn tier_caption(tier: &str) -> &'static str {
     match tier {
-        "produkt" => "Produkt",
-        "beratung" => "Beratung",
-        _ => "Firma",
+        "produkt" => messages::labels_side_product(),
+        "beratung" => messages::labels_tier_consulting(),
+        _ => messages::labels_tier_company(),
     }
 }
 
@@ -700,7 +696,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
                             .status_text
                             .as_deref()
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("Noch kein Stand"),
+                            .unwrap_or(messages::desktop_projects_no_status()),
                         META,
                         if age_days(project).is_some_and(|d| d < 7) {
                             text_2()
@@ -714,9 +710,9 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         )
         .child(label(
             if count == 0 {
-                "Nichts offen".into()
+                messages::desktop_projects_nothing_open().into()
             } else {
-                format!("{count} offen")
+                messages::desktop_projects_open_count(count)
             },
             META,
             text_2(),
@@ -738,8 +734,8 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
                         s.projects.menu = (!menu_open).then(|| menu_slug.clone());
                     },
                 )
-                .label("Projektaktionen")
-                .help("Projektaktionen"),
+                .label(messages::desktop_projects_project_actions())
+                .help(messages::desktop_projects_project_actions()),
             ),
         );
     if menu_open {
@@ -747,14 +743,14 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
         let name = project.name.clone();
         let edit_slug = slug.clone();
         let mut actions = row().gap(7.0).pl(14.0).child(ghost(
-            "project-edit", "Bearbeiten", None, move |s, tx| s.change_project(&edit_slug, tx),
+            "project-edit", messages::desktop_projects_edit(), None, move |s, tx| s.change_project(&edit_slug, tx),
         ));
         if project.parent_id.is_none() {
             let parent = (slug.clone(), project.name.clone());
             let tier = project_tier(project);
             actions = actions.child(ghost(
                 &format!("project-child-{slug}"),
-                "Unterprojekt anlegen",
+                messages::desktop_projects_add_child(),
                 Some(&icons::PLUS),
                 move |s, tx| s.project_create_form(tier, Some(parent.clone()), tx),
             ));
@@ -763,7 +759,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
             actions.child(
                 ghost(
                     &format!("project-archive-{slug}"),
-                    "Archivieren",
+                    messages::desktop_projects_archive(),
                     None,
                     move |s, tx| {
                         s.projects.confirm = Some(Confirm::Archive {
@@ -786,8 +782,8 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
         .child(
             label(
                 form.parent.as_ref().map_or_else(
-                    || format!("Projekt in {}", tier_caption(form.tier)),
-                    |(_, name)| format!("Unterprojekt von {name}"),
+                    || messages::desktop_projects_create_in_tier(tier_caption(form.tier)),
+                    |(_, name)| messages::desktop_projects_subproject_of(name),
                 ),
                 META_STRONG,
                 text_2(),
@@ -798,11 +794,11 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
             input(
                 &form.name,
                 "project-name",
-                "Name",
+                messages::settings_name(),
                 if form.parent.is_some() {
-                    "Name des Unterprojekts"
+                    messages::desktop_projects_child_name()
                 } else {
-                    "Name des Projekts"
+                    messages::desktop_projects_project_name()
                 },
             )
             .max_len(crate::text_limits::PROJECT_NAME)
@@ -821,11 +817,11 @@ fn new_project_row(state: &State, form: &NewProject) -> El {
                 .w_full()
                 .justify_end()
                 .gap(6.0)
-                .child(ghost("project-cancel", "Abbrechen", None, |s, tx| {
+                .child(ghost("project-cancel", messages::desktop_projects_cancel(), None, |s, tx| {
                     s.close_project_form(tx);
                 }))
                 .child(
-                    ghost("create-project", "Anlegen", None, State::create_project)
+                    ghost("create-project", messages::desktop_projects_create(), None, State::create_project)
                         .disabled(state.pending.is_some()),
                 ),
         )
@@ -835,7 +831,8 @@ pub fn index(state: &State, _look: Look) -> El {
     if state.projects.archive_open { return archive(state); }
     let data = state.model.data.as_ref().unwrap();
     let mut list = super::pages::scroller("projects-list").gap(20.0);
-    for (tier, caption) in TIERS {
+    for tier in TIERS {
+        let caption = if tier == "produkt" { messages::labels_tier_products() } else { tier_caption(tier) };
         let roots: Vec<_> = roots(data, tier).collect();
         let count = roots
             .iter()
@@ -865,7 +862,7 @@ pub fn index(state: &State, _look: Look) -> El {
                 Some(form) => new_project_row(state, form),
                 None => row().pl(8.0).child(ghost(
                     &format!("create-{tier}"),
-                    &format!("Projekt in {}", tier_caption(tier)),
+                    &messages::desktop_projects_create_in_tier(tier_caption(tier)),
                     Some(&icons::PLUS),
                     move |s, tx| s.project_create_form(tier, None, tx),
                 )),
@@ -879,15 +876,10 @@ pub fn index(state: &State, _look: Look) -> El {
         .filter(|p| age_days(p).is_none_or(|days| days >= 30))
         .count();
     let count = data.projects.len();
-    let hint = format!(
-        "{count} {}{}",
-        if count == 1 { "Projekt" } else { "Projekte" },
-        if missing > 0 {
-            format!(" · {missing} ohne aktuellen Stand")
-        } else {
-            String::new()
-        }
-    );
+    let mut hint = messages::desktop_projects_count(count as i64);
+    if missing > 0 {
+        hint.push_str(&messages::desktop_projects_missing_status(missing));
+    }
     super::pages::page(
         "projects",
         COLUMN + 32.0,
@@ -896,12 +888,12 @@ pub fn index(state: &State, _look: Look) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(header(
-                "Projekte",
+                messages::nav_projects(),
                 Some(hint),
-                Some(row().gap(7.0).child(ghost("project-archive-view", "Archiv", None, State::toggle_archive)).child(
+                Some(row().gap(7.0).child(ghost("project-archive-view", messages::desktop_projects_archive_title(), None, State::toggle_archive)).child(
                     ghost(
                         "new-project",
-                        "Neues Projekt",
+                        messages::desktop_projects_new_project(),
                         Some(&icons::PLUS),
                         State::new_project,
                     )
@@ -931,14 +923,14 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
             .center_y()
             .gap(6.0)
             .child(bead(project_hue(Some(data), project), 7.0))
-            .child(label("Stand", TITLE, text_1()).grow(1.0))
+            .child(label(messages::desktop_projects_status(), TITLE, text_1()).grow(1.0))
             .children(state.projects.stand.is_none().then(|| {
                 ghost(
                     "project-stand-edit",
                     if has_status {
-                        "Aktualisieren"
+                        messages::desktop_projects_refresh()
                     } else {
-                        "Stand setzen"
+                        messages::desktop_projects_set_status()
                     },
                     None,
                     State::edit_stand,
@@ -951,7 +943,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
         let field = well(
             text_input(edit, BODY)
                 .key("project-stand-text")
-                .label("Stand des Projekts")
+                .label(messages::desktop_projects_project_status())
                 .w_full()
                 .min_h(76.0)
                 .padding(10.0)
@@ -969,7 +961,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
                 }),
         )
         .placeholder(
-            "Was ist gerade der Stand? Kurz, für Menschen und Agents.",
+            messages::desktop_projects_status_prompt(),
             text_3(),
         );
         return card
@@ -992,16 +984,16 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
                         if count > 600 { glut() } else { text_3() },
                     ))
                     .child(
-                        label("Enter speichert · Shift+Enter neue Zeile", META, text_3())
+                        label(messages::desktop_projects_editor_help(), META, text_3())
                             .grow(1.0)
                             .min_w(0.0)
                             .wrap(),
                     )
-                    .child(ghost("stand-cancel", "Abbrechen", None, |s, tx| {
+                    .child(ghost("stand-cancel", messages::desktop_projects_cancel(), None, |s, tx| {
                         s.close_project_form(tx);
                     }))
                     .child(
-                        ghost("stand-save", "Speichern", None, State::save_stand)
+                        ghost("stand-save", messages::settings_save(), None, State::save_stand)
                             .disabled(state.pending.is_some() || count > 600),
                     ),
             );
@@ -1017,7 +1009,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
             meta.push(date);
         }
         if let Some(days) = age_days(project).filter(|days| *days >= 30) {
-            meta.push(format!("Seit {days} Tagen nicht aktualisiert"));
+            meta.push(messages::desktop_projects_stale_status(days as i64));
         }
         card = card
             .child(
@@ -1036,7 +1028,7 @@ fn stand(state: &State, data: &Snapshot, project: &Project) -> El {
     } else {
         card = card.child(
             label(
-                "Noch kein Stand. Ein, zwei Sätze, was gerade läuft, helfen jedem Agent.",
+                messages::desktop_projects_no_status_hint(),
                 BODY,
                 text_2(),
             )
@@ -1061,8 +1053,8 @@ fn focus_switch(state: &State, project: &Project) -> El {
     let mut group = row()
         .gap(4.0)
         .center_y()
-        .child(label("Fokus", META, text_2()).pr(4.0));
-    for (side, caption) in [("sales", "Sales"), ("produkt", "Produkt")] {
+        .child(label(messages::desktop_projects_focus(), META, text_2()).pr(4.0));
+    for (side, caption) in [("sales", messages::labels_side_sales()), ("produkt", messages::labels_side_product())] {
         let active = project.focus.as_deref() == Some(side);
         let slug = project.slug.clone();
         group = group.child(selected_button(
@@ -1136,18 +1128,18 @@ fn project_task_groups(
     if !shown {
         content = content.child(empty(
             if side.is_some() {
-                "Nichts offen."
+                messages::desktop_projects_nothing_open_sentence()
             } else {
-                "Nichts offen in diesem Projekt."
+                messages::desktop_projects_no_open_tasks()
             },
             &format!("project-empty-{}", side.unwrap_or("tasks")),
         ));
     }
     if let Some(side) = side {
-        let caption = if side == "sales" { "Sales" } else { "Produkt" };
+        let caption = if side == "sales" { messages::labels_side_sales() } else { messages::labels_side_product() };
         content = content.child(row().child(ghost(
             &format!("project-add-{side}"),
-            &format!("Aufgabe für {caption}"),
+            &messages::desktop_projects_new_task_for(caption),
             Some(&icons::PLUS),
             move |s, tx| s.open_composer_with_side(Some(side), tx),
         )));
@@ -1165,10 +1157,10 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
             .items_center()
             .gap(8.0)
             .child(empty(
-                "Dieses Projekt gibt es nicht oder es ist archiviert.",
+                messages::desktop_projects_project_missing(),
                 "project-unavailable",
             ))
-            .child(ghost("projects-back", "Alle Projekte", None, |s, tx| {
+            .child(ghost("projects-back", messages::desktop_projects_all_projects(), None, |s, tx| {
                 s.show(Screen::Projects, tx)
             }));
     };
@@ -1178,9 +1170,9 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
             .map(|p| open_count(data, p, None))
             .sum::<usize>();
     let caption = if count == 0 {
-        "Nichts offen".into()
+        messages::desktop_projects_nothing_open().into()
     } else {
-        format!("{count} offen")
+        messages::desktop_projects_open_count(count)
     };
     let mut crumbs = row().w_full().gap(6.0).px(12.0).child(ghost(
         "projects-back",
@@ -1203,9 +1195,9 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
     }
     let mut tabs = row().key("project-tabs").role("tablist").gap(5.0);
     for (tab, text, key) in [
-        (Tab::Tasks, "Aufgaben", "project-tab-tasks"),
-        (Tab::Timeline, "Timeline", "project-tab-timeline"),
-        (Tab::Graph, "Graph", "project-tab-graph"),
+        (Tab::Tasks, messages::desktop_projects_tasks(), "project-tab-tasks"),
+        (Tab::Timeline, messages::desktop_projects_timeline(), "project-tab-timeline"),
+        (Tab::Graph, messages::desktop_projects_graph(), "project-tab-graph"),
     ] {
         tabs = tabs.child(selected_button(
             ghost(key, text, None, move |s, tx| s.show_project_tab(tab, tx)).role("tab"),
@@ -1253,7 +1245,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
                     .child(label(caption, TITLE, text_1()))
                     .child(label(count.to_string(), META, text_3()));
                 if project.focus.as_deref() == Some(side) {
-                    title = title.child(chip(label("Fokus", META, strom())));
+                    title = title.child(chip(label(messages::desktop_projects_focus(), META, strom())));
                 }
                 let column = col()
                         .key(format!("project-side-{side}"))
@@ -1289,7 +1281,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
             .child(crumbs)
             .child(context_menu(header(
                 &project.name, Some(caption),
-                Some(row().gap(7.0).child(ghost("project-header-edit", "Bearbeiten", None, {
+                Some(row().gap(7.0).child(ghost("project-header-edit", messages::desktop_projects_edit(), None, {
                     let slug = project.slug.clone();
                     move |s, tx| s.change_project(&slug, tx)
                 })).child(browser_button())),
@@ -1319,23 +1311,23 @@ pub(super) fn context_menu(element: El, project: &Project) -> El {
         },
         move |state| {
             let slug = project.slug.clone();
-            let mut items = vec![Item::new("Projekt öffnen", move |s, tx| {
+            let mut items = vec![Item::new(messages::desktop_projects_open_project(), move |s, tx| {
                 s.show_project(&slug, tx)
             })];
             if state.pending.is_none() {
                 let slug = project.slug.clone();
-                items.push(Item::new("Projektdaten bearbeiten …", move |s, tx| {
+                items.push(Item::new(messages::desktop_projects_edit_details_action(), move |s, tx| {
                     s.change_project(&slug, tx)
                 }));
                 let slug = project.slug.clone();
-                items.push(Item::new("Stand bearbeiten …", move |s, tx| {
+                items.push(Item::new(messages::desktop_projects_edit_status(), move |s, tx| {
                     s.show_project(&slug, tx);
                     s.edit_stand(tx);
                 }));
                 if project.parent_id.is_none() {
                     let parent = (project.slug.clone(), project.name.clone());
                     let tier = project_tier(&project);
-                    items.push(Item::new("Unterprojekt anlegen …", move |s, tx| {
+                    items.push(Item::new(messages::desktop_projects_add_child_action(), move |s, tx| {
                         s.show(Screen::Projects, tx);
                         s.projects.archive_open = false;
                         s.project_create_form(tier, Some(parent.clone()), tx);
@@ -1349,7 +1341,7 @@ pub(super) fn context_menu(element: El, project: &Project) -> El {
             if state.pending.is_none() {
                 let (id, slug, name) = (project.id.clone(), project.slug.clone(), project.name.clone());
                 items.push(
-                    Item::new("Archivieren …", move |s, tx| {
+                    Item::new(messages::desktop_projects_archive_action(), move |s, tx| {
                         s.projects.confirm = Some(Confirm::Archive {
                             id: id.clone(),
                             slug: slug.clone(),
@@ -1377,9 +1369,9 @@ fn archive(state: &State) -> El {
                 };
                 let mut meta = tier_caption(project_tier(project)).to_owned();
                 if let Some(age) = super::ago(project.archived_at.as_deref()) {
-                    meta.push_str(&format!(" · archiviert {age}"));
+                    meta.push_str(&messages::desktop_projects_archived_at(age));
                 }
-                let button = ghost(&format!("restore-project-{}", project.slug), "Wiederherstellen", None, restore.clone())
+                let button = ghost(&format!("restore-project-{}", project.slug), messages::desktop_projects_restore(), None, restore.clone())
                     .disabled(state.pending.is_some());
                 let row = tile(row().w_full().padding(10.0).gap(8.0).radius(12.0).center_y())
                     .child(col().grow(1.0).min_w(0.0).gap(2.0)
@@ -1399,20 +1391,20 @@ fn archive(state: &State) -> El {
                             .is_some_and(|rows| rows.iter().any(|row| row.id == live_id))
                     },
                     move |_| {
-                        let mut items = vec![Item::new("Wiederherstellen", restore.clone())];
+                        let mut items = vec![Item::new(messages::desktop_projects_restore(), restore.clone())];
                         items.extend(references(id.clone(), path.clone()));
                         items
                     },
                 ));
             }
         }
-        Some(Ok(_)) => list = list.child(empty("Noch keine Projekte archiviert.", "project-archive-empty")),
+        Some(Ok(_)) => list = list.child(empty(messages::desktop_projects_no_archive(), "project-archive-empty")),
         Some(Err(e)) => list = list.child(label(e.one_line(), BODY, glut()).wrap()),
-        None => list = list.child(label("Wird geladen …", BODY, text_2())),
+        None => list = list.child(label(messages::desktop_projects_loading(), BODY, text_2())),
     }
     super::pages::page("project-archive", COLUMN + 32.0,
         col().w_full().grow(1.0).min_h(0.0)
-            .child(header("Projektarchiv", None, Some(ghost("project-archive-back", "Aktive Projekte", None, State::toggle_archive))))
+            .child(header(messages::desktop_projects_project_archive(), None, Some(ghost("project-archive-back", messages::desktop_projects_active_projects(), None, State::toggle_archive))))
             .child(list))
 }
 
@@ -1430,13 +1422,13 @@ fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
 pub(super) fn editor(state: &State, look: Look) -> Option<El> {
     if let Some(confirm) = &state.projects.confirm {
         let Confirm::Archive { name, .. } = confirm;
-        let caption = "Projekt archivieren";
+        let caption = messages::desktop_projects_archive_project();
         let content = col().w_full().gap(14.0)
-            .child(label(format!("„{name}“"), BODY, text_2()).wrap())
+            .child(label(messages::common_quoted(name), BODY, text_2()).wrap())
             .children(state.projects.error.as_ref().map(|error| label(error, META, glut()).wrap().role("status")))
             .child(row().w_full().justify_end().gap(6.0)
-                .child(ghost("project-confirm-cancel", "Abbrechen", None, |s, tx| { s.close_project_form(tx); }))
-                .child(ghost("project-confirm", "Archivieren", None, State::confirm_project)
+                .child(ghost("project-confirm-cancel", messages::desktop_projects_cancel(), None, |s, tx| { s.close_project_form(tx); }))
+                .child(ghost("project-confirm", messages::desktop_projects_archive(), None, State::confirm_project)
                     .disabled(state.pending.is_some())
                     .border(1.0, glut().alpha(0.65))));
         return Some(project_dialog(content, caption, "project-action-dialog", look));
@@ -1446,37 +1438,37 @@ pub(super) fn editor(state: &State, look: Look) -> Option<El> {
     let project = data.projects.iter().find(|p| p.id == details.original.id)?;
     let mut fields = col().w_full().gap(7.0).min_h(0.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
-        .child(label("Name", META_STRONG, text_2()))
-        .child(input(&details.name, "edit-project-name", "Projektname", "").max_len(crate::text_limits::PROJECT_NAME)
+        .child(label(messages::settings_name(), META_STRONG, text_2()))
+        .child(input(&details.name, "edit-project-name", messages::desktop_projects_project_name_short(), "").max_len(crate::text_limits::PROJECT_NAME)
             .on_edit(|s: &mut State| &mut s.projects.details.as_mut().unwrap().name))
-        .child(label("Bereich", META_STRONG, text_2()))
-        .child(row().gap(6.0).children(TIERS.map(|(tier, _)| {
+        .child(label(messages::desktop_projects_area(), META_STRONG, text_2()))
+        .child(row().gap(6.0).children(TIERS.map(|tier| {
             selected_button(ghost(&format!("edit-tier-{tier}"), tier_caption(tier), None, move |s, _| {
                 let details = s.projects.details.as_mut().unwrap();
                 details.tier = tier;
                 if tier != "produkt" { details.focus = None; }
             }), details.tier == tier)
         })))
-        .child(label("Farbe", META_STRONG, text_2()))
+        .child(label(messages::desktop_projects_color(), META_STRONG, text_2()))
         .child(row().gap(6.0).flex_wrap().children([
-            ("Automatisch", None), ("Violett", Some("#a78bfa")), ("Blau", Some("#6f9dff")),
-            ("Rosa", Some("#ff8fb1")), ("Limette", Some("#c8e870")), ("Türkis", Some("#5fd4f5")),
-            ("Minze", Some("#62e6b4")),
+            (messages::desktop_projects_automatic(), None), (messages::desktop_projects_purple(), Some("#a78bfa")), (messages::desktop_projects_blue(), Some("#6f9dff")),
+            (messages::desktop_projects_pink(), Some("#ff8fb1")), (messages::desktop_projects_lime(), Some("#c8e870")), (messages::desktop_projects_teal(), Some("#5fd4f5")),
+            (messages::desktop_projects_mint(), Some("#62e6b4")),
         ].map(|(name, color)| {
-            selected_button(ghost(&format!("edit-color-{name}"), name, None, move |s, _| {
+            selected_button(ghost(&format!("edit-color-{}", color.unwrap_or("automatic").trim_start_matches('#')), name, None, move |s, _| {
                 s.projects.details.as_mut().unwrap().color = color.map(str::to_owned);
             }), details.color.as_deref() == color)
         })));
     if details.tier == "produkt" {
-        fields = fields.child(label("Fokus", META_STRONG, text_2()))
-            .child(row().gap(6.0).children([("Kein Fokus", None), ("Sales", Some("sales")), ("Produkt", Some("produkt"))]
-                .map(|(name, focus)| selected_button(ghost(&format!("edit-focus-{name}"), name, None, move |s, _| {
+        fields = fields.child(label(messages::desktop_projects_focus(), META_STRONG, text_2()))
+            .child(row().gap(6.0).children([(messages::desktop_projects_no_focus(), None), (messages::labels_side_sales(), Some("sales")), (messages::labels_side_product(), Some("produkt"))]
+                .map(|(name, focus)| selected_button(ghost(&format!("edit-focus-{}", focus.unwrap_or("none")), name, None, move |s, _| {
                     s.projects.details.as_mut().unwrap().focus = focus.map(str::to_owned);
                 }), details.focus.as_deref() == focus))));
     }
     if children(data, project).next().is_none() {
         let mut parents = row().gap(6.0).flex_wrap().child(selected_button(
-            ghost("edit-parent-none", "Keins", None, |s, _| {
+            ghost("edit-parent-none", messages::desktop_projects_none(), None, |s, _| {
                 let details = s.projects.details.as_mut().unwrap();
                 details.parent = None;
                 details.parent_changed = true;
@@ -1494,17 +1486,17 @@ pub(super) fn editor(state: &State, look: Look) -> Option<El> {
                 details.parent.as_ref() == Some(&parent.slug),
             ));
         }
-        fields = fields.child(label("Übergeordnetes Projekt", META_STRONG, text_2()))
+        fields = fields.child(label(messages::desktop_projects_parent(), META_STRONG, text_2()))
             .children((!details.parent_changed && details.original.parent_id.is_some() && details.parent.is_none())
-                .then(|| label("Das bisherige übergeordnete Projekt ist archiviert.", META, text_3()).wrap()))
+                .then(|| label(messages::desktop_projects_parent_archived(), META, text_3()).wrap()))
             .child(parents);
     }
     let content = col().w_full().min_h(0.0).gap(12.0).child(fields)
         .children(state.projects.error.as_ref().map(|error| label(error, META, glut()).wrap().role("status")))
         .child(row().w_full().justify_end().gap(6.0)
-            .child(ghost("project-details-cancel", "Abbrechen", None, |s, tx| { s.close_project_form(tx); }))
-            .child(ghost("project-details-save", "Speichern", None, State::save_details).disabled(state.pending.is_some())));
-    Some(project_dialog(content, "Projektdaten bearbeiten", "project-details-dialog", look))
+            .child(ghost("project-details-cancel", messages::desktop_projects_cancel(), None, |s, tx| { s.close_project_form(tx); }))
+            .child(ghost("project-details-save", messages::settings_save(), None, State::save_details).disabled(state.pending.is_some())));
+    Some(project_dialog(content, messages::desktop_projects_edit_details(), "project-details-dialog", look))
 }
 
 #[cfg(test)]
@@ -1579,7 +1571,7 @@ fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
             row()
                 .key(format!("project-idea-{num}"))
                 .role("link")
-                .label(format!("Aus Idee I-{num} {}", idea.title))
+                .label(messages::desktop_projects_from_idea_named(num, &idea.title))
                 .focusable(true)
                 .press_on_return()
                 .min_w(0.0)
@@ -1589,7 +1581,7 @@ fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
                 .center_y()
                 .focus_ring(2.0, 2.0, strom().alpha(0.7))
                 .on_press_tx(move |s: &mut State, tx| s.open_idea(num, tx))
-                .child(label("Aus Idee", META, text_3()))
+                .child(label(messages::desktop_projects_from_idea(), META, text_3()))
                 .child(label(format!("I-{num}"), MONO, text_3()))
                 .child(label(&idea.title, META, text_2()).max_w(320.0).min_w(0.0).truncate()),
         );
