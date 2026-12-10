@@ -17,6 +17,7 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
+import { sessionRun } from "../run-fields.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef, workspaceUrl } from "./fields.ts";
@@ -703,15 +704,7 @@ export const ask = defineOp({
     const taskId = input.task ? (await getTask(ctx, input.task)).id : null;
     await assertRequestTaskVisible(ctx, taskId);
     await assertRequestTaskAvailable(ctx, taskId);
-    const run = taskId
-      ? await ctx.db.query.agentRun.findFirst({
-          where: and(
-            eq(agentRun.taskId, taskId),
-            eq(agentRun.agentId, ctx.actor.id),
-            eq(agentRun.state, "running"),
-          ),
-        })
-      : null;
+    const run = taskId ? await sessionRun(ctx, taskId) : null;
     let reportedMachine = input.machine ? requestText(input.machine) : null;
     if (run?.workerId) {
       const registered = await ctx.db.query.worker.findFirst({

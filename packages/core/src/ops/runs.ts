@@ -589,6 +589,7 @@ const start = defineRunOp({
       scopeEventId: dispatch.scope,
       checkout,
       turnLeaseId: workerId ? randomUUID() : null,
+      connectionId: ctx.connectionId ?? null,
       leaseUntil: lease(ctx, deadline, !!workerId),
     });
     await transition(ctx, task, "doing");
@@ -965,8 +966,15 @@ const finish = defineRunOp({
           side: task.side,
         });
     }
-    const report =
-      t3 && state === "blocked" && !bullets.length && !branch && !url
+    // A run that works a hand-over delivers into the request; its task and
+    // the run row keep no result or evidence (finishHandoffWork).
+    const work =
+      state === "succeeded"
+        ? await pendingWorkRequest(ctx, task.id)
+        : undefined;
+    const report = work
+      ? []
+      : t3 && state === "blocked" && !bullets.length && !branch && !url
         ? [evidence]
         : [
             ...bullets.map((line) => `- ${line}`),
@@ -984,11 +992,12 @@ const finish = defineRunOp({
       }
       body = body ? `${body}\n${line}` : line;
     }
-    checkText(ctx, "comment", body);
-    await addComment(ctx, task, { body });
+    if (body) {
+      checkText(ctx, "comment", body);
+      await addComment(ctx, task, { body });
+    }
     if (state === "succeeded") {
-      const work = await pendingWorkRequest(ctx, task.id);
-      if (work) await finishHandoffWork(ctx, work, bullets, evidence);
+      if (work) await finishHandoffWork(ctx, work, bullets, evidence, task.id);
       const review = await transition(ctx, task, "review");
       if (task.previousRun)
         await ctx.audit.update("task", review, { previousRun: null });
@@ -1008,8 +1017,8 @@ const finish = defineRunOp({
     return ctx.audit.update("agent_run", run, {
       state,
       resumeAnswer: null,
-      summary: bullets.join("\n") || evidence,
-      evidence,
+      summary: work ? null : bullets.join("\n") || evidence,
+      evidence: work ? null : evidence,
       branch,
       url,
       externalRef,
