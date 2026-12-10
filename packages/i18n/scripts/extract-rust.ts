@@ -170,7 +170,7 @@ export function extractRust(file: string, source: string): RustFinding[] {
     return { line: low + 1, column: pos - (lineStarts[low] as number) + 1 };
   };
 
-  // Ranges of `#[cfg(test)] mod ... { }` and of attributes `#[...]`.
+  // Ranges of `#[cfg(test)] mod ... { }`, `#[test] fn ... { }` and of attributes `#[...]`.
   const skip: [number, number][] = [];
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i] as Token;
@@ -186,7 +186,7 @@ export function extractRust(file: string, source: string): RustFinding[] {
         }
         const attr = source.slice(tk.start, tokens[k]?.end ?? tk.end);
         skip.push([tk.start, tokens[k]?.end ?? tk.end]);
-        if (/cfg\s*\(\s*test\s*\)/.test(attr)) {
+        if (/cfg\s*\(\s*test\s*\)|^#\[\s*test\s*\]$/.test(attr)) {
           let m = k + 1;
           while (
             m < tokens.length &&
