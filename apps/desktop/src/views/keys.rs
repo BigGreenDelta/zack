@@ -73,9 +73,24 @@ pub struct AddForm {
     pub fresh: TextEdit,
     pub fresh_purpose: TextEdit,
     pub block: Option<Block>,
-    /// The steps of this save that went through, so a retry continues after them.
-    pub done: Vec<(String, String)>,
+    id: crate::DraftId,
+    save: Option<AddSave>,
     pub error: Option<String>,
+}
+
+struct AddSave {
+    bundle: String,
+    single: Option<String>,
+    remaining: std::collections::VecDeque<(String, KeysEdit)>,
+    done: Vec<String>,
+}
+
+impl AddForm {
+    fn has_draft(&self) -> bool {
+        self.block.is_some() || self.save.is_some()
+            || [&self.name, &self.value, &self.fresh, &self.fresh_purpose]
+                .iter().any(|field| !field.text.is_empty())
+    }
 }
 
 #[derive(Default)]
@@ -93,6 +108,8 @@ pub struct Keys {
     /// "Neuer Wert" on a key's sheet.
     pub new_value: TextEdit,
     pub purpose: TextEdit,
+    purpose_baseline: String,
+    purpose_draft: crate::DraftId,
     pub shown: Option<Shown>,
     /// The delete confirmation on a key's sheet.
     pub erase: bool,
@@ -112,6 +129,11 @@ impl Keys {
         self.overview()?.bundles.iter().find(|b| b.name == name)
     }
 
+    fn collection_frozen(&self, bundle: &Bundle) -> bool {
+        self.add.as_ref().and_then(|form| form.save.as_ref()).is_some_and(|save|
+            save.bundle == bundle.name || (save.bundle == "personal" && bundle.personal))
+    }
+
     fn personal(&self) -> Option<&Bundle> {
         self.overview()?.bundles.iter().find(|b| b.mine && b.personal)
     }
@@ -121,9 +143,10 @@ impl Keys {
 #[derive(Clone, Debug)]
 pub enum Action {
     Write,
+    Purpose(crate::DraftId, String, String),
     Reveal { bundle: String, name: String, copy: bool },
-    /// One step of adding keys, by its id and what it did.
-    Add(String, String),
+    /// One step of the frozen save for this draft.
+    Add(crate::DraftId),
     Erased,
     Moved { name: String, to: String },
 }
@@ -278,6 +301,8 @@ impl State {
         self.close_keys_sheet();
         let purpose = self.keys.bundle(bundle).map(|b| b.purpose.clone()).unwrap_or_default();
         self.keys.purpose.replace_text(&purpose);
+        self.keys.purpose_baseline = purpose;
+        self.keys.purpose_draft = crate::DraftId::default();
         self.keys.open = Some(Open::Bundle(bundle.into()));
         tx.focus("key-sheet-close", false);
     }
@@ -294,23 +319,24 @@ impl State {
         open
     }
 
-    /// Esc: the innermost layer of the page first.
     pub fn keys_back(&mut self, tx: &mut Tx) -> bool {
         if self.keys.add.is_some() {
-            self.close_add_keys(tx);
-            true
-        } else if self.keys.extending.take().is_some() {
-            true
-        } else if std::mem::take(&mut self.keys.erase) || std::mem::take(&mut self.keys.giving) {
-            true
-        } else if self.close_keys_sheet() {
-            true
-        } else if !self.keys.search.text.is_empty() {
+            self.escape_add_keys(tx);
+        } else if self.keys.open.is_some() {
+            self.dismiss_key_sheet(tx);
+        } else if !self.keys.search.text.is_empty()
+            && (self.inbox_ui.key_note.is_none() || tx.focused() == Some("keys-search"))
+        {
             self.clear_keys_search();
-            true
+        } else if self.inbox_ui.key_note.is_some() {
+            if self.inbox_ui.key_decline.text.is_empty() {
+                self.inbox_ui.key_note = None;
+            }
+            tx.blur();
         } else {
-            false
+            return false;
         }
+        true
     }
 
     pub fn clear_keys_search(&mut self) {
@@ -355,7 +381,9 @@ impl State {
     /// Leaving the page takes every value with it.
     pub fn leave_keys(&mut self) {
         self.close_keys_sheet();
-        self.keys.add = None;
+        if !self.keys_add_saving() {
+            self.keys.add = None;
+        }
     }
 
     pub fn hide_key_value(&mut self) {
@@ -414,11 +442,14 @@ impl State {
                 drop(secret);
                 return;
             }
-            Action::Add(id, done) => {
-                if let Some(form) = &mut self.keys.add {
-                    form.done.push((id, done));
+            Action::Add(id) => {
+                if let Some(save) = self.keys.add.as_mut().filter(|form| form.id == id)
+                    .and_then(|form| form.save.as_mut())
+                    && let Some((done, _)) = save.remaining.pop_front()
+                {
+                    save.done.push(done);
+                    return self.add_keys_next(tx);
                 }
-                return self.add_keys_next(tx);
             }
             Action::Erased => {
                 self.close_keys_sheet();
@@ -428,6 +459,14 @@ impl State {
                 self.keys.open = Some(Open::Key { bundle: to.clone(), name: name.clone() });
                 self.notice(&messages::desktop_keys_moved(to, name), false);
             }
+            Action::Purpose(id, submitted, saved) => {
+                if self.keys.purpose_draft == id && matches!(self.keys.open, Some(Open::Bundle(_))) {
+                    if self.keys.purpose.text == submitted {
+                        self.keys.purpose.replace_text(&saved);
+                    }
+                    self.keys.purpose_baseline = saved;
+                }
+            }
             Action::Write => {}
         }
         self.load_keys();
@@ -436,16 +475,14 @@ impl State {
     /// A failed key write, shown where it was made; `false` when that place is gone.
     pub fn keys_failed(&mut self, action: &Action, message: String) -> bool {
         match action {
-            Action::Add(..) => {
-                let Some(form) = &mut self.keys.add else { return false };
-                {
-                    let earlier: Vec<String> = form.done.iter().map(|(_, d)| d.clone()).collect();
-                    form.error = Some(if earlier.is_empty() {
-                        message
-                    } else {
-                        messages::desktop_keys_already_done(earlier.join(", "), message)
-                    });
-                }
+            Action::Add(id) => {
+                let Some(form) = self.keys.add.as_mut().filter(|form| form.id == *id) else { return false };
+                let Some(save) = form.save.as_ref() else { return false };
+                form.error = Some(if save.done.is_empty() {
+                    message
+                } else {
+                    messages::desktop_keys_already_done(save.done.join(", "), message)
+                });
             }
             _ if self.keys.open.is_some() => self.keys.error = Some(message),
             _ => return false,
@@ -512,17 +549,58 @@ impl State {
         if purpose.is_empty() || self.keys.bundle(&bundle).is_some_and(|b| b.purpose == purpose) {
             return;
         }
-        self.keys_submit(KeysEdit::Purpose { bundle, purpose }, Action::Write, tx);
+        let action = Action::Purpose(self.keys.purpose_draft, self.keys.purpose.text.clone(), purpose.clone());
+        self.keys_submit(KeysEdit::Purpose { bundle, purpose }, action, tx);
+    }
+
+    pub fn keys_add_saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| matches!(pending.submitted, Submitted::Keys(Action::Add(_))))
     }
 
     pub fn open_add_keys(&mut self, tx: &mut Tx) {
+        if self.keys_add_saving() { return; }
         self.close_keys_sheet();
         self.keys.add = Some(AddForm { value: secure(), ..AddForm::default() });
         tx.focus("key-add-name", true);
     }
 
+    pub fn escape_add_keys(&mut self, tx: &mut Tx) {
+        if self.keys.add.as_ref().is_some_and(AddForm::has_draft) {
+            tx.blur();
+        } else {
+            self.close_add_keys(tx);
+        }
+    }
+
+    fn dismiss_key_sheet(&mut self, tx: &mut Tx) {
+        if self.keys.extending.take().is_some()
+            || std::mem::take(&mut self.keys.erase)
+            || std::mem::take(&mut self.keys.giving)
+        {
+            tx.blur();
+            return;
+        }
+        let purpose_dirty = match &self.keys.open {
+            Some(Open::Bundle(name)) => self.keys.bundle(name).is_some_and(|bundle|
+                crate::draft_changed(
+                    (bundle.mine && !bundle.personal).then_some(self.keys.purpose.text.as_str()),
+                    self.keys.purpose_baseline.as_str(),
+                )),
+            _ => false,
+        };
+        if self.keys.new_value.text.is_empty() && !purpose_dirty {
+            self.close_keys_sheet();
+        }
+        tx.blur();
+    }
+
+    pub(super) fn keys_add_frozen(&self) -> bool {
+        self.keys.add.as_ref().is_some_and(|form| form.save.is_some())
+    }
+
     fn close_add_keys(&mut self, tx: &mut Tx) {
-        // Typed values and a pasted block are wiped as the form drops.
+        if self.keys_add_saving() { return; }
+        // Typed values, the pasted block and the remaining save steps are wiped with the form.
         self.keys.add = None;
         tx.blur();
     }
@@ -530,6 +608,7 @@ impl State {
     /// A paste into the name or value field: a block of several variables becomes the list of
     /// names it holds; its values go straight into secrets and are never drawn.
     fn paste_into_add(&mut self, text: &str, from_name: bool) -> bool {
+        if self.keys.add.as_ref().is_none_or(|form| form.save.is_some()) { return true; }
         let multi = text.trim().contains('\n');
         if !(multi || (from_name && keys::is_env_block(text))) {
             return false;
@@ -538,7 +617,36 @@ impl State {
         if parsed.entries.is_empty() && parsed.invalid.is_empty() && parsed.empty.is_empty() {
             return false;
         }
+        self.preview_keys(parsed);
+        true
+    }
+
+    pub(super) fn drop_keys(&mut self, path: &std::path::Path, tx: &mut Tx) -> bool {
+        if self.keys_add_frozen() { return false; }
+        let parsed = super::file_drop::key_file(path);
+        if parsed.is_ok() && self.keys.add.is_none() {
+            self.open_add_keys(tx);
+        }
+        let error = match parsed {
+            Ok(Some(block)) => {
+                self.preview_keys(block);
+                return true;
+            }
+            Ok(None) => messages::file_drop_no_keys_in_file(),
+            Err(error) => error,
+        };
         if let Some(form) = &mut self.keys.add {
+            form.error = Some(error.into());
+        } else {
+            self.error = Some(error.into());
+        }
+        false
+    }
+
+    fn preview_keys(&mut self, parsed: keys::EnvBlock) {
+        if let Some(form) = &mut self.keys.add {
+            form.name.clear();
+            form.value = secure();
             form.block = Some(Block {
                 entries: parsed.entries,
                 invalid: parsed.invalid,
@@ -546,9 +654,7 @@ impl State {
                 replace: Vec::new(),
             });
             form.error = None;
-            form.done.clear();
         }
-        true
     }
 
     /// The collection the form writes into, and whether a name is already there.
@@ -566,90 +672,101 @@ impl State {
     }
 
     pub fn save_add_keys(&mut self, tx: &mut Tx) {
-        if let Some(form) = &mut self.keys.add {
-            form.error = None;
+        if self.pending.is_some() { return; }
+        let Some(form) = &self.keys.add else { return; };
+        if form.save.is_none() {
+            let plan = self.plan_add_keys(form);
+            let form = self.keys.add.as_mut().unwrap();
+            match plan {
+                Ok(plan) => form.save = Some(plan),
+                Err(message) => {
+                    form.error = Some(message);
+                    return;
+                }
+            }
         }
+        self.keys.add.as_mut().unwrap().error = None;
+        tx.blur();
         self.add_keys_next(tx);
     }
 
-    /// The next step of the save that has not gone through yet; none left closes the form.
-    fn add_keys_next(&mut self, tx: &mut Tx) {
+    fn plan_add_keys(&self, form: &AddForm) -> std::result::Result<AddSave, String> {
         let (_, bundle) = self.add_target();
-        let Some(form) = &self.keys.add else { return };
-        let fail = |state: &mut State, message: &str| {
-            if let Some(form) = &mut state.keys.add {
-                form.error = Some(message.into());
-            }
-        };
         if form.target == Target::New && bundle.is_empty() {
-            return fail(self, messages::desktop_keys_name_required());
+            return Err(messages::desktop_keys_name_required().into());
         }
-        let done = |id: &str| form.done.iter().any(|(d, _)| d == id);
         let (fresh, replaced): (Vec<(String, Secret)>, Vec<(String, Secret)>) = match &form.block {
-            Some(block) => {
-                let fresh = block.entries.iter().filter(|(n, _)| !self.add_holds(n)).cloned().collect();
-                let replaced = block.entries.iter()
-                    .filter(|(n, _)| self.add_holds(n) && block.replace.contains(n)).cloned().collect();
-                (fresh, replaced)
-            }
+            Some(block) => (
+                block.entries.iter().filter(|(name, _)| !self.add_holds(name)).cloned().collect(),
+                block.entries.iter().filter(|(name, _)| self.add_holds(name) && block.replace.contains(name)).cloned().collect(),
+            ),
             None => {
                 let name = keys::normalize_name(&form.name.text);
                 if !keys::valid_name(&name) {
-                    return fail(self, messages::desktop_keys_invalid_name());
+                    return Err(messages::desktop_keys_invalid_name().into());
                 }
-                if form.value.text.is_empty() && !done(&format!("set:{bundle}:{name}")) {
-                    return fail(self, messages::desktop_keys_need_value());
+                if form.value.text.is_empty() {
+                    return Err(messages::desktop_keys_need_value().into());
                 }
-                if self.add_holds(&name) && !done(&format!("set:{bundle}:{name}")) {
-                    return fail(self, &messages::desktop_keys_open_existing(name));
+                if self.add_holds(&name) {
+                    return Err(messages::desktop_keys_open_existing(name));
                 }
                 (vec![(name, Secret::new(form.value.text.clone()))], Vec::new())
             }
         };
-        if form.block.is_some() && fresh.is_empty() && replaced.is_empty() {
-            return fail(self, messages::desktop_keys_nothing_to_save());
+        if fresh.is_empty() && replaced.is_empty() {
+            return Err(messages::desktop_keys_nothing_to_save().into());
         }
-        let names = |list: &[(String, Secret)]| list.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        let mut steps: Vec<(String, String, KeysEdit)> = Vec::new();
+        let names = |list: &[(String, Secret)]| list.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        let mut remaining = std::collections::VecDeque::new();
         if form.target == Target::New && !fresh.is_empty() {
             let purpose = match form.fresh_purpose.text.trim() {
-                "" => form.fresh.text.trim().to_string(),
-                text => text.to_string(),
-            };
-            steps.push((format!("create:{bundle}"), messages::desktop_keys_collection_created(&bundle),
+                "" => form.fresh.text.trim(),
+                text => text,
+            }.to_string();
+            remaining.push_back((messages::desktop_keys_collection_created(&bundle),
                 KeysEdit::Create { bundle: bundle.clone(), purpose, variables: names(&fresh) }));
         }
-        if form.block.is_none() {
+        let single = if form.block.is_none() {
             let (name, value) = fresh.into_iter().next().expect("one key");
-            steps.push((format!("set:{bundle}:{name}"), messages::desktop_keys_save_step(&name),
-                KeysEdit::Set { bundle: bundle.clone(), name, value }));
+            remaining.push_back((messages::desktop_keys_save_step(&name),
+                KeysEdit::Set { bundle: bundle.clone(), name: name.clone(), value }));
+            Some(name)
         } else {
             if !fresh.is_empty() {
-                steps.push((format!("import:{bundle}:{}", names(&fresh).join(",")), messages::desktop_keys_save_steps(list_names(&names(&fresh))),
+                remaining.push_back((messages::desktop_keys_save_steps(list_names(&names(&fresh))),
                     KeysEdit::Import { bundle: bundle.clone(), entries: fresh, overwrite: false }));
             }
             if !replaced.is_empty() {
-                steps.push((format!("replace:{}", names(&replaced).join(",")), messages::desktop_keys_replace_steps(list_names(&names(&replaced))),
+                remaining.push_back((messages::desktop_keys_replace_steps(list_names(&names(&replaced))),
                     KeysEdit::Import { bundle: bundle.clone(), entries: replaced, overwrite: true }));
             }
+            None
+        };
+        Ok(AddSave { bundle, single, remaining, done: Vec::new() })
+    }
+
+    fn add_keys_next(&mut self, tx: &mut Tx) {
+        let Some(form) = &self.keys.add else { return; };
+        let Some(save) = &form.save else { return; };
+        if let Some((_, edit)) = save.remaining.front() {
+            return self.keys_submit(edit.clone(), Action::Add(form.id), tx);
         }
-        match steps.into_iter().find(|(id, _, _)| !done(id)) {
-            Some((id, what, edit)) => self.keys_submit(edit, Action::Add(id, what), tx),
-            None => {
-                let saved: Vec<String> = form.done.iter().map(|(_, d)| d.clone()).collect();
-                let single = form.block.is_none().then(|| keys::normalize_name(&form.name.text));
-                let open = self.keys.personal().filter(|_| bundle == "personal").map(|b| b.name.clone()).unwrap_or(bundle);
-                self.close_add_keys(tx);
-                self.keys.expanded.insert(open.clone());
-                self.notice(&format!("{}.", saved.last().cloned().unwrap_or_else(|| messages::desktop_keys_saved().into())), false);
-                self.load_keys();
-                if let Some(name) = single {
-                    self.keys.open = Some(Open::Key { bundle: open.clone(), name: name.clone() });
-                    self.load(Page::Keys(KeysPage::Versions { bundle: open, name }));
-                }
-            }
+
+        let saved = save.done.last().cloned().unwrap_or_else(|| messages::desktop_keys_saved().into());
+        let single = save.single.clone();
+        let open = self.keys.personal().filter(|_| save.bundle == "personal")
+            .map(|bundle| bundle.name.clone()).unwrap_or_else(|| save.bundle.clone());
+        self.close_add_keys(tx);
+        self.keys.expanded.insert(open.clone());
+        self.notice(&format!("{saved}."), false);
+        self.load_keys();
+        if let Some(name) = single.filter(|_| self.model.screen == Screen::Keys) {
+            self.keys.open = Some(Open::Key { bundle: open.clone(), name: name.clone() });
+            self.load(Page::Keys(KeysPage::Versions { bundle: open, name }));
         }
     }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -1055,8 +1172,10 @@ fn key_menu(element: El, bundle: &Bundle, key: &keys::KeyRow) -> El {
     actions.menu(element.on_press_tx(actions.handler(messages::capture_open())))
 }
 
-fn move_destination(from: &Bundle, key: &keys::KeyRow, target: &Bundle) -> bool {
-    from.mine && target.mine && target.name != from.name && !target.keys.iter().any(|k| k.name == key.name)
+fn move_destination(keys: &Keys, from: &Bundle, key: &keys::KeyRow, target: &Bundle) -> bool {
+    from.mine && target.mine && target.name != from.name
+        && !keys.collection_frozen(from) && !keys.collection_frozen(target)
+        && !target.keys.iter().any(|k| k.name == key.name)
 }
 
 fn key_actions(bundle: &Bundle, key: &keys::KeyRow) -> super::context::Actions {
@@ -1110,7 +1229,7 @@ fn key_actions(bundle: &Bundle, key: &keys::KeyRow) -> super::context::Actions {
                 for target in overview
                     .bundles
                     .iter()
-                    .filter(|b| move_destination(current, key, b))
+                    .filter(|b| move_destination(&state.keys, current, key, b))
                 {
                     let (from, n, to) = (bundle.clone(), name.clone(), target.name.clone());
                     items.push(
@@ -1158,27 +1277,38 @@ fn key_actions(bundle: &Bundle, key: &keys::KeyRow) -> super::context::Actions {
 
 pub fn overlays(state: &State, look: Look) -> Vec<El> {
     let mut out = Vec::new();
-    if state.model.screen != Screen::Keys {
+    if state.model.screen != Screen::Keys && state.keys.add.is_none() {
         return out;
     }
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
     match &state.keys.open {
         Some(Open::Key { bundle, name }) => {
             if let Some((b, key)) = state.keys.bundle(bundle).and_then(|b| b.keys.iter().find(|k| &k.name == name).map(|k| (b, k))) {
-                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me).key(format!("key-detail-{bundle}-{name}"))));
+                out.push(key_sheet_modal(&key.name, look, key_sheet(state, b, key, &me).key(format!("key-detail-{bundle}-{name}"))));
             }
         }
         Some(Open::Bundle(bundle)) => {
             if let Some(b) = state.keys.bundle(bundle) {
-                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me).key(format!("collection-detail-{bundle}"))));
+                out.push(key_sheet_modal(&bundle_label(b), look, bundle_sheet(state, b, &me).key(format!("collection-detail-{bundle}"))));
             }
         }
         None => {}
     }
     if let Some(form) = &state.keys.add {
-        out.push(super::time::modal_shell("key-add", messages::desktop_keys_add_key(), 560.0, look, close_add, add_form(state, form)));
+        out.push(super::time::modal_shell_with_drop(
+            "key-add", messages::desktop_keys_add_key(), 560.0, look, close_add,
+            add_form(state, form), super::file_drop::Place::Keys,
+            State::escape_add_keys,
+        ));
     }
     out
+}
+
+fn key_sheet_modal(title: &str, look: Look, body: El) -> El {
+    super::time::modal_shell_with_drop(
+        "key-sheet", title, 560.0, look, close_sheet, body,
+        super::file_drop::Place::Refuse, State::dismiss_key_sheet,
+    )
 }
 
 fn close_sheet(state: &mut State, tx: &mut Tx) {
@@ -1505,7 +1635,7 @@ fn manage(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
     let mut out = col().w_full().gap(10.0).pt(14.0).border_sides([1.0, 0.0, 0.0, 0.0], line());
     let mut moves = row().key("key-move").w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_keys_move_to(), META, text_2()));
     let mut has_moves = false;
-    for target in state.keys.overview().into_iter().flat_map(|o| &o.bundles).filter(|b| move_destination(bundle, key, b)) {
+    for target in state.keys.overview().into_iter().flat_map(|o| &o.bundles).filter(|b| move_destination(&state.keys, bundle, key, b)) {
         has_moves = true;
         moves = moves.child(actions.named_button(state, &format!("key-move-{}", target.name), &format!("move-{}", target.name), &bundle_label(target), None));
     }
@@ -1621,7 +1751,7 @@ fn add_form(state: &State, form: &AddForm) -> El {
                 .children((!block.empty.is_empty()).then(|| label(messages::desktop_keys_skip_empty(block.empty.join(", ")), META, text_3()).wrap()))
                 .children((!block.invalid.is_empty()).then(|| label(messages::desktop_keys_skip_invalid(block.invalid.join(", ")), META, text_3()).wrap()))
                 .child(row().child(ghost("key-add-single", messages::desktop_keys_single_key(), None, |s, _| {
-                    if let Some(form) = &mut s.keys.add { form.block = None; form.done.clear(); }
+                    if let Some(form) = &mut s.keys.add { form.block = None; }
                 })));
         }
         None => {
@@ -1656,8 +1786,7 @@ fn add_form(state: &State, form: &AddForm) -> El {
         targets = targets.child(ghost(&format!("key-add-target-{index}"), &caption, selected.then_some(&icons::CHECK), move |s, tx| {
             if let Some(form) = &mut s.keys.add {
                 form.target = pick.clone();
-                form.done.clear();
-                form.error = None;
+                    form.error = None;
             }
             if pick == Target::New { tx.focus("key-add-fresh", true); }
         }).a11y_selected(selected));
@@ -1675,12 +1804,15 @@ fn add_form(state: &State, form: &AddForm) -> El {
             .child(input(&form.fresh_purpose, "key-add-fresh-purpose", messages::desktop_keys_new_collection_purpose(), messages::desktop_keys_purpose_example()).max_len(crate::text_limits::KEY_PURPOSE)
                 .on_edit(|s: &mut State| &mut s.keys.add.as_mut().unwrap().fresh_purpose).grow(1.0)));
     }
-    let ready = match &form.block {
+    if form.save.is_some() {
+        body = body.inert();
+    }
+    let ready = form.save.is_some() || match &form.block {
         Some(block) => block.entries.iter().any(|(n, _)| !holds(n) || block.replace.contains(n)),
         None => !form.name.text.trim().is_empty() && !form.value.text.is_empty(),
     };
     let count = form.block.as_ref().map(|b| b.entries.iter().filter(|(n, _)| !holds(n) || b.replace.contains(n)).count());
-    body.children(form.error.as_deref().map(error_line))
+    col().w_full().gap(14.0).child(body).children(form.error.as_deref().map(error_line))
         .child(row().w_full().justify_end().child(
             ghost("key-add-save", &count.map_or_else(|| messages::settings_save().to_string(), |n| messages::desktop_keys_save_count(n)), None, |s, tx| s.save_add_keys(tx))
                 .disabled(!ready || state.pending.is_some()),
@@ -1705,6 +1837,14 @@ pub mod scenes {
             }
         }
         state.show(Screen::Keys, &mut Tx::default());
+    }
+
+    pub fn pending_write(state: &mut State) {
+        page(state);
+        // Headless fixture: an unrelated write has been sent but has not replied.
+        state.pending = Some(crate::Pending {
+            before: None, submitted: Submitted::None, finish_sound: None, caption: None,
+        });
     }
 
     pub fn key(state: &mut State) {
@@ -1805,6 +1945,29 @@ mod tests {
 }
 
 
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn a_collection_change_cannot_redirect_the_remaining_key_writes() {
+        let mut state = State::new();
+        state.open_add_keys(&mut Tx::default());
+        assert!(state.paste_into_add("FIXTURE_KEY=fixture-only\nSECOND_FIXTURE=fixture-only", true));
+        let form = state.keys.add.as_mut().unwrap();
+        form.target = Target::New;
+        form.fresh.text = "fixture-collection".into();
+        let mut save = state.plan_add_keys(state.keys.add.as_ref().unwrap()).unwrap();
+        assert!(matches!(save.remaining.pop_front(), Some((_, KeysEdit::Create { bundle, .. }))
+            if bundle == "fixture-collection"));
+        state.keys.add.as_mut().unwrap().target = Target::Personal;
+        state.keys.add.as_mut().unwrap().block.as_mut().unwrap().entries.clear();
+        assert!(matches!(save.remaining.pop_front(), Some((_, KeysEdit::Import { bundle, entries, overwrite: false }))
+            if bundle == "fixture-collection" && entries.iter().map(|(name, _)| name.as_str())
+                .eq(["FIXTURE_KEY", "SECOND_FIXTURE"])));
+    }
+}
+
 #[test]
 fn sheet_actions_follow_live_grant_permissions_access_and_versions() {
     use crate::{api::Api, mock::Mock};
@@ -1821,6 +1984,14 @@ fn sheet_actions_follow_live_grant_permissions_access_and_versions() {
     state.pending = Some(crate::Pending { before: None, submitted: Submitted::None, caption: None, finish_sound: None });
     assert!(!key.available(&state, "move-personal"));
     state.pending = None;
+    state.keys.add = Some(AddForm {
+        save: Some(AddSave {
+            bundle: "personal".into(), single: None, remaining: Default::default(), done: Vec::new(),
+        }),
+        ..AddForm::default()
+    });
+    assert!(!key.available(&state, "move-personal"));
+    state.keys.add = None;
     let grant = grant_actions(b.into(), n.into(), "grant-1".into());
     let access = access_actions(b.into(), Subject::Group("werkstatt".into()), "revoke".into());
     let version = version_actions(b.into(), n.into(), 1);

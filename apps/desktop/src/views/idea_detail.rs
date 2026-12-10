@@ -373,7 +373,7 @@ fn back_bar() -> El {
         .center_y()
         .radius(8.0)
         .hover_fill(fill_1())
-        .on_press_tx(|s: &mut State, tx| s.close_idea_detail(tx))
+        .on_press_tx(State::idea_page_escape)
         .child(label(messages::desktop_idea_detail_back_to_ideas_arrow(), META_STRONG, text_2()))
 }
 
@@ -921,6 +921,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                                 stmt.text = a_clone.statement.clone();
                                 d.editing_assumption = Some(AssumptionEditDraft {
                                     id: a_clone.id.clone(),
+                                    baseline: stmt.text.clone(),
                                     statement: stmt,
                                     kind: match a_clone.kind.as_str() {
                                         "zahlen" => "zahlen",
@@ -1191,8 +1192,11 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .child(title)
                 .children(open.then(|| ghost("idea-ev-toggle", messages::desktop_idea_detail_add_evidence(), Some(&icons::PLUS), |s, tx| {
                     if let Some(d) = &mut s.ideas.detail_draft {
-                        d.evidence_open = !d.evidence_open;
-                        d.editing_evidence_id = None;
+                        if d.evidence_open {
+                            d.close_evidence();
+                        } else {
+                            d.evidence_open = true;
+                        }
                     }
                     tx.focus("evidence-text", true);
                 }))),
@@ -1328,8 +1332,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .center_y()
                 .child(ghost("ev-cancel", messages::desktop_idea_detail_cancel(), None, |s, _| {
                     if let Some(d) = &mut s.ideas.detail_draft {
-                        d.evidence_open = false;
-                        d.editing_evidence_id = None;
+                        d.close_evidence();
                     }
                 }))
                 .child(primary(

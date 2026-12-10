@@ -73,6 +73,10 @@ impl Revision {
 }
 
 impl Form {
+    pub fn has_text(&self) -> bool {
+        self.file.is_some() || self.fields().into_iter().any(|field| !field.is_empty())
+    }
+
     fn fields(&self) -> [&str; 4] {
         [&self.text.text, &self.title.text, &self.date.text, &self.instruction.text]
     }
@@ -81,7 +85,6 @@ impl Form {
 pub struct Capture {
     pub form: Option<Form>,
     pub visible: bool,
-    pub hover: bool,
     pub recent: Option<crate::api::Result<Vec<Source>>>,
     pub watches: Vec<Watch>,
     processing_due: Option<f64>,
@@ -94,7 +97,6 @@ impl Default for Capture {
         Self {
             form: None,
             visible: false,
-            hover: false,
             recent: None,
             watches: Vec::new(),
             processing_due: Some(0.0),

@@ -6,13 +6,16 @@ use crate::{
 };
 use rune::{Curve, Easing, ScrollSpec};
 
-pub(super) fn scrim(key: &str) -> El {
-    overlay_fade(el()
+pub(super) fn dismissible_scrim(
+    key: &str,
+    dismiss: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
+    super::file_drop::Place::Refuse.target(overlay_fade(el()
         .key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(layer().fill(shade(0.45)).on_press_tx(|s: &mut State, tx| {
-            s.back(tx);
-        })))
+        .modal_trap()
+        .on_escape(dismiss.clone())
+        .child(layer().fill(shade(0.45)).on_press_tx(dismiss))))
 }
 
 pub(super) fn rise(sheet: El, look: Look, distance: f32) -> El {
@@ -181,7 +184,8 @@ pub fn composer(state: &State, look: Look) -> El {
                         .child(bead(project_hue(state.model.data.as_ref(), p), 7.0))
                         .child(label(&p.name, META, text_2())),
                 )
-            })),
+            }))
+            .child(round("close-composer", messages::common_close(), &icons::CLOSE, State::close_composer)),
     )
     .child(
         row().w_full().gap(6.0).center_y()
@@ -207,7 +211,7 @@ pub fn composer(state: &State, look: Look) -> El {
             .center_y()
             .gap(16.0)
             .child(shortcut(&crate::keys::hint("text.send"), messages::desktop_palette_more_tasks()))
-            .child(shortcut(&crate::keys::hint("close"), messages::common_close()))
+            .children((!state.composer_has_draft()).then(|| shortcut(&crate::keys::hint("close"), messages::common_close())))
             .child(el().grow(1.0))
             .child(if state.voice.busy() {
                 label(messages::desktop_palette_uploading(), META, text_2()).role("status")
@@ -222,7 +226,7 @@ pub fn composer(state: &State, look: Look) -> El {
             }),
     );
     sheet = rise(sheet, look, 40.0);
-    super::capture::drop_target(scrim("composer-overlay").modal_trap()).child(
+    dismissible_scrim("composer-overlay", State::composer_escape).child(
         col()
             .pin(Some(0.0), None, Some(0.0), Some(26.0))
             .items_center()
@@ -691,7 +695,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
         look,
         -16.0,
     );
-    super::capture::drop_target(scrim("palette-overlay").modal_trap()).child(
+    dismissible_scrim("palette-overlay", State::dismiss_palette).child(
         col()
             .pin(Some(0.0), Some(86.0), Some(0.0), None)
             .items_center()
@@ -892,5 +896,5 @@ pub fn picker(state: &State, picker: &Picker, look: Look) -> El {
         look,
         14.0,
     );
-    super::capture::drop_target(scrim("picker-overlay").modal_trap()).child(layer().center().child(sheet))
+    dismissible_scrim("picker-overlay", |s, _| { s.picker = None; }).child(layer().center().child(sheet))
 }

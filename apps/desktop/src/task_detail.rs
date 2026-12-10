@@ -51,6 +51,12 @@ pub struct Inline {
     pub error: Option<String>,
 }
 
+impl Inline {
+    pub fn dirty(&self) -> bool {
+        self.value.text != self.original
+    }
+}
+
 #[derive(Default)]
 pub struct Extra {
     pub inline: Option<Inline>,
@@ -256,6 +262,7 @@ impl State {
             value,
             error: None,
         });
+        panel.activate_editor(crate::PanelEditor::Inline);
         tx.focus(field.key(), true);
     }
 
@@ -276,7 +283,11 @@ impl State {
             TextField::Body => inline.value.text.trim().to_owned(),
         };
         let current = inline.field.read(&panel.task);
-        if saved == current || (inline.field == TextField::Title && saved.is_empty()) {
+        if inline.field == TextField::Title && saved.is_empty() {
+            inline.error = Some(messages::desktop_asse_task_title_required().into());
+            return;
+        }
+        if saved == current {
             panel.extra.inline = None;
             return;
         }
@@ -458,6 +469,7 @@ impl State {
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
                 // Selected, so typed words replace the day instead of trailing it.
                 field.set_selection(0, field.text.len());
+                panel.activate_editor(crate::PanelEditor::Due);
                 panel.extra.due = Some(Editor::new(field));
                 panel.extra.due_plan = false;
                 tx.focus("panel-due-input", true);
