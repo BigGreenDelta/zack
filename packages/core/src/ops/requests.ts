@@ -2643,8 +2643,9 @@ const deliver = defineOp({
 });
 
 /**
- * A finished run delivers the hand-over its task works. Result and evidence
- * go into the request only; the work task gets the receipt (taskReceipt).
+ * The run's dispatch scope and current work link were checked by run.finish.
+ * A cancellation ends that release for new actions, but the same run can
+ * still put its follow-ups on the request as it finishes.
  */
 export async function finishHandoffWork(
   ctx: RunContext,
@@ -2652,14 +2653,42 @@ export async function finishHandoffWork(
   bullets: string[],
   evidence: string,
   workTaskId: string | null,
+  {
+    completed = true,
+    followUps = [],
+  }: {
+    completed?: boolean;
+    followUps?: string[];
+  } = {},
 ) {
-  if (!row.handoff || !row.decision || row.decision === "denied") return;
-  if (row.handoff.form === "credential") {
+  if (!row.handoff || !row.decision || row.decision === "denied") return false;
+  const credential = row.handoff.form === "credential";
+  if (followUps.length) {
+    await ctx.audit.update("request", row, {
+      handoff: {
+        ...row.handoff,
+        thread: [
+          ...(row.handoff.thread ?? []),
+          {
+            by: ctx.actor.handle,
+            actorId: ctx.actor.id,
+            at: ctx.now.toISOString(),
+            text: requestText(
+              followUps.map((text) => `Follow-up: ${text}`).join("\n"),
+            ),
+            side: "receiver",
+          },
+        ],
+      },
+    });
+  }
+  if (!completed) return false;
+  if (credential) {
     await returnHandoffWithReason(ctx, row.id, {
       key: "serverInbox.handoffPrivateChannel",
     });
     await taskReceipt(ctx, row, "returned", workTaskId);
-    return;
+    return true;
   }
   await deliver.handler(ctx, {
     id: row.id,
@@ -2667,6 +2696,7 @@ export async function finishHandoffWork(
     evidence: evidence.slice(0, 240),
   });
   await taskReceipt(ctx, row, "done", workTaskId);
+  return true;
 }
 
 /** The receiver acts only while released, and only in its addressed session. */

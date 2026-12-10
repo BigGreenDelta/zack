@@ -1,7 +1,7 @@
-import { and, eq, isNull, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import * as s from "./db/schema.ts";
 import type { OpContext } from "./ops/define.ts";
-import { workRequestFor } from "./ops/handoff-work.ts";
+import { workTaskId } from "./ops/handoff-work.ts";
 import {
   requestParticipant,
   requestTaskVisibility,
@@ -47,45 +47,129 @@ export function publicRun<T>(row: T, outputReadable = true): PublicRun<T> {
   return rest as PublicRun<T>;
 }
 
-type RunReader = Pick<OpContext, "actor" | "now" | "connectionId">;
+type RunAssignment = Pick<
+  typeof s.agentRun.$inferSelect,
+  "taskId" | "scopeEventId"
+>;
+type RunIdentity = RunAssignment &
+  Pick<typeof s.agentRun.$inferSelect, "agentId">;
 
-export function runOutputReadable(
-  ctx: RunReader,
-  taskId: SQLWrapper = s.agentRun.taskId,
-  agentId: SQLWrapper = s.agentRun.agentId,
-  scopeEventId: SQLWrapper = s.agentRun.scopeEventId,
-) {
-  // workTaskId survives completion. The assignment event also records the
-  // link, so detaching or deleting the request cannot expose an older run.
-  return sql<boolean>`coalesce((${agentId})::text = ${ctx.actor.id}, false)
-    or not exists (
-      select 1
-      from (
-        select ${s.request.id} as id from ${s.request} where ${workRequestFor(taskId)}
-        union
-        select (change->>'id')::uuid
-        from ${s.event} as assignment
-        cross join lateral jsonb_array_elements(assignment.changes) as change
-        where assignment.id = (${scopeEventId})::uuid
-          and change->>'entity' = 'request'
-          and change->'after'->'handoff'->>'workTaskId' = (${taskId})::text
-      ) as work
-      left join ${s.request} on ${s.request.id} = work.id
-      where ${s.request.id} is null
-        or not (${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, s.request.taskId)})
-    )`;
+function indexLinks(links: { key: string; id: string }[]) {
+  const indexed = new Map<string, string[]>();
+  for (const { key, id } of links) {
+    const ids = indexed.get(key);
+    if (ids) ids.push(id);
+    else indexed.set(key, [id]);
+  }
+  return indexed;
 }
 
-export async function runForReader<
-  T extends Pick<typeof s.agentRun.$inferSelect, "id" | "agentId">,
->(ctx: OpContext, run: T): Promise<PublicRun<T>> {
-  if (run.agentId === ctx.actor.id) return publicRun(run);
-  const [access] = await ctx.db
-    // Keep column qualifications in the subqueries of this single-table select.
-    .select({ outputReadable: sql<boolean>`${runOutputReadable(ctx)}` })
-    .from(s.agentRun)
-    .where(eq(s.agentRun.id, run.id));
-  return publicRun(run, access?.outputReadable ?? false);
+/** Resolve a page of runs against both the current work tasks and their assignments. */
+export async function runHandoffs(
+  ctx: OpContext,
+  runs: readonly RunAssignment[],
+) {
+  const taskIds = [...new Set(runs.map((run) => run.taskId))];
+  const scopeIds = [...new Set(runs.flatMap((run) => run.scopeEventId ?? []))];
+  const assignmentKey = (scope: string | null, task: string) =>
+    `${scope}/${task}`;
+  const assignedTask = sql<string>`change->'after'->'handoff'->>'workTaskId'`;
+  const assignments = scopeIds.length
+    ? await ctx.db
+        .select({
+          scope: sql<string>`${s.event.id}`,
+          taskId: assignedTask,
+          id: sql<string>`change->>'id'`,
+        })
+        .from(
+          sql`${s.event} cross join lateral jsonb_array_elements(${s.event.changes}) as change`,
+        )
+        .where(
+          and(
+            inArray(s.event.id, scopeIds),
+            sql`change->>'entity' = 'request'`,
+            inArray(assignedTask, taskIds),
+          ),
+        )
+    : [];
+  const original = indexLinks(
+    assignments.map(({ scope, taskId, id }) => ({
+      key: assignmentKey(scope, taskId),
+      id,
+    })),
+  );
+  const requests = taskIds.length
+    ? await ctx.db
+        .select({
+          id: s.request.id,
+          taskId: workTaskId,
+          readable: sql<boolean>`(${requestParticipant(ctx)} and ${requestTaskVisibility(ctx, s.request.taskId)})`,
+        })
+        .from(s.request)
+        .where(
+          or(
+            inArray(workTaskId, taskIds),
+            inArray(s.request.id, [
+              ...new Set(assignments.map(({ id }) => id)),
+            ]),
+          ),
+        )
+    : [];
+  const current = indexLinks(
+    requests.flatMap(({ taskId, id }) => (taskId ? [{ key: taskId, id }] : [])),
+  );
+  const readable = new Set(
+    requests.filter((row) => row.readable).map((row) => row.id),
+  );
+
+  return (run: RunAssignment) => {
+    // The audited assignment survives detachment or deletion of the request.
+    const ids = [
+      ...(original.get(assignmentKey(run.scopeEventId, run.taskId)) ?? []),
+      ...(current.get(run.taskId) ?? []),
+    ];
+    return {
+      requestId: ids.at(0),
+      readable: ids.every((id) => readable.has(id)),
+    };
+  };
+}
+
+export async function runHandoffId(ctx: OpContext, run: RunAssignment) {
+  return (await runHandoffs(ctx, [run]))(run).requestId;
+}
+
+export async function runOutputReaders(
+  ctx: OpContext,
+  runs: readonly RunIdentity[],
+) {
+  const handoff = await runHandoffs(
+    ctx,
+    runs.filter((run) => run.agentId !== ctx.actor.id),
+  );
+  return (run: RunIdentity) =>
+    run.agentId === ctx.actor.id || handoff(run).readable;
+}
+
+export async function runForReader<T extends RunIdentity>(
+  ctx: OpContext,
+  run: T,
+): Promise<PublicRun<T>> {
+  const mayRead = await runOutputReaders(ctx, [run]);
+  return publicRun(run, mayRead(run));
+}
+
+export function snapshotRunIdentity(
+  row: s.Snapshot | null,
+): RunIdentity | undefined {
+  if (typeof row?.taskId !== "string" || typeof row.agentId !== "string")
+    return;
+  return {
+    taskId: row.taskId,
+    agentId: row.agentId,
+    scopeEventId:
+      typeof row.scopeEventId === "string" ? row.scopeEventId : null,
+  };
 }
 
 /**

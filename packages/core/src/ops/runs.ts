@@ -23,7 +23,13 @@ import {
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
-import { publicRun, runForReader, runOutputReadable } from "../run-fields.ts";
+import {
+  publicRun,
+  runForReader,
+  runHandoffId,
+  runHandoffs,
+  runOutputReaders,
+} from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -135,12 +141,26 @@ async function runLanguage(ctx: RunContext, _run?: Run): Promise<Language> {
 const uncertaintyFor = (language: Language) =>
   t(language, "serverErrors.runLostConnection");
 
-async function recordUncertainty(ctx: RunContext, task: Task, run: Run) {
+function handoffBlocker(language: Language, id: string, cancelled = false) {
+  return t(
+    language,
+    cancelled
+      ? "serverErrors.runHandoffCancelled"
+      : "serverErrors.runHandoffBlocked",
+    { id },
+  );
+}
+
+async function recordUncertainty(
+  ctx: RunContext,
+  task: Task,
+  run: Run,
+  uncertainty: string,
+) {
   if (!run.workerId || !run.launchedAt || task.uncertainRunId) return task;
-  const language = await runLanguage(ctx, run);
   return ctx.audit.update("task", task, {
     uncertainRunId: run.id,
-    blocker: task.blocker ?? uncertaintyFor(language),
+    blocker: task.blocker ?? uncertainty,
   });
 }
 
@@ -153,11 +173,20 @@ async function loseChangedRun(
   ctx: RunContext,
   task: Task,
   run: Run,
+  handoffId: string | undefined,
   deferred = false,
 ) {
   const language = await runLanguage(ctx, run);
   const message = t(language, "serverErrors.runScopeChanged");
-  if (!deferred) await recordUncertainty(ctx, task, run);
+  if (!deferred)
+    await recordUncertainty(
+      ctx,
+      task,
+      run,
+      handoffId
+        ? handoffBlocker(language, handoffId)
+        : uncertaintyFor(language),
+    );
   await addComment(ctx, task, { body: message });
   return ctx.audit.update("agent_run", run, {
     state: "lost",
@@ -208,108 +237,125 @@ export async function expireRuns(ctx: RunContext, taskId?: string) {
         taskId ? eq(s.agentRun.taskId, taskId) : undefined,
       ),
     );
-  for (const run of expired) {
-    let task = await taskForRun(ctx, run);
-    const language = await runLanguage(ctx, run);
-    if (suspendedT3(run) && run.cancelRequestedAt) {
-      await requestRunCancellation(ctx, run);
-      await ctx.audit.flush(t(language, "serverErrors.auditRunT3StopConfirm"));
-      continue;
-    }
-    if (await scopeChanged(ctx, task, run)) {
-      await loseChangedRun(ctx, task, run);
-      await ctx.audit.flush(t(language, "serverErrors.auditRunScopeChanged"));
-      continue;
-    }
-    if (
-      run.workerId &&
-      !run.launchedAt &&
-      run.resumeAnswer &&
-      run.externalRef &&
-      !run.cancelRequestedAt &&
-      stillAssigned(task, run)
-    ) {
-      await ctx.audit.update("agent_run", run, {
-        state: "needs_input",
-      });
-      await ctx.audit.flush(t(language, "serverErrors.auditRunAnswerWaiting"));
-      continue;
-    }
-    const uncertainty = uncertaintyFor(language);
-    const t3 = !run.workerId && run.executor === "t3";
-    const uncertain = !!run.workerId && !!run.launchedAt;
-    task = await recordUncertainty(ctx, task, run);
-    const timedOut = uncertain && Date.parse(run.deadline) <= ctx.now.getTime();
-    const cancelled = !!run.cancelRequestedAt;
-    const branch = run.checkout
-      ? `zack/Z-${task.num}-${run.id.slice(0, 8)}`
-      : null;
-    const reason = timedOut
-      ? t(language, "serverErrors.runTimedOut")
-      : t3
-        ? t(language, "serverErrors.runT3Timeout", {
-            target: run.externalRef
+  const handoff = await runHandoffs(ctx, expired);
+  for (const run of expired) await expireRun(ctx, run, handoff(run).requestId);
+}
+
+async function expireRun(
+  ctx: RunContext,
+  run: Run,
+  handoffId: string | undefined,
+) {
+  let task = await taskForRun(ctx, run);
+  const language = await runLanguage(ctx, run);
+  if (suspendedT3(run) && run.cancelRequestedAt) {
+    await requestRunCancellation(ctx, run);
+    await ctx.audit.flush(t(language, "serverErrors.auditRunT3StopConfirm"));
+    return;
+  }
+  if (await scopeChanged(ctx, task, run)) {
+    await loseChangedRun(ctx, task, run, handoffId);
+    await ctx.audit.flush(t(language, "serverErrors.auditRunScopeChanged"));
+    return;
+  }
+  if (
+    run.workerId &&
+    !run.launchedAt &&
+    run.resumeAnswer &&
+    run.externalRef &&
+    !run.cancelRequestedAt &&
+    stillAssigned(task, run)
+  ) {
+    await ctx.audit.update("agent_run", run, {
+      state: "needs_input",
+    });
+    await ctx.audit.flush(t(language, "serverErrors.auditRunAnswerWaiting"));
+    return;
+  }
+  const uncertainty = uncertaintyFor(language);
+  const t3 = !run.workerId && run.executor === "t3";
+  const uncertain = !!run.workerId && !!run.launchedAt;
+  task = await recordUncertainty(
+    ctx,
+    task,
+    run,
+    handoffId ? handoffBlocker(language, handoffId) : uncertainty,
+  );
+  const timedOut = uncertain && Date.parse(run.deadline) <= ctx.now.getTime();
+  const cancelled = !!run.cancelRequestedAt;
+  const branch = run.checkout
+    ? `zack/Z-${task.num}-${run.id.slice(0, 8)}`
+    : null;
+  const reason = timedOut
+    ? t(language, "serverErrors.runTimedOut")
+    : t3
+      ? t(language, "serverErrors.runT3Timeout", {
+          target:
+            run.externalRef && !handoffId
               ? t(language, "serverErrors.runT3Thread", {
                   ref: run.externalRef,
                 })
               : t(language, "serverErrors.runT3Task", {
-                  name: `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
+                  name: handoffId
+                    ? `Z-${task.num}`
+                    : `zack/Z-${task.num}-${run.id.slice(0, 8)}`,
                 }),
-          })
-        : cancelled
-          ? uncertain
-            ? t(language, "serverErrors.runStopUnconfirmed")
-            : t(language, "serverErrors.runCancelledOffline")
-          : t(language, "serverErrors.runLostOffline");
-    const detail =
-      uncertain && !timedOut && !cancelled
-        ? t(language, "serverErrors.runCheckLastState", { reason })
-        : reason;
-    const message = branch ? `${detail} Branch · ${branch}` : detail;
-    const ended = await ctx.audit.update("agent_run", run, {
-      branch,
-      state:
-        t3 || timedOut
-          ? "blocked"
-          : cancelled && !uncertain
-            ? "cancelled"
-            : "lost",
-      resumeAnswer: null,
-      endedAt: stamp(ctx),
-      summary: message,
-    });
-    if (task.status === "doing" && task.assigneeId === run.agentId) {
-      const queued = await transition(ctx, task, "todo");
-      if (!cancelled && (uncertain || !run.workerId)) {
-        const previousRun = {
-          id: run.id,
-          branch,
-          state: ended.state,
-          summary: message,
-          projectId: task.projectId,
-        };
-        const blocked = await ctx.audit.update("task", queued, {
-          previousRun,
-          blocker:
-            task.blocker &&
-            task.blocker !== uncertainty &&
-            task.blocker !== uncertaintyFor("de") &&
-            task.blocker !== uncertaintyFor("en")
-              ? task.blocker
-              : message,
-          uncertainRunId: run.id,
-        });
-        await offerRecovery(ctx, blocked, run);
-      } else if (t3 || cancelled || timedOut || uncertain)
-        await ctx.audit.update("task", queued, {
-          blocker:
-            task.blocker ??
-            (uncertain && !timedOut && !cancelled ? uncertainty : message),
-        });
-    }
-    await addComment(ctx, task, { body: message });
-    await ctx.audit.flush(message);
+        })
+      : cancelled
+        ? uncertain
+          ? t(language, "serverErrors.runStopUnconfirmed")
+          : t(language, "serverErrors.runCancelledOffline")
+        : t(language, "serverErrors.runLostOffline");
+  const detail =
+    uncertain && !timedOut && !cancelled
+      ? t(language, "serverErrors.runCheckLastState", { reason })
+      : reason;
+  const message =
+    branch && !(t3 && handoffId) ? `${detail} Branch · ${branch}` : detail;
+  const ended = await ctx.audit.update("agent_run", run, {
+    branch,
+    state:
+      t3 || timedOut
+        ? "blocked"
+        : cancelled && !uncertain
+          ? "cancelled"
+          : "lost",
+    resumeAnswer: null,
+    endedAt: stamp(ctx),
+    summary: message,
+  });
+  if (task.status === "doing" && task.assigneeId === run.agentId) {
+    const queued = await transition(ctx, task, "todo");
+    if (!cancelled && (uncertain || !run.workerId)) {
+      const previousRun = {
+        id: run.id,
+        branch,
+        state: ended.state,
+        summary: message,
+        projectId: task.projectId,
+      };
+      const blocked = await ctx.audit.update("task", queued, {
+        previousRun,
+        blocker:
+          task.blocker &&
+          task.blocker !== uncertainty &&
+          task.blocker !== uncertaintyFor("de") &&
+          task.blocker !== uncertaintyFor("en") &&
+          (!handoffId || task.blocker !== handoffBlocker(language, handoffId))
+            ? task.blocker
+            : message,
+        uncertainRunId: run.id,
+      });
+      await offerRecovery(ctx, blocked, run);
+    } else if (t3 || cancelled || timedOut || uncertain)
+      await ctx.audit.update("task", queued, {
+        blocker:
+          task.blocker ??
+          (uncertain && !timedOut && !cancelled ? uncertainty : message),
+      });
   }
+  await addComment(ctx, task, { body: message });
+  await ctx.audit.flush(message);
 }
 
 async function checkCapacity(
@@ -482,7 +528,7 @@ async function prepareDispatch(
 function defineRunOp<
   const N extends string,
   S extends z.ZodObject,
-  O extends Pick<Run, "id" | "agentId">,
+  O extends Pick<Run, "id" | "agentId" | "taskId" | "scopeEventId">,
 >(op: Parameters<typeof defineOp<N, S, O>>[0]) {
   return defineOp({
     ...op,
@@ -749,16 +795,39 @@ const finish = defineRunOp({
     const run = await getRun(ctx, id);
     requireRunner(ctx, run, runner);
     requireTurn(run, turnLeaseId);
-    await checkHandoffText(ctx, run.taskId, [
-      ...bullets,
-      evidence,
-      branch,
-      url,
-      externalRef,
-      finalMessage,
-      providerRunId,
-      outputTail,
-    ]);
+    const handoffId = await runHandoffId(ctx, run);
+    if (handoffId) {
+      for (const field of [
+        ...bullets,
+        evidence,
+        branch,
+        url,
+        externalRef,
+        finalMessage,
+        providerRunId,
+        outputTail,
+      ]) {
+        if (field) requestText(field);
+      }
+    }
+    const followUpLine = /^Follow-up: (.+)$/i;
+    const followUps = bullets.flatMap((line) => {
+      const detail = followUpLine.exec(line)?.[1].trim();
+      return detail ? [detail] : [];
+    });
+    async function recordHandoffReport(completed = false) {
+      if (!handoffId || (!completed && !followUps.length)) return false;
+      const work = await pendingWorkRequest(ctx, run.taskId, handoffId);
+      if (!work) return false;
+      return finishHandoffWork(
+        ctx,
+        work,
+        bullets.filter((line) => !followUpLine.test(line)),
+        evidence,
+        run.taskId,
+        { completed, followUps },
+      );
+    }
     if (
       run.state === "needs_input" &&
       suspendedT3(run) &&
@@ -771,14 +840,20 @@ const finish = defineRunOp({
         providerRunId !== run.providerRunId
       )
         conflict("T3 must confirm that this suspended turn ended.");
-      return finishWaitingCancellation(ctx, run, evidence);
+      if (
+        handoffId &&
+        followUps.length &&
+        !(await scopeChanged(ctx, await taskForRun(ctx, run), run))
+      )
+        await recordHandoffReport();
+      return finishWaitingCancellation(ctx, run, handoffId, evidence);
     }
     if (run.state !== "running") return run;
     const t3 = !run.workerId && run.executor === "t3";
     if (leaseExpired(ctx, run)) {
       if (!t3) conflict("The run lease has ended.");
       if (outcome !== "blocked") {
-        await expireRuns(ctx, run.taskId);
+        await expireRun(ctx, run, handoffId);
         return getRun(ctx, id);
       }
     }
@@ -794,7 +869,7 @@ const finish = defineRunOp({
       !(t3 && outcome === "blocked") &&
       (!!run.cancelRequestedAt ||
         !current ||
-        (run.workerId &&
+        (!!run.workerId &&
           (await workerById(ctx, run.workerId)).state !== "ready"));
     const requested = waitingRequestId
       ? await ctx.db.query.request.findFirst({
@@ -842,7 +917,7 @@ const finish = defineRunOp({
     }
     if (suspendedT3(run) && (cancelled || changed))
       return requestRunCancellation(ctx, run);
-    if (changed) return loseChangedRun(ctx, task, run, deferred);
+    if (changed) return loseChangedRun(ctx, task, run, handoffId, deferred);
     if (outcome === "cancelled" && !cancelled)
       validation("Request cancellation before acknowledging it.");
     if (
@@ -891,6 +966,7 @@ const finish = defineRunOp({
     }
 
     if (deferred && !cancelled) {
+      await recordHandoffReport();
       await transition(ctx, task, "todo");
       return ctx.audit.update("agent_run", run, {
         state: "blocked",
@@ -919,7 +995,9 @@ const finish = defineRunOp({
         await taskStand.run(ctx, {
           id: task.num,
           goal: t(language, "serverErrors.runStandGoal", { num: task.num }),
-          done: Array.from(evidence).slice(0, 110).join(""),
+          done: handoffId
+            ? t(language, "serverErrors.runHandoffStandDone", { id: handoffId })
+            : Array.from(evidence).slice(0, 110).join(""),
           next: t(
             language,
             outcome === "done"
@@ -943,38 +1021,33 @@ const finish = defineRunOp({
       : outcome === "done"
         ? "succeeded"
         : outcome;
-    const followUps = bullets.flatMap((line) => {
-      const match = /^Follow-up: (.+)$/i.exec(line);
-      const title = match?.[1]
-        .replace(
-          /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu,
-          "",
-        )
-        .trim();
-      return title ? [Array.from(title).slice(0, 100).join("")] : [];
-    });
-    const [project] =
-      task.projectId && followUps.length
-        ? await ctx.db
-            .select()
-            .from(s.project)
-            .where(eq(s.project.id, task.projectId))
-        : [];
-    if (!cancelled) {
-      for (const title of followUps)
-        await createTask(ctx, {
-          title,
-          project: project?.slug,
-          side: task.side,
-        });
-    }
-    // A run that works a hand-over delivers into the request; its task and
-    // the run row keep no result or evidence (finishHandoffWork).
-    const work =
-      state === "succeeded"
-        ? await pendingWorkRequest(ctx, task.id)
+    const delivered = await recordHandoffReport(state === "succeeded");
+    if (!handoffId && !cancelled && followUps.length) {
+      const project = task.projectId
+        ? await ctx.db.query.project.findFirst({
+            where: eq(s.project.id, task.projectId),
+          })
         : undefined;
-    const report = work
+      for (const detail of followUps) {
+        const title = Array.from(
+          detail
+            .replace(
+              /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/gu,
+              "",
+            )
+            .trim(),
+        )
+          .slice(0, 100)
+          .join("");
+        if (title)
+          await createTask(ctx, {
+            title,
+            project: project?.slug,
+            side: task.side,
+          });
+      }
+    }
+    const report = handoffId
       ? []
       : t3 && state === "blocked" && !bullets.length && !branch && !url
         ? [evidence]
@@ -999,7 +1072,6 @@ const finish = defineRunOp({
       await addComment(ctx, task, { body });
     }
     if (state === "succeeded") {
-      if (work) await finishHandoffWork(ctx, work, bullets, evidence, task.id);
       const review = await transition(ctx, task, "review");
       if (task.previousRun)
         await ctx.audit.update("task", review, { previousRun: null });
@@ -1007,20 +1079,24 @@ const finish = defineRunOp({
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
       const language =
-        cancelled && run.workerId ? await runLanguage(ctx, run) : undefined;
+        handoffId || (cancelled && run.workerId)
+          ? await runLanguage(ctx, run)
+          : "en";
       await ctx.audit.update("task", queued, {
-        blocker: cancelled
-          ? run.workerId
-            ? t(language ?? "en", "serverErrors.runCancelledCheckState")
-            : `Run cancelled. ${evidence}`
-          : evidence,
+        blocker: handoffId
+          ? handoffBlocker(language, handoffId, cancelled)
+          : cancelled
+            ? run.workerId
+              ? t(language, "serverErrors.runCancelledCheckState")
+              : `Run cancelled. ${evidence}`
+            : evidence,
       });
     }
     return ctx.audit.update("agent_run", run, {
       state,
       resumeAnswer: null,
-      summary: work ? null : bullets.join("\n") || evidence,
-      evidence: work ? null : evidence,
+      summary: delivered ? null : bullets.join("\n") || evidence,
+      evidence: delivered ? null : evidence,
       branch,
       url,
       externalRef,
@@ -1061,7 +1137,7 @@ export async function requestRunCancellation(ctx: RunContext, run: Run) {
     });
   }
   if (run.workerId && run.state === "needs_input" && !run.endedAt)
-    return finishWaitingCancellation(ctx, run);
+    return finishWaitingCancellation(ctx, run, await runHandoffId(ctx, run));
   if (run.cancelRequestedAt) return run;
   return ctx.audit.update("agent_run", run, { cancelRequestedAt: stamp(ctx) });
 }
@@ -1069,6 +1145,7 @@ export async function requestRunCancellation(ctx: RunContext, run: Run) {
 async function finishWaitingCancellation(
   ctx: RunContext,
   run: Run,
+  handoffId: string | undefined,
   evidence?: string,
 ) {
   const task = await taskForRun(ctx, run);
@@ -1076,7 +1153,9 @@ async function finishWaitingCancellation(
     const language = await runLanguage(ctx, run);
     const queued = await transition(ctx, task, "todo");
     await ctx.audit.update("task", queued, {
-      blocker: t(language, "serverErrors.runCancelledCheckState"),
+      blocker: handoffId
+        ? handoffBlocker(language, handoffId, true)
+        : t(language, "serverErrors.runCancelledCheckState"),
     });
   }
   return ctx.audit.update("agent_run", run, {
@@ -1148,7 +1227,10 @@ const continueRun = defineRunOp({
     const task = await taskForRun(ctx, run);
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       return {
-        ...withLeaseTime(ctx, await loseChangedRun(ctx, task, run)),
+        ...withLeaseTime(
+          ctx,
+          await loseChangedRun(ctx, task, run, await runHandoffId(ctx, run)),
+        ),
         answer: null,
       };
     // A queued signal's answer is checked again now (rule E): if its subject
@@ -1247,7 +1329,9 @@ const list = defineOp({
     const rows = await ctx.db
       .select({
         id: s.agentRun.id,
-        outputReadable: runOutputReadable(ctx),
+        taskId: s.agentRun.taskId,
+        agentId: s.agentRun.agentId,
+        scopeEventId: s.agentRun.scopeEventId,
         active: sql<boolean>`${activeRun(ctx)}`,
         task: s.task.num,
         title: s.task.title,
@@ -1284,8 +1368,9 @@ const list = defineOp({
       )
       .orderBy(desc(s.agentRun.createdAt), desc(s.agentRun.id))
       .limit(input.limit ?? 100);
-    return rows.map(({ outputReadable, ...row }) =>
-      publicRun(row, outputReadable),
+    const mayReadOutput = await runOutputReaders(ctx, rows);
+    return rows.map(({ taskId, agentId, scopeEventId, ...row }) =>
+      publicRun(row, mayReadOutput({ taskId, agentId, scopeEventId })),
     );
   },
 });

@@ -91,8 +91,11 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
   });
 }
 
+export const workTaskId = sql<
+  string | null
+>`${s.request.handoff}->>'workTaskId'`;
 export const workRequestFor = (id: string | SQLWrapper) =>
-  sql`${s.request.handoff}->>'workTaskId' = (${id})::text`;
+  sql`${workTaskId} = (${id})::text`;
 
 /** Bind the requesting agent's frozen instructions to the original task and project. */
 export function releasedHandoff(now: Date, runId?: string) {
@@ -108,10 +111,15 @@ export function releasedHandoff(now: Date, runId?: string) {
   )`;
 }
 
-export async function pendingWorkRequest(ctx: RunContext, taskId: string) {
+export function pendingWorkRequest(
+  ctx: RunContext,
+  taskId: string,
+  requestId: string,
+) {
   return ctx.db.query.request.findFirst({
     where: and(
       workRequestFor(taskId),
+      eq(s.request.id, requestId),
       eq(s.request.targetId, ctx.actor.id),
       gt(s.request.deadline, ctx.now.toISOString()),
       isNull(s.request.answeredAt),
