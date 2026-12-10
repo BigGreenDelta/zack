@@ -2,6 +2,7 @@
 //! (`zack-wiki`) so autosave never waits for a task refresh, and file transfers on another
 //! (`zack-files`) with a longer timeout. The mock backend answers the same calls in memory.
 
+use crate::i18n::messages;
 use crate::api::{ApiError, Result};
 use crate::config::Config;
 use serde::Deserialize;
@@ -33,14 +34,20 @@ pub type Job<R> = Box<dyn FnOnce(&mut dyn Backend) -> R + Send>;
 /// A typed op call: `data` decoded as `T`.
 pub fn call<T: serde::de::DeserializeOwned>(api: &mut dyn Backend, op: &str, body: Value) -> Result<T> {
     let (data, _) = api.call(op, body)?;
-    serde_json::from_value(data).map_err(|_| ApiError::local(format!("Ungültige Zack-Antwort ({op}).")))
+    serde_json::from_value(data).map_err(|_| ApiError::local(messages::desktop_wiki_core_invalid_response(op)))
 }
 
 /// A typed op call and the ids of the audit events it wrote.
 pub fn audited<T: serde::de::DeserializeOwned>(api: &mut dyn Backend, op: &str, body: Value) -> Result<(T, Vec<String>)> {
     let (data, events) = api.call(op, body)?;
-    let data = serde_json::from_value(data).map_err(|_| ApiError::local(format!("Ungültige Zack-Antwort ({op}).")))?;
+    let data = serde_json::from_value(data).map_err(|_| ApiError::local(messages::desktop_wiki_core_invalid_response(op)))?;
     Ok((data, events))
+}
+
+/// The downloader's gate: the id goes into an authenticated URL, so only a single valid
+/// segment passes (no `../`, no encoded separator, no whole address).
+pub fn checked_file_id(id: &str) -> Result<&str> {
+    if super::doc::valid_file_id(id) { Ok(id) } else { Err(ApiError::local(messages::desktop_wiki_core_invalid_file_url())) }
 }
 
 pub struct Http {
@@ -53,13 +60,13 @@ impl Http {
         let client = crate::api::client_builder()
             .timeout(timeout)
             .build()
-            .map_err(|_| ApiError::local("HTTP-Client konnte nicht gestartet werden."))?;
+            .map_err(|_| ApiError::local(messages::desktop_wiki_core_http_client()))?;
         Ok(Self { client, config })
     }
 }
 
 fn offline() -> ApiError {
-    ApiError::local("Zack ist gerade nicht erreichbar.")
+    ApiError::offline()
 }
 
 impl Backend for Http {
@@ -82,11 +89,11 @@ impl Backend for Http {
         let status = response.status();
         let reply = response
             .json::<Reply>()
-            .map_err(|_| ApiError::local(format!("Ungültige Zack-Antwort ({op}, HTTP {status}).")))?;
+            .map_err(|_| ApiError::local(messages::desktop_wiki_core_invalid_http_response(op, status)))?;
         if reply.ok {
             Ok((reply.data.unwrap_or(Value::Null), reply.events.unwrap_or_default()))
         } else {
-            Err(reply.error.unwrap_or_else(|| ApiError::local(format!("Zack meldet HTTP {status}."))))
+            Err(reply.error.unwrap_or_else(|| ApiError::local(messages::desktop_wiki_core_http_status(status))))
         }
     }
 
@@ -102,18 +109,19 @@ impl Backend for Http {
             .client
             .post(format!("{}/api/v1/files", self.config.url))
             .bearer_auth(&self.config.token)
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .header("content-type", format!("multipart/form-data; boundary={boundary}")) // i18n-ignore: multipart request syntax
             .body(body)
             .send()
             .map_err(|_| offline())?;
-        let reply = response.json::<Reply>().map_err(|_| ApiError::local("Hochladen fehlgeschlagen."))?;
+        let reply = response.json::<Reply>().map_err(|_| ApiError::local(messages::desktop_wiki_core_upload_failed()))?;
         match reply {
             Reply { ok: true, data: Some(data), .. } => Ok(data),
-            Reply { error, .. } => Err(error.unwrap_or_else(|| ApiError::local("Hochladen fehlgeschlagen."))),
+            Reply { error, .. } => Err(error.unwrap_or_else(|| ApiError::local(messages::desktop_wiki_core_upload_failed()))),
         }
     }
 
     fn download(&mut self, id: &str) -> Result<(String, Vec<u8>)> {
+        let id = checked_file_id(id)?;
         let response = self
             .client
             .get(format!("{}/api/v1/files/{id}", self.config.url))
@@ -122,9 +130,9 @@ impl Backend for Http {
             .map_err(|_| offline())?;
         if !response.status().is_success() {
             return Err(ApiError::local(if response.status() == reqwest::StatusCode::NOT_FOUND {
-                "Diese Datei gibt es nicht mehr."
+                messages::desktop_wiki_core_file_gone()
             } else {
-                "Die Datei konnte nicht geladen werden."
+                messages::desktop_wiki_core_download_failed()
             }));
         }
         let name = response
@@ -132,8 +140,8 @@ impl Backend for Http {
             .get("content-disposition")
             .and_then(|v| v.to_str().ok())
             .and_then(disposition_name)
-            .unwrap_or_else(|| "Datei".into());
-        let bytes = response.bytes().map_err(|_| ApiError::local("Die Datei konnte nicht geladen werden."))?;
+            .unwrap_or_else(|| messages::desktop_wiki_core_file().into());
+        let bytes = response.bytes().map_err(|_| ApiError::local(messages::desktop_wiki_core_download_failed()))?;
         Ok((name, bytes.to_vec()))
     }
 }
@@ -154,7 +162,7 @@ pub fn multipart(name: &str, mime: &str, bytes: &[u8]) -> (String, Vec<u8>) {
     let mut body = Vec::with_capacity(bytes.len() + 256);
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: {mime}\r\n\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: {mime}\r\n\r\n" // i18n-ignore: multipart request syntax
         )
         .as_bytes(),
     );
@@ -235,7 +243,24 @@ mod tests {
     fn builds_a_browser_style_multipart_body() {
         let (boundary, body) = multipart("Bild \"1\".png", "image/png", b"PNG");
         let text = String::from_utf8_lossy(&body);
-        assert!(text.starts_with(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Bild '1'.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n")));
+        assert!(text.starts_with(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Bild '1'.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n"))); // i18n-ignore: multipart request syntax
         assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+    }
+}
+
+#[cfg(test)]
+mod file_gate {
+    use super::*;
+
+    #[test]
+    fn the_downloader_sends_no_request_for_an_id_that_is_not_one_segment() {
+        // Port 9 answers nothing: an id that got through would come back as "offline".
+        let config = Config { url: "http://127.0.0.1:9".into(), token: "t".into(), id: "i".into(), app: false };
+        let mut http = Http::new(config, Duration::from_millis(200)).unwrap();
+        for bad in ["../users/me", "..", "a/b", "a%2Fb", "%2e%2e%2fx", "https://example.com/x", "a?b", "", "a b"] {
+            let error = http.download(bad).unwrap_err();
+            assert_eq!(error.message, "Diese Datei-Adresse ist ungültig.", "{bad}");
+        }
+        assert_ne!(http.download("a1-b_2").unwrap_err().message, "Diese Datei-Adresse ist ungültig.");
     }
 }

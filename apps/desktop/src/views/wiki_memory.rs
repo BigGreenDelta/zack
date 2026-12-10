@@ -4,9 +4,10 @@
 //! quiet views "Ruhend & Verblasst" (`MemoryArchive`, `MemoryPeriods`) and "Import-Prüfung"
 //! (`ImportReview`).
 
+use crate::i18n::messages;
 use super::*;
 use crate::wiki::Page;
-use crate::wiki::memory::{self, Batch, ENTRY_KINDS, Memory, View};
+use crate::wiki::memory::{self, Batch, Memory, View};
 
 // ── Small pieces ─────────────────────────────────────────────────────────────────────────────
 
@@ -119,7 +120,7 @@ fn quote(text: &str) -> El {
         .w_full()
         .pl(10.0)
         .border_sides([0.0, 0.0, 0.0, 2.0], line_strong())
-        .child(label(format!("„{text}“"), META, text_2()).wrap())
+        .child(label(messages::common_quoted(text), META, text_2()).wrap())
 }
 
 fn boxed(caption: &str, body: El) -> El {
@@ -181,7 +182,7 @@ fn area(value: &TextEdit, key: &str, caption: &str, hint: &str, mono: bool) -> r
 }
 
 fn counter(text: &str) -> El {
-    label(format!("{} Zeichen", chars(text)), META, text_3())
+    label(messages::desktop_wiki_memory_characters(chars(text) as i64), META, text_3())
 }
 
 // ── Above the body ───────────────────────────────────────────────────────────────────────────
@@ -205,7 +206,7 @@ pub fn top(state: &State, page: &Page) -> El {
                 .fill(fill_1())
                 .border(1.0, line_strong())
                 .child(
-                    label("Entwurf — erscheint erst nach deiner Freigabe in Briefings und der Suche.", META, text_1())
+                    label(messages::desktop_wiki_memory_draft_hint(), META, text_1())
                         .wrap()
                         .grow(1.0)
                         .min_w(220.0)
@@ -214,16 +215,16 @@ pub fn top(state: &State, page: &Page) -> El {
                 .child(
                     row()
                         .gap(6.0)
-                        .child(button("wiki-approve", "Freigeben", true, |s, tx| s.memory_verify("approve", tx)))
-                        .child(button("wiki-reject", "Verwerfen", false, |s, tx| s.memory_reject_draft(tx))),
+                        .child(button("wiki-approve", messages::desktop_wiki_memory_approve(), true, |s, tx| s.memory_verify("approve", tx)))
+                        .child(button("wiki-reject", messages::desktop_wiki_memory_discard(), false, |s, tx| s.memory_reject_draft(tx))),
                 ),
         );
     }
     if (m.stale || m.faded) && !m.draft {
         let text = if m.faded {
-            "Diese Seite ist ausgeblendet und fehlt in Standard-Briefings. Nichts wurde gelöscht."
+            messages::desktop_wiki_memory_hidden_hint()
         } else {
-            "Stimmt dieser Stand noch? Die Prüfzeit ist abgelaufen."
+            messages::desktop_wiki_memory_review_expired()
         };
         out = out.child(
             row()
@@ -239,13 +240,13 @@ pub fn top(state: &State, page: &Page) -> El {
                 .fill(bernstein().alpha(0.1))
                 .border(1.0, bernstein().alpha(0.36))
                 .child(label(text, META, text_1()).wrap().grow(1.0).min_w(220.0).shrink())
-                .child(button("wiki-verify", if m.faded { "Wieder einblenden" } else { "Stimmt noch" }, true, |s, tx| {
+                .child(button("wiki-verify", if m.faded { messages::desktop_wiki_memory_unhide() } else { messages::desktop_wiki_memory_verify() }, true, |s, tx| {
                     s.memory_verify("verify", tx)
                 })),
         );
     }
     if !m.suggestions().is_empty() {
-        let mut list = col().key("wiki-suggestions").label("Offene Vorschläge").w_full().gap(8.0);
+        let mut list = col().key("wiki-suggestions").label(messages::desktop_wiki_memory_pending_suggestions()).w_full().gap(8.0);
         for sug in m.suggestions() {
             list = list.child(suggestion(state, page, sug));
         }
@@ -271,13 +272,13 @@ fn chips(page: &Page, m: &Memory) -> El {
         row_ = row_.child(pill(entity, Tone::Plain));
     }
     if m.draft {
-        row_ = row_.child(pill("Entwurf", Tone::Draft));
+        row_ = row_.child(pill(messages::labels_status_draft(), Tone::Draft));
     }
     if m.faded {
-        row_ = row_.child(pill("Ausgeblendet", Tone::Warn));
+        row_ = row_.child(pill(messages::desktop_wiki_memory_hidden(), Tone::Warn));
     }
     if !m.faded && m.stale {
-        row_ = row_.child(pill("Prüfen", Tone::Warn));
+        row_ = row_.child(pill(messages::desktop_wiki_memory_review(), Tone::Warn));
     }
     if let Some(at) = m.verified_at.as_deref().filter(|_| !m.stale && !m.faded) {
         row_ = row_.child(
@@ -291,21 +292,21 @@ fn chips(page: &Page, m: &Memory) -> El {
                 .fill(minze().alpha(0.14))
                 .border(1.0, minze().alpha(0.4))
                 .child(icon(&icons::CHECK, 12.0, minze()))
-                .child(label(format!("Geprüft am {}", memory::short_date(at)), META, text_1())),
+                .child(label(messages::desktop_wiki_memory_verified_on(memory::short_date(at)), META, text_1())),
         );
     }
     if let Some(aliases) = m.aliases.as_ref().filter(|a| !a.is_empty()) {
-        row_ = row_.child(label(format!("Alias: {}", aliases.join(", ")), META, text_3()));
+        row_ = row_.child(label(messages::desktop_wiki_memory_aliases(aliases.join(", ")), META, text_3()));
     }
     if m.fixed {
-        row_ = row_.child(pill("Fest: Agenten schlagen nur vor", Tone::Gold).key("wiki-fixed"));
+        row_ = row_.child(pill(messages::desktop_wiki_memory_lock_status(), Tone::Gold).key("wiki-fixed"));
     }
     if !m.draft {
         // A person marks the page fixed: agents then only propose (`personApproves`).
         let (caption, help) = if m.fixed {
-            ("Lösen", "Agenten ändern die Seite wieder selbst, mit Quelle.")
+            (messages::desktop_wiki_memory_unlock(), messages::desktop_wiki_memory_unlock_hint())
         } else {
-            ("Festhalten", "Agenten schlagen Änderungen nur noch vor.")
+            (messages::desktop_wiki_memory_lock(), messages::desktop_wiki_memory_lock_hint())
         };
         row_ = row_.child(el().grow(1.0)).child(
             row()
@@ -330,7 +331,7 @@ fn chips(page: &Page, m: &Memory) -> El {
 }
 
 fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
-    let who = if sug.author.is_empty() { "Agent".to_string() } else { name_of(state, &sug.author) };
+    let who = if sug.author.is_empty() { messages::labels_weight_easy_hint().to_string() } else { name_of(state, &sug.author) };
     let mut head = row().w_full().gap(8.0).center_y().flex_wrap().child(
         row()
             .grow(1.0)
@@ -340,8 +341,8 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
             .child(
                 label(
                     match sug.reason.as_deref().filter(|r| !r.is_empty()) {
-                        Some(reason) => format!("Vorschlag von {who} · {reason}"),
-                        None => format!("Vorschlag von {who}"),
+                        Some(reason) => messages::desktop_wiki_memory_suggested_by_with_reason(who, reason),
+                        None => messages::desktop_wiki_memory_suggested_by(who),
                     },
                     META_STRONG,
                     text_1(),
@@ -353,8 +354,8 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
     head = head.child(
         row()
             .gap(6.0)
-            .child(button(&format!("wiki-suggestion-apply-{}", sug.id), "Übernehmen", true, move |s, tx| s.memory_resolve(&apply, true, tx)))
-            .child(button(&format!("wiki-suggestion-dismiss-{}", sug.id), "Verwerfen", false, move |s, tx| s.memory_resolve(&dismiss, false, tx))),
+            .child(button(&format!("wiki-suggestion-apply-{}", sug.id), messages::desktop_wiki_memory_accept(), true, move |s, tx| s.memory_resolve(&apply, true, tx)))
+            .child(button(&format!("wiki-suggestion-dismiss-{}", sug.id), messages::desktop_wiki_memory_discard(), false, move |s, tx| s.memory_resolve(&dismiss, false, tx))),
     );
     let mut card = col()
         .key(format!("wiki-suggestion-{}", sug.id))
@@ -367,13 +368,13 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
         .border(1.0, glut().alpha(0.34))
         .child(head);
     if let Some(title) = sug.title.as_deref().filter(|t| *t != page.doc.title) {
-        card = card.child(boxed("Vorgeschlagener Titel", label(title, BODY, text_1()).wrap()));
+        card = card.child(boxed(messages::desktop_wiki_memory_proposed_title(), label(title, BODY, text_1()).wrap()));
     }
     if let Some(stand) = &sug.stand_md {
-        card = card.child(boxed("Vorgeschlagener Stand", label(stand, BODY, text_1()).wrap().key(format!("wiki-suggestion-stand-{}", sug.id))));
+        card = card.child(boxed(messages::desktop_wiki_memory_proposed_status(), label(stand, BODY, text_1()).wrap().key(format!("wiki-suggestion-stand-{}", sug.id))));
     }
     if let Some(notes) = &sug.agent_notes {
-        card = card.child(boxed("Vorgeschlagene Agenten-Notizen", label(notes, MONO, text_2()).wrap()));
+        card = card.child(boxed(messages::desktop_wiki_memory_proposed_agent_notes(), label(notes, MONO, text_2()).wrap()));
     }
     if let Some(body) = &sug.body_md {
         // What the body change would do, line by line, so it is decided knowingly.
@@ -386,9 +387,9 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
             lines = lines.child(label(format!("+ {line}"), MONO, minze()).wrap());
         }
         if gone.is_empty() && came.is_empty() {
-            lines = lines.child(label("Der Text bleibt gleich.", META, text_3()));
+            lines = lines.child(label(messages::desktop_wiki_memory_no_text_change(), META, text_3()));
         }
-        card = card.child(boxed("Vorgeschlagener Text", lines.key(format!("wiki-suggestion-body-{}", sug.id))));
+        card = card.child(boxed(messages::desktop_wiki_memory_proposed_text(), lines.key(format!("wiki-suggestion-body-{}", sug.id))));
     }
     if let Some(playbook) = &sug.playbook {
         card = card.child(
@@ -398,7 +399,7 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
                 .padding(10.0)
                 .radius(10.0)
                 .fill(ink().alpha(0.18))
-                .child(label(format!("Playbook-Vorschlag: {} ({} Schritte)", playbook.purpose, playbook.steps.len()), META, text_2()).wrap()),
+                .child(label(messages::desktop_wiki_memory_playbook_proposed(&playbook.purpose, playbook.steps.len() as i64), META, text_2()).wrap()),
         );
     }
     card
@@ -407,25 +408,25 @@ fn suggestion(state: &State, page: &Page, sug: &memory::Suggestion) -> El {
 fn stand(page: &Page) -> El {
     let m = &page.mem.data;
     let sources = m.stand_sources.as_ref().map_or(0, Vec::len);
-    let mut meta = row().gap(8.0).center_y().flex_wrap().child(eyebrow("Stand"));
+    let mut meta = row().gap(8.0).center_y().flex_wrap().child(eyebrow(messages::desktop_wiki_memory_status()));
     if let Some(at) = &m.stand_updated_at {
-        meta = meta.child(label(format!("aktualisiert {}", memory::short_date(at)), META, text_3()));
+        meta = meta.child(label(messages::desktop_wiki_memory_updated_at(memory::short_date(at)), META, text_3()));
     }
     if sources > 0 {
-        meta = meta.child(label(format!("· {sources} {}", if sources == 1 { "Quelle" } else { "Quellen" }), META, text_3()));
+        meta = meta.child(label(messages::desktop_wiki_memory_source_count(sources as i64), META, text_3()));
     }
     let mut actions = row().gap(6.0);
     if !m.stale && !m.faded {
-        actions = actions.child(button("wiki-stand-verify", "Stimmt noch", false, |s, tx| s.memory_verify("verify-inline", tx)));
+        actions = actions.child(button("wiki-stand-verify", messages::desktop_wiki_memory_verify(), false, |s, tx| s.memory_verify("verify-inline", tx)));
     }
     if page.mem.stand.is_none() {
-        actions = actions.child(button("wiki-stand-edit", "Bearbeiten", false, |s, tx| {
+        actions = actions.child(button("wiki-stand-edit", messages::desktop_wiki_memory_edit(), false, |s, tx| {
             s.memory_edit_stand();
             tx.focus("wiki-stand-input", true);
         }));
     }
     let mut out = card("wiki-stand")
-        .label("Aktueller Stand")
+        .label(messages::desktop_wiki_memory_current_status())
         .child(row().w_full().gap(8.0).center_y().flex_wrap().child(meta.grow(1.0).min_w(0.0).shrink()).child(actions));
     out = match (&page.mem.stand, m.stand_md.as_deref().filter(|s| !s.is_empty())) {
         (Some(edit), _) => out.child(
@@ -434,7 +435,7 @@ fn stand(page: &Page) -> El {
                 .gap(8.0)
                 .pt(4.0)
                 .child(
-                    area(edit, "wiki-stand-input", "Stand", "Kurz und klar für Menschen: Was ist der aktuelle Stand?", false)
+                    area(edit, "wiki-stand-input", messages::desktop_wiki_memory_status(), messages::desktop_wiki_memory_current_status_placeholder(), false)
                         .on_edit(stand_field),
                 )
                 .child(
@@ -443,28 +444,28 @@ fn stand(page: &Page) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(counter(&edit.text).grow(1.0))
-                        .child(button("wiki-stand-cancel", "Abbrechen", false, |s, _| {
+                        .child(button("wiki-stand-cancel", messages::desktop_wiki_memory_cancel(), false, |s, _| {
                             if let Some(page) = s.wiki.page.as_mut() {
                                 page.mem.stand = None;
                             }
                         }))
-                        .child(button("wiki-stand-save", "Speichern", true, |s, tx| s.memory_save_stand(tx))),
+                        .child(button("wiki-stand-save", messages::settings_save(), true, |s, tx| s.memory_save_stand(tx))),
                 ),
         ),
         (None, Some(text)) => out.child(label(text, LEDE, text_1()).key("wiki-stand-text").wrap().w_full()),
-        (None, None) => out.child(label("Noch kein kurzer Stand hinterlegt.", META, text_3())),
+        (None, None) => out.child(label(messages::desktop_wiki_memory_no_status(), META, text_3())),
     };
     out
 }
 
 fn notes(page: &Page) -> El {
     let m = &page.mem.data;
-    let size = m.agent_notes.as_deref().filter(|n| !n.is_empty()).map_or("leer".to_string(), |n| format!("{} Zeichen", chars(n)));
+    let size = m.agent_notes.as_deref().filter(|n| !n.is_empty()).map_or(messages::desktop_wiki_memory_empty().to_string(), |n| messages::desktop_wiki_memory_characters(chars(n) as i64));
     let open = page.mem.notes_open;
     let head = row()
         .key("wiki-notes-toggle")
         .role("button")
-        .label("Agenten-Notizen")
+        .label(messages::desktop_wiki_memory_agent_notes())
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -482,10 +483,10 @@ fn notes(page: &Page) -> El {
                 .min_w(0.0)
                 .shrink()
                 .gap(6.0)
-                .child(label("Agenten-Notizen", META_STRONG, text_2()))
-                .child(label(format!("(technischer Kontext · {size})"), META, text_3()).truncate().shrink().min_w(0.0)),
+                .child(label(messages::desktop_wiki_memory_agent_notes(), META_STRONG, text_2()))
+                .child(label(messages::desktop_wiki_memory_technical_context(size), META, text_3()).truncate().shrink().min_w(0.0)),
         )
-        .child(label(if open { "Zuklappen" } else { "Aufklappen" }, META, text_3()));
+        .child(label(if open { messages::desktop_wiki_memory_collapse() } else { messages::desktop_wiki_memory_expand() }, META, text_3()));
     let mut out = col().key("wiki-notes").w_full().px(16.0).py(12.0).gap(10.0).radius(16.0).fill(fill_1()).border(1.0, line()).child(head);
     if !open {
         return out;
@@ -493,26 +494,26 @@ fn notes(page: &Page) -> El {
     let mut inner = col().w_full().gap(8.0).pt(10.0).border_sides([1.0, 0.0, 0.0, 0.0], line());
     inner = match &page.mem.notes {
         Some(edit) => inner
-            .child(area(edit, "wiki-notes-input", "Agenten-Notizen", "IDs, Pfade, Befehle, Fallstricke, fehlgeschlagene Versuche …", true).on_edit(notes_field))
+            .child(area(edit, "wiki-notes-input", messages::desktop_wiki_memory_agent_notes(), messages::desktop_wiki_memory_agent_notes_placeholder(), true).on_edit(notes_field))
             .child(
                 row()
                     .w_full()
                     .gap(8.0)
                     .center_y()
                     .child(counter(&edit.text).grow(1.0))
-                    .child(button("wiki-notes-cancel", "Abbrechen", false, |s, _| {
+                    .child(button("wiki-notes-cancel", messages::desktop_wiki_memory_cancel(), false, |s, _| {
                         if let Some(page) = s.wiki.page.as_mut() {
                             page.mem.notes = None;
                         }
                     }))
-                    .child(button("wiki-notes-save", "Speichern", true, |s, tx| s.memory_save_notes(tx))),
+                    .child(button("wiki-notes-save", messages::settings_save(), true, |s, tx| s.memory_save_notes(tx))),
             ),
         None => inner
             .child(match m.agent_notes.as_deref().filter(|n| !n.is_empty()) {
                 Some(text) => label(text, MONO, text_2()).key("wiki-notes-text").wrap().w_full(),
-                None => label("Noch keine technischen Hinweise für Agents hinterlegt.", META, text_3()),
+                None => label(messages::desktop_wiki_memory_no_agent_notes(), META, text_3()),
             })
-            .child(row().w_full().justify_end().child(button("wiki-notes-edit", "Bearbeiten", false, |s, tx| {
+            .child(row().w_full().justify_end().child(button("wiki-notes-edit", messages::desktop_wiki_memory_edit(), false, |s, tx| {
                 s.memory_edit_notes();
                 tx.focus("wiki-notes-input", true);
             }))),
@@ -529,9 +530,9 @@ fn playbook_card(state: &State, playbook: &memory::Playbook) -> El {
             .min_w(240.0)
             .shrink()
             .gap(4.0)
-            .child(eyebrow("Playbook · Ablauf"))
+            .child(eyebrow(messages::desktop_wiki_memory_playbook_flow()))
             .child(label(&playbook.purpose, STRONG, text_1()).wrap())
-            .child(label(format!("Wann: {}", playbook.when_to_use), META, text_2()).wrap()),
+            .child(label(messages::desktop_wiki_memory_when_to_use(&playbook.when_to_use), META, text_2()).wrap()),
     );
     if let Some((_, name)) = state.memory_run_project() {
         head = head.child(
@@ -544,16 +545,16 @@ fn playbook_card(state: &State, playbook: &memory::Playbook) -> El {
                             page.mem.project_menu = !page.mem.project_menu;
                         }
                     })
-                    .label("Zielprojekt für Playbook")
+                    .label(messages::desktop_wiki_memory_choose_playbook_project())
                     .gap(6.0)
                     .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(std::f32::consts::FRAC_PI_2)),
                 )
-                .child(button("wiki-playbook-run", "Playbook starten", true, |s, tx| s.memory_run_playbook(tx))),
+                .child(button("wiki-playbook-run", messages::desktop_wiki_memory_playbook_start(), true, |s, tx| s.memory_run_playbook(tx))),
         );
     }
-    let mut out = card("wiki-playbook").label("Playbook").child(head);
+    let mut out = card("wiki-playbook").label(messages::desktop_wiki_memory_playbook()).child(head);
     if page_mem.is_some_and(|m| m.project_menu) {
-        let mut options = row().key("wiki-playbook-projects").label("Zielprojekt für Playbook").w_full().gap(6.0).flex_wrap();
+        let mut options = row().key("wiki-playbook-projects").label(messages::desktop_wiki_memory_choose_playbook_project()).w_full().gap(6.0).flex_wrap();
         for project in state.model.data.iter().flat_map(|d| &d.projects).filter(|p| p.archived_at.is_none()) {
             let slug = project.slug.clone();
             options = options.child(button(&format!("wiki-playbook-project-{}", project.slug), &project.name, false, move |s, _| {
@@ -566,7 +567,7 @@ fn playbook_card(state: &State, playbook: &memory::Playbook) -> El {
         out = out.child(options);
     }
     if !playbook.requires.is_empty() {
-        let mut needs = row().w_full().gap(6.0).center_y().flex_wrap().child(label("Voraussetzungen:", META, text_3()));
+        let mut needs = row().w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_wiki_memory_requirements(), META, text_3()));
         for need in &playbook.requires {
             needs = needs.child(pill(need, Tone::Plain));
         }
@@ -576,10 +577,10 @@ fn playbook_card(state: &State, playbook: &memory::Playbook) -> El {
     for (index, step) in playbook.steps.iter().enumerate() {
         let mut line_ = row().w_full().gap(8.0).center_y().flex_wrap().child(label(&step.title, STRONG, text_1()).wrap());
         if step.requires_approval == Some(true) {
-            line_ = line_.child(pill("Braucht Freigabe", Tone::Gold));
+            line_ = line_.child(pill(messages::desktop_wiki_memory_needs_approval(), Tone::Gold));
         }
         if let Some(day) = step.day_offset {
-            line_ = line_.child(label(format!("Tag +{day}"), META, text_3()));
+            line_ = line_.child(label(messages::desktop_wiki_memory_offset_day(day), META, text_3()));
         }
         let mut body = col().grow(1.0).min_w(0.0).shrink().gap(2.0).child(line_);
         if let Some(text) = step.body.as_deref().filter(|b| !b.is_empty()) {
@@ -610,7 +611,7 @@ pub fn bottom(state: &State, page: &Page) -> El {
     let total = entries.len() + m.older_verlauf_count.max(0) as usize;
     let mut out = col()
         .key("wiki-verlauf")
-        .label("Verlauf")
+        .label(messages::nav_history())
         .w_full()
         .mt(36.0)
         .pt(22.0)
@@ -621,9 +622,9 @@ pub fn bottom(state: &State, page: &Page) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(eyebrow(format!("Verlauf ({total})")).grow(1.0))
+                .child(eyebrow(messages::desktop_wiki_memory_history_count(total)).grow(1.0))
                 .children((!state.wiki.locked).then(|| {
-                    ghost("wiki-verlauf-add", "Eintrag hinzufügen", Some(&icons::PLUS), |s, tx| {
+                    ghost("wiki-verlauf-add", messages::desktop_wiki_memory_add_entry(), Some(&icons::PLUS), |s, tx| {
                         s.memory_open_entry();
                         tx.focus("wiki-entry-source", true);
                     })
@@ -633,7 +634,7 @@ pub fn bottom(state: &State, page: &Page) -> El {
         out = out.child(entry_form(form));
     }
     if entries.is_empty() {
-        out = out.child(label("Noch keine Verlaufseinträge.", META, text_3()));
+        out = out.child(label(messages::desktop_wiki_memory_no_history_entries(), META, text_3()));
     }
     for entry in entries {
         out = out.child(entry_row(state, entry));
@@ -641,9 +642,9 @@ pub fn bottom(state: &State, page: &Page) -> El {
     if m.older_verlauf_count > 0 {
         let n = m.older_verlauf_count;
         let caption = if page.mem.busy.as_deref() == Some("older") {
-            "Lädt …".to_string()
+            messages::desktop_wiki_memory_loading_short().to_string()
         } else {
-            format!("{n} ältere {} anzeigen", if n == 1 { "Eintrag" } else { "Einträge" })
+            messages::desktop_wiki_memory_show_older(n as i64)
         };
         out = out.child(row().child(button("wiki-verlauf-older", &caption, false, |s, tx| s.memory_all_verlauf(tx))));
     }
@@ -651,8 +652,8 @@ pub fn bottom(state: &State, page: &Page) -> El {
 }
 
 fn entry_form(form: &memory::EntryForm) -> El {
-    let mut kinds = row().key("wiki-entry-kind").label("Art des Eintrags").gap(4.0).flex_wrap();
-    for (index, (_, caption)) in ENTRY_KINDS.iter().enumerate() {
+    let mut kinds = row().key("wiki-entry-kind").label(messages::desktop_wiki_memory_entry_type()).gap(4.0).flex_wrap();
+    for (index, (_, caption)) in memory::entry_kinds().iter().enumerate() {
         let selected = form.kind == index;
         let mut face = row()
             .key(format!("wiki-entry-kind-{index}"))
@@ -686,22 +687,22 @@ fn entry_form(form: &memory::EntryForm) -> El {
         .child(
             row().w_full().gap(8.0).center_y().flex_wrap().child(kinds).child(
                 el().grow(1.0).min_w(200.0).child(
-                    input(&form.source, "wiki-entry-source", "Quelle", "Quelle (z. B. Meeting 08.12., Mail von …)").max_len(crate::text_limits::FACT_SOURCE).on_edit(source_field),
+                    input(&form.source, "wiki-entry-source", messages::desktop_wiki_memory_source(), messages::desktop_wiki_memory_source_example()).max_len(crate::text_limits::FACT_SOURCE).on_edit(source_field),
                 ),
             ),
         )
-        .child(area(&form.text, "wiki-entry-text", "Eintrag", "Was hat sich ergeben?", false).min_h(64.0).on_edit(entry_field))
+        .child(area(&form.text, "wiki-entry-text", messages::desktop_wiki_memory_entry(), messages::desktop_wiki_memory_entry_prompt(), false).min_h(64.0).on_edit(entry_field))
         .child(
             row()
                 .w_full()
                 .gap(6.0)
                 .justify_end()
-                .child(button("wiki-entry-cancel", "Abbrechen", false, |s, _| {
+                .child(button("wiki-entry-cancel", messages::desktop_wiki_memory_cancel(), false, |s, _| {
                     if let Some(page) = s.wiki.page.as_mut() {
                         page.mem.entry = None;
                     }
                 }))
-                .child(button("wiki-entry-save", "Speichern", ready, |s, tx| s.memory_save_entry(tx)).opacity(if ready { 1.0 } else { 0.5 })),
+                .child(button("wiki-entry-save", messages::settings_save(), ready, |s, tx| s.memory_save_entry(tx)).opacity(if ready { 1.0 } else { 0.5 })),
         )
 }
 
@@ -715,14 +716,14 @@ fn entry_row(state: &State, entry: &memory::Entry) -> El {
         .child(label("·", META, text_3()))
         .child(label(memory::entry_kind_label(&entry.kind), META_STRONG, text_2()))
         .child(label("·", META, text_3()))
-        .child(label(format!("Quelle: {}", entry.source), META, text_3()).wrap().shrink().min_w(0.0));
+        .child(label(messages::desktop_wiki_memory_source_name(&entry.source), META, text_3()).wrap().shrink().min_w(0.0));
     if let Some(said) = entry.said_by.as_deref().filter(|s| !s.is_empty()) {
         meta = meta.child(label(format!("· {said}"), META, text_3()));
     }
     // Who wrote it: an agent's entry is labelled with its author (docs/memory.md).
     if let Some(actor) = entry.actor.as_deref() {
         let who = name_of(state, actor);
-        let caption = if entry.actor_kind.as_deref() == Some("agent") { format!("· von {who} (Agent)") } else { format!("· von {who}") };
+        let caption = if entry.actor_kind.as_deref() == Some("agent") { messages::desktop_wiki_memory_entry_by_agent(who) } else { messages::desktop_wiki_memory_entry_by(who) };
         meta = meta.child(label(caption, META, text_3()));
     }
     if let Some(status) = entry.status.as_deref().filter(|s| !s.is_empty()) {
@@ -751,15 +752,15 @@ fn entry_row(state: &State, entry: &memory::Entry) -> El {
 pub fn links(state: &State) -> El {
     let mut out = row()
         .key("wiki-memory-links")
-        .label("Weitere Wiki-Ansichten")
+        .label(messages::desktop_wiki_memory_other_wiki_views())
         .w_full()
         .pt(4.0)
         .pl(4.0)
         .gap(4.0)
         .flex_wrap()
-        .child(link("wiki-view-archive", "Ruhend & Verblasst", |s, tx| s.memory_show(View::Archive, tx)));
+        .child(link("wiki-view-archive", messages::desktop_wiki_memory_dormant_faded(), |s, tx| s.memory_show(View::Archive, tx)));
     if let Some(pending) = state.wiki.views.pending_imports() {
-        let caption = if pending > 0 { format!("Import-Prüfung ({pending})") } else { "Import-Prüfung".to_string() };
+        let caption = if pending > 0 { messages::desktop_wiki_memory_import_review_count(pending) } else { messages::desktop_wiki_memory_import_review().to_string() };
         out = out.child(link("wiki-view-import", &caption, |s, tx| s.memory_show(View::Import, tx)));
     }
     out
@@ -767,7 +768,7 @@ pub fn links(state: &State) -> El {
 
 /// One of the quiet views, with a way back to the pages.
 pub fn view(state: &State, view: View) -> El {
-    let back = row().child(link("wiki-view-back", "← Alle Seiten", |s, tx| s.wiki_show(tx)));
+    let back = row().child(link("wiki-view-back", messages::desktop_wiki_memory_back_to_pages(), |s, tx| s.wiki_show(tx)));
     let body = match view {
         View::Archive => archive(state),
         View::Import => imports(state),
@@ -793,14 +794,14 @@ fn empty_state(key: &str, text: &str) -> El {
 fn archive(state: &State) -> El {
     let views = &state.wiki.views;
     let Some(data) = &views.archive else {
-        return label("Wird geladen …", LEDE, text_3());
+        return label(messages::desktop_wiki_memory_loading(), LEDE, text_3());
     };
     let dormant: Vec<&memory::ProjectRow> = data.projects.iter().filter(|p| p.dormant_at.is_some() && p.archived_at.is_none()).collect();
     let archived: Vec<&memory::ProjectRow> = data.projects.iter().filter(|p| p.archived_at.is_some()).collect();
     let fading = views.fading();
     let owner = state.model.data.as_ref().is_some_and(|d| d.me.role == "owner");
     if dormant.is_empty() && archived.is_empty() && fading.is_empty() {
-        let mut out = col().w_full().gap(16.0).child(empty_state("wiki-archive-empty", "Gerade ruht nichts und keine Seite ist verblasst oder archiviert."));
+        let mut out = col().w_full().gap(16.0).child(empty_state("wiki-archive-empty", messages::desktop_wiki_memory_nothing_dormant()));
         if owner {
             out = out.child(periods(state));
         }
@@ -808,17 +809,17 @@ fn archive(state: &State) -> El {
     }
     let mut out = col().w_full().gap(24.0);
 
-    let mut sleeping = col().key("wiki-dormant").label("Ruhende Projekte").w_full().gap(8.0).child(section_head(
+    let mut sleeping = col().key("wiki-dormant").label(messages::desktop_wiki_memory_dormant_projects()).w_full().gap(8.0).child(section_head(
         "wiki-dormant-head",
-        format!("Ruhende Projekte ({})", dormant.len()),
-        Some("Automatisch still nach Inaktivität · ein Klick weckt auf"),
+        messages::desktop_wiki_memory_dormant_project_count(dormant.len()),
+        Some(messages::desktop_wiki_memory_dormant_hint()),
     ));
     if dormant.is_empty() {
-        sleeping = sleeping.child(label("Keine ruhenden Projekte.", META, text_3()));
+        sleeping = sleeping.child(label(messages::desktop_wiki_memory_no_dormant_projects(), META, text_3()));
     }
     for project in dormant {
-        let since = project.dormant_at.as_deref().and_then(|at| ago(Some(at))).unwrap_or_else(|| "einiger Zeit".into());
-        let mut line_ = format!("Ruhend seit {since}");
+        let since = project.dormant_at.as_deref().and_then(|at| ago(Some(at))).unwrap_or_else(|| messages::desktop_wiki_memory_some_time().into());
+        let mut line_ = messages::desktop_wiki_memory_dormant_since(since);
         if let Some(status) = project.status_text.as_deref().filter(|s| !s.is_empty()) {
             line_.push_str(&format!(" · {status}"));
         }
@@ -835,19 +836,19 @@ fn archive(state: &State) -> El {
                         .child(title_link(&format!("wiki-dormant-open-{}", project.slug), &project.name, move |s, tx| s.show_project(&open, tx)))
                         .child(label(line_, META, text_3()).wrap()),
                 )
-                .child(pill("Ruhend", Tone::Plain))
-                .child(button(&format!("wiki-wake-{}", project.slug), "Aufwecken", true, move |s, tx| s.memory_wake(&slug, &name, tx))),
+                .child(pill(messages::desktop_wiki_memory_dormant(), Tone::Plain))
+                .child(button(&format!("wiki-wake-{}", project.slug), messages::desktop_wiki_memory_wake(), true, move |s, tx| s.memory_wake(&slug, &name, tx))),
         );
     }
     out = out.child(sleeping);
 
-    let mut pages = col().key("wiki-fading").label("Verblasste, veraltete & Entwurfsseiten").w_full().gap(8.0).child(section_head(
+    let mut pages = col().key("wiki-fading").label(messages::desktop_wiki_memory_fading_pages()).w_full().gap(8.0).child(section_head(
         "wiki-fading-head",
-        format!("Verblasste, veraltete & Entwurfsseiten ({})", fading.len()),
-        Some("Nichts wird gelöscht — bleibt über die Suche erreichbar"),
+        messages::desktop_wiki_memory_fading_page_count(fading.len()),
+        Some(messages::desktop_wiki_memory_still_searchable()),
     ));
     if fading.is_empty() {
-        pages = pages.child(label("Alle Wiki-Seiten sind aktuell.", META, text_3()));
+        pages = pages.child(label(messages::desktop_wiki_memory_all_pages_current(), META, text_3()));
     }
     for doc in fading {
         let mut title = row()
@@ -859,25 +860,25 @@ fn archive(state: &State) -> El {
                 title_link(&format!("wiki-fading-open-{}", doc.slug), &doc.title, move |s, tx| s.wiki_open(&slug, tx))
             });
         if doc.draft {
-            title = title.child(pill("Entwurf", Tone::Draft));
+            title = title.child(pill(messages::labels_status_draft(), Tone::Draft));
         }
         if doc.faded {
-            title = title.child(pill("Ausgeblendet", Tone::Warn));
+            title = title.child(pill(messages::desktop_wiki_memory_hidden(), Tone::Warn));
         }
         if !doc.faded && doc.stale {
-            title = title.child(pill("Prüfen", Tone::Warn));
+            title = title.child(pill(messages::desktop_wiki_memory_review(), Tone::Warn));
         }
         let when = ago(Some(&doc.updated_at)).unwrap_or_default();
-        let meta = format!("{} · zuletzt geändert {when}", doc.project.as_deref().unwrap_or("Allgemein"));
+        let meta = messages::desktop_wiki_memory_last_changed(doc.project.as_deref().unwrap_or(messages::desktop_wiki_memory_general()), when);
         let mut actions = row().gap(6.0);
         if doc.draft {
             let (a, b) = (doc.slug.clone(), doc.slug.clone());
             actions = actions
-                .child(button(&format!("wiki-approve-{}", doc.slug), "Freigeben", true, move |s, tx| s.memory_verify_listed(&a, tx)))
-                .child(button(&format!("wiki-reject-{}", doc.slug), "Verwerfen", false, move |s, tx| s.memory_reject_listed(&b, tx)));
+                .child(button(&format!("wiki-approve-{}", doc.slug), messages::desktop_wiki_memory_approve(), true, move |s, tx| s.memory_verify_listed(&a, tx)))
+                .child(button(&format!("wiki-reject-{}", doc.slug), messages::desktop_wiki_memory_discard(), false, move |s, tx| s.memory_reject_listed(&b, tx)));
         } else {
             let slug = doc.slug.clone();
-            let caption = if doc.faded { "Wieder einblenden" } else { "Stimmt noch" };
+            let caption = if doc.faded { messages::desktop_wiki_memory_unhide() } else { messages::desktop_wiki_memory_verify() };
             actions = actions.child(button(&format!("wiki-verify-{}", doc.slug), caption, true, move |s, tx| s.memory_verify_listed(&slug, tx)));
         }
         pages = pages.child(
@@ -891,7 +892,7 @@ fn archive(state: &State) -> El {
     if !archived.is_empty() {
         let mut list = col().key("wiki-archived-projects").w_full().gap(6.0).child(section_head(
             "wiki-archived-projects-head",
-            format!("Archivierte Projekte ({})", archived.len()),
+            messages::desktop_wiki_memory_archived_project_count(archived.len()),
             None,
         ));
         for project in archived {
@@ -902,7 +903,7 @@ fn archive(state: &State) -> El {
                     .gap(8.0)
                     .center_y()
                     .child(link(&format!("wiki-archived-project-{}", project.slug), &project.name, move |s, tx| s.show_project(&open, tx)))
-                    .child(pill("Archiviert", Tone::Plain)),
+                    .child(pill(messages::desktop_wiki_memory_archived(), Tone::Plain)),
             );
         }
         out = out.child(list);
@@ -929,20 +930,20 @@ fn periods(state: &State) -> El {
             .child(input(edit, key, caption, "").max_len(3).on_edit(on))
     };
     let busy = views.busy.as_deref() == Some("periods");
-    tile(col().key("wiki-periods").label("Fristen für den ganzen Arbeitsbereich").w_full().padding(16.0).gap(12.0).radius(18.0))
-        .child(label("Fristen für den ganzen Arbeitsbereich", TITLE, text_1()))
+    tile(col().key("wiki-periods").label(messages::desktop_wiki_memory_workspace_intervals()).w_full().padding(16.0).gap(12.0).radius(18.0))
+        .child(label(messages::desktop_wiki_memory_workspace_intervals(), TITLE, text_1()))
         .child(
             row()
                 .w_full()
                 .gap(12.0)
                 .flex_wrap()
-                .child(field(dormant, "wiki-period-dormant", "Projekt ruhend (Tage)", |s| &mut s.wiki.views.period_fields[0]))
-                .child(field(pages, "wiki-period-pages", "Seiten prüfen (Tage)", |s| &mut s.wiki.views.period_fields[1]))
-                .child(field(playbooks, "wiki-period-playbooks", "Playbooks prüfen (Tage)", |s| &mut s.wiki.views.period_fields[2])),
+                .child(field(dormant, "wiki-period-dormant", messages::desktop_wiki_memory_project_dormant_days(), |s| &mut s.wiki.views.period_fields[0]))
+                .child(field(pages, "wiki-period-pages", messages::desktop_wiki_memory_page_review_days(), |s| &mut s.wiki.views.period_fields[1]))
+                .child(field(playbooks, "wiki-period-playbooks", messages::desktop_wiki_memory_playbook_review_days(), |s| &mut s.wiki.views.period_fields[2])),
         )
         .child(row().w_full().justify_end().child(button(
             "wiki-periods-save",
-            if busy { "Speichert …" } else { "Fristen speichern" },
+            if busy { messages::settings_saving() } else { messages::desktop_wiki_memory_save_intervals() },
             false,
             |s, tx| s.memory_save_periods(tx),
         )))
@@ -951,12 +952,12 @@ fn periods(state: &State) -> El {
 fn imports(state: &State) -> El {
     let views = &state.wiki.views;
     let Some(batches) = &views.imports else {
-        return label("Lädt Import-Läufe …", LEDE, text_3());
+        return label(messages::desktop_wiki_memory_loading_imports(), LEDE, text_3());
     };
     let Some(active) = views.active_batch() else {
         return empty_state(
             "wiki-import-empty",
-            "Noch keine Wissens-Importe offen. Über doc.import eingereichte Fakten und Meetings erscheinen hier seitenweise zur Prüfung.",
+            messages::desktop_wiki_memory_no_imports(),
         );
     };
     let mut out = col().w_full().gap(18.0);
@@ -966,7 +967,7 @@ fn imports(state: &State) -> El {
             let id = batch.id.clone();
             pick = pick.child(button(
                 &format!("wiki-import-batch-{}", batch.id),
-                &format!("{} ({} offen)", batch.label, batch.pending_total),
+                &messages::desktop_wiki_memory_batch_open_count(&batch.label, batch.pending_total),
                 batch.id == active.id,
                 move |s, _| s.memory_pick_batch(&id),
             ));
@@ -978,7 +979,7 @@ fn imports(state: &State) -> El {
         out = out.child(import_page(state, active, page));
     }
     if !active.tasks.is_empty() {
-        let mut tasks = col().key("wiki-import-tasks").w_full().gap(6.0).child(label(format!("Vorgeschlagene Aufgaben ({})", active.tasks.len()), META_STRONG, text_2()));
+        let mut tasks = col().key("wiki-import-tasks").w_full().gap(6.0).child(label(messages::desktop_wiki_memory_suggested_task_count(active.tasks.len()), META_STRONG, text_2()));
         for task in &active.tasks {
             tasks = tasks.child(
                 row()
@@ -987,7 +988,16 @@ fn imports(state: &State) -> El {
                     .center_y()
                     .child(label(format!("Z-{}", task.num), MONO, text_3()))
                     .child(label(&task.title, BODY, text_1()).wrap().grow(1.0).shrink().min_w(0.0))
-                    .child(if task.status == "draft" { pill("Entwurf", Tone::Draft) } else { pill(&task.status, Tone::Ok) }),
+                    .child(match task.status.as_str() {
+                        "draft" => pill(messages::labels_status_draft(), Tone::Draft),
+                        "backlog" => pill(messages::labels_status_backlog(), Tone::Ok),
+                        "todo" => pill(messages::labels_status_todo(), Tone::Ok),
+                        "doing" => pill(messages::labels_status_doing(), Tone::Ok),
+                        "review" => pill(messages::labels_status_review(), Tone::Ok),
+                        "done" => pill(messages::labels_status_done(), Tone::Ok),
+                        "trash" => pill(messages::labels_status_trash(), Tone::Ok),
+                        _ => pill(&task.status, Tone::Ok),
+                    }),
             );
         }
         out = out.child(tasks);
@@ -998,20 +1008,20 @@ fn imports(state: &State) -> El {
             row()
                 .key("wiki-import-sidecar-toggle")
                 .role("button")
-                .label("Beiboot für unsichere Treffer")
+                .label(messages::desktop_wiki_memory_uncertain_matches())
                 .focusable(true)
                 .press_on_return()
                 .w_full()
                 .on_press_tx(|s: &mut State, _| s.wiki.views.sidecar_open = !s.wiki.views.sidecar_open)
                 .child(label(
-                    format!("Beiboot für unsichere Treffer ({}) — nicht automatisch einsortiert", active.sidecar.len()),
+                    messages::desktop_wiki_memory_uncertain_match_count(active.sidecar.len()),
                     META_STRONG,
                     text_2(),
                 )),
         );
         if open {
             for item in active.sidecar.iter().take(30) {
-                let page = item.title.as_deref().or(item.doc.as_deref()).unwrap_or("Ohne Seite");
+                let page = item.title.as_deref().or(item.doc.as_deref()).unwrap_or(messages::desktop_wiki_memory_no_page());
                 sidecar = sidecar.child(
                     label(format!("{page} ({} % · {}): {}", (item.confidence * 100.0).round() as i64, item.source, item.text), META, text_2()).wrap(),
                 );
@@ -1024,10 +1034,7 @@ fn imports(state: &State) -> El {
 
 fn batch_head(batch: &Batch) -> El {
     let when = ago(Some(&batch.created_at)).unwrap_or_default();
-    let stats = format!(
-        "Von @{} · {when} · {} einsortiert · {} Duplikate übersprungen · {} unsicher im Beiboot",
-        batch.actor, batch.stats.filed, batch.stats.dropped_duplicates, batch.stats.low_confidence
-    );
+    let stats = messages::desktop_wiki_memory_batch_stats(&batch.actor, batch.stats.dropped_duplicates, batch.stats.filed, batch.stats.low_confidence, when);
     let mut head = row().key("wiki-import-head").w_full().gap(12.0).center_y().flex_wrap().child(
         col()
             .grow(1.0)
@@ -1040,12 +1047,12 @@ fn batch_head(batch: &Batch) -> El {
                     .center_y()
                     .flex_wrap()
                     .child(label(&batch.label, CARD, text_1()).wrap())
-                    .child(pill(format!("{} offen", batch.pending_total), if batch.pending_total > 0 { Tone::Gold } else { Tone::Ok })),
+                    .child(pill(messages::desktop_wiki_memory_open_count(batch.pending_total), if batch.pending_total > 0 { Tone::Gold } else { Tone::Ok })),
             )
             .child(label(stats, META, text_2()).wrap()),
     );
     if batch.event_id.is_some() {
-        head = head.child(danger("wiki-import-revert", "Ganzen Import rückgängig machen", |s, tx| s.memory_revert_batch(tx)));
+        head = head.child(danger("wiki-import-revert", messages::desktop_wiki_memory_undo_import(), |s, tx| s.memory_revert_batch(tx)));
     }
     tile(col().w_full().padding(16.0).radius(18.0)).child(head)
 }
@@ -1059,19 +1066,19 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
         .flex_wrap()
         .child(title_link(&format!("wiki-import-open-{}", page.slug), &page.title, move |s, tx| s.wiki_open(&slug, tx)));
     if page.draft {
-        title = title.child(pill("Neuer Entwurf", Tone::Draft));
+        title = title.child(pill(messages::desktop_wiki_memory_new_draft(), Tone::Draft));
     }
-    title = title.child(pill(format!("{pending} / {} offen", page.entries.len()), Tone::Plain));
+    title = title.child(pill(messages::desktop_wiki_memory_pending_source_count(pending, page.entries.len()), Tone::Plain));
     let mut head = row().w_full().gap(8.0).center_y().flex_wrap().child(title.grow(1.0).min_w(0.0).shrink());
     if pending > 0 {
         let (a, b) = (page.slug.clone(), page.slug.clone());
         head = head.child(
             row()
                 .gap(6.0)
-                .child(button(&format!("wiki-import-accept-all-{}", page.slug), "Alle für diese Seite übernehmen", true, move |s, tx| {
+                .child(button(&format!("wiki-import-accept-all-{}", page.slug), messages::desktop_wiki_memory_accept_for_page(), true, move |s, tx| {
                     s.memory_review(&a, "accept_all", None, tx)
                 }))
-                .child(button(&format!("wiki-import-reject-all-{}", page.slug), "Alle verwerfen", false, move |s, tx| {
+                .child(button(&format!("wiki-import-reject-all-{}", page.slug), messages::desktop_wiki_memory_discard_all(), false, move |s, tx| {
                     s.memory_review(&b, "reject_all", None, tx)
                 })),
         );
@@ -1080,8 +1087,8 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
     for sug in page.suggestions.iter().filter(|s| s.resolved_at.is_none()) {
         let (a, b) = (sug.id.clone(), sug.id.clone());
         let caption = match sug.reason.as_deref().filter(|r| !r.is_empty()) {
-            Some(reason) => format!("Stand-Vorschlag · {reason}"),
-            None => "Stand-Vorschlag".to_string(),
+            Some(reason) => messages::desktop_wiki_memory_stand_suggestion_reason(reason),
+            None => messages::desktop_wiki_memory_stand_suggestion().to_string(),
         };
         let mut card = col()
             .key(format!("wiki-import-suggestion-{}", sug.id))
@@ -1101,10 +1108,10 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
                     .child(
                         row()
                             .gap(6.0)
-                            .child(button(&format!("wiki-import-suggestion-apply-{}", sug.id), "Übernehmen", true, move |s, tx| {
+                            .child(button(&format!("wiki-import-suggestion-apply-{}", sug.id), messages::desktop_wiki_memory_accept(), true, move |s, tx| {
                                 s.memory_resolve_imported(&a, true, tx)
                             }))
-                            .child(button(&format!("wiki-import-suggestion-dismiss-{}", sug.id), "Verwerfen", false, move |s, tx| {
+                            .child(button(&format!("wiki-import-suggestion-dismiss-{}", sug.id), messages::desktop_wiki_memory_discard(), false, move |s, tx| {
                                 s.memory_resolve_imported(&b, false, tx)
                             })),
                     ),
@@ -1116,26 +1123,26 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
     }
     let editing = state.wiki.views.editing.as_ref();
     for entry in &page.entries {
-        let mut meta = format!("Quelle: {}", entry.source);
+        let mut meta = messages::desktop_wiki_memory_source_name(&entry.source);
         if let Some(said) = entry.said_by.as_deref().filter(|s| !s.is_empty()) {
             meta.push_str(&format!(" · {said}"));
         }
         if let Some(confidence) = entry.confidence {
-            meta.push_str(&format!(" · Sicherheit {} %", (confidence * 100.0).round() as i64));
+            meta.push_str(&messages::desktop_wiki_memory_confidence_suffix((confidence * 100.0).round() as i64));
         }
         let is_editing = editing.is_some_and(|(id, ..)| *id == entry.id);
         let mut text_col = col().grow(1.0).min_w(220.0).shrink().gap(4.0).child(label(meta, META, text_3()).wrap());
         if let (true, Some((_, _, edit))) = (is_editing, editing) {
             let (id, slug) = (entry.id.clone(), page.slug.clone());
             text_col = text_col
-                .child(area(edit, &format!("wiki-import-edit-{}", entry.id), "Eintrag", "", false).min_h(64.0).on_edit(imported_field))
+                .child(area(edit, &format!("wiki-import-edit-{}", entry.id), messages::desktop_wiki_memory_entry(), "", false).min_h(64.0).on_edit(imported_field))
                 .child(
                     row()
                         .gap(6.0)
-                        .child(button(&format!("wiki-import-edit-save-{}", entry.id), "Speichern & übernehmen", true, move |s, tx| {
+                        .child(button(&format!("wiki-import-edit-save-{}", entry.id), messages::desktop_wiki_memory_save_and_accept(), true, move |s, tx| {
                             s.memory_review(&slug, "edit", Some(&id), tx)
                         }))
-                        .child(button(&format!("wiki-import-edit-cancel-{}", entry.id), "Abbrechen", false, |s, _| s.wiki.views.editing = None)),
+                        .child(button(&format!("wiki-import-edit-cancel-{}", entry.id), messages::desktop_wiki_memory_cancel(), false, |s, _| s.wiki.views.editing = None)),
                 );
         } else {
             text_col = text_col.child(label(&entry.text, BODY, text_1()).wrap().w_full());
@@ -1151,21 +1158,21 @@ fn import_page(state: &State, batch: &Batch, page: &memory::ImportPage) -> El {
                     (entry.id.clone(), entry.id.clone(), entry.id.clone(), page.slug.clone(), page.slug.clone(), page.slug.clone());
                 row()
                     .gap(6.0)
-                    .child(button(&format!("wiki-import-accept-{}", entry.id), "Übernehmen", true, move |s, tx| {
+                    .child(button(&format!("wiki-import-accept-{}", entry.id), messages::desktop_wiki_memory_accept(), true, move |s, tx| {
                         s.memory_review(&slug_a, "accept", Some(&a), tx)
                     }))
-                    .child(button(&format!("wiki-import-edit-open-{}", entry.id), "Bearbeiten", false, move |s, tx| {
+                    .child(button(&format!("wiki-import-edit-open-{}", entry.id), messages::desktop_wiki_memory_edit(), false, move |s, tx| {
                         s.memory_edit_imported(&b, &slug_b);
                         tx.focus(&format!("wiki-import-edit-{b}"), true);
                     }))
-                    .child(button(&format!("wiki-import-reject-{}", entry.id), "Verwerfen", false, move |s, tx| {
+                    .child(button(&format!("wiki-import-reject-{}", entry.id), messages::desktop_wiki_memory_discard(), false, move |s, tx| {
                         s.memory_review(&slug_c, "reject", Some(&c), tx)
                     }))
             }
         } else if entry.review_state == "accepted" {
-            row().gap(5.0).center_y().child(icon(&icons::CHECK, 14.0, minze())).child(label("Übernommen", META_STRONG, minze()))
+            row().gap(5.0).center_y().child(icon(&icons::CHECK, 14.0, minze())).child(label(messages::desktop_wiki_memory_accepted(), META_STRONG, minze()))
         } else {
-            label("Verworfen", META, text_3())
+            label(messages::desktop_wiki_memory_discarded(), META, text_3())
         };
         out = out.child(
             row()

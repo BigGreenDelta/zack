@@ -1,8 +1,9 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Panel, Pick, Picker, Submitted,
     api::{Edit, Page, Status, Task},
-    task_detail::{Run, STAND_FIELDS, TextField, Write},
+    task_detail::{Run, TextField, Write, stand_fields},
 };
 
 fn stand_lines(stand: &crate::api::Stand) -> [&str; 5] {
@@ -43,8 +44,8 @@ pub fn stand(state: &State, panel: &Panel) -> El {
     let has_stand = has_stand(task);
     let mut group = col().key("task-stand").w_full().gap(8.0);
     if let Some(editor) = &panel.extra.stand {
-        group = group.child(label(if has_stand { "Stand" } else { "Stand festhalten" }, STRONG, text_1()));
-        for (index, (key, caption, hint)) in STAND_FIELDS.into_iter().enumerate() {
+        group = group.child(label(if has_stand { messages::desktop_task_detail_status() } else { messages::desktop_task_detail_record_status() }, STRONG, text_1()));
+        for (index, (key, caption, hint)) in stand_fields().into_iter().enumerate() {
             group = group.child(label(caption, META, text_2())).child(
                 row().w_full().center_y().gap(6.0).child(
                 input(&editor.value[index], &format!("stand-{key}"), caption, hint).grow(1.0).min_w(0.0)
@@ -55,11 +56,11 @@ pub fn stand(state: &State, panel: &Panel) -> El {
                 ).children(super::mic(state, crate::dictate::Spot::Stand(index, editor.id()))),
             );
         }
-        let save = ghost("stand-save", "Stand speichern", None, save_stand).disabled(
+        let save = ghost("stand-save", messages::desktop_task_detail_save_status(), None, save_stand).disabled(
             state.pending.is_some() || editor.value.iter().any(|line| line.text.trim().is_empty()),
         );
         return group.child(row().gap(8.0).flex_wrap().child(save).child(
-            ghost("stand-cancel", "Abbrechen", None, |state, tx| {
+            ghost("stand-cancel", messages::desktop_task_detail_cancel(), None, |state, tx| {
                 if let Some(panel) = &mut state.panel {
                     panel.extra.stand = None;
                     panel.extra.detail_error = None;
@@ -69,15 +70,15 @@ pub fn stand(state: &State, panel: &Panel) -> El {
         ));
     }
     if !has_stand {
-        return group.child(ghost("stand-edit", "Stand festhalten", None, edit_stand)
-            .help("Wo steht das, für wen weitermacht"));
+        return group.child(ghost("stand-edit", messages::desktop_task_detail_record_status(), None, edit_stand)
+            .help(messages::desktop_task_detail_status_prompt()));
     }
     let taken = task.stand.as_ref().is_some_and(|stand| stand.current && stand.taken_over_at.is_some());
     group = group.child(row().w_full().gap(8.0).flex_wrap()
-        .child(label(if taken { "Stand · übernommen" } else { "Stand" }, STRONG, text_1()).grow(1.0))
-        .child(ghost("stand-edit", "Überarbeiten", None, edit_stand)));
+        .child(label(if taken { messages::desktop_task_detail_status_accepted() } else { messages::desktop_task_detail_status() }, STRONG, text_1()).grow(1.0))
+        .child(ghost("stand-edit", messages::desktop_task_detail_revise(), None, edit_stand)));
     if let Some(stand) = &task.stand {
-        for ((_, caption, _), value) in STAND_FIELDS.into_iter().zip(stand_lines(stand)) {
+        for ((_, caption, _), value) in stand_fields().into_iter().zip(stand_lines(stand)) {
             group = group.child(label(format!("{caption} · {value}"), BODY, text_2()).wrap());
         }
     }
@@ -89,9 +90,9 @@ pub fn stand(state: &State, panel: &Panel) -> El {
 
 pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
     let (caption, value, style) = match field {
-        TextField::Title => ("Titel", panel.task.title.as_str(), PANEL),
+        TextField::Title => (messages::errors_field_timeline_title(), panel.task.title.as_str(), PANEL),
         TextField::Body => (
-            "Beschreibung",
+            messages::errors_field_timeline_body(),
             panel.task.body.as_deref().unwrap_or_default(),
             BODY,
         ),
@@ -108,7 +109,7 @@ pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
             super::compose_fields::multiline(
                 &editor.value,
                 field.key(),
-                "Beschreibung hinzufügen …",
+                messages::desktop_task_detail_add_description(),
                 120.0,
             )
         };
@@ -152,7 +153,7 @@ pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
         "edit-task-body"
     };
     let shown = if value.is_empty() {
-        "Beschreibung hinzufügen …"
+        messages::desktop_task_detail_add_description()
     } else {
         value
     };
@@ -184,7 +185,7 @@ pub fn editor(state: &State, panel: &Panel, field: TextField) -> El {
 }
 
 pub fn more_button() -> El {
-    ghost("task-more", "Weitere Aktionen", None, |state, _| {
+    ghost("task-more", messages::desktop_task_detail_more_actions(), None, |state, _| {
         if let Some(panel) = &mut state.panel {
             panel.extra.menu = !panel.extra.menu;
         }
@@ -212,17 +213,17 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
     );
     if open {
         menu = menu.child(if task.status == Status::Doing {
-            entry("task-pause", "Pausieren", Status::Todo)
+            entry("task-pause", messages::desktop_task_detail_pause(), Status::Todo)
         } else {
-            entry("task-start", "Starten", Status::Doing)
+            entry("task-start", messages::desktop_task_detail_start(), Status::Doing)
         });
     }
     if !matches!(task.status, Status::Draft | Status::Backlog | Status::Trash) {
-        menu = menu.child(entry("task-backlog", "In den Backlog", Status::Backlog));
+        menu = menu.child(entry("task-backlog", messages::desktop_task_detail_move_to_backlog(), Status::Backlog));
     }
     if crate::plan::plannable(task) {
         let task = task.clone();
-        menu = menu.child(ghost("task-plan", "Für Tag einplanen …", Some(&icons::CALENDAR), move |state, _| {
+        menu = menu.child(ghost("task-plan", messages::desktop_task_detail_plan_day(), Some(&icons::CALENDAR), move |state, _| {
             if let Some(panel) = &mut state.panel {
                 panel.extra.menu = false;
             }
@@ -239,7 +240,7 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
         let task = task.clone();
         menu = menu.child(ghost(
             "task-pinnwand",
-            "Zurück an die Pinnwand",
+            messages::desktop_task_detail_return_to_pinboard(),
             None,
             move |state, tx| {
                 if let Some(panel) = &mut state.panel {
@@ -250,21 +251,21 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
         ));
     }
     if task.status == Status::Done {
-        menu = menu.child(entry("task-reopen", "Wieder öffnen", Status::Todo));
+        menu = menu.child(entry("task-reopen", messages::desktop_task_detail_reopen(), Status::Todo));
     }
     let blocker = if task.blocker.is_some() {
-        "Blocker ändern"
+        messages::desktop_task_detail_change_blocker()
     } else {
-        "Blocker setzen"
+        messages::desktop_task_detail_set_blocker()
     };
     let answers = if task
         .options
         .as_ref()
         .is_some_and(|answers| !answers.is_empty())
     {
-        "Antwortoptionen ändern"
+        messages::desktop_task_detail_change_answers()
     } else {
-        "Antwortoptionen"
+        messages::desktop_task_detail_answers()
     };
     menu = menu
         .child(ghost(
@@ -301,7 +302,7 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
             }
         }));
     if !matches!(task.status, Status::Trash | Status::Draft) {
-        menu = menu.child(entry("task-trash", "In den Papierkorb", Status::Trash));
+        menu = menu.child(entry("task-trash", messages::desktop_task_detail_move_to_trash(), Status::Trash));
     }
     Some(menu)
 }
@@ -314,7 +315,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 .gap(6.0)
                 .center_y()
                 .child(
-                    input(&date.value, "panel-due-input", if panel.extra.due_plan { "Einplanen für" } else { "Fällig am" }, crate::plan::DATE_HINT)
+                    input(&date.value, "panel-due-input", if panel.extra.due_plan { messages::desktop_task_detail_plan_for() } else { messages::desktop_task_detail_due_on() }, crate::plan::date_hint())
                         .grow(1.0)
                         .min_w(0.0)
                         .max_len(crate::plan::DATE_WORDS)
@@ -333,7 +334,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 )
                 .child(ghost(
                     "panel-date-submit",
-                    "Übernehmen",
+                    messages::desktop_task_detail_accept(),
                     None,
                     State::panel_date,
                 )),
@@ -341,12 +342,12 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
     }
     let fields = &panel.extra.answers.as_ref()?.value;
     let mut form = tile(col().w_full().padding(12.0).gap(8.0).radius(14.0)).child(label(
-        "Antwortoptionen",
+        messages::desktop_task_detail_answers(),
         META_STRONG,
         text_1(),
     ));
     for (index, field) in fields.iter().enumerate() {
-        let caption = format!("Option {}", index + 1);
+        let caption = messages::desktop_task_detail_option_number(index + 1);
         form = form.child(
             input(field, &format!("panel-option-{index}"), &caption, &caption)
                 .max_len(crate::text_limits::ANSWER_OPTION)
@@ -373,7 +374,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 .children((fields.len() < 4).then(|| {
                     ghost(
                         "panel-option-add",
-                        "Option hinzufügen",
+                        messages::desktop_task_detail_add_option(),
                         None,
                         |state, tx| {
                             if let Some(fields) = state
@@ -392,7 +393,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 }))
                 .child(ghost(
                     "panel-options-cancel",
-                    "Abbrechen",
+                    messages::desktop_task_detail_cancel(),
                     None,
                     |state, tx| {
                         if let Some(panel) = &mut state.panel {
@@ -404,7 +405,7 @@ pub fn forms(state: &State, panel: &Panel) -> Option<El> {
                 .child(primary(
                     state,
                     "panel-options-submit",
-                    "Speichern",
+                    messages::settings_save(),
                     116.0,
                     State::panel_answers,
                 )),
@@ -423,7 +424,7 @@ pub fn creator(state: &State, task: &Task) -> Option<El> {
             .center_y()
             .gap(8.0)
             .child(avatar(Some(actor), 20.0))
-            .child(label(format!("Angelegt von {}", actor.display()), META, text_2()).wrap()),
+            .child(label(messages::desktop_task_detail_created_by(actor.display()), META, text_2()).wrap()),
     )
 }
 
@@ -432,9 +433,9 @@ pub fn side(state: &State, task: &Task) -> Option<El> {
         return None;
     }
     let caption = if task.side.as_deref() == Some("sales") {
-        "Seite · Sales"
+        messages::desktop_task_detail_side_sales()
     } else {
-        "Seite · Produkt"
+        messages::desktop_task_detail_side_product()
     };
     let task = task.clone();
     Some(ghost("field-side", caption, None, move |state, tx| {
@@ -453,11 +454,11 @@ pub fn links(state: &State, panel: &Panel) -> El {
         row()
             .w_full()
             .center_y()
-            .child(label("Verknüpft", META_STRONG, text_2()).grow(1.0))
+            .child(label(messages::desktop_task_detail_linked(), META_STRONG, text_2()).grow(1.0))
             .children(panel.extra.link.is_none().then(|| {
                 ghost(
                     "task-link-add",
-                    "Verknüpfen",
+                    messages::desktop_task_detail_link_task(),
                     Some(&icons::LINK),
                     |state, tx| {
                         if let Some(panel) = &mut state.panel {
@@ -469,16 +470,16 @@ pub fn links(state: &State, panel: &Panel) -> El {
             })),
     );
     if links.is_empty() && panel.extra.link.is_none() {
-        group = group.child(label("Keine Verknüpfungen.", META, text_3()));
+        group = group.child(label(messages::desktop_task_detail_no_links(), META, text_3()));
     }
     for link in links {
         let outgoing = link.from == task.num;
         let other = if outgoing { link.to } else { link.from };
         let verb = match (link.kind.as_str(), outgoing) {
-            ("blocks", true) => "blockiert",
-            ("blocks", false) => "wird blockiert von",
-            ("duplicates", _) => "doppelt mit",
-            _ => "verbunden mit",
+            ("blocks", true) => messages::desktop_task_detail_blocks(),
+            ("blocks", false) => messages::desktop_task_detail_blocked_by(),
+            ("duplicates", _) => messages::desktop_task_detail_duplicates(),
+            _ => messages::desktop_task_detail_related(),
         };
         let title = state
             .model
@@ -511,7 +512,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                 .child(super::context::task_number(button, other))
                 .child(round(
                     &format!("unlink-{other}"),
-                    "Verknüpfung entfernen",
+                    messages::desktop_task_detail_unlink(),
                     &icons::CLOSE,
                     move |state, tx| {
                         state.submit(
@@ -534,8 +535,8 @@ pub fn links(state: &State, panel: &Panel) -> El {
                 input(
                     &search.input,
                     "link-query",
-                    "Aufgabe suchen oder Z-Nummer",
-                    "Aufgabe suchen oder Z-Nummer",
+                    messages::desktop_task_detail_find_task(),
+                    messages::desktop_task_detail_find_task(),
                 )
                 .on_edit(|state: &mut State| {
                     &mut state
@@ -555,9 +556,9 @@ pub fn links(state: &State, panel: &Panel) -> El {
                     .child(ghost(
                         "link-kind",
                         if search.blocks {
-                            "Blockiert"
+                            messages::desktop_task_detail_blocked()
                         } else {
-                            "Verbunden"
+                            messages::desktop_task_detail_link_related()
                         },
                         None,
                         |state, _| {
@@ -568,7 +569,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                             }
                         },
                     ))
-                    .child(ghost("link-cancel", "Abbrechen", None, |state, tx| {
+                    .child(ghost("link-cancel", messages::desktop_task_detail_cancel(), None, |state, tx| {
                         if let Some(panel) = &mut state.panel {
                             panel.extra.link = None;
                         }
@@ -608,7 +609,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
     let open = panel.extra.history.is_some();
     let mut group = col().w_full().gap(8.0).child(ghost(
         "task-history",
-        "Verlauf",
+        messages::nav_history(),
         Some(&icons::HISTORY),
         move |state, _| {
             if let Some(panel) = &mut state.panel {
@@ -623,7 +624,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
     match &panel.extra.history {
         Some(Ok(events)) => {
             if events.is_empty() {
-                group = group.child(label("Noch kein Verlauf.", META, text_3()));
+                group = group.child(label(messages::desktop_task_detail_empty_history(), META, text_3()));
             }
             for event in events {
                 let caption = if event.for_owner_id.is_some() {
@@ -631,7 +632,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
                 } else {
                     event.summary.as_deref().unwrap_or(&event.op).to_owned()
                 };
-                let actor = event.actor.as_deref().unwrap_or("System");
+                let actor = event.actor.as_deref().unwrap_or(messages::desktop_task_detail_system());
                 let when = ago(Some(&event.at)).unwrap_or_default();
                 let id = event.id.clone();
                 let cannot_revert = event.reverts_id.is_some()
@@ -661,7 +662,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
                         .children((!cannot_revert).then(|| {
                             ghost(
                                 &format!("revert-{id}"),
-                                "Rückgängig machen",
+                                messages::desktop_task_detail_undo(),
                                 None,
                                 move |state, tx| {
                                     state.submit(
@@ -693,35 +694,35 @@ pub fn run_section(
     };
     let mut group = col().w_full().gap(8.0).child(section(
         if team {
-            "Aktive Agent-Läufe"
+            messages::desktop_task_detail_active_runs()
         } else {
-            "Agent-Läufe"
+            messages::desktop_task_detail_agent_runs()
         },
         None,
     ));
     if runs.is_empty() {
-        group = group.child(label("Gerade läuft kein Agent.", META, text_3()));
+        group = group.child(label(messages::desktop_task_detail_no_running_agent(), META, text_3()));
     }
     for run in runs {
         let (caption, tone) = if run.active && run.cancel_requested_at.is_some() {
             (
                 if run.executor == "t3" {
-                    "Abbruch angefordert – in T3 stoppen"
+                    messages::desktop_task_detail_cancel_in_t3()
                 } else {
-                    "Abbruch angefragt"
+                    messages::desktop_task_detail_cancel_requested()
                 },
                 bernstein(),
             )
         } else if run.active {
-            ("Läuft", hex(SCHIMMER[0]))
+            (messages::desktop_task_detail_running(), hex(SCHIMMER[0]))
         } else {
             match run.state.as_str() {
-                "succeeded" => ("Zur Freigabe", glut()),
-                "blocked" => ("Blockiert", bernstein()),
-                "needs_input" => ("Wartet auf Antwort", glut()),
-                "cancelled" => ("Abgebrochen", text_3()),
-                "lost" => ("Verbindung verloren", text_3()),
-                _ => ("Lease abgelaufen", text_3()),
+                "succeeded" => (messages::desktop_task_detail_for_approval(), glut()),
+                "blocked" => (messages::desktop_task_detail_blocked(), bernstein()),
+                "needs_input" => (messages::desktop_task_detail_waiting_for_reply(), glut()),
+                "cancelled" => (messages::desktop_task_detail_cancelled(), text_3()),
+                "lost" => (messages::desktop_task_detail_connection_lost(), text_3()),
+                _ => (messages::desktop_task_detail_lease_expired(), text_3()),
             }
         };
         let can_cancel = run.active
@@ -756,7 +757,7 @@ pub fn run_section(
                 .children(can_cancel.then(|| {
                     ghost(
                         &format!("cancel-run-{id}"),
-                        "Abbrechen",
+                        messages::desktop_task_detail_cancel(),
                         None,
                         move |state, tx| {
                             state.submit(
@@ -788,7 +789,7 @@ pub fn run_section(
         {
             item = item.child(ghost(
                 &format!("run-pr-{}", run.id),
-                "Pull Request",
+                messages::desktop_task_detail_pull_request(),
                 Some(&icons::EXTERNAL),
                 move |state, tx| state.open_url(&url, tx),
             ));
@@ -836,7 +837,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
                 .w_full()
                 .gap(8.0)
                 .child(
-                    input(value, &format!("run-answer-{id}"), "Antwort für diese Sitzung", "Antwort ohne Zugangsdaten")
+                    input(value, &format!("run-answer-{id}"), messages::desktop_task_detail_session_reply(), messages::desktop_task_detail_session_reply_placeholder())
                         .max_len(crate::text_limits::RUN_ANSWER)
                         .grow(1.0)
                         .on_edit(move |s: &mut State| {
@@ -849,7 +850,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
                         .on_submit(send.clone()),
                 )
                 .child(
-                    ghost(&format!("run-resume-{id}"), "Sitzung fortsetzen", None, send)
+                    ghost(&format!("run-resume-{id}"), messages::desktop_task_detail_resume_session(), None, send)
                         .disabled(state.pending.is_some() || value.text.trim().is_empty()),
                 ),
         );
@@ -859,7 +860,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
         let id = run.id.clone();
         parts.push(
             row().child(
-                ghost(&format!("run-output-{}", run.id), "Letzte Ausgaben", None, move |s, _| {
+                ghost(&format!("run-output-{}", run.id), messages::desktop_task_detail_recent_output(), None, move |s, _| {
                     let Some(panel) = &mut s.panel else { return };
                     if panel.extra.run_output.take().is_some_and(|(open, _)| open == id) {
                         return;
@@ -876,7 +877,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
                     label(output, MONO, text_2()).w_full().wrap().selectable(true).padding(10.0).radius(10.0),
                 ),
                 Some(Err(error)) => label(error.one_line(), META, glut()).wrap(),
-                None => label("Lädt …", META, text_3()),
+                None => label(messages::desktop_task_detail_loading(), META, text_3()),
             });
         }
     }
@@ -897,7 +898,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
             .gap(6.0)
             .child(
                 label(
-                    "Der vorige Lauf könnte Änderungen hinterlassen haben. Prüfe den letzten Stand.",
+                    messages::desktop_task_detail_previous_run_warning(),
                     META,
                     bernstein(),
                 )
@@ -905,7 +906,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
             );
         if !data.me.agent() {
             notice = notice.child(row().child(
-                ghost("run-acknowledge", "Geprüft – weitere Läufe erlauben", None, move |s, tx| {
+                ghost("run-acknowledge", messages::desktop_task_detail_resume_runs(), None, move |s, tx| {
                     s.submit(
                         Edit::Panel(Write::Acknowledge { task: num, run: run.clone() }),
                         Submitted::PanelRun,
@@ -947,32 +948,29 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
             data.actors
                 .iter()
                 .find(|actor| actor.id == pref.agent_id)
-                .map_or("Agent".into(), |actor| actor.handle.clone())
+                .map_or(messages::labels_weight_easy_hint().into(), |actor| actor.handle.clone())
         })
     });
     let line = match (active, &name) {
         (Some(run), _) => Some(format!(
             "{}{}",
-            if run.state == "needs_input" { "Wartet auf eine Antwort" } else { "Läuft jetzt" },
-            run.machine.as_ref().map_or(String::new(), |machine| format!(" auf {machine}"))
+            if run.state == "needs_input" { messages::desktop_task_detail_needs_reply() } else { messages::desktop_task_detail_running_now() },
+            run.machine.as_ref().map_or(String::new(), |machine| messages::desktop_task_detail_on_machine(machine))
         )),
         (None, Some(name)) => Some(if task.blocker.is_some() {
-            "Blockiert".into()
+            messages::desktop_task_detail_blocked().into()
         } else if let Some(channel) = &task.agent_delivery {
-            format!(
-                "Benachrichtigung für {name} per {}",
-                if channel == "slack" { "Slack" } else { "Webhook" }
-            )
+            messages::desktop_task_detail_notified_via(if channel == "slack" { messages::desktop_task_detail_slack() } else { messages::desktop_task_detail_webhook() }, name)
         } else if task.status == Status::Backlog {
-            format!("Verpasst · {name} hat die Aufgabe noch offen")
+            messages::desktop_task_detail_missed_dispatch(name)
         } else if target.is_some_and(|worker| worker.online && worker.state == "ready") {
-            format!("Eingeplant auf {name}")
+            messages::desktop_task_detail_scheduled_worker(name)
         } else {
-            format!("Wartet, bis {name} online ist")
+            messages::desktop_task_detail_waiting_for_worker(name)
         }),
         (None, None) => None,
     };
-    let mut block = col().key("dispatch").w_full().gap(8.0).label("Agent zuweisen");
+    let mut block = col().key("dispatch").w_full().gap(8.0).label(messages::desktop_task_detail_assign_agent());
     if let Some(line) = line {
         block = block.child(label(line, META, text_2()).wrap());
     }
@@ -985,7 +983,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
     let num = task.num;
     if active.is_none() && task.blocker.is_none() && open {
         let mut buttons = row().gap(8.0).child(
-            ghost("dispatch-agent", "Soll es ein Agent lösen?", None, move |s, tx| {
+            ghost("dispatch-agent", messages::desktop_task_detail_should_agent_do_this(), None, move |s, tx| {
                 if default {
                     s.submit(Edit::Panel(Write::Assign { task: num, selection: None }), Submitted::PanelRun, tx);
                 } else if let Some(panel) = &mut s.panel {
@@ -996,7 +994,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
         );
         if default {
             buttons = buttons.child(
-                ghost("dispatch-pick", "Rechner wählen", None, |s, _| {
+                ghost("dispatch-pick", messages::desktop_task_detail_pick_computer(), None, |s, _| {
                     if let Some(panel) = &mut s.panel {
                         panel.extra.picking = !panel.extra.picking;
                     }
@@ -1037,7 +1035,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
             }
         }
         if !available.iter().any(|worker| !worker.harnesses.is_empty()) {
-            choices = choices.child(label("Kein Rechner online. Lege unter Agents einen Standard fest.", META, text_2()).wrap());
+            choices = choices.child(label(messages::desktop_task_detail_no_computer_online(), META, text_2()).wrap());
         }
         block = block.child(choices);
     }

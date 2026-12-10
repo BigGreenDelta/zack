@@ -6,6 +6,7 @@
 #[path = "mock_memory.rs"]
 mod memory;
 
+use crate::i18n::messages;
 use super::api::{Answer, Backend, Uploaded};
 use crate::api::{ApiError, Result};
 use serde_json::{Value, json};
@@ -74,54 +75,8 @@ fn validation(message: &str) -> ApiError {
 }
 
 fn missing(what: &str) -> ApiError {
-    ApiError { code: "not_found".into(), message: format!("{what} not found."), hint: None }
+    ApiError { code: "not_found".into(), message: messages::desktop_mock_wiki_not_found(what), hint: None }
 }
-
-const ARCHITEKTUR: &str = r#"# Architektur
-
-So hängen die Teile von Farnquadrat zusammen.
-
-```mermaid
-graph TD
-  A[Praxis] --> B{Gateway}
-  B --> C[Termine]
-  B --> D[Abrechnung]
-```
-
-![Systemskizze](/api/v1/files/mock-skizze)
-
-## Dienste
-
-| Dienst | Sprache | Zuständig | Notiz |
-| --- | --- | --- | --- |
-| Gateway | Rust | Lea | TLS, Auth<br>Rate Limits |
-| Termine | TypeScript | Mara | Kalender \| Erinnerungen |
-| Abrechnung | Go | Jonas | KV-Schnittstelle |
-
-1. Anfrage kommt an
-2. Gateway prüft das Token
-   1. Signatur
-   2. Ablaufzeit
-3. Dienst antwortet
-
-- Betrieb
-  - Logs nach Loki
-  - Metriken nach Prometheus
-    - Alarme an #betrieb
-
-> Änderungen an der Schnittstelle immer erst im [Release-Prozess](/wiki/release-prozess) ankündigen.
-
-> [!NOTE]
-> Vor jedem größeren Deployment prüfen wir die Readiness-Checks in der Staging-Umgebung.
-
-Das Lastenheft liegt als Anhang bei:
-
-[Lastenheft.pdf](/api/v1/files/mock-lastenheft)
-
-```html artifact
-<div style="padding:12px">Statusseite</div>
-```
-"#;
 
 impl Mock {
     pub fn new(seed: Vec<(String, String, String)>, projects: Vec<(String, String)>, me: (String, String)) -> Self {
@@ -132,8 +87,8 @@ impl Mock {
             events: Vec::new(),
             reverted: Vec::new(),
             files: vec![
-                ("mock-skizze".into(), "Systemskizze.png".into(), "image/png".into(), crate::theme::ICON_PNG.to_vec()),
-                ("mock-lastenheft".into(), "Lastenheft.pdf".into(), "application/pdf".into(), b"%PDF-1.4\n%mock\n".to_vec()),
+                ("mock-skizze".into(), messages::desktop_mock_wiki_diagram_file().into(), "image/png".into(), crate::theme::ICON_PNG.to_vec()),
+                ("mock-lastenheft".into(), messages::desktop_mock_wiki_spec_file().into(), "application/pdf".into(), b"%PDF-1.4\n%mock\n".to_vec()), // i18n-ignore: sample PDF header bytes
             ],
             projects,
             me,
@@ -171,9 +126,9 @@ impl Mock {
         for (index, (slug, title, body)) in seed.iter().enumerate() {
             add(&mut mock, slug, title, body, None, None, index as i64 * 1024);
         }
-        add(&mut mock, "farnquadrat-handbuch", "Farnquadrat-Handbuch", "# Farnquadrat-Handbuch\n\nAlles zum Betrieb der Praxis-Schnittstelle.", project.clone(), None, 0);
-        add(&mut mock, "architektur", "Architektur", ARCHITEKTUR, project.clone(), Some("farnquadrat-handbuch"), 0);
-        add(&mut mock, "bereitschaft", "Bereitschaft", "# Bereitschaft\n\n- [ ] Telefonliste aktualisieren\n- [x] Eskalationsweg klären", project, Some("farnquadrat-handbuch"), 1024);
+        add(&mut mock, "farnquadrat-handbuch", messages::desktop_mock_wiki_handbook(), messages::desktop_mock_wiki_handbook_body(), project.clone(), None, 0);
+        add(&mut mock, "architektur", messages::desktop_mock_wiki_architecture(), messages::desktop_mock_wiki_architecture_body(), project.clone(), Some("farnquadrat-handbuch"), 0);
+        add(&mut mock, "bereitschaft", messages::desktop_mock_wiki_on_call(), messages::desktop_mock_wiki_on_call_body(), project, Some("farnquadrat-handbuch"), 1024);
         mock.seed_memory();
         mock
     }
@@ -191,7 +146,7 @@ impl Mock {
     }
 
     fn get(&self, slug: &str) -> Result<&Doc> {
-        self.docs.iter().find(|d| d.slug == slug).ok_or_else(|| missing("Document"))
+        self.docs.iter().find(|d| d.slug == slug).ok_or_else(|| missing(messages::desktop_mock_wiki_document_entity()))
     }
 
     fn project_slug(&self, id: &Option<String>) -> Option<String> {
@@ -263,7 +218,7 @@ impl Mock {
                     .iter()
                     .find(|(_, s)| s == slug)
                     .map(|(id, _)| id.clone())
-                    .ok_or_else(|| missing("Project"))?,
+                    .ok_or_else(|| missing(messages::desktop_mock_wiki_project_entity()))?,
             ),
             Some(_) => None,
         };
@@ -275,18 +230,18 @@ impl Mock {
         let mut seen = vec![doc.map(|d| d.id.clone()).unwrap_or_default()];
         while let Some(id) = ancestor {
             if seen.contains(&id) {
-                return Err(validation("A document cannot be moved under itself."));
+                return Err(validation(messages::desktop_mock_wiki_move_under_itself()));
             }
             seen.push(id.clone());
-            let found = self.docs.iter().find(|d| d.id == id).ok_or_else(|| missing("Document"))?;
+            let found = self.docs.iter().find(|d| d.id == id).ok_or_else(|| missing(messages::desktop_mock_wiki_document_entity()))?;
             if Some(&id) == parent.as_ref() && found.project != project {
-                return Err(validation("A document and its parent must belong to the same project."));
+                return Err(validation(messages::desktop_mock_wiki_parent_project()));
             }
             ancestor = found.parent.clone();
         }
         if let Some(doc) = doc {
             if doc.project != project && self.docs.iter().any(|d| d.parent.as_deref() == Some(&doc.id) && d.project != project) {
-                return Err(validation("Move child documents before changing the project."));
+                return Err(validation(messages::desktop_mock_wiki_move_children_before_project()));
             }
         }
         Ok((project, parent))
@@ -297,14 +252,14 @@ impl Mock {
         let mut seen = vec![doc.id.clone()];
         while let Some(id) = ancestor {
             if seen.contains(&id) {
-                return Err(validation("A document cannot be moved under itself."));
+                return Err(validation(messages::desktop_mock_wiki_move_under_itself()));
             }
             seen.push(id.clone());
-            let found = self.docs.iter().find(|d| d.id == id).ok_or_else(|| missing("Document"))?;
+            let found = self.docs.iter().find(|d| d.id == id).ok_or_else(|| missing(messages::desktop_mock_wiki_document_entity()))?;
             ancestor = found.parent.clone();
         }
         if doc.project != *project && self.docs.iter().any(|d| d.parent.as_deref() == Some(&doc.id) && d.project != *project) {
-            return Err(validation("Move child documents before changing the project."));
+            return Err(validation(messages::desktop_mock_wiki_move_children_before_project()));
         }
         Ok(())
     }
@@ -351,7 +306,7 @@ impl Backend for Mock {
         }
         #[cfg(test)]
         if self.offline {
-            return Err(ApiError::local("Zack ist gerade nicht erreichbar."));
+            return Err(ApiError::offline());
         }
         #[cfg(test)]
         self.calls.push((op.to_string(), body.clone()));
@@ -397,7 +352,7 @@ impl Backend for Mock {
             }
             "doc.create" => {
                 if self.docs.iter().any(|d| d.slug == slug) {
-                    return Err(conflict("A document with this slug already exists."));
+                    return Err(conflict(messages::desktop_mock_wiki_existing_slug()));
                 }
                 let (project, parent) = self.placement(None, &body)?;
                 let doc = Doc {
@@ -429,12 +384,12 @@ impl Backend for Mock {
             "doc.update" => {
                 let doc = self.get(&slug)?;
                 if text("expectedUpdatedAt").is_some_and(|at| at != doc.updated_at) {
-                    return Err(conflict("The document changed since it was read."));
+                    return Err(conflict(messages::desktop_mock_wiki_changed_since_read()));
                 }
                 let new_slug = text("newSlug").filter(|s| !s.is_empty() && s != &slug);
                 if let Some(ns) = &new_slug {
                     if self.docs.iter().any(|d| &d.slug == ns) {
-                        return Err(conflict("A document with this slug already exists."));
+                        return Err(conflict(messages::desktop_mock_wiki_existing_slug()));
                     }
                 }
                 let (title, md) = (text("title"), text("bodyMd"));
@@ -458,12 +413,12 @@ impl Backend for Mock {
                 let before_slug = text("before");
                 let after_slug = text("after");
                 if before_slug.is_some() && after_slug.is_some() {
-                    return Err(validation("Use before or after, not both."));
+                    return Err(validation(messages::desktop_mock_wiki_one_destination()));
                 }
                 if let Some(anchor_slug) = before_slug.as_ref().or(after_slug.as_ref()) {
                     let anchor = self.get(anchor_slug)?.clone();
                     if anchor.id == doc.id {
-                        return Err(validation("A page cannot be placed next to itself."));
+                        return Err(validation(messages::desktop_mock_wiki_not_adjacent_to_itself()));
                     }
                     let (project, parent) = (anchor.project.clone(), anchor.parent.clone());
                     self.check_cycle_and_children(&doc, &project, &parent)?;
@@ -572,7 +527,7 @@ impl Backend for Mock {
                     .iter()
                     .find(|(doc, v, ..)| *doc == id && *v == vid)
                     .cloned()
-                    .ok_or_else(|| missing("Document version"))?;
+                    .ok_or_else(|| missing(messages::desktop_mock_wiki_document_version()))?;
                 Ok((json!({ "id": v, "title": title, "bodyMd": md, "at": at, "actor": actor }), vec![]))
             }
             "doc.archive" => {
@@ -660,7 +615,7 @@ impl Backend for Mock {
                         .iter()
                         .find(|(doc, v, ..)| *doc == id && *v == version)
                         .cloned()
-                        .ok_or_else(|| missing("Document version"))?;
+                        .ok_or_else(|| missing(messages::desktop_mock_wiki_document_version()))?;
                     self.write(&slug, true, |d| {
                         d.title = title;
                         d.body = md;
@@ -705,9 +660,9 @@ impl Backend for Mock {
             "history.revert" => {
                 let id = text("id").unwrap_or_default();
                 if self.reverted.contains(&id) {
-                    return Err(conflict("This event has already been reverted."));
+                    return Err(conflict(messages::desktop_mock_wiki_already_reverted()));
                 }
-                let kind = self.events.iter().find(|e| e.id == id).ok_or_else(|| missing("Event"))?.kind.clone();
+                let kind = self.events.iter().find(|e| e.id == id).ok_or_else(|| missing(messages::desktop_mock_wiki_event_entity()))?.kind.clone();
                 self.reverted.push(id);
                 match kind {
                     EventKind::Pin { doc_id, before } => {
@@ -769,17 +724,17 @@ impl Backend for Mock {
                     .collect();
                 Ok((json!({ "tasks": [], "projects": [], "docs": docs }), vec![]))
             }
-            _ => Err(ApiError::local(format!("{op} gibt es im Demo-Modus nicht."))),
+            _ => Err(ApiError::local(messages::desktop_mock_wiki_unknown_operation(op))),
         }
     }
 
     fn upload(&mut self, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Uploaded> {
         #[cfg(test)]
         if self.offline {
-            return Err(ApiError::local("Zack ist gerade nicht erreichbar."));
+            return Err(ApiError::offline());
         }
         if bytes.len() > 10 * 1024 * 1024 {
-            return Err(validation("Dateien dürfen höchstens 10 MB groß sein."));
+            return Err(validation(messages::desktop_mock_wiki_file_too_large()));
         }
         let id = format!("mock-file-{}", self.next);
         self.next += 1;
@@ -793,6 +748,6 @@ impl Backend for Mock {
             .iter()
             .find(|(f, ..)| f == id)
             .map(|(_, name, _, bytes)| (name.clone(), bytes.clone()))
-            .ok_or_else(|| ApiError::local("Diese Datei gibt es nicht mehr."))
+            .ok_or_else(|| ApiError::local(messages::desktop_mock_wiki_file_gone()))
     }
 }

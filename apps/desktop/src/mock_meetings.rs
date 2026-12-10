@@ -3,6 +3,7 @@
 //! one Zack asks about (an external guest), one waiting for the model, one a colleague shared
 //! and, for the workspace owner, a departed person's meeting that only shows that it exists.
 
+use crate::i18n::messages;
 use super::Mock;
 use crate::api::meetings::*;
 use crate::api::{ApiError, InboxItem, InboxKind, Outcome, Result, Status as TaskStatus, Task};
@@ -61,84 +62,84 @@ impl MockMeetings {
         };
         let weekly = Meeting {
             id: "m-weekly".into(),
-            title: "Weekly Lichtpunkt".into(),
+            title: "Weekly Lichtpunkt".into(), // i18n-ignore: fictional names
             provider: "google".into(),
             started_at: yesterday,
             state: "ready".into(),
             yours: true,
-            project: Some(ProjectRef { slug: "lichtpunkt".into(), name: "Lichtpunkt".into() }),
+            project: Some(ProjectRef { slug: "lichtpunkt".into(), name: "Lichtpunkt".into() }), // i18n-ignore: fictional names
             filed: Some("series".into()),
-            people: vec![person("Robin Albrecht"), person("Mara Lindqvist"), person("Jonas Weber")],
+            people: vec![person("Robin Albrecht"), person("Mara Lindqvist"), person("Jonas Weber")], // i18n-ignore: fictional names
             summary: Summary {
-                decisions: vec!["Der Pilot startet am 18. Januar.".into()],
-                open: vec!["Wer stellt die Messgeräte bereit?".into()],
+                decisions: vec![messages::desktop_mock_meetings_pilot_starts().into()],
+                open: vec![messages::desktop_mock_meetings_equipment().into()],
             },
-            tasks: vec![task(83, "Pilotpraxen anschreiben", Some("jonas"), "todo")],
+            tasks: vec![task(83, messages::desktop_mock_meetings_contact_practices(), Some("jonas"), "todo")],
             proposals: vec![
                 proposal(
                     "p-messplan",
                     "task",
-                    json!({ "title": "Messplan für den Pilot schreiben", "body": "Eine Seite: was wir messen, wie oft und wer es auswertet.",
+                    json!({ "title": messages::desktop_mock_meetings_measurement_plan(), "body": messages::desktop_mock_meetings_measurement_plan_body(),
                         "assignee": "mara", "project": "lichtpunkt", "dueOn": friday }),
-                    "Mara: Ich schreibe den Messplan bis Freitag.",
+                    messages::desktop_mock_meetings_measurement_plan_quote(),
                 ),
                 proposal(
                     "p-raster",
                     "update",
-                    json!({ "title": "Startseite für Lichtpunkt neu aufbauen", "note": "Das Raster ist entschieden: zwölf Spalten.", "task": 71 }),
-                    "Jonas: Für die Startseite nehmen wir das Raster mit zwölf Spalten.",
+                    json!({ "title": messages::desktop_mock_meetings_rebuild_homepage(), "note": messages::desktop_mock_meetings_grid_decision(), "task": 71 }),
+                    messages::desktop_mock_meetings_grid_quote(),
                 ),
                 proposal(
                     "p-start",
                     "decision",
-                    json!({ "title": "Der Pilot startet am 18. Januar.", "project": "lichtpunkt", "decidedOn": decided }),
-                    "Robin: Dann ist entschieden, wir starten am 18. Januar.",
+                    json!({ "title": messages::desktop_mock_meetings_pilot_starts(), "project": "lichtpunkt", "decidedOn": decided }),
+                    messages::desktop_mock_meetings_pilot_quote(),
                 ),
             ],
             follow_ups: Some(FollowUps {
-                meeting: Earlier { id: "m-weekly-alt".into(), title: "Weekly Lichtpunkt".into(), started_at: at(8, 10) },
-                tasks: vec![task(68, "Messgeräte beim Hersteller anfragen", Some("jonas"), "done"), task(69, "Pilotvertrag gegenlesen", Some("mara"), "todo")],
+                meeting: Earlier { id: "m-weekly-alt".into(), title: "Weekly Lichtpunkt".into(), started_at: at(8, 10) }, // i18n-ignore: fictional names
+                tasks: vec![task(68, messages::desktop_mock_meetings_ask_supplier(), Some("jonas"), "done"), task(69, messages::desktop_mock_meetings_review_agreement(), Some("mara"), "todo")],
             }),
             ..Meeting::default()
         };
         let guest = Meeting {
             id: "m-hafenblick".into(),
-            title: "Abstimmung mit Hafenblick".into(),
+            title: messages::desktop_mock_meetings_hafenblick_meeting().into(),
             provider: "google".into(),
             started_at: at(0, 9),
             state: "asking".into(),
             yours: true,
             external: true,
-            people: vec![person("Robin Albrecht"), Person { name: "Kim Haas".into(), external: true }],
+            people: vec![person("Robin Albrecht"), Person { name: "Kim Haas".into(), external: true }], // i18n-ignore: fictional names
             ..Meeting::default()
         };
         let waiting = Meeting {
             id: "m-nachlese".into(),
-            title: "Workshop-Nachlese".into(),
+            title: messages::desktop_mock_meetings_workshop_review().into(),
             provider: "upload".into(),
             started_at: at(3, 15),
             state: "agent".into(),
             yours: true,
-            people: vec![person("Robin Albrecht")],
-            agent: Some(AgentWait { reason: Some(json!("Die KI ist gerade nicht verfügbar.")) }),
+            people: vec![person("Robin Albrecht")], // i18n-ignore: fictional names
+            agent: Some(AgentWait { reason: Some(json!(messages::desktop_mock_meetings_ai_unavailable())) }),
             ..Meeting::default()
         };
         let mut shared = Meeting {
             id: "m-werkstatt".into(),
-            title: "Planung Werkstatt Q1".into(),
+            title: messages::desktop_mock_meetings_quarter_planning().into(),
             provider: "slack".into(),
             started_at: at(5, 14),
             state: "ready".into(),
             shared: true,
-            project: Some(ProjectRef { slug: "werkstatt".into(), name: "Werkstatt".into() }),
+            project: Some(ProjectRef { slug: "werkstatt".into(), name: messages::desktop_mock_meetings_workshop().into() }),
             filed: Some("person".into()),
-            people: vec![person("Mara Lindqvist"), person("Robin Albrecht"), person("Lea Sommer")],
-            summary: Summary { decisions: vec!["Inventur im Januar statt im Dezember.".into()], open: Vec::new() },
+            people: vec![person("Mara Lindqvist"), person("Robin Albrecht"), person("Lea Sommer")], // i18n-ignore: fictional names
+            summary: Summary { decisions: vec![messages::desktop_mock_meetings_inventory_decision().into()], open: Vec::new() },
             proposals: vec![proposal(
                 "p-inventur",
                 "task",
-                json!({ "title": "Inventurliste vorbereiten", "assignee": "lea", "project": "werkstatt" }),
-                "Lea: Ich bereite die Inventurliste vor.",
+                json!({ "title": messages::desktop_mock_meetings_prepare_inventory(), "assignee": "lea", "project": "werkstatt" }),
+                messages::desktop_mock_meetings_inventory_quote(),
             )],
             ..Meeting::default()
         };
@@ -167,7 +168,7 @@ impl MockMeetings {
     }
 
     fn find(&mut self, id: &str) -> Result<&mut Meeting> {
-        self.meetings.iter_mut().find(|m| m.id == id).ok_or_else(|| ApiError::local("Dieses Meeting gibt es nicht (mehr)."))
+        self.meetings.iter_mut().find(|m| m.id == id).ok_or_else(|| ApiError::local(messages::desktop_mock_meetings_missing_meeting()))
     }
 
     /// The person's cards: one per meeting that asks or still has proposals, with the
@@ -219,7 +220,7 @@ impl Mock {
                     .collect(),
             ),
             MeetingsPage::One(id) => MeetingsData::One(Box::new(
-                meetings.meetings.iter().find(|m| &m.id == id).cloned().ok_or_else(|| ApiError::local("Dieses Meeting gibt es nicht (mehr)."))?,
+                meetings.meetings.iter().find(|m| &m.id == id).cloned().ok_or_else(|| ApiError::local(messages::desktop_mock_meetings_missing_meeting()))?,
             )),
         })
     }
@@ -234,7 +235,7 @@ impl Mock {
     pub(super) fn edit_meetings(&mut self, edit: MeetingEdit) -> Result<Outcome> {
         let mut outcome = Outcome { notice: Some(edit.done()), ..Outcome::default() };
         let mine = |m: &Meeting| {
-            if m.yours { Ok(()) } else { Err(ApiError::local("Nur wer das Meeting hat, entscheidet darüber.")) }
+            if m.yours { Ok(()) } else { Err(ApiError::local(messages::desktop_mock_meetings_owner_only())) }
         };
         match edit {
             MeetingEdit::Accept { id, proposals, wording } => {
@@ -242,11 +243,11 @@ impl Mock {
                 let meeting = self.meetings.find(&id)?;
                 mine(meeting)?;
                 if proposals.iter().any(|p| !meeting.proposals.iter().any(|q| &q.id == p && q.state == "open")) {
-                    return Err(ApiError::local("Einige dieser Vorschläge sind schon entschieden."));
+                    return Err(ApiError::local(messages::desktop_mock_meetings_some_resolved()));
                 }
                 for own in &wording {
                     if own.title.as_deref() == Some("") {
-                        return Err(ApiError::local("Der Titel ist leer: gib einen Titel ein oder verwirf den Vorschlag."));
+                        return Err(ApiError::local(messages::desktop_mock_meetings_title_required()));
                     }
                 }
                 let mut created = Vec::new();
@@ -288,7 +289,7 @@ impl Mock {
                 mine(meeting)?;
                 // An explicit answer: a button from a card on a meeting that moved on is refused.
                 if meeting.state != "asking" {
-                    return Err(ApiError::local("Zack fragt nicht mehr nach diesem Meeting."));
+                    return Err(ApiError::local(messages::desktop_mock_meetings_not_waiting()));
                 }
                 meeting.state = if read { "processing" } else { "skipped" }.into();
             }
@@ -336,10 +337,10 @@ impl Mock {
             MeetingEdit::Connect { provider, admin, key } => {
                 let google = provider == "google";
                 if google && (admin.as_deref().is_none_or(str::is_empty) || key.is_none()) {
-                    return Err(ApiError::local("Google braucht die Schlüsseldatei und die E-Mail eines Workspace-Admins."));
+                    return Err(ApiError::local(messages::desktop_mock_meetings_google_fields()));
                 }
                 if google && !key.as_ref().is_some_and(|k| k.expose().contains("service_account")) {
-                    return Err(ApiError::local("Das ist keine Schlüsseldatei eines Dienstkontos (JSON mit type service_account)."));
+                    return Err(ApiError::local(messages::desktop_mock_meetings_invalid_service_file()));
                 }
                 if let Some(platform) = self.meetings.status.platforms.iter_mut().find(|p| p.provider == provider) {
                     platform.connected = true;

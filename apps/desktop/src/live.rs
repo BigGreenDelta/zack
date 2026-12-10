@@ -130,6 +130,10 @@ impl Worker {
             let mut snapshot = |api: &mut Http| {
                 let result = api.snapshot();
                 if let Ok(data) = &result {
+                    let language = crate::i18n::server_language(
+                        data.me.language.as_deref(),
+                        data.me.workspace_language.as_deref(),
+                    );
                     if let Some(seen) = &mut seen {
                         for item in &data.inbox {
                             // Records ("Notiert") never notify: nobody waits for them.
@@ -140,7 +144,7 @@ impl Worker {
                                     .as_ref()
                                     .filter(|_| item.kind != crate::api::InboxKind::Request)
                                     .map(|task| task.num);
-                                let text = crate::requests::notification(item);
+                                let text = crate::requests::notification(item, language);
                                 let request = item.request.as_ref().map(|r| r.id.clone());
                                 let _ = notifications.send((item.id.clone(), text, task, request));
                             }
@@ -225,7 +229,7 @@ fn stream_loop(config: &Config, active: &AtomicBool, streaming: &AtomicBool, mut
     while active.load(Ordering::Relaxed) {
         let response = client
             .get(format!("{}/api/v1/stream", config.url))
-            .header("Accept", "text/event-stream")
+            .header("Accept", "text/event-stream") // i18n-ignore: HTTP header
             .bearer_auth(&config.token)
             .send();
         if let Ok(response) = response.and_then(reqwest::blocking::Response::error_for_status) {

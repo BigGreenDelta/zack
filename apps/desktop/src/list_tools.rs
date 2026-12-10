@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use crate::{
     State, Submitted,
     api::{self, Edit, Page, Snapshot, Status, Task},
@@ -23,15 +24,15 @@ pub enum Column {
 impl Column {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Number => "ID",
-            Self::Title => "Titel",
-            Self::Status => "Status",
-            Self::Person => "Wer",
-            Self::Project => "Projekt",
-            Self::Weight => "Gewicht",
-            Self::Priority => "Prio",
-            Self::Due => "Fällig",
-            Self::Updated => "Geändert",
+            Self::Number => messages::desktop_lists_id(),
+            Self::Title => messages::errors_field_timeline_title(),
+            Self::Status => messages::desktop_lists_status(),
+            Self::Person => messages::labels_field_assignee(),
+            Self::Project => messages::labels_field_project(),
+            Self::Weight => messages::labels_field_weight(),
+            Self::Priority => messages::labels_field_priority(),
+            Self::Due => messages::labels_field_due(),
+            Self::Updated => messages::desktop_lists_changed(),
         }
     }
 
@@ -144,7 +145,7 @@ impl State {
         };
         let reason = reason.text.trim();
         if reason.chars().count() < 3 {
-            self.error = Some("Gib einen Grund mit mindestens drei Zeichen ein.".into());
+            self.error = Some(messages::desktop_lists_restore_reason_length().into());
             return;
         }
         self.submit(
