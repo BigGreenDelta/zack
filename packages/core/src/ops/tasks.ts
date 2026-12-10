@@ -89,6 +89,7 @@ import {
   requireStand,
   taskStand,
 } from "./task-stand.ts";
+import { taskSignalTransition } from "./wait.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -1204,10 +1205,9 @@ const get = defineOp({
           >`case when ${s.task.answer} is not null or ${s.task.status} in ('done', 'trash') then (
           select max(${s.agentSignal.cursor}) from ${s.agentSignal}
           where ${s.agentSignal.agentId} = ${ctx.actor.id} and ${s.agentSignal.taskId} = ${s.task.id}
-          and ${s.agentSignal.kind} = 'task' and case when ${s.task.answer} is not null
-            then ${s.agentSignal.message} like 'task.answer ·%'
-            else ${s.task.status} in ('done','trash') and
-              ${s.agentSignal.message} like ('task.status · {"status":"' || ${s.task.status} || '"%')
+          and case when ${s.task.answer} is not null
+            then ${taskSignalTransition("task-answer", true)}
+            else ${taskSignalTransition("task-end", true)}
           end
         ) end`.mapWith((value): number | null =>
             value == null ? null : Number(value),

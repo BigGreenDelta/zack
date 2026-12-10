@@ -17,6 +17,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    readlink: async (...args: Parameters<typeof fs.readlink>) => {
+      if (args[0] === `/proc/${process.ppid}/exe`)
+        throw Object.assign(new Error("Fixture process tree ends here"), {
+          code: "ENOENT",
+        });
+      return fs.readlink(...args);
+    },
     stat: async (...args: Parameters<typeof fs.stat>) =>
       race.simulateBus && args[0] === `/run/user/${process.getuid?.()}/bus`
         ? { uid: process.getuid?.(), isSocket: () => true }
@@ -415,7 +422,7 @@ it.skipIf(process.platform !== "linux")(
     try {
       await new Promise((resolve) => parent.once("spawn", resolve));
       expect(await codexBinary(parent.pid)).toBe(copy);
-      expect(await codexBinary()).toBe("codex");
+      expect(await codexBinary(1)).toBe("codex");
     } finally {
       parent.kill();
     }

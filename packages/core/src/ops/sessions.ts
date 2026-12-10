@@ -44,13 +44,41 @@ const touch = defineOp({
       .regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/)
       .optional(),
     receive: z.enum(["start", "stop", "automatic"]).optional(),
+    lifecycle: z.enum(["new", "resume"]).optional(),
     dispatch: z.uuid().optional(),
     state: z.enum(["busy", "idle", "ended"]),
   }),
-  async handler(ctx, { receive, dispatch, ...input }) {
+  async handler(ctx, { receive, dispatch, lifecycle, ...input }) {
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
       forbidden("An agent connection is required.");
     const lastSeen = ctx.now.toISOString();
+    const identity = and(
+      eq(harnessSession.connectionId, ctx.connectionId),
+      eq(harnessSession.harness, input.harness),
+      eq(harnessSession.session, input.session),
+    );
+    const existing =
+      dispatch &&
+      (await ctx.db.query.harnessSession.findFirst({
+        where: identity,
+        columns: { id: true },
+      }));
+    const expected = existing
+      ? await pendingDispatch(ctx, existing.id, dispatch)
+      : undefined;
+    if (receive === "start" && lifecycle !== "resume" && !expected) {
+      // Keep old wait ownership on its retired row when the native name is reused.
+      await ctx.db
+        .update(harnessSession)
+        .set({
+          state: "retired",
+          session: sql`${harnessSession.id}::text`,
+          thread: null,
+          harness: "retired",
+          generation: sql`${harnessSession.generation} + 1`,
+        })
+        .where(identity);
+    }
     const [row] = await ctx.db
       .insert(harnessSession)
       .values({ ...input, lastSeen, connectionId: ctx.connectionId })
@@ -87,15 +115,8 @@ const touch = defineOp({
     // A daemon can start its hook after the queue process exited. Acknowledge its
     // pending dispatch after the hook writes its response. Until then retries of
     // SessionStart also suppress manual recovery.
-    let automatic = receive === "automatic";
-    let dispatchId: string | null = null;
-    if (receive === "start" || automatic) {
-      const expected = await pendingDispatch(ctx, row.id, dispatch);
-      if (expected) {
-        automatic = true;
-        dispatchId = expected.id;
-      }
-    }
+    const automatic = receive === "automatic" || !!expected;
+    const dispatchId = expected?.id ?? null;
     const batch =
       receive && receive !== "automatic" && !automatic
         ? await receiveSessionSignals.run(ctx, {
@@ -148,7 +169,7 @@ export async function registeredSessions(ctx: OpContext) {
           isNull(agentConnection.expiresAt),
           gt(agentConnection.expiresAt, ctx.now.toISOString()),
         ),
-        sql`${harnessSession.harness} <> 'listener'`,
+        sql`${harnessSession.harness} not in ('listener', 'retired')`,
         gt(harnessSession.lastSeen, cutoff),
       ),
     )
@@ -245,6 +266,7 @@ export async function writingSession(ctx: OpContext) {
     .where(
       and(
         eq(harnessSession.connectionId, ctx.connectionId),
+        inArray(harnessSession.state, ["idle", "busy"]),
         or(
           eq(harnessSession.session, ctx.harnessSession),
           eq(harnessSession.thread, ctx.harnessSession),
@@ -280,10 +302,16 @@ export async function recordSessionSubjects(
         typeof change.after.batchId === "string"
       )
         subjects.add(change.after.batchId);
-      if (change.entity === "task" || change.entity === "request")
+      if (
+        (change.entity === "request" && !change.before) ||
+        (change.entity === "task" &&
+          ((change.after?.askedBy === ctx.actor.id &&
+            JSON.stringify(change.after.options) !==
+              JSON.stringify(change.before?.options)) ||
+            (change.after?.status === "blocked" &&
+              change.before?.status !== "blocked")))
+      )
         subjects.add(change.id);
-      if (typeof change.after?.taskId === "string")
-        subjects.add(change.after.taskId);
     }
   if (taskId)
     await ctx.db

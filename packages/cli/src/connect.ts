@@ -836,6 +836,7 @@ export type ConnectReport = {
   memoryOps: string[];
   bridge: Awaited<ReturnType<typeof checkBridge>>;
   capabilities: string[];
+  wakeDelivery?: Record<string, string>;
   runner: {
     state: "installed" | "current" | "skipped" | "failed";
     detail: string;
@@ -1134,6 +1135,16 @@ export async function finishConnect(
     skills,
     mcp,
     changes,
+    wakeDelivery: {
+      "claude-code":
+        "Open terminal through the idle hook; background conversation resume when unavailable.",
+      codex:
+        "Open terminal through the local daemon; background resume when unavailable.",
+      gemini: "Background resume; reopen the conversation to inspect it.",
+      cursor: "Background resume; reopen the conversation to inspect it.",
+      antigravity: "Background resume when supported by the installed version.",
+      t3: "A new turn in the registered T3 thread.",
+    },
     hooks,
     memory,
     memoryOps,

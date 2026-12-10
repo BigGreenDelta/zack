@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { readFile, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { HookState } from "@zack/core/access";
@@ -260,6 +260,25 @@ export function hookEntries(harness: Harness): HookEntry[] {
         command,
       });
   }
+  if (harness === "claude-code") {
+    const command = process.execPath;
+    const args = [
+      resolve(process.argv[1]),
+      "__zack-idle-claude",
+      "--profile",
+      profile(),
+    ];
+    entries.push({
+      event: "Stop",
+      command,
+      id: "idle wake",
+      group: {
+        hooks: [
+          { type: "command", command, args, asyncRewake: true, timeout: 86400 },
+        ],
+      },
+    });
+  }
   return entries;
 }
 
@@ -355,12 +374,6 @@ export async function codexBinary(
   start?: number,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (
-    start === undefined &&
-    (process.env.VITEST || process.env.ZACK_TEST_HOME) &&
-    process.env.ZACK_REAL_HARNESS_TEST !== "1"
-  )
-    return "codex";
   let pid = start ?? process.ppid;
   for (let depth = 0; depth < 16 && pid > 1; depth++) {
     signal?.throwIfAborted();

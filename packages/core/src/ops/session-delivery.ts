@@ -3,6 +3,7 @@ import {
   and,
   asc,
   count,
+  desc,
   eq,
   exists,
   getTableColumns,
@@ -37,22 +38,31 @@ import { getTask, recordId, taskRef } from "./fields.ts";
 import { activeRecipient, readableSignals } from "./recipients.ts";
 import { closedQuestionUpdate, keyBatchRef } from "./request-access.ts";
 import { registeredSessions } from "./sessions.ts";
+import { taskSignalTransition } from "./wait.ts";
 
 /**
- * Stored receipt              Holder and next action (all writes take the domain lock)
- * pending (no receipt)       session.receive reserves only readable, routed cursors.
- * claimed (reserved)          Receiving installation owns this generation until lease expiry.
- * handed / queueing           Its dispatcher is launching. Input acceptance is unknown.
- * delivered / queued          Harness accepted the turn / queue entry. Never resend.
- * failed_before_input         Caller failed before launch, or dispatcher proved input was unsent.
- *                            Safe to retry automatically after lease. Legacy failed is uncertain.
- * uncertain                   Possible consumption. Only a manual start recovers, with cursor.
- * expired launching           Becomes uncertain. An expired reservation can be acquired by any
- *                            eligible consumer. Reassignment invalidates the entire old batch.
- * released                    Generation/visibility check failed before launch. Route afresh.
- * deferred / closed           Owner/budget deferral waits for manual start. Closed needs no turn.
- * awaitingStart               Dispatch ID returned by session.touch and cleared by the start hook,
- *                            including when SessionStart follows a successful runner receipt.
+ * State                 Event under the write lock                 Next state / expiry
+ * pending               Eligible reader wins                      claimed (one-hour lease)
+ * claimed               Lease expires before handoff              pending, any eligible consumer
+ * claimed               Generation or visibility changed          released, route again
+ * claimed               Owner paused wakes before handoff         deferred, recover on manual start
+ * claimed               Dispatcher fences the same generation     handed / queueing (one-hour lease)
+ * handed / queueing      Lost reply, same unsent dispatch          same fence, one local launch marker
+ * handed / queueing      Lease expires, acceptance unknown         uncertain
+ * handed / queueing      Input provably never reached command     failed_before_input, retry after lease
+ * handed / queueing      Native consumer accepted                 delivered / queued, terminal
+ * claimed (hook)         Response may reach stdout                 uncertain until output callback
+ * uncertain (hook)       Successful stdout callback                delivered, terminal
+ * uncertain              Manual recovery                          claimed, with possiblySeen and cursor
+ * uncertain (runner)     Same journal proves no launch marker      handed / queueing, same dispatch
+ * deferred (interval)    Previous paid wake is one minute old      pending
+ * deferred (owner/cap)   Manual start                             claimed
+ * closed                 Question settled                         terminal, no turn
+ *
+ * Only the owning connection can acknowledge. A headless dispatch expecting a
+ * start hook correlates it by exact ID until acknowledgement or lease expiry.
+ * The runner persists its result before posting it. Retrying that receipt
+ * cannot launch the native command again or create a second audit entry.
  */
 const claimCutoff = (now: Date) => new Date(+now - 3_600_000).toISOString();
 
@@ -61,6 +71,7 @@ export async function pendingDispatch(
   session: string,
   dispatch?: string,
 ) {
+  if (!dispatch) return;
   const [expected] = await ctx.db
     .select({ id: sessionWake.id })
     .from(sessionWake)
@@ -68,11 +79,8 @@ export async function pendingDispatch(
       and(
         eq(sessionWake.sessionId, session),
         eq(sessionWake.awaitingStart, true),
-        or(
-          inArray(sessionWake.status, ["queued", "delivered"]),
-          gt(sessionWake.at, claimCutoff(ctx.now)),
-        ),
-        dispatch ? eq(sessionWake.id, dispatch) : undefined,
+        gt(sessionWake.at, claimCutoff(ctx.now)),
+        eq(sessionWake.id, dispatch),
       ),
     )
     .orderBy(sessionWake.at, sessionWake.id)
@@ -99,7 +107,7 @@ export const receiveSessionSignals = defineOp({
     request: recordId.optional(),
     task: taskRef.optional(),
     cursors: z.array(z.number().int().positive()).max(500).optional(),
-    mode: z.enum(["start", "stop", "runner", "wait"]),
+    mode: z.enum(["start", "stop", "runner", "wait", "bind"]),
   }),
   async handler(
     ctx,
@@ -151,8 +159,16 @@ export const receiveSessionSignals = defineOp({
       .from(agentConnection)
       .where(eq(agentConnection.id, target.connectionId));
     const enabled = ctx.actor.wakeEnabled && connection.wakeEnabled;
-    if (start && (await pendingDispatch(ctx, session)))
+    if (mode === "bind") {
+      if (!task || !registered)
+        validation("A task wait requires its registered session.");
+      const subject = (await getTask(ctx, task)).id;
+      await ctx.db
+        .insert(sessionSubject)
+        .values({ agentId: ctx.actor.id, sessionId: session, subject })
+        .onConflictDoNothing();
       return { id: null, events: [], known: true, enabled };
+    }
     // A lost process cannot prove that a launch consumed no input.
     const expired = await ctx.db
       .update(sessionWake)
@@ -268,11 +284,9 @@ export const receiveSessionSignals = defineOp({
         ? eq(agentSignal.kind, "outcome")
         : focus === "follow-up"
           ? eq(agentSignal.kind, "request_follow_up")
-          : focus === "task-answer"
-            ? sql`${agentSignal.kind}='task' and ${agentSignal.message} like 'task.answer ·%'`
-            : focus === "task-end"
-              ? sql`${agentSignal.kind}='task' and (${agentSignal.message} like '%"status":"done"%' or ${agentSignal.message} like '%"status":"trash"%')`
-              : undefined,
+          : focus === "task-answer" || focus === "task-end"
+            ? taskSignalTransition(focus)
+            : undefined,
       taskId ? eq(agentSignal.taskId, taskId) : undefined,
       cursors ? inArray(agentSignal.cursor, cursors) : undefined,
     );
@@ -302,6 +316,11 @@ export const receiveSessionSignals = defineOp({
           match,
           or(
             isNull(sessionSignal.cursor),
+            and(
+              eq(sessionSignal.status, "deferred"),
+              eq(sessionSignal.reason, "Session wake limit"),
+              lte(sessionSignal.at, new Date(+ctx.now - 60000).toISOString()),
+            ),
             start
               ? inArray(sessionSignal.status, [
                   "deferred",
@@ -376,7 +395,7 @@ export const receiveSessionSignals = defineOp({
         ),
       );
     const [recent] = await ctx.db
-      .select({ id: sessionWake.id })
+      .select({ at: sessionWake.at })
       .from(sessionWake)
       .where(
         and(
@@ -385,6 +404,7 @@ export const receiveSessionSignals = defineOp({
           automaticBudget,
         ),
       )
+      .orderBy(desc(sessionWake.at))
       .limit(1);
     const events = [];
     const batches = new Map<string | null, string>();
@@ -415,9 +435,22 @@ export const receiveSessionSignals = defineOp({
         !signal.connectionId || binding?.connectionId === signal.connectionId
           ? binding
           : undefined;
-      if (target.state === "replacing" || bound?.state === "replacing")
+      if (
+        target.state === "replacing" ||
+        bound?.state === "replacing" ||
+        bound?.state === "retired"
+      )
         continue;
-      const origin = sessions.find((row) => row.id === bound?.sessionId);
+      const origin = bound
+        ? sessions.find((row) => row.id === bound.sessionId)
+        : signal.taskId
+          ? sessions.find(
+              (row) =>
+                row.taskId === signal.taskId &&
+                (!signal.connectionId ||
+                  row.connectionId === signal.connectionId),
+            )
+          : undefined;
       if (listener) {
         if (bound && bound.connectionId !== ctx.connectionId) continue;
       } else {
@@ -430,12 +463,10 @@ export const receiveSessionSignals = defineOp({
                 row.connectionId === signal.connectionId,
             )
           : fallback;
-        // A retired session no longer has a launch target. Its installation
-        // can collect its pinned updates on the next manual opening.
-        const eligible =
-          bound && !origin
-            ? start && bound.connectionId === target.connectionId && target
-            : (origin ?? idle ?? (mode !== "runner" ? target : undefined));
+        // A bound wait belongs to this incarnation even while its terminal is closed.
+        const eligible = bound
+          ? origin
+          : (origin ?? idle ?? (mode !== "runner" ? target : undefined));
         if (!eligible || eligible.id !== session) continue;
       }
       if (mode === "runner" && target.state === "busy") continue;
@@ -451,10 +482,6 @@ export const receiveSessionSignals = defineOp({
                 ? "Session wake limit"
                 : null;
       const status = closed ? "closed" : reason ? "deferred" : "claimed";
-      const message =
-        signal.kind === "blocker"
-          ? "A dependency was completed. Read the blocked task."
-          : signal.message;
       const item = {
         at: signal.at,
         cursor: signal.cursor,
@@ -465,7 +492,6 @@ export const receiveSessionSignals = defineOp({
         request: signal.requestId,
         batch: batchSubject ?? reviewBatch ?? null,
         key: signal.key,
-        message: message.length > 1800 ? `${message.slice(0, 1800)}…` : message,
         possiblySeen: previous === "uncertain" || previous === "failed",
       };
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
@@ -495,7 +521,10 @@ export const receiveSessionSignals = defineOp({
       const receipt = {
         sessionId: session,
         batch: id,
-        at: ctx.now.toISOString(),
+        at:
+          reason === "Session wake limit" && recent
+            ? recent.at
+            : ctx.now.toISOString(),
         status,
         reason,
       };
@@ -537,8 +566,13 @@ export const recordReceipt = defineOp({
     ]),
     reason: z.string().max(4096).optional(),
     expectStart: z.boolean().optional(),
+    resume: z.boolean().optional(),
+    recoverUnsent: z.boolean().optional(),
   }),
-  async handler(ctx, { batch, status: disposition, reason, expectStart }) {
+  async handler(
+    ctx,
+    { batch, status: disposition, reason, expectStart, resume, recoverUnsent },
+  ) {
     const status =
       disposition === "failed" ? "failed_before_input" : disposition;
     if (!ctx.connectionId || ctx.actor.kind !== "agent")
@@ -547,6 +581,16 @@ export const recordReceipt = defineOp({
       .select({ id: harnessSession.id })
       .from(harnessSession)
       .where(eq(harnessSession.connectionId, ctx.connectionId));
+    await ctx.db
+      .update(sessionWake)
+      .set({ awaitingStart: false })
+      .where(
+        and(
+          inArray(sessionWake.sessionId, own),
+          eq(sessionWake.awaitingStart, true),
+          lte(sessionWake.at, claimCutoff(ctx.now)),
+        ),
+      );
     if (status === "started") {
       const [ack] = await ctx.db
         .update(sessionWake)
@@ -561,10 +605,16 @@ export const recordReceipt = defineOp({
         .returning({ id: sessionWake.id });
       return { status, accepted: !!ack };
     }
+    const recoveringLaunch = recoverUnsent
+      ? ["handed", "queueing", "uncertain"]
+      : [];
     const from = {
-      handed: ["claimed"],
-      queueing: ["claimed"],
-      queued: ["queueing", "queued"],
+      handed: ["claimed", ...(recoverUnsent ? recoveringLaunch : ["handed"])],
+      queueing: [
+        "claimed",
+        ...(recoverUnsent ? recoveringLaunch : ["queueing"]),
+      ],
+      queued: ["queueing", "uncertain", "queued"],
       delivered: ["handed", "queueing", "queued", "uncertain"],
       failed_before_input:
         disposition === "failed_before_input"
@@ -577,20 +627,42 @@ export const recordReceipt = defineOp({
         .select({
           generation: sessionWake.generation,
           current: harnessSession.generation,
+          agentEnabled: actor.wakeEnabled,
+          enabled: agentConnection.wakeEnabled,
           mode: sessionWake.mode,
           harness: harnessSession.harness,
           state: harnessSession.state,
         })
         .from(sessionWake)
         .innerJoin(harnessSession, eq(harnessSession.id, sessionWake.sessionId))
+        .innerJoin(
+          agentConnection,
+          eq(agentConnection.id, harnessSession.connectionId),
+        )
+        .innerJoin(actor, eq(actor.id, agentConnection.agentId))
         .where(
           and(
             eq(sessionWake.id, batch),
             eq(harnessSession.connectionId, ctx.connectionId),
-            eq(sessionWake.status, "claimed"),
+            inArray(sessionWake.status, from),
           ),
         );
       if (!reservation) return { status, accepted: false };
+      if (
+        reservation.mode !== "start" &&
+        (!reservation.agentEnabled || !reservation.enabled)
+      ) {
+        const deferred = { status: "deferred", reason: "Waking disabled" };
+        await ctx.db
+          .update(sessionWake)
+          .set(deferred)
+          .where(eq(sessionWake.id, batch));
+        await ctx.db
+          .update(sessionSignal)
+          .set(deferred)
+          .where(eq(sessionSignal.batch, batch));
+        return { status, accepted: false };
+      }
       const rows = await ctx.db
         .select({
           ...getTableColumns(agentSignal),
@@ -601,15 +673,15 @@ export const recordReceipt = defineOp({
         .where(
           and(
             eq(sessionSignal.batch, batch),
-            eq(sessionSignal.status, "claimed"),
+            inArray(sessionSignal.status, from),
             inArray(sessionSignal.sessionId, own),
           ),
         );
       if (
         reservation.generation !== reservation.current ||
         reservation.state === "replacing" ||
-        (expectStart && reservation.harness === "listener") ||
-        ((reservation.mode === "runner" || expectStart) &&
+        ((resume || expectStart) && reservation.harness === "listener") ||
+        ((reservation.mode === "runner" || resume || expectStart) &&
           reservation.state === "busy") ||
         rows.some((row) => row.closed) ||
         (await readableSignals(ctx, rows)).length !== rows.length
@@ -619,14 +691,14 @@ export const recordReceipt = defineOp({
           .update(sessionWake)
           .set({ status: "released" })
           .where(
-            and(eq(sessionWake.id, batch), eq(sessionWake.status, "claimed")),
+            and(eq(sessionWake.id, batch), inArray(sessionWake.status, from)),
           );
         await ctx.db
           .delete(sessionSignal)
           .where(
             and(
               eq(sessionSignal.batch, batch),
-              eq(sessionSignal.status, "claimed"),
+              inArray(sessionSignal.status, from),
               inArray(sessionSignal.sessionId, own),
             ),
           );
@@ -640,7 +712,7 @@ export const recordReceipt = defineOp({
         reason: reason ?? null,
         ...(status === "handed" || status === "queueing"
           ? {
-              awaitingStart: sql`${sessionWake.mode} = 'runner' or ${!!expectStart}`,
+              awaitingStart: !!expectStart,
               at: ctx.now.toISOString(),
             }
           : status === "failed_before_input"
@@ -670,7 +742,16 @@ export const recordReceipt = defineOp({
         ),
       )
       .returning({ mode: sessionWake.mode });
-    if (!logged) return { status, accepted: false };
+    if (!logged) {
+      const prior = await ctx.db.query.sessionWake.findFirst({
+        where: and(
+          eq(sessionWake.id, batch),
+          inArray(sessionWake.sessionId, own),
+          eq(sessionWake.status, status),
+        ),
+      });
+      return { status, accepted: !!prior };
+    }
     await ctx.db
       .update(sessionSignal)
       .set({ status, reason: reason ?? null })

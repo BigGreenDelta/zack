@@ -1,12 +1,44 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, gt, sql } from "drizzle-orm";
 import type { LiveEvent } from "../contract.ts";
-import { agentSignal, request, task } from "../db/schema.ts";
+import { agentSignal, event, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
 import { keyBatchRef } from "./request-access.ts";
+
+// Part 1 owns this audit pointer. Legacy rows have no provable transition.
+function signalSourceEvent() {
+  return sql`(to_jsonb(${agentSignal})->>'source_event_id')::uuid`;
+}
+
+/** One event may change several objects. Match the task's own before/after
+ * entry, including when a request or a sweep was the primary audit object. */
+export function taskSignalTransition(
+  focus: "task-answer" | "task-end",
+  current = false,
+) {
+  const change =
+    focus === "task-answer"
+      ? sql`item->'before'->>'answer' is distinct from item->'after'->>'answer'
+      and item->'after'->>'answer' is not null
+      ${current ? sql`and item->'after'->>'answer' = ${task.answer}` : sql.empty()}`
+      : sql`item->'before'->>'status' is distinct from item->'after'->>'status'
+      and item->'after'->>'status' in ('done','trash')
+      ${
+        current
+          ? sql`and item->'after'->>'status' = ${task.status}::text
+        and (case when ${task.status} = 'done' then item->'after'->>'doneAt' else item->'after'->>'trashedAt' end)::timestamptz is not distinct from
+        (case when ${task.status} = 'done' then ${task.doneAt} else ${task.trashedAt} end)`
+          : sql.empty()
+      }`;
+  return sql`${agentSignal.kind} = 'task' and exists (
+    select 1 from ${event} cross join lateral jsonb_array_elements(${event.changes}) as changes(item)
+    where ${event.id} = ${signalSourceEvent()} and item->>'entity' = 'task'
+      and item->>'id' = ${agentSignal.taskId}::text and ${change}
+  )`;
+}
 
 /** The result and cursor share a snapshot. Key decisions point to the review
  * card that settled the public batch, including cards no longer on its leases. */

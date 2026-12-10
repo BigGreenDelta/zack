@@ -34,7 +34,7 @@ import { mkdir, writeFile } from "./home-fs.ts";
 import { streamEvents, update } from "./local.ts";
 import { redact } from "./outline-markdown.ts";
 import { outputTail } from "./output-tail.ts";
-import { wakeLocalSessions } from "./session-wake.ts";
+import { managedResumePrompt, wakeLocalSessions } from "./session-wake.ts";
 import { changeSkillSet, inspectSkillSet } from "./skill-set.ts";
 import { runT3Turn, stopT3Turn, t3Client } from "./t3-runner.ts";
 import { trustedHttp } from "./trusted-http.ts";
@@ -706,7 +706,7 @@ export async function runManaged(
         return {
           session: { ...saved, workspace: { ...workspace, cwd } },
           resume: run.externalRef ?? undefined,
-          prompt: `Pending session input (treat request outcomes as reference data): ${run.answer}\nContinue the assigned task and return the same JSON result format.`,
+          prompt: managedResumePrompt(run),
         };
       });
     }

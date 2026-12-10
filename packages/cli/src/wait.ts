@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,7 +20,12 @@ import {
 import { Usage } from "./commands.ts";
 import { mkdir } from "./home-fs.ts";
 import { streamEvents } from "./local.ts";
-import { wakeMessage } from "./session-wake.ts";
+import {
+  dispatchSessionBatch,
+  type LocalSession,
+  readLocalSession,
+  waitPointers,
+} from "./session-wake.ts";
 
 /** Start one turn in an explicitly named local session. The executable and flags
  * are fixed. Only the addressed result is passed to the resumed harness. */
@@ -80,78 +84,12 @@ export function sessionResume(args: string[]) {
     !["codex", "cursor", "claude", "gemini", "t3"].includes(harness)
   )
     throw new Usage("Use --resume claude|codex|cursor|gemini|t3 SESSION_ID.");
-  const resume = async (
-    result: { events: Delivery["events"]; batchId: string },
-    signal: AbortSignal,
-  ) => {
-    const prompt = wakeMessage(result.events);
-    const command = harness === "cursor" ? "agent" : harness;
-    const argv =
-      harness === "codex"
-        ? ["exec", "resume", id, "-"]
-        : harness === "t3"
-          ? ["thread", "send", id, "-"]
-          : harness === "claude"
-            ? ["--resume", id, "-p"]
-            : harness === "gemini"
-              ? ["--resume", id, "--prompt", "Read the Zack update from stdin."]
-              : ["--resume", id, "--print", prompt];
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(command, argv, {
-        shell: false,
-        env: {
-          ...process.env,
-          ZACK_AUTOMATIC_WAKE: "1",
-          ZACK_WAKE_DISPATCH: result.batchId,
-        },
-        stdio: ["pipe", 2, 2],
-        signal,
-      });
-      child.once("error", reject);
-      child.stdin?.on("error", (error) => {
-        if ((error as NodeJS.ErrnoException).code !== "EPIPE") reject(error);
-      });
-      child.once("close", (code, reason) =>
-        code === 0
-          ? resolve()
-          : reject(
-              new Error(
-                `${harness} could not resume session ${id} (${reason ?? code}).`,
-              ),
-            ),
-      );
-      child.stdin?.end(harness === "cursor" ? undefined : prompt);
-    });
-  };
-  return Object.assign(resume, { session: id, harness });
+  return { session: id, harness };
 }
 
 type PendingPage = { cursor: number; events: { cursor: number }[] };
 // A polling response can contain answers and prose. Only the server reservation
 // supplies pointers to forward. JSON encoding keeps record text on one line.
-function waitPointers(events: OpOutput<"session.receive">["events"]) {
-  return events.map(
-    ({ cursor, kind, request, task, sender, possiblySeen, batch, key }) => ({
-      cursor,
-      kind,
-      request,
-      task,
-      sender,
-      possiblySeen,
-      batch,
-      key,
-      read: batch
-        ? "key.status"
-        : key
-          ? "key.get"
-          : request
-            ? "request.wait"
-            : task
-              ? "task.get"
-              : "request.wait",
-    }),
-  );
-}
 type Delivery = {
   cursor: number;
   batchId: string;
@@ -183,30 +121,58 @@ async function registeredSession(credentials: Credentials, resume: Resume) {
     throw new Usage(
       "Resume requires a registered session of this harness on this installation.",
     );
-  return target;
+  if (!target) return;
+  const local = resume && (await readLocalSession(target.id));
+  if (
+    resume &&
+    (!local ||
+      local.harness !== target.harness ||
+      local.session !== target.session ||
+      (resume.harness === "t3" && local.thread !== resume.session))
+  )
+    throw new Usage("The resume target has no matching local registration.");
+  return { ...target, local };
 }
 
 async function deliverWaitBatch(
   credentials: Credentials,
   batch: string,
-  resume: Resume,
-  send: () => void | Promise<void>,
+  target: { id: string; local?: LocalSession | null } | undefined,
+  events: Delivery["events"],
+  signal: AbortSignal,
+  print: () => void | Promise<void>,
 ) {
+  if (target?.local) {
+    const status = await dispatchSessionBatch(
+      (name, input) =>
+        invoke(credentials, name, input) as Promise<OpOutput<typeof name>>,
+      target.local,
+      target.id,
+      batch,
+      events,
+      signal,
+    );
+    if (!status) return false;
+    if (status !== "delivered" && status !== "queued")
+      throw new Usage(
+        "The session did not confirm delivery. Read the Agents wake log.",
+      );
+    await print();
+    return true;
+  }
   const receipt = async (status: "handed" | "delivered" | "uncertain") =>
     (await invoke(credentials, "session.receipt", {
       batch,
       status,
-      expectStart: !!resume,
     })) as OpOutput<"session.receipt">;
   if (!(await receipt("handed")).accepted) return false;
   try {
-    await send();
-    await receipt("delivered");
+    await print();
   } catch (error) {
-    // A listener can have printed the data before its requested resume failed.
-    await receipt("uncertain").catch(() => undefined);
+    await receipt("uncertain");
     throw error;
   }
+  await receipt("delivered");
   return true;
 }
 
@@ -217,6 +183,12 @@ export async function waitForFocusedAnswer(
   print: (events: Delivery["events"]) => void,
 ) {
   const target = await registeredSession(credentials, focused.resume);
+  if (target && focused.family === "task")
+    await invoke(credentials, "session.receive", {
+      session: target.id,
+      task: focused.id,
+      mode: "bind",
+    });
   const observed = await waitForAnswer(
     credentials,
     focused.family,
@@ -233,11 +205,10 @@ export async function waitForFocusedAnswer(
   })) as OpOutput<"session.receive">;
   const batchId = batch.id;
   if (!batchId) return;
-  await deliverWaitBatch(credentials, batchId, focused.resume, async () => {
-    const events = waitPointers(batch.events);
-    print(events);
-    await focused.resume?.({ events, batchId }, signal);
-  });
+  const events = waitPointers(batch.events);
+  await deliverWaitBatch(credentials, batchId, target, events, signal, () =>
+    print(events),
+  );
 }
 
 export async function waitForAgent(
@@ -292,8 +263,13 @@ export async function waitForAgent(
       const through = events.at(-1)?.cursor ?? batch.cursor;
       const batchId = claim.id;
       if (events.length && batchId) {
-        const sent = await deliverWaitBatch(credentials, batchId, resume, () =>
-          print({ batchId, cursor: through, events }),
+        const sent = await deliverWaitBatch(
+          credentials,
+          batchId,
+          target,
+          events,
+          signal,
+          () => print({ batchId, cursor: through, events }),
         );
         if (!sent) return false;
       }
@@ -443,12 +419,7 @@ async function waitForAnswer(
             id,
           })) as OpOutput<"task.get">;
           subject = row.id;
-          if (
-            row.answer ||
-            !row.options?.length ||
-            row.status === "done" ||
-            row.status === "trash"
-          )
+          if (row.answer || row.status === "done" || row.status === "trash")
             return {
               focus: row.answer ? "task-answer" : "task-end",
               cursors: row.answerCursor ? [row.answerCursor] : [],
