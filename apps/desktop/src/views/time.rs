@@ -559,11 +559,6 @@ fn project_time_on(state: &State, project: &Project) -> El {
     .key("project-time-card")
 }
 
-/// Submitted weeks waiting in the Inbox: cards, so they count like the web pile.
-pub fn inbox_time_weeks(state: &State) -> usize {
-    if state.time_on() { state.time_inbox_weeks().len() } else { 0 }
-}
-
 /// How time reaches the Inbox (web `inbox/cards/time.card.tsx`): a submitted
 /// week is a card that waits for a decision; a returned week, a runaway timer,
 /// a start reminder and a budget warning are Notiert rows that are never counted.

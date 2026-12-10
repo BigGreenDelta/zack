@@ -7,7 +7,7 @@ import { configuredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
 import type { OpContext, RunContext } from "./define.ts";
-import { taskIsRecord } from "./records.ts";
+import { ownAgentDraftFor, taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
 
 export const taskRef = z
@@ -286,7 +286,11 @@ export async function notify(
     kind !== "expiry" &&
     kind !== "answer" &&
     // A record is listed for its person but never pushed: nobody waits.
-    !(kind === "draft" && (await taskIsRecord(ctx.db, task)))
+    !(
+      kind === "draft" &&
+      ((await taskIsRecord(ctx.db, task)) ||
+        (await ownAgentDraftFor(ctx.db, task, actorId)))
+    )
   ) {
     ctx.afterCommit.push((db) =>
       sendPush(db, push, actorId, (language) => ({

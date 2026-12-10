@@ -328,7 +328,8 @@ function Sub({ card }: { card: Card }) {
         <span
           key={piece}
           className={cx(
-            "shrink-0",
+            // A long piece (a linked task's title) gives way, never the time or a ref.
+            piece.length > 24 ? "min-w-0 truncate" : "shrink-0",
             index === (card.meta?.length ?? 0) - 1 &&
               /^[A-Z]+-\d+$/.test(piece) &&
               "font-mono text-[12.5px]",

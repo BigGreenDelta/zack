@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import { waitingCards } from "@zack/core/inbox-cards";
+import { waitingCount } from "@zack/core/inbox-cards";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { isRecord } from "./classify";
@@ -69,13 +69,18 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
   // Pile or Notiert is the server's role for the card (inbox-cards.ts); a
   // card type does not choose. Only a card without rows (a request opened
   // from a link) keeps its own.
+  // The card a link opened (env.focus) is on the pile whatever its role, so
+  // an expired or settled request still opens on top and says what happened.
   return cards.map((card) => ({
     ...card,
-    group: card.items.length
-      ? card.items.every(isRecord)
-        ? "noted"
-        : "pile"
-      : (card.group ?? "pile"),
+    group:
+      env.focus && card.key === `request:${env.focus}`
+        ? "pile"
+        : card.items.length
+          ? card.items.every(isRecord)
+            ? "noted"
+            : "pile"
+          : (card.group ?? "pile"),
   }));
 }
 
@@ -85,5 +90,5 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
  * count them.
  */
 export function usePileCount(items: InboxItem[]) {
-  return waitingCards(items).length;
+  return waitingCount(items);
 }

@@ -13,6 +13,7 @@ import {
   workspaceLanguage,
 } from "@zack/core";
 import { type AgentModel, classifyRequestReply } from "@zack/core/agent";
+import { takenOver } from "@zack/core/inbox-cards";
 import { t } from "@zack/i18n";
 import { and, eq, like, type SQLWrapper, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -190,12 +191,7 @@ function requestReplyState(
   if (
     row.handoff &&
     row.targetId &&
-    !(
-      row.targetId === actor.id &&
-      row.reviewerId === actor.id &&
-      row.decision === "once" &&
-      row.handoff.recoveredRunId
-    )
+    !(row.targetId === actor.id && takenOver(row))
   )
     return { receipt: "slackThread.buttons" };
   if (row.prompt && !row.prompt.interactive)

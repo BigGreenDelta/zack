@@ -40,7 +40,7 @@ import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { meetingRecord, publicSnapshot } from "../events.ts";
-import { waitingCards } from "../inbox-cards.ts";
+import { waitingCards, waitingCount } from "../inbox-cards.ts";
 import {
   languageOfActor,
   resolvedActorLanguage,
@@ -246,9 +246,10 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
         ] = await Promise.all([
           listTasks({ ...ctx, db }, { mine: true, limit: 21 }),
           // The same cards the person's pile shows; records never count.
-          listInbox({ ...ctx, db }, { includeAllKinds: true }).then(
-            waitingCards,
-          ),
+          listInbox({ ...ctx, db }, { includeAllKinds: true }).then((rows) => ({
+            cards: waitingCards(rows),
+            count: waitingCount(rows),
+          })),
           db
             .select({
               slug: s.project.slug,
@@ -402,11 +403,17 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
               }),
             ),
           ...(tasks.length > 20 ? { moreTasks: true } : {}),
-          inbox: inbox.reduce<Record<string, number>>((counts, card) => {
-            const { kind } = card.rows[0];
-            counts[kind] = (counts[kind] ?? 0) + 1;
-            return counts;
-          }, {}),
+          inbox: inbox.cards.reduce<Record<string, number>>(
+            (counts, card) => {
+              const { kind } = card.rows[0];
+              counts[kind] = (counts[kind] ?? 0) + 1;
+              return counts;
+            },
+            // Waiting cards past the listing's limit, of any kind.
+            inbox.count > inbox.cards.length
+              ? { more: inbox.count - inbox.cards.length }
+              : {},
+          ),
           projects,
           ...(brief ? { brief } : {}),
           ...(areas.ideas
@@ -446,7 +453,7 @@ const prime = (getManifest: () => readonly ManifestEntry[]) =>
                       areas,
                       getManifest,
                       tasks,
-                      waiting: inbox.length,
+                      waiting: inbox.count,
                       answers: requests.length,
                       handoffs: handoffs.length,
                       projects,
@@ -1581,13 +1588,39 @@ const revert = defineOp({
       await ctx.audit.reverse(change, ctx.actor.kind);
     // A page's links come from its text and its accepted Verlauf entries.
     const linkedDocs = new Set<string>();
+    const unarchivedDocs = new Set<string>();
     for (const { entity, id, before, after } of event.changes) {
-      if (entity === "doc") linkedDocs.add(id);
+      if (entity === "doc") {
+        linkedDocs.add(id);
+        if (!before?.archivedAt && after?.archivedAt) unarchivedDocs.add(id);
+      }
       const entryDoc = (before ?? after)?.docId;
       if (entity === "doc_entry" && typeof entryDoc === "string")
         linkedDocs.add(entryDoc);
     }
     for (const docId of linkedDocs) await syncDocLinks(ctx, docId);
+    if (unarchivedDocs.size) {
+      // If reverting a merge restored an archived page, point [[slug]] links
+      // that were repointed during the merge back to the restored page.
+      const restored = await ctx.db
+        .select({ id: s.doc.id, slug: s.doc.slug, aliases: s.doc.aliases })
+        .from(s.doc)
+        .where(
+          and(inArray(s.doc.id, [...unarchivedDocs]), isNull(s.doc.archivedAt)),
+        );
+      for (const page of restored) {
+        const targets = [page.slug, ...page.aliases];
+        await ctx.db
+          .update(s.docLink)
+          .set({ targetDocId: page.id })
+          .where(
+            and(
+              eq(s.docLink.targetKind, "doc"),
+              inArray(s.docLink.rawTarget, targets),
+            ),
+          );
+      }
+    }
     for (const { entity, id, before, after } of event.changes) {
       if (!before) continue;
       if (

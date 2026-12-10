@@ -4,11 +4,13 @@ import type { AiJob } from "./jobs.ts";
 import { aiProvider } from "./provider.ts";
 import { runJob } from "./run.ts";
 
-// The server-side model jobs of memory upkeep. A Stand refresh and a merge
-// only ever produce a suggestion for a human; a fact check corrects a page
-// from the source it quotes, recorded with one step to take it back. The
-// caller writes after the call, outside the workspace write lock. Model
-// choice and budget belong to the shared AI core.
+// The server-side model jobs of memory upkeep. A Stand refresh produces a
+// suggestion for a human; a duplicate merge without contradiction or content
+// loss is applied directly and noted with one step to take it back, asking the
+// person only where the pages contradict each other or cannot merge cleanly; a
+// fact check proposes sourced corrections for the person. The caller writes
+// after the call, outside the workspace write lock. Model choice and budget
+// belong to the shared AI core.
 
 type Page = {
   slug: string;

@@ -84,18 +84,36 @@ describe("blockers and records", () => {
     const role = (num: number) => items.find((item) => item.task === num)?.role;
     expect(role(own.num)).toBe("record");
     expect(role(sibling.num)).toBe("record");
-    expect(role(forPerson.num)).toBe("blocker");
-    expect(role(forBoard.num)).toBe("blocker");
+    // A draft the owner's own agent proposes to the owner or the board is
+    // noted for the owner: it waits for nobody (inbox-cards.ts ownAgentDraft)...
+    expect(role(forPerson.num)).toBe("record");
+    expect(role(forBoard.num)).toBe("record");
+    // ...unless the owner set autonomy to approve every task first: then
+    // every draft of their agents waits, the agent's own notes too.
+    const preset = owner.autonomyPreset;
+    await database.db
+      .update(schema.actor)
+      .set({ autonomyPreset: "approval" })
+      .where(eq(schema.actor.id, owner.id));
+    const strict = await inbox();
+    const strictRole = (num: number) =>
+      strict.find((item) => item.task === num)?.role;
+    expect(strictRole(own.num)).toBe("blocker");
+    expect(strictRole(forPerson.num)).toBe("blocker");
+    expect(strictRole(forBoard.num)).toBe("blocker");
+    await database.db
+      .update(schema.actor)
+      .set({ autonomyPreset: preset })
+      .where(eq(schema.actor.id, owner.id));
     // Another person's agent: that person decides, in their own pile.
     expect(
       (await inbox(colleague)).find((item) => item.task === forStranger.num)
         ?.role,
     ).toBe("blocker");
 
-    // Records never count as waiting. The two blocking drafts came from one
-    // agent in one go, so they are one card (inbox-cards.ts).
+    // Records never count as waiting.
     const { inbox: counts } = await callOp(context(), "prime", {});
-    expect(counts.draft).toBe(1);
+    expect(counts.draft ?? 0).toBe(0);
     const cards = await callOp(context(), "task.list", { status: "draft" });
     expect(cards.find((card) => card.num === own.num)?.record).toBe(true);
     expect(cards.find((card) => card.num === forPerson.num)?.record).toBe(
@@ -172,7 +190,7 @@ describe("blockers and records", () => {
   });
 
   it("lists blockers from people before those from agents", async () => {
-    const fromAgent = await callOp(context(helper), "task.create", {
+    const fromAgent = await callOp(context(stranger), "task.create", {
       title: "Pick a date for the review",
       assignee: owner.handle,
     });
@@ -305,6 +323,88 @@ describe("one decision for blocker or record", () => {
       confirmed: true,
     });
     expect(forBoard.status).toBe("draft");
+
+    // A stricter person ("approval") gets waiting drafts even for confirmed
+    // own-circle tasks (including self and sibling agents), bundled as a burst,
+    // with a stable code, and the agent cannot close them itself (S5).
+    const strictBot = await agent("strict-bot", owner);
+    // First prove default preset ("safe") keeps main behavior: confirmed own-circle opens, unconfirmed is a record.
+    const safeConfirmed = await callOp(context(strictBot), "task.create", {
+      title: "Safe preset confirmed task for self",
+      assignee: strictBot.handle,
+      confirmed: true,
+    });
+    expect(safeConfirmed.status).toBe("todo");
+    const safeOwn = await callOp(context(strictBot), "task.create", {
+      title: "Safe preset own note",
+      assignee: strictBot.handle,
+    });
+    expect(safeOwn.status).toBe("draft");
+    expect(
+      (await inbox()).find((item) => item.task === safeOwn.num)?.role,
+    ).toBe("record");
+    await callOp(context(strictBot), "task.status", {
+      id: safeOwn.num,
+      status: "done",
+      note: "Closed under safe preset.",
+    });
+
+    await callOp(context(owner), "agent.autonomy", { preset: "approval" });
+    try {
+      const strictOwner = await callOp(context(strictBot), "task.create", {
+        title: "Book the train ticket as asked",
+        assignee: owner.handle,
+        confirmed: true,
+      });
+      const strictSelf = await callOp(context(strictBot), "task.create", {
+        title: "Prepare invoice export for myself",
+        assignee: strictBot.handle,
+        confirmed: true,
+      });
+      const strictSibling = await callOp(context(strictBot), "task.create", {
+        title: "Run nightly check on builder",
+        assignee: builder.handle,
+        confirmed: true,
+      });
+      for (const created of [strictOwner, strictSelf, strictSibling]) {
+        expect(created).toMatchObject({
+          status: "draft",
+          expiresAt: null,
+          code: "approval_required",
+          hint: expect.stringContaining("autonomy setting requires approval"),
+        });
+      }
+      const ownerInbox = await inbox();
+      const rows = [strictOwner, strictSelf, strictSibling].map((t) =>
+        ownerInbox.find((item) => item.task === t.num),
+      );
+      for (const row of rows) {
+        expect(row).toMatchObject({ kind: "draft", role: "blocker" });
+        expect(row?.card.startsWith("burst:")).toBe(true);
+      }
+      // All three from the same burst share one waiting card.
+      expect(new Set(rows.map((r) => r?.card)).size).toBe(1);
+      // The agent cannot close or discard its own approval-gated draft.
+      await expect(
+        callOp(context(strictBot), "task.status", {
+          id: strictSelf.num,
+          status: "done",
+          note: "Tried to self-close.",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        callOp(context(strictBot), "task.status", {
+          id: strictSibling.num,
+          status: "trash",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      // Owner approves and the task opens.
+      await expect(
+        callOp(context(owner), "task.approve", { id: strictSelf.num }),
+      ).resolves.toMatchObject({ status: "todo", assigneeId: strictBot.id });
+    } finally {
+      await callOp(context(owner), "agent.autonomy", { preset: "safe" });
+    }
   });
 
   it("classifies a confirmed task asked for as a draft by the draft it becomes", async () => {

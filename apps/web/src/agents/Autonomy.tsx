@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
+import { useT } from "../i18n";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 
@@ -16,7 +17,9 @@ export function AutonomyLabel({ preset }: { preset: Preset }) {
 
 export function Autonomy() {
   const me = useMe();
+  const t = useT();
   const client = useQueryClient();
+  const current = me.autonomyPreset ?? "safe";
   const save = useMutation({
     mutationFn: (preset: Preset) => op("agent.autonomy", { preset }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["op"] }),
@@ -29,7 +32,7 @@ export function Autonomy() {
         </span>
         <select
           className="well min-h-10 w-full rounded-xl px-2 text-base"
-          value={me.autonomyPreset ?? "safe"}
+          value={current}
           disabled={save.isPending}
           onChange={(event) => {
             const preset = event.target.value;
@@ -42,6 +45,11 @@ export function Autonomy() {
           <option value="approval">{autonomyLabels.approval}</option>
         </select>
       </label>
+      {current === "approval" && (
+        <p className="text-meta text-text-2">
+          {t("memoryUpkeep.approvalNote")}
+        </p>
+      )}
       {save.isError && (
         <p role="alert">Die Regel konnte nicht gespeichert werden.</p>
       )}

@@ -3,6 +3,7 @@ import type { Card } from "./contract";
 import {
   compareCards,
   pile,
+  rearrange,
   reconcile,
   type Session,
   waitingBehind,
@@ -64,6 +65,21 @@ it("lets new cards join the end and drops removed ones", () => {
     "a",
     "c",
   ]);
+});
+
+it("never puts an agent's drafts between what agents are blocked on", () => {
+  const draft = {
+    ...card("burst", "2026-12-08T06:00:00Z", "2026-12-08", "agent"),
+    draft: true,
+  } as Card;
+  expect(
+    keys([
+      draft,
+      card("takeover", "2026-12-08T09:00:00Z", "2026-12-10T09:00:00Z", "agent"),
+      card("key", "2026-12-08T09:05:00Z", "2026-12-10T09:05:00Z", "agent"),
+      card("person", "2026-12-08T10:00:00Z"),
+    ]),
+  ).toEqual(["person", "takeover", "key", "burst"]);
 });
 
 const waiting = (key: string, at: string, due: string) =>
@@ -156,4 +172,28 @@ it("names a late waiting arrival behind a card it sorts before, and only that", 
   expect(waitingBehind(now.queue, now.late, new Set(["urgent"]))).toBe(
     undefined,
   );
+});
+
+it("keeps a card whose write is in flight in its place, not late when it comes back", () => {
+  const a = card("a", "2026-12-08T06:00:00Z");
+  const b = card("b", "2026-12-08T07:00:00Z");
+  const c = card("c", "2026-12-08T08:00:00Z");
+  const first = pile(null, [a, b, c]);
+  const start = first.next as Session;
+  // B is decided: its rows are hidden while the write runs.
+  const hidden = pile(start, [a, c], undefined, new Set(["b"]));
+  expect(hidden.queue.map((x) => x.key)).toEqual(["a", "c"]);
+  const during = hidden.next ?? start;
+  expect(during.keys).toEqual(["a", "b", "c"]);
+  // The write fails: B is back where it was, and not a late arrival.
+  const back = pile(during, [a, b, c]);
+  expect(back.queue.map((x) => x.key)).toEqual(["a", "b", "c"]);
+  expect((back.next ?? during).late).toEqual([]);
+  // A's write in flight, then B decided (B on top if it comes back): the
+  // held A keeps its slot instead of going behind C.
+  const both = rearrange(start.keys, ["b", "c"], new Set(["a"]));
+  expect(both).toEqual(["a", "b", "c"]);
+  // B went through, A failed: A is back first, as before.
+  const failed = pile({ keys: both, late: [] }, [a, c]);
+  expect(failed.queue.map((x) => x.key)).toEqual(["a", "c"]);
 });
