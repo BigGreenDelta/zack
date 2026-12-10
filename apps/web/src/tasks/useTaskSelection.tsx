@@ -22,6 +22,10 @@ import { TaskRowMenu } from "./TaskRowMenu";
 
 type Field = "plan" | "assignee" | "side" | "project";
 
+type SelectionCommand = Exclude<MenuEntry, "separator"> & {
+  alias?: "task.drop";
+};
+
 export function useTaskSelection(
   rows: TaskCard[],
   cursor: number | null,
@@ -154,7 +158,7 @@ export function useTaskSelection(
   const field = (field: Field) => setPicker({ field, tasks: selected });
   const product = (task: TaskCard) =>
     task.project && projects.bySlug.get(task.project)?.tier === "produkt";
-  const entries: Exclude<MenuEntry, "separator">[] = recovery
+  const entries: SelectionCommand[] = recovery
     ? [
         {
           label: t("webViews.restore"),
@@ -214,12 +218,17 @@ export function useTaskSelection(
         {
           label: t("webTasks.toTrash"),
           shortcut: "list.deleteSelection",
+          alias: selected.every((task) => task.status === "backlog")
+            ? "task.drop"
+            : undefined,
           onSelect: () => status("trash"),
         },
       ];
   const menuEntries = entries.filter((entry) => !entry.disabled);
   const bind = (id: Exclude<MenuEntry, "separator">["shortcut"]) => {
-    const entry = entries.find((entry) => entry.shortcut === id);
+    const entry = entries.find(
+      (entry) => entry.shortcut === id || entry.alias === id,
+    );
     return () => {
       if (entry && !entry.disabled) entry.onSelect();
     };
@@ -235,10 +244,7 @@ export function useTaskSelection(
   useShortcut(...command("task.plan"));
   useShortcut(...command("task.assign"));
   useShortcut(...command("task.project"));
-  useShortcut("task.drop", bind("list.deleteSelection"), {
-    enabled:
-      batchKeys.enabled && selected.every((task) => task.status === "backlog"),
-  });
+  useShortcut(...command("task.drop"));
   useShortcut(
     "list.deleteSelection",
     () => {

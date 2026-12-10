@@ -13,6 +13,7 @@ pub(super) struct Item {
     id: Option<String>,
     title: String,
     shortcut: Option<String>,
+    alias: Option<&'static str>,
     danger: bool,
     disabled: bool,
     run: Run,
@@ -24,6 +25,7 @@ impl Item {
             id: None,
             title: title.into(),
             shortcut: None,
+            alias: None,
             danger: false,
             disabled: false,
             run: Rc::new(run),
@@ -448,6 +450,8 @@ fn selected_actions(num: u32) -> Actions {
                 }).identified(id).shortcut(id)
             }).collect();
         }
+        let selected: Vec<_> = state.selection_rows().into_iter()
+            .filter(|t| state.lists.selection.ids.contains(&t.num)).collect();
         let mut items = Vec::new();
         for (id, next, label) in [
             ("task.done", Status::Done, messages::labels_status_done()),
@@ -465,14 +469,14 @@ fn selected_actions(num: u32) -> Actions {
             ),
         ] {
             let task = task.clone();
-            items.push(
-                Item::new(label, move |s, tx| {
-                    let edit = s.selection_edit(&s.selected_targets(num), Edit::Status(task.clone(), next, None));
-                    s.submit(edit, Submitted::None, tx)
-                })
-                .identified(id)
-                .shortcut(id),
-            );
+            let mut item = Item::new(label, move |s, tx| {
+                let edit = s.selection_edit(&s.selected_targets(num), Edit::Status(task.clone(), next, None));
+                s.submit(edit, Submitted::None, tx)
+            }).identified(id).shortcut(id);
+            if next == Status::Trash && !selected.is_empty() && selected.iter().all(|t| t.status == Status::Backlog) {
+                item.alias = Some("task.drop");
+            }
+            items.push(item);
         }
         for (id, pick, label) in [
             (
@@ -496,12 +500,10 @@ fn selected_actions(num: u32) -> Actions {
                 messages::capture_choose_side(),
             ),
         ] {
-            let mut selected = state.selection_rows().into_iter()
-                .filter(|t| state.lists.selection.ids.contains(&t.num));
-            if id == "task.plan" && !selected.any(crate::plan::plannable) {
+            if id == "task.plan" && !selected.iter().copied().any(crate::plan::plannable) {
                 continue;
             }
-            if id == "side" && !selected.any(|t| state.model.data.as_ref()
+            if id == "side" && !selected.iter().any(|t| state.model.data.as_ref()
                 .and_then(|d| d.project(t)).is_some_and(|p| p.tier.as_deref() == Some("produkt"))) {
                 continue;
             }
@@ -528,7 +530,8 @@ pub(crate) fn selection_shortcut(state: &mut State, cursor: u32, event: &KeyEven
     let actions = selected_actions(num);
     for item in (actions.build)(state) {
         let id = item.key();
-        let triggered = id != "side" && crate::keys::hit(state, event, tx, id);
+        let triggered = (id != "side" && crate::keys::hit(state, event, tx, id))
+            || item.alias.is_some_and(|alias| crate::keys::hit(state, event, tx, alias));
         if triggered {
             (item.run)(state, tx);
             return true;
