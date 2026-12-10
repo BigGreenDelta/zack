@@ -23,7 +23,7 @@ import { translateError } from "../lib/errors";
 import { playSound } from "../settings/sound";
 import { useAreaOn } from "../shell/areas";
 import { useMe, useProjects } from "../shell/data";
-import { useFileTaker } from "../shell/file-places";
+import { readDropped, useFileTaker } from "../shell/file-places";
 import { useShell } from "../shell/shell-state";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -67,7 +67,9 @@ async function readTranscript(
   t: Translate,
 ): Promise<Picked | string> {
   if (!isTranscriptFile(file.name)) return t("webSources.nurTxtMdVtt");
-  const text = plainTranscript(file.name, await file.text());
+  const read = await readDropped(file);
+  if (read === null) return t("fileDrop.unreadable");
+  const text = plainTranscript(file.name, read);
   if (!text.trim()) return t("webSources.dieDateiIstLeer");
   if (text.length > maxTranscriptLength) return t("webSources.dieDateiIstZu");
   return {

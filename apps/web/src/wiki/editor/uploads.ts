@@ -4,6 +4,7 @@ import { errorText } from "../../lib/api";
 import { uploadFile } from "../../lib/upload";
 import { playSound } from "../../settings/sound";
 import { toast } from "../../ui/Toast";
+import { blockBoundary } from "./blocks";
 
 /** Images the browser shows from an `octet-stream` download (no SVG). */
 const showable = /^image\/(png|jpe?g|gif|webp|avif)$/;
@@ -20,7 +21,9 @@ export async function insertFiles(
   onBusy: (delta: number) => void,
   dropped = false,
 ) {
-  // Edits made while uploading move the spot; each file lands after the last.
+  // Edits made while uploading move the spot: it follows every change and
+  // is checked again before each insert, so typing in front of it during an
+  // upload never splits a word. Each file lands after the one before.
   let at = pos;
   const follow = ({ transaction }: { transaction: Transaction }) => {
     if (at !== undefined) at = transaction.mapping.map(at, 1);
@@ -28,25 +31,30 @@ export async function insertFiles(
   editor.on("transaction", follow);
   let failed = false;
   try {
-    for (const file of files)
-      if (!(await insertFile(editor, file, at, onBusy))) failed = true;
+    for (const file of files) {
+      const content = await upload(file, onBusy);
+      if (!content) failed = true;
+      if (!content || editor.isDestroyed) continue;
+      const chain = editor.chain();
+      if (at === undefined) chain.focus().insertContent(content).run();
+      else {
+        at = blockBoundary(editor.state.doc, at);
+        chain.insertContentAt(at, content).run();
+      }
+    }
   } finally {
     editor.off("transaction", follow);
   }
   if (dropped) playSound(failed ? "error" : "drop");
 }
 
-async function insertFile(
-  editor: Editor,
-  file: File,
-  pos: number | undefined,
-  onBusy: (delta: number) => void,
-) {
+/** The uploaded file as editor content, or null after a toast. */
+async function upload(file: File, onBusy: (delta: number) => void) {
   onBusy(1);
   try {
     const uploaded = await uploadFile(file);
     const src = `/api/v1/files/${uploaded.id}`;
-    const content = showable.test(file.type)
+    return showable.test(file.type)
       ? { type: "image", attrs: { src, alt: file.name } }
       : {
           type: "paragraph",
@@ -58,13 +66,9 @@ async function insertFile(
             },
           ],
         };
-    const chain = editor.chain();
-    if (pos === undefined) chain.focus().insertContent(content).run();
-    else chain.insertContentAt(pos, content).run();
-    return true;
   } catch (error) {
     toast.error(errorText(error));
-    return false;
+    return null;
   } finally {
     onBusy(-1);
   }

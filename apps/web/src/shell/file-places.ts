@@ -25,30 +25,48 @@ export function claimFiles(place: string, taker: FileTaker) {
   };
 }
 
-/** Claims `place` while the calling component is mounted. */
-export function useFileTaker(place: string, taker: FileTaker) {
+/**
+ * Claims `place` while the calling component is mounted and `taker` is
+ * given; without one (a dialog that is saving), drops there are refused.
+ */
+export function useFileTaker(place: string, taker: FileTaker | null) {
   const latest = useRef(taker);
   useEffect(() => {
     latest.current = taker;
   });
+  const claimed = taker !== null;
   useEffect(
     () =>
-      claimFiles(place, {
-        take: (files) => latest.current.take(files),
-        get hint() {
-          return latest.current.hint;
-        },
-      }),
-    [place],
+      claimed
+        ? claimFiles(place, {
+            take: (files) => latest.current?.take(files),
+            get hint() {
+              return latest.current?.hint;
+            },
+          })
+        : undefined,
+    [place, claimed],
   );
 }
 
-/** The nearest marked place around a drop target. */
+/**
+ * The nearest marked place around a drop target. A dialog whose body is a
+ * place is that place as a whole, its title and description included.
+ */
 export function placeOf(target: EventTarget | null): string | null {
   const element = target as Partial<Element> | null;
-  const marked = element?.closest?.("[data-file-drop]");
+  const marked =
+    element?.closest?.("[data-file-drop]") ??
+    element?.closest?.('[role="dialog"]')?.querySelector("[data-file-drop]");
   return marked?.getAttribute("data-file-drop") ?? null;
 }
+
+/**
+ * The text of a dropped file, or null when the browser cannot read it (the
+ * file was moved or is unreadable). Nothing of the failure is shown.
+ */
+export const readDropped = (file: File) =>
+  file.text().catch(() => null as string | null);
 
 /** Who takes files dropped on `target`, if anyone. */
 export function takerAt(target: EventTarget | null) {

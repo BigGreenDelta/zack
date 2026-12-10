@@ -98,22 +98,46 @@ export function keyCaps(keys: string, mac: boolean) {
 }
 
 /**
- * Where files dropped at `pos` go: the nearest boundary between the blocks
- * around it, so a drop on a word never splits its paragraph. The innermost
- * container that may hold the file's block wins (a list item, a callout),
- * otherwise the page itself.
+ * Containers whose Markdown cannot hold an image block: after save and
+ * reload it would sit in a cell's paragraph or leave its list item.
+ */
+const closedToImages = new Set([
+  "table",
+  "bulletList",
+  "orderedList",
+  "taskList",
+]);
+
+/**
+ * Where files dropped at `pos` go: the nearest boundary between blocks, so
+ * a drop on a word never splits its paragraph. A drop in a table or list
+ * goes beside the whole table or list; elsewhere the innermost container
+ * that may hold an image wins (a quote, a callout), otherwise the page.
+ * A position that already is such a boundary stays where it is.
  */
 export function blockBoundary(doc: PmNode, pos: number) {
   const $pos = doc.resolve(pos);
   const image = doc.type.schema.nodes.image;
-  for (let depth = $pos.depth; depth > 0; depth--) {
+  const fits = (parent: PmNode, index: number) =>
+    !image || parent.canReplaceWith(index, index, image);
+  let depth = $pos.depth;
+  for (let d = 1; d <= $pos.depth; d++)
+    if (closedToImages.has($pos.node(d).type.name)) {
+      depth = d;
+      break;
+    }
+  if (
+    depth === $pos.depth &&
+    !$pos.parent.isTextblock &&
+    fits($pos.parent, $pos.index())
+  )
+    return pos;
+  for (; depth > 0; depth--) {
     const start = $pos.before(depth);
     const end = $pos.after(depth);
     const after = pos - start > end - pos;
-    const parent = $pos.node(depth - 1);
     const index = $pos.index(depth - 1) + (after ? 1 : 0);
-    if (!image || parent.canReplaceWith(index, index, image))
-      return after ? end : start;
+    if (fits($pos.node(depth - 1), index)) return after ? end : start;
   }
   return pos;
 }

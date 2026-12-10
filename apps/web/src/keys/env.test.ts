@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { bundleSlug, isEnvBlock, normalizeName, parseEnvBlock } from "./env";
+import {
+  bundleSlug,
+  envFileText,
+  isEnvBlock,
+  normalizeName,
+  parseEnvBlock,
+} from "./env";
 
 type EnvCase = {
   name: string;
@@ -46,5 +52,34 @@ describe("parseEnvBlock", () => {
     const slug = bundleSlug("Übergabe ".repeat(12));
     expect(slug).toHaveLength(80);
     expect(slug).toMatch(/^[a-z0-9][a-z0-9-]{0,79}$/);
+  });
+});
+
+describe("a file dropped on Keys", () => {
+  const text = (parts: BlobPart[], name = ".env", type = "") =>
+    envFileText(new File(parts, name, { type }));
+
+  it("reads a .env or text file like pasted text", async () => {
+    expect(await text(["FIXTURE_KEY=example\n"])).toBe("FIXTURE_KEY=example\n");
+    expect(await text(["FIXTURE_KEY=example"], "k.txt", "text/plain")).toBe(
+      "FIXTURE_KEY=example",
+    );
+  });
+
+  it("gives nothing for images and binaries, even with KEY=value inside", async () => {
+    expect(
+      await text([new Uint8Array([137, 80, 78, 71])], "a.png", "image/png"),
+    ).toBe("");
+    expect(await text(["FIXTURE_KEY=example\u0000\u0001"])).toBe("");
+    expect(
+      await text([new Uint8Array([0xff, 0xfe]), "FIXTURE_KEY=example"]),
+    ).toBe("");
+  });
+
+  it("says when the browser cannot read the file", async () => {
+    const gone = Object.assign(new File([""], ".env"), {
+      text: () => Promise.reject(new Error("NotReadableError")),
+    });
+    expect(await envFileText(gone)).toBeNull();
   });
 });

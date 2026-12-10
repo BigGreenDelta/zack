@@ -100,7 +100,17 @@ function Form({
   const pasted = useRef<Map<string, string>>(new Map());
   // What a failed save already did, so the retry continues from there.
   const saved = useRef<Saved>(new Map());
-  useEffect(() => () => pasted.current.clear(), []);
+  // Each file read counts up; Save and closing count too, so a read that
+  // resolves after them changes nothing.
+  const reads = useRef(0);
+  const saving = useRef(false);
+  useEffect(
+    () => () => {
+      reads.current++;
+      pasted.current.clear();
+    },
+    [],
+  );
 
   // A name is unique within its collection only: another project may have
   // its own DATABASE_URL. So only the chosen collection can already have it.
@@ -146,13 +156,23 @@ function Form({
 
   // A dropped file goes where pasted text goes; its text is never kept.
   const takeFile = async (dropped: File) => {
-    if (takeBlock(await envFileText(dropped))) playSound("drop");
+    if (saving.current) return;
+    const turn = ++reads.current;
+    const text = await envFileText(dropped);
+    if (turn !== reads.current) return;
+    if (text !== null && takeBlock(text)) playSound("drop");
     else {
       playSound("error");
-      setError(t("fileDrop.noKeysInFile"));
+      setError(
+        t(text === null ? "fileDrop.unreadable" : "fileDrop.noKeysInFile"),
+      );
     }
   };
-  useFileTaker("add-keys", { take: ([dropped]) => void takeFile(dropped) });
+  // While saving, the dialog takes no file: the save is for what was shown.
+  useFileTaker(
+    "add-keys",
+    busy ? null : { take: ([dropped]) => void takeFile(dropped) },
+  );
   const taken = useRef<File | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each dropped file is read once
   useEffect(() => {
@@ -179,6 +199,10 @@ function Form({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    // Exactly the values on screen now; a later drop or paste cannot reach them.
+    const values = new Map(pasted.current);
+    reads.current++;
+    saving.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -191,7 +215,7 @@ function Form({
         const entries = (list: { name: string }[]) =>
           list.map((e) => ({
             name: e.name,
-            credential: pasted.current.get(e.name) ?? "",
+            credential: values.get(e.name) ?? "",
           }));
         if (!fresh.length && !replaced.length)
           throw new Error(t("webKeys.nothingToSave"));
@@ -299,6 +323,8 @@ function Form({
           : errorText(failure),
       );
     } finally {
+      saving.current = false;
+      values.clear();
       setBusy(false);
     }
   };

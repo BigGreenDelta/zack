@@ -98,7 +98,9 @@ function ImageView({
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
       setDragWidth(null);
-      updateAttributes({ width: next >= max - 2 ? null : next });
+      // Kept even at the column edge: without a width an image shows at its
+      // own size, and the CSS caps any width at the column.
+      updateAttributes({ width: next });
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
