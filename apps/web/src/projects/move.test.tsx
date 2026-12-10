@@ -9,7 +9,7 @@ import { shellQueries } from "../shell/data";
 import type { Project } from "../tasks/model";
 import { undoVisibleToast } from "../ui/Toast";
 import { useProjectActions } from "./data";
-import { canLiftProject } from "./placement";
+import { canLiftProject, undoWhileSaving } from "./placement";
 
 const { update, revert } = vi.hoisted(() => ({
   update: vi.fn(),
@@ -89,7 +89,7 @@ it("undo during a successful move waits and reverts its events under the lock", 
   update.mockReturnValue(write.promise);
   revert.mockReturnValue(inverse.promise);
   const pending = move("a", "b", "inside");
-  expect(undoVisibleToast()).toBe(true);
+  expect(undoWhileSaving()).toBe(true);
   expect(revert).not.toHaveBeenCalled();
   write.resolve({ events: ["new"] });
   await pending;
@@ -105,10 +105,28 @@ it("undo during a rejected move leaves the prior successful move available", asy
   await move("a", "b", "inside");
   update.mockRejectedValueOnce(new Error("offline"));
   const pending = move("c", "b", "inside");
-  expect(undoVisibleToast()).toBe(true);
+  expect(undoWhileSaving()).toBe(true);
   await pending;
   expect(revert).not.toHaveBeenCalled();
   expect(undoVisibleToast()).toBe(true);
   expect(revert).toHaveBeenCalledWith("history.revert", { id: "first" });
+  await vi.waitFor(() => expect(canLiftProject("c")).toBe(true));
+});
+
+it("an earlier move's own Undo takes its turn after the move being written", async () => {
+  const { move } = setup();
+  update.mockResolvedValueOnce({ events: ["first"] });
+  await move("a", "b", "inside");
+  const write = Promise.withResolvers<{ events: string[] }>();
+  update.mockReturnValueOnce(write.promise);
+  const pending = move("c", "b", "inside");
+  expect(undoVisibleToast()).toBe(true); // the first move's toast
+  await Promise.resolve();
+  expect(revert).not.toHaveBeenCalled();
+  write.resolve({ events: [] });
+  await pending;
+  await vi.waitFor(() =>
+    expect(revert).toHaveBeenCalledWith("history.revert", { id: "first" }),
+  );
   await vi.waitFor(() => expect(canLiftProject("c")).toBe(true));
 });

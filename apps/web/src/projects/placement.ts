@@ -61,7 +61,7 @@ export function planPlacement(
   };
 }
 
-let saving: { undoRequested: boolean } | null = null;
+let saving: { undoRequested: boolean; done: Promise<void> } | null = null;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -81,19 +81,29 @@ export function undoWhileSaving() {
   return true;
 }
 
-/** One move or inverse at a time. Only a successful write can run its deferred undo. */
+/**
+ * One move or inverse at a time: a second move is refused, an inverse (`wait`)
+ * takes its turn. Only a successful write can run its deferred undo.
+ */
 export async function savePlacement(
   write: () => Promise<undefined | (() => void)>,
+  wait = false,
 ) {
+  while (wait && saving) await saving.done;
   if (saving) return;
-  const current = { undoRequested: false };
+  let finish = () => {};
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const current = { undoRequested: false, done };
   saving = current;
-  for (const listener of listeners) listener();
   let undoSaved: (() => void) | undefined;
   try {
+    for (const listener of listeners) listener();
     undoSaved = await write();
   } finally {
     saving = null;
+    finish();
     for (const listener of listeners) listener();
   }
   if (current.undoRequested) undoSaved?.();

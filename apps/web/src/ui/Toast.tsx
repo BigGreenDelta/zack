@@ -8,7 +8,6 @@ import {
 } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
 import { documentLanguage } from "../i18n";
-import { undoWhileSaving } from "../projects/placement";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
@@ -152,21 +151,16 @@ export function Toaster() {
 let newestUndo: { run: () => void; expires: number } | undefined;
 
 export function undoVisibleToast() {
-  if (undoWhileSaving()) return true;
   if (!newestUndo || newestUndo.expires < Date.now()) return false;
   newestUndo.run();
   return true;
 }
 
 /** A toast with an undo action; the `Z` key does the same. */
-export function undoToast(
-  message: string,
-  undo: () => void,
-  keepShortcut = false,
-) {
+export function undoToast(message: string, undo: () => void) {
   let ran = false;
   const run = () => {
-    if (ran || undoWhileSaving()) return;
+    if (ran) return;
     ran = true;
     if (newestUndo?.run === run) newestUndo = undefined;
     sonner.dismiss(id);
@@ -186,7 +180,7 @@ export function undoToast(
       },
     }),
   );
-  newestUndo = { run, expires: keepShortcut ? Infinity : Date.now() + 6000 };
+  newestUndo = { run, expires: Date.now() + 6000 };
   return id;
 }
 

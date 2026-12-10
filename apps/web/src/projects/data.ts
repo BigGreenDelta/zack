@@ -96,7 +96,7 @@ export function useProjectActions() {
      * restore and their undo: a child's tasks leave or rejoin its parent).
      */
     const settle = (tasks = false) => {
-      void client.invalidateQueries({ queryKey: projectsKey });
+      const list = client.invalidateQueries({ queryKey: projectsKey });
       if (tasks) {
         void client.invalidateQueries({ queryKey: opKey("task.list") });
         void client.invalidateQueries({ queryKey: opKey("task.get") });
@@ -105,6 +105,7 @@ export function useProjectActions() {
         queryKey: archivedProjectsQuery.queryKey,
       });
       void client.invalidateQueries({ queryKey: opKey("history.list") });
+      return list;
     };
     /** Applies `change` to the cached list, runs `write`, rolls back on error. */
     async function optimistic<T>(
@@ -149,16 +150,17 @@ export function useProjectActions() {
           if (!events.length) return;
           offerUndo(
             t("webProjects.moved", { name: picked.name }),
+            // Its own turn after a move in flight; the list is the server's
+            // again before the next move may plan from it.
             () =>
               savePlacement(async () => {
                 try {
                   await revertEvents(events);
                 } finally {
-                  settle(true);
+                  await settle(true);
                 }
                 return undefined;
-              }),
-            true,
+              }, true),
           );
           return undoVisibleToast;
         }).catch((error) => toast.error(errorText(error, language)));
