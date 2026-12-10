@@ -13,7 +13,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
-import { found, validation } from "../errors.ts";
+import { found, timeAfterNowHint, validation } from "../errors.ts";
 import type { OpContext } from "../ops/define.ts";
 import {
   actorRef,
@@ -458,7 +458,7 @@ export function validateInterval(
   )
     validation(
       `Start ${startedAt}${endedAt ? `, end ${endedAt}` : ""}, server time ${ctx.now.toISOString()}.`,
-      "Choose a start and end at or before the current time.",
+      timeAfterNowHint,
     );
   if (endedAt && Date.parse(endedAt) <= start)
     validation("Choose an end after the start.");
