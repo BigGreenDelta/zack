@@ -7,6 +7,7 @@ import {
 } from "motion/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { cx } from "../ui/cx";
+import { useDragEscape } from "../ui/useDragEscape";
 
 export type Velocity = { x: number; y: number };
 /** A swipe is sideways only: right chooses the card's swipe option, left moves on. */
@@ -148,6 +149,12 @@ export function StackCard({
   }, [leave, opacity, reduced, x, y]);
 
   const enabled = (dir: Swipe) => !!latest.current.labels[dir];
+  const springHome = () => {
+    drag.current = null;
+    animate(x, 0, snapBack);
+    animate(y, 0, snapBack);
+  };
+  const watchEscape = useDragEscape(springHome);
 
   const release = (pointerId: number) => {
     const state = drag.current;
@@ -212,6 +219,7 @@ export function StackCard({
             sy: event.clientY - y.get(),
             moved: false,
           };
+          watchEscape(event);
         }}
         onPointerMove={(event) => {
           const state = drag.current;
@@ -225,11 +233,7 @@ export function StackCard({
           y.set(dy * 0.15);
         }}
         onPointerUp={(event) => release(event.pointerId)}
-        onPointerCancel={() => {
-          drag.current = null;
-          animate(x, 0, snapBack);
-          animate(y, 0, snapBack);
-        }}
+        onPointerCancel={springHome}
         className={cx(
           // No backdrop blur: the card moves under the finger every frame.
           "rim relative h-full touch-pan-y overflow-hidden rounded-stack bg-[linear-gradient(180deg,rgb(33_38_66/0.97),rgb(16_19_35/0.98))] shadow-[0_30px_60px_-20px_rgb(0_0_10/0.85),0_4px_12px_rgb(0_0_10/0.3)] transition-[filter] duration-300 select-none",
