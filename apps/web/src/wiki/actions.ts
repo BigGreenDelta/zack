@@ -53,6 +53,8 @@ export function takeDocFocus(slug: string) {
  * handed out before (copied or linked): then it stays.
  */
 const fresh = new Set<string>();
+/** The tree's Archiv list (`archiveQuery` in Archive.tsx). */
+const archiveKey = opKey("doc.list", { limit: 500, archived: true });
 export function isFresh(slug: string) {
   return fresh.has(slug);
 }
@@ -302,6 +304,29 @@ export function useWikiActions() {
       }
     };
 
+    /**
+     * Deletes an archived page for good, with its subpages and versions
+     * (`doc.delete`). The toast's undo reverts the delete's one event.
+     */
+    const deletePage = async (slug: string, title: string) => {
+      try {
+        const result = await op("doc.delete", { slug, children: true });
+        const eventId = result.eventId;
+        if (eventId)
+          offerUndo(t("webWiki.pageDeleted", { title }), async () => {
+            await op("history.revert", { id: eventId });
+            await refresh();
+            void client.invalidateQueries({ queryKey: archiveKey });
+          });
+        else toast(t("webWiki.pageDeleted", { title }));
+      } catch (error) {
+        toast.error(errorText(error));
+      } finally {
+        void refresh();
+        void client.invalidateQueries({ queryKey: archiveKey });
+      }
+    };
+
     /** Brings an archived page back with the subpages archived with it. */
     const restorePage = async (slug: string) => {
       try {
@@ -311,9 +336,7 @@ export function useWikiActions() {
         toast.error(errorText(error));
       } finally {
         void refresh();
-        void client.invalidateQueries({
-          queryKey: opKey("doc.list", { limit: 500, archived: true }),
-        });
+        void client.invalidateQueries({ queryKey: archiveKey });
       }
     };
 
@@ -349,6 +372,14 @@ export function useWikiActions() {
       }
     };
 
-    return { create, move, archive, restorePage, setPinned, refresh };
+    return {
+      create,
+      move,
+      archive,
+      restorePage,
+      deletePage,
+      setPinned,
+      refresh,
+    };
   }, [client, navigate, newDocTitle, t]);
 }

@@ -1293,6 +1293,7 @@ const docGet = defineOp({
           author: s.actor.handle,
           authorKind: s.actor.kind,
           createdAt: s.docSuggestion.createdAt,
+          recipientId: s.docSuggestion.recipientId,
         })
         .from(s.docSuggestion)
         .innerJoin(s.actor, eq(s.actor.id, s.docSuggestion.authorId))
@@ -1304,6 +1305,10 @@ const docGet = defineOp({
         )
         .orderBy(desc(s.docSuggestion.createdAt)),
     ]);
+    const { suggestions, suggestionsWaiting } = await splitDocSuggestions(
+      ctx,
+      openSuggestions,
+    );
 
     const totalVerlaufCount = verlaufTotalAgg[0]?.total ?? verlaufRows.length;
     const olderVerlaufCount = Math.max(
@@ -1331,10 +1336,46 @@ const docGet = defineOp({
       })),
       backlinks: backlinkDocs,
       playbookTasks: linkedTasks,
-      suggestions: openSuggestions,
+      suggestions,
+      suggestionsWaiting,
     };
   },
 });
+
+/**
+ * Only the person a suggestion waits on can decide it, so a person sees in
+ * full only their own; anyone else's are counted per recipient. Agents still
+ * see every open suggestion, so they do not file the same one twice.
+ */
+async function splitDocSuggestions<T extends { recipientId: string }>(
+  ctx: RunContext,
+  open: T[],
+) {
+  const strip = ({ recipientId: _, ...rest }: T) => rest;
+  if (ctx.actor.kind !== "human")
+    return { suggestions: open.map(strip), suggestionsWaiting: [] };
+  const counts = new Map<string, number>();
+  for (const row of open)
+    if (row.recipientId !== ctx.actor.id)
+      counts.set(row.recipientId, (counts.get(row.recipientId) ?? 0) + 1);
+  const people = counts.size
+    ? await ctx.db
+        .select({ id: s.actor.id, handle: s.actor.handle })
+        .from(s.actor)
+        .where(inArray(s.actor.id, [...counts.keys()]))
+    : [];
+  return {
+    suggestions: open
+      .filter((row) => row.recipientId === ctx.actor.id)
+      .map(strip),
+    suggestionsWaiting: people
+      .map(({ handle, id }) => ({
+        recipient: handle,
+        count: counts.get(id) ?? 0,
+      }))
+      .sort((a, b) => a.recipient.localeCompare(b.recipient)),
+  };
+}
 const docCreate = defineOp({
   name: "doc.create",
   summary: "Create a page (an agent's is a draft).",

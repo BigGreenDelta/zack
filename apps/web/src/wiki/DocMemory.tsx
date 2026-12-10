@@ -123,6 +123,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
     Boolean(doc.standMd) ||
     Boolean(doc.agentNotes) ||
     doc.suggestions.length > 0 ||
+    doc.suggestionsWaiting.length > 0 ||
     doc.draft ||
     doc.stale ||
     doc.faded;
@@ -249,7 +250,27 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
         </div>
       )}
 
-      {/* Open Suggestions */}
+      {/* Others' suggestions: only the person they wait on decides them. */}
+      {doc.suggestionsWaiting.length > 0 && (
+        <p className="flex flex-wrap items-center gap-x-1.5 text-meta text-text-3">
+          {doc.suggestionsWaiting.map((waiting, index) => {
+            const recipient = byHandle.get(waiting.recipient);
+            return (
+              <span key={waiting.recipient}>
+                {index > 0 && "· "}
+                {t("webWiki.suggestionsWaitingFor", { count: waiting.count })}{" "}
+                {recipient ? (
+                  <ActorName actor={recipient} />
+                ) : (
+                  `@${waiting.recipient}`
+                )}
+              </span>
+            );
+          })}
+        </p>
+      )}
+
+      {/* Open Suggestions: the viewer's own */}
       {doc.suggestions.length > 0 && (
         <section
           id="vorschlaege"

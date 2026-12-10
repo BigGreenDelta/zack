@@ -41,6 +41,16 @@ pub struct Memory {
     pub verlauf: Option<Vec<Entry>>,
     pub older_verlauf_count: i64,
     pub suggestions: Option<Vec<Suggestion>>,
+    /// Open suggestions that wait on someone else, counted per recipient: only that person
+    /// sees and decides them.
+    pub suggestions_waiting: Option<Vec<Waiting>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Waiting {
+    pub recipient: String,
+    pub count: i64,
 }
 
 impl Memory {
@@ -57,6 +67,10 @@ impl Memory {
         self.suggestions.as_deref().unwrap_or_default()
     }
 
+    pub fn suggestions_waiting(&self) -> &[Waiting] {
+        self.suggestions_waiting.as_deref().unwrap_or_default()
+    }
+
     pub fn verlauf(&self) -> &[Entry] {
         self.verlauf.as_deref().unwrap_or_default()
     }
@@ -67,6 +81,7 @@ impl Memory {
             || self.stand_md.as_deref().is_some_and(|s| !s.is_empty())
             || self.agent_notes.as_deref().is_some_and(|s| !s.is_empty())
             || !self.suggestions().is_empty()
+            || !self.suggestions_waiting().is_empty()
             || self.draft
             || self.stale
             || self.faded
