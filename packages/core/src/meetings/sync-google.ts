@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import type { MeetingArrival, MeetingDocument, MeetingEnv } from "./arrive.ts";
 import { receiveMeeting } from "./arrive.ts";
 import { unseal } from "./credentials.ts";
@@ -225,7 +226,7 @@ export async function syncGoogle(env: MeetingEnv) {
     }
     await syncCalendars(env, api, users, connection.id, generation);
   } catch (error) {
-    problem = googleProblem(error);
+    problem = googleProblem(error, await resolvedWorkspaceLanguage(env.db));
     console.warn("Zack Google sync failed.", problem);
   }
   // Only the connection this sync read with: a replacement keeps its own state.

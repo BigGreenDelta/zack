@@ -12,11 +12,11 @@ it("continues a partly saved form where it failed and says what was saved", asyn
     { id: "create:neu", done: "Sammlung „neu“ angelegt", run: create },
     { id: "set:NEW_KEY", done: "NEW_KEY gespeichert", run: set },
   ];
-  await expect(saveSteps(steps, saved)).rejects.toThrow(
+  await expect(saveSteps(steps, saved, "de")).rejects.toThrow(
     "Schon erledigt: Sammlung „neu“ angelegt. Ein Wert darf höchstens 8192 Bytes lang sein.",
   );
   fail = false;
-  await saveSteps(steps, saved);
+  await saveSteps(steps, saved, "de");
   // The collection is not created twice, which would conflict.
   expect(create).toHaveBeenCalledTimes(1);
   expect(set).toHaveBeenCalledTimes(2);

@@ -17,7 +17,7 @@ export function lengthProblem(
   title: string,
   body: string,
   kind: "human" | "agent",
-  language: Language = "de",
+  language: Language,
 ): { field: "title" | "body"; message: string } | null {
   const fields = [
     ["title", title, "errors.fieldTitle"],

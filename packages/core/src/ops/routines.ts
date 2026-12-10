@@ -4,6 +4,7 @@ import { areaDisabled, isAreaOn } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { resolvedWorkspaceLanguage } from "../language.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { Deletion, dryRun } from "./deletion.ts";
 import {
@@ -210,7 +211,10 @@ export const routineUpdate = defineOp({
           ]),
         ),
         title: row.title,
-        preview: portfolioChangePreview(patch),
+        preview: portfolioChangePreview(
+          patch,
+          await resolvedWorkspaceLanguage(ctx.db),
+        ),
       });
     }
     const titleChanged = keys.includes("title");

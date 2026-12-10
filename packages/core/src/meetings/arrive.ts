@@ -227,11 +227,7 @@ async function ownerOf(
   return first?.id;
 }
 
-function sourceText(
-  meeting: Meeting,
-  sections: string[],
-  language: Language = "de",
-) {
+function sourceText(meeting: Meeting, sections: string[], language: Language) {
   const date = formatDate(language, new Date(meeting.startedAt), {
     dateStyle: "medium",
     timeStyle: "short",
@@ -252,7 +248,7 @@ function sourceText(
 
 function section(
   document: MeetingDocument & { revised?: boolean },
-  language: Language = "de",
+  language: Language,
 ) {
   const kind = t(
     language,

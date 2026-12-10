@@ -24,9 +24,9 @@ describe("task model helpers", () => {
   });
 
   it("explains backlog expiry in plain German", () => {
-    expect(expiryPhrase(0)).toBe("Heute in den Papierkorb");
-    expect(expiryPhrase(1)).toBe("Morgen in den Papierkorb");
-    expect(expiryPhrase(4)).toBe("In 4 Tagen in den Papierkorb");
+    expect(expiryPhrase(0, "de")).toBe("Heute in den Papierkorb");
+    expect(expiryPhrase(1, "de")).toBe("Morgen in den Papierkorb");
+    expect(expiryPhrase(4, "de")).toBe("In 4 Tagen in den Papierkorb");
   });
 
   it("explains backlog expiry in plain English", () => {
@@ -38,7 +38,7 @@ describe("task model helpers", () => {
   it("picks Friday on Mon–Thu and Monday on Fri–Sun", () => {
     // 2026-12-08 is a Tuesday
     const tuesday = new Date("2026-12-08T12:00:00");
-    expect(nextPlanDay(tuesday)).toEqual({
+    expect(nextPlanDay(tuesday, "de")).toEqual({
       label: "Für Freitag einplanen",
       short: "Freitag",
       date: "2026-12-11",
@@ -51,7 +51,7 @@ describe("task model helpers", () => {
 
     // 2026-12-11 is a Friday
     const friday = new Date("2026-12-11T12:00:00");
-    expect(nextPlanDay(friday)).toEqual({
+    expect(nextPlanDay(friday, "de")).toEqual({
       label: "Für Montag einplanen",
       short: "Montag",
       date: "2026-12-14",
@@ -64,7 +64,7 @@ describe("task model helpers", () => {
 
     // 2026-12-13 is a Sunday
     const sunday = new Date("2026-12-13T12:00:00");
-    expect(nextPlanDay(sunday)).toEqual({
+    expect(nextPlanDay(sunday, "de")).toEqual({
       label: "Für Montag einplanen",
       short: "Montag",
       date: "2026-12-14",

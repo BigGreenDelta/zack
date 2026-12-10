@@ -45,10 +45,7 @@ const problemKey = {
   failed: "serverErrors.aiFailed",
 } as const satisfies Record<AiProblem, string>;
 
-export function aiProblemText(
-  problem: AiProblem,
-  language: Language = "de",
-): string {
+export function aiProblemText(problem: AiProblem, language: Language): string {
   return t(language, problemKey[problem]);
 }
 

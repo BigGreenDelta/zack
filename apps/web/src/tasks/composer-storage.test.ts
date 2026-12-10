@@ -62,17 +62,17 @@ describe("lengthProblem", () => {
 
   it("sends a person's long title and details whole, as the server takes them", () => {
     expect([charCount(title), charCount(body)]).toEqual([199, 1500]);
-    expect(lengthProblem("Kurz", body, "human")).toBeNull();
-    expect(lengthProblem(title, "", "human")).toBeNull();
-    expect(lengthProblem(title, body, "human")).toBeNull();
+    expect(lengthProblem("Kurz", body, "human", "de")).toBeNull();
+    expect(lengthProblem(title, "", "human", "de")).toBeNull();
+    expect(lengthProblem(title, body, "human", "de")).toBeNull();
   });
 
   it("refuses an agent's text where the server would", () => {
-    expect(lengthProblem("Kurz", body, "agent")).toEqual({
+    expect(lengthProblem("Kurz", body, "agent", "de")).toEqual({
       field: "body",
       message: "Details zu lang: 1500/800 Zeichen. Kürze um 700 Zeichen.",
     });
-    expect(lengthProblem(title, "", "agent")?.field).toBe("title");
+    expect(lengthProblem(title, "", "agent", "de")?.field).toBe("title");
   });
 });
 

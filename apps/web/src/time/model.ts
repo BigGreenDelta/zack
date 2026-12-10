@@ -123,7 +123,7 @@ const fullDay = {
   day: "numeric",
   month: "short",
 } as const;
-export function dayLabel(day: string, full = false, language: Language = "de") {
+export function dayLabel(day: string, full = false, language: Language) {
   return formatDate(language, day, full ? fullDay : shortDay);
 }
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -139,7 +139,7 @@ const decimalHours = {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 };
-export const decimal = (seconds: number, language: Language = "de") =>
+export const decimal = (seconds: number, language: Language) =>
   formatNumber(language, seconds / 3600, decimalHours);
 export const decimalInput = (value: number, language: Language) =>
   formatNumber(language, value, {
@@ -147,14 +147,10 @@ export const decimalInput = (value: number, language: Language) =>
     maximumFractionDigits: 2,
     minimumFractionDigits: 2,
   });
-export function money(
-  cents: number,
-  currency = "EUR",
-  language: Language = "de",
-) {
+export function money(cents: number, currency = "EUR", language: Language) {
   return formatMoney(language, cents, currency);
 }
-export const entryLabel = (entry: Entry, language: Language = "de") =>
+export const entryLabel = (entry: Entry, language: Language) =>
   entry.description ||
   entry.task?.title ||
   entry.project?.name ||
@@ -170,7 +166,7 @@ export function freezeReason(
   config: TimeSettings | undefined,
   zone: string,
   approvedWeeks: string[] = [],
-  language: Language = "de",
+  language: Language,
 ) {
   const t = translator(language);
   const first = localDate(entry.startedAt, zone);
@@ -228,7 +224,7 @@ export function reviewTaskText(finding: Finding, language: Language) {
 
 export function findingText(
   { kind, numbers, date }: Finding,
-  language: Language = "de",
+  language: Language,
 ) {
   const t = translator(language);
   const time = duration(Number(numbers.seconds ?? 0));

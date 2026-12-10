@@ -40,7 +40,7 @@ const adviceKeys = {
 
 export async function readSlackHealth(
   db: Db,
-  language: Language = "de",
+  language: Language,
 ): Promise<SlackHealth> {
   const configured = !!(
     process.env.SLACK_BOT_TOKEN && process.env.SLACK_SIGNING_SECRET

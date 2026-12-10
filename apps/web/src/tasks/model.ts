@@ -50,15 +50,8 @@ export function addDays(date: Date, days: number) {
   return next;
 }
 
-/**
- * "Today", "Tomorrow", "Fri", "12 Jan" for a YYYY-MM-DD date. `language`
- * defaults to German until every caller passes the person's language.
- */
-export function dueLabel(
-  due: string,
-  now = new Date(),
-  language: Language = "de",
-) {
+/** "Today", "Tomorrow", "Fri", "12 Jan" for a YYYY-MM-DD date, in `language`. */
+export function dueLabel(due: string, now = new Date(), language: Language) {
   const today = isoDate(now);
   if (due === today) return t(language, "dates.today");
   if (due === isoDate(addDays(now, 1))) return t(language, "dates.tomorrow");
@@ -83,7 +76,7 @@ export function plannedLater(task: Pick<TaskCard, "plannedOn">, today: string) {
 }
 
 /** Explicit consequence for a backlog task's expiry countdown. */
-export function expiryPhrase(days: number, language: Language = "de") {
+export function expiryPhrase(days: number, language: Language) {
   if (days <= 0) return t(language, "webTasks.expiryToday");
   if (days === 1) return t(language, "webTasks.expiryTomorrow");
   return t(language, "webTasks.expiryDays", { days });
@@ -102,7 +95,7 @@ export function humanDuration(seconds = 0) {
 }
 
 /** The next upcoming weekday planning target: Friday on Mon–Thu, Monday on Fri–Sun. */
-export function nextPlanDay(now = new Date(), language: Language = "de") {
+export function nextPlanDay(now = new Date(), language: Language) {
   const day = now.getDay();
   if (day >= 1 && day <= 4) {
     const target = addDays(now, 5 - day);
@@ -121,12 +114,8 @@ export function nextPlanDay(now = new Date(), language: Language = "de") {
   };
 }
 
-/** "vor 5 Minuten", "gestern", "vor 3 Monaten". */
-export function timeAgo(
-  at: string,
-  now = new Date(),
-  language: Language = "de",
-) {
+/** "5 minutes ago", "yesterday", "3 months ago", in `language`. */
+export function timeAgo(at: string, now = new Date(), language: Language) {
   const seconds = (new Date(at).getTime() - now.getTime()) / 1000;
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [
     ["second", 60],

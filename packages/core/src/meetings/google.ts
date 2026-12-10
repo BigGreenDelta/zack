@@ -97,7 +97,7 @@ export class GoogleError extends Error {
 }
 
 /** One sentence for the Meetings page, with the step that fixes it. */
-export function googleProblem(error: unknown, language: Language = "de") {
+export function googleProblem(error: unknown, language: Language) {
   if (error instanceof GoogleError) {
     if (
       error.reason === "unauthorized_client" ||

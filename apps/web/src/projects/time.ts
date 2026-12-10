@@ -35,11 +35,7 @@ export function freshness(at: string | Date, now = new Date()): Freshness {
 }
 
 /** "just now", "5 minutes ago", "yesterday", "3 days ago", "2 months ago". */
-export function ago(
-  at: string | Date,
-  now = new Date(),
-  language: Language = "de",
-) {
+export function ago(at: string | Date, now = new Date(), language: Language) {
   const seconds = (toDate(at).getTime() - now.getTime()) / 1000;
   const minutes = seconds / 60;
   const hours = minutes / 60;
@@ -57,7 +53,7 @@ export function ago(
 }
 
 /** A silence as words: "2 weeks", "3 months", "1 year". */
-export function spanLabel(days: number, language: Language = "de") {
+export function spanLabel(days: number, language: Language) {
   if (days < 60) {
     const weeks = Math.round(days / 7);
     return t(language, "webProjects.spanWeeks", { count: weeks });
@@ -72,7 +68,7 @@ export function spanLabel(days: number, language: Language = "de") {
 }
 
 /** The same span after "since"/"seit". */
-export function sinceLabel(days: number, language: Language = "de") {
+export function sinceLabel(days: number, language: Language) {
   if (days < 60) return spanLabel(days, language);
   if (days < 365)
     return t(language, "webProjects.sinceMonths", {
@@ -87,7 +83,7 @@ export function sinceLabel(days: number, language: Language = "de") {
 export function shortDate(
   at: string | Date,
   now = new Date(),
-  language: Language = "de",
+  language: Language,
 ) {
   const date = toDate(at);
   return date.getFullYear() === now.getFullYear()
@@ -95,5 +91,5 @@ export function shortDate(
     : formatDayMonthYear(language, date);
 }
 
-export const clockTime = (at: string | Date, language: Language = "de") =>
+export const clockTime = (at: string | Date, language: Language) =>
   formatClock(language, toDate(at));

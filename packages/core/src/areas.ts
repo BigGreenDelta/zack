@@ -56,7 +56,9 @@ export function requireEnabled(areas: AreaState, area: Area) {
 }
 
 export function areaDisabled(area: Area) {
-  return new OpError("area_disabled", disabledAreaMessage(area));
+  // German as before: the web names the area by matching this sentence
+  // (apps/web/src/lib/errors.ts). Moving it to English needs a code per area.
+  return new OpError("area_disabled", disabledAreaMessage(area, "de"));
 }
 
 export function visibleManifest(

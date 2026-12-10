@@ -31,7 +31,7 @@ export function parseTime(value: string) {
 export function buildSections(
   docs: DocItem[],
   projects: Pick<Project, "slug" | "name">[],
-  language: Language = "de",
+  language: Language,
 ): Section[] {
   const byId = new Map(
     docs.map((doc) => [doc.id, { ...doc, children: [] as TreeNode[] }]),

@@ -138,7 +138,7 @@ const areaKeys = {
   },
 } as const;
 
-export function areaDefinition(area: Area, language: Language = "de") {
+export function areaDefinition(area: Area, language: Language) {
   const keys = areaKeys[area];
   return {
     name: t(language, keys.name),
@@ -147,7 +147,7 @@ export function areaDefinition(area: Area, language: Language = "de") {
   };
 }
 
-export function disabledAreaMessage(area: Area, language: Language = "de") {
+export function disabledAreaMessage(area: Area, language: Language) {
   return t(language, "serverErrors.areaDisabledNamed", {
     area: t(language, areaKeys[area].name),
   });

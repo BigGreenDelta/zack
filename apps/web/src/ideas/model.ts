@@ -122,7 +122,7 @@ export const ideaId = (num: number) => `I-${num}`;
 
 export function formatShortDate(
   iso: string | null | undefined,
-  language: Language = "de",
+  language: Language,
 ) {
   if (!iso) return "";
   const date = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
@@ -182,7 +182,7 @@ export function verdict(
     einsatzSupports: number;
     einsatzContradicts: number;
   },
-  language: Language = "de",
+  language: Language,
 ) {
   const t = translator(language);
   const { einsatz, meinung, supports, contradicts } = summary;

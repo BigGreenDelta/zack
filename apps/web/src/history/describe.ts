@@ -68,7 +68,7 @@ function longDate(value: string, language: Language) {
 export function excerpt(
   value: unknown,
   max = 96,
-  language: Language = "de",
+  language: Language,
 ): string | undefined {
   const line = str(value)
     .split(/\r?\n/)
@@ -140,7 +140,7 @@ function changedKeys(before: Snapshot | null, after: Snapshot | null) {
 export function describe(
   event: HistoryEvent,
   lookup: Lookup,
-  language: Language = "de",
+  language: Language,
 ): Description {
   const t = translator(language);
   const quote = (value: unknown) => t("webHistory.quote", { text: str(value) });
@@ -765,7 +765,7 @@ const updateFields = [
 export function fieldChange(
   event: HistoryEvent,
   lookup: Pick<Lookup, "actor" | "project">,
-  language: Language = "de",
+  language: Language,
 ): FieldChange | null {
   const t = translator(language);
   const before = event.before as Snapshot | null;

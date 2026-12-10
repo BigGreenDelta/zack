@@ -77,7 +77,7 @@ const accessTitleKeys: Record<
   admin: "webAccess.levelAdminTitle",
 };
 
-export function formatAiDollars(micros: number, language: Language = "de") {
+export function formatAiDollars(micros: number, language: Language) {
   const amount = (micros / 1_000_000).toFixed(2);
   return language === "de" ? `${amount.replace(".", ",")} $` : `$${amount}`;
 }
@@ -86,7 +86,7 @@ export function formatBudgetValue(
   unit: "hours" | "money",
   value: number,
   currency: string,
-  language: Language = "de",
+  language: Language,
 ) {
   if (unit === "hours") {
     const raw = (value / 3600).toFixed(1);
