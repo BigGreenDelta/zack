@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
 import { useState } from "react";
+import { slot, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
@@ -13,11 +14,14 @@ import { toast } from "../ui/Toast";
 
 const workerQuery = { ...opQuery("worker.list", {}), refetchInterval: 15_000 };
 const defaultsQuery = opQuery("worker.defaults", {});
+const installCommand = "zack runner install";
 type Selection = NonNullable<OpInput<"worker.assign">["selection"]>;
 type WorkerState = OpInput<"worker.control">["state"];
-const dateText = (date: string) => timeAgo(date);
 
 export function WorkerList() {
+  const t = useT();
+  const language = useLanguage();
+  const dateText = (date: string) => timeAgo(date, undefined, language);
   const { data: workers = [] } = useQuery(workerQuery);
   const { data: defaults } = useQuery(defaultsQuery);
   const { agents, byId } = useActors();
@@ -52,8 +56,13 @@ export function WorkerList() {
     <div className="flex flex-col gap-3">
       {!workers.length && (
         <p className="text-meta text-text-2">
-          Noch kein Rechner verbunden. Starte <code>zack runner install</code>{" "}
-          mit dem Agent-Konto.
+          {t("webAgents.noMachine", { command: slot })
+            .split(slot)
+            .flatMap((part, index) =>
+              index === 0
+                ? [part]
+                : [<code key="command">{installCommand}</code>, part],
+            )}
         </p>
       )}
       {workers.map((worker) => (
@@ -66,27 +75,35 @@ export function WorkerList() {
             <span className="text-meta text-text-2">· @{worker.handle}</span>
           </h3>
           <p className="text-meta text-text-2">
-            {worker.state === "disconnected"
-              ? "Getrennt"
-              : worker.state === "paused"
-                ? "Pausiert"
-                : worker.online
-                  ? "Online"
-                  : "Offline"}
-            {" · "}
-            {worker.platform}
-            {" · Zack "}
-            {worker.version}
+            {t("webAgents.workerStatus", {
+              status: t(
+                worker.state === "disconnected"
+                  ? "webAgents.disconnected"
+                  : worker.state === "paused"
+                    ? "webAgents.paused"
+                    : worker.online
+                      ? "webAgents.online"
+                      : "webAgents.offline",
+              ),
+              platform: worker.platform,
+              version: worker.version,
+            })}
           </p>
           <p className="text-meta text-text-2" suppressHydrationWarning>
             {worker.online
-              ? `Online seit ${dateText(worker.onlineSince)}`
-              : `Zuletzt online ${dateText(worker.lastSeen)}`}
+              ? t("webAgents.onlineSince", {
+                  time: dateText(worker.onlineSince),
+                })
+              : t("webAgents.lastOnline", { time: dateText(worker.lastSeen) })}
           </p>
           <p className="text-meta text-text-2">
-            {worker.harnesses.join(", ") || "Kein Harness gefunden"} ·{" "}
-            {worker.concurrency} gleichzeitig · {worker.dailyCap} pro Tag ·{" "}
-            {worker.allowedDirectories} freigegebene Ordner
+            {t("webAgents.workerCapacity", {
+              harnesses:
+                worker.harnesses.join(", ") || t("webAgents.noHarness"),
+              parallel: worker.concurrency,
+              daily: worker.dailyCap,
+              folders: worker.allowedDirectories,
+            })}
           </p>
           {Object.values(worker.capabilities).flat().length > 0 && (
             <p className="text-meta text-text-2">
@@ -97,11 +114,13 @@ export function WorkerList() {
           )}
           {worker.updateProblems.map((problem) => (
             <p key={problem} className="text-meta text-bernstein">
-              {problem === "insecure"
-                ? "Automatische Updates brauchen HTTPS."
-                : problem === "skill"
-                  ? "Skill-Update fehlgeschlagen."
-                  : "CLI-Update fehlgeschlagen."}
+              {t(
+                problem === "insecure"
+                  ? "webAgents.updatesNeedHttps"
+                  : problem === "skill"
+                    ? "webAgents.skillUpdateFailed"
+                    : "webAgents.cliUpdateFailed",
+              )}
             </p>
           ))}
           {worker.tasks.length > 0 && (
@@ -131,7 +150,11 @@ export function WorkerList() {
                   )
                 }
               >
-                {worker.state === "paused" ? "Fortsetzen" : "Pausieren"}
+                {t(
+                  worker.state === "paused"
+                    ? "webAgents.resume"
+                    : "webAgents.pause",
+                )}
               </Button>
               <Button
                 size="sm"
@@ -139,7 +162,11 @@ export function WorkerList() {
                 disabled={change.isPending}
                 onClick={() => setState(worker.id, "disconnected")}
               >
-                {confirm === worker.id ? "Trennen bestätigen" : "Trennen"}
+                {t(
+                  confirm === worker.id
+                    ? "webAgents.confirmDisconnect"
+                    : "webAgents.disconnect",
+                )}
               </Button>
             </div>
           )}
@@ -148,7 +175,7 @@ export function WorkerList() {
       {me.kind === "human" && agents.length > 0 && (
         <details className="glass-tile rounded-[18px] p-3 text-meta text-text-2">
           <summary className="cursor-pointer">
-            Standard für Agent-Aufgaben
+            {t("webAgents.defaultForAgentTasks")}
             {current &&
               ` · @${byId.get(current.agentId)?.handle ?? "?"} · ${current.harness}`}
           </summary>
@@ -172,22 +199,22 @@ export function WorkerList() {
             }}
           >
             <select
-              aria-label="Gültig für"
+              aria-label={t("webAgents.appliesTo")}
               className={`${field} h-11`}
               name="scope"
             >
-              <option value="personal">Für dich</option>
+              <option value="personal">{t("webAgents.forYou")}</option>
               {me.role === "owner" && (
-                <option value="workspace">Für den Workspace</option>
+                <option value="workspace">{t("webAgents.forWorkspace")}</option>
               )}
             </select>
             <select
-              aria-label="Standard-Agent"
+              aria-label={t("webAgents.defaultAgent")}
               className={`${field} h-11`}
               name="agent"
               defaultValue={current ? byId.get(current.agentId)?.handle : ""}
             >
-              <option value="">Kein Standard</option>
+              <option value="">{t("webAgents.noDefault")}</option>
               {agents
                 .filter((agent) => !agent.disabledAt)
                 .map((agent) => (
@@ -197,7 +224,7 @@ export function WorkerList() {
                 ))}
             </select>
             <Input
-              aria-label="Harness"
+              aria-label={t("webAgents.harness")}
               name="harness"
               defaultValue={current?.harness ?? "claude"}
               list="runner-harnesses"
@@ -216,19 +243,19 @@ export function WorkerList() {
               ))}
             </datalist>
             <Input
-              aria-label="Modell"
+              aria-label={t("webAgents.model")}
               name="model"
-              placeholder="Modell (optional)"
+              placeholder={t("webAgents.optionalModel")}
               defaultValue={current?.model}
             />
             <Input
-              aria-label="Aufwand"
+              aria-label={t("webAgents.effort")}
               name="effort"
-              placeholder="Aufwand (optional, z. B. high)"
+              placeholder={t("webAgents.optionalEffort")}
               defaultValue={current?.effort}
             />
             <Button type="submit" disabled={save.isPending}>
-              Speichern
+              {t("webAgents.save")}
             </Button>
           </form>
         </details>
@@ -242,6 +269,7 @@ export function WorkerDelivery(props: { agent: string }) {
 }
 
 function WorkerDeliveryContent({ agent }: { agent: string }) {
+  const t = useT();
   const client = useQueryClient();
   const { data } = useQuery(opQuery("worker.delivery-settings", {}));
   const delivery = data?.find((row) => row.agent === agent)?.delivery;
@@ -257,12 +285,16 @@ function WorkerDeliveryContent({ agent }: { agent: string }) {
   return (
     <details className="px-2 py-2 text-meta text-text-2">
       <summary className="cursor-pointer">
-        Zustellung ·{" "}
-        {delivery?.mode === "slack"
-          ? "Slack"
-          : delivery?.mode === "webhook"
-            ? "Webhook"
-            : "Runner"}
+        {t("webAgents.delivery", {
+          mode:
+            delivery?.mode === "slack"
+              ? "Slack"
+              : t(
+                  delivery?.mode === "webhook"
+                    ? "webAgents.webhook"
+                    : "webAgents.runner",
+                ),
+        })}
       </summary>
       <form
         className="mt-2 grid gap-2 sm:grid-cols-2"
@@ -278,26 +310,28 @@ function WorkerDeliveryContent({ agent }: { agent: string }) {
         }}
       >
         <select
-          aria-label="Zustellart"
+          aria-label={t("webAgents.deliveryMode")}
           className={`${field} h-11`}
           value={selectedMode}
           onChange={(event) =>
             setMode(event.target.value as NonNullable<typeof mode>)
           }
         >
-          <option value="runner">Runner</option>
-          <option value="webhook">Webhook</option>
-          <option value="slack">Slack-Erwähnung</option>
+          <option value="runner">{t("webAgents.runner")}</option>
+          <option value="webhook">{t("webAgents.webhook")}</option>
+          <option value="slack">{t("webAgents.slackMention")}</option>
         </select>
         {selectedMode !== "runner" && (
           <Input
             key={selectedMode}
             required
             name="destination"
-            aria-label="Ziel"
-            placeholder={
-              selectedMode === "slack" ? "Slack-Kanal-ID" : "Webhook-Name"
-            }
+            aria-label={t("webAgents.destination")}
+            placeholder={t(
+              selectedMode === "slack"
+                ? "webAgents.slackChannel"
+                : "webAgents.webhookName",
+            )}
             defaultValue={
               delivery?.mode === selectedMode ? delivery.destination : ""
             }
@@ -307,13 +341,13 @@ function WorkerDeliveryContent({ agent }: { agent: string }) {
           <Input
             required
             name="slackUser"
-            aria-label="Bot-User-ID"
-            placeholder="Bot-User-ID"
+            aria-label={t("webAgents.botUserId")}
+            placeholder={t("webAgents.botUserId")}
             defaultValue={delivery?.slackUser}
           />
         )}
         <Button type="submit" size="sm" disabled={save.isPending}>
-          Speichern
+          {t("webAgents.save")}
         </Button>
       </form>
     </details>
@@ -325,6 +359,7 @@ export function TaskDispatch(props: { task: TaskDetail }) {
 }
 
 function TaskDispatchContent({ task }: { task: TaskDetail }) {
+  const t = useT();
   const { data: workers = [] } = useQuery(workerQuery);
   const { data: defaults } = useQuery(defaultsQuery);
   const { data: runs = [] } = useQuery({
@@ -372,27 +407,41 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
   return (
     <section
       className="flex flex-col gap-2 text-meta text-text-2"
-      aria-label="Agent zuweisen"
+      aria-label={t("webAgents.assignAgent")}
     >
       {active ? (
         <p>
-          {active.state === "needs_input"
-            ? "Wartet auf eine Antwort"
-            : "Läuft jetzt"}
-          {active.machine && ` auf ${active.machine}`}
+          {active.machine
+            ? t(
+                active.state === "needs_input"
+                  ? "webAgents.waitingForReplyOn"
+                  : "webAgents.runningNowOn",
+                { machine: active.machine },
+              )
+            : t(
+                active.state === "needs_input"
+                  ? "webAgents.waitingForReply"
+                  : "webAgents.runningNow",
+              )}
         </p>
       ) : (
         label && (
           <p>
             {task.blocker
-              ? "Blockiert"
+              ? t("webAgents.blocked")
               : task.agentDelivery
-                ? `Benachrichtigung für ${label} per ${task.agentDelivery === "slack" ? "Slack" : "Webhook"}`
+                ? t("webAgents.notifiedVia", {
+                    name: label,
+                    channel:
+                      task.agentDelivery === "slack"
+                        ? "Slack"
+                        : t("webAgents.webhook"),
+                  })
                 : task.status === "backlog"
-                  ? `Verpasst · ${label} hat die Aufgabe noch offen`
+                  ? t("webAgents.missedDispatch", { name: label })
                   : target?.online && target.state === "ready"
-                    ? `Eingeplant auf ${label}`
-                    : `Wartet, bis ${label} online ist`}
+                    ? t("webAgents.scheduledOn", { name: label })
+                    : t("webAgents.waitingForOnline", { name: label })}
           </p>
         )
       )}
@@ -407,7 +456,7 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
               else setPicking(!picking);
             }}
           >
-            Soll es ein Agent lösen?
+            {t("webAgents.shouldAgentDoThis")}
           </Button>
           {defaultSelection && (
             <Button
@@ -416,7 +465,7 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
               aria-expanded={picking}
               onClick={() => setPicking(!picking)}
             >
-              Rechner wählen
+              {t("webAgents.chooseMachine")}
             </Button>
           )}
         </div>
@@ -443,7 +492,7 @@ function TaskDispatchContent({ task }: { task: TaskDetail }) {
             )),
           )}
           {!available.some((worker) => worker.harnesses.length) && (
-            <p>Kein Rechner online. Lege unter Agents einen Standard fest.</p>
+            <p>{t("webAgents.noMachineOnline")}</p>
           )}
         </div>
       )}

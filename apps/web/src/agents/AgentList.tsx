@@ -39,6 +39,7 @@ export const allAgentsQuery = opQuery("actor.list", {
 });
 
 export function AgentList({ requested }: { requested: boolean }) {
+  const t = useT();
   const me = useMe();
   const { byId } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
@@ -95,11 +96,11 @@ export function AgentList({ requested }: { requested: boolean }) {
               shortcut="agent.new"
               onClick={() => setAdding(true)}
             >
-              Agent anlegen
+              {t("webAgents.createAgent")}
             </Button>
           }
         >
-          Noch keine Agents.
+          {t("webAgents.noAgents")}
         </EmptyState>
       )}
       {[...mine, ...others].map((agent) => {
@@ -124,20 +125,20 @@ export function AgentList({ requested }: { requested: boolean }) {
                   <span className="min-w-0 truncate text-meta text-text-2">
                     ·{" "}
                     {agent.disabledAt
-                      ? "ausgeschaltet"
+                      ? t("webAgents.switchedOff")
                       : owner && owner.id !== me.id
-                        ? `gehört ${owner.name}`
+                        ? t("webAgents.ownedBy", { name: owner.name })
                         : owner
-                          ? "gehört dir"
-                          : "ohne Besitzer"}
+                          ? t("webAgents.ownedByYou")
+                          : t("webAgents.noOwner")}
                   </span>
                 </p>
                 <InlineText
                   fields={names.fields}
                   name={agent.handle}
-                  label={`Name von ${agent.handle}`}
+                  label={t("webAgents.nameOf", { handle: agent.handle })}
                   value={agent.name}
-                  placeholder="Name"
+                  placeholder={t("webAgents.name")}
                   // The field itself says why a rename failed.
                   onSave={async (name) => {
                     await op("actor.update", { handle: agent.handle, name });
@@ -149,26 +150,28 @@ export function AgentList({ requested }: { requested: boolean }) {
                 />
               </div>
               <Menu
-                label={`${agent.handle}: mehr`}
+                label={t("webAgents.moreFor", { handle: agent.handle })}
                 trigger={<Button variant="ghost" square icon={<IconMore />} />}
                 items={[
                   agent.disabledAt
                     ? {
-                        label: "Wieder einschalten",
+                        label: t("webAgents.turnOnAgain"),
                         onSelect: () =>
                           void update(
                             agent.handle,
                             { disabled: false },
-                            `${agent.handle} ist wieder an`,
+                            t("webAgents.agentOnAgain", {
+                              handle: agent.handle,
+                            }),
                           ),
                       }
                     : {
-                        label: "Ausschalten",
+                        label: t("webAgents.turnOff"),
                         onSelect: () =>
                           void update(
                             agent.handle,
                             { disabled: true },
-                            `${agent.handle} ist aus`,
+                            t("webAgents.agentOff", { handle: agent.handle }),
                           ),
                       },
                 ]}
@@ -199,7 +202,7 @@ export function AgentList({ requested }: { requested: boolean }) {
             onClick={() => setAdding(true)}
             className="self-start"
           >
-            Agent anlegen
+            {t("webAgents.createAgent")}
           </Button>
         )
       )}
@@ -226,8 +229,7 @@ function NewAgent({ onDone }: { onDone: () => void }) {
     event.preventDefault();
     if (busy) return;
     if (!handlePattern.test(handle)) return setError(t(handleRule));
-    if (taken.has(handle))
-      return setError("Das Kürzel ist schon vergeben. Nimm ein anderes.");
+    if (taken.has(handle)) return setError(t("webAgents.handleTaken"));
     setBusy(true);
     setError(null);
     try {
@@ -257,14 +259,14 @@ function NewAgent({ onDone }: { onDone: () => void }) {
       <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={nameId} className="text-meta font-medium text-text-2">
-            Name
+            {t("webAgents.name")}
           </label>
           <Input
             id={nameId}
             autoFocus
             value={name}
             maxLength={fieldLimits.displayName}
-            placeholder="Claude Code auf dem Laptop"
+            placeholder={t("webAgents.nameExample")}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
@@ -277,7 +279,7 @@ function NewAgent({ onDone }: { onDone: () => void }) {
             htmlFor={handleId}
             className="text-meta font-medium text-text-2"
           >
-            Kürzel
+            {t("webAgents.handle")}
           </label>
           <Input
             id={handleId}
@@ -298,10 +300,10 @@ function NewAgent({ onDone }: { onDone: () => void }) {
       <FieldMessage>{error}</FieldMessage>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onDone}>
-          Abbrechen
+          {t("webAgents.cancel")}
         </Button>
         <Button type="submit" disabled={busy || !handle}>
-          Anlegen
+          {t("webAgents.create")}
         </Button>
       </div>
     </form>

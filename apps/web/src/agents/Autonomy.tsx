@@ -1,18 +1,19 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { OpInput } from "@zack/core";
-import { useT } from "../i18n";
+import { type PlainKey, useT } from "../i18n";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 
 type Preset = OpInput<"agent.autonomy">["preset"];
-const autonomyLabels: Record<Preset, string> = {
-  self: "Alles selbst",
-  safe: "Selbst, außer Geld bewegen und endgültig löschen",
-  approval: "Alles mit Freigabe",
+const autonomyLabels: Record<Preset, PlainKey> = {
+  self: "webAgents.autonomyAll",
+  safe: "webAgents.autonomySafe",
+  approval: "webAgents.autonomyApproval",
 };
 
 export function AutonomyLabel({ preset }: { preset: Preset }) {
-  return <>{autonomyLabels[preset]}</>;
+  const t = useT();
+  return <>{t(autonomyLabels[preset])}</>;
 }
 
 export function Autonomy() {
@@ -27,9 +28,7 @@ export function Autonomy() {
   return (
     <div className="glass-tile grid gap-2 rounded-[18px] p-4">
       <label className="grid gap-2">
-        <span className="font-semibold">
-          Was dürfen deine Agents selbst tun?
-        </span>
+        <span className="font-semibold">{t("webAgents.whatCanAgentsDo")}</span>
         <select
           className="well min-h-10 w-full rounded-xl px-2 text-base"
           value={current}
@@ -40,9 +39,9 @@ export function Autonomy() {
               save.mutate(preset);
           }}
         >
-          <option value="self">{autonomyLabels.self}</option>
-          <option value="safe">{autonomyLabels.safe}</option>
-          <option value="approval">{autonomyLabels.approval}</option>
+          <option value="self">{t(autonomyLabels.self)}</option>
+          <option value="safe">{t(autonomyLabels.safe)}</option>
+          <option value="approval">{t(autonomyLabels.approval)}</option>
         </select>
       </label>
       {current === "approval" && (
@@ -50,9 +49,7 @@ export function Autonomy() {
           {t("memoryUpkeep.approvalNote")}
         </p>
       )}
-      {save.isError && (
-        <p role="alert">Die Regel konnte nicht gespeichert werden.</p>
-      )}
+      {save.isError && <p role="alert">{t("webAgents.ruleFailed")}</p>}
     </div>
   );
 }

@@ -1,18 +1,18 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Access,
-  accessLabels,
   accessLevels,
   capabilityLimit,
   type HookState,
   hookHarnesses,
   suggestedCapabilities,
 } from "@zack/core/access";
+import { t as message } from "@zack/i18n";
 import { useId, useState } from "react";
-import { useT } from "../i18n";
+import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { playSound } from "../settings/sound";
-import { useActors, useMe } from "../shell/data";
+import { useActors, useMe, useWorkspaceLanguage } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -36,22 +36,40 @@ type Connection = {
 };
 
 /** What a harness that does not run Zack's hooks yet needs from the person. */
-const hookNotes: Record<Exclude<HookState, "ready">, string> = {
-  review:
-    "Hooks noch nicht freigegeben. Wähle dort „Trust all and continue“ oder tippe /hooks und drück t.",
-  unknown:
-    "Ob die Hooks laufen, ließ sich nicht prüfen. Sieh dort unter /hooks nach.",
+const hookNotes: Record<Exclude<HookState, "ready">, PlainKey> = {
+  review: "webAgents.hooksReview",
+  unknown: "webAgents.hooksUnknown",
 };
 
 /** Fits three segments at 390 px; the full wording is the tooltip. */
-const shortAccess: Record<Access, string> = {
-  read: "Lesen",
-  work: "Mitarbeiten",
-  admin: "Alles",
+const shortAccess: Record<Access, PlainKey> = {
+  read: "webAgents.accessRead",
+  work: "webAgents.accessWork",
+  admin: "webAgents.accessAdmin",
 };
 
-const until = (iso: string) =>
-  new Date(iso).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+/** The wording of `accessLabels` in @zack/core/access, for people. */
+const accessText: Record<Access, { title: PlainKey; detail: PlainKey }> = {
+  read: {
+    title: "webAgents.accessReadTitle",
+    detail: "webAgents.accessReadDetail",
+  },
+  work: { title: "webAgents.accessWork", detail: "webAgents.accessWorkDetail" },
+  admin: {
+    title: "webAgents.accessAdminTitle",
+    detail: "webAgents.accessAdminDetail",
+  },
+};
+
+/** Suggestions are saved as typed, so they follow the workspace language. */
+const suggestionText: Record<(typeof suggestedCapabilities)[number], PlainKey> =
+  {
+    Shell: "webAgents.capabilityShell",
+    "Browser mit deinen Logins": "webAgents.capabilityBrowser",
+    "Computer bedienen": "webAgents.capabilityComputer",
+    "E-Mails senden": "webAgents.capabilityEmail",
+    "Code schreiben und testen": "webAgents.capabilityCoding",
+  };
 
 /**
  * Everything connected by browser approval, as a plain list: who, from where,
@@ -59,6 +77,8 @@ const until = (iso: string) =>
  */
 export function Connections() {
   const t = useT();
+  const language = useLanguage();
+  const format = useFormat();
   const me = useMe();
   const { agents } = useActors();
   const tokenLists = useQueries({
@@ -113,20 +133,32 @@ export function Connections() {
                 </span>
               </p>
               <p className="text-meta text-text-2" suppressHydrationWarning>
-                {row.verifiedHost ? `${row.verifiedHost} · ` : ""}
-                verbunden {timeAgo(row.createdAt)}
-                {row.lastUsedAt
-                  ? ` · zuletzt ${timeAgo(row.lastUsedAt)}`
-                  : " · noch nicht benutzt"}
-                {row.expiresAt ? ` · bis ${until(row.expiresAt)}` : ""}
-                {row.owner !== me.handle ? ` · von @${row.owner}` : ""}
+                {[
+                  row.verifiedHost,
+                  t("webAgents.connectedWhen", {
+                    when: timeAgo(row.createdAt, undefined, language),
+                  }),
+                  row.lastUsedAt
+                    ? t("webAgents.lastUsed", {
+                        when: timeAgo(row.lastUsedAt, undefined, language),
+                      })
+                    : t("webAgents.notUsedYet"),
+                  row.expiresAt &&
+                    t("webAgents.expires", {
+                      date: format.dayMonth(row.expiresAt),
+                    }),
+                  row.owner !== me.handle &&
+                    t("webAgents.byOwner", { owner: row.owner }),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
               {Object.entries(row.hooks ?? {}).map(([harness, state]) =>
                 state && state !== "ready" ? (
                   <p key={harness} className="text-meta text-text">
                     {hookHarnesses[harness as keyof typeof hookHarnesses] ??
                       harness}
-                    : {hookNotes[state]}
+                    : {t(hookNotes[state])}
                   </p>
                 ) : null,
               )}
@@ -148,18 +180,23 @@ export function Connections() {
                         id: row.id,
                         workFrom: event.target.checked ? "anyone" : "owner",
                       }),
-                      event.target.checked
-                        ? `@${row.agent} startet auch Aufgaben von anderen`
-                        : `@${row.agent} startet nur deine Aufgaben`,
+                      t(
+                        event.target.checked
+                          ? "webAgents.startOthersToo"
+                          : "webAgents.startOnlyYours",
+                        { agent: row.agent },
+                      ),
                     )
                   }
                 />
-                Startet auch Aufgaben, die andere ihm zuweisen
+                {t("webAgents.startsOthers")}
               </label>
             </div>
             <div className="flex w-full items-center gap-2 sm:w-auto">
               <fieldset className="contents">
-                <legend className="sr-only">Rechte von @{row.agent}</legend>
+                <legend className="sr-only">
+                  {t("webAgents.accessOf", { agent: row.agent })}
+                </legend>
                 <div
                   aria-busy={saving[row.id] !== undefined}
                   className="segmented min-w-0 flex-1 sm:w-[300px] sm:flex-none"
@@ -175,7 +212,7 @@ export function Connections() {
                         type="button"
                         aria-pressed={shown === level}
                         disabled={saving[row.id] !== undefined}
-                        title={accessLabels[level].detail}
+                        title={t(accessText[level].detail)}
                         onClick={() => {
                           if (shown === level) return;
                           setSaving((current) => ({
@@ -187,14 +224,14 @@ export function Connections() {
                               id: row.id,
                               access: level,
                             }),
-                            `@${row.agent}: ${accessLabels[level].title}`,
+                            `@${row.agent}: ${t(accessText[level].title)}`,
                           ).finally(() =>
                             setSaving(({ [row.id]: _done, ...rest }) => rest),
                           );
                         }}
                         className="segment flex-1 px-2 text-meta outline-none focus-visible:outline-solid disabled:cursor-wait"
                       >
-                        {shortAccess[level]}
+                        {t(shortAccess[level])}
                       </button>
                     );
                   })}
@@ -205,11 +242,11 @@ export function Connections() {
                 onClick={() =>
                   void run(
                     op("connection.revoke", { id: row.id }),
-                    `@${row.agent} getrennt`,
+                    t("webAgents.agentDisconnected", { agent: row.agent }),
                   )
                 }
               >
-                Trennen
+                {t("webAgents.disconnect")}
               </Button>
             </div>
           </li>
@@ -225,14 +262,14 @@ export function Connections() {
             setConfirmAll(false);
             void run(
               op("connection.revoke", { all: true }),
-              "Alle deine Agents getrennt",
+              t("webAgents.disconnectedAll"),
             );
           }}
           onBlur={() => setConfirmAll(false)}
         >
           {confirmAll
-            ? `Wirklich alle ${mine.length} trennen?`
-            : "Alle trennen"}
+            ? t("webAgents.confirmDisconnectAll", { count: mine.length })
+            : t("webAgents.disconnectAll")}
         </Button>
       )}
     </div>
@@ -247,6 +284,8 @@ function Capabilities({
   row: Connection;
   save: (capabilities: string[]) => Promise<unknown>;
 }) {
+  const t = useT();
+  const workspaceLanguage = useWorkspaceLanguage();
   const [draft, setDraft] = useState<string[] | null>(null);
   const [text, setText] = useState("");
   const input = useId();
@@ -256,18 +295,20 @@ function Capabilities({
         {row.capabilities.length ? (
           row.capabilities.map((item) => <Chip key={item}>{item}</Chip>)
         ) : (
-          <span className="text-meta text-text-3">Kann: nichts angegeben</span>
+          <span className="text-meta text-text-3">
+            {t("webAgents.noCapabilities")}
+          </span>
         )}
         <Button
           size="sm"
           variant="ghost"
-          aria-label={`Was @${row.agent} kann, bearbeiten`}
+          aria-label={t("webAgents.editCapabilities", { agent: row.agent })}
           onClick={() => {
             setDraft(row.capabilities);
             setText("");
           }}
         >
-          Bearbeiten
+          {t("webAgents.edit")}
         </Button>
       </div>
     );
@@ -277,9 +318,9 @@ function Capabilities({
       setDraft([...draft, item]);
     setText("");
   };
-  const suggestions = suggestedCapabilities.filter(
-    (item) => !draft.includes(item),
-  );
+  const suggestions = suggestedCapabilities
+    .map((item) => message(workspaceLanguage, suggestionText[item]))
+    .filter((item) => !draft.includes(item));
   return (
     <form
       className="well mt-2 flex flex-col gap-2.5 rounded-card p-3"
@@ -299,7 +340,7 @@ function Capabilities({
             key={item}
             type="button"
             onClick={() => setDraft(draft.filter((other) => other !== item))}
-            aria-label={`${item} entfernen`}
+            aria-label={t("webAgents.removeItem", { item })}
             className="inline-flex h-[30px] max-w-full items-center gap-1.5 rounded-full bg-fill-2 px-3 text-[13px] font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line)] transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover-fine:bg-fill-3"
           >
             <span className="truncate">{item}</span>
@@ -309,17 +350,19 @@ function Capabilities({
           </button>
         ))}
         {!draft.length && (
-          <span className="py-1 text-meta text-text-3">Noch nichts.</span>
+          <span className="py-1 text-meta text-text-3">
+            {t("webAgents.nothingYet")}
+          </span>
         )}
       </div>
       <label className="sr-only" htmlFor={input}>
-        Was @{row.agent} von hier aus kann
+        {t("webAgents.capabilitiesHere", { agent: row.agent })}
       </label>
       <input
         id={input}
         value={text}
         maxLength={capabilityLimit.length}
-        placeholder="Was kann er noch? Enter fügt hinzu"
+        placeholder={t("webAgents.capabilityPlaceholder")}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && text.trim()) {
@@ -345,10 +388,10 @@ function Capabilities({
       )}
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
-          Abbrechen
+          {t("webAgents.cancel")}
         </Button>
         <Button size="sm" type="submit">
-          Sichern
+          {t("webAgents.saveCapabilities")}
         </Button>
       </div>
     </form>

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { type FormEvent, useEffect, useState } from "react";
+import { type Language, slot, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
@@ -10,8 +11,10 @@ import { toast } from "../ui/Toast";
 import { parseTime } from "../wiki/model";
 import { useCopy } from "./copy";
 
-const ago = (value: string) =>
-  timeAgo(new Date(parseTime(value)).toISOString());
+const ago = (value: string, language: Language) =>
+  timeAgo(new Date(parseTime(value)).toISOString(), undefined, language);
+
+const tokenVariable = "ZACK_TOKEN";
 
 export const tokensQuery = (actor?: string) =>
   opQuery("token.list", actor ? { actor } : {});
@@ -22,6 +25,8 @@ export const tokensQuery = (actor?: string) =>
  * second click.
  */
 export function Tokens({ actor }: { actor?: string }) {
+  const t = useT();
+  const language = useLanguage();
   const client = useQueryClient();
   const { data: tokens } = useQuery(tokensQuery(actor));
   const [adding, setAdding] = useState(false);
@@ -54,15 +59,15 @@ export function Tokens({ actor }: { actor?: string }) {
               suppressHydrationWarning
             >
               {token.lastUsedAt
-                ? `benutzt ${ago(token.lastUsedAt)}`
-                : "noch nie benutzt"}
+                ? t("webAgents.used", { when: ago(token.lastUsedAt, language) })
+                : t("webAgents.neverUsed")}
             </span>
             <Revoke
               name={token.name}
               onConfirm={async () => {
                 try {
                   await op("token.revoke", { id: token.id });
-                  toast(`„${token.name}“ widerrufen.`);
+                  toast(t("webAgents.tokenRevoked", { name: token.name }));
                 } catch (error) {
                   toast.error(errorText(error));
                 } finally {
@@ -93,7 +98,7 @@ export function Tokens({ actor }: { actor?: string }) {
           className="press flex h-9 items-center gap-2.5 self-start rounded-full px-2 pr-3 text-meta font-medium text-text-2 outline-none transition-colors duration-150 hover-fine:bg-fill-1 hover-fine:text-text focus-visible:outline-solid"
         >
           <IconPlus size={14} />
-          Token anlegen
+          {t("webAgents.createToken")}
         </button>
       )}
     </div>
@@ -107,6 +112,7 @@ function Revoke({
   name: string;
   onConfirm: () => Promise<void>;
 }) {
+  const t = useT();
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -119,9 +125,10 @@ function Revoke({
       size="sm"
       variant={armed ? "danger" : "ghost"}
       disabled={busy}
-      aria-label={
-        armed ? `„${name}“ wirklich widerrufen` : `„${name}“ widerrufen`
-      }
+      aria-label={t(
+        armed ? "webAgents.revokeConfirmLabel" : "webAgents.revokeLabel",
+        { name },
+      )}
       onBlur={() => setArmed(false)}
       onClick={async () => {
         if (!armed) return setArmed(true);
@@ -136,7 +143,7 @@ function Revoke({
           : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
       }
     >
-      {armed ? "Wirklich widerrufen?" : "Widerrufen"}
+      {t(armed ? "webAgents.reallyRevoke" : "webAgents.revoke")}
     </Button>
   );
 }
@@ -148,6 +155,7 @@ function NewToken({
   onCreate: (name: string) => Promise<void>;
   onCancel: () => void;
 }) {
+  const t = useT();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -171,8 +179,8 @@ function NewToken({
           autoFocus
           value={name}
           maxLength={fieldLimits.displayName}
-          placeholder="Wofür? z. B. Laptop, CI"
-          aria-label="Name des Tokens"
+          placeholder={t("webAgents.tokenNameExample")}
+          aria-label={t("webAgents.tokenName")}
           onChange={(event) => {
             setName(event.target.value);
             setError(null);
@@ -186,10 +194,10 @@ function NewToken({
           className="h-9 min-w-0 flex-1 text-meta pointer-coarse:text-base max-sm:basis-full"
         />
         <Button type="submit" disabled={!name.trim() || busy}>
-          Anlegen
+          {t("webAgents.create")}
         </Button>
         <Button variant="ghost" onClick={onCancel}>
-          Abbrechen
+          {t("webAgents.cancel")}
         </Button>
       </div>
       <FieldMessage>{error}</FieldMessage>
@@ -199,12 +207,23 @@ function NewToken({
 
 /** The new token, shown exactly once. */
 function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
+  const t = useT();
   const { copied, copy } = useCopy();
   return (
     <div className="mb-2 flex flex-col gap-2.5 rounded-[14px] bg-strom/10 p-3.5 shadow-[inset_0_0_0_1px_rgb(111_157_255/0.4)]">
       <p className="text-meta text-text">
-        Der Token wird nur jetzt angezeigt. Gib ihn dem Agent über{" "}
-        <code className="font-mono text-[12px]">ZACK_TOKEN</code>, nie im Chat.
+        {t("webAgents.oneTimeToken", { variable: slot })
+          .split(slot)
+          .flatMap((part, index) =>
+            index === 0
+              ? [part]
+              : [
+                  <code key="variable" className="font-mono text-[12px]">
+                    {tokenVariable}
+                  </code>,
+                  part,
+                ],
+          )}
       </p>
       <div className="flex items-center gap-2">
         <code className="well min-w-0 flex-1 overflow-x-auto rounded-[10px] px-3 py-2 font-mono text-[12.5px] whitespace-nowrap text-text select-all">
@@ -214,11 +233,11 @@ function SecretOnce({ token, onDone }: { token: string; onDone: () => void }) {
           icon={copied ? <IconCheck /> : <IconCopy />}
           onClick={() => void copy(token)}
         >
-          {copied ? "Kopiert" : "Kopieren"}
+          {copied ? t("agentsConnect.copied") : t("webAgents.copy")}
         </Button>
       </div>
       <Button size="sm" variant="ghost" onClick={onDone} className="self-end">
-        Fertig
+        {t("webAgents.done")}
       </Button>
     </div>
   );

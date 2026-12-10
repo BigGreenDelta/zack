@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
-import { type PlainKey, useT } from "../i18n";
+import { type PlainKey, useFormat, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -8,11 +8,11 @@ import { FieldMessage, Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 
 const usageQuery = opQuery("ai.settings", {});
-const money = new Intl.NumberFormat("de-DE", {
+const dollars = {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 2,
-});
+} as const;
 
 const tierLabelKey: Record<string, PlainKey> = {
   fast: "serverAi.tierFast",
@@ -54,6 +54,8 @@ const problemLabelKey: Record<string, PlainKey> = {
  */
 export function BackgroundAi() {
   const t = useT();
+  const format = useFormat();
+  const money = (usd: number) => format.number(usd, dollars);
   const budgetId = useId();
   const errorId = useId();
   const client = useQueryClient();
@@ -64,7 +66,7 @@ export function BackgroundAi() {
     onSuccess: (next) => {
       client.setQueryData(usageQuery.queryKey, next);
       setBudget(null);
-      toast("Budget gespeichert.");
+      toast(t("webAgents.budgetSaved"));
     },
   });
   const data = usage.data;
@@ -84,8 +86,11 @@ export function BackgroundAi() {
     <div className="glass-tile flex flex-col gap-3 rounded-[18px] px-4 py-3">
       <div className="flex flex-col gap-1.5">
         <p className="tabular text-body text-text">
-          {money.format(data.spentUsd)} von {money.format(data.budgetUsd)}{" "}
-          <span className="text-text-2">diesen Monat</span>
+          {t("webAgents.spending", {
+            spent: money(data.spentUsd),
+            budget: money(data.budgetUsd),
+          })}{" "}
+          <span className="text-text-2">{t("webAgents.thisMonth")}</span>
         </p>
         <div className="well h-1.5 overflow-hidden rounded-full">
           <div
@@ -119,7 +124,10 @@ export function BackgroundAi() {
             <dd className="min-w-0 truncate text-text">
               {tier.name}
               {tier.override && (
-                <span className="text-text-3"> · festgelegt</span>
+                <span className="text-text-3">
+                  {" · "}
+                  {t("webAgents.pinned")}
+                </span>
               )}
             </dd>
           </div>
@@ -132,16 +140,14 @@ export function BackgroundAi() {
               <span className="min-w-0 flex-1 truncate text-text-2">
                 {jobLabelKey[job.job] ? t(jobLabelKey[job.job]) : job.label}
               </span>
-              <span className="tabular text-text">
-                {money.format(job.spentUsd)}
-              </span>
+              <span className="tabular text-text">{money(job.spentUsd)}</span>
             </li>
           ))}
         </ul>
       )}
       <form onSubmit={submit} className="flex flex-col gap-1.5">
         <label htmlFor={budgetId} className="text-meta font-medium text-text-2">
-          Monatsbudget in US-Dollar
+          {t("webAgents.monthlyBudget")}
         </label>
         <div className="flex gap-2">
           <Input
@@ -158,12 +164,11 @@ export function BackgroundAi() {
             variant="secondary"
             disabled={budget === null || save.isPending}
           >
-            Speichern
+            {t("webAgents.save")}
           </Button>
         </div>
         <p className="text-[12px] text-text-3">
-          Ist es aufgebraucht, laufen Auswertungen ohne KI weiter und ein Agent
-          übernimmt.
+          {t("webAgents.exhaustedHelp")}
         </p>
         <FieldMessage id={errorId}>
           {save.isError ? errorText(save.error) : null}
