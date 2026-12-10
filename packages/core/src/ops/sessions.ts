@@ -202,7 +202,7 @@ export async function visibleSessions(ctx: OpContext) {
         .from(sessionWake)
         .innerJoin(agentSignal, eq(sessionWake.cursor, agentSignal.cursor))
         .where(inArray(sessionWake.sessionId, ids))
-        .orderBy(desc(sessionWake.at))
+        .orderBy(desc(sessionWake.at), desc(sessionWake.cursor), sessionWake.id)
         .limit(100)
     : [];
   const visible = new Set(
