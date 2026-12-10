@@ -829,9 +829,8 @@ mod tests {
         let (mut state, mut tx) = state();
         // What an agent waits on comes first (by deadline), then people before agents: the
         // open requests, then Mara's and Jonas's cards.
-        let me = state.me_id();
         let pile = state.model.inbox();
-        let idle = pile.iter().position(|c| !requests::waiting(c, &me)).unwrap();
+        let idle = pile.iter().position(|c| !requests::waiting(c)).unwrap();
         assert!(idle > 0 && pile[..idle].iter().all(|c| c.kind == InboxKind::Request));
         let people: Vec<_> = pile[idle..].iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
         assert_eq!(people, ["mara", "jonas"]);
@@ -991,9 +990,8 @@ mod tests {
     #[test]
     fn a_late_request_with_an_earlier_deadline_is_named_when_everything_already_waits() {
         let (mut state, _) = state();
-        let me = state.me_id();
         let mut data = state.model.data.clone().unwrap();
-        data.inbox.retain(|card| card.is_record() || requests::waiting(card, &me));
+        data.inbox.retain(|card| card.is_record() || requests::waiting(card));
         state.model.replace(data.clone());
         assert!(state.model.waiting_behind().is_none());
         // The person brings a later card forward: no card arrived late, so the line stays quiet.

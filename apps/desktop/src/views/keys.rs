@@ -785,7 +785,7 @@ fn waiting(state: &State, me: &str) -> Option<El> {
         .inbox
         .iter()
         .filter(|item| {
-            crate::requests::waiting(item, me)
+            crate::requests::waiting(item)
                 && item.request.as_ref().is_some_and(|r| r.owner_id == me && r.key_review().is_some())
         })
         .collect();

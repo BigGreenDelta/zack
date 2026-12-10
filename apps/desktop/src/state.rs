@@ -311,13 +311,12 @@ impl Model {
     /// as the web's `waitingBehind`.
     pub fn waiting_behind(&self) -> Option<&InboxItem> {
         let data = self.data.as_ref()?;
-        let me = data.me.id.as_str();
         let cards = self.inbox();
         cards
             .iter()
             .enumerate()
             .filter(|(index, card)| {
-                crate::requests::waiting(card, me)
+                crate::requests::waiting(card)
                     && self.late.contains(&card.id)
                     && !self.skipped.contains(&card.id)
                     && cards[..*index].iter().any(|ahead| crate::requests::compare(ahead, card, data).is_gt())
