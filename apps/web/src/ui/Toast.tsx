@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Toaster as SonnerToaster, toast as sonner } from "sonner";
 import { documentLanguage } from "../i18n";
+import { undoWhileSaving } from "../projects/placement";
 import { Kbd } from "./Kbd";
 import { usePhone } from "./media";
 
@@ -151,30 +152,21 @@ export function Toaster() {
 let newestUndo: { run: () => void; expires: number } | undefined;
 
 export function undoVisibleToast() {
+  if (undoWhileSaving()) return true;
   if (!newestUndo || newestUndo.expires < Date.now()) return false;
   newestUndo.run();
   return true;
 }
 
-/** Reserve the undo key as soon as a write starts, before its event IDs exist. */
-export function reserveUndo(undo: () => void) {
-  function release() {
-    if (newestUndo?.run !== run) return false;
-    newestUndo = undefined;
-    return true;
-  }
-  function run() {
-    if (release()) undo();
-  }
-  newestUndo = { run, expires: Number.POSITIVE_INFINITY };
-  return release;
-}
-
 /** A toast with an undo action; the `Z` key does the same. */
-export function undoToast(message: string, undo: () => void) {
+export function undoToast(
+  message: string,
+  undo: () => void,
+  keepShortcut = false,
+) {
   let ran = false;
   const run = () => {
-    if (ran) return;
+    if (ran || undoWhileSaving()) return;
     ran = true;
     if (newestUndo?.run === run) newestUndo = undefined;
     sonner.dismiss(id);
@@ -194,7 +186,7 @@ export function undoToast(message: string, undo: () => void) {
       },
     }),
   );
-  newestUndo = { run, expires: Date.now() + 6000 };
+  newestUndo = { run, expires: keepShortcut ? Infinity : Date.now() + 6000 };
   return id;
 }
 

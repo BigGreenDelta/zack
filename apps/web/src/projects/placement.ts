@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { Project } from "../tasks/model";
 
 export type Placement = "before" | "inside" | "after";
@@ -60,24 +61,40 @@ export function planPlacement(
   };
 }
 
-const saving = new Set<string>();
-export const canLiftProject = (id: string) =>
-  !id.startsWith("temp-") && !saving.has(id);
-let settled = Promise.resolve();
-export function queuePlacement<T>(write: () => Promise<T>) {
-  const result = settled.then(write);
-  settled = result.then(
-    () => {},
-    () => {},
-  );
-  return result;
+let saving: { undoRequested: boolean } | null = null;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
-export async function savePlacement<T>(id: string, write: () => Promise<T>) {
-  if (!canLiftProject(id)) return;
-  saving.add(id);
+const busy = () => saving !== null;
+export const usePlacementBusy = () =>
+  useSyncExternalStore(subscribe, busy, () => false);
+export const canLiftProject = (id: string) =>
+  !id.startsWith("temp-") && !busy();
+
+export function undoWhileSaving() {
+  if (!saving) return false;
+  saving.undoRequested = true;
+  return true;
+}
+
+/** One move or inverse at a time. Only a successful write can run its deferred undo. */
+export async function savePlacement(
+  write: () => Promise<undefined | (() => void)>,
+) {
+  if (saving) return;
+  const current = { undoRequested: false };
+  saving = current;
+  for (const listener of listeners) listener();
+  let undoSaved: (() => void) | undefined;
   try {
-    return await queuePlacement(write);
+    undoSaved = await write();
   } finally {
-    saving.delete(id);
+    saving = null;
+    for (const listener of listeners) listener();
   }
+  if (current.undoRequested) undoSaved?.();
 }

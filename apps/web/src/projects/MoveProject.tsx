@@ -5,7 +5,7 @@ import type { Project } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useProjectActions } from "./data";
-import { type Placement, planPlacement } from "./placement";
+import { type Placement, planPlacement, usePlacementBusy } from "./placement";
 
 export function MoveProject({
   source,
@@ -15,14 +15,16 @@ export function MoveProject({
   close: () => void;
 }) {
   const t = useT();
+  const busy = usePlacementBusy();
   const { list } = useProjects();
   const { move } = useProjectActions();
   const targets = list.filter(
     (p) => p.id !== source.id && !p.id.startsWith("temp-"),
   );
-  const [slug, setSlug] = useState(targets[0]?.slug ?? "");
+  const [slug, setSlug] = useState(targets[0]?.slug ?? "?");
   const [place, setPlace] = useState<Placement>("before");
   const target = targets.find((p) => p.slug === slug);
+  const top = slug === "" && !!source.parentId;
   const reason = target && planPlacement(list, source, target, place).refused;
   return (
     <Dialog
@@ -45,9 +47,14 @@ export function MoveProject({
         </select>
         <select
           aria-label={t("nav.projects")}
-          value={slug}
+          value={target || top ? slug : "?"}
           onChange={(e) => setSlug(e.target.value)}
         >
+          {!target && !top && (
+            <option value="?" disabled>
+              {t("capture.chooseProject")}
+            </option>
+          )}
           {source.parentId && (
             <option value="">{t("webProjects.topLevel")}</option>
           )}
@@ -59,9 +66,10 @@ export function MoveProject({
         </select>
         {reason && <p>{t(reason)}</p>}
         <Button
-          disabled={(!target && !source.parentId) || !!reason}
+          disabled={busy || (!target && !top) || !!reason}
           onClick={() => {
-            void move(source.slug, target?.slug ?? null, place);
+            if (!top && !target) return;
+            void move(source.slug, top ? null : slug, place);
             close();
           }}
         >

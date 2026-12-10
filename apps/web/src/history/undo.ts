@@ -31,14 +31,22 @@ export async function revertEvents(ids: string[]) {
  * wins and each undo runs at most once. Task actions keep their own stack
  * (`useTaskActions`) for when no toast is showing.
  */
-export function offerUndo(message: string, undo: () => Promise<unknown>) {
-  undoToast(message, () => {
-    const language = documentLanguage();
-    undo().then(
-      () => toast(t(language, "webHistory.revertedToast")),
-      (error) => toast.error(errorText(error, language)),
-    );
-  });
+export function offerUndo(
+  message: string,
+  undo: () => Promise<unknown>,
+  keepShortcut = false,
+) {
+  undoToast(
+    message,
+    () => {
+      const language = documentLanguage();
+      undo().then(
+        () => toast(t(language, "webHistory.revertedToast")),
+        (error) => toast.error(errorText(error, language)),
+      );
+    },
+    keepShortcut,
+  );
 }
 
 /** Kept for callers that think in hooks; the offer is global. */
