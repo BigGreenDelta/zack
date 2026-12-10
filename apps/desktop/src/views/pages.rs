@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::api::{Actor, Status, Task};
 use rune::ScrollSpec;
@@ -30,7 +31,7 @@ pub fn team(state: &State, look: Look) -> El {
     let review = data.tasks.iter().filter(|t| t.status == Status::Review).count();
     let free = data.tasks.iter().filter(|t| matches!(t.status, Status::Todo | Status::Doing | Status::Review)
         && t.assignee.is_none() && t.assignee_id.is_none()).count();
-    let lede = format!("{doing} in Arbeit · {review} warten auf Freigabe · {free} ohne Zuständige");
+    let lede = messages::desktop_lists_team_summary(doing, free, review);
     let people: Vec<&Actor> = data
         .actors
         .iter()
@@ -53,7 +54,7 @@ pub fn team(state: &State, look: Look) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(header("Team", Some(lede), Some(browser_button())))
+            .child(header(messages::nav_team(), Some(lede), Some(browser_button())))
             .child(scroller("team-grid").gap(14.0)
                 .children(state.area_on("runner").then(|| super::task_detail::run_section(state, state.active_runs.as_ref(), true)).flatten())
                 .children(super::invites::section(state))
@@ -130,8 +131,8 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             .child(chip(
                 row()
                     .gap(4.0)
-                    .child(label(format!("{open} offen"), META_STRONG, text_1()))
-                    .child(label(format!("· {backlog} im Backlog"), META, text_2())),
+                    .child(label(messages::desktop_lists_open_count(open), META_STRONG, text_1()))
+                    .child(label(messages::desktop_lists_team_backlog(backlog), META, text_2())),
             )),
     )
     .children(super::time::person_timer(state, &person.handle));
@@ -145,7 +146,7 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
             card = card.child(task_line(state, task, note));
         }
         if list.len() > limit {
-            card = card.child(label(format!("{} weitere", list.len() - limit), META, text_3()).pl(8.0));
+            card = card.child(label(messages::desktop_lists_more_people_tasks(list.len() - limit), META, text_3()).pl(8.0));
         }
         card
     };
@@ -153,12 +154,12 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
     let next: Vec<_> = tasks.iter().copied().filter(|t| t.status == Status::Todo && t.blocker.is_none()).collect();
     let blocked: Vec<_> = tasks.iter().copied().filter(|t| t.blocker.is_some()).collect();
     let review: Vec<_> = tasks.iter().copied().filter(|t| t.status == Status::Review).collect();
-    card = group("Jetzt", text_2(), now, 4, card);
-    card = group("Als Nächstes", text_2(), next, 3, card);
-    card = group("Blockiert", bernstein(), blocked, 3, card);
-    card = group("Wartet auf Freigabe", glut(), review, 3, card);
+    card = group(messages::desktop_lists_now(), text_2(), now, 4, card);
+    card = group(messages::desktop_lists_up_next(), text_2(), next, 3, card);
+    card = group(messages::desktop_lists_blocked(), bernstein(), blocked, 3, card);
+    card = group(messages::labels_status_review(), glut(), review, 3, card);
     if tasks.is_empty() {
-        card = card.child(label("Gerade nichts offen.", META, text_3()).pl(8.0));
+        card = card.child(label(messages::desktop_lists_nothing_open(), META, text_3()).pl(8.0));
     }
     for agent in data.actors.iter().filter(|a| a.agent() && a.owner_id.as_deref() == Some(person.id.as_str())) {
         let work: Vec<&Task> = mine(&data.tasks, agent).collect();
@@ -178,11 +179,11 @@ fn person_card(state: &State, person: &Actor, look: Look) -> El {
                     .center_y()
                     .child(avatar(Some(agent), 24.0))
                     .child(label(&agent.handle, MONO.lh(18.0), text_1()).grow(1.0))
-                    .child(chip(label(format!("{} offen", work.len()), META_STRONG, text_1()))),
+                    .child(chip(label(messages::desktop_lists_open_count(work.len()), META_STRONG, text_1()))),
             );
         nested = match current {
             Some(task) => nested.child(task_line(state, task, None)),
-            None => nested.child(label("Wartet auf Arbeit.", META, text_2()).pl(34.0)),
+            None => nested.child(label(messages::desktop_lists_waiting_for_work(), META, text_2()).pl(34.0)),
         };
         let nested = task_drag::target(nested, state, task_drag::Target::person(agent));
         card = card.child(super::agents::context_menu(nested, agent));

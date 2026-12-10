@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use rune::ScrollSpec;
 
@@ -18,7 +19,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
     for group in crate::keys::Group::HELP {
         if group == crate::keys::Group::Wiki && !state.area_on("wiki") { continue; }
         let mut section_el = col()
-            .key(format!("keys-{}", group.title()))
+            .key(format!("keys-{}", group.key()))
             .w_full()
             .gap(4.0)
             .child(section(group.title(), None));
@@ -35,7 +36,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
                     .w_full()
                     .gap(12.0)
                     .center_y()
-                    .child(label(binding.label, BODY, text_1()).grow(1.0).min_w(0.0).wrap())
+                    .child(label((binding.label)(), BODY, text_1()).grow(1.0).min_w(0.0).wrap())
                     .child(caps),
             );
         }
@@ -46,16 +47,16 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
         .gap(4.0)
         .center_y()
         .flex_wrap()
-        .child(label("Bei Entwürfen:", META, text_2()))
+        .child(label(messages::desktop_shortcuts_draft_help(), META, text_2()))
         .child(keycap(&crate::keys::hint("task.assign")))
-        .child(label("freigeben,", META, text_2()))
+        .child(label(messages::desktop_shortcuts_draft_approve(), META, text_2()))
         .child(keycap(&crate::keys::hint("task.done")))
-        .child(label("verwerfen. Kürzel greifen nie, während du tippst.", META, text_2()));
+        .child(label(messages::desktop_shortcuts_draft_discard_help(), META, text_2()));
     let sheet = theme::overlay_sheet(
         col()
             .key("keyboard-help")
             .role("dialog")
-            .label("Tastenkürzel")
+            .label(messages::desktop_shortcuts_help())
             .w((width - 24.0).clamp(0.0, 576.0))
             .max_h((height - 40.0).clamp(0.0, 650.0))
             .min_h(0.0)
@@ -69,10 +70,10 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(label("Tastenkürzel", PANEL, text_1()).grow(1.0))
+            .child(label(messages::desktop_shortcuts_help(), PANEL, text_1()).grow(1.0))
             .child(round(
                 "help-close",
-                "Schließen",
+                messages::common_close(),
                 &icons::CLOSE,
                 |state, tx| {
                     state.back(tx);

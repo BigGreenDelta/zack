@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::api::history::{HistoryPage, HistoryQuery, PAGE_SIZE};
 
@@ -48,13 +49,13 @@ impl Mock {
             .iter()
             .find(|event| event.id == id)
             .cloned()
-            .ok_or_else(|| ApiError::local("Änderung nicht gefunden."))?;
+            .ok_or_else(|| ApiError::local(messages::desktop_mock_projects_missing_change()))?;
         if self
             .history
             .iter()
             .any(|event| event.reverts_id.as_deref() == Some(id))
         {
-            return Err(ApiError::local("Das ist schon rückgängig gemacht."));
+            return Err(ApiError::local(messages::desktop_mock_projects_already_undone()));
         }
         let row = if event.after.is_object() {
             &event.after

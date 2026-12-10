@@ -1,3 +1,4 @@
+use crate::i18n::{messages, month_name, short_weekday};
 use super::*;
 use super::time::{
     capacity_bar, checkbox, entry_line, modal_shell, quiet, range_picker, task_choice_widget,
@@ -14,7 +15,6 @@ use crate::{
 use rune::{Color, col, el, row};
 use std::collections::{BTreeMap, HashMap};
 
-const DAY_NAMES: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 fn series_color(index: usize) -> Color {
     match index % 5 {
@@ -47,9 +47,9 @@ pub fn report_view(state: &State) -> El {
     .count();
 
     let filter_label = if filter_count > 0 {
-        format!("Filter ({filter_count})")
+        messages::desktop_time_report_filter_count(filter_count)
     } else {
-        "Filter".into()
+        messages::desktop_time_report_filters().into()
     };
 
     let picker = range_picker(
@@ -82,7 +82,7 @@ pub fn report_view(state: &State) -> El {
         primary(
             state,
             "report-export-btn",
-            "Export",
+            messages::desktop_time_export(),
             106.0,
             |s: &mut State, _| s.time.report.export_menu = !s.time.report.export_menu,
         )
@@ -93,7 +93,7 @@ pub fn report_view(state: &State) -> El {
             .child(ghost("report-export-csv", "CSV", Some(&icons::DOWNLOAD), |s, tx| {
                 s.time_export_report("csv", tx);
             }))
-            .child(ghost("report-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| {
+            .child(ghost("report-export-xlsx", messages::desktop_time_export_excel(), Some(&icons::DOWNLOAD), |s, tx| {
                 s.time_export_report("xlsx", tx);
             }))
             .child(ghost("report-export-pdf", "PDF", Some(&icons::DOWNLOAD), |s, tx| {
@@ -117,7 +117,7 @@ pub fn report_view(state: &State) -> El {
     }
     if !valid {
         page = page.child(
-            label("Wähle ein Enddatum nach dem Startdatum.", META, glut())
+            label(messages::desktop_time_end_date_required(), META, glut())
                 .wrap()
                 .role("status"),
         );
@@ -125,7 +125,7 @@ pub fn report_view(state: &State) -> El {
 
     if let Some(Ok(chart)) = &r.chart {
         page = page.child(time_section(
-            Some("Stunden pro Tag"),
+            Some(messages::desktop_time_hours_per_day()),
             None,
             stacked_chart(&chart.rows, &from, &to),
         ));
@@ -136,7 +136,7 @@ pub fn report_view(state: &State) -> El {
     for level in 0..3 {
         let current = r.groups.get(level).map(String::as_str).unwrap_or("");
         let display = if current.is_empty() {
-            "Keine"
+            messages::desktop_time_none()
         } else {
             dimension_label(current)
         };
@@ -146,7 +146,7 @@ pub fn report_view(state: &State) -> El {
                 choices.push(String::new());
             }
             let existing = s.time.report.groups.clone();
-            for (k, _) in REPORT_DIMENSIONS {
+            for (k, _) in report_dimensions() {
                 if existing.get(level).map(String::as_str) == Some(k)
                     || !existing.iter().any(|g| g == k)
                 {
@@ -167,7 +167,7 @@ pub fn report_view(state: &State) -> El {
         };
         group_bar = group_bar.child(ghost(
             &format!("report-group-{level}"),
-            &format!("Ebene {}: {display}", level + 1),
+            &messages::desktop_time_grouping_level(display, level + 1),
             None,
             move |s: &mut State, _| next_choice(s),
         ));
@@ -176,11 +176,11 @@ pub fn report_view(state: &State) -> El {
     let table_body = match &r.report {
         Some(Ok(report)) => report_table(state, report),
         Some(Err(err)) => label(err.one_line(), META, glut()).wrap().role("status"),
-        None if valid => quiet("Auswertung wird geladen …"),
+        None if valid => quiet(messages::desktop_time_report_loading()),
         None => el(),
     };
 
-    page.child(time_section(Some("Auswertung"), Some(group_bar), table_body))
+    page.child(time_section(Some(messages::desktop_time_report()), Some(group_bar), table_body))
 }
 
 fn report_filters(state: &State) -> El {
@@ -189,7 +189,7 @@ fn report_filters(state: &State) -> El {
 
     let mut person_pills = row().flex_wrap().gap(4.0).child(selected_pill(
         "rf-person-all",
-        "Alle Personen",
+        messages::desktop_time_all_people(),
         r.person.is_none(),
         |s| {
             s.time.report.person = None;
@@ -203,7 +203,7 @@ fn report_filters(state: &State) -> El {
             let title = if a.signed_in {
                 a.name.clone()
             } else {
-                format!("{} · noch nicht angemeldet", a.name)
+                messages::desktop_time_person_not_signed_in(&a.name)
             };
             person_pills = person_pills.child(selected_pill(
                 &format!("rf-person-{h}"),
@@ -219,7 +219,7 @@ fn report_filters(state: &State) -> El {
 
     let mut proj_pills = row().flex_wrap().gap(4.0).child(selected_pill(
         "rf-proj-all",
-        "Alle Projekte",
+        messages::desktop_time_all_projects(),
         r.project.is_none(),
         |s| {
             s.time.report.project = None;
@@ -244,7 +244,7 @@ fn report_filters(state: &State) -> El {
 
     let mut client_pills = row().flex_wrap().gap(4.0).child(selected_pill(
         "rf-client-all",
-        "Alle Kunden",
+        messages::desktop_time_all_clients(),
         r.client.is_none(),
         |s| {
             s.time.report.client = None;
@@ -267,17 +267,17 @@ fn report_filters(state: &State) -> El {
 
     let billable_pills = row()
         .gap(4.0)
-        .child(selected_pill("rf-bill-all", "Alle", r.billable.is_none(), |s| {
+        .child(selected_pill("rf-bill-all", messages::nav_all(), r.billable.is_none(), |s| {
             s.time.report.billable = None;
             s.time_load_report();
         }))
-        .child(selected_pill("rf-bill-yes", "Abrechenbar", r.billable == Some(true), |s| {
+        .child(selected_pill("rf-bill-yes", messages::desktop_time_billable(), r.billable == Some(true), |s| {
             s.time.report.billable = Some(true);
             s.time_load_report();
         }))
         .child(selected_pill(
             "rf-bill-no",
-            "Nicht abrechenbar",
+            messages::desktop_time_not_billable(),
             r.billable == Some(false),
             |s| {
                 s.time.report.billable = Some(false);
@@ -287,34 +287,34 @@ fn report_filters(state: &State) -> El {
 
     let invoiced_pills = row()
         .gap(4.0)
-        .child(selected_pill("rf-inv-all", "Alle", r.invoiced.is_none(), |s| {
+        .child(selected_pill("rf-inv-all", messages::nav_all(), r.invoiced.is_none(), |s| {
             s.time.report.invoiced = None;
             s.time_load_report();
         }))
-        .child(selected_pill("rf-inv-yes", "Abgerechnet", r.invoiced == Some(true), |s| {
+        .child(selected_pill("rf-inv-yes", messages::desktop_time_invoiced(), r.invoiced == Some(true), |s| {
             s.time.report.invoiced = Some(true);
             s.time_load_report();
         }))
-        .child(selected_pill("rf-inv-no", "Offen", r.invoiced == Some(false), |s| {
+        .child(selected_pill("rf-inv-no", messages::desktop_time_invoice_open(), r.invoiced == Some(false), |s| {
             s.time.report.invoiced = Some(false);
             s.time_load_report();
         }));
 
     time_section(
-        Some("Filter"),
+        Some(messages::desktop_time_report_filters()),
         None,
         col()
             .w_full()
             .gap(10.0)
-            .child(col().gap(4.0).child(label("Person", META, text_2())).child(person_pills))
-            .child(col().gap(4.0).child(label("Projekt", META, text_2())).child(proj_pills))
-            .child(col().gap(4.0).child(label("Kunde", META, text_2())).child(client_pills))
+            .child(col().gap(4.0).child(label(messages::desktop_time_person(), META, text_2())).child(person_pills))
+            .child(col().gap(4.0).child(label(messages::labels_field_project(), META, text_2())).child(proj_pills))
+            .child(col().gap(4.0).child(label(messages::desktop_time_client(), META, text_2())).child(client_pills))
             .child(
-                col().gap(4.0).child(label("Aufgabe", META, text_2())).child(task_choice_widget(
+                col().gap(4.0).child(label(messages::desktop_time_task(), META, text_2())).child(task_choice_widget(
                     state,
                     &r.task,
                     "rf-task",
-                    "Alle Aufgaben",
+                    messages::desktop_time_all_tasks(),
                     None,
                     |s| &mut s.time.report.task.query,
                     |s, chosen, _| {
@@ -330,8 +330,8 @@ fn report_filters(state: &State) -> El {
                     .w_full()
                     .flex_wrap()
                     .gap(16.0)
-                    .child(col().gap(4.0).child(label("Abrechenbar", META, text_2())).child(billable_pills))
-                    .child(col().gap(4.0).child(label("Rechnungsstatus", META, text_2())).child(invoiced_pills)),
+                    .child(col().gap(4.0).child(label(messages::desktop_time_billable(), META, text_2())).child(billable_pills))
+                    .child(col().gap(4.0).child(label(messages::desktop_time_invoice_status(), META, text_2())).child(invoiced_pills)),
             ),
     )
 }
@@ -351,7 +351,7 @@ fn selected_pill(
 
 fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
     if rows.is_empty() {
-        return quiet("Für diesen Zeitraum ist keine Zeit erfasst.");
+        return quiet(messages::desktop_time_report_empty());
     }
     let by_day: HashMap<&str, &ReportRow> = rows
         .iter()
@@ -360,8 +360,8 @@ fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
     let mut labels: Vec<String> = Vec::new();
     for r in rows {
         if r.rows.is_empty() {
-            if !labels.iter().any(|l| l == "Zeit") {
-                labels.push("Zeit".into());
+            if !labels.iter().any(|l| l == messages::nav_time()) {
+                labels.push(messages::nav_time().into());
             }
         } else {
             for child in &r.rows {
@@ -409,8 +409,8 @@ fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
                 stack = stack.child(
                     el().w_full()
                         .h(h)
-                        .fill(color_of("Zeit"))
-                        .help(format!("{} · {} Std.", day_label(day, false), format_duration(r.seconds, false))),
+                        .fill(color_of(messages::nav_time()))
+                        .help(messages::desktop_time_label_hours(format_duration(r.seconds, false), day_label(day, false))),
                 );
             } else {
                 for seg in &r.rows {
@@ -419,7 +419,7 @@ fn stacked_chart(rows: &[ReportRow], from: &str, to: &str) -> El {
                         el().w_full()
                             .h(h)
                             .fill(color_of(&seg.label))
-                            .help(format!("{} · {} Std.", seg.label, format_duration(seg.seconds, false))),
+                            .help(messages::desktop_time_label_hours(format_duration(seg.seconds, false), &seg.label)),
                     );
                 }
             }
@@ -480,16 +480,16 @@ fn report_table(state: &State, report: &ReportResult) -> El {
         .py(8.0)
         .gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], line())
-        .child(label("Gruppe", META_STRONG, text_2()).grow(1.0).min_w(140.0))
-        .child(row().w(84.0).justify_end().child(label("Zeit", META_STRONG, text_2())))
-        .child(row().w(96.0).justify_end().child(label("Abrechenbar", META_STRONG, text_2())));
+        .child(label(messages::desktop_time_group(), META_STRONG, text_2()).grow(1.0).min_w(140.0))
+        .child(row().w(84.0).justify_end().child(label(messages::nav_time(), META_STRONG, text_2())))
+        .child(row().w(96.0).justify_end().child(label(messages::desktop_time_billable(), META_STRONG, text_2())));
     if billed {
-        head = head.child(row().w(84.0).justify_end().child(label("Gerundet", META_STRONG, text_2())));
+        head = head.child(row().w(84.0).justify_end().child(label(messages::desktop_time_rounded(), META_STRONG, text_2())));
     }
     if show_money {
         head = head
-            .child(row().w(104.0).justify_end().child(label("Betrag", META_STRONG, text_2())))
-            .child(row().w(104.0).justify_end().child(label("Kosten", META_STRONG, text_2())));
+            .child(row().w(104.0).justify_end().child(label(messages::desktop_time_amount(), META_STRONG, text_2())))
+            .child(row().w(104.0).justify_end().child(label(messages::desktop_time_cost(), META_STRONG, text_2())));
     }
 
     let mut rows_out = Vec::new();
@@ -511,7 +511,7 @@ fn report_table(state: &State, report: &ReportResult) -> El {
         .gap(8.0)
         .radius(10.0)
         .fill(fill_1())
-        .child(label("Gesamt", META_STRONG, text_1()).grow(1.0).min_w(140.0))
+        .child(label(messages::desktop_time_grand_total(), META_STRONG, text_1()).grow(1.0).min_w(140.0))
         .child(row().w(84.0).justify_end().child(label(fmt_hours(report.totals.seconds), MONO, text_1())))
         .child(
             row()
@@ -670,12 +670,12 @@ pub fn report_drill_modal(state: &State, drill: &ReportDrillState, look: Look) -
     let mut body = col()
         .w_full()
         .gap(8.0)
-        .child(label(format!("{} Std.", format_decimal_hours(drill.seconds)), META, text_3()));
+        .child(label(messages::desktop_time_hours(format_decimal_hours(drill.seconds)), META, text_3()));
     match &drill.entries {
-        None => body = body.child(quiet("Einträge werden geladen …")),
+        None => body = body.child(quiet(messages::desktop_time_entries_loading())),
         Some(Err(err)) => body = body.child(label(err.one_line(), META, glut()).wrap()),
         Some(Ok(entries)) if entries.is_empty() => {
-            body = body.child(quiet("Keine Einträge gefunden."));
+            body = body.child(quiet(messages::desktop_time_no_entries()));
         }
         Some(Ok(entries)) => {
             for e in entries {
@@ -687,7 +687,7 @@ pub fn report_drill_modal(state: &State, drill: &ReportDrillState, look: Look) -
     }
     modal_shell(
         "report-drill",
-        &format!("Einträge · {}", drill.label),
+        &messages::desktop_time_entry_list(&drill.label),
         620.0,
         look,
         |s, tx| {
@@ -748,7 +748,7 @@ pub fn team_view(state: &State) -> El {
 
     let mut people_col = col().w_full().gap(10.0).child(picker);
     if !valid {
-        people_col = people_col.child(label("Wähle ein Enddatum nach dem Startdatum.", META, glut()).wrap());
+        people_col = people_col.child(label(messages::desktop_time_end_date_required(), META, glut()).wrap());
     }
     if let Some(Ok(ov)) = &t.overview {
         for person in &ov.people {
@@ -758,9 +758,9 @@ pub fn team_view(state: &State) -> El {
             let has_target = target.is_some_and(|(t, _)| t > 0);
             let saldo = target.map(|(_, b)| b).unwrap_or(0);
             let saldo_str = if saldo >= 0 {
-                format!("Saldo +{}", format_duration(saldo, false))
+                messages::desktop_time_balance_positive(format_duration(saldo, false))
             } else {
-                format!("Saldo −{}", format_duration(-saldo, false))
+                messages::desktop_time_balance_negative(format_duration(-saldo, false))
             };
             let mut top_row = row()
                 .w_full()
@@ -775,7 +775,7 @@ pub fn team_view(state: &State) -> El {
                         .children(
                             profile
                                 .filter(|p| !p.signed_in)
-                                .map(|_| label("Noch nicht angemeldet", KEY, text_3())),
+                                .map(|_| label(messages::desktop_time_not_signed_in(), KEY, text_3())),
                         ),
                 );
             if has_target {
@@ -796,7 +796,7 @@ pub fn team_view(state: &State) -> El {
                     ));
             } else {
                 top_row = top_row.child(label(
-                    format!("{} Std.", format_duration(person.seconds, false)),
+                    messages::desktop_time_hours(format_duration(person.seconds, false)),
                     MONO,
                     text_1(),
                 ));
@@ -814,8 +814,8 @@ pub fn team_view(state: &State) -> El {
                     .as_ref()
                     .map(|tk| tk.title.clone())
                     .or_else(|| timer.project.as_ref().map(|p| p.name.clone()))
-                    .unwrap_or_else(|| "Timer läuft".into());
-                let since = format!("seit {}", clock_time(&timer.started_at, zone));
+                    .unwrap_or_else(|| messages::desktop_time_timer_running().into());
+                let since = messages::desktop_time_since_time(clock_time(&timer.started_at, zone));
                 let task_num = timer.task.as_ref().map(|tk| tk.num);
                 let mut t_row = row()
                     .gap(6.0)
@@ -833,19 +833,18 @@ pub fn team_view(state: &State) -> El {
                 card = card.child(t_row);
             }
             let gap_count = person.days_without_time.len();
-            let gap_word = if gap_count == 1 { "Tag" } else { "Tage" };
             let mut stats = row()
                 .flex_wrap()
                 .gap(12.0)
                 .child(label(
-                    format!("{} % abrechenbar", (person.billable_share * 100.0).round() as i64),
+                    messages::desktop_time_billable_share((person.billable_share * 100.0).round() as i64),
                     KEY,
                     text_3(),
                 ))
-                .child(label(format!("{gap_count} {gap_word} ohne Zeit"), KEY, text_3()));
+                .child(label(messages::desktop_time_team_days_empty(gap_count as i64), KEY, text_3()));
             if let Some(last) = &person.last_activity {
                 stats = stats.child(label(
-                    format!("Zuletzt {}", day_label(&local_date(last, zone), false)),
+                    messages::desktop_time_most_recent(day_label(&local_date(last, zone), false)),
                     KEY,
                     text_3(),
                 ));
@@ -854,19 +853,19 @@ pub fn team_view(state: &State) -> El {
             people_col = people_col.child(card);
         }
     } else if valid && t.overview.is_none() {
-        people_col = people_col.child(quiet("Teamzeit wird geladen …"));
+        people_col = people_col.child(quiet(messages::desktop_time_team_time_loading()));
     }
 
-    page = page.child(time_section(Some("Team diese Woche"), None, people_col));
+    page = page.child(time_section(Some(messages::desktop_time_team_this_week()), None, people_col));
 
     // 3. Findings folded into one line until opened (zeit-design.md)
     let mut findings = all_findings;
     findings.sort_by_key(|f| severity_rank(&f.severity));
     let finding_total = findings.len();
     let fold_label = if t.findings_open {
-        format!("Auffälligkeiten ({finding_total}) · Einklappen")
+        messages::desktop_time_collapse_findings(finding_total)
     } else {
-        format!("Auffälligkeiten ({finding_total}) · Aufklappen")
+        messages::desktop_time_expand_findings(finding_total)
     };
     let fold_btn = ghost("team-findings-toggle", &fold_label, None, |s: &mut State, _| {
         s.time.team.findings_open = !s.time.team.findings_open;
@@ -882,7 +881,7 @@ pub fn team_view(state: &State) -> El {
         if let Some(Err(err)) = &t.audit {
             audit_body = audit_body.child(label(err.one_line(), META, glut()).wrap());
         } else if grouped.is_empty() {
-            audit_body = audit_body.child(quiet("Keine Auffälligkeiten im Zeitraum."));
+            audit_body = audit_body.child(quiet(messages::desktop_time_no_findings_period()));
         } else {
             let mut cards = row().w_full().flex_wrap().gap(12.0).items_start();
             for (handle, items) in grouped {
@@ -935,7 +934,7 @@ pub fn team_view(state: &State) -> El {
             }
             audit_body = audit_body.child(cards);
         }
-        page = page.child(time_section(Some("Auffälligkeiten"), Some(fold_btn), audit_body));
+        page = page.child(time_section(Some(messages::desktop_time_findings()), Some(fold_btn), audit_body));
     } else {
         page = page.child(
             tile(
@@ -954,13 +953,7 @@ pub fn team_view(state: &State) -> El {
             ))
             .child(
                 label(
-                    if finding_total == 0 {
-                        "Keine Auffälligkeiten".into()
-                    } else if finding_total == 1 {
-                        "1 Auffälligkeit".into()
-                    } else {
-                        format!("{finding_total} Auffälligkeiten")
-                    },
+                    messages::desktop_time_findings_count(finding_total as i64),
                     META,
                     text_2(),
                 )
@@ -991,14 +984,14 @@ fn freigaben(state: &State) -> El {
                 .gap(8.0)
                 .center_y()
                 .grow(1.0)
-                .child(label("Freigaben", TITLE, text_1()))
+                .child(label(messages::desktop_time_approvals(), TITLE, text_1()))
                 .child(label(stack.len().to_string(), MONO, text_2())),
         );
     if clean > 1 {
         head = head.child(
             ghost(
                 "team-approve-all-clean",
-                &format!("Alle ohne Auffälligkeiten freigeben ({clean})"),
+                &messages::desktop_time_approve_clean_weeks(clean),
                 None,
                 State::time_approve_clean,
             )
@@ -1007,7 +1000,7 @@ fn freigaben(state: &State) -> El {
     }
     let section = col().key("team-freigaben").w_full().gap(12.0).child(head);
     let Some(top) = stack.first() else {
-        return section.child(quiet("Keine Woche wartet auf Freigabe."));
+        return section.child(quiet(messages::desktop_time_no_pending_weeks()));
     };
     let handle = top.person.clone().unwrap_or_default();
     let profile = data.and_then(|d| d.actor(None, Some(&handle)));
@@ -1032,11 +1025,11 @@ fn freigaben(state: &State) -> El {
         text_1(),
     ));
     if let Some(target) = target {
-        totals = totals.child(label(format!("von {}", format_duration(target, false)), MONO, text_2()));
+        totals = totals.child(label(messages::desktop_time_target_part(format_duration(target, false)), MONO, text_2()));
     }
-    const SHORT: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
     let mut bars = row().w_full().h(64.0).gap(8.0).items_end();
-    for (i, short) in SHORT.iter().enumerate() {
+    for i in 0..7 {
+        let short = short_weekday(i);
         let seconds = sheet.and_then(|s| s.day_totals.get(i).copied()).unwrap_or(0);
         let day_target = targets.as_ref().and_then(|t| t.get(i).copied()).unwrap_or(0);
         let empty_target = day_target > 0 && seconds == 0;
@@ -1052,7 +1045,7 @@ fn freigaben(state: &State) -> El {
                 .items_center()
                 .justify_end()
                 .child(bar)
-                .child(label(*short, KEY, text_3())),
+                .child(label(short, KEY, text_3())),
         );
     }
     let mut card = tile(
@@ -1077,9 +1070,9 @@ fn freigaben(state: &State) -> El {
                     .child(label(&name, TITLE, text_1()).truncate())
                     .child(label(
                         if rest > 0 {
-                            format!("KW {} · noch {rest} danach", iso_week_number(&top.week))
+                            messages::desktop_time_week_queue(rest, iso_week_number(&top.week))
                         } else {
-                            format!("KW {}", iso_week_number(&top.week))
+                            messages::desktop_time_week_number(iso_week_number(&top.week))
                         },
                         META,
                         text_2(),
@@ -1089,15 +1082,15 @@ fn freigaben(state: &State) -> El {
     )
     .child(bars);
     card = card.child(match &findings {
-        None => label("Wird geprüft …", META, text_3()),
-        Some(list) if list.is_empty() => label("Keine Auffälligkeiten.", META, minze()),
+        None => label(messages::desktop_time_checking(), META, text_3()),
+        Some(list) if list.is_empty() => label(messages::desktop_time_no_findings(), META, minze()),
         Some(list) => {
             let mut items = col().w_full().gap(4.0);
             for f in list.iter().take(3) {
                 items = items.child(label(finding_text(f), META, bernstein()).wrap());
             }
             if list.len() > 3 {
-                items = items.child(label(format!("und {} weitere", list.len() - 3), META, text_2()));
+                items = items.child(label(messages::desktop_time_show_more_count(list.len() - 3), META, text_2()));
             }
             items
         }
@@ -1109,13 +1102,13 @@ fn freigaben(state: &State) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    input(note, "team-reject-card-input", "Was soll geprüft werden?", "Was soll geprüft werden?")
+                    input(note, "team-reject-card-input", messages::desktop_time_review_what(), messages::desktop_time_review_what())
                         .grow(1.0)
                         .on_edit(|s: &mut State| s.time.team.reject_card.get_or_insert_with(TextEdit::default))
                         .on_submit(|s: &mut State, tx| s.time_reject_card(tx)),
                 )
                 .child(
-                    ghost("team-reject-card-send", "Zurückgeben", None, |s: &mut State, tx| s.time_reject_card(tx))
+                    ghost("team-reject-card-send", messages::desktop_time_hand_back(), None, |s: &mut State, tx| s.time_reject_card(tx))
                         .disabled(state.pending.is_some() || note.text.trim().is_empty()),
                 ),
         );
@@ -1125,7 +1118,7 @@ fn freigaben(state: &State) -> El {
     let mut decide = row().gap(6.0).flex_wrap().center_y();
     if t.reject_card.is_none() {
         decide = decide.child(
-            ghost("approval-card-reject", "Zurückgeben", None, |s: &mut State, tx| {
+            ghost("approval-card-reject", messages::desktop_time_hand_back(), None, |s: &mut State, tx| {
                 s.time.team.reject_card = Some(TextEdit::default());
                 tx.focus("team-reject-card-input", true);
             })
@@ -1134,9 +1127,9 @@ fn freigaben(state: &State) -> El {
         );
     }
     decide = decide
-        .child(ghost("approval-card-later", "Später", None, |s: &mut State, _| s.time_later_card()).disabled(busy).child(keycap("↓")))
+        .child(ghost("approval-card-later", messages::desktop_time_later(), None, |s: &mut State, _| s.time_later_card()).disabled(busy).child(keycap("↓")))
         .child(
-            primary(state, "approval-card-approve", "Freigeben →", 132.0, State::time_approve_card)
+            primary(state, "approval-card-approve", messages::desktop_time_approve_arrow(), 132.0, State::time_approve_card)
                 .disabled(busy || sheet.is_none()),
         );
     card = card.child(
@@ -1146,7 +1139,7 @@ fn freigaben(state: &State) -> El {
             .gap(8.0)
             .center_y()
             .child(
-                ghost("approval-card-details", "Alle Einträge", None, move |s: &mut State, _| {
+                ghost("approval-card-details", messages::desktop_time_all_entries(), None, move |s: &mut State, _| {
                     s.time_open_review(review_actor.clone(), review_week.clone());
                 })
                 .grow(0.0),
@@ -1166,7 +1159,7 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
         .unwrap_or_else(|| review.actor.clone());
     let mut body = col().w_full().gap(14.0);
     match &review.timesheet {
-        None => body = body.child(quiet("Woche wird geladen …")),
+        None => body = body.child(quiet(messages::desktop_time_week_loading())),
         Some(Err(err)) => body = body.child(label(err.one_line(), META, glut()).wrap()),
         Some(Ok(sheet)) => {
             body = body.child(super::time_grid::week_grid(state, sheet, true));
@@ -1181,9 +1174,9 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
             list
         }
         Some(Err(err)) => label(err.one_line(), META, glut()).wrap(),
-        _ => quiet("Keine Auffälligkeiten."),
+        _ => quiet(messages::desktop_time_no_findings()),
     };
-    body = body.child(time_section(Some("Auffälligkeiten"), None, audit_content));
+    body = body.child(time_section(Some(messages::desktop_time_findings()), None, audit_content));
 
     let is_submitted = review
         .timesheet
@@ -1196,13 +1189,13 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
                 col()
                     .w_full()
                     .gap(4.0)
-                    .child(label("Was soll geprüft werden?", META, text_2()))
+                    .child(label(messages::desktop_time_review_what(), META, text_2()))
                     .child(
                         input(
                             &review.note,
                             "review-reject-note",
-                            "Begründung",
-                            "Grund für die Rückgabe",
+                            messages::desktop_time_reason(),
+                            messages::desktop_time_hand_back_reason(),
                         )
                         .max_len(crate::text_limits::TIME_REJECT_NOTE)
                         .on_edit(|s: &mut State| &mut s.time.team.review.as_mut().unwrap().note),
@@ -1217,7 +1210,7 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
                 .child(
                     ghost(
                         "review-reject-btn",
-                        "Zurückgeben",
+                        messages::desktop_time_hand_back(),
                         None,
                         State::time_reject_review,
                     )
@@ -1230,7 +1223,7 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
                     primary(
                         state,
                         "review-approve-btn",
-                        "Woche freigeben",
+                        messages::desktop_time_approve_week(),
                         160.0,
                         State::time_approve_review,
                     )
@@ -1241,7 +1234,7 @@ pub fn week_review_modal(state: &State, review: &WeekReviewState, look: Look) ->
 
     modal_shell(
         "week-review",
-        &format!("Woche prüfen · {person_name}"),
+        &messages::desktop_time_review_person_week(person_name),
         820.0,
         look,
         |s, tx| {
@@ -1259,11 +1252,11 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
         .gap(12.0)
         .child(label(finding_text(&detail.finding), BODY, bernstein()).wrap());
     match &detail.entries {
-        None => body = body.child(quiet("Einträge werden geladen …")),
+        None => body = body.child(quiet(messages::desktop_time_entries_loading())),
         Some(Err(err)) => body = body.child(label(err.one_line(), META, glut()).wrap()),
         Some(Ok(rows)) => {
             if !detail.finding.entries.is_empty() && rows.is_empty() {
-                body = body.child(quiet("Die Einträge sind nicht mehr verfügbar."));
+                body = body.child(quiet(messages::desktop_time_entries_unavailable()));
             } else {
                 for e in rows {
                     let lock = freeze_reason(e, state.time.settings.as_ref(), zone, &[]);
@@ -1277,13 +1270,13 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
             col()
                 .w_full()
                 .gap(6.0)
-                .child(label(format!("Kommentar zu Z-{task_num}"), META, text_2()))
+                .child(label(messages::desktop_time_comment_on_task(task_num), META, text_2()))
                 .child(
                     input(
                         &detail.comment,
                         "finding-comment-input",
-                        "Kommentar",
-                        "Kommentar schreiben …",
+                        messages::errors_field_comment(),
+                        messages::desktop_time_write_comment(),
                     )
                     .on_edit(|s: &mut State| &mut s.time.team.finding.as_mut().unwrap().comment)
                     .on_submit(State::time_comment_finding),
@@ -1292,7 +1285,7 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
                     row().child(
                         ghost(
                             "finding-comment-btn",
-                            "Kommentieren",
+                            messages::desktop_time_submit_comment(),
                             None,
                             State::time_comment_finding,
                         )
@@ -1307,7 +1300,7 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
                 primary(
                     state,
                     "finding-followup-btn",
-                    &format!("Bei @{person} nachfragen"),
+                    &messages::desktop_time_ask_person(person),
                     210.0,
                     State::time_followup_finding,
                 )
@@ -1317,7 +1310,7 @@ pub fn finding_detail_modal(state: &State, detail: &FindingDetailState, look: Lo
     }
     modal_shell(
         "finding-detail",
-        "Auffälligkeit prüfen",
+        messages::desktop_time_review_finding(),
         580.0,
         look,
         |s, tx| {
@@ -1344,18 +1337,13 @@ pub fn billing_view(state: &State) -> El {
         .w_full()
         .px(4.0)
         .gap(2.0)
-        .child(label("Offen zur Abrechnung", META, text_2()));
+        .child(label(messages::desktop_time_ready_for_billing(), META, text_2()));
     match &b.open_by_client {
         Some(Ok(open)) => {
             money = money
                 .child(label(format_money(open.totals.amount_cents.unwrap_or(0), Some(currency)), PAGE, text_1()))
                 .child(label(
-                    format!(
-                        "{} Std. bei {} {}",
-                        format_decimal_hours(open.totals.rounded_seconds),
-                        rows.len(),
-                        if rows.len() == 1 { "Kunde" } else { "Kunden" }
-                    ),
+                    messages::desktop_time_billing_overview(rows.len() as i64, format_decimal_hours(open.totals.rounded_seconds)),
                     META,
                     text_2(),
                 ));
@@ -1393,7 +1381,7 @@ pub fn billing_view(state: &State) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .child(label(&client.label, STRONG, text_1()).truncate())
-                            .child(label(format!("{} Std.", format_decimal_hours(client.rounded_seconds)), META, text_2())),
+                            .child(label(messages::desktop_time_hours(format_decimal_hours(client.rounded_seconds)), META, text_2())),
                     )
                     .child(label(format_money(client.amount_cents.unwrap_or(0), Some(currency)), CARD, text_1())),
             ),
@@ -1411,7 +1399,7 @@ pub fn billing_view(state: &State) -> El {
         }
     }
     if matches!(b.open_by_client, Some(Ok(_))) && rows.is_empty() {
-        list = list.child(quiet("Alles abgerechnet."));
+        list = list.child(quiet(messages::desktop_time_all_invoiced()));
     }
     col()
         .w_full()
@@ -1422,7 +1410,7 @@ pub fn billing_view(state: &State) -> El {
 }
 
 fn billing_currency(state: &State) -> &str {
-    state.time.settings.as_ref().map(|s| s.currency.as_str()).unwrap_or("EUR")
+    state.time.settings.as_ref().map(|s| s.currency.as_str()).unwrap_or("EUR") // i18n-ignore: ISO currency code
 }
 
 /// Hours as an invoice shows them, from the draft's decimal hours.
@@ -1439,7 +1427,7 @@ fn invoice_block(state: &State, client: &str) -> El {
         None => return quiet("…"),
         Some(Err(err)) => return label(err.one_line(), META, glut()).wrap(),
         Some(Ok(d)) if d.entry_ids.is_empty() => {
-            return quiet(&format!("Für {} ist alles abgerechnet.", d.client.name));
+            return quiet(&messages::desktop_time_client_all_invoiced(&d.client.name));
         }
         Some(Ok(d)) => d,
     };
@@ -1452,7 +1440,7 @@ fn invoice_block(state: &State, client: &str) -> El {
                 .flex_wrap()
                 .gap(8.0)
                 .center_y()
-                .child(label(format!("Rechnung für {}", d.client.name), TITLE, text_1()).grow(1.0))
+                .child(label(messages::desktop_time_invoice_for_client(&d.client.name), TITLE, text_1()).grow(1.0))
                 .child(label(format!("{} – {}", day_label(&d.from, false), day_label(&d.to, false)), META, text_2())),
         );
     let mut positions = col().w_full().gap(4.0);
@@ -1475,14 +1463,10 @@ fn invoice_block(state: &State, client: &str) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(bead(hue, 7.0))
-                        .child(label(p.project.as_ref().map_or("Ohne Projekt", |p| p.name.as_str()), BODY, text_1()).truncate()),
+                        .child(label(p.project.as_ref().map_or(messages::desktop_time_no_project(), |p| p.name.as_str()), BODY, text_1()).truncate()),
                 )
                 .child(label(
-                    format!(
-                        "{} Std. × {}",
-                        draft_hours(p.hours),
-                        p.rate_cents.map(|r| format_money(r, Some(cur))).unwrap_or_else(|| "Satz fehlt".into())
-                    ),
+                    messages::desktop_time_hours_at_rate(draft_hours(p.hours), p.rate_cents.map(|r| format_money(r, Some(cur))).unwrap_or_else(|| messages::desktop_time_rate_missing().into())),
                     MONO,
                     if p.rate_cents.is_some() { text_2() } else { bernstein() },
                 ))
@@ -1496,8 +1480,8 @@ fn invoice_block(state: &State, client: &str) -> El {
             .pt(8.0)
             .center_y()
             .border_sides([1.0, 0.0, 0.0, 0.0], line())
-            .child(label("Summe netto", STRONG, text_1()).grow(1.0))
-            .child(label(format!("{} Std.", draft_hours(d.totals.hours)), MONO, text_2()))
+            .child(label(messages::desktop_time_net_total(), STRONG, text_1()).grow(1.0))
+            .child(label(messages::desktop_time_hours(draft_hours(d.totals.hours)), MONO, text_2()))
             .child(col().w(112.0).items_end().child(label(format_money(d.totals.amount_cents, Some(cur)), MONO, text_1()))),
     );
     section = section.child(positions);
@@ -1505,11 +1489,8 @@ fn invoice_block(state: &State, client: &str) -> El {
         section = section.child(
             label(
                 match &held.task {
-                    Some(t) => format!(
-                        "Bei Z-{} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.",
-                        t.num
-                    ),
-                    None => "Für eine Rechnung reserviert, bis die Rechnungsnummer eingetragen ist.".into(),
+                    Some(t) => messages::desktop_time_invoice_claimed_for_task(t.num),
+                    None => messages::desktop_time_invoice_reserved().into(),
                 },
                 META,
                 text_2(),
@@ -1519,7 +1500,7 @@ fn invoice_block(state: &State, client: &str) -> El {
     }
     if d.remaining > 0 {
         section = section.child(
-            label(format!("Noch {} weitere Einträge kommen in die nächste Rechnung.", d.remaining), META, text_2()).wrap(),
+            label(messages::desktop_time_remaining_invoice_entries(d.remaining), META, text_2()).wrap(),
         );
     }
     if d.missing.iter().any(|m| m == "address") {
@@ -1532,13 +1513,13 @@ fn invoice_block(state: &State, client: &str) -> El {
                 .padding(12.0)
                 .radius(12.0)
                 .border(1.0, bernstein().alpha(0.6))
-                .child(label(format!("Rechnungsadresse für {} fehlt", d.client.name), META, bernstein()))
+                .child(label(messages::desktop_time_client_address_missing(&d.client.name), META, bernstein()))
                 .child(
-                    input(&b.address_input, "billing-addr-input", "Rechnungsadresse", "Straße und Nummer, PLZ Ort")
+                    input(&b.address_input, "billing-addr-input", messages::desktop_time_billing_address(), messages::desktop_time_street_and_number())
                         .w_full()
                         .on_edit(|s: &mut State| &mut s.time.billing.address_input),
                 )
-                .child(row().w_full().justify_end().child(ghost("billing-addr-save", "Speichern", None, move |s: &mut State, tx| {
+                .child(row().w_full().justify_end().child(ghost("billing-addr-save", messages::settings_save(), None, move |s: &mut State, tx| {
                     s.time_billing_save_address(id_save.clone(), tx);
                 }))),
         );
@@ -1562,13 +1543,13 @@ fn invoice_block(state: &State, client: &str) -> El {
                 .radius(12.0)
                 .center_y()
                 .border(1.0, bernstein().alpha(0.6))
-                .child(label(format!("Stundensatz für {name} fehlt"), META, bernstein()).grow(1.0))
+                .child(label(messages::desktop_time_project_rate_missing(name), META, bernstein()).grow(1.0))
                 .child(
-                    input(&existing, &format!("billing-rate-{slug}"), "Stundensatz", "95,00")
+                    input(&existing, &format!("billing-rate-{slug}"), messages::desktop_time_hourly_rate(), &format_decimal_input(95))
                         .w(120.0)
                         .on_edit(move |s: &mut State| s.time.billing.rate_inputs.entry(slug_edit.clone()).or_default()),
                 )
-                .child(ghost(&format!("billing-rate-save-{slug}"), "Speichern", None, move |s: &mut State, tx| {
+                .child(ghost(&format!("billing-rate-save-{slug}"), messages::settings_save(), None, move |s: &mut State, tx| {
                     s.time_billing_save_project_rate(slug_save.clone(), from.clone(), to.clone(), tx);
                 })),
         );
@@ -1581,13 +1562,13 @@ fn invoice_block(state: &State, client: &str) -> El {
         .justify_end()
         .center_y()
         .child(
-            ghost("billing-draft-proof", "Leistungsnachweis", None, |s: &mut State, tx| s.time_draft_proof(tx))
+            ghost("billing-draft-proof", messages::desktop_time_work_statement(), None, |s: &mut State, tx| s.time_draft_proof(tx))
                 .disabled(busy || state.time.export_busy),
         );
     let agents = state.time_owner_agents();
     if d.claim.is_some() {
         actions = actions.child(
-            ghost("billing-release", "Zurückholen", None, |s: &mut State, tx| s.time_release_claim(tx)).disabled(busy),
+            ghost("billing-release", messages::desktop_time_reclaim(), None, |s: &mut State, tx| s.time_release_claim(tx)).disabled(busy),
         );
     } else {
         let blocked = busy || agents.is_empty() || !d.missing.is_empty();
@@ -1595,13 +1576,13 @@ fn invoice_block(state: &State, client: &str) -> El {
         actions = actions.child(
             el().key("billing-send-agent")
                 .role("button")
-                .label("Rechnung an Agent geben")
+                .label(messages::desktop_time_hand_off_invoice())
                 .help(if agents.is_empty() {
-                    "Verbinde zuerst einen Agenten unter Einstellungen"
+                    messages::desktop_time_connect_agent_first()
                 } else if !d.missing.is_empty() {
-                    "Erst Adresse und Stundensatz ergänzen"
+                    messages::desktop_time_add_address_and_rate()
                 } else {
-                    "Rechnung an Agent geben"
+                    messages::desktop_time_hand_off_invoice()
                 })
                 .focusable(!blocked)
                 .press_on_return()
@@ -1615,7 +1596,7 @@ fn invoice_block(state: &State, client: &str) -> El {
                     Some(agent) => s.time_hand_off(agent.clone(), tx),
                     None => s.time.billing.agent_menu = !s.time.billing.agent_menu,
                 })
-                .child(label("Rechnung an Agent geben", META_STRONG, if blocked { text_3() } else { text_1() }))
+                .child(label(messages::desktop_time_hand_off_invoice(), META_STRONG, if blocked { text_3() } else { text_1() }))
                 .disabled(blocked),
         );
     }
@@ -1638,16 +1619,16 @@ fn invoice_block(state: &State, client: &str) -> El {
                 .pt(12.0)
                 .center_y()
                 .border_sides([1.0, 0.0, 0.0, 0.0], line())
-                .child(label("Rechnung geschrieben?", META, text_2()))
+                .child(label(messages::desktop_time_invoice_written(), META, text_2()))
                 .child(
-                    input(&b.draft_ref, "billing-draft-ref", "Rechnungsnummer", "Rechnungsnummer")
+                    input(&b.draft_ref, "billing-draft-ref", messages::desktop_time_invoice_number(), messages::desktop_time_invoice_number())
                         .w(200.0)
                         .max_len(crate::text_limits::INVOICE_REF)
                         .on_edit(|s: &mut State| &mut s.time.billing.draft_ref)
                         .on_submit(|s: &mut State, tx| s.time_mark_draft(tx)),
                 )
                 .child(
-                    ghost("billing-draft-mark", "Als abgerechnet markieren", None, |s: &mut State, tx| s.time_mark_draft(tx))
+                    ghost("billing-draft-mark", messages::desktop_time_mark_invoiced(), None, |s: &mut State, tx| s.time_mark_draft(tx))
                         .disabled(busy || !missing_rates.is_empty()),
                 ),
         )
@@ -1665,7 +1646,7 @@ fn entries_fold(state: &State) -> El {
         row()
             .key("billing-entries-toggle")
             .role("button")
-            .label("Einzelne Leistungen auswählen")
+            .label(messages::desktop_time_choose_billing_items())
             .focusable(true)
             .press_on_return()
             .w_full()
@@ -1673,7 +1654,7 @@ fn entries_fold(state: &State) -> El {
             .center_y()
             .on_press_tx(|s: &mut State, _| s.time.billing.entries_open = !s.time.billing.entries_open)
             .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
-            .child(label("Einzelne Leistungen auswählen", META_STRONG, text_2())),
+            .child(label(messages::desktop_time_choose_billing_items(), META_STRONG, text_2())),
     );
     if !open {
         return fold;
@@ -1681,7 +1662,7 @@ fn entries_fold(state: &State) -> El {
     let (_, _, valid) = state.time_billing_range();
     let mut range = row().w_full().flex_wrap().gap(8.0).center_y().child(ghost(
         "billing-range-toggle",
-        if b.show_range { "Alle offenen" } else { "Zeitraum filtern" },
+        if b.show_range { messages::desktop_time_all_open() } else { messages::desktop_time_filter_period() },
         None,
         |s: &mut State, _| {
             s.time.billing.show_range = !s.time.billing.show_range;
@@ -1723,7 +1704,7 @@ fn entries_fold(state: &State) -> El {
     }
     fold = fold.child(range);
     if !valid {
-        fold = fold.child(label("Wähle ein Enddatum nach dem Startdatum.", META, glut()).wrap());
+        fold = fold.child(label(messages::desktop_time_end_date_required(), META, glut()).wrap());
     }
     if let Some(Err(err)) = &b.open_page {
         fold = fold.child(label(err.one_line(), META, glut()).wrap());
@@ -1738,8 +1719,8 @@ fn entries_fold(state: &State) -> El {
     let mut groups: Vec<((String, String), Vec<&TimeEntry>)> = Vec::new();
     for e in pending {
         let key = (
-            e.client.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| "Ohne Kunde".into()),
-            e.project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Ohne Projekt".into()),
+            e.client.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| messages::desktop_time_no_billing_client().into()),
+            e.project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| messages::desktop_time_no_project().into()),
         );
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(e),
@@ -1750,9 +1731,9 @@ fn entries_fold(state: &State) -> El {
     let mut entries = col().w_full().gap(10.0);
     if pending.is_empty() && !matches!(b.open_page, Some(Err(_))) {
         entries = entries.child(quiet(if b.open_page.is_none() {
-            "Leistungen werden geladen …"
+            messages::desktop_time_billing_items_loading()
         } else {
-            "Keine offenen Leistungen im Zeitraum."
+            messages::desktop_time_no_open_billing_items()
         }));
     }
     let settings = state.time.settings.as_ref();
@@ -1766,12 +1747,9 @@ fn entries_fold(state: &State) -> El {
             .or(settings.map(|s| s.rounding_minutes))
             .unwrap_or(0);
         let rounding_text = if rounding > 0 {
-            format!(
-                "{rounding} Min. · {}",
-                if settings.is_some_and(|s| s.rounding_mode == "nearest") { "Nächster Schritt" } else { "Aufrunden" }
-            )
+            messages::desktop_time_rounding_summary(rounding, if settings.is_some_and(|s| s.rounding_mode == "nearest") { messages::desktop_time_rounding_nearest() } else { messages::desktop_time_round_up() })
         } else {
-            "Ohne Rundung".into()
+            messages::desktop_time_no_rounding().into()
         };
         let ids: Vec<String> = list.iter().map(|e| e.id.clone()).collect();
         let all = ids.iter().all(|id| b.selection.contains(id));
@@ -1793,12 +1771,12 @@ fn entries_fold(state: &State) -> El {
                     .w_full()
                     .flex_wrap()
                     .gap(8.0)
-                    .child(label(format!("{} Std.", format_decimal_hours(secs)), MONO, text_2()).grow(1.0))
+                    .child(label(messages::desktop_time_hours(format_decimal_hours(secs)), MONO, text_2()).grow(1.0))
                     .child(label(rounding_text, META, text_2())),
             )
             .child(checkbox(
                 &format!("bill-group-{project}-{customer}"),
-                "Projekt auf dieser Seite auswählen",
+                messages::desktop_time_select_project_on_page(),
                 all,
                 move |s: &mut State, _| {
                     if all {
@@ -1869,9 +1847,9 @@ fn entries_fold(state: &State) -> El {
                 .flex_wrap()
                 .gap(8.0)
                 .center_y()
-                .child(label(format!("Seite {pages} · {n} {}", if n == 1 { "Leistung" } else { "Leistungen" }), META, text_2()).grow(1.0))
+                .child(label(messages::desktop_time_billing_page_summary(n as i64, pages), META, text_2()).grow(1.0))
                 .child(
-                    ghost("billing-page-back", "Zurück", None, |s: &mut State, _| {
+                    ghost("billing-page-back", messages::desktop_time_back(), None, |s: &mut State, _| {
                         s.time.billing.cursors.pop();
                         s.time.billing.selection.clear();
                         s.time_load_billing();
@@ -1879,7 +1857,7 @@ fn entries_fold(state: &State) -> El {
                     .disabled(pages == 1),
                 )
                 .child(
-                    ghost("billing-page-more", "Weitere Leistungen", None, move |s: &mut State, _| {
+                    ghost("billing-page-more", messages::desktop_time_more_billing_items(), None, move |s: &mut State, _| {
                         if let Some(before) = more.clone() {
                             s.time.billing.cursors.push(Some(before));
                             s.time.billing.selection.clear();
@@ -1893,7 +1871,7 @@ fn entries_fold(state: &State) -> El {
     let page_ids: Vec<String> = pending.iter().map(|e| e.id.clone()).collect();
     let whole_page = !pending.is_empty() && selected.len() == pending.len();
     let page_action = (!pending.is_empty()).then(|| {
-        checkbox("billing-select-page", "Diese Seite auswählen", whole_page, move |s: &mut State, _| {
+        checkbox("billing-select-page", messages::desktop_time_select_page(), whole_page, move |s: &mut State, _| {
             if whole_page {
                 s.time.billing.selection.clear();
             } else {
@@ -1911,11 +1889,11 @@ fn entries_fold(state: &State) -> El {
                 .pb(10.0)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], line())
-                .child(label(format!("{} ausgewählt", selected.len()), META, text_2()).grow(1.0))
-                .child(label(format!("{} Std.", format_decimal_hours(selected_secs)), MONO, text_1())),
+                .child(label(messages::desktop_time_selection_count(selected.len()), META, text_2()).grow(1.0))
+                .child(label(messages::desktop_time_hours(format_decimal_hours(selected_secs)), MONO, text_1())),
         )
         .child(
-            input(&b.invoice_ref, "billing-ref-input", "Rechnungsnummer", "z. B. RE-2026-042")
+            input(&b.invoice_ref, "billing-ref-input", messages::desktop_time_invoice_number(), messages::desktop_time_invoice_ref_example())
                 .w_full()
                 .max_len(crate::text_limits::INVOICE_REF)
                 .on_edit(|s: &mut State| {
@@ -1923,7 +1901,7 @@ fn entries_fold(state: &State) -> El {
                     &mut s.time.billing.invoice_ref
                 }),
         )
-        .child(checkbox("billing-amounts", "Beträge im Nachweis zeigen", b.amounts, |s: &mut State, _| {
+        .child(checkbox("billing-amounts", messages::desktop_time_include_amounts(), b.amounts, |s: &mut State, _| {
             s.time.billing.amounts = !s.time.billing.amounts
         }))
         .child(
@@ -1932,19 +1910,19 @@ fn entries_fold(state: &State) -> El {
                 .flex_wrap()
                 .gap(8.0)
                 .center_y()
-                .child(label("Leistungsnachweis", META_STRONG, text_1()))
+                .child(label(messages::desktop_time_work_statement(), META_STRONG, text_1()))
                 .child(
                     ghost("billing-export-pdf", "PDF", Some(&icons::DOWNLOAD), |s, tx| s.time_export_billing("pdf", None, tx))
                         .disabled(selected.is_empty() || state.time.export_busy),
                 )
                 .child(
-                    ghost("billing-export-xlsx", "Excel", Some(&icons::DOWNLOAD), |s, tx| s.time_export_billing("xlsx", None, tx))
+                    ghost("billing-export-xlsx", messages::desktop_time_export_excel(), Some(&icons::DOWNLOAD), |s, tx| s.time_export_billing("xlsx", None, tx))
                         .disabled(selected.is_empty() || state.time.export_busy),
                 ),
         )
         .child(
             row().w_full().pt(10.0).border_sides([1.0, 0.0, 0.0, 0.0], line()).child(
-                ghost("billing-mark-btn", "Als abgerechnet markieren", None, |s: &mut State, _| s.time_billing_request_mark())
+                ghost("billing-mark-btn", messages::desktop_time_mark_invoiced(), None, |s: &mut State, _| s.time_billing_request_mark())
                     .disabled(selected.is_empty() || busy),
             ),
         )
@@ -1955,8 +1933,8 @@ fn entries_fold(state: &State) -> El {
                 .flatten()
                 .map(|err| label(err, META, glut()).wrap().role("status")),
         );
-    fold.child(time_section(Some("Offene Leistungen"), page_action, entries))
-        .child(time_section(Some("Leistungsnachweis"), None, proof))
+    fold.child(time_section(Some(messages::desktop_time_open_billing_items()), page_action, entries))
+        .child(time_section(Some(messages::desktop_time_work_statement()), None, proof))
 }
 
 /// Every budget, fullest first: hours and money, total or this month.
@@ -1982,15 +1960,15 @@ fn budgets_section(state: &State) -> Option<El> {
             .unwrap_or_else(text_3);
         let mut detail = Vec::new();
         if let Some(minutes) = pb.budget_minutes {
-            detail.push(format!("{} von {} Std.", format_decimal_hours(pb.used_seconds), format_decimal_hours(minutes * 60)));
+            detail.push(messages::desktop_time_budget_hours_used(format_decimal_hours(minutes * 60), format_decimal_hours(pb.used_seconds)));
         }
         if let (Some(budget), Some(used)) = (pb.budget_cents, pb.used_cents) {
             let cur = pb.currency.as_deref().unwrap_or(currency);
-            detail.push(format!("{} von {}", format_money(used, Some(cur)), format_money(budget, Some(cur))));
+            detail.push(messages::desktop_time_budget_used(format_money(budget, Some(cur)), format_money(used, Some(cur))));
         }
         let mut detail = detail.join(" · ");
         if pb.monthly {
-            detail.push_str(&format!(" im {}", month_name(&pb.period)));
+            detail.push_str(&messages::desktop_time_month_suffix(month_name(pb.period.get(5..7).and_then(|month| month.parse().ok()).unwrap_or(12))));
         }
         let slug = pb.slug.clone();
         let mut head = row()
@@ -2026,24 +2004,7 @@ fn budgets_section(state: &State) -> Option<El> {
                 ),
         );
     }
-    Some(col().key("billing-budgets").w_full().gap(8.0).child(label("Budgets", TITLE, text_1()).px(4.0)).child(list))
-}
-
-fn month_name(period: &str) -> &'static str {
-    match period.get(5..7) {
-        Some("01") => "Januar",
-        Some("02") => "Februar",
-        Some("03") => "März",
-        Some("04") => "April",
-        Some("05") => "Mai",
-        Some("06") => "Juni",
-        Some("07") => "Juli",
-        Some("08") => "August",
-        Some("09") => "September",
-        Some("10") => "Oktober",
-        Some("11") => "November",
-        _ => "Dezember",
-    }
+    Some(col().key("billing-budgets").w_full().gap(8.0).child(label(messages::desktop_time_budgets(), TITLE, text_1()).px(4.0)).child(list))
 }
 
 /// "Abgerechnete Zeiten": each invoice with its proof and the way to undo it.
@@ -2055,7 +2016,7 @@ fn past_invoices(state: &State) -> El {
     match &b.invoices {
         None => body = body.child(quiet("…")),
         Some(Err(err)) => body = body.child(label(err.one_line(), META, glut()).wrap()),
-        Some(Ok(list)) if list.is_empty() => body = body.child(quiet("Noch keine Zeiten abgerechnet.")),
+        Some(Ok(list)) if list.is_empty() => body = body.child(quiet(messages::desktop_time_no_invoiced_time())),
         Some(Ok(list)) => {
             for inv in list {
                 let open = b.invoice_menu.as_deref() == Some(inv.r#ref.as_str());
@@ -2086,7 +2047,7 @@ fn past_invoices(state: &State) -> El {
                                         text_3(),
                                     )),
                             )
-                            .child(ghost(&format!("inv-actions-{}", inv.r#ref), "Aktionen", None, move |s: &mut State, _| {
+                            .child(ghost(&format!("inv-actions-{}", inv.r#ref), messages::desktop_time_actions(), None, move |s: &mut State, _| {
                                 let b = &mut s.time.billing;
                                 b.invoice_menu = if b.invoice_menu.as_deref() == Some(toggle.as_str()) { None } else { Some(toggle.clone()) };
                             })),
@@ -2098,13 +2059,13 @@ fn past_invoices(state: &State) -> El {
                             .flex_wrap()
                             .gap(6.0)
                             .justify_end()
-                            .child(ghost(&format!("inv-pdf-{}", inv.r#ref), "Leistungsnachweis als PDF", None, move |s: &mut State, tx| {
+                            .child(ghost(&format!("inv-pdf-{}", inv.r#ref), messages::desktop_time_statement_pdf(), None, move |s: &mut State, tx| {
                                 s.time_export_billing("pdf", Some(r_pdf.clone()), tx)
                             }))
-                            .child(ghost(&format!("inv-xlsx-{}", inv.r#ref), "Leistungsnachweis als Excel", None, move |s: &mut State, tx| {
+                            .child(ghost(&format!("inv-xlsx-{}", inv.r#ref), messages::desktop_time_statement_excel(), None, move |s: &mut State, tx| {
                                 s.time_export_billing("xlsx", Some(r_xlsx.clone()), tx)
                             }))
-                            .child(ghost(&format!("inv-undo-{}", inv.r#ref), "Abrechnung aufheben", None, move |s: &mut State, _| {
+                            .child(ghost(&format!("inv-undo-{}", inv.r#ref), messages::desktop_time_undo_invoice(), None, move |s: &mut State, _| {
                                 s.time.billing.uninvoice_ref = Some(r_undo.clone());
                             })),
                     );
@@ -2113,37 +2074,29 @@ fn past_invoices(state: &State) -> El {
             }
         }
     }
-    time_section(Some("Abgerechnete Zeiten"), None, body).key("billing-invoices")
+    time_section(Some(messages::desktop_time_invoiced_time()), None, body).key("billing-invoices")
 }
 
 pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -> El {
-    let word = if conf.ids.len() == 1 { "Leistung" } else { "Leistungen" };
     // Hours and amount as Zack figures exactly these entries; nothing is added up here.
     let (summary, note) = match &conf.draft {
         Some(Ok(draft)) => (
-            format!(
-                "{}: {} {word} · {} Std. · {} · Rechnung {}",
-                conf.client,
-                conf.ids.len(),
-                format_decimal_hours(draft.totals.rounded_seconds),
+            messages::desktop_time_invoice_summary(
                 format_money(draft.totals.amount_cents, Some(&draft.currency).filter(|c| !c.is_empty()).map(String::as_str)),
-                conf.r#ref
+                &conf.client,
+                conf.ids.len() as i64,
+                format_decimal_hours(draft.totals.rounded_seconds),
+                &conf.r#ref,
             ),
-            "Betrag netto, wie Zack ihn für genau diese Einträge rechnet.".to_string(),
+            messages::desktop_time_invoice_net_help().to_string(),
         ),
         Some(Err(e)) => (
-            format!("{}: {} {word} · Rechnung {}", conf.client, conf.ids.len(), conf.r#ref),
+            messages::desktop_time_invoice_summary_short(&conf.client, conf.ids.len() as i64, &conf.r#ref),
             e.message.clone(),
         ),
         None => (
-            format!(
-                "{}: {} {word} · {} Std. · Rechnung {}",
-                conf.client,
-                conf.ids.len(),
-                format_decimal_hours(conf.rounded_seconds),
-                conf.r#ref
-            ),
-            "Zack rechnet den Betrag für diese Auswahl …".to_string(),
+            messages::desktop_time_invoice_summary_hours(&conf.client, conf.ids.len() as i64, format_decimal_hours(conf.rounded_seconds), &conf.r#ref),
+            messages::desktop_time_invoice_calculating().to_string(),
         ),
     };
     let ready = matches!(conf.draft, Some(Ok(_)));
@@ -2165,7 +2118,7 @@ pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -
                 .w_full()
                 .justify_end()
                 .gap(8.0)
-                .child(ghost("inv-confirm-cancel", "Abbrechen", None, |s: &mut State, tx| {
+                .child(ghost("inv-confirm-cancel", messages::desktop_time_cancel(), None, |s: &mut State, tx| {
                     s.time.billing.confirmation = None;
                     s.time.billing.error = None;
                     tx.blur();
@@ -2174,7 +2127,7 @@ pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -
                     primary(
                         state,
                         "inv-confirm-ok",
-                        "Als abgerechnet markieren",
+                        messages::desktop_time_mark_invoiced(),
                         220.0,
                         State::time_billing_confirm_mark,
                     )
@@ -2183,7 +2136,7 @@ pub fn invoice_confirm_modal(state: &State, conf: &InvoiceConfirm, look: Look) -
         );
     modal_shell(
         "invoice-confirm",
-        "Als abgerechnet markieren",
+        messages::desktop_time_mark_invoiced(),
         480.0,
         look,
         |s, tx| {
@@ -2200,7 +2153,7 @@ pub fn uninvoice_confirm_modal(state: &State, r: &str, look: Look) -> El {
         .gap(12.0)
         .child(
             label(
-                format!("Die Zeiten für {r} werden wieder als offen angezeigt."),
+                messages::desktop_time_uninvoice_confirmation(r),
                 BODY,
                 text_2(),
             )
@@ -2211,7 +2164,7 @@ pub fn uninvoice_confirm_modal(state: &State, r: &str, look: Look) -> El {
                 .w_full()
                 .justify_end()
                 .gap(8.0)
-                .child(ghost("uninv-cancel", "Abbrechen", None, |s: &mut State, tx| {
+                .child(ghost("uninv-cancel", messages::desktop_time_cancel(), None, |s: &mut State, tx| {
                     s.time.billing.uninvoice_ref = None;
                     tx.blur();
                 }))
@@ -2219,7 +2172,7 @@ pub fn uninvoice_confirm_modal(state: &State, r: &str, look: Look) -> El {
                     primary(
                         state,
                         "uninv-confirm",
-                        "Abrechnung aufheben",
+                        messages::desktop_time_undo_invoice(),
                         196.0,
                         State::time_billing_confirm_uninvoice,
                     )
@@ -2228,7 +2181,7 @@ pub fn uninvoice_confirm_modal(state: &State, r: &str, look: Look) -> El {
         );
     modal_shell(
         "uninvoice-confirm",
-        "Abrechnung aufheben",
+        messages::desktop_time_undo_invoice(),
         460.0,
         look,
         |s, tx| {
@@ -2250,14 +2203,14 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
         let Some(cfg) = cfg else {
             return modal_shell(
                 "time-settings",
-                "Zeiteinstellungen",
+                messages::desktop_time_time_settings(),
                 640.0,
                 look,
                 |s, tx| {
                     s.time.settings_dialog = None;
                     tx.blur();
                 },
-                quiet("Einstellungen werden geladen …"),
+                quiet(messages::desktop_time_settings_loading()),
             );
         };
         let cap_mins = state
@@ -2269,18 +2222,20 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
         let workdays: String = cfg
             .workdays
             .iter()
-            .filter_map(|&d| DAY_NAMES.get((d.saturating_sub(1)) as usize).copied())
+            .map(|&day| day.saturating_sub(1) as usize)
+            .filter(|&index| index < 7)
+            .map(short_weekday)
             .collect::<Vec<_>>()
             .join(", ");
         let mut req = Vec::new();
         if cfg.require_project {
-            req.push("Projekt");
+            req.push(messages::labels_field_project());
         }
         if cfg.require_description {
-            req.push("Beschreibung");
+            req.push(messages::errors_field_timeline_body());
         }
         let req_text = if req.is_empty() {
-            "Keine".into()
+            messages::desktop_time_none().into()
         } else {
             req.join(", ")
         };
@@ -2289,15 +2244,15 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
             .gap(14.0)
             .child(preferences_section(state, dlg))
             .child(time_section(
-                Some("Arbeitsbereich"),
+                Some(messages::desktop_time_workspace()),
                 None,
                 col()
                     .w_full()
                     .gap(10.0)
-                    .child(kv_row("Kapazität pro Arbeitstag", &format!("{} Std.", format_duration(cap_mins * 60, false))))
-                    .child(kv_row("Arbeitstage", &workdays))
-                    .child(kv_row("Zeitzone", &cfg.timezone))
-                    .child(kv_row("Pflichtfelder", &req_text)),
+                    .child(kv_row(messages::desktop_time_capacity_per_day(), &messages::desktop_time_hours(format_duration(cap_mins * 60, false))))
+                    .child(kv_row(messages::desktop_time_workdays(), &workdays))
+                    .child(kv_row(messages::desktop_time_timezone(), &cfg.timezone))
+                    .child(kv_row(messages::desktop_time_required_fields(), &req_text)),
             ))
     } else {
         col()
@@ -2311,7 +2266,7 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
 
     modal_shell(
         "time-settings-modal",
-        "Zeiteinstellungen",
+        messages::desktop_time_time_settings(),
         780.0,
         look,
         |s, tx| {
@@ -2325,7 +2280,7 @@ pub fn settings_modal(state: &State, dlg: &TimeSettingsDialog, look: Look) -> El
 fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
     let mut state_pills = row().flex_wrap().gap(4.0).child(selected_pill(
         "pref-state-default",
-        "Arbeitsbereich",
+        messages::desktop_time_workspace(),
         dlg.pref_holiday_state.is_none(),
         |s| {
             if let Some(d) = s.time.settings_dialog.as_mut() {
@@ -2333,7 +2288,7 @@ fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
             }
         },
     ));
-    for (code, name) in GERMAN_STATES {
+    for (code, name) in &german_states() {
         let code_s = (*code).to_string();
         let active = dlg.pref_holiday_state.as_deref() == Some(*code);
         state_pills = state_pills.child(selected_pill(
@@ -2353,7 +2308,7 @@ fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         .gap(10.0)
         .child(checkbox(
             "pref-rem-enabled",
-            "Erinnerung wenn während der Arbeitszeit kein Timer läuft",
+            messages::desktop_time_reminders_enable(),
             dlg.pref_reminder_enabled,
             |s: &mut State, _| {
                 if let Some(d) = s.time.settings_dialog.as_mut() {
@@ -2368,49 +2323,49 @@ fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                 .gap(10.0)
                 .child(
                     col().w(120.0).gap(4.0)
-                        .child(label("Arbeitsbeginn", META, text_2()))
+                        .child(label(messages::desktop_time_work_starts(), META, text_2()))
                         .child(
-                            input(&dlg.pref_work_start, "pref-work-start", "Beginn", "09:00")
+                            input(&dlg.pref_work_start, "pref-work-start", messages::desktop_time_start(), "09:00")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_work_start),
                         ),
                 )
                 .child(
                     col().w(120.0).gap(4.0)
-                        .child(label("Arbeitsende", META, text_2()))
+                        .child(label(messages::desktop_time_work_ends(), META, text_2()))
                         .child(
-                            input(&dlg.pref_work_end, "pref-work-end", "Ende", "18:00")
+                            input(&dlg.pref_work_end, "pref-work-end", messages::desktop_time_end_time_label(), "18:00")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_work_end),
                         ),
                 )
                 .child(
                     col().w(140.0).gap(4.0)
-                        .child(label("Erinnern nach (Min.)", META, text_2()))
+                        .child(label(messages::desktop_time_remind_after_minutes(), META, text_2()))
                         .child(
-                            input(&dlg.pref_reminder_after, "pref-rem-after", "Minuten", "45")
+                            input(&dlg.pref_reminder_after, "pref-rem-after", messages::desktop_time_minutes(), "45")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_reminder_after),
                         ),
                 )
                 .child(
                     col().w(130.0).gap(4.0)
-                        .child(label("Tagesgrenze", META, text_2()))
+                        .child(label(messages::desktop_time_daily_limit(), META, text_2()))
                         .child(
-                            input(&dlg.pref_cutoff, "pref-cutoff", "Tagesgrenze", "19:00")
+                            input(&dlg.pref_cutoff, "pref-cutoff", messages::desktop_time_daily_limit(), "19:00")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_cutoff),
                         ),
                 )
                 .child(
                     col().w(140.0).gap(4.0)
-                        .child(label("Langläufer (Min.)", META, text_2()))
+                        .child(label(messages::desktop_time_long_timer_minutes(), META, text_2()))
                         .child(
-                            input(&dlg.pref_long_run, "pref-long-run", "Minuten", "600")
+                            input(&dlg.pref_long_run, "pref-long-run", messages::desktop_time_minutes(), "600")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_long_run),
                         ),
                 )
                 .child(
                     col().w(160.0).gap(4.0)
-                        .child(label("Tagesziel (Std., optional)", META, text_2()))
+                        .child(label(messages::desktop_time_daily_target_hours(), META, text_2()))
                         .child(
-                            input(&dlg.pref_target_hours, "pref-target-hours", "Tagesziel", "leer = kein Ziel")
+                            input(&dlg.pref_target_hours, "pref-target-hours", messages::desktop_time_daily_target(), messages::desktop_time_no_target_hint())
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().pref_target_hours),
                         ),
                 ),
@@ -2418,7 +2373,7 @@ fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         .child(
             col()
                 .gap(4.0)
-                .child(label("Mein Bundesland (Feiertage)", META, text_2()))
+                .child(label(messages::desktop_time_personal_holiday_region(), META, text_2()))
                 .child(state_pills),
         )
         .children(dlg.pref_error.as_ref().map(|e| label(e, META, glut()).wrap().role("status")))
@@ -2426,13 +2381,13 @@ fn preferences_section(state: &State, dlg: &TimeSettingsDialog) -> El {
             primary(
                 state,
                 "pref-save-btn",
-                "Erinnerungen speichern",
+                messages::desktop_time_save_reminders(),
                 196.0,
                 State::time_save_preferences,
             )
             .disabled(state.pending.is_some()),
         ));
-    time_section(Some("Erinnerungen & Feiertage"), None, body)
+    time_section(Some(messages::desktop_time_reminders_and_holidays()), None, body)
 }
 
 fn kv_row(k: &str, v: &str) -> El {
@@ -2445,7 +2400,8 @@ fn kv_row(k: &str, v: &str) -> El {
 fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
     let curr = dlg.currency.text.as_str();
     let mut wd_row = row().flex_wrap().gap(6.0);
-    for (idx, name) in DAY_NAMES.iter().enumerate() {
+    for idx in 0..7 {
+        let name = short_weekday(idx);
         let day_num = (idx + 1) as u8;
         let checked = dlg.workdays.contains(&day_num);
         wd_row = wd_row.child(checkbox(
@@ -2468,21 +2424,21 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
     let round_row = row()
         .flex_wrap()
         .gap(6.0)
-        .child(selected_pill("ts-rnd-0", "Exakt", dlg.rounding == 0, |s| {
+        .child(selected_pill("ts-rnd-0", messages::desktop_time_exact(), dlg.rounding == 0, |s| {
             if let Some(d) = s.time.settings_dialog.as_mut() { d.rounding = 0; }
         }))
-        .child(selected_pill("ts-rnd-6", "6 Minuten", dlg.rounding == 6, |s| {
+        .child(selected_pill("ts-rnd-6", messages::desktop_time_rounding_six(), dlg.rounding == 6, |s| {
             if let Some(d) = s.time.settings_dialog.as_mut() { d.rounding = 6; }
         }))
-        .child(selected_pill("ts-rnd-15", "15 Minuten", dlg.rounding == 15, |s| {
+        .child(selected_pill("ts-rnd-15", messages::desktop_time_rounding_fifteen(), dlg.rounding == 15, |s| {
             if let Some(d) = s.time.settings_dialog.as_mut() { d.rounding = 15; }
         }))
-        .child(selected_pill("ts-mode-up", "Aufrunden", dlg.rounding_mode != "nearest", |s| {
+        .child(selected_pill("ts-mode-up", messages::desktop_time_round_up(), dlg.rounding_mode != "nearest", |s| {
             if let Some(d) = s.time.settings_dialog.as_mut() { d.rounding_mode = "up".into(); }
         }))
         .child(selected_pill(
             "ts-mode-nearest",
-            "Zum nächsten Schritt",
+            messages::desktop_time_round_to_nearest(),
             dlg.rounding_mode == "nearest",
             |s| {
                 if let Some(d) = s.time.settings_dialog.as_mut() { d.rounding_mode = "nearest".into(); }
@@ -2498,17 +2454,17 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                 .gap(10.0)
                 .child(
                     col().grow(1.0).gap(4.0)
-                        .child(label(format!("Standardstundensatz ({curr})"), META, text_2()))
+                        .child(label(messages::desktop_time_default_rate_currency(curr), META, text_2()))
                         .child(
-                            input(&dlg.rate, "ts-rate", "Standardstundensatz", "120,00")
+                            input(&dlg.rate, "ts-rate", messages::desktop_time_default_rate(), &format_decimal_input(120))
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().rate),
                         ),
                 )
                 .child(
                     col().w(120.0).gap(4.0)
-                        .child(label("Währung", META, text_2()))
+                        .child(label(messages::desktop_time_currency(), META, text_2()))
                         .child(
-                            input(&dlg.currency, "ts-currency", "Währung", "EUR")
+                            input(&dlg.currency, "ts-currency", messages::desktop_time_currency(), "EUR") // i18n-ignore: ISO currency code
                                 .max_len(3)
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().currency),
                         ),
@@ -2520,26 +2476,26 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                 .gap(10.0)
                 .child(
                     col().grow(1.0).gap(4.0)
-                        .child(label("Kapazität pro Arbeitstag in Minuten", META, text_2()))
+                        .child(label(messages::desktop_time_capacity_per_day_minutes(), META, text_2()))
                         .child(
-                            input(&dlg.capacity, "ts-capacity", "Kapazität", "480")
+                            input(&dlg.capacity, "ts-capacity", messages::desktop_time_capacity(), "480")
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().capacity),
                         ),
                 )
                 .child(
                     col().grow(1.0).gap(4.0)
-                        .child(label("Zeiten sperren bis", META, text_2()))
+                        .child(label(messages::desktop_time_lock_time_through(), META, text_2()))
                         .child(
-                            input(&dlg.locked_until, "ts-locked", "Sperrdatum", "JJJJ-MM-TT")
+                            input(&dlg.locked_until, "ts-locked", messages::desktop_time_lock_date(), messages::desktop_time_iso_date_placeholder())
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().locked_until),
                         ),
                 ),
         )
-        .child(col().gap(4.0).child(label("Rundung", META, text_2())).child(round_row))
-        .child(col().gap(4.0).child(label("Arbeitstage", META, text_2())).child(wd_row))
+        .child(col().gap(4.0).child(label(messages::desktop_time_rounding(), META, text_2())).child(round_row))
+        .child(col().gap(4.0).child(label(messages::desktop_time_workdays(), META, text_2())).child(wd_row))
         .child({
             let mut ws_states = row().flex_wrap().gap(4.0);
-            for (code, name) in GERMAN_STATES {
+            for (code, name) in &german_states() {
                 let code_s = (*code).to_string();
                 let active = dlg.holiday_state == *code;
                 ws_states = ws_states.child(selected_pill(
@@ -2555,17 +2511,17 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
             }
             col()
                 .gap(4.0)
-                .child(label("Bundesland (Standard für Feiertage)", META, text_2()))
+                .child(label(messages::desktop_time_default_holiday_region(), META, text_2()))
                 .child(ws_states)
         })
         .child(
             row()
                 .flex_wrap()
                 .gap(12.0)
-                .child(checkbox("ts-req-proj", "Projekt erforderlich", dlg.require_project, |s: &mut State, _| {
+                .child(checkbox("ts-req-proj", messages::desktop_time_require_project(), dlg.require_project, |s: &mut State, _| {
                     if let Some(d) = s.time.settings_dialog.as_mut() { d.require_project = !d.require_project; }
                 }))
-                .child(checkbox("ts-req-desc", "Beschreibung erforderlich", dlg.require_description, |s: &mut State, _| {
+                .child(checkbox("ts-req-desc", messages::desktop_time_require_description(), dlg.require_description, |s: &mut State, _| {
                     if let Some(d) = s.time.settings_dialog.as_mut() { d.require_description = !d.require_description; }
                 })),
         )
@@ -2575,17 +2531,17 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                 .gap(10.0)
                 .child(
                     col().grow(1.0).gap(4.0)
-                        .child(label("Firma auf dem Leistungsnachweis", META, text_2()))
+                        .child(label(messages::desktop_time_statement_company(), META, text_2()))
                         .child(
-                            input(&dlg.company_name, "ts-company", "Firma", "Firma GmbH")
+                            input(&dlg.company_name, "ts-company", messages::labels_tier_company(), messages::desktop_time_company_example())
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().company_name),
                         ),
                 )
                 .child(
                     col().grow(1.0).gap(4.0)
-                        .child(label("Firmenadresse", META, text_2()))
+                        .child(label(messages::desktop_time_company_address(), META, text_2()))
                         .child(
-                            input(&dlg.company_address, "ts-address", "Firmenadresse", "Straße, PLZ Ort")
+                            input(&dlg.company_address, "ts-address", messages::desktop_time_company_address(), messages::desktop_time_company_address_example())
                                 .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().company_address),
                         ),
                 ),
@@ -2595,21 +2551,21 @@ fn workspace_settings_section(state: &State, dlg: &TimeSettingsDialog) -> El {
             primary(
                 state,
                 "ts-save-workspace",
-                "Einstellungen speichern",
+                messages::desktop_time_save_time_settings(),
                 200.0,
                 State::time_save_workspace_settings,
             )
             .disabled(state.pending.is_some()),
         ));
 
-    time_section(Some("Arbeitsbereich"), None, body)
+    time_section(Some(messages::desktop_time_workspace()), None, body)
 }
 
 fn clients_section(state: &State, dlg: &TimeSettingsDialog) -> El {
     let body = if let Some(form) = &dlg.client_form {
         client_form_view(state, form)
     } else if state.time.clients.is_empty() {
-        quiet("Noch keine Kunden.")
+        quiet(messages::desktop_time_no_clients())
     } else {
         let mut list = col().w_full().gap(4.0);
         for c in &state.time.clients {
@@ -2627,11 +2583,11 @@ fn clients_section(state: &State, dlg: &TimeSettingsDialog) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .child(label(&c.name, META_STRONG, text_1()).truncate())
-                            .children(c.archived_at.as_ref().map(|_| label("Archiviert", KEY, text_3()))),
+                            .children(c.archived_at.as_ref().map(|_| label(messages::desktop_time_archived(), KEY, text_3()))),
                     )
                     .child(ghost(
                         &format!("client-edit-{}", c.id),
-                        "Bearbeiten",
+                        messages::desktop_time_edit(),
                         None,
                         move |s: &mut State, tx| s.time_open_client_form(Some(edited.clone()), tx),
                     )),
@@ -2640,10 +2596,10 @@ fn clients_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         list
     };
     time_section(
-        Some("Kunden"),
+        Some(messages::desktop_time_clients()),
         Some(ghost(
             "client-add-btn",
-            "Kunde hinzufügen",
+            messages::desktop_time_add_client(),
             Some(&icons::PLUS),
             |s: &mut State, tx| s.time_open_client_form(None, tx),
         )),
@@ -2655,22 +2611,22 @@ fn client_form_view(state: &State, form: &ClientFormState) -> El {
     let round_row = row()
         .flex_wrap()
         .gap(5.0)
-        .child(selected_pill("cl-rnd-def", "Arbeitsbereich verwenden", form.rounding.is_none(), |s| {
+        .child(selected_pill("cl-rnd-def", messages::desktop_time_use_workspace(), form.rounding.is_none(), |s| {
             if let Some(f) = s.time.settings_dialog.as_mut().and_then(|d| d.client_form.as_mut()) {
                 f.rounding = None;
             }
         }))
-        .child(selected_pill("cl-rnd-0", "Exakt", form.rounding == Some(0), |s| {
+        .child(selected_pill("cl-rnd-0", messages::desktop_time_exact(), form.rounding == Some(0), |s| {
             if let Some(f) = s.time.settings_dialog.as_mut().and_then(|d| d.client_form.as_mut()) {
                 f.rounding = Some(0);
             }
         }))
-        .child(selected_pill("cl-rnd-6", "6 Minuten", form.rounding == Some(6), |s| {
+        .child(selected_pill("cl-rnd-6", messages::desktop_time_rounding_six(), form.rounding == Some(6), |s| {
             if let Some(f) = s.time.settings_dialog.as_mut().and_then(|d| d.client_form.as_mut()) {
                 f.rounding = Some(6);
             }
         }))
-        .child(selected_pill("cl-rnd-15", "15 Minuten", form.rounding == Some(15), |s| {
+        .child(selected_pill("cl-rnd-15", messages::desktop_time_rounding_fifteen(), form.rounding == Some(15), |s| {
             if let Some(f) = s.time.settings_dialog.as_mut().and_then(|d| d.client_form.as_mut()) {
                 f.rounding = Some(15);
             }
@@ -2680,10 +2636,10 @@ fn client_form_view(state: &State, form: &ClientFormState) -> El {
         .flex_wrap()
         .gap(8.0)
         .child(
-            primary(state, "client-save-btn", "Kunde speichern", 160.0, State::time_save_client)
+            primary(state, "client-save-btn", messages::desktop_time_save_client(), 160.0, State::time_save_client)
                 .disabled(state.pending.is_some()),
         )
-        .child(ghost("client-cancel-btn", "Abbrechen", None, |s: &mut State, _| {
+        .child(ghost("client-cancel-btn", messages::desktop_time_cancel(), None, |s: &mut State, _| {
             if let Some(d) = s.time.settings_dialog.as_mut() {
                 d.client_form = None;
             }
@@ -2693,9 +2649,9 @@ fn client_form_view(state: &State, form: &ClientFormState) -> El {
             ghost(
                 "client-archive-btn",
                 if editing.archived_at.is_some() {
-                    "Wiederherstellen"
+                    messages::desktop_time_restore()
                 } else {
-                    "Archivieren"
+                    messages::desktop_time_archive()
                 },
                 None,
                 State::time_archive_client,
@@ -2708,16 +2664,16 @@ fn client_form_view(state: &State, form: &ClientFormState) -> El {
         .w_full()
         .gap(10.0)
         .child(
-            col().gap(4.0).child(label("Name", META, text_2())).child(
-                input(&form.name, "client-name-input", "Name", "Kundenname")
+            col().gap(4.0).child(label(messages::settings_name(), META, text_2())).child(
+                input(&form.name, "client-name-input", messages::settings_name(), messages::desktop_time_client_name())
                     .max_len(crate::text_limits::CLIENT_NAME)
                     .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().client_form.as_mut().unwrap().name),
             ),
         )
-        .child(col().gap(4.0).child(label("Rundung", META, text_2())).child(round_row))
+        .child(col().gap(4.0).child(label(messages::desktop_time_rounding(), META, text_2())).child(round_row))
         .child(
-            col().gap(4.0).child(label("Rechnungsadresse", META, text_2())).child(
-                input(&form.address, "client-address-input", "Rechnungsadresse", "Straße, PLZ Ort")
+            col().gap(4.0).child(label(messages::desktop_time_billing_address(), META, text_2())).child(
+                input(&form.address, "client-address-input", messages::desktop_time_billing_address(), messages::desktop_time_company_address_example())
                     .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().client_form.as_mut().unwrap().address),
             ),
         )
@@ -2732,7 +2688,7 @@ fn rates_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         .settings
         .as_ref()
         .map(|s| s.currency.as_str())
-        .unwrap_or("EUR");
+        .unwrap_or("EUR"); // i18n-ignore: ISO currency code
 
     let mut person_pills = row().flex_wrap().gap(4.0);
     if let Some(data) = data {
@@ -2751,7 +2707,7 @@ fn rates_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         .grow(1.0)
         .min_w(280.0)
         .gap(8.0)
-        .child(label("Person", META_STRONG, text_2()))
+        .child(label(messages::desktop_time_person(), META_STRONG, text_2()))
         .child(person_pills);
     if let Some(pf) = &dlg.person_form {
         person_col = person_col.child(person_rate_form(state, pf, curr));
@@ -2779,14 +2735,14 @@ fn rates_section(state: &State, dlg: &TimeSettingsDialog) -> El {
         .grow(1.0)
         .min_w(280.0)
         .gap(8.0)
-        .child(label("Projekt", META_STRONG, text_2()))
+        .child(label(messages::labels_field_project(), META_STRONG, text_2()))
         .child(project_pills);
     if let Some(pf) = &dlg.project_form {
         project_col = project_col.child(project_time_form_view(state, pf, false));
     }
 
     time_section(
-        Some("Stundensätze und Kapazität"),
+        Some(messages::desktop_time_rates_and_capacity()),
         None,
         row()
             .w_full()
@@ -2804,31 +2760,31 @@ fn person_rate_form(state: &State, form: &PersonRateForm, curr: &str) -> El {
         .gap(8.0)
         .child(
             col().gap(3.0)
-                .child(label(format!("Stundensatz ({curr})"), META, text_2()))
+                .child(label(messages::desktop_time_hourly_rate_currency(curr), META, text_2()))
                 .child(
-                    input(&form.rate, "person-rate-input", "Stundensatz", "130,00")
+                    input(&form.rate, "person-rate-input", messages::desktop_time_hourly_rate(), &format_decimal_input(130))
                         .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().person_form.as_mut().unwrap().rate),
                 ),
         )
         .child(
             col().gap(3.0)
-                .child(label(format!("Interne Kosten pro Stunde ({curr})"), META, text_2()))
+                .child(label(messages::desktop_time_internal_hourly_currency(curr), META, text_2()))
                 .child(
-                    input(&form.cost, "person-cost-input", "Interne Kosten", "75,00")
+                    input(&form.cost, "person-cost-input", messages::desktop_time_internal_cost(), &format_decimal_input(75))
                         .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().person_form.as_mut().unwrap().cost),
                 ),
         )
         .child(
             col().gap(3.0)
-                .child(label("Kapazität in Minuten", META, text_2()))
+                .child(label(messages::desktop_time_capacity_minutes(), META, text_2()))
                 .child(
-                    input(&form.capacity, "person-cap-input", "Kapazität", "Arbeitsbereich")
+                    input(&form.capacity, "person-cap-input", messages::desktop_time_capacity(), messages::desktop_time_workspace())
                         .on_edit(|s: &mut State| &mut s.time.settings_dialog.as_mut().unwrap().person_form.as_mut().unwrap().capacity),
                 ),
         )
         .children(form.error.as_ref().map(|e| label(e, META, glut()).wrap().role("status")))
         .child(row().child(
-            ghost("person-rate-save", "Person speichern", None, State::time_save_person_settings)
+            ghost("person-rate-save", messages::desktop_time_save_person(), None, State::time_save_person_settings)
                 .disabled(state.pending.is_some()),
         ))
 }
@@ -2848,11 +2804,11 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
         .settings
         .as_ref()
         .map(|s| s.currency.as_str())
-        .unwrap_or("EUR");
+        .unwrap_or("EUR"); // i18n-ignore: ISO currency code
 
     let mut client_pills = row().flex_wrap().gap(4.0).child(selected_pill(
         "ptf-client-none",
-        "Kein Kunde",
+        messages::desktop_time_no_client(),
         form.client.is_none(),
         move |s| project_form_mut(s, modal).client = None,
     ));
@@ -2870,23 +2826,23 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
     let mut box_el = col()
         .w_full()
         .gap(8.0)
-        .child(col().gap(3.0).child(label("Kunde", META, text_2())).child(client_pills));
+        .child(col().gap(3.0).child(label(messages::desktop_time_client(), META, text_2())).child(client_pills));
 
     if owner {
         box_el = box_el
             .child(
                 col().gap(3.0)
-                    .child(label(format!("Stundensatz ({curr})"), META, text_2()))
+                    .child(label(messages::desktop_time_hourly_rate_currency(curr), META, text_2()))
                     .child(
-                        input(&form.rate, "proj-time-rate", "Stundensatz", "140,00")
+                        input(&form.rate, "proj-time-rate", messages::desktop_time_hourly_rate(), &format_decimal_input(140))
                             .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).rate),
                     ),
             )
             .child(
                 col().gap(3.0)
-                    .child(label(format!("Geldbudget ({curr})"), META, text_2()))
+                    .child(label(messages::desktop_time_money_budget_currency(curr), META, text_2()))
                     .child(
-                        input(&form.budget_cents, "proj-time-budget-cents", "Geldbudget", "4000,00")
+                        input(&form.budget_cents, "proj-time-budget-cents", messages::desktop_time_money_budget(), &format_decimal_input(4000))
                             .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).budget_cents),
                     ),
             );
@@ -2895,15 +2851,15 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
     box_el = box_el
         .child(
             col().gap(3.0)
-                .child(label("Zeitbudget in Stunden", META, text_2()))
+                .child(label(messages::desktop_time_time_budget_hours(), META, text_2()))
                 .child(
-                    input(&form.budget, "proj-time-budget", "Zeitbudget", "40,00")
+                    input(&form.budget, "proj-time-budget", messages::desktop_time_time_budget(), &format_decimal_input(40))
                         .on_edit(move |s: &mut State| &mut project_form_mut(s, modal).budget),
                 ),
         )
         .child(checkbox(
             "proj-time-budget-monthly",
-            "Budget monatlich neu zählen",
+            messages::desktop_time_reset_budget_monthly(),
             form.budget_monthly,
             move |s: &mut State, _| {
                 let f = project_form_mut(s, modal);
@@ -2912,7 +2868,7 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
         ))
         .child(checkbox(
             "proj-time-billable",
-            "Neue Einträge sind abrechenbar",
+            messages::desktop_time_default_billable(),
             form.billable,
             move |s: &mut State, _| {
                 let f = project_form_mut(s, modal);
@@ -2923,7 +2879,7 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
         .child(row().child(
             ghost(
                 "proj-time-save",
-                "Projekt speichern",
+                messages::desktop_time_save_project(),
                 None,
                 move |s: &mut State, tx| s.time_save_project_settings(modal, tx),
             )
@@ -2935,7 +2891,7 @@ fn project_time_form_view(state: &State, form: &ProjectTimeForm, modal: bool) ->
 pub fn project_time_modal(state: &State, form: &ProjectTimeForm, look: Look) -> El {
     modal_shell(
         "project-time-modal",
-        "Zeiteinstellungen des Projekts",
+        messages::desktop_time_project_time_settings(),
         500.0,
         look,
         |s, tx| {

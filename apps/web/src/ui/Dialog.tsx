@@ -219,10 +219,12 @@ export function BottomSheet({
               className,
             )}
           >
-            <span
+            <div
               aria-hidden="true"
-              className="mx-auto mt-2.5 h-[5px] w-10 shrink-0 rounded-full bg-white/30"
-            />
+              className="flex h-11 shrink-0 touch-pan-x items-center justify-center"
+            >
+              <span className="pointer-events-none h-[5px] w-10 rounded-full bg-white/30" />
+            </div>
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
             {children}
           </Drawer.Popup>

@@ -22,14 +22,7 @@ import { Toggle } from "./Toggle";
 const placeOf = (area: Area) =>
   allNav.find((item) => placeArea(item.to) === area);
 
-export function Areas({
-  done,
-  onNavigate,
-}: {
-  done?: () => void;
-  /** Called before following the link to a switched-on area's page. */
-  onNavigate?: () => void;
-}) {
+export function Areas({ done }: { done?: () => void }) {
   const t = useT();
   const { data: list } = useSuspenseQuery({
     ...areasQuery,
@@ -98,7 +91,7 @@ export function Areas({
                       {t("settings.areaInRail")}{" "}
                       <Link
                         to={place.to}
-                        onClick={onNavigate}
+                        replace={!done}
                         className="rounded-[6px] font-medium text-strom underline-offset-4 outline-none hover-fine:underline focus-visible:outline-solid"
                       >
                         {t("settings.areaOpen", {

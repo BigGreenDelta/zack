@@ -1,7 +1,6 @@
+use crate::i18n::messages;
 use rune::Waker;
 use std::path::Path;
-
-pub const UNPLAYABLE: &str = "Nicht abspielbar";
 
 // The pinned Rune Player has native implementations on macOS and Windows. On Linux,
 // Rune exposes the same audio formats through its PCM output and clip decoder.
@@ -17,11 +16,11 @@ mod platform {
         pub fn read(path: &Path) -> Result<Self, String> {
             AudioClip::from_file(path)
                 .map(Self)
-                .map_err(|_| UNPLAYABLE.into())
+                .map_err(|_| messages::desktop_voice_unplayable().into())
         }
 
         pub fn player(self, wake: Option<&Waker>) -> Result<Player, String> {
-            let player = AudioClipPlayer::open(self.0).map_err(|_| UNPLAYABLE.to_string())?;
+            let player = AudioClipPlayer::open(self.0).map_err(|_| messages::desktop_voice_unplayable().to_string())?;
             if let Some(wake) = wake {
                 player.set_waker(wake.clone());
             }

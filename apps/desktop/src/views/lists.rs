@@ -1,3 +1,4 @@
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Pick, Picker,
@@ -36,16 +37,16 @@ pub fn view(state: &State, look: Look) -> El {
                     row()
                         .gap(4.0)
                         .child(label(done.to_string(), META_STRONG, text_1()))
-                        .child(label(format!("von {total} erledigt"), META, text_2())),
+                        .child(label(messages::desktop_lists_completed_total(total), META, text_2())),
                 );
             // As on the web: one link swaps the day's tasks for the routines and back.
             let routines = state.heute_routines_shown();
             let switch = if routines {
-                super::asse::text_link("heute-routinen", "Zu Heute", |s, _| s.hide_heute_routines())
+                super::asse::text_link("heute-routinen", messages::desktop_lists_back_to_today(), |s, _| s.hide_heute_routines())
             } else {
-                super::asse::text_link("heute-routinen", "Routinen", |s, tx| s.show_heute_routines(tx))
+                super::asse::text_link("heute-routinen", messages::desktop_lists_routines(), |s, tx| s.show_heute_routines(tx))
             };
-            header("Heute", Some(long_date(today_date())), Some(
+            header(messages::nav_today(), Some(long_date(today_date())), Some(
                 col().gap(8.0).items_end()
                     .child(row().gap(8.0).center_y()
                         .child(switch)
@@ -55,43 +56,32 @@ pub fn view(state: &State, look: Look) -> El {
             ))
         }
         Screen::Pinnwand => header(
-            "Pinnwand",
-            Some(match tasks.len() {
-                0 => "Gerade ist nichts frei.".into(),
-                1 => "1 Aufgabe ohne Zuständige. Nimm sie dir, wenn sie passt.".into(),
-                n => format!("{n} Aufgaben ohne Zuständige. Nimm dir, was passt."),
-            }),
+            messages::nav_pinboard(),
+            Some(messages::desktop_lists_pinboard_count(tasks.len() as i64)),
             None,
         ),
         Screen::Backlog => header(
-            "Backlog",
-            Some(format!(
-                "{} geparkt · läuft nach sieben Tagen ab, wenn niemand sie verlängert",
-                tasks.len()
-            )),
+            messages::labels_status_backlog(),
+            Some(messages::desktop_lists_backlog_count(tasks.len())),
             None,
         ),
         Screen::Project => {
             let project = state.model.current_project();
-            let name = project.map_or("Projekt", |p| p.name.as_str());
+            let name = project.map_or(messages::labels_field_project(), |p| p.name.as_str());
             let tier = project.and_then(|p| p.tier.as_deref()).map(|tier| match tier {
-                "firma" => "Firma",
-                "beratung" => "Beratung",
-                _ => "Produkt",
+                "firma" => messages::labels_tier_company(),
+                "beratung" => messages::labels_tier_consulting(),
+                _ => messages::labels_side_product(),
             });
             header(
                 name,
-                Some(format!(
-                    "{} · {} offen",
-                    tier.unwrap_or("Projekt"),
-                    tasks.len()
-                )),
+                Some(messages::desktop_lists_project_open_count(tasks.len(), tier.unwrap_or(messages::labels_field_project()))),
                 Some(browser_button()),
             )
         }
         _ => header(
-            "Alle Aufgaben",
-            Some(format!("{} offen im Team", tasks.len())),
+            messages::desktop_lists_all_tasks(),
+            Some(messages::desktop_lists_open_in_team(tasks.len())),
             Some(
                 row()
                     .gap(8.0)
@@ -159,9 +149,9 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         .scroll_fade(under_pill());
     if tasks.is_empty() {
         let caption = match screen {
-            Screen::Pinnwand => "Die Pinnwand ist leer.",
-            Screen::Alle if state.model.filter.active() => "Nichts passt zu diesen Filtern.",
-            _ => "Alles erledigt.",
+            Screen::Pinnwand => messages::desktop_lists_empty_pinboard(),
+            Screen::Alle if state.model.filter.active() => messages::desktop_lists_filtered_empty(),
+            _ => messages::desktop_lists_all_done(),
         };
         list = list.child(empty(caption, "list-empty"));
         if screen == Screen::Backlog {
@@ -210,11 +200,11 @@ fn meta_line(state: &State, task: &Task) -> El {
     let data = state.model.data.as_ref();
     let mut meta = row().gap(6.0).center_y().min_w(0.0);
     if task.voice_file_id.is_some() {
-        meta = meta.child(icon(&icons::MIC, 13.0, text_3()).label("Sprachnotiz"));
+        meta = meta.child(icon(&icons::MIC, 13.0, text_3()).label(messages::desktop_lists_voice_note()));
     }
     if state.active_runs.as_ref().and_then(|runs| runs.as_ref().ok())
         .is_some_and(|runs| runs.iter().any(|run| run.task == task.num && run.active)) {
-        meta = meta.child(label("arbeitet daran", META, hex(SCHIMMER[0])).truncate());
+        meta = meta.child(label(messages::desktop_lists_working_on_it(), META, hex(SCHIMMER[0])).truncate());
     }
     if let Some(project) = data.and_then(|d| d.project(task)) {
         meta = meta
@@ -223,7 +213,7 @@ fn meta_line(state: &State, task: &Task) -> El {
     }
     meta = meta.children(super::time::task_row_meta(state, task));
     if task.side.as_deref() == Some("sales") {
-        meta = meta.child(label("Sales", EYEBROW, text_2()).pl(2.0));
+        meta = meta.child(label(messages::labels_side_sales(), EYEBROW, text_2()).pl(2.0));
     }
     let note = task
         .blocker
@@ -312,8 +302,8 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     if !draft && screen != Screen::Pinnwand {
         check = check
             .role("button")
-            .label("Erledigen")
-            .help("Erledigen")
+            .label(messages::desktop_lists_complete())
+            .help(messages::desktop_lists_complete())
             .focusable(true)
             .press_on_return()
             .hover_fill(fill_2())
@@ -328,7 +318,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     }
     let mut heading = row().gap(6.0).center_y().min_w(0.0).child(title.min_w(0.0).truncate());
     if task.by_agent() {
-        heading = heading.child(icon(&icons::SPARK, 11.0, hex(SCHIMMER[0])).label("Agent"));
+        heading = heading.child(icon(&icons::SPARK, 11.0, hex(SCHIMMER[0])).label(messages::labels_weight_easy_hint()));
     }
     item = item.child(
         col()
@@ -340,18 +330,18 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     );
     let mut right = row().gap(12.0).center_y();
     if draft {
-        right = right.child(capsule("Entwurf", text_2()));
+        right = right.child(capsule(messages::labels_status_draft(), text_2()));
     }
     if task.status == Status::Review {
-        right = right.child(capsule("Freigabe", glut()));
+        right = right.child(capsule(messages::desktop_lists_approval(), glut()));
     }
     if screen == Screen::Backlog {
         if let Some(expiry) = task.expires_at {
             let days = ((expiry - Utc::now()).num_seconds().max(0) + 86_399) / 86_400;
             let caption = match days {
-                0 => "Abgelaufen".to_string(),
-                1 => "Läuft heute ab".into(),
-                n => format!("Noch {n} Tage"),
+                0 => messages::desktop_lists_expired().to_string(),
+                1 => messages::desktop_lists_expires_today().into(),
+                n => messages::desktop_lists_days_left(n as i64),
             };
             right = right.child(label(caption, META, if days <= 1 { glut() } else { text_3() }));
         }
@@ -378,7 +368,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         let claim = task.clone();
         right = right.child(ghost(
             &format!("claim-{}", task.id),
-            "Nehme ich",
+            messages::desktop_lists_claim(),
             Some(&icons::USER),
             move |state: &mut State, tx| state.submit(Edit::Claim(claim.clone()), crate::Submitted::None, tx),
         ));
@@ -444,10 +434,10 @@ fn segmented(state: &State) -> El {
         .radius(999.0)
         .fill(shade(0.3))
         .border(1.0, line())
-        .child(option("view-list", "Liste", &icons::ALL, false))
-        .child(option("view-board", "Board", &icons::BOARD, true))
-        .child(option("view-table", "Tabelle", &icons::ALL, false))
-        .child(super::projects::selected_button(ghost("view-graph", "Graph", Some(&icons::LINK),
+        .child(option("view-list", messages::desktop_lists_list(), &icons::ALL, false))
+        .child(option("view-board", messages::desktop_lists_board(), &icons::BOARD, true))
+        .child(option("view-table", messages::desktop_lists_table(), &icons::ALL, false))
+        .child(super::projects::selected_button(ghost("view-graph", messages::desktop_lists_graph(), Some(&icons::LINK),
             State::show_alle_graph).h(28.0).px(10.0).help(crate::keys::hint("alle.graph")), state.model.graph))
 }
 
@@ -466,18 +456,18 @@ fn filters(state: &State) -> El {
     let priority = f.priority.map(|p| p.label().to_string());
     let tag = f.tag.as_ref().map(|t| format!("#{t}"));
     let tier = f.tier.as_deref().map(|tier| match tier {
-        "firma" => "Firma".into(), "produkt" => "Produkt".into(), _ => "Beratung".into(),
+        "firma" => messages::labels_tier_company().into(), "produkt" => messages::labels_side_product().into(), _ => messages::labels_tier_consulting().into(),
     });
-    let status = if f.show_done { Some("Alle".into()) } else { f.status.map(|status| status.label().into()) };
+    let status = if f.show_done { Some(messages::nav_all().into()) } else { f.status.map(|status| status.label().into()) };
     let mut bar = row().w_full().px(16.0).pb(14.0).gap(8.0).center_y().flex_wrap();
     for (key, caption, value, pick) in [
-        ("filter-person", "Person", person, Pick::FilterPerson),
-        ("filter-project", "Projekt", project, Pick::FilterProject),
-        ("filter-weight", "Gewicht", weight, Pick::FilterWeight),
-        ("filter-priority", "Priorität", priority, Pick::FilterPriority),
-        ("filter-tag", "Tag", tag, Pick::FilterTag),
-        ("filter-status", "Status", status, Pick::FilterStatus),
-        ("filter-tier", "Ebene", tier, Pick::FilterTier),
+        ("filter-person", messages::desktop_lists_person(), person, Pick::FilterPerson),
+        ("filter-project", messages::labels_field_project(), project, Pick::FilterProject),
+        ("filter-weight", messages::labels_field_weight(), weight, Pick::FilterWeight),
+        ("filter-priority", messages::desktop_lists_priority(), priority, Pick::FilterPriority),
+        ("filter-tag", messages::desktop_lists_day(), tag, Pick::FilterTag),
+        ("filter-status", messages::desktop_lists_status(), status, Pick::FilterStatus),
+        ("filter-tier", messages::desktop_lists_tier(), tier, Pick::FilterTier),
     ] {
         if (state.model.board && matches!(pick, Pick::FilterStatus)) || (f.project.is_some() && matches!(pick, Pick::FilterTier)) {
             continue;
@@ -509,7 +499,7 @@ fn filters(state: &State) -> El {
         bar = bar.child(chip.child(icon(&icons::CHEVRON, 12.0, text_3())));
     }
     if f.active() {
-        bar = bar.child(ghost("filter-reset", "Zurücksetzen", None, |state: &mut State, _| {
+        bar = bar.child(ghost("filter-reset", messages::desktop_lists_reset(), None, |state: &mut State, _| {
             state.model.filter = Default::default()
         }));
     }
@@ -518,10 +508,10 @@ fn filters(state: &State) -> El {
 
 fn board(state: &State, tasks: &[&Task], look: Look) -> El {
     let columns = [
-        (Status::Backlog, "Backlog"),
-        (Status::Todo, "Offen"),
-        (Status::Doing, "In Arbeit"),
-        (Status::Review, "Freigabe"),
+        (Status::Backlog, messages::labels_status_backlog()),
+        (Status::Todo, messages::labels_status_todo()),
+        (Status::Doing, messages::labels_status_doing()),
+        (Status::Review, messages::desktop_lists_approval()),
     ];
     let data = state.model.data.as_ref();
     let mut board = row()
