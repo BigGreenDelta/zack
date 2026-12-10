@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { t as translate } from "@zack/i18n";
 import { useT } from "../../i18n";
 import { Stack } from "../../inbox/Stack";
 import { opQuery } from "../../lib/api";
@@ -20,7 +21,9 @@ export const Route = createFileRoute("/_app/inbox")({
         .query(opQuery("request.list", { open: true, limit: 50 }))
         .catch(() => null);
   },
-  head: () => ({ meta: [{ title: "Inbox · Zack" }] }),
+  head: ({ match }) => ({
+    meta: [{ title: translate(match.context.language, "webInbox.pageTitle") }],
+  }),
   component: Inbox,
 });
 

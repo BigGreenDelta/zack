@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useT } from "../i18n";
 import type { Card } from "./contract";
 
 /** Changing checkboxes edits the card; only the ordinary confirm action sends it. */
 export function useSelection() {
+  const t = useT();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   return (
     key: string,
@@ -32,7 +34,7 @@ export function useSelection() {
       options: values.length
         ? [
             {
-              label: "Auswahl bestätigen",
+              label: t("webInbox.confirmSelection"),
               tone: "primary",
               swipe: "right",
               run: () => send(values),

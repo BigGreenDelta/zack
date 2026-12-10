@@ -1,5 +1,6 @@
 import type { OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
+import { translator } from "@zack/i18n";
 import { useState } from "react";
 import { type Language, type Translate, useLanguage, useT } from "../i18n";
 import { listNames, until } from "../keys/model";
@@ -13,25 +14,39 @@ type Request = OpOutput<"request.list">["requests"][number];
 type Review = NonNullable<NonNullable<Request["approval"]>["review"]>;
 type Card = NonNullable<Review["card"]>;
 
-export const minutesText = (minutes: number) =>
-  minutes % 1440 === 0
-    ? `${minutes / 1440} ${minutes === 1440 ? "Tag" : "Tage"}`
+/** A grant's duration in whole days, hours or minutes: "15 minutes". */
+export const minutesText = (minutes: number, language: Language) => {
+  const t = translator(language);
+  return minutes % 1440 === 0
+    ? t("webInbox.days", { count: minutes / 1440 })
     : minutes % 60 === 0
-      ? `${minutes / 60} ${minutes === 60 ? "Stunde" : "Stunden"}`
-      : `${minutes} ${minutes === 1 ? "Minute" : "Minuten"}`;
+      ? t("webInbox.hours", { count: minutes / 60 })
+      : t("webInbox.minutes", { count: minutes });
+};
 
 type Item = Card["items"][number];
 /** Where a key lives, in words: „praxis“, or someone's own keys. */
-const collection = (item: Item) =>
-  item.personal ? `den eigenen von ${item.owner.name}` : `„${item.bundle}“`;
+const collection = (item: Item, t: Translate) =>
+  item.personal
+    ? t("webInbox.keyCollectionPersonal", { person: item.owner.name })
+    : t("webInbox.keyCollectionQuoted", { name: item.bundle });
 /** The reference the server offers on the card: collection/NAME. */
 const ref = (item: Item, key: string) => `${item.bundle}/${key}`;
 /** Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“". */
-function fromCollections(items: { item: Item; keys: string[] }[]) {
+function fromCollections(
+  items: { item: Item; keys: string[] }[],
+  language: Language,
+) {
+  const t = translator(language);
   const parts = items.filter((p) => p.keys.length);
   return parts
-    .map((p) => `${listNames(p.keys)} aus ${collection(p.item)}`)
-    .join(" und ");
+    .map((p) =>
+      t("webInbox.keysFrom", {
+        keys: listNames(p.keys, language),
+        collection: collection(p.item, t),
+      }),
+    )
+    .join(t("webInbox.andSeparator"));
 }
 
 /**
@@ -43,26 +58,63 @@ export function keySentence(
   card: Card,
   stage: Review["stage"],
   me: string,
+  language: Language,
   short = false,
 ) {
+  const t = translator(language);
   const all = card.items.flatMap((i) => i.keys);
   const keys =
     short && all.length > 2
-      ? `${all.length} Schlüssel${card.items.length === 1 ? ` aus ${collection(card.items[0])}` : ""}`
-      : fromCollections(card.items.map((item) => ({ item, keys: item.keys })));
-  const time = short ? "" : ` ${minutesText(card.minutes)} lang`;
-  if (card.agent.kind !== "agent")
-    return `${card.person.id === me ? "Du möchtest" : `${card.person.name} möchte`} ${keys}${time} nutzen.`;
-  if (short) return `@${card.agent.handle} möchte ${keys} nutzen.`;
+      ? card.items.length === 1
+        ? t("webInbox.keyCountFrom", {
+            count: all.length,
+            collection: collection(card.items[0], t),
+          })
+        : t("webInbox.keyCount", { count: all.length })
+      : fromCollections(
+          card.items.map((item) => ({ item, keys: item.keys })),
+          language,
+        );
+  const time = minutesText(card.minutes, language);
+  if (card.agent.kind !== "agent") {
+    if (card.person.id === me)
+      return short
+        ? t("webInbox.keyYouWant", { keys })
+        : t("webInbox.keyYouWantFor", { keys, time });
+    return short
+      ? t("webInbox.keyPersonWants", { person: card.person.name, keys })
+      : t("webInbox.keyPersonWantsFor", {
+          person: card.person.name,
+          keys,
+          time,
+        });
+  }
+  if (short)
+    return t("webInbox.keyAgentWants", { agent: card.agent.handle, keys });
   return stage === "person" || card.person.id === me
-    ? `Dein Agent @${card.agent.handle} möchte ${keys}${time} nutzen.`
-    : `@${card.agent.handle}, der Agent von ${card.person.name}, möchte ${keys}${time} nutzen.`;
+    ? t("webInbox.keyOwnAgentWantsFor", {
+        agent: card.agent.handle,
+        keys,
+        time,
+      })
+    : t("webInbox.keyOtherAgentWantsFor", {
+        agent: card.agent.handle,
+        person: card.person.name,
+        keys,
+        time,
+      });
 }
 
 /** The confirmation after a decision, from the request's current state. */
-export async function outcome(batch: string, agent: string, next?: string) {
+export async function outcome(
+  batch: string,
+  agent: string,
+  language: Language,
+  next?: string,
+) {
+  const t = translator(language);
   const status = await op("key.status", { id: batch }).catch(() => null);
-  if (!status) return "Gespeichert.";
+  if (!status) return t("webInbox.saved");
   const ready = status.items.filter(
     (i) => i.state === "ready" && i.selected.length,
   );
@@ -72,16 +124,32 @@ export async function outcome(batch: string, agent: string, next?: string) {
   const parts: string[] = [];
   if (ready.length) {
     const ends = ready.map((i) => i.expiresAt).filter(Boolean) as string[];
+    const keys = listNames(
+      ready.flatMap((i) => i.selected),
+      language,
+    );
     parts.push(
-      `${listNames(ready.flatMap((i) => i.selected))} für ${agent} freigegeben${ends.length ? `, bis ${until(ends.toSorted()[0])}` : ""}.`,
+      ends.length
+        ? t("webInbox.keyApprovedUntil", {
+            keys,
+            agent,
+            time: until(ends.toSorted()[0], undefined, language),
+          })
+        : t("webInbox.keyApproved", { keys, agent }),
     );
   }
   if (waiting.length)
     parts.push(
-      `Zugestimmt. Über ${listNames(waiting.flatMap((i) => i.selected))} entscheidet jetzt noch ${next ?? "die zuständige Person"}.`,
+      t("webInbox.keyPassedOn", {
+        keys: listNames(
+          waiting.flatMap((i) => i.selected),
+          language,
+        ),
+        person: next ?? t("webInbox.responsiblePerson"),
+      }),
     );
   if (!ready.length && !waiting.length)
-    parts.push(`Anfrage von ${agent} abgelehnt.`);
+    parts.push(t("webInbox.keyDeclined", { agent }));
   return parts.join(" ");
 }
 
@@ -91,8 +159,9 @@ export async function outcome(batch: string, agent: string, next?: string) {
  * limits it to the keys still chosen on the card (as collection/NAME, or a
  * bare name on cards from before collections).
  */
-export function keyTiming(card: Card, ticked?: string[]) {
-  const time = minutesText(card.minutes);
+export function keyTiming(card: Card, language: Language, ticked?: string[]) {
+  const t = translator(language);
+  const time = minutesText(card.minutes, language);
   const chosen = (item: Item) =>
     ticked
       ? item.keys.filter(
@@ -102,28 +171,31 @@ export function keyTiming(card: Card, ticked?: string[]) {
   // Several collections on one card: say which key comes from where.
   const named = (parts: Item[]) =>
     card.items.length > 1
-      ? fromCollections(parts.map((item) => ({ item, keys: chosen(item) })))
-      : listNames(parts.flatMap(chosen));
+      ? fromCollections(
+          parts.map((item) => ({ item, keys: chosen(item) })),
+          language,
+        )
+      : listNames(parts.flatMap(chosen), language);
   const now = card.items.filter((i) => !i.next && chosen(i).length);
   const later = new Map<string, Item[]>();
   for (const i of card.items)
     if (i.next && chosen(i).length)
       later.set(i.next.name, [...(later.get(i.next.name) ?? []), i]);
-  if (!later.size) return `Gilt ${time} ab deiner Freigabe.`;
+  if (!later.size) return t("webInbox.appliesFor", { time });
   if (!now.length && later.size === 1) {
     const [name] = later.keys();
-    return `Gilt ${time}, sobald auch ${name} freigibt, denn es ist die Sammlung von ${name}.`;
+    return t("webInbox.appliesOwner", { time, name });
   }
   const count = now.flatMap(chosen).length;
   const parts = [
     ...(now.length
-      ? [`${named(now)} ${count > 1 ? "gelten" : "gilt"} ab deiner Freigabe`]
+      ? [t("webInbox.appliesOnApproval", { count, keys: named(now) })]
       : []),
-    ...[...later].map(
-      ([name, items]) => `${named(items)} erst, wenn auch ${name} freigibt`,
+    ...[...later].map(([name, items]) =>
+      t("webInbox.appliesAfter", { keys: named(items), name }),
     ),
   ];
-  return `Je ${time}: ${parts.join(", ")}.`;
+  return t("webInbox.appliesSeparately", { time, parts: parts.join(", ") });
 }
 
 /** What the person decides on, in full: who decided before, which collection, which machine and task. */
@@ -138,30 +210,35 @@ const machineLabel = (
       : t("keyExtensions.reportedMachine", { machine })
     : t("keyExtensions.anyMachine");
 
-export function keyFacts(card: Card, t: Translate) {
+/** The heading over a collection's keys: "Sammlung praxis", or someone's own keys. */
+const collectionHeading = (item: Item, t: Translate) =>
+  item.personal
+    ? t("webInbox.personalKeys", { person: item.owner.name })
+    : t("webInbox.collection", { name: item.bundle });
+
+export function keyFacts(card: Card, t: Translate, language: Language) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
     facts.push({
-      name: "Schon entschieden",
-      value: `${card.person.name} hat zugestimmt${
-        card.vouched.removed.length
-          ? ` und ${listNames(card.vouched.removed)} herausgenommen`
-          : ""
-      }.`,
+      name: t("webInbox.alreadyDecided"),
+      value: card.vouched.removed.length
+        ? t("webInbox.vouchedRemoved", {
+            person: card.person.name,
+            keys: listNames(card.vouched.removed, language),
+          })
+        : t("webInbox.vouched", { person: card.person.name }),
     });
   for (const item of card.items)
     facts.push({
-      name: item.personal
-        ? `${item.owner.name}s eigene Schlüssel`
-        : `Sammlung ${item.bundle}`,
-      value: `${listNames(item.keys)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
+      name: collectionHeading(item, t),
+      value: `${listNames(item.keys, language)}${item.purpose && !item.personal ? ` · ${item.purpose}` : ""}`,
     });
   facts.push({
     name: t("keyExtensions.machine"),
     value: machineLabel(t, card.machine, card.installation),
   });
   if (card.task !== null)
-    facts.push({ name: "Aufgabe", value: `Z-${card.task}` });
+    facts.push({ name: t("webInbox.task"), value: `Z-${card.task}` });
   return facts;
 }
 
@@ -170,11 +247,10 @@ export function keyFacts(card: Card, t: Translate) {
  * STRIPE_KEY. The value is what the server offered (collection/NAME, or a
  * bare name on cards from before collections); the box shows the name.
  */
-export function keyGroups(card: Card, offered: string[]) {
+export function keyGroups(card: Card, offered: string[], language: Language) {
+  const t = translator(language);
   const groups = card.items.map((item) => ({
-    heading: item.personal
-      ? `${item.owner.name}s eigene Schlüssel`
-      : `Sammlung ${item.bundle}`,
+    heading: collectionHeading(item, t),
     choices: item.keys.flatMap((key) => {
       const value = [ref(item, key), key].find((v) => offered.includes(v));
       return value ? [{ value, label: key }] : [];
@@ -185,7 +261,7 @@ export function keyGroups(card: Card, offered: string[]) {
   // Anything the card does not explain stays visible under its full name.
   if (rest.length)
     groups.push({
-      heading: "Weitere",
+      heading: t("webInbox.otherKeys"),
       choices: rest.map((value) => ({ value, label: value })),
     });
   return groups.filter((g) => g.choices.length);
@@ -263,25 +339,28 @@ export function keyReviewCard({
         machine: targetMachine,
       })
     : values.length
-      ? keyTiming(card, values)
-      : "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.";
+      ? keyTiming(card, language, values)
+      : t("webInbox.noKeyChosen");
   const decide = async (input: Parameters<typeof answer>[0]) => {
     await answer(input);
-    toast(await outcome(review.batch, agent, next?.name));
+    toast(await outcome(review.batch, agent, language, next?.name));
   };
   const approve: CardOption = {
     label: extension
       ? t("keyExtensions.extendButton")
       : all
         ? review.keys.length === 1
-          ? "Freigeben"
-          : "Alle freigeben"
-        : `${values.length} von ${review.keys.length} freigeben`,
+          ? t("webInbox.approve")
+          : t("webInbox.approveAll")
+        : t("webInbox.approveSome", {
+            count: values.length,
+            total: review.keys.length,
+          }),
     hint: extension
       ? t("keyExtensions.expiryUnchanged")
       : next
-        ? `danach ${next.name}`
-        : minutesText(card.minutes),
+        ? t("webInbox.thenPerson", { person: next.name })
+        : minutesText(card.minutes, language),
     tone: "primary",
     swipe: "right",
     // Approved keys can be fetched at once: a bare swipe only arms it.
@@ -295,26 +374,26 @@ export function keyReviewCard({
   };
   return {
     ...base,
-    eyebrow: "Schlüssel-Anfrage",
+    eyebrow: t("webInbox.keyRequest"),
     chip: "gold",
-    title: keySentence(card, review.stage, me, true),
-    why: `Wofür: ${card.reason}`,
+    title: keySentence(card, review.stage, me, language, true),
+    why: t("webInbox.purpose", { reason: card.reason }),
     ask: [...priorLines, timing].join("\n"),
-    facts: keyFacts(card, t),
+    facts: keyFacts(card, t, language),
     selection: extension
       ? undefined
       : {
-          legend: "Welche Schlüssel",
+          legend: t("webInbox.whichKeys"),
           choices: review.keys,
           values,
-          groups: keyGroups(card, review.keys),
+          groups: keyGroups(card, review.keys, language),
           recommended: null,
           toggle,
         },
     options: [
       ...(extension || values.length ? [approve] : []),
       {
-        label: "Ablehnen",
+        label: t("webInbox.decline"),
         tone: "danger",
         swipe: "left",
         undo: "none",
@@ -323,9 +402,9 @@ export function keyReviewCard({
     ],
     replies: [
       {
-        label: "Mit Nachricht ablehnen",
-        placeholder: `Nachricht an ${agent}`,
-        note: `${agent} liest sie mit der Ablehnung.`,
+        label: t("webInbox.declineWithMessage"),
+        placeholder: t("webInbox.messageTo", { agent }),
+        note: t("webInbox.messageNote", { agent }),
         maxLength: fieldLimits.requestReply,
         undo: "none",
         run: (note) => decide({ verdict: "no", reply: note }),

@@ -1,6 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
+import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useTaskActions } from "../../tasks/actions";
 import { useTimeSettings } from "../../time/actions";
@@ -18,50 +19,8 @@ import type { InboxItem } from "../model";
  * How time reaches the Inbox. Only a submitted week waiting for the owner's
  * approval is a blocker: a card in the pile (→ approve, or reject with a
  * reason). A returned week, a timer that ran too long, a start reminder and a
- * budget warning are records: Notiert rows that are never counted. All German
- * text of these cards is in this file.
+ * budget warning are records: Notiert rows that are never counted. Their words are in the webInbox catalogue.
  */
-
-const text = {
-  submitted: {
-    eyebrow: "Woche freigeben",
-    ask: "Stunden stimmen?",
-    approve: "Freigeben",
-    undo: "Woche freigegeben",
-    loading: "Die Woche wird noch geladen.",
-    reject: {
-      label: "Ablehnen",
-      placeholder: "Warum? Das sieht die Person.",
-      undo: "Woche abgelehnt",
-    },
-  },
-  why: {
-    submitted: (who: string) =>
-      `${who} hat die Woche eingereicht und wartet auf dich.`,
-  },
-  rejected: {
-    eyebrow: "Woche zurückgegeben",
-    fallback: "Bitte prüfen und neu einreichen.",
-  },
-  runaway: {
-    eyebrow: "Timer läuft zu lange",
-    keep: "Läuft noch",
-    cut: (end?: string) => (end ? `Um ${end} beenden` : "Beenden"),
-    undoKeep: "Timer läuft weiter",
-    undoCut: (end?: string) =>
-      end ? `Timer um ${end} beendet` : "Timer beendet",
-    fallbackTitle: "Timer",
-  },
-  reminder: { eyebrow: "Timer-Erinnerung", fallbackTitle: "Timer starten?" },
-  budget: {
-    eyebrow: "Projektbudget",
-    fallbackTitle: "Projekt",
-  },
-  read: "Gelesen",
-  fallbackTitle: "Stundenzettel",
-  week: (n: number) => `KW ${n}`,
-  hours: (value: string) => `${value} Std. gebucht`,
-};
 
 /** Time rows this card draws as rows to read (their role comes from the server). */
 const NOTICES = [
@@ -80,6 +39,8 @@ function groupKey(item: InboxItem) {
 }
 
 function useCards(items: InboxItem[]): Card[] {
+  const t = useT();
+  const language = useLanguage();
   const actions = useTaskActions();
   const navigate = useNavigate();
   const { zone } = useTimeSettings();
@@ -94,13 +55,13 @@ function useCards(items: InboxItem[]): Card[] {
   });
 
   const markRead = (item: InboxItem): CardOption => ({
-    label: text.read,
+    label: t("webInbox.markRead"),
     swipe: "right",
     run: () =>
       actions.run({
         name: "inbox.clear",
         input: { id: item.id, action: "read" },
-        undoLabel: text.read,
+        undoLabel: t("webInbox.markedRead"),
       }),
   });
   const record = (
@@ -133,40 +94,42 @@ function useCards(items: InboxItem[]): Card[] {
       key: item.card,
       type: "time",
       at: item.createdAt,
-      eyebrow: text.submitted.eyebrow,
-      title: item.title ?? text.fallbackTitle,
+      eyebrow: t("webInbox.weekEyebrow"),
+      title: item.title ?? t("webInbox.timesheet"),
       from: actor ? { handle: actor, kind: "human" as const } : null,
-      why: text.why.submitted(actor),
-      body: sheet ? text.hours(duration(sheet.totalSeconds)) : undefined,
-      ask: text.submitted.ask,
-      meta: [text.week(weekNumber(week))],
+      why: t("webInbox.weekSubmittedWhy", { who: actor }),
+      body: sheet
+        ? t("webInbox.hoursLogged", { hours: duration(sheet.totalSeconds) })
+        : undefined,
+      ask: t("webInbox.weekAsk"),
+      meta: [t("webInbox.week", { week: weekNumber(week) })],
       open,
       options: [
         {
-          label: text.submitted.approve,
+          label: t("webInbox.approve"),
           tone: "primary",
           swipe: "right",
           run: () => {
             // Approves exactly the version that was shown.
-            if (!sheet) throw new Error(text.submitted.loading);
+            if (!sheet) throw new Error(t("webInbox.weekLoading"));
             return actions.run({
               name: "time.approve",
               input: { actor, week, revision: sheet.revision },
-              undoLabel: text.submitted.undo,
+              undoLabel: t("webInbox.weekApproved"),
             });
           },
         },
       ],
       replies: [
         {
-          label: text.submitted.reject.label,
-          placeholder: text.submitted.reject.placeholder,
+          label: t("webInbox.weekReject"),
+          placeholder: t("webInbox.weekRejectPlaceholder"),
           maxLength: fieldLimits.timeRejectNote,
           run: (note) =>
             actions.run({
               name: "time.reject",
               input: { actor, week, note },
-              undoLabel: text.submitted.reject.undo,
+              undoLabel: t("webInbox.weekRejected"),
             }),
         },
       ],
@@ -194,8 +157,8 @@ function useCards(items: InboxItem[]): Card[] {
       cards.push(
         record(
           item,
-          text.rejected.eyebrow,
-          `${text.week(weekNumber(item.week ?? ""))} · ${item.weekNote ?? text.rejected.fallback}`,
+          t("webInbox.weekReturned"),
+          `${t("webInbox.week", { week: weekNumber(item.week ?? "") })} · ${item.weekNote ?? t("webInbox.weekReturnedFallback")}`,
           [markRead(item)],
           () => void navigate({ to: "/zeit", search: { week } }),
         ),
@@ -221,32 +184,46 @@ function useCards(items: InboxItem[]): Card[] {
         meta.description ||
         meta.projectName ||
         item.title ||
-        text.runaway.fallbackTitle;
+        t("webInbox.timer");
       const since = [
-        meta.startedAt && `seit ${clockTime(meta.startedAt, zone)}`,
-        meta.elapsedMinutes && `${duration(meta.elapsedMinutes * 60)} Std.`,
+        meta.startedAt &&
+          t("webInbox.runningSince", {
+            time: clockTime(meta.startedAt, zone),
+          }),
+        meta.elapsedMinutes &&
+          t("webInbox.hoursShort", {
+            hours: duration(meta.elapsedMinutes * 60),
+          }),
       ]
         .filter(Boolean)
         .join(" · ");
       cards.push(
         record(
           item,
-          text.runaway.eyebrow,
+          t("webInbox.runawayEyebrow"),
           since ? `${title} · ${since}` : title,
           [
             {
-              label: text.runaway.keep,
+              label: t("webInbox.runawayKeep"),
               swipe: "right",
               undo: "none",
-              run: () => resolve("keep", text.runaway.undoKeep),
+              run: () => resolve("keep", t("webInbox.runawayKept")),
             },
             ...(item.timeEntryId
               ? [
                   {
-                    label: text.runaway.cut(end),
+                    label: end
+                      ? t("webInbox.runawayCutAt", { time: end })
+                      : t("webInbox.runawayCut"),
                     swipe: "left" as const,
                     undo: "none" as const,
-                    run: () => resolve("cut", text.runaway.undoCut(end)),
+                    run: () =>
+                      resolve(
+                        "cut",
+                        end
+                          ? t("webInbox.runawayCutDoneAt", { time: end })
+                          : t("webInbox.runawayCutDone"),
+                      ),
                   },
                 ]
               : []),
@@ -258,16 +235,28 @@ function useCards(items: InboxItem[]): Card[] {
       const used =
         meta.usedValue != null && meta.limitValue != null
           ? meta.unit === "money"
-            ? `${money(meta.usedValue, meta.currency)} von ${money(meta.limitValue, meta.currency)}`
-            : `${decimal(meta.usedValue)} von ${decimal(meta.limitValue)} Std.`
+            ? t("webInbox.budgetUsed", {
+                used: money(meta.usedValue, meta.currency, language),
+                limit: money(meta.limitValue, meta.currency, language),
+              })
+            : t("webInbox.budgetUsedHours", {
+                used: decimal(meta.usedValue, language),
+                limit: decimal(meta.limitValue, language),
+              })
           : undefined;
       const slug = meta.projectSlug;
       cards.push(
         record(
           item,
-          text.budget.eyebrow,
+          t("webInbox.budgetEyebrow"),
           [
-            `${meta.projectName ?? item.title ?? text.budget.fallbackTitle} · ${meta.threshold ?? 0} %`,
+            t("webInbox.budgetTitle", {
+              project:
+                meta.projectName ??
+                item.title ??
+                t("webInbox.budgetFallbackTitle"),
+              threshold: meta.threshold ?? 0,
+            }),
             used,
           ]
             .filter(Boolean)
@@ -282,8 +271,8 @@ function useCards(items: InboxItem[]): Card[] {
       cards.push(
         record(
           item,
-          text.reminder.eyebrow,
-          item.title ?? text.reminder.fallbackTitle,
+          t("webInbox.reminderEyebrow"),
+          item.title ?? t("webInbox.reminderFallbackTitle"),
           [markRead(item)],
           () => void navigate({ to: "/zeit" }),
         ),

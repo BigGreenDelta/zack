@@ -1,18 +1,8 @@
-import { statusLabel, timeAgo } from "../tasks/model";
+import { useLanguage, useT } from "../i18n";
+import { statusKey } from "../tasks/labels";
+import { timeAgo } from "../tasks/model";
 import { History } from "../tasks/panel/History";
 import { useTask } from "../tasks/queries";
-
-const text = {
-  why: "Warum du das siehst",
-  text: "Der ganze Text",
-  state: "Stand",
-  by: "Angelegt von",
-  to: "Zugewiesen an",
-  nobody: "Niemand",
-  comments: "Zuletzt dazu geschrieben",
-  loading: "Wird geladen …",
-  empty: "Kein weiterer Text.",
-};
 
 /**
  * What a card opens to, in place: the whole text, why it is here, the task's
@@ -27,29 +17,35 @@ export function TaskDetail({
   why?: string;
   body?: string;
 }) {
+  const t = useT();
+  const language = useLanguage();
   const { data, isPending } = useTask(num);
   const full = data?.body?.trim() || body?.trim();
   const comments = (data?.comments ?? []).slice(-3);
   return (
     <div className="grid gap-4 text-[15px] leading-[22px]">
-      {why && <Section name={text.why}>{why}</Section>}
-      <Section name={text.text}>
+      {why && <Section name={t("webInbox.whyYouSee")}>{why}</Section>}
+      <Section name={t("webInbox.fullText")}>
         <span className="whitespace-pre-line break-words">
-          {full || (isPending ? text.loading : text.empty)}
+          {full ||
+            (isPending ? t("webInbox.loading") : t("webInbox.noMoreText"))}
         </span>
       </Section>
       {data && (
-        <Section name={text.state}>
-          <span className="font-semibold">{statusLabel[data.status]}</span>
+        <Section name={t("webInbox.taskState")}>
+          <span className="font-semibold">{t(statusKey[data.status])}</span>
           <span className="block text-meta text-text-2">
-            {text.by} {data.creatorName} · {timeAgo(data.createdAt)}
+            {t("webInbox.createdBy", { name: data.creatorName })} ·{" "}
+            {timeAgo(data.createdAt, undefined, language)}
             <br />
-            {text.to} {data.assigneeName ?? text.nobody}
+            {t("webInbox.assignedTo", {
+              name: data.assigneeName ?? t("webInbox.nobody"),
+            })}
           </span>
         </Section>
       )}
       {comments.length > 0 && (
-        <Section name={text.comments}>
+        <Section name={t("webInbox.latestComments")}>
           <ul className="grid gap-1.5">
             {comments.map((comment) => (
               <li key={comment.id} className="text-text-2">

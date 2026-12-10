@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useT } from "../i18n";
+import { useLanguage, useT } from "../i18n";
 import { useActors, useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -7,8 +7,6 @@ import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
 import { Kbd } from "../ui/Kbd";
 import type { Card } from "./contract";
-
-const text = { label: "Karten", open: "Öffnen" };
 
 /**
  * The same cards as the stack, one line each, in the same order: for seeing
@@ -25,13 +23,17 @@ export function List({
   selected: string | undefined;
   onOpen: (key: string) => void;
 }) {
+  const t = useT();
   const refs = useRef(new Map<string, HTMLLIElement>());
   useEffect(() => {
     if (selected)
       refs.current.get(selected)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   return (
-    <ul aria-label={text.label} className="flex w-full flex-col gap-1.5">
+    <ul
+      aria-label={t("webInbox.cards")}
+      className="flex w-full flex-col gap-1.5"
+    >
       {cards.map((card) => (
         <Row
           key={card.key}
@@ -60,6 +62,7 @@ function Row({
   onClick: () => void;
 }) {
   const t = useT();
+  const language = useLanguage();
   const actors = useActors();
   const me = useMe();
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
@@ -95,7 +98,7 @@ function Row({
                 {" · "}
               </>
             )}
-            {timeAgo(card.at)}
+            {timeAgo(card.at, undefined, language)}
           </span>
         </span>
         {selected && (right || left) && (

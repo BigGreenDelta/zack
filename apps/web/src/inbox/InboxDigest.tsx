@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { type PlainKey, type Translate, useFormat, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { shellQueries } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
@@ -14,32 +15,41 @@ type DigestLine = NonNullable<InboxItem["digestLines"]>[number];
 
 const lineBadge: Record<
   DigestLine["kind"],
-  { label: string; tone: "default" | "draft" | "gold" | "warn" }
+  { label: PlainKey; tone: "default" | "draft" | "gold" | "warn" }
 > = {
-  doc_suggestion: { label: "Vorschlag", tone: "gold" },
-  doc_draft: { label: "Entwurf", tone: "draft" },
-  stale_doc: { label: "Stimmt das noch?", tone: "warn" },
-  dormant_project: { label: "Ruhend", tone: "default" },
-  lint: { label: "Hinweis", tone: "default" },
-  task_duplicates: { label: "Doppelt?", tone: "warn" },
-  fact_flag: { label: "Nicht belegt", tone: "warn" },
-  more: { label: "Später", tone: "default" },
+  doc_suggestion: { label: "webInbox.digestSuggestion", tone: "gold" },
+  doc_draft: { label: "webInbox.digestDraft", tone: "draft" },
+  stale_doc: { label: "webInbox.digestStale", tone: "warn" },
+  dormant_project: { label: "webInbox.digestDormant", tone: "default" },
+  lint: { label: "webInbox.digestLint", tone: "default" },
+  task_duplicates: { label: "webInbox.digestDuplicates", tone: "warn" },
+  fact_flag: { label: "webInbox.digestFactFlag", tone: "warn" },
+  more: { label: "webInbox.digestMore", tone: "default" },
 };
 
-const resolutionLabel: Record<string, string> = {
-  applied: "Übernommen",
-  dismissed: "Verworfen",
-  approved: "Freigegeben",
-  rejected: "Verworfen",
-  verified: "Bestätigt",
-  woken: "Aufgeweckt",
+const resolutionLabel: Record<string, PlainKey> = {
+  applied: "webInbox.resolvedApplied",
+  dismissed: "webInbox.resolvedDiscarded",
+  approved: "webInbox.resolvedApproved",
+  rejected: "webInbox.resolvedDiscarded",
+  verified: "webInbox.resolvedVerified",
+  woken: "webInbox.resolvedWoken",
 };
 
-function formatBerlinDay(day: string | null) {
-  if (!day) return "Heute";
-  const parts = day.split("-");
-  if (parts.length !== 3) return day;
-  return `${parts[2]}.${parts[1]}.${parts[0]}`;
+/** The digest's day (YYYY-MM-DD, a Berlin day) as a date, or "Heute". */
+function digestDay(
+  day: string | null,
+  t: Translate,
+  format: ReturnType<typeof useFormat>,
+) {
+  if (!day) return t("dates.today");
+  if (day.split("-").length !== 3) return day;
+  return format.date(`${day}T12:00:00Z`, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 /**
@@ -53,22 +63,29 @@ function Correction({
 }: {
   correction: NonNullable<DigestLine["correction"]>;
 }) {
+  const t = useT();
   return (
     <dl className="mt-2 flex w-full flex-col gap-1.5 text-[13.5px] leading-snug break-words whitespace-pre-wrap">
       <div>
-        <dt className="text-meta text-text-3">Steht im Stand</dt>
+        <dt className="text-meta text-text-3">
+          {t("webInbox.correctionPassage")}
+        </dt>
         <dd className="text-text-2 line-through decoration-text-3/60">
           {correction.passage}
         </dd>
       </div>
       <div>
-        <dt className="text-meta text-text-3">Wird zu</dt>
+        <dt className="text-meta text-text-3">
+          {t("webInbox.correctionReplacement")}
+        </dt>
         <dd className="text-text">{correction.replacement}</dd>
       </div>
       <div>
-        <dt className="text-meta text-text-3">Laut {correction.label}</dt>
+        <dt className="text-meta text-text-3">
+          {t("webInbox.correctionSource", { source: correction.label })}
+        </dt>
         <dd className="border-l-2 border-line pl-2 text-text-2">
-          „{correction.quote}“
+          {t("webInbox.quoted", { text: correction.quote })}
         </dd>
       </div>
     </dl>
@@ -76,6 +93,8 @@ function Correction({
 }
 
 export function DigestBody({ item }: { item: InboxItem }) {
+  const t = useT();
+  const format = useFormat();
   const client = useQueryClient();
   const openTask = useOpenTask();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -115,10 +134,14 @@ export function DigestBody({ item }: { item: InboxItem }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-title font-semibold text-text">
-              Gedächtnis · {formatBerlinDay(item.digestDay)}
+              {t("webInbox.memoryDay", {
+                day: digestDay(item.digestDay, t, format),
+              })}
             </h2>
             <Chip>
-              {lines.filter((line) => line.kind !== "more").length} Punkte
+              {t("webInbox.points", {
+                count: lines.filter((line) => line.kind !== "more").length,
+              })}
             </Chip>
           </div>
           {item.digestSummary && lines.length === 0 && (
@@ -148,7 +171,7 @@ export function DigestBody({ item }: { item: InboxItem }) {
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <Chip tone={badge.tone} className="text-[12px]">
-                    {badge.label}
+                    {t(badge.label)}
                   </Chip>
                   <div className="min-w-0 flex-1 text-[14px] leading-snug text-text">
                     {line.kind === "dormant_project" ? (
@@ -188,8 +211,10 @@ export function DigestBody({ item }: { item: InboxItem }) {
                   <span className="inline-flex items-center gap-1 text-meta text-minze">
                     <IconCheck size={14} />
                     {doneIds[line.id] ??
-                      resolutionLabel[line.resolution ?? ""] ??
-                      "Erledigt"}
+                      t(
+                        resolutionLabel[line.resolution ?? ""] ??
+                          "webInbox.done",
+                      )}
                   </span>
                 ) : (
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -202,11 +227,11 @@ export function DigestBody({ item }: { item: InboxItem }) {
                             line.id,
                             () =>
                               op("project.restore", { slug: line.actionId }),
-                            "Aufgeweckt",
+                            t("webInbox.resolvedWoken"),
                           )
                         }
                       >
-                        Aufwecken
+                        {t("webInbox.wake")}
                       </Button>
                     )}
                     {line.kind === "stale_doc" && (
@@ -217,11 +242,11 @@ export function DigestBody({ item }: { item: InboxItem }) {
                           void runLine(
                             line.id,
                             () => op("doc.verify", { slug: line.actionId }),
-                            "Bestätigt",
+                            t("webInbox.resolvedVerified"),
                           )
                         }
                       >
-                        Stimmt noch
+                        {t("webInbox.stillTrue")}
                       </Button>
                     )}
                     {line.correction && (
@@ -233,11 +258,11 @@ export function DigestBody({ item }: { item: InboxItem }) {
                           void runLine(
                             line.id,
                             () => op("suggestion.apply", { id: line.actionId }),
-                            "Übernommen",
+                            t("webInbox.resolvedApplied"),
                           )
                         }
                       >
-                        Übernehmen
+                        {t("webInbox.accept")}
                       </Button>
                     )}
                     {((line.kind === "doc_suggestion" && !line.correction) ||
@@ -256,8 +281,8 @@ export function DigestBody({ item }: { item: InboxItem }) {
                         className="inline-flex h-8 items-center rounded-full px-2.5 text-meta font-medium text-strom hover-fine:bg-fill-2"
                       >
                         {line.kind === "lint" || line.kind === "fact_flag"
-                          ? "Prüfen"
-                          : "Ansehen"}
+                          ? t("webInbox.review")
+                          : t("webInbox.view")}
                       </Link>
                     )}
                   </div>

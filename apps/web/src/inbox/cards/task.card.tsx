@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { OpInput } from "@zack/core";
 import { isBurstCard } from "@zack/core/inbox-cards";
 import { useState } from "react";
-import { useT } from "../../i18n";
+import { type Translate, useLanguage, useT } from "../../i18n";
 import { ideaId } from "../../ideas/model";
 import { inputLimit } from "../../lib/limits";
 import { useActors, useMe } from "../../shell/data";
@@ -22,120 +22,114 @@ import { useSelection } from "../useSelection";
  * several unread rows about the same task become one card, shown as its most
  * important kind. Suggestions and mentions are each about their own comment.
  *
- * All German text of these cards is in this file.
+ * Their words are in the webInbox catalogue.
  */
 
-const text = {
+/** The words of these cards in the viewer's language. */
+const texts = (t: Translate) => ({
   eyebrow: {
-    assigned: "Neu für dich",
-    answer: "Frage an dich",
-    draft: "Entwurf",
-    approval: "Freigabe",
-    expiry: "Backlog",
-    suggestion: "Vorschlag",
-    mention: "Erwähnung",
-    experiment_due: "Experiment",
-    idea_revisit: "Geparkte Idee",
-    idea_draft: "Ideen-Vorschlag",
-    idea_suggestion: "Ideen-Vorschlag",
-    proof: "Erfolgsvorschlag",
+    assigned: t("webInbox.eyebrowAssigned"),
+    answer: t("webInbox.eyebrowAsk"),
+    draft: t("webInbox.eyebrowDraft"),
+    approval: t("webInbox.eyebrowApproval"),
+    expiry: t("webInbox.eyebrowExpiry"),
+    suggestion: t("webInbox.eyebrowSuggestion"),
+    mention: t("webInbox.eyebrowMention"),
+    experiment_due: t("webInbox.eyebrowExperiment"),
+    idea_revisit: t("webInbox.eyebrowIdeaRevisit"),
+    idea_draft: t("webInbox.eyebrowIdeaSuggestion"),
+    idea_suggestion: t("webInbox.eyebrowIdeaSuggestion"),
+    proof: t("webInbox.eyebrowProof"),
   },
   ask: {
-    assigned: "Übernimmst du das?",
-    draft: "Auf deinen Plan setzen?",
-    note: "Festschreiben oder verwerfen",
-    placed: "Auf deiner Liste",
-    approval: "Als fertig gemeldet. Freigeben?",
-    suggestion: "Änderung übernehmen?",
-    proof: "Als Erfolg festhalten?",
-    mention: "Hat dich erwähnt.",
-    experiment_due: "Experiment auswerten",
-    idea_revisit: "Wieder ansehen?",
-    idea_draft: "Idee auf die Wand übernehmen?",
-    idea_draft_source: "Idee aus Transkript übernehmen?",
-    idea_suggestion: "Änderung an der Idee übernehmen?",
-    question: "Welche Option?",
+    assigned: t("webInbox.askAssigned"),
+    draft: t("webInbox.askDraft"),
+    note: t("webInbox.askNote"),
+    placed: t("webInbox.askPlaced"),
+    approval: t("webInbox.askApproval"),
+    suggestion: t("webInbox.askSuggestion"),
+    proof: t("webInbox.askProof"),
+    mention: t("webInbox.askMention"),
+    experiment_due: t("webInbox.askExperiment"),
+    idea_revisit: t("webInbox.askIdeaRevisit"),
+    idea_draft: t("webInbox.askIdeaDraft"),
+    idea_draft_source: t("webInbox.askIdeaDraftSource"),
+    idea_suggestion: t("webInbox.askIdeaSuggestion"),
+    question: t("webInbox.askQuestion"),
   },
-  harvest: (count: number) =>
-    count === 1
-      ? "1 Vorschlag aus der Ernte"
-      : `${count} Vorschläge aus der Ernte`,
+  harvest: (count: number) => t("inbox.harvestBundle", { count }),
   why: {
-    draft: (who: string) => `${who} schlägt dir diese Aufgabe vor.`,
-    note: (who: string) =>
-      `${who} hat das für die eigene Arbeit notiert. Nichts wartet auf dich.`,
-    assigned: (who: string) => `${who} hat dir diese Aufgabe gegeben.`,
+    draft: (who: string) => t("webInbox.whyDraft", { who }),
+    note: (who: string) => t("webInbox.whyNote", { who }),
+    assigned: (who: string) => t("webInbox.whyAssigned", { who }),
     // An agent put work on its own person's list: nothing waits for them.
-    placed: (who: string) =>
-      `${who} hat das für dich angelegt. Nichts wartet auf dich.`,
-    answer: (who: string) => `${who} wartet auf deine Antwort.`,
-    approval: (who: string) => `${who} meldet das als fertig.`,
-    expiry: "Liegt im Backlog und läuft ab, wenn du nichts tust.",
-    suggestion: (who: string) => `${who} schlägt eine Änderung vor.`,
-    mention: (who: string) =>
-      `${who} hat dich erwähnt. Nichts wartet auf dich.`,
-    experiment_due: "Das Experiment ist fällig.",
-    idea_revisit: "Du wolltest diese Idee wieder ansehen.",
-    idea_draft: (who: string) => `${who} schlägt eine neue Idee vor.`,
-    idea_suggestion: (who: string) =>
-      `${who} schlägt eine Änderung an der Idee vor.`,
-    proof: (who: string) => `${who} schlägt vor, das als Erfolg festzuhalten.`,
+    placed: (who: string) => t("webInbox.whyPlaced", { who }),
+    answer: (who: string) => t("webInbox.whyAnswer", { who }),
+    approval: (who: string) => t("webInbox.whyApproval", { who }),
+    expiry: t("webInbox.whyExpiry"),
+    suggestion: (who: string) => t("webInbox.whySuggestion", { who }),
+    mention: (who: string) => t("webInbox.whyMention", { who }),
+    experiment_due: t("webInbox.whyExperiment"),
+    idea_revisit: t("webInbox.whyIdeaRevisit"),
+    idea_draft: (who: string) => t("webInbox.whyIdeaDraft", { who }),
+    idea_suggestion: (who: string) => t("webInbox.whyIdeaSuggestion", { who }),
+    proof: (who: string) => t("webInbox.whyProof", { who }),
   },
   expiry: (left: number | null) =>
     left === null
-      ? "Noch relevant?"
+      ? t("webInbox.stillRelevant")
       : left === 0
-        ? "Abgelaufen. Noch relevant?"
-        : `Läuft in ${left} ${left === 1 ? "Tag" : "Tagen"} ab. Noch relevant?`,
+        ? t("webInbox.expired")
+        : t("webInbox.expiresIn", { days: left }),
   option: {
-    accept: ["Annehmen", "Heute"],
-    seen: ["Gesehen", "Bleibt, wie es ist"],
-    backlog: ["Backlog", "für später"],
-    pass: ["Weitergeben …", undefined],
-    decline: ["Zurückgeben", "an Absender"],
-    approve: ["Auf den Plan setzen", "Startet nichts"],
-    keep: ["Festschreiben", "Bleibt als Eintrag"],
-    approveDone: ["Abnehmen", "Wird erledigt"],
-    reject: ["Verwerfen", undefined],
-    giveBack: ["Zurückgeben", undefined],
-    extend: ["Verlängern", "7 Tage"],
-    trash: ["Weg damit", undefined],
-    apply: ["Übernehmen", undefined],
-    open: ["Öffnen", undefined],
-    read: ["Gelesen", undefined],
-    evaluate: ["Auswerten", undefined],
-    done: ["Erledigt", undefined],
-    reopen: ["Wieder öffnen", undefined],
-    keepParked: ["Weiter parken", undefined],
-    adopt: ["Übernehmen", "Funke"],
+    accept: [t("webInbox.optionAccept"), t("dates.today")],
+    seen: [t("webInbox.seen"), t("webInbox.optionStays")],
+    backlog: [t("webInbox.optionBacklog"), t("webInbox.optionForLater")],
+    pass: [t("webInbox.optionPassOn"), undefined],
+    decline: [t("webInbox.handBack"), t("webInbox.optionToSender")],
+    approve: [t("webInbox.optionPutOnPlan"), t("webInbox.optionStartsNothing")],
+    keep: [t("webInbox.optionKeep"), t("webInbox.optionStaysEntry")],
+    approveDone: [t("webInbox.optionSignOff"), t("webInbox.optionBecomesDone")],
+    reject: [t("webInbox.discard"), undefined],
+    giveBack: [t("webInbox.handBack"), undefined],
+    extend: [t("webInbox.optionExtend"), t("webInbox.days", { count: 7 })],
+    trash: [t("webInbox.optionTrash"), undefined],
+    apply: [t("webInbox.accept"), undefined],
+    open: [t("webInbox.open"), undefined],
+    read: [t("webInbox.markRead"), undefined],
+    evaluate: [t("webInbox.review"), undefined],
+    done: [t("webInbox.done"), undefined],
+    reopen: [t("webInbox.reopen"), undefined],
+    keepParked: [t("webInbox.keepParked"), undefined],
+    adopt: [t("webInbox.accept"), t("webInbox.spark")],
   },
   undo: {
-    answered: "Beantwortet",
+    answered: t("webInbox.undoAnswered"),
     passed: (to: string | null) =>
-      to ? `Weitergegeben an @${to}` : "Zuweisung entfernt",
-    today: "In Heute",
-    accepted: "Angenommen",
-    seen: "Gesehen",
-    backlog: "In den Backlog",
-    later: "Später",
-    declined: "Zurückgegeben",
-    trashed: "Weg damit",
-    approved: "Freigegeben",
-    rejected: "Verworfen",
-    extended: "Verlängert",
-    applied: "Vorschlag übernommen",
-    dismissed: "Vorschlag verworfen",
-    read: "Gelesen",
-    experimentOpened: "Experiment geöffnet",
-    experimentDone: "Erledigt",
-    reopened: "Idee wieder geöffnet",
-    keptParked: "Weiter geparkt",
-    ideaApproved: "Idee übernommen (Funke)",
-    ideaRejected: "Ideen-Vorschlag verworfen",
-    ideaSuggestionApplied: "Ideen-Vorschlag übernommen",
-    ideaSuggestionDismissed: "Ideen-Vorschlag verworfen",
+      to ? t("webInbox.undoPassedTo", { to }) : t("webInbox.undoUnassigned"),
+    today: t("webInbox.undoToday"),
+    accepted: t("webInbox.undoAccepted"),
+    seen: t("webInbox.seen"),
+    backlog: t("webInbox.undoBacklog"),
+    later: t("webInbox.digestMore"),
+    declined: t("webInbox.eyebrowHandedBack"),
+    trashed: t("webInbox.undoTrashed"),
+    approved: t("webInbox.approved"),
+    rejected: t("webInbox.resolvedDiscarded"),
+    extended: t("webInbox.undoExtended"),
+    applied: t("webInbox.undoSuggestionApplied"),
+    dismissed: t("webInbox.undoSuggestionDismissed"),
+    read: t("webInbox.markedRead"),
+    experimentOpened: t("webInbox.undoExperimentOpened"),
+    experimentDone: t("webInbox.done"),
+    reopened: t("webInbox.undoIdeaReopened"),
+    keptParked: t("webInbox.undoKeptParked"),
+    ideaApproved: t("webInbox.undoIdeaApproved"),
+    ideaRejected: t("webInbox.undoIdeaSuggestionDismissed"),
+    ideaSuggestionApplied: t("webInbox.undoIdeaSuggestionApplied"),
+    ideaSuggestionDismissed: t("webInbox.undoIdeaSuggestionDismissed"),
   },
-};
+});
 
 const TASK_KINDS: InboxKind[] = [
   "assigned",
@@ -178,12 +172,7 @@ function groupKey(item: InboxItem) {
 
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
 
-function bodyOf(
-  item: InboxItem,
-  kind: InboxKind,
-  title: string,
-  t: ReturnType<typeof useT>,
-) {
+function bodyOf(item: InboxItem, kind: InboxKind, title: string, t: Translate) {
   const patch = item.patch;
   const ideaPatch = item.ideaPatch as {
     title?: string;
@@ -202,7 +191,7 @@ function bodyOf(
     case "suggestion":
       return (
         [
-          patch?.title ? `Vorher: ${title}` : null,
+          patch?.title ? t("webInbox.suggestionBefore", { title }) : null,
           patch?.body,
           patch?.side &&
             t(
@@ -221,20 +210,25 @@ function bodyOf(
         item.experimentTitle,
         item.experimentHypothesis,
         item.experimentThreshold
-          ? `Schwelle: ${item.experimentThreshold}`
+          ? t("webInbox.threshold", { threshold: item.experimentThreshold })
           : null,
       ]
         .filter(Boolean)
         .join("\n");
     case "idea_revisit":
       return [
-        item.revisitTrigger ? `Auslöser: ${item.revisitTrigger}` : null,
+        item.revisitTrigger
+          ? t("webInbox.trigger", { trigger: item.revisitTrigger })
+          : null,
         item.body,
       ]
         .filter(Boolean)
         .join("\n");
     case "idea_draft":
-      return [item.body, item.ideaQuote ? `„${item.ideaQuote}“` : null]
+      return [
+        item.body,
+        item.ideaQuote ? t("webInbox.quoted", { text: item.ideaQuote }) : null,
+      ]
         .filter(Boolean)
         .join("\n\n");
     default:
@@ -244,6 +238,8 @@ function bodyOf(
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const t = useT();
+  const language = useLanguage();
+  const text = texts(t);
   const actions = useTaskActions();
   const openTask = useOpenTask();
   const navigate = useNavigate();
@@ -420,15 +416,15 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       if (returning === key) {
         options = [
           {
-            label: "Abbrechen",
+            label: t("webInbox.cancel"),
             step: true,
             run: async () => setReturning(null),
           },
         ];
         replies = [
           {
-            label: "Zurückgeben",
-            placeholder: "Grund (freiwillig)",
+            label: t("webInbox.handBack"),
+            placeholder: t("webInbox.reasonOptional"),
             maxLength: inputLimit("declineReason", me.kind),
             optional: true,
             run: async (reason) => {
@@ -703,13 +699,16 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       kind === "assigned" && lead.comment,
       own &&
         lead.stand &&
-        `Weiter · ${lead.stand.next}\nOffen · ${lead.stand.open}`,
+        t("webInbox.standLines", {
+          next: lead.stand.next,
+          open: lead.stand.open,
+        }),
       bodyOf(lead, kind, title, t),
     ]
       .filter(Boolean)
       .join("\n");
     const ref = proposal
-      ? "Asse"
+      ? t("webInbox.aces")
       : num == null
         ? undefined
         : isIdea
@@ -719,7 +718,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
     const returned = kind === "assigned" && !!lead.commentId;
     const why = returned
-      ? `${who} hat dir die Aufgabe zurückgegeben.`
+      ? t("webInbox.whyReturned", { who })
       : kind === "draft" && noted
         ? text.why.note(who)
         : kind === "assigned" && noted
@@ -735,7 +734,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       due: due ?? undefined,
       at: oldest.createdAt,
       eyebrow: returned
-        ? "Zurückgegeben"
+        ? t("webInbox.eyebrowHandedBack")
         : proof
           ? text.eyebrow.proof
           : text.eyebrow[kind as keyof typeof text.eyebrow],
@@ -780,8 +779,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : undefined,
       askTone: left !== null && left <= 1 ? "danger" : undefined,
       meta: [
-        kind === "expiry" ? `Im Backlog seit ${timeAgo(oldest.createdAt)}` : "",
-        dueOn && kind !== "expiry" ? `Fällig ${dueLabel(dueOn)}` : "",
+        kind === "expiry"
+          ? t("webInbox.inBacklogSince", {
+              ago: timeAgo(oldest.createdAt, undefined, language),
+            })
+          : "",
+        dueOn && kind !== "expiry"
+          ? t("webInbox.due", { due: dueLabel(dueOn, undefined, language) })
+          : "",
         ref ?? "",
       ].filter(Boolean),
       project: lead.project ?? undefined,
