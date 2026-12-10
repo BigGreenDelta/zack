@@ -44,6 +44,7 @@ import {
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
 import { recordSql } from "./records.ts";
+import { requestParticipant } from "./request-access.ts";
 
 import {
   getRoutine,
@@ -53,7 +54,7 @@ import {
 
 const commentAdd = defineOp({
   name: "comment.add",
-  summary: "Comment on a task.",
+  summary: "Comment on a task; @handle signals that agent.",
   kind: "write",
   positional: ["id", "text"],
   input: z.strictObject({
@@ -371,6 +372,12 @@ async function inboxReader(
       : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
     visibleInboxItems(true),
     visibleInboxAreas(areas),
+    // A request card only while its viewer takes part in the request
+    // (the audience request.list uses): a former reviewer sees nothing.
+    or(
+      isNull(s.inboxItem.requestId),
+      sql`exists (select 1 from ${s.request} where ${s.request.id} = ${s.inboxItem.requestId} and ${requestParticipant(ctx)})`,
+    ),
     // A card about a meeting this person may no longer see is gone.
     or(isNull(s.meeting.id), meetingVisible(ctx.actor.ownerId ?? viewerId)),
     includeAllKinds ? undefined : inArray(s.inboxItem.kind, defaultInboxKinds),

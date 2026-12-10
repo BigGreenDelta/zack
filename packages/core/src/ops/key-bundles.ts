@@ -23,8 +23,14 @@ export const personalName = (personId: string) => `personal-${personId}`;
 export const isPersonal = (b: Pick<Bundle, "name" | "ownerId">) =>
   b.name === personalName(b.ownerId);
 /** A personal bundle is its person's: others see neither it nor its names. */
-export const visibleBundle = (ctx: RunContext, b: Bundle) =>
+export const visibleBundle = (ctx: Pick<RunContext, "actor">, b: Bundle) =>
   !isPersonal(b) || b.ownerId === personOf(ctx.actor);
+/** key.get's catalogue: the open collections this caller sees now. */
+export async function keyCatalog(ctx: Pick<RunContext, "db" | "actor">) {
+  return (
+    await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
+  ).filter((b) => visibleBundle(ctx, b));
+}
 /**
  * One bundle is one collection, usually one project's environment. A name
  * is unique within its collection, so the same DATABASE_URL can live in

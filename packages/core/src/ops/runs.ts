@@ -15,10 +15,15 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { latestSignal, wakeTaskSession } from "../agent-signals.ts";
+import {
+  latestSignal,
+  resumeReadable,
+  wakeTaskSession,
+} from "../agent-signals.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
+import { publicRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -469,6 +474,22 @@ async function prepareDispatch(
   return { scope, instructions, payload };
 }
 
+/**
+ * Run rows leave the server without their pointers into requests and
+ * signals (internalRunFields): only run.continue hands out the answer, as
+ * `answer`, after resumeReadable checks it again (rule E).
+ */
+function defineRunOp<const N extends string, S extends z.ZodObject, O>(
+  op: Parameters<typeof defineOp<N, S, O>>[0],
+) {
+  return defineOp({
+    ...op,
+    async handler(ctx, input) {
+      return publicRun(await op.handler(ctx, input));
+    },
+  });
+}
+
 const preview = defineOp({
   name: "run.preview",
   mcp: "code-only",
@@ -482,7 +503,7 @@ const preview = defineOp({
   },
 });
 
-const start = defineOp({
+const start = defineRunOp({
   name: "run.start",
   mcp: "code-only",
   summary: "Claim an eligible assigned task with a worker execution lease.",
@@ -568,6 +589,7 @@ const start = defineOp({
       scopeEventId: dispatch.scope,
       checkout,
       turnLeaseId: workerId ? randomUUID() : null,
+      connectionId: ctx.connectionId ?? null,
       leaseUntil: lease(ctx, deadline, !!workerId),
     });
     await transition(ctx, task, "doing");
@@ -595,7 +617,7 @@ async function checkHandoffText(
   }
 }
 
-const heartbeat = defineOp({
+const heartbeat = defineRunOp({
   name: "run.heartbeat",
   mcp: "code-only",
   summary: "Renew a run lease and check for cancellation.",
@@ -673,7 +695,7 @@ const heartbeat = defineOp({
   },
 });
 
-const finish = defineOp({
+const finish = defineRunOp({
   name: "run.finish",
   mcp: "code-only",
   summary: "Record the outcome and send successful work to human review.",
@@ -944,8 +966,15 @@ const finish = defineOp({
           side: task.side,
         });
     }
-    const report =
-      t3 && state === "blocked" && !bullets.length && !branch && !url
+    // A run that works a hand-over delivers into the request; its task and
+    // the run row keep no result or evidence (finishHandoffWork).
+    const work =
+      state === "succeeded"
+        ? await pendingWorkRequest(ctx, task.id)
+        : undefined;
+    const report = work
+      ? []
+      : t3 && state === "blocked" && !bullets.length && !branch && !url
         ? [evidence]
         : [
             ...bullets.map((line) => `- ${line}`),
@@ -963,11 +992,12 @@ const finish = defineOp({
       }
       body = body ? `${body}\n${line}` : line;
     }
-    checkText(ctx, "comment", body);
-    await addComment(ctx, task, { body });
+    if (body) {
+      checkText(ctx, "comment", body);
+      await addComment(ctx, task, { body });
+    }
     if (state === "succeeded") {
-      const work = await pendingWorkRequest(ctx, task.id);
-      if (work) await finishHandoffWork(ctx, work, bullets, evidence);
+      if (work) await finishHandoffWork(ctx, work, bullets, evidence, task.id);
       const review = await transition(ctx, task, "review");
       if (task.previousRun)
         await ctx.audit.update("task", review, { previousRun: null });
@@ -987,8 +1017,8 @@ const finish = defineOp({
     return ctx.audit.update("agent_run", run, {
       state,
       resumeAnswer: null,
-      summary: bullets.join("\n") || evidence,
-      evidence,
+      summary: work ? null : bullets.join("\n") || evidence,
+      evidence: work ? null : evidence,
       branch,
       url,
       externalRef,
@@ -999,7 +1029,7 @@ const finish = defineOp({
   },
 });
 
-const cancel = defineOp({
+const cancel = defineRunOp({
   name: "run.cancel",
   mcp: "code-only",
   summary: "Request cancellation of an active run.",
@@ -1090,7 +1120,7 @@ const resume = defineOp({
   },
 });
 
-const continueRun = defineOp({
+const continueRun = defineRunOp({
   name: "run.continue",
   mcp: "code-only",
   summary: "Claim a queued answer and renew the lease on its original session.",
@@ -1117,6 +1147,19 @@ const continueRun = defineOp({
     if (!stillAssigned(task, run) || (await scopeChanged(ctx, task, run)))
       return {
         ...withLeaseTime(ctx, await loseChangedRun(ctx, task, run)),
+        answer: null,
+      };
+    // A queued signal's answer is checked again now (rule E): if its subject
+    // is no longer readable, the session keeps waiting without it.
+    if (!(await resumeReadable(ctx.db, run, ctx.now)))
+      return {
+        ...withLeaseTime(
+          ctx,
+          await ctx.audit.update("agent_run", run, {
+            resumeAnswer: null,
+            resumeSignalCursor: null,
+          }),
+        ),
         answer: null,
       };
     const deadline = new Date(

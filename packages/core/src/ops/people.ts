@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { levelOf, requireAccess } from "../access.ts";
 import { ensureAgentPage } from "../agent-page.ts";
@@ -13,6 +13,7 @@ import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
+import { agentDetails, whoHas } from "./agent-directory.ts";
 import {
   type Actor,
   defineOp,
@@ -357,7 +358,7 @@ const me = defineOp({
 });
 const list = defineOp({
   name: "actor.list",
-  summary: "Find handles and recipient languages.",
+  summary: "Find handles, languages, and who has a task or key.",
   kind: "read",
   input: z.strictObject({
     kind: z.enum(s.actorKind.enumValues).optional().describe("Human or agent."),
@@ -368,10 +369,11 @@ const list = defineOp({
       .min(1)
       .max(200)
       .optional()
-      .describe("Find a name or handle."),
+      .describe("Name, handle, Z-n, key NAME or words."),
     limit,
   }),
   async handler(ctx, { kind, disabled, query, limit }) {
+    const has = query ? await whoHas(ctx, query) : null;
     const rows = ctx.db
       .select()
       .from(s.actor)
@@ -384,6 +386,7 @@ const list = defineOp({
             ? or(
                 searchLike(s.actor.handle, query.replace(/^@/, "")),
                 searchLike(s.actor.name, query),
+                has?.size ? inArray(s.actor.id, [...has.keys()]) : undefined,
               )
             : undefined,
         ),
@@ -392,9 +395,15 @@ const list = defineOp({
     const actors = await (limit === undefined ? rows : rows.limit(limit));
     const money = (await isAreaOn(ctx.db, "time")) && (await isTimeOwner(ctx));
     const workspace = await workspaceLanguage(ctx.db);
+    const details = await agentDetails(
+      ctx,
+      actors.filter((actor) => actor.kind === "agent"),
+    );
     return actors.map((actor) => ({
       ...publicActor(actor, money),
       recipientLanguage: resolvedActorLanguage(actor.language, workspace),
+      ...details.get(actor.id),
+      ...(has?.get(actor.id) ? { matched: has.get(actor.id) } : {}),
     }));
   },
 });
@@ -503,9 +512,17 @@ const agent = defineOp({
   },
 });
 
+/** token.list's audience: a person's own and their agents' tokens; the workspace owner all. */
+export const mayListTokens = (ctx: Pick<OpContext, "actor">, actor: Actor) =>
+  ctx.actor.kind === "human" &&
+  (actor.id === ctx.actor.id ||
+    actor.ownerId === ctx.actor.id ||
+    ctx.actor.role === "owner");
+
 function tokenAccess(ctx: RunContext, actor: Actor) {
+  if (mayListTokens(ctx, actor)) return;
   human(ctx);
-  if (actor.id !== ctx.actor.id && actor.ownerId !== ctx.actor.id) owner(ctx);
+  owner(ctx);
 }
 const tokenFields = {
   id: s.apiToken.id,

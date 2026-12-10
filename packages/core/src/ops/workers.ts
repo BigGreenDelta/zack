@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found } from "../errors.ts";
+import { workerAudience } from "./agent-machines.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
   dispatchableTask,
@@ -169,11 +170,7 @@ const list = defineOp({
       })
       .from(s.worker)
       .innerJoin(s.actor, eq(s.actor.id, s.worker.agentId))
-      .where(
-        ctx.actor.kind === "agent"
-          ? eq(s.worker.agentId, ctx.actor.id)
-          : undefined,
-      )
+      .where(workerAudience(ctx))
       .orderBy(desc(s.worker.lastSeen));
     const active = await ctx.db
       .select({ workerId: s.agentRun.workerId, task: s.task.num })

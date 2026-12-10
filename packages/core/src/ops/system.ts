@@ -23,7 +23,6 @@ import {
   areaEntities,
   areaIds,
   namespaceArea,
-  operationNamespaces,
 } from "../area-definitions.ts";
 import {
   assertAreaCanChange,
@@ -35,11 +34,7 @@ import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
   requireRecordChange,
-  visibleInboxRecord,
   visibleRecordFields,
-  visibleReference,
-  visibleRequest,
-  visibleSuggestionRecord,
 } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { remainingTime } from "../deadline.ts";
@@ -88,6 +83,12 @@ import {
   taskRef,
   today,
 } from "./fields.ts";
+import {
+  historyAudience,
+  visibleAreaEvents,
+  visibleBallotEvent,
+  visiblePinEvent,
+} from "./history-audience.ts";
 import { sweepIdeas } from "./ideas.ts";
 import { keyFacts, touchesKeys } from "./key-history.ts";
 import { expireKeyLeases } from "./keys.ts";
@@ -127,65 +128,7 @@ import {
 const recordCreator = alias(s.actor, "record_creator");
 const recordAssignee = alias(s.actor, "record_assignee");
 
-function visibleAreaEvents(areas: AreaState) {
-  const hidden = areaIds.filter((area) => !areas[area]);
-  const entities = hidden.flatMap((area) => areaEntities[area]);
-  const namespaces = hidden.flatMap((area) => operationNamespaces[area]);
-  return and(
-    entities.length
-      ? notInArray(sql<string>`${s.event.entity}::text`, entities)
-      : undefined,
-    namespaces.length
-      ? notInArray(sql<string>`split_part(${s.event.op}, '.', 1)`, namespaces)
-      : undefined,
-    ...[s.event.before, s.event.after].map((snapshot) => {
-      const field = (key: string) => sql`${snapshot}->>${key}`;
-      const when = (entity: string, predicate: ReturnType<typeof and>) =>
-        predicate
-          ? sql`(${s.event.entity} <> ${entity} or ${snapshot} is null or (${predicate}))`
-          : undefined;
-      return and(
-        when("request", visibleRequest(areas, sql`${snapshot}->'approval'`)),
-        when("inbox_item", visibleInboxRecord(areas, field)),
-        when(
-          "portfolio_suggestion",
-          visibleSuggestionRecord(
-            areas,
-            field("op"),
-            sql`${snapshot}->'input'`,
-            sql`${snapshot}->'base'`,
-          ),
-        ),
-        areas.ideas
-          ? undefined
-          : and(
-              when(
-                "portfolio_link",
-                and(
-                  visibleReference(field("from")),
-                  visibleReference(field("to")),
-                ),
-              ),
-              when("win", visibleReference(field("of"))),
-            ),
-      );
-    }),
-  );
-}
-
 const primeCheckpoint = "prime.checkpoint";
-const visibleBallotEvent = sql`(
-  ${s.event.entity} <> 'idea_round_vote'
-  or exists (
-    select 1 from ${s.ideaRound}
-    where ${s.ideaRound.closedAt} is not null
-      and ${s.ideaRound.id}::text = coalesce(${s.event.after}->>'roundId', ${s.event.before}->>'roundId')
-  )
-)`;
-/** Pins are personal: only their owner sees or undoes their events. */
-const visiblePinEvent = (actorId: string) => sql`(
-  ${s.event.entity} <> 'doc_pin' or ${s.event.actorId} = ${actorId}
-)`;
 /** How many names a per-turn hook gets at most. */
 export const primeNameLimit = 500;
 
@@ -1015,8 +958,6 @@ const historyList = defineOp({
       .where(
         and(
           ne(s.event.op, primeCheckpoint),
-          visibleBallotEvent,
-          visibleAreaEvents(areas),
           lastWeek
             ? sql`${s.event.at} >= ((${monday} - interval '7 days') at time zone ${zone}) and ${s.event.at} < (${monday} at time zone ${zone})`
             : undefined,
@@ -1035,14 +976,7 @@ const historyList = defineOp({
                 ].map((field) => searchLike(field, query)),
               )
             : undefined,
-          visiblePinEvent(ctx.actor.id),
-          visibleRequestEvent(ctx),
-          eventVisible(ctx.actor.ownerId ?? ctx.actor.id),
-          // Background AI (budget, models, notices with amounts) is the human
-          // owner's: nobody else, not even the owner's agents, reads it.
-          ctx.actor.kind === "human" && ctx.actor.role === "owner"
-            ? undefined
-            : sql`not (${s.event.entity} in ('workspace_setting', 'ai_tier') or ${s.event.op} like 'ai.%')`,
+          historyAudience(ctx, areas),
           author ? eq(s.event.actorId, author.id) : undefined,
           agentsOnly ? eq(s.actor.kind, "agent") : undefined,
           scope ? projectEvents(scope.id) : undefined,

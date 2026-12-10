@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import {
   actor,
-  agentRun,
   type Change,
   type KeyReviewCard,
   keyBundle,
@@ -17,6 +16,7 @@ import {
 } from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
+import { sessionRun } from "../run-fields.ts";
 import { freezeApproval } from "./approval-action.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { getTask, recordId, taskRef, workspaceUrl } from "./fields.ts";
@@ -41,6 +41,7 @@ import {
   recordExtension,
   sameNames,
 } from "./key-extensions.ts";
+import { relatedKeyActivity, relatedSummary } from "./key-related.ts";
 import { endKeyGrant } from "./key-rotation.ts";
 import {
   assertRequestTaskAvailable,
@@ -706,15 +707,7 @@ export const ask = defineOp({
     const taskId = input.task ? (await getTask(ctx, input.task)).id : null;
     await assertRequestTaskVisible(ctx, taskId);
     await assertRequestTaskAvailable(ctx, taskId);
-    const run = taskId
-      ? await ctx.db.query.agentRun.findFirst({
-          where: and(
-            eq(agentRun.taskId, taskId),
-            eq(agentRun.agentId, ctx.actor.id),
-            eq(agentRun.state, "running"),
-          ),
-        })
-      : null;
+    const run = taskId ? await sessionRun(ctx, taskId) : null;
     let reportedMachine = input.machine ? requestText(input.machine) : null;
     if (run?.workerId) {
       const registered = await ctx.db.query.worker.findFirst({
@@ -747,6 +740,7 @@ export const ask = defineOp({
         taskId,
         runId: run?.id ?? null,
         deadline: new Date(+ctx.now + 86400000).toISOString(),
+        askedFrom: ctx.connectionId ?? null,
       };
       const prior =
         ctx.actor.kind === "agent" &&
@@ -797,6 +791,19 @@ export const ask = defineOp({
       });
     }
     await advance(ctx, batchId, ctx.actor);
-    return status(ctx, batchId);
+    const result = await status(ctx, batchId);
+    const related = await relatedKeyActivity(
+      ctx,
+      [...selected].flatMap(([bundle, keys]) =>
+        [...keys].map((name) => ({ bundleId: bundle.id, name })),
+      ),
+    );
+    return related
+      ? {
+          ...result,
+          related,
+          summary: `${result.summary} ${relatedSummary(related, batchId)}`,
+        }
+      : result;
   },
 });

@@ -6,12 +6,14 @@ import {
   isAreaOn,
   languageOfActor,
   requestArea,
+  requestParticipant,
   schema,
   taskIsRecord,
 } from "@zack/core";
 import { createAction, statusName } from "@zack/core/agent";
 import {
   isBurstCard,
+  requestRole,
   waitingCards,
   waitingCount,
 } from "@zack/core/inbox-cards";
@@ -165,16 +167,19 @@ export async function runNotify(
     numberedOptions = !!item.requestId || item.kind === "answer";
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
+      // The same reader check as inbox.list: a card whose recipient is no
+      // longer a participant (a former reviewer) is never sent.
       const [row] = await db
         .select()
         .from(schema.request)
-        .where(eq(schema.request.id, item.requestId));
-      if (
-        !row ||
-        row.stoppedAt ||
-        row.answeredAt ||
-        ((row.prompt || row.targetId) && Date.parse(row.deadline) <= Date.now())
-      )
+        .where(
+          and(
+            eq(schema.request.id, item.requestId),
+            requestParticipant({ actor: recipient, now: new Date() }),
+          ),
+        );
+      // Only a card that asks its recipient now (the Inbox role, as push).
+      if (!row || requestRole(row, recipient.id, new Date()) !== "blocker")
         return true;
       if (
         !(await canSeeRequestTask(

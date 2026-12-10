@@ -801,8 +801,7 @@ const clientDelete = defineOp({
 
 const commentDelete = defineOp({
   name: "comment.delete",
-  summary:
-    "Delete your comment or remove one as workspace owner. Preview with dryRun.",
+  summary: "Delete your comment, or any as owner. Preview with dryRun.",
   kind: "destructive",
   positional: ["id"],
   input: z.strictObject({ id: recordId, dryRun }),

@@ -1,14 +1,12 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { readAreas } from "../areas.ts";
 import type { LiveEvent } from "../contract.ts";
-import { visibleRequest } from "../db/record-areas.ts";
 import { agentSignal, request, task } from "../db/schema.ts";
 import { forbidden } from "../errors.ts";
 import type { RunContext } from "./define.ts";
-import { authorizedRelease } from "./handoff-consent.ts";
 import { keyRequesterStatus } from "./key-reviews.ts";
-import { keyBatchRef, requestTaskVisibility } from "./request-access.ts";
+import { readableSignals } from "./recipients.ts";
+import { keyBatchRef } from "./request-access.ts";
 
 /** Subscribe before reading, so a commit between the query and sleep cannot be missed. */
 export async function waitForUpdate<T>(
@@ -60,17 +58,20 @@ export async function waitForAgentEvents(
   seconds: number,
 ) {
   if (ctx.actor.kind !== "agent") forbidden("Sign in as the waiting agent.");
-  const events = await waitForUpdate(
+  const rows = await waitForUpdate(
     ctx,
     seconds,
     () => true,
-    async () => {
-      // Run approvals and key reviews stay hidden while their area is off.
-      const hidden = visibleRequest(await readAreas(ctx.db));
-      return ctx.db
+    async () =>
+      ctx.db
         .select({
           cursor: agentSignal.cursor,
           kind: agentSignal.kind,
+          taskId: agentSignal.taskId,
+          key: agentSignal.key,
+          keyBatchId: agentSignal.keyBatchId,
+          sourceEventId: agentSignal.sourceEventId,
+          connectionId: agentSignal.connectionId,
           actorId: agentSignal.actorId,
           message: agentSignal.message,
           task: task.num,
@@ -110,16 +111,18 @@ export async function waitForAgentEvents(
           and(
             eq(agentSignal.agentId, ctx.actor.id),
             gt(agentSignal.cursor, since),
-            requestTaskVisibility(ctx, agentSignal.taskId),
-            sql`(${agentSignal.kind} <> 'handoff' or ${authorizedRelease(ctx.clock?.() ?? ctx.now, agentSignal.requestId)})`,
-            hidden && sql`(${request.id} is null or ${hidden})`,
           ),
         )
         .orderBy(asc(agentSignal.cursor))
-        .limit(50);
-    },
+        .limit(50),
     (rows) => (rows.length ? 0 : Infinity),
   );
+  const last = rows.at(-1)?.cursor ?? since;
+  // Each signal passes its subject's check now (rule E); the cursor still
+  // moves past what was dropped.
+  const events = (
+    await readableSignals({ ...ctx, now: ctx.clock?.() ?? ctx.now }, rows)
+  ).map(({ taskId: _t, key: _k, connectionId: _c, ...event }) => event);
   const batchId = events.length
     ? createHash("sha256")
         .update(
@@ -140,5 +143,5 @@ export async function waitForAgentEvents(
       return { ...event, requestId: keyBatch, outcome: keys };
     }),
   );
-  return { cursor: events.at(-1)?.cursor ?? since, batchId, events: outcomes };
+  return { cursor: last, batchId, events: outcomes };
 }
