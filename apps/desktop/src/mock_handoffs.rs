@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 pub struct MockHandoffs {
     /// Each request with whether it is one of the person's own questions.
     pub rows: Vec<(bool, Value)>,
+    /// Requests that no longer wait, reached only by a link (`zack://inbox/<id>`).
+    pub settled: Vec<Value>,
 }
 
 fn ago(hours: i64) -> String {
@@ -75,22 +77,40 @@ impl MockHandoffs {
                 "question": question(messages::desktop_mock_handoffs_grid()),
             })),
         ];
-        Self { rows }
+        Self { rows, settled: Vec::new() }
     }
 }
 
 impl Mock {
     /// `request.list { id }`: the one request, wherever it went.
-    pub fn request_by_id(&self, id: &str) -> Vec<Request> {
-        self.handoffs.rows.iter().filter(|(_, row)| row["id"] == id).filter_map(|(_, row)| serde_json::from_value(row.clone()).ok()).collect()
-    }
-
     pub fn load_handoffs(&self, outgoing: bool) -> Vec<Request> {
         self.handoffs
             .rows
             .iter()
             .filter(|(own, row)| *own == outgoing && !(outgoing && row["question"]["withdrawal"].is_object()))
             .filter_map(|(_, row)| serde_json::from_value(row.clone()).ok())
+            .collect()
+    }
+
+    /// One request by its id (`request.list {id}`), as a link reads it: a hand-over row, a
+    /// settled request of the demo, or the request of a card in the pile.
+    pub fn load_request(&self, id: &str) -> Vec<Request> {
+        self.handoffs
+            .rows
+            .iter()
+            .map(|(_, row)| row)
+            .chain(self.handoffs.settled.iter())
+            .filter(|row| row["id"] == id)
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .chain(
+                self.data
+                    .inbox
+                    .iter()
+                    .filter_map(|item| item.request.as_deref())
+                    .filter(|request| request.id == id)
+                    .cloned(),
+            )
+            .take(1)
             .collect()
     }
 

@@ -643,7 +643,8 @@ export async function runManaged(
         if (claimRejected(error)) return null;
         throw error;
       });
-      if (!run?.answer || !run.externalRef) continue;
+      if (!run?.externalRef || !(run.answer || ("signal" in run && run.signal)))
+        continue;
       track(run, waiting.task, requestStarted, async (runSignal) => {
         const saved: SessionSettings | null = await readJson(
           join(root, "runs", run.id, "session.json"),

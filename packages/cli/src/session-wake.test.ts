@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   rememberSession,
+  replayDispatches,
   resumeRegistered,
   wakeLocalSessions,
   wakeMessage,
@@ -147,7 +148,14 @@ it
         await writeFile(journal, JSON.stringify(pending));
       }
     }
-    await wakeLocalSessions(api, signal);
+    if (lost === "handed")
+      await replayDispatches(
+        api,
+        { harness: "claude-code", session: "fixture", cwd },
+        id,
+        signal,
+      );
+    else await wakeLocalSessions(api, signal);
     expect(receipts).toContain(lost === "input" ? "uncertain" : "delivered");
     expect(await readFile(join(cwd, "count"), "utf8")).toBe("launched\n");
   },

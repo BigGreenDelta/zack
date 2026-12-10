@@ -357,33 +357,19 @@ export async function wakeLocalSessions(
     throw error;
   });
   if (!ids.length) return;
-  const recent = await api("session.list", {});
+  const recent = await api("session.list", { waiting: true });
   const localIds = new Set(ids);
-  for (const { id, state } of recent) {
-    if (!localIds.has(id) || !uuid.test(id) || state === "busy") continue;
+  for (const { id, state, lastSeen } of recent) {
+    if (
+      !localIds.has(id) ||
+      !uuid.test(id) ||
+      (state === "busy" && Date.parse(lastSeen) > Date.now() - 86400000)
+    )
+      continue;
     signal.throwIfAborted();
     const local: LocalSession | null = await readJson(join(root(), id));
     if (!local) continue;
-    const dir = join(workerHome(), "dispatch", id);
-    const saved = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
-    const journals = saved.filter(
-      (name) => name.endsWith(".json") && uuid.test(name.slice(0, -5)),
-    );
-    if (journals.length) {
-      for (const journal of journals)
-        await dispatchSessionBatch(
-          api,
-          local,
-          id,
-          journal.slice(0, -5),
-          undefined,
-          signal,
-          timeoutMs,
-        );
-    } else {
+    if (!(await replayDispatches(api, local, id, signal, timeoutMs))) {
       const claim = await api("session.receive", {
         session: id,
         mode: "runner",
@@ -400,6 +386,35 @@ export async function wakeLocalSessions(
         );
     }
   }
+}
+
+export async function replayDispatches(
+  api: Api,
+  local: LocalSession,
+  id: string,
+  signal: AbortSignal,
+  timeoutMs = 60000,
+) {
+  const dir = join(workerHome(), "dispatch", id);
+  const saved = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const journals = saved.filter(
+    (name) => name.endsWith(".json") && uuid.test(name.slice(0, -5)),
+  );
+
+  for (const journal of journals)
+    await dispatchSessionBatch(
+      api,
+      local,
+      id,
+      journal.slice(0, -5),
+      undefined,
+      signal,
+      timeoutMs,
+    );
+  return journals.length;
 }
 
 type DispatchResult = {

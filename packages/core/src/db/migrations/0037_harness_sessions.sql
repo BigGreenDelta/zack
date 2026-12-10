@@ -12,19 +12,23 @@ CREATE TABLE "harness_session" (
 );
 --> statement-breakpoint
 CREATE TABLE "session_signal" (
-	"cursor" bigint PRIMARY KEY NOT NULL,
+	"cursor" bigint NOT NULL,
 	"session_id" uuid NOT NULL,
+	"recipient" text DEFAULT 'any' NOT NULL,
 	"batch" uuid NOT NULL,
 	"status" text NOT NULL,
 	"reason" text,
-	"at" timestamp with time zone NOT NULL
+	"at" timestamp with time zone NOT NULL,
+	CONSTRAINT "session_signal_cursor_recipient_pk" PRIMARY KEY("cursor","recipient")
 );
 --> statement-breakpoint
 CREATE TABLE "session_subject" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"condition" text NOT NULL,
+	"satisfied" bigint,
 	"agent_id" uuid NOT NULL,
 	"subject" uuid NOT NULL,
-	"session_id" uuid NOT NULL,
-	CONSTRAINT "session_subject_agent_id_subject_pk" PRIMARY KEY("agent_id","subject")
+	"session_id" uuid NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "session_wake" (
@@ -53,4 +57,7 @@ ALTER TABLE "session_wake" ADD CONSTRAINT "session_wake_cursor_agent_signal_curs
 CREATE UNIQUE INDEX "harness_session_connection_id_harness_session_index" ON "harness_session" USING btree ("connection_id","harness","session");--> statement-breakpoint
 CREATE INDEX "session_signal_session_id_at_index" ON "session_signal" USING btree ("session_id","at");--> statement-breakpoint
 CREATE INDEX "session_signal_batch_index" ON "session_signal" USING btree ("batch");--> statement-breakpoint
+CREATE UNIQUE INDEX "session_subject_session_id_subject_condition_index" ON "session_subject" USING btree ("session_id","subject","condition") WHERE "session_subject"."satisfied" is null;--> statement-breakpoint
+CREATE INDEX "session_subject_agent_id_subject_index" ON "session_subject" USING btree ("agent_id","subject");--> statement-breakpoint
+CREATE INDEX "session_subject_satisfied_index" ON "session_subject" USING btree ("satisfied");--> statement-breakpoint
 CREATE INDEX "session_wake_session_id_at_index" ON "session_wake" USING btree ("session_id","at");

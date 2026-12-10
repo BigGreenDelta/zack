@@ -267,10 +267,15 @@ pub fn title(item: &InboxItem) -> String {
     match item.kind {
         InboxKind::MemoryDigest => {
             let open = item.digest.as_ref().map_or(0, crate::api::Digest::open);
-            match open {
-                0 => "Wiki: alles erledigt".into(),
-                1 => "1 Punkt im Wiki".into(),
-                n => format!("{n} Punkte im Wiki"),
+            let hints = item.digest.as_ref().map_or(0, |d| {
+                d.lines.iter().filter(|l| !l.resolved && l.kind != "more").count()
+            });
+            match (open, hints) {
+                (0, 0) => "Wiki: alles erledigt".into(),
+                (0, 1) => "Wiki: 1 Hinweis".into(),
+                (0, n) => format!("Wiki: {n} Hinweise"),
+                (1, _) => "1 Punkt im Wiki".into(),
+                (n, _) => format!("{n} Punkte im Wiki"),
             }
         }
         InboxKind::KeyEnded => item.title.clone().unwrap_or_else(|| "Ein Schlüsselzugriff ist beendet".into()),
@@ -337,6 +342,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
             Field::Credential => "Zugangsdaten übergeben …",
             Field::Decline => "Mit Nachricht ablehnen …",
             Field::Return => "Zurückgeben …",
+            Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         };
         let mut quiet = row()
             .key(format!("{}-open", field.key()))
@@ -374,6 +380,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Credential => &state.inbox_ui.credential,
         Field::Decline => &state.inbox_ui.decline,
         Field::Return => &state.inbox_ui.give_back,
+        Field::Cannot => &state.inbox_ui.decline,
     };
     let id = item.id.clone();
     let mut input = input(value, field.key(), field.caption(), field.hint())
@@ -389,6 +396,7 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Credential => input.secure().on_edit(|state: &mut State| &mut state.inbox_ui.credential),
         Field::Decline => input.on_edit(|state: &mut State| &mut state.inbox_ui.decline),
         Field::Return => input.on_edit(|state: &mut State| &mut state.inbox_ui.give_back),
+        Field::Cannot => input.on_edit(|state: &mut State| &mut state.inbox_ui.decline),
     };
     let mut column = col().w_full().gap(6.0).child(
         row().w_full().gap(6.0).center_y()
@@ -420,6 +428,14 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
     if let Some(keys) = key_body(state, item, interactive) {
         content = content.child(keys);
     } else if let Some(request) = &item.request {
+        // The task the request is about, under what is asked: "Zu Z-502 · <title>".
+        if let (Some(num), Some(title)) = (request.task, request.task_title.as_deref()) {
+            content = content.child(
+                label(crate::i18n::messages::inbox_linked_task(&format!("Z-{num}"), title), META, text_2())
+                    .key("request-task")
+                    .truncate(),
+            );
+        }
         match request.form() {
             Form::Approval => {
                 let facts = requests::facts(request);
@@ -996,7 +1012,8 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
 /// "Für dich" and "Notiert": the pile and the records list, never mistaken for each other.
 pub fn switch(state: &State) -> El {
     let waiting = state.model.waiting();
-    let noted = state.model.records().len() + state.model.harvests().len();
+    let review = state.model.data.as_ref().is_some_and(|data| data.area_review.is_some());
+    let noted = state.model.records().len() + state.model.harvests().len() + usize::from(review);
     let pill = |key: &'static str, caption: String, active: bool, agents: bool| {
         let mut pill = row()
             .key(key)
@@ -1024,13 +1041,50 @@ pub fn switch(state: &State) -> El {
     };
     row()
         .key("inbox-switch")
+        .w_full()
         .px(16.0)
         .pb(14.0)
         .gap(6.0)
         .center_y()
-        .child(pill("inbox-tab-pile", format!("Für dich · {waiting}"), !state.inbox_ui.notiert, false))
-        .child(pill("inbox-tab-notiert", format!("Notiert · {noted}"), state.inbox_ui.notiert, true))
+        .child(pill("inbox-tab-pile", crate::i18n::messages::inbox_for_you(waiting as i64), !state.inbox_ui.notiert, false))
+        .child(pill("inbox-tab-notiert", crate::i18n::messages::inbox_noted_tab(noted as i64), state.inbox_ui.notiert, true))
 
+}
+
+/// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
+/// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
+pub fn linked(state: &State) -> Option<El> {
+    use crate::i18n::messages as m;
+    let (_, loaded) = state.inbox_ui.linked.as_ref()?;
+    let mut card = tile(col().key("inbox-linked").w_full().gap(8.0).px(16.0).py(14.0).radius(18.0))
+        .role("group")
+        .label(m::inbox_link_eyebrow())
+        .child(label(m::inbox_link_eyebrow(), EYEBROW, text_2()));
+    match loaded {
+        None => card = card.child(label(m::inbox_link_loading(), BODY, text_2())),
+        Some(Err(error)) => card = card.child(label(error.one_line(), BODY, text_2()).wrap()),
+        Some(Ok(request)) => {
+            card = card.child(label(&request.question.question, TITLE, text_1()).wrap());
+            if let Some(status) = requests::settled_status(request) {
+                card = card.child(label(status, BODY, strom()).wrap());
+            }
+            for line in requests::settled_lines(request) {
+                card = card.child(label(line, BODY, text_1()).wrap());
+            }
+            if let Some(num) = request.task {
+                let task = format!("Z-{num}");
+                let line = match &request.task_title {
+                    Some(title) => m::inbox_linked_task(&task, title),
+                    None => task,
+                };
+                card = card.child(label(line, META, text_2()).truncate());
+            }
+        }
+    }
+    let close = super::ghost("inbox-linked-close", m::inbox_link_close(), None, |state, _| {
+        state.inbox_ui.linked = None;
+    });
+    Some(col().w_full().px(16.0).pb(12.0).child(card.child(row().w_full().justify_end().child(close))))
 }
 
 /// Where the last answer went, under the pile: "„Breit“ · claude-robin arbeitet weiter".
@@ -1079,16 +1133,56 @@ pub fn records(state: &State, look: Look) -> El {
     }
     column = column.child(top.pb(6.0));
     let harvests = state.model.harvests();
-    if records.is_empty() && harvests.is_empty() {
+    let review = data.and_then(|data| data.area_review.clone());
+    if records.is_empty() && harvests.is_empty() && review.is_none() {
         return column.child(super::empty("Nichts notiert.", "records-empty"));
     }
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
+    // "Bereiche prüfen": one-time recommendation for owners, never waiting in the pile.
+    if let Some(id) = review {
+        let dismiss = super::ghost(
+            "review-areas-dismiss",
+            crate::i18n::messages::memory_upkeep_areas_done(),
+            Some(&icons::CHECK),
+            move |state, tx| {
+                state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
+            },
+        )
+        .disabled(state.pending.is_some());
+        list = list.child(
+            tile(col().key("record-review-areas").w_full().gap(8.0).px(14.0).py(12.0).radius(14.0))
+                .border_dash(4.0, 4.0)
+                .child(label(crate::i18n::messages::memory_upkeep_areas_title(), BODY, text_1()))
+                .child(label(crate::i18n::messages::memory_upkeep_areas_body(), META, text_2()).wrap())
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(super::ghost(
+                            "review-areas-settings",
+                            crate::i18n::messages::memory_upkeep_areas_open_settings(),
+                            None,
+                            State::open_settings,
+                        ))
+                        .child(dismiss),
+                ),
+        );
+    }
     // A harvest is one row with one action, as on the web: "Durchsehen" shows its drafts here,
     // and only then is "Alle übernehmen" offered. "Alle festschreiben" leaves it alone.
     for (source, items) in &harvests {
         let count = items.len();
-        let caption = if count == 1 { "1 Vorschlag aus der Ernte".to_string() } else { format!("{count} Vorschläge aus der Ernte") };
         let from = items.first().map(|item| who(item, data)).unwrap_or_default();
+        // A harvest by its source; an agent's own drafts for the person by the agent.
+        let (caption, hint) = match source.strip_prefix("drafts:") {
+            Some(agent) => (
+                crate::i18n::messages::inbox_draft_bundle(agent, count as i64),
+                crate::i18n::messages::inbox_draft_bundle_hint().to_string(),
+            ),
+            None => (
+                crate::i18n::messages::inbox_harvest_bundle(count as i64),
+                crate::i18n::messages::inbox_harvest_hint(&from),
+            ),
+        };
         let open = state.inbox_ui.harvests.iter().any(|s| s == source);
         let toggle = source.clone();
         let mut batch = col().key(format!("harvest-{source}")).w_full().gap(6.0).child(
@@ -1097,11 +1191,11 @@ pub fn records(state: &State, look: Look) -> El {
                 .child(
                     col().grow(1.0).min_w(0.0).gap(1.0)
                         .child(label(caption, BODY, text_1()).truncate())
-                        .child(label(format!("{from} hat sie aus einem Transkript gezogen"), META, text_2()).truncate()),
+                        .child(label(hint, META, text_2()).truncate()),
                 )
                 .child(super::ghost(
                     &format!("harvest-review-{source}"),
-                    if open { "Zuklappen" } else { "Durchsehen" },
+                    if open { crate::i18n::messages::inbox_fold() } else { crate::i18n::messages::inbox_review() },
                     Some(&icons::CHEVRON),
                     move |s, _| s.review_harvest(&toggle),
                 )),
@@ -1114,7 +1208,7 @@ pub fn records(state: &State, look: Look) -> El {
             batch = batch.child(
                 row().w_full().justify_end().child(super::ghost(
                     &format!("harvest-accept-{source}"),
-                    "Alle übernehmen",
+                    crate::i18n::messages::inbox_adopt_all(),
                     Some(&icons::CHECK),
                     move |s, tx| s.accept_harvest(&accept, tx),
                 )),
@@ -1231,10 +1325,14 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     .child(el().size(16.0, 16.0).radius(8.0).border(1.4, Color::WHITE.alpha(0.4)).border_dash(2.5, 2.5))
     .child(text)
     .child(actions);
-    match item.doc_change() {
+    if let Some(change) = item.doc_change() {
         // The change itself under its row: source, fields, before and after, the quote.
-        Some(change) => col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0)),
-        None => line,
+        col().w_full().gap(6.0).child(line).child(doc_change_body(&item.id, &change, false).pl(38.0).pr(12.0))
+    } else if item.kind == InboxKind::MemoryDigest && item.digest.is_some() {
+        // Settled or hint-only wiki digest: keep remaining hints and Wake actions readable in Notiert.
+        col().w_full().gap(6.0).child(line).child(digest_body(state, item, true, true, None).pl(38.0).pr(12.0))
+    } else {
+        line
     }
 }
 
@@ -1422,8 +1520,85 @@ pub mod scenes {
         state.inbox_ui.notiert = true;
     }
 
+    /// The morning's mix (`mock::inbox::morgen`): 4 waiting cards and 4 Notiert items.
+    pub fn morgen(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::morgen(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    pub fn morgen_notiert(state: &mut State) {
+        morgen(state);
+        state.inbox_ui.notiert = true;
+    }
+
     pub fn senders(state: &mut State) {
         team(state);
         state.inbox_ui.gallery = true;
+    }
+
+    /// PR #113's case (`mock::inbox::annahme`): four cards wait, the drafts are one line
+    /// under Notiert, nothing else counts.
+    pub fn annahme(state: &mut State) {
+        if let Some(mock) = &mut state.mock {
+            crate::mock::inbox::annahme(mock);
+            if let Ok(snapshot) = mock.snapshot() {
+                state.model.replace(snapshot);
+            }
+        }
+        state.model.show(Screen::Inbox);
+    }
+
+    pub fn annahme_notiert(state: &mut State) {
+        annahme(state);
+        state.inbox_ui.notiert = true;
+    }
+
+    fn follow(state: &mut State, link: &str) {
+        if let Some(target) = crate::desktop::parse_link(link) {
+            state.go_to(target, &mut Tx::default());
+        }
+    }
+
+    /// The takeover's link, as `request.takeover` returns it: its card on top, opened.
+    pub fn annahme_link(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/6b0c8f8e-3f2a-4a8e-9a39-2f3c1f0b7d21");
+    }
+
+    /// The link of an approval Robin already declined: read by its id, it says what happened.
+    pub fn annahme_settled(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000001");
+    }
+
+    /// A key review opened by its request id, as the Keys page and its link open it.
+    pub fn annahme_key_link(state: &mut State) {
+        annahme(state);
+        state.go_to(crate::desktop::Target::InboxRequest("a-k0".into()), &mut Tx::default());
+    }
+
+    /// The link of a takeover that waits but is not among the loaded cards: read by its id, it
+    /// is the ordinary card, on top and open.
+    pub fn annahme_unloaded(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000007");
+    }
+
+    /// The link of a hand-over Robin only reads (Mara decides it): read-only, nothing to press
+    /// but "Schließen", nothing counted.
+    pub fn annahme_read_only(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000009");
+    }
+
+    /// The link of a takeover that ran out: what the agent did instead, nothing to answer.
+    pub fn annahme_expired(state: &mut State) {
+        annahme(state);
+        follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000008");
     }
 }

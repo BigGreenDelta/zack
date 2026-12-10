@@ -1,16 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { useT } from "../../i18n";
 import { Stack } from "../../inbox/Stack";
 import { opQuery } from "../../lib/api";
 import { shellQueries, useInboxCount } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
-
-const text = {
-  title: "Inbox",
-  waiting: (count: number) =>
-    count === 1 ? "1 Karte wartet auf dich" : `${count} Karten warten auf dich`,
-  none: "Was dich braucht, eine Karte nach der anderen",
-};
 
 export const Route = createFileRoute("/_app/inbox")({
   validateSearch: (search: Record<string, unknown>): { r?: string } =>
@@ -34,13 +28,15 @@ function Inbox() {
   const { r } = Route.useSearch();
   const items = useQuery(shellQueries.inbox).data ?? [];
   const count = useInboxCount();
+  const t = useT();
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
-        title={text.title}
-        meta={count > 0 ? text.waiting(count) : text.none}
+        title={t("inbox.title")}
+        meta={count > 0 ? t("inbox.waiting", { count }) : t("inbox.none")}
       />
       <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
+        {/* One Stack for the visit: a new link changes its card, not the session. */}
         <Stack items={items} focus={r} />
       </div>
     </PageColumn>

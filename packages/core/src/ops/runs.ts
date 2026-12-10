@@ -1205,14 +1205,18 @@ const continueRun = defineRunOp({
           });
     return {
       ...withLeaseTime(ctx, resumed),
-      answer: run.resumeAnswer,
+      answer: run.resumeSignalCursor === null ? run.resumeAnswer : null,
       signal: signal && {
         cursor: signal.cursor,
         kind: signal.kind,
         sender: signal.actorId,
         task: signal.taskId,
         request: signal.requestId,
-        batch: signal.keyBatchId,
+        batch:
+          signal.keyBatchId ??
+          (run.waitingRequestId !== signal.requestId
+            ? run.waitingRequestId
+            : null),
         key: signal.key,
       },
     };

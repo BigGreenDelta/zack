@@ -727,8 +727,8 @@ it.each([true, false])(
       id: run.id,
       runner: run.runner,
     });
-    expect(resume.answer).toContain(ask.id);
-    expect(resume.answer).toContain("Erledigt");
+    expect(resume).toMatchObject({ answer: null, signal: { request: ask.id } });
+    expect(JSON.stringify(resume)).not.toContain("Erledigt");
     expect(resume.externalRef).toBe("this-session");
     expect(
       await callOp(ctx(agent, 8), "request.wait", { id: ask.id, seconds: 0 }),
@@ -786,7 +786,7 @@ it("delivers both follow-ups when the second arrives after a worker wake was que
     id: run.id,
     runner: run.runner,
   });
-  expect(resume.answer).toContain("Which scope?");
+  expect(resume).toMatchObject({ answer: null, signal: { request: ask.id } });
   const resumedTurn = {
     id: run.id,
     runner: run.runner,
@@ -811,8 +811,8 @@ it("delivers both follow-ups when the second arrives after a worker wake was que
     id: run.id,
     runner: run.runner,
   });
-  expect.soft(second.answer).toContain("Should I include the fixture?");
-  expect(second.answer).not.toContain("Which scope?");
+  expect(second).toMatchObject({ answer: null, signal: { request: ask.id } });
+  expect(JSON.stringify(second)).not.toContain("Which scope?");
   expect(
     await callOp(ctx(other, 12), "request.wait", { id: ask.id, seconds: 0 }),
   ).toMatchObject({
@@ -861,7 +861,7 @@ it("keeps a follow-up for A pending while the run waits on B", async () => {
     id: run.id,
     runner: run.runner,
   });
-  expect(first.answer).toContain("Later question for B");
+  expect(first).toMatchObject({ answer: null, signal: { request: b.id } });
   const next = { ...turn, turnLeaseId: first.turnLeaseId ?? undefined };
   await callOp(ctx(other, 8), "run.heartbeat", { ...next, launch: true });
   await callOp(ctx(other, 9), "run.finish", {
@@ -873,7 +873,7 @@ it("keeps a follow-up for A pending while the run waits on B", async () => {
     id: run.id,
     runner: run.runner,
   });
-  expect(second.answer).toContain("Earlier question for A");
+  expect(second).toMatchObject({ answer: null, signal: { request: a.id } });
 });
 
 it.each(["comment", "outcome"])(
@@ -936,12 +936,15 @@ it.each(["comment", "outcome"])(
     }
     await recordRequestFollowUp(ctx(owner, 6), b.id, "Later question for B");
     const first = await callOp(ctx(requester, 7), "run.continue", lease);
-    expect(first.answer).toContain("Later question for B");
+    expect(first).toMatchObject({ answer: null, signal: { request: b.id } });
     const next = { ...lease, turnLeaseId: first.turnLeaseId ?? undefined };
     await callOp(ctx(requester, 8), "run.heartbeat", { ...next, launch: true });
     await callOp(ctx(requester, 9), "run.finish", { ...next, ...waiting });
     const second = await callOp(ctx(requester, 10), "run.continue", lease);
-    expect(second.answer).toContain(kind === "comment" ? comment : a.id);
+    expect(second).toMatchObject({
+      answer: null,
+      signal: { kind: kind === "comment" ? "task" : "outcome" },
+    });
     const last = { ...lease, turnLeaseId: second.turnLeaseId ?? undefined };
     await callOp(ctx(requester, 11), "run.heartbeat", {
       ...last,
@@ -1014,12 +1017,18 @@ it("delivers the fallback and late answer once each in order", async () => {
   } as const;
   await callOp(ctx(requester, 13), "run.finish", { ...turn, ...waiting });
   const fallback = await callOp(ctx(requester, 14), "run.continue", lease);
-  expect(fallback.answer).toContain('"answer":"Save a draft"');
+  expect(fallback).toMatchObject({
+    answer: null,
+    signal: { cursor: firstResult.outcomeCursor },
+  });
   const next = { ...lease, turnLeaseId: fallback.turnLeaseId ?? undefined };
   await callOp(ctx(requester, 15), "run.heartbeat", { ...next, launch: true });
   await callOp(ctx(requester, 16), "run.finish", { ...next, ...waiting });
   const answer = await callOp(ctx(requester, 17), "run.continue", lease);
-  expect(answer.answer).toContain('"answer":"Table"');
+  expect(answer).toMatchObject({
+    answer: null,
+    signal: { cursor: lateResult.outcomeCursor },
+  });
   const last = { ...lease, turnLeaseId: answer.turnLeaseId ?? undefined };
   await callOp(ctx(requester, 18), "run.heartbeat", { ...last, launch: true });
   await callOp(ctx(requester, 19), "run.finish", { ...last, ...waiting });
@@ -1067,7 +1076,7 @@ it("resumes a suspended session on its assignee's human comment", async () => {
     id: run.id,
     runner: run.runner,
   });
-  expect(resumed.answer).toContain("Nimm die vorhandene Vorlage.");
+  expect(resumed).toMatchObject({ answer: null, signal: { task: item.id } });
   expect(resumed.externalRef).toBe("comment-session");
 });
 

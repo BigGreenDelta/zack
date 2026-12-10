@@ -143,7 +143,7 @@ const touch = defineOp({
   },
 });
 
-export async function registeredSessions(ctx: OpContext) {
+export async function registeredSessions(ctx: OpContext, waiting = false) {
   const cutoff = new Date(ctx.now.getTime() - 24 * 3600000).toISOString();
   const rows = await ctx.db
     .select({ session: harnessSession, taskNum: task.num })
@@ -170,7 +170,13 @@ export async function registeredSessions(ctx: OpContext) {
           gt(agentConnection.expiresAt, ctx.now.toISOString()),
         ),
         sql`${harnessSession.harness} not in ('listener', 'retired')`,
-        gt(harnessSession.lastSeen, cutoff),
+        or(
+          gt(harnessSession.lastSeen, cutoff),
+          sql`exists(select 1 from ${sessionWake} where ${sessionWake.sessionId}=${harnessSession.id} and ${sessionWake.at}>${cutoff})`,
+          waiting
+            ? sql`exists (select 1 from ${sessionSubject} where ${sessionSubject.sessionId} = ${harnessSession.id} and (${sessionSubject.satisfied} is null or not exists (select 1 from session_signal r where r.cursor = ${sessionSubject.satisfied} and r.recipient = case when ${sessionSubject.condition}='filed' then 'any' else ${harnessSession.id}::text end and r.status in ('queued','delivered','closed'))))`
+            : undefined,
+        ),
       ),
     )
     .orderBy(desc(harnessSession.lastSeen));
@@ -181,8 +187,8 @@ export async function registeredSessions(ctx: OpContext) {
   }));
 }
 
-export async function visibleSessions(ctx: OpContext) {
-  const rows = await registeredSessions(ctx);
+export async function visibleSessions(ctx: OpContext, waiting = false) {
+  const rows = await registeredSessions(ctx, waiting);
   const ids = rows.map((row) => row.id);
   const candidates = ids.length
     ? await ctx.db
@@ -253,8 +259,8 @@ const list = defineOp({
   summary: "List my recent agent sessions.",
   kind: "read",
   mcp: "code-only",
-  input: z.strictObject({}),
-  handler: visibleSessions,
+  input: z.strictObject({ waiting: z.boolean().optional() }),
+  handler: (ctx, { waiting }) => visibleSessions(ctx, waiting),
 });
 export const sessionOps = [touch, list] as const;
 
@@ -289,7 +295,7 @@ export async function recordSessionSubjects(
     .from(event)
     .where(inArray(event.id, audit.eventIds));
   let taskId: string | undefined;
-  const subjects = new Set<string>();
+  const subjects = new Map<string, string>();
   for (const { changes } of rows)
     for (const change of changes) {
       if (change.entity === "task") taskId = change.id;
@@ -301,19 +307,28 @@ export async function recordSessionSubjects(
         change.after?.requesterId === ctx.actor.id &&
         typeof change.after.batchId === "string"
       )
-        subjects.add(change.after.batchId);
+        subjects.set(change.after.batchId, "filed");
       if (
-        (change.entity === "request" && !change.before) ||
-        (change.entity === "task" &&
-          ((change.after?.askedBy === ctx.actor.id &&
-            Array.isArray(change.after.options) &&
-            change.after.options.length > 0 &&
-            JSON.stringify(change.after.options) !==
-              JSON.stringify(change.before?.options)) ||
-            (typeof change.after?.blocker === "string" &&
-              !change.before?.blocker)))
+        change.entity === "request" &&
+        !change.before &&
+        change.after?.requesterId === ctx.actor.id
       )
-        subjects.add(change.id);
+        subjects.set(change.id, "filed");
+      if (change.entity === "task") {
+        if (
+          change.after?.askedBy === ctx.actor.id &&
+          Array.isArray(change.after.options) &&
+          change.after.options.length &&
+          JSON.stringify(change.after.options) !==
+            JSON.stringify(change.before?.options)
+        )
+          subjects.set(change.id, "answer");
+        if (
+          typeof change.after?.blocker === "string" &&
+          !change.before?.blocker
+        )
+          subjects.set(change.id, "unblock");
+      }
     }
   if (taskId)
     await ctx.db
@@ -324,14 +339,12 @@ export async function recordSessionSubjects(
     await ctx.db
       .insert(sessionSubject)
       .values(
-        [...subjects].map((subject) => ({
+        [...subjects].map(([subject, condition]) => ({
           agentId: ctx.actor.id,
           subject,
+          condition,
           sessionId: session.id,
         })),
       )
-      .onConflictDoUpdate({
-        target: [sessionSubject.agentId, sessionSubject.subject],
-        set: { sessionId: session.id },
-      });
+      .onConflictDoNothing();
 }

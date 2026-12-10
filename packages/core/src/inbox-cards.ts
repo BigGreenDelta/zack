@@ -54,6 +54,10 @@ export type InboxRowFacts = {
   creatorOwnerId?: string | null;
   /** The person the assignee works for (an agent's owner). */
   assigneeOwnerId?: string | null;
+  /** The maker's person asks to approve every task first (autonomy "approval"). */
+  creatorOwnerApproves?: boolean | null;
+  /** The maker was removed (agent.delete): no agent follows up on it. */
+  creatorDisabled?: boolean | null;
 };
 
 /** The fields of a request the role depends on (a request row has them). */
@@ -72,7 +76,14 @@ export type InboxRequestFacts = {
   action: unknown;
   clarify: unknown;
   prompt: { interactive?: boolean | null } | null;
-  handoff: { recoveredRunId?: string | null } | null;
+  handoff: {
+    recoveredRunId?: string | null;
+    capability?: string | null;
+    ownerNotifiedAt?: string | null;
+    form?: string | null;
+  } | null;
+  /** The lost run a recovery question is about. */
+  recoveryRunId?: string | null;
 };
 
 /** Rows about a task (or an idea) that the task card draws. */
@@ -97,6 +108,22 @@ const timeNotices = new Set([
   "time_budget",
   "time_reminder",
 ]);
+
+/**
+ * The fields a card key of more than one row is made of (`inboxCardKey`):
+ * rows of one card share one of them. Every other key names the row itself.
+ */
+export const inboxCardFields = [
+  "requestId",
+  "meetingId",
+  "portfolioSuggestionId",
+  "memoryDigestId",
+  "taskId",
+  "commentId",
+  "experimentId",
+  "ideaId",
+  "ideaCommentId",
+] as const satisfies readonly (keyof InboxRowFacts)[];
 
 /** The card a row belongs to. Rows with the same key are one card. */
 export function inboxCardKey(row: InboxRowFacts) {
@@ -155,7 +182,45 @@ function ownAgentAssignment(row: InboxRowFacts, viewerId: string) {
   );
 }
 
-function requestRole(
+/**
+ * A person took a lost hand-over's run over themselves ("Take over
+ * yourself" on its recovery card): they are its target and its reviewer, and
+ * it was decided once. request.answer, the sweep, Slack, the role and the
+ * web card read this one test (the desktop mirrors it in `taken_over`).
+ */
+export function takenOver(
+  request: Pick<
+    InboxRequestFacts,
+    "targetId" | "reviewerId" | "decision" | "handoff"
+  >,
+) {
+  return (
+    !!request.targetId &&
+    request.reviewerId === request.targetId &&
+    request.decision === "once" &&
+    !!request.handoff?.recoveredRunId
+  );
+}
+
+/**
+ * A draft one of this person's own agents made waits for nobody: the agent
+ * files what it wants to suggest, the person looks when they like. It is one
+ * bundled line under Notiert, never in the pile or a count, so thirty drafts
+ * from a meeting never hide what an agent is blocked on. Unless the person
+ * set their agents' autonomy to "approval": then every draft is the approval.
+ * A removed agent's draft has nobody left to follow it up: the person decides.
+ */
+function ownAgentDraft(row: InboxRowFacts, viewerId: string) {
+  return (
+    row.kind === "draft" &&
+    row.creatorKind === "agent" &&
+    row.creatorOwnerId === viewerId &&
+    !row.creatorOwnerApproves &&
+    !row.creatorDisabled
+  );
+}
+
+export function requestRole(
   request: InboxRequestFacts | null | undefined,
   viewerId: string,
   now: Date,
@@ -169,19 +234,36 @@ function requestRole(
     request.answeredAt
   )
     return "record";
+  // A request asks only its recipient; the rest of its audience (the agent's
+  // person, the sending owner of a hand-over) reads it and is asked nothing.
+  if ((request.reviewerId ?? request.ownerId) !== viewerId) return "record";
   const expired = !!request.fallbackAt || Date.parse(request.deadline) <= +now;
-  const tookOver =
-    !!request.handoff?.recoveredRunId && request.targetId === viewerId;
+  const tookOver = takenOver(request) && request.targetId === viewerId;
   if (request.approval) return expired ? "record" : "blocker";
-  if (request.action || request.clarify) return "blocker";
+  // A takeover past its deadline: the agent went on with its fallback.
+  if (request.action) return expired ? "record" : "blocker";
+  if (request.clarify) return "blocker";
   if (request.handoff && request.targetId && !tookOver)
-    // A hand-over waits only for the person who reviews it, until decided.
-    return expired ||
-      request.decision ||
-      (request.reviewerId ?? request.ownerId) !== viewerId
-      ? "record"
-      : "blocker";
-  if (tookOver && expired) return "record";
+    // A hand-over waits for the person who reviews it, until decided.
+    return expired || request.decision ? "record" : "blocker";
+  // Past its deadline, request.answer takes none of these: a credential
+  // (its card offers only the private field), a delivery of a run the
+  // person took over, a recovery of a lost run.
+  if (
+    expired &&
+    (tookOver ||
+      request.handoff?.form === "credential" ||
+      request.recoveryRunId)
+  )
+    return "record";
+  // Offered by its tag, it waits for an agent to claim it; the owner is asked
+  // only once nobody did (escalated, `ownerNotifiedAt`).
+  if (
+    request.handoff?.capability &&
+    !request.targetId &&
+    !request.handoff.ownerNotifiedAt
+  )
+    return "record";
   if (request.question.multiple) return "blocker";
   // A terminal-only harness prompt can only be acknowledged here.
   if (request.prompt && (!request.prompt.interactive || expired))
@@ -190,16 +272,19 @@ function requestRole(
 }
 
 /**
- * Whether a line of the daily wiki digest still asks for a click. "More" and
- * a hint (tasks that look alike, a statement no source backs) need no answer, so they never make the
- * digest wait (web, push, Slack and prime count the same way).
+ * Whether a line of the daily wiki digest still asks for a click. "More",
+ * already-dormant projects and hints (broken links, tasks that look alike, a
+ * statement no source backs) need no answer, so they never make the digest
+ * wait (web, desktop, push, Slack and prime count the same way).
  */
 export function digestLineWaits(line: { kind: string; resolved?: boolean }) {
   return (
     !line.resolved &&
     line.kind !== "more" &&
     line.kind !== "task_duplicates" &&
-    line.kind !== "fact_flag"
+    line.kind !== "fact_flag" &&
+    line.kind !== "lint" &&
+    line.kind !== "dormant_project"
   );
 }
 
@@ -241,7 +326,8 @@ export function inboxRowRole(
   if (row.portfolioSuggestionId) return "blocker";
   if (taskKinds.has(row.kind)) {
     if (row.task == null && row.idea == null) return "record";
-    if (row.kind === "draft") return row.record ? "record" : "blocker";
+    if (row.kind === "draft")
+      return row.record || ownAgentDraft(row, viewerId) ? "record" : "blocker";
     return ownAgentAssignment(row, viewerId) ? "record" : "blocker";
   }
   if (row.kind === "time_submitted") return row.week ? "blocker" : "record";
@@ -343,9 +429,96 @@ export function inboxCards<T extends { card: string; role: InboxRole }>(
   return [...cards.values()];
 }
 
+/** What the one order of the pile reads of a card (the apps' cards have it). */
+export type CardOrder = {
+  key: string;
+  at: string;
+  due?: string | null;
+  /** An agent is stopped on it until the person acts. */
+  waiting?: unknown;
+  from?: { kind?: string | null } | null;
+  draft?: boolean;
+  type?: string;
+};
+
+/**
+ * The one order of the pile. First what an agent is stopped on until this
+ * person acts (a key request, an approval, a takeover, a credential, a
+ * question: a card with `waiting`; only a terminal-only prompt is not), the
+ * earliest deadline first. Then what people want before what agents want,
+ * and a draft (one or a bundle) after everything an agent is blocked on;
+ * inside each, the earlier deadline first, then the older arrival. Never by
+ * any other kind: a kind is something the stack does not know. The server
+ * slices `inbox.list` by it, the web draws by it.
+ */
+export function compareCards(a: CardOrder, b: CardOrder) {
+  const waits = (card: CardOrder) => (card.waiting ? 0 : 1);
+  if (waits(a) !== waits(b)) return waits(a) - waits(b);
+  const from = (card: CardOrder) => (card.from?.kind === "agent" ? 1 : 0);
+  if (from(a) !== from(b)) return from(a) - from(b);
+  const proposal = (card: CardOrder) =>
+    card.draft || card.type === "burst" ? 1 : 0;
+  if (proposal(a) !== proposal(b)) return proposal(a) - proposal(b);
+  if (a.due !== b.due) {
+    if (!a.due) return 1;
+    if (!b.due) return -1;
+    return a.due < b.due ? -1 : 1;
+  }
+  if (a.at !== b.at) return a.at < b.at ? -1 : 1;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+/** A card of `inbox.list` rows as the apps draw it, for `compareCards`. */
+export function cardOrder(card: {
+  key: string;
+  role: InboxRole;
+  rows: readonly (InboxRowFacts & {
+    fromKind?: string | null;
+    dueOn?: string | null;
+    expiresAt?: string | null;
+    experimentDueOn?: string | null;
+    revisitOn?: string | null;
+    requestDeadline?: string | null;
+  })[];
+}): CardOrder {
+  const [lead] = card.rows;
+  return {
+    key: card.key,
+    at: card.rows.reduce(
+      (first, row) =>
+        row.createdAt && row.createdAt < first ? row.createdAt : first,
+      lead.createdAt ?? "",
+    ),
+    due: lead.requestId
+      ? lead.requestDeadline
+      : lead.kind === "expiry"
+        ? lead.expiresAt?.slice(0, 10)
+        : (lead.dueOn ?? lead.experimentDueOn ?? lead.revisitOn),
+    waiting: !!lead.requestId && card.role === "blocker",
+    from: { kind: lead.requestId ? "agent" : lead.fromKind },
+    draft: card.rows.every(
+      (row) => row.kind === "draft" || row.kind === "idea_draft",
+    ),
+    type: card.key.startsWith("burst:") ? "burst" : undefined,
+  };
+}
+
 /** The cards that wait for the person: the pile, and every count of it. */
 export function waitingCards<T extends { card: string; role: InboxRole }>(
   rows: readonly T[],
 ) {
   return inboxCards(rows).filter((card) => card.role === "blocker");
+}
+
+/**
+ * How many cards wait for the person: those in these rows, plus the waiting
+ * cards `inbox.list` left out past its `limit` (`waitingLeft`, on every row).
+ */
+export function waitingCount<
+  T extends { card: string; role: InboxRole; waitingLeft?: number },
+>(rows: readonly T[]) {
+  return (
+    waitingCards(rows).length +
+    rows.reduce((left, row) => Math.max(left, row.waitingLeft ?? 0), 0)
+  );
 }

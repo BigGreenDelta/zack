@@ -22,8 +22,6 @@ const THRESHOLD: f32 = 96.0;
 
 pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     let cards = state.model.inbox();
-    let review = state.model.data.as_ref().and_then(|data| data.area_review.clone());
-    let has_review = review.is_some();
     // The server's count (`waitingCards`): every blocker card, the time weeks included.
     let waiting = state.model.waiting();
     let mut squares = row().gap(4.0).pb(6.0);
@@ -36,47 +34,22 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         );
     }
     let lede = match waiting {
-        0 => "Nichts wartet auf dich.".to_string(),
-        1 => "1 Karte wartet auf dich".into(),
-        n => format!("{n} Karten warten auf dich"),
+        0 => crate::i18n::messages::inbox_nothing().to_string(),
+        n => crate::i18n::messages::inbox_waiting(n as i64),
     };
     let head = header("Inbox", Some(lede), Some(squares));
     if state.inbox_ui.gallery {
         return gallery(state, look, head);
     }
-    let mut column = col()
-        .key("inbox")
-        .w_full()
-        .max_w(WIDTH + 32.0)
-        .grow(1.0)
-        .min_h(0.0)
-        .child(head)
-        .child(cards::switch(state));
-    if state.inbox_ui.notiert {
-        return wrap(column.child(cards::records(state, look)));
-    }
-    if let Some(id) = review {
-        let dismiss = ghost("review-areas-dismiss", "Erledigt", None, move |state, tx| {
-            state.submit(crate::api::Edit::DismissAreaReview(id.clone()), crate::Submitted::None, tx);
-        }).disabled(state.pending.is_some());
-        column = column.child(col().w_full().gap(10.0).padding(20.0)
-            .child(label("Bereiche prüfen", PANEL, text_1()))
-            .child(label("Wir empfehlen Zeit, Wiki, Ideen und Agent-Ausführung. Die übrigen Bereiche kannst du in den Einstellungen ausschalten.", BODY, text_2()).wrap())
-            .child(row().gap(8.0)
-                .child(ghost("review-areas-settings", "Einstellungen öffnen", None, State::open_settings))
-                .child(dismiss)));
-    }
-    // Where the last answer went, right above the next card.
-    if let Some(receipt) = cards::receipt(state) {
-        column = column.child(receipt);
-    }
-    // An agent waits on a card behind the pile: one quiet line, F or a click brings it forward.
-    if let Some(waiting) = state.model.waiting_behind() {
+    // An agent waits on a card behind the pile: one quiet line beside the tabs (it takes no
+    // height from the card), F or a click brings it forward.
+    let mut switch = cards::switch(state);
+    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert) {
         let id = waiting.id.clone();
         let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
-        column = column.child(
+        switch = switch.child(
             row().key("inbox-waiting").role("button").label(crate::i18n::messages::inbox_waiting_forward()).focusable(true).press_on_return()
-                .w_full().min_h(40.0).px(18.0).pb(12.0).gap(10.0).center_y()
+                .grow(1.0).min_w(0.0).h(32.0).px(10.0).gap(10.0).center_y().radius(999.0)
                 .hover_fill(fill_2())
                 .child(el().size(6.0, 6.0).radius(3.0).fill(glut()))
                 .child(label(crate::i18n::messages::inbox_waiting_line(&cards::title(waiting), &who), META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate())
@@ -85,11 +58,27 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
                 .on_press_tx(move |state: &mut State, _| { state.bring_card(&id); }),
         );
     }
+    let mut column = col()
+        .key("inbox")
+        .w_full()
+        .max_w(WIDTH + 32.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .child(head)
+        .child(switch);
+    if state.inbox_ui.notiert {
+        return wrap(column.child(cards::records(state, look)));
+    }
+    // A link to a request that no longer waits: how it ended, above the pile.
+    if let Some(linked) = cards::linked(state) {
+        column = column.child(linked);
+    }
+    // Where the last answer went, right above the next card.
+    if let Some(receipt) = cards::receipt(state) {
+        column = column.child(receipt);
+    }
     column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
-        if has_review && state.flight.is_none() && state.undo.is_none() {
-            return wrap(column);
-        }
         let mut empty = super::empty("Alles erledigt.", "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()

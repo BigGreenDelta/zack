@@ -8,11 +8,6 @@ import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
 import { keyBatchRef } from "./request-access.ts";
 
-// A legacy signal without an audit pointer cannot prove a particular transition.
-function signalSourceEvent() {
-  return agentSignal.sourceEventId;
-}
-
 /** One event may change several objects. Match the task's own before/after
  * entry, including when a request or a sweep was the primary audit object. */
 export function taskSignalTransition(
@@ -35,7 +30,7 @@ export function taskSignalTransition(
       }`;
   return sql`${agentSignal.kind} = 'task' and exists (
     select 1 from ${event} cross join lateral jsonb_array_elements(${event.changes}) as changes(item)
-    where ${event.id} = ${signalSourceEvent()} and item->>'entity' = 'task'
+    where ${event.id} = ${agentSignal.sourceEventId} and item->>'entity' = 'task'
       and item->>'id' = ${agentSignal.taskId}::text and ${change}
   )`;
 }

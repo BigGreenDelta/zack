@@ -24,6 +24,7 @@ import {
   dispatchSessionBatch,
   type LocalSession,
   readLocalSession,
+  replayDispatches,
   waitPointers,
 } from "./session-wake.ts";
 
@@ -97,15 +98,17 @@ type Delivery = {
 };
 type Resume = ReturnType<typeof sessionResume>;
 
-async function registeredSession(credentials: Credentials, resume: Resume) {
+async function registeredSession(
+  credentials: Credentials,
+  resume: Resume,
+  signal: AbortSignal,
+) {
   const id = resume?.session ?? localSessionId();
   if (!id) return;
   const identity = (await invoke(credentials, "me", {})) as OpOutput<"me">;
-  const sessions = (await invoke(
-    credentials,
-    "session.list",
-    {},
-  )) as OpOutput<"session.list">;
+  const sessions = (await invoke(credentials, "session.list", {
+    waiting: true,
+  })) as OpOutput<"session.list">;
   const target = sessions.find(
     (row) =>
       row.connectionId === identity.connection?.id &&
@@ -131,6 +134,14 @@ async function registeredSession(credentials: Credentials, resume: Resume) {
       (resume.harness === "t3" && local.thread !== resume.session))
   )
     throw new Usage("The resume target has no matching local registration.");
+  if (local)
+    await replayDispatches(
+      (name, input) =>
+        invoke(credentials, name, input) as Promise<OpOutput<typeof name>>,
+      local,
+      target.id,
+      signal,
+    );
   return { ...target, local };
 }
 
@@ -176,13 +187,21 @@ async function deliverWaitBatch(
   return true;
 }
 
+function retryDeferred(until: string, signal: AbortSignal) {
+  return delay(
+    Math.max(50, Math.min(60000, Date.parse(until) - Date.now())),
+    undefined,
+    { signal },
+  );
+}
+
 export async function waitForFocusedAnswer(
   credentials: Credentials,
   focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
   signal: AbortSignal,
   print: (events: Delivery["events"]) => void,
 ) {
-  const target = await registeredSession(credentials, focused.resume);
+  const target = await registeredSession(credentials, focused.resume, signal);
   if (target && focused.family === "task")
     await invoke(credentials, "session.receive", {
       session: target.id,
@@ -197,18 +216,25 @@ export async function waitForFocusedAnswer(
     focused.since,
   );
   if (!observed?.cursors.length) return;
-  const batch = (await invoke(credentials, "session.receive", {
-    session: target?.id,
-    mode: "wait",
-    [focused.family]: focused.id,
-    ...observed,
-  })) as OpOutput<"session.receive">;
-  const batchId = batch.id;
-  if (!batchId) return;
-  const events = waitPointers(batch.events);
-  await deliverWaitBatch(credentials, batchId, target, events, signal, () =>
-    print(events),
-  );
+  while (!signal.aborted) {
+    const batch = (await invoke(credentials, "session.receive", {
+      session: target?.id,
+      mode: "wait",
+      [focused.family]: focused.id,
+      ...observed,
+    })) as OpOutput<"session.receive">;
+    const batchId = batch.id;
+    if (batchId) {
+      const events = waitPointers(batch.events);
+      await deliverWaitBatch(credentials, batchId, target, events, signal, () =>
+        print(events),
+      );
+    }
+    const outstanding = batch.deferred;
+    if (!outstanding?.length) return;
+    observed.cursors = outstanding.map((row) => row.cursor);
+    await retryDeferred(outstanding[0].until, signal);
+  }
 }
 
 export async function waitForAgent(
@@ -249,7 +275,7 @@ export async function waitForAgent(
         throw new Usage("Another zack wait listener is using this checkpoint.");
       throw error;
     }
-    const target = await registeredSession(credentials, resume);
+    const target = await registeredSession(credentials, resume, signal);
     const saved = since === "last" ? await readJson(path) : undefined;
     let cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
     const deliver = async (batch: PendingPage) => {
@@ -260,7 +286,11 @@ export async function waitForAgent(
       })) as OpOutput<"session.receive">;
       const events = waitPointers(claim.events);
       // A bounded claim may represent only a prefix of the polled page.
-      const through = events.at(-1)?.cursor ?? batch.cursor;
+      const firstDeferred = claim.deferred?.[0];
+      const through = Math.min(
+        events.at(-1)?.cursor ?? batch.cursor,
+        firstDeferred ? firstDeferred.cursor - 1 : batch.cursor,
+      );
       const batchId = claim.id;
       if (events.length && batchId) {
         const sent = await deliverWaitBatch(
@@ -273,7 +303,12 @@ export async function waitForAgent(
         );
         if (!sent) return false;
       }
-      await saveJson(path, { cursor: through });
+      await saveJson(path, {
+        cursor: through,
+        ...(firstDeferred && { pending: batch }),
+      });
+      if (firstDeferred && !events.length)
+        await retryDeferred(firstDeferred.until, signal);
       cursor = through;
       return !!events.length;
     };

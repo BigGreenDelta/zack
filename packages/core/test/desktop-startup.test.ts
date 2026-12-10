@@ -59,6 +59,10 @@ it("keeps the published desktop startup responses readable", async () => {
       await callOp(ctx, "inbox.list", { includeAllKinds: true }),
       guidance,
     ).toContainEqual(expect.objectContaining({ kind: "request" }));
+    // Everyone else gets everything by default: agents and every other surface.
+    expect(
+      await callOp({ ...ctx, via: "mcp" }, "inbox.list", {}),
+    ).toContainEqual(expect.objectContaining({ kind: "request" }));
     for (const row of inbox) required(row, desktop.inbox);
 
     required(await callOp(ctx, "me", {}), desktop.actor);

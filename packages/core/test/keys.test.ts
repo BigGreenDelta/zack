@@ -284,7 +284,8 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
     reply,
   );
   const followUp = await b("run.continue", { id: run.id, runner: run.runner });
-  expect(followUp.answer).toContain(reply);
+  expect(followUp).toMatchObject({ answer: null, signal: { request: first } });
+  expect(JSON.stringify(followUp)).not.toContain(reply);
   expect((await b("key.status", { id: asked.id })).pending).toHaveLength(1);
   const continuedTurn = {
     ...turn,
@@ -307,8 +308,10 @@ it("resumes a managed run on the final key decision by batch ID", async () => {
   if (!second) throw new Error("Missing second review");
   await a("request.answer", { id: second, verdict: "yes" });
   const resumed = await b("run.continue", { id: run.id, runner: run.runner });
-  expect(resumed.answer).toContain(asked.id);
-  expect(resumed.answer).toContain("Approved: wait-managed/WORK_KEY.");
+  expect(resumed).toMatchObject({
+    answer: null,
+    signal: { request: second, batch: asked.id },
+  });
 });
 
 it("wakes a concrete key review only for its own follow-up", async () => {
@@ -406,13 +409,14 @@ it("wakes a concrete key review only for its own follow-up", async () => {
   });
   await followUp(owner, first, "Focused review question");
   const focused = await b("run.continue", lease);
-  expect(focused.answer).toContain("Focused review question");
+  expect(focused).toMatchObject({ answer: null, signal: { request: first } });
   const next = { ...lease, turnLeaseId: focused.turnLeaseId ?? undefined };
   await b("run.heartbeat", { ...next, launch: true });
   await b("run.finish", { ...next, ...waiting, waitingRequestId: asked.id });
-  expect((await b("run.continue", lease)).answer).toContain(
-    "Sibling review question",
-  );
+  expect(await b("run.continue", lease)).toMatchObject({
+    answer: null,
+    signal: { request: second },
+  });
 });
 
 it("returns refused, withdrawn and expired batches from the focused wait", async () => {

@@ -88,12 +88,6 @@ export async function pendingDispatch(
   return expected;
 }
 
-// A stored key and installation alone can have
-// multiple outstanding batches filed from different native sessions.
-function storedKeyBatch(signal: typeof agentSignal.$inferSelect) {
-  return signal.kind === "key" ? signal.keyBatchId : undefined;
-}
-
 export const receiveSessionSignals = defineOp({
   name: "session.receive",
   summary: "Claim addressed updates.",
@@ -119,7 +113,7 @@ export const receiveSessionSignals = defineOp({
       validation(
         "A focused listener must claim the outcome cursors returned by the read.",
       );
-    const sessions = await registeredSessions(ctx);
+    const sessions = await registeredSessions(ctx, true);
     // A standalone CLI listener has no harness identity. Its reservation is
     // owned by its authenticated connection just like a registered session's.
     const listener = !registered && mode === "wait";
@@ -165,7 +159,12 @@ export const receiveSessionSignals = defineOp({
       const subject = (await getTask(ctx, task)).id;
       await ctx.db
         .insert(sessionSubject)
-        .values({ agentId: ctx.actor.id, sessionId: session, subject })
+        .values({
+          agentId: ctx.actor.id,
+          sessionId: session,
+          subject,
+          condition: "approval",
+        })
         .onConflictDoNothing();
       return { id: null, events: [], known: true, enabled };
     }
@@ -207,7 +206,10 @@ export const receiveSessionSignals = defineOp({
           gt(worker.lastSeen, new Date(+ctx.now - 40000).toISOString()),
         ),
       );
-    const fallback = sessions.find(
+    const recentSessions = sessions.filter(
+      (row) => Date.parse(row.lastSeen) > +ctx.now - 86400000,
+    );
+    const fallback = recentSessions.find(
       (row) =>
         row.state === "idle" &&
         workers.some((worker) => worker.machine === row.machine),
@@ -290,12 +292,18 @@ export const receiveSessionSignals = defineOp({
       taskId ? eq(agentSignal.taskId, taskId) : undefined,
       cursors ? inArray(agentSignal.cursor, cursors) : undefined,
     );
+    const recipient = sql<string>`coalesce((select w.session_id::text from session_subject w join harness_session h on h.id=w.session_id where w.condition <> 'filed' and w.satisfied=${agentSignal.cursor} and ${listener ? sql`h.connection_id=${ctx.connectionId}` : sql`h.id=${session}`} order by w.session_id limit 1), 'any')`;
+    const deferred: { cursor: number; until: string }[] = [];
+    const consumed: number[] = [];
     const candidates = await ctx.db
       .select({
         ...getTableColumns(agentSignal),
         closed: closedQuestionUpdate(ctx.now),
         previous: sessionSignal.status,
         previousBatch: sessionSignal.batch,
+        priorReason: sessionSignal.reason,
+        priorAt: sessionSignal.at,
+        recipient,
         reviewBatch: sql<string | null>`${keyBatchRef}`,
         // Existing takeover outcomes predate sender attribution. A request
         // has one final answer, whose signer is recorded in its audit event.
@@ -310,12 +318,26 @@ export const receiveSessionSignals = defineOp({
       .from(agentSignal)
       .leftJoin(actor, eq(actor.id, agentSignal.actorId))
       .leftJoin(requestRow, eq(requestRow.id, agentSignal.requestId))
-      .leftJoin(sessionSignal, eq(sessionSignal.cursor, agentSignal.cursor))
+      .leftJoin(
+        sessionSignal,
+        and(
+          eq(sessionSignal.cursor, agentSignal.cursor),
+          eq(sessionSignal.recipient, recipient),
+        ),
+      )
       .where(
         and(
           match,
           or(
             isNull(sessionSignal.cursor),
+            mode === "wait"
+              ? inArray(sessionSignal.status, [
+                  "deferred",
+                  "delivered",
+                  "queued",
+                  "closed",
+                ])
+              : undefined,
             and(
               eq(sessionSignal.status, "deferred"),
               eq(sessionSignal.reason, "Session wake limit"),
@@ -356,6 +378,8 @@ export const receiveSessionSignals = defineOp({
     const bindings = await ctx.db
       .select({
         subject: sessionSubject.subject,
+        condition: sessionSubject.condition,
+        satisfied: sessionSubject.satisfied,
         connectionId: harnessSession.connectionId,
         sessionId: sessionSubject.sessionId,
         state: harnessSession.state,
@@ -365,8 +389,30 @@ export const receiveSessionSignals = defineOp({
         harnessSession,
         eq(harnessSession.id, sessionSubject.sessionId),
       )
-      .where(eq(sessionSubject.agentId, ctx.actor.id));
-    const map = new Map(bindings.map((row) => [row.subject, row]));
+      .where(
+        and(
+          eq(sessionSubject.agentId, ctx.actor.id),
+          or(
+            inArray(
+              sessionSubject.satisfied,
+              pending.map((row) => row.cursor),
+            ),
+            inArray(
+              sessionSubject.subject,
+              pending.flatMap((row) =>
+                [row.requestId, row.reviewBatch, row.keyBatchId].filter(
+                  (id): id is string => !!id,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    const map = new Map(
+      bindings
+        .filter((row) => row.condition === "filed")
+        .map((row) => [row.subject, row]),
+    );
     const midnight = new Date(ctx.now);
     midnight.setUTCHours(0, 0, 0, 0);
     const automaticBudget = and(
@@ -415,16 +461,24 @@ export const receiveSessionSignals = defineOp({
       sender,
       previous,
       previousBatch,
+      priorAt,
+      priorReason,
+      recipient: slot,
       closed,
       reviewBatch,
       ...signal
     } of pending) {
-      const batchSubject = storedKeyBatch(signal);
+      const batchSubject = signal.kind === "key" ? signal.keyBatchId : null;
+      const matched = bindings.filter(
+        (row) => row.condition !== "filed" && row.satisfied === signal.cursor,
+      );
+      const waiter = matched.find((row) => row.sessionId === slot);
+      if (matched.length && !waiter) continue;
       const binding =
+        waiter ??
         map.get(batchSubject ?? "") ??
         map.get(signal.requestId ?? "") ??
-        map.get(reviewBatch ?? "") ??
-        map.get(signal.taskId ?? "");
+        map.get(reviewBatch ?? "");
       if (
         batchSubject &&
         binding &&
@@ -441,10 +495,18 @@ export const receiveSessionSignals = defineOp({
         bound?.state === "retired"
       )
         continue;
+      if (
+        mode === "wait" &&
+        previous &&
+        ["delivered", "queued", "closed"].includes(previous)
+      ) {
+        consumed.push(signal.cursor);
+        continue;
+      }
       const origin = bound
         ? sessions.find((row) => row.id === bound.sessionId)
         : signal.taskId
-          ? sessions.find(
+          ? recentSessions.find(
               (row) =>
                 row.taskId === signal.taskId &&
                 (!signal.connectionId ||
@@ -457,7 +519,7 @@ export const receiveSessionSignals = defineOp({
         if (signal.connectionId && target.connectionId !== signal.connectionId)
           continue;
         const idle = signal.connectionId
-          ? sessions.find(
+          ? recentSessions.find(
               (row) =>
                 row.state === "idle" &&
                 row.connectionId === signal.connectionId,
@@ -469,7 +531,18 @@ export const receiveSessionSignals = defineOp({
           : (origin ?? idle ?? (mode !== "runner" ? target : undefined));
         if (!eligible || eligible.id !== session) continue;
       }
-      if (mode === "runner" && target.state === "busy") continue;
+      if (
+        !bound &&
+        !listener &&
+        Date.parse(target.lastSeen) < +ctx.now - 86400000
+      )
+        continue;
+      if (
+        mode === "runner" &&
+        target.state === "busy" &&
+        Date.parse(target.lastSeen) > +ctx.now - 86400000
+      )
+        continue;
       const reason = closed
         ? "Question closed"
         : start
@@ -481,6 +554,20 @@ export const receiveSessionSignals = defineOp({
               : recent
                 ? "Session wake limit"
                 : null;
+      if (mode === "wait" && reason && !closed) {
+        const until =
+          reason === "Session wake limit" && recent
+            ? Date.parse(recent.at) + 60000
+            : reason === "Daily wake limit"
+              ? +midnight + 86400000
+              : +ctx.now + 60000;
+        deferred.push({
+          cursor: signal.cursor,
+          until: new Date(until).toISOString(),
+        });
+        if (previous === "deferred" && priorReason === reason && priorAt)
+          continue;
+      }
       const status = closed ? "closed" : reason ? "deferred" : "claimed";
       const item = {
         at: signal.at,
@@ -530,8 +617,11 @@ export const receiveSessionSignals = defineOp({
       };
       await ctx.db
         .insert(sessionSignal)
-        .values({ cursor: signal.cursor, ...receipt })
-        .onConflictDoUpdate({ target: sessionSignal.cursor, set: receipt });
+        .values({ cursor: signal.cursor, recipient: slot, ...receipt })
+        .onConflictDoUpdate({
+          target: [sessionSignal.cursor, sessionSignal.recipient],
+          set: receipt,
+        });
       if (!reason) {
         events.push(item);
         bytes += size;
@@ -543,7 +633,14 @@ export const receiveSessionSignals = defineOp({
         .update(sessionWake)
         .set({ status: "recovered" })
         .where(inArray(sessionWake.id, [...recovered]));
-    return { id: batches.get(null) ?? null, events, known: true, enabled };
+    return {
+      id: batches.get(null) ?? null,
+      events,
+      consumed,
+      deferred: deferred.sort((a, b) => a.cursor - b.cursor),
+      known: true,
+      enabled,
+    };
   },
 });
 
@@ -632,6 +729,7 @@ export const recordReceipt = defineOp({
           mode: sessionWake.mode,
           harness: harnessSession.harness,
           state: harnessSession.state,
+          lastSeen: harnessSession.lastSeen,
         })
         .from(sessionWake)
         .innerJoin(harnessSession, eq(harnessSession.id, sessionWake.sessionId))
@@ -682,7 +780,8 @@ export const recordReceipt = defineOp({
         reservation.state === "replacing" ||
         ((resume || expectStart) && reservation.harness === "listener") ||
         ((reservation.mode === "runner" || resume || expectStart) &&
-          reservation.state === "busy") ||
+          reservation.state === "busy" &&
+          Date.parse(reservation.lastSeen) > +ctx.now - 86400000) ||
         rows.some((row) => row.closed) ||
         (await readableSignals(ctx, rows)).length !== rows.length
       ) {

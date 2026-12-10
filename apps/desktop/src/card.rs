@@ -439,9 +439,9 @@ mod tests {
         assert_eq!(pile.len(), 8, "{:?}", pile.iter().map(|c| &c.card).collect::<Vec<_>>());
         assert_eq!(state.model.waiting(), 8);
         let first = burst(&state, 25);
-        assert_eq!(burst_title(&first), "25 Entwürfe von @claude-robin");
+        assert_eq!(burst_title(&first), "25 Entwürfe von @codex-mara");
         assert_eq!(first.id, first.card);
-        assert!(first.card.starts_with("burst:claude-robin:"));
+        assert!(first.card.starts_with("burst:codex-mara:"));
     }
 
     #[test]
@@ -550,17 +550,17 @@ mod tests {
         let (mut state, mut tx) = stapel();
         let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
         let lines = digest.digest.clone().unwrap().lines;
-        assert_eq!(digest.digest.as_ref().unwrap().open(), 6, "hints and the overflow line do not wait");
+        assert_eq!(digest.digest.as_ref().unwrap().open(), 5, "hints, dormant projects and the overflow line do not wait");
         let settle = |state: &mut State, tx: &mut Tx, id: &str| {
             let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
             state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, tx);
         };
         settle(&mut state, &mut tx, "d-3");
         let now = state.model.inbox().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
-        assert_eq!(now.digest.as_ref().unwrap().open(), 5);
+        assert_eq!(now.digest.as_ref().unwrap().open(), 4);
         assert!(now.digest.as_ref().unwrap().lines.iter().any(|l| l.id == "d-3" && l.resolved));
-        // The correction, the suggestions and the draft; the hints never need settling.
-        for id in ["d-0", "d-8", "d-1", "d-2", "d-4"] {
+        // The corrections, the suggestion and the draft; hints and dormant projects never need settling.
+        for id in ["d-0", "d-8", "d-1", "d-2"] {
             settle(&mut state, &mut tx, id);
         }
         assert!(state.model.inbox().iter().all(|c| c.id != digest.id));
@@ -609,5 +609,49 @@ mod tests {
         // Without an event there is nothing to take back: it is only read.
         change.patch = Some(serde_json::json!({ "doc": "workshop-ablauf" }));
         assert_eq!(labels(state.card_options(&change)), vec![("Gelesen".to_string(), Run::Clear("read"), Some(Dir::Right))]);
+    }
+
+    #[test]
+    fn morning_mix_is_two_cards_with_own_agent_drafts_and_clean_merges_in_notiert() {
+        let mut state = State::new();
+        let mut mock = Mock::new();
+        crate::mock::inbox::morgen(&mut mock);
+        state.model.replace(mock.snapshot().unwrap());
+        state.mock = Some(mock);
+        state.model.show(Screen::Inbox);
+        // Mara's task and Jonas's mention wait; the 57 + 3 drafts of Robin's own agent are
+        // one line each under Notiert (`ownAgentDraft`).
+        assert_eq!(state.model.waiting(), 2);
+        assert_eq!(state.model.inbox().len(), 2);
+        assert!(state.model.inbox().iter().all(|c| !c.is_burst()));
+        let harvests: Vec<(String, usize)> =
+            state.model.harvests().into_iter().map(|(source, rows)| (source, rows.len())).collect();
+        assert_eq!(harvests, vec![("harvest-notizen".to_string(), 57), ("meeting-import".to_string(), 3)]);
+        assert_eq!(
+            state.model.data.as_ref().and_then(|d| d.area_review.as_deref()),
+            Some("m-areas")
+        );
+        assert_eq!(state.model.records().len(), 3);
+    }
+
+    #[test]
+    fn settled_digest_with_hints_keeps_readable_title_and_localized_areas_copy() {
+        let (mut state, mut tx) = stapel();
+        let digest = state.model.inbox().into_iter().find(|c| c.kind == InboxKind::MemoryDigest).cloned().unwrap();
+        let lines = digest.digest.clone().unwrap().lines;
+        for id in ["d-3", "d-0", "d-8", "d-1", "d-2"] {
+            let line = lines.iter().find(|l| l.id == id).cloned().unwrap();
+            state.submit(crate::api::Edit::DigestLine { row: digest.id.clone(), line }, crate::Submitted::None, &mut tx);
+        }
+        let noted = state.model.records().into_iter().find(|c| c.id == digest.id).cloned().unwrap();
+        assert!(crate::views::inbox_cards::title(&noted).contains("Hinweis"));
+        assert_eq!(
+            crate::i18n::messages::memory_upkeep_areas_title_in(crate::i18n::Lang::En),
+            "Review areas"
+        );
+        assert_eq!(
+            crate::i18n::messages::memory_upkeep_areas_title_in(crate::i18n::Lang::De),
+            "Bereiche prüfen"
+        );
     }
 }

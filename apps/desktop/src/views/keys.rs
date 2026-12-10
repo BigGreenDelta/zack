@@ -902,7 +902,7 @@ fn waiting(state: &State, me: &str) -> Option<El> {
         .inbox
         .iter()
         .filter(|item| {
-            crate::requests::waiting(item, me)
+            crate::requests::waiting(item)
                 && item.request.as_ref().is_some_and(|r| r.owner_id == me && r.key_review().is_some())
         })
         .collect();
@@ -934,10 +934,16 @@ fn waiting(state: &State, me: &str) -> Option<El> {
                 s.key_page_choice(&id, index, &shown, tx);
             }));
         }
-        let id = item.id.clone();
+        // The key review opens as any request link does: by its id, on top and open.
+        let (id, request) = (item.id.clone(), item.request.as_ref().map(|r| r.id.clone()));
         actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), crate::i18n::messages::inbox_waiting_to_inbox(), None, move |s, tx| {
             s.show(Screen::Inbox, tx);
-            s.bring_card(&id);
+            match &request {
+                Some(request) => s.open_request(request, tx),
+                None => {
+                    s.bring_card(&id);
+                }
+            }
         }));
         card = card.child(actions);
         if fields.contains(&Field::Decline) {
