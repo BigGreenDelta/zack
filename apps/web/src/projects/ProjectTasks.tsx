@@ -11,12 +11,8 @@ import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
-import {
-  type Project,
-  type Side,
-  sideLabel,
-  type TaskCard,
-} from "../tasks/model";
+import { sideKey } from "../tasks/labels";
+import type { Project, Side, TaskCard } from "../tasks/model";
 import { TaskList, type TaskSection } from "../tasks/TaskList";
 import { useDropByKey } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
@@ -53,6 +49,7 @@ function sections(
 }
 
 function AddTask({ project, side }: { project: string; side: Side }) {
+  const t = useT();
   const { openComposer } = useShell();
   return (
     <button
@@ -63,7 +60,9 @@ function AddTask({ project, side }: { project: string; side: Side }) {
       <span className="grid size-[22px] place-items-center rounded-full border border-dashed border-white/35">
         <IconPlus size={12} />
       </span>
-      <span className="flex-1 text-left">Aufgabe für {sideLabel[side]}</span>
+      <span className="flex-1 text-left">
+        {t("webLeftovers.taskFor", { side: t(sideKey[side]) })}
+      </span>
       <Kbd
         shortcut="newTask"
         className="opacity-0 transition-opacity duration-150 group-hover:opacity-100"
@@ -155,9 +154,9 @@ export function ProjectTasks({
         />
       </div>
     ) : null;
-  const none = filtered
-    ? "Nichts passt zu diesen Filtern."
-    : "Nichts offen in diesem Projekt.";
+  const none = t(
+    filtered ? "webRoutes.allEmptyFiltered" : "webLeftovers.noOpenTasks",
+  );
 
   if (project.tier !== "produkt")
     return isPending ? (
@@ -393,7 +392,7 @@ function ProductTaskSides({
                 <span className="tabular text-text-3">{count}</span>
                 {project.focus === side && (
                   <span className="ml-auto rounded-full bg-strom/18 px-2.5 py-0.5 text-[12px] font-semibold text-[#cfdcff] shadow-[inset_0_0_0_1px_rgb(111_157_255/0.45)]">
-                    Fokus
+                    {t("webLeftovers.focus")}
                   </span>
                 )}
               </h2>
@@ -441,7 +440,11 @@ function ProductTaskSides({
                   placeholder={previewTask ? placeholder : undefined}
                   empty={
                     <span className="text-text-3">
-                      {filtered ? "Nichts passt." : "Nichts offen."}
+                      {t(
+                        filtered
+                          ? "webLeftovers.nothingMatches"
+                          : "webTasks.nothingOpen",
+                      )}
                     </span>
                   }
                   footer={<AddTask project={project.slug} side={side} />}

@@ -50,7 +50,7 @@ fn bundle() -> bool {
 
 fn executable(target: &Path) -> PathBuf {
     if bundle() {
-        target.join("Contents/MacOS").join(EXE)
+        target.join("Contents/MacOS").join(EXE) // i18n-ignore: bundle path
     } else {
         target.into()
     }
@@ -80,7 +80,7 @@ fn system_tar() -> PathBuf {
         env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_default()
-            .join("System32/tar.exe")
+            .join("System32/tar.exe") // i18n-ignore: system path
     } else {
         PathBuf::from("/usr/bin/tar")
     }
@@ -102,10 +102,11 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
                 .status()?
                 .success()
         {
+            // i18n-ignore: internal error, shown as Error::Install
             return Err(io::Error::other("invalid macOS bundle"));
         }
     } else {
-        let entry = format!("Zack/{EXE}");
+        let entry = format!("Zack/{EXE}"); // i18n-ignore: archive member path
         let file = fs::File::create(&candidate)?;
         // Extract just the known member to a file we opened ourselves.
         let status = Command::new(system_tar())
@@ -115,6 +116,7 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
             .stdout(Stdio::from(file))
             .status()?;
         if !status.success() || fs::metadata(&candidate)?.len() == 0 {
+            // i18n-ignore: internal error, shown as Error::Install
             return Err(io::Error::other("invalid executable archive"));
         }
         #[cfg(unix)]
@@ -176,6 +178,7 @@ pub(super) fn handoff(staged: Staged, resume: &super::Resume) -> io::Result<Chil
     let pipe = child
         .stdin
         .take()
+        // i18n-ignore: internal error, shown as Error::Install
         .ok_or_else(|| io::Error::other("update helper has no input pipe"))?;
     let _ = handoff.keep();
     Ok(pipe)
@@ -226,6 +229,7 @@ fn wait_for_start(child: &mut Child, ready: &Path, expected: &str) -> io::Result
             return Ok(());
         }
         if child.try_wait()?.is_some() || Instant::now() >= deadline {
+            // i18n-ignore: internal error, never shown (the helper rolls back)
             return Err(io::Error::other("updated app did not become ready"));
         }
         std::thread::sleep(Duration::from_millis(100));

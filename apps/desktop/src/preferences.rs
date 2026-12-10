@@ -157,6 +157,7 @@ struct LoadedPalette {
 }
 
 fn decode_pcm16_mono_wav(bytes: &[u8]) -> Option<(u32, Vec<f32>)> {
+    // i18n-ignore: WAV file signature bytes
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return None;
     }
