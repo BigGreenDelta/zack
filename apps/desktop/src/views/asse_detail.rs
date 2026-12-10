@@ -215,9 +215,11 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
 
     panel = panel.child(content);
 
-    el().key("asse-detail-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal_trap()
+    super::file_drop::Place::Refuse.target(
+        el().key("asse-detail-overlay")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .modal_trap()
+    )
         .child(layer().fill(shade(0.25)).on_press_tx(State::close_asset_detail))
         .child(panel)
 }

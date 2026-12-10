@@ -538,7 +538,35 @@ impl State {
         if parsed.entries.is_empty() && parsed.invalid.is_empty() && parsed.empty.is_empty() {
             return false;
         }
+        self.preview_keys(parsed);
+        true
+    }
+
+    pub(super) fn drop_keys(&mut self, path: &std::path::Path, tx: &mut Tx) -> bool {
+        let parsed = super::file_drop::key_file(path);
+        if parsed.is_ok() && self.keys.add.is_none() {
+            self.open_add_keys(tx);
+        }
+        let error = match parsed {
+            Ok(Some(block)) => {
+                self.preview_keys(block);
+                return true;
+            }
+            Ok(None) => messages::file_drop_no_keys_in_file(),
+            Err(error) => error,
+        };
         if let Some(form) = &mut self.keys.add {
+            form.error = Some(error.into());
+        } else {
+            self.error = Some(error.into());
+        }
+        false
+    }
+
+    fn preview_keys(&mut self, parsed: keys::EnvBlock) {
+        if let Some(form) = &mut self.keys.add {
+            form.name.clear();
+            form.value = secure();
             form.block = Some(Block {
                 entries: parsed.entries,
                 invalid: parsed.invalid,
@@ -548,7 +576,6 @@ impl State {
             form.error = None;
             form.done.clear();
         }
-        true
     }
 
     /// The collection the form writes into, and whether a name is already there.
@@ -1009,7 +1036,10 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
         None => {}
     }
     if let Some(form) = &state.keys.add {
-        out.push(super::time::modal_shell("key-add", messages::desktop_keys_add_key(), 560.0, look, close_add, add_form(state, form)));
+        out.push(super::time::modal_shell_with_drop(
+            "key-add", messages::desktop_keys_add_key(), 560.0, look, close_add,
+            add_form(state, form), super::file_drop::Place::Keys,
+        ));
     }
     out
 }

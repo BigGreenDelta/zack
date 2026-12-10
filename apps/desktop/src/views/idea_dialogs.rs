@@ -85,8 +85,7 @@ pub fn dialog_shell(
             .min_h(0.0)
             .padding(22.0)
             .gap(14.0)
-            .radius(24.0)
-            .modal_trap(),
+            .radius(24.0),
         look.blur,
     )
     .child(
@@ -113,7 +112,7 @@ pub fn dialog_shell(
             .child(body),
     )
     .children(footer);
-    sheets::scrim(&format!("{key}-overlay")).child(
+    sheets::scrim(&format!("{key}-overlay")).modal_trap().child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))
             .center()

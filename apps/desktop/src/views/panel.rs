@@ -115,7 +115,7 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         );
     sheet = sheet.child(head).child(body).child(footer);
     // Clicks beside the sheet close it.
-    super::capture::drop_target(overlay_fade(el().key("detail-overlay")
+    super::file_drop::Place::Refuse.target(overlay_fade(el().key("detail-overlay")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap()))
         .child(
             layer()

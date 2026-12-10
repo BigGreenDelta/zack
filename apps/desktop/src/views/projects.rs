@@ -1409,12 +1409,13 @@ fn archive(state: &State) -> El {
 }
 
 fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
-    overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center()
+    super::file_drop::Place::Refuse.target(
+        overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().modal_trap()
+    )
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
             .on_press_tx(|s: &mut State, tx| { s.close_project_form(tx); }))
         .child(super::sheets::rise(overlay_sheet(col().key(key).role("dialog").label(caption).w(570.0)
-            .max_h(520.0).gap(12.0).padding(20.0).radius(18.0)
-            .modal_tx(true, |s: &mut State, tx| { s.close_project_form(tx); }))
+            .max_h(520.0).gap(12.0).padding(20.0).radius(18.0))
             .child(label(caption, TITLE, text_1()))
             .child(content), look, 16.0))
 }

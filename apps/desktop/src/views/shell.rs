@@ -62,8 +62,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
             .min_h(0.0)
             .padding(20.0)
             .gap(12.0)
-            .radius(24.0)
-            .modal_trap(),
+            .radius(24.0),
     )
     .child(
         row()
@@ -92,7 +91,7 @@ pub fn help(state: &State, look: Look, (width, height): (f32, f32)) -> El {
             .child(groups),
     )
     .child(footer);
-    sheets::scrim("help-overlay").child(
+    sheets::scrim("help-overlay").modal_trap().child(
         col()
             .pin(Some(12.0), Some(20.0), Some(12.0), Some(20.0))
             .center()

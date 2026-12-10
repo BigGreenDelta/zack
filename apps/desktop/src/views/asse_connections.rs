@@ -241,11 +241,7 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
                 .w(460.0)
                 .padding(20.0)
                 .gap(14.0)
-                .radius(22.0)
-                .modal_tx(true, |s: &mut State, tx| {
-                    s.asse.connect = None;
-                    tx.blur();
-                }),
+                .radius(22.0),
             look.blur,
         )
         .child(
@@ -277,5 +273,5 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim("asse-connect-overlay").child(layer().center().child(dialog))
+    super::sheets::dismissible_scrim("asse-connect-overlay", |s, tx| { s.asse.connect = None; tx.blur(); }).child(layer().center().child(dialog))
 }

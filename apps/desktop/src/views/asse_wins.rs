@@ -476,8 +476,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
                 .w(520.0)
                 .padding(20.0)
                 .gap(14.0)
-                .radius(24.0)
-                .modal_tx(true, State::close_win_capture),
+                .radius(24.0),
             look.blur,
         )
         .child(
@@ -493,7 +492,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim("asse-win-overlay").child(
+    super::sheets::dismissible_scrim("asse-win-overlay", State::close_win_capture).child(
         col()
             .pin(Some(0.0), Some(80.0), Some(0.0), None)
             .items_center()

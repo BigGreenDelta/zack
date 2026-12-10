@@ -2708,10 +2708,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                 .w(380.0)
                 .padding(14.0)
                 .gap(8.0)
-                .radius(22.0)
-                .modal_tx(true, |s: &mut State, _| {
-                    s.asse.pick = None;
-                }),
+                .radius(22.0),
             look.blur,
         )
         .child(
@@ -2728,7 +2725,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
         14.0,
     );
 
-    super::sheets::scrim("asse-pick-overlay").child(layer().center().child(dialog))
+    super::sheets::dismissible_scrim("asse-pick-overlay", |s, _| { s.asse.pick = None; }).child(layer().center().child(dialog))
 }
 
 // ============================================================================

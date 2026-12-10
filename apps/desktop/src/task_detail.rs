@@ -276,7 +276,11 @@ impl State {
             TextField::Body => inline.value.text.trim().to_owned(),
         };
         let current = inline.field.read(&panel.task);
-        if saved == current || (inline.field == TextField::Title && saved.is_empty()) {
+        if inline.field == TextField::Title && saved.is_empty() {
+            inline.error = Some(messages::desktop_asse_task_title_required().into());
+            return;
+        }
+        if saved == current {
             panel.extra.inline = None;
             return;
         }
