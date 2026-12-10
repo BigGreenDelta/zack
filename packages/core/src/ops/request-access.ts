@@ -8,19 +8,16 @@ import { authorizedRelease } from "./handoff-consent.ts";
 /**
  * Rule H: what any response or history entry shows of a hand-over's
  * addressing. The target's machine stays (whoever could address it could
- * list it); connection ids and the asker's machine are kept for routing
- * signals only.
+ * list it); connection ids are kept for routing signals only. A credential
+ * need's structured `key` stays server-side too: it may name the asker's
+ * personal collection, which no other person's key.get sees, and no client
+ * reads it (key waiters and related keys use it on the server).
  */
 export function publicHandoff<T extends Record<string, unknown> | null>(
   handoff: T,
 ): T {
   if (!handoff) return handoff;
-  const {
-    connectionId: _c,
-    fromConnectionId: _f,
-    fromMachine: _m,
-    ...rest
-  } = handoff;
+  const { connectionId: _c, fromConnectionId: _f, key: _k, ...rest } = handoff;
   return rest as T;
 }
 
@@ -101,7 +98,10 @@ const requestAudience: RequestAudience = {
  * the stored decision is what was authorized at the end (rule F,
  * releaseAtEnd). For `handle@machine` only that installation's session.
  */
-function requestReceiver(ctx: OpContext, audience: RequestAudience) {
+/** Who reads: the caller, when, and from which installation. */
+type Reader = Pick<OpContext, "actor" | "now" | "connectionId">;
+
+function requestReceiver(ctx: Reader, audience: RequestAudience) {
   return sql`(${audience.targetId} = ${ctx.actor.id} and ${audience.decision} in
       (${sql.join(
         releasedRequestDecisions.map((value) => sql`${value}`),
@@ -119,7 +119,7 @@ export const isRequestReceiver = (ctx: OpContext) =>
  * released receiver (requestReceiver).
  */
 export function requestParticipant(
-  ctx: OpContext,
+  ctx: Reader,
   audience: RequestAudience = requestAudience,
 ) {
   const id = ctx.actor.id;

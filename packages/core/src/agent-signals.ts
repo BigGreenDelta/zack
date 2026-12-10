@@ -225,6 +225,37 @@ export async function wakeTaskSession(
   }
 }
 
+/**
+ * Rule E at continuation: an answer a signal queued for a run is handed out
+ * only while that signal still passes readableSignals for the run's agent.
+ * A person's answer (no signal) always stands.
+ */
+export async function resumeReadable(
+  db: Db,
+  run: typeof agentRun.$inferSelect,
+  now: Date,
+) {
+  if (run.resumeSignalCursor === null) return true;
+  const [signal] = await db
+    .select({
+      requestId: agentSignal.requestId,
+      taskId: agentSignal.taskId,
+      key: agentSignal.key,
+      connectionId: agentSignal.connectionId,
+    })
+    .from(agentSignal)
+    .where(eq(agentSignal.cursor, run.resumeSignalCursor));
+  const agent = await db.query.actor.findFirst({
+    where: eq(actor.id, run.agentId),
+  });
+  return (
+    !!signal &&
+    !!agent &&
+    (await readableSignals({ db, now, actor: agent } as OpContext, [signal]))
+      .length > 0
+  );
+}
+
 /** Agent-caused signals in a row on one task stop here (see agentSignal.hop). */
 export const signalHopCap = 8;
 
@@ -252,9 +283,8 @@ async function keyWaiters(db: Db, row: Record<string, unknown>, at: string) {
   // A personal collection's names are its person's: only their own agents hear.
   const personal = isPersonal(bundle);
   const leases = await db
-    .select({ lease: keyLease, assignee: task.assigneeId })
+    .select()
     .from(keyLease)
-    .leftJoin(task, sql`${task.id}::text = ${keyLease.context}->>'taskId'`)
     .where(
       and(
         isNull(keyLease.revokedAt),
@@ -327,12 +357,12 @@ export async function addressAgentChanges(
     : undefined;
   const by = sender ? `@${sender.handle}` : "Zack";
   const agentSender = sender && sender.kind === "agent";
-  type Signal = typeof agentSignal.$inferInsert & { chain?: string };
+  type Signal = typeof agentSignal.$inferInsert & { chained?: boolean };
   const signals = new Map<string, Signal>();
   /**
    * One signal per receiver per cause: the first fact recorded for a cause
-   * wins. `chain` names the task an agent acted on; agent-caused signals in
-   * a row on it count hops and stop at the cap.
+   * wins. A `chained` signal counts hops on the task it is about (its
+   * taskId, the one id for counting and lookup) and stops at the cap.
    */
   function add(
     agentId: unknown,
@@ -344,9 +374,8 @@ export async function addressAgentChanges(
       batchKey?: string;
       cause?: string;
       outcomeText?: string;
-      machine?: string | null;
       connectionId?: string | null;
-      chain?: string;
+      chained?: boolean;
       /** The stored key this signal names (`collection/NAME`). */
       key?: string;
     } = {},
@@ -366,10 +395,9 @@ export async function addressAgentChanges(
       kind,
       message: wakeText(message),
       outcomeText: options.outcomeText,
-      machine: options.machine ?? null,
       connectionId: options.connectionId ?? null,
       at: entry.at,
-      chain: options.chain,
+      chained: options.chained,
       key: options.key,
     };
     const key = options.batchKey
@@ -385,22 +413,14 @@ export async function addressAgentChanges(
     const before = change.before;
     if (change.entity === "request") {
       const handoff = row.handoff as {
-        machine?: string;
         connectionId?: string;
-        fromMachine?: string;
         fromConnectionId?: string;
         form?: string;
       } | null;
       // Target-side signals go to the addressed installation, asker-side
       // ones back to the one that asked.
-      const toTarget = {
-        machine: handoff?.machine,
-        connectionId: handoff?.connectionId,
-      };
-      const toAsker = {
-        machine: handoff?.fromMachine,
-        connectionId: handoff?.fromConnectionId,
-      };
+      const toTarget = { connectionId: handoff?.connectionId };
+      const toAsker = { connectionId: handoff?.fromConnectionId };
       const question = handoff?.form === "question";
       const withdrawn = row.stoppedAt && !before?.stoppedAt && !row.answeredAt;
       const expired = row.fallbackAt && !before?.fallbackAt && !row.answeredAt;
@@ -557,21 +577,16 @@ export async function addressAgentChanges(
             ),
           )
           .orderBy(asc(task.num));
-        const byAssignee = new Map<string, typeof waiting>();
+        // About the blocked task only: the reader looks there for what is
+        // left, and learns nothing of the blocker itself.
         for (const item of waiting)
-          if (item.assigneeId)
-            byAssignee.set(item.assigneeId, [
-              ...(byAssignee.get(item.assigneeId) ?? []),
-              item,
-            ]);
-        for (const [assigneeId, items] of byAssignee)
           add(
-            assigneeId,
-            items[0].id,
+            item.assigneeId,
+            item.id,
             null,
             "blocker",
-            `Z-${row.num} moved to ${row.status} by ${by}; it blocks your ${items.map((item) => `Z-${item.num}`).join(", ")} · read task.get Z-${items[0].num}`,
-            { cause, chain: change.id },
+            `A task blocking Z-${item.num} was closed · read task.get Z-${item.num}`,
+            { cause: `${cause}:${item.id}`, chained: true },
           );
       }
       const message = `${entry.op} · ${JSON.stringify({ status: row.status, blocker: row.blocker, answer: row.selections ?? row.answer, assigneeId: row.assigneeId })} · read task.get`;
@@ -597,7 +612,7 @@ export async function addressAgentChanges(
         for (const recipient of [row.creatorId, row.askedBy])
           add(recipient, change.id, null, "task", message, {
             cause,
-            chain: change.id,
+            chained: true,
           });
     } else if (change.entity === "key_version") {
       if (before) continue;
@@ -605,16 +620,18 @@ export async function addressAgentChanges(
       if (!waiters) continue;
       const cause = `key:${waiters.ref}`;
       const message = `${waiters.ref} stored (version ${row.version}) by ${by}`;
-      // Each recipient passes the key check (mayLearn) before it hears.
+      // Only the agent that asked for the key hears, and it passes the key
+      // check (mayLearn) first. Nobody else learns of its batch.
       const key = `${waiters.collection}/${row.name}`;
-      for (const { lease, assignee } of waiters.leases) {
-        const text = `${message} · read key.status ${lease.batchId}`;
-        add(lease.requesterId, lease.context.taskId, null, "key", text, {
-          cause,
-          key,
-        });
-        add(assignee, lease.context.taskId, null, "key", text, { cause, key });
-      }
+      for (const lease of waiters.leases)
+        add(
+          lease.requesterId,
+          lease.context.taskId,
+          null,
+          "key",
+          `${message} · read key.status ${lease.batchId}`,
+          { cause, key },
+        );
       for (const item of waiters.handoffs)
         add(
           item.requesterId,
@@ -637,7 +654,6 @@ export async function addressAgentChanges(
         columns: { assigneeId: true, creatorId: true, num: true },
       });
       const cause = `comment:${change.id}`;
-      const chain = row.taskId;
       // Mentions are stored as Inbox rows for the mentioned actor in the
       // same write; the mentioned agent hears it, whoever wrote it.
       for (const mention of entry.changes)
@@ -653,7 +669,7 @@ export async function addressAgentChanges(
             null,
             "mention",
             `${by} mentioned you on Z-${linked?.num}: ${shortText(row.body)} · read comment.list Z-${linked?.num}`,
-            { cause, chain },
+            { cause, chained: true },
           );
       if (entry.op === "task.decline" && sender.kind === "human") {
         const assignment = relevant.find(
@@ -672,17 +688,19 @@ export async function addressAgentChanges(
         null,
         "task",
         `${entry.op} · ${String(row.body).slice(0, 500)} · read comment.list`,
-        { cause, chain },
+        { cause, chained: true },
       );
     }
   }
-  const capped: Signal[] = [];
-  for (const { chain, ...signal } of signals.values()) {
+  const capped: Parameters<typeof recordCappedChain>[2] = [];
+  for (const { chained, ...signal } of signals.values()) {
+    const chain =
+      chained && agentSender && signal.taskId ? signal.taskId : undefined;
     const queued = await queueSignal(db, signal, {
-      chain: chain && agentSender ? { taskId: chain } : undefined,
+      chain: chain ? { taskId: chain } : undefined,
     });
     if (typeof queued === "object") {
-      capped.push({ ...signal, chain, ownerId: queued.capped } as Signal);
+      capped.push({ ...signal, chain, ownerId: queued.capped });
       continue;
     }
     if (

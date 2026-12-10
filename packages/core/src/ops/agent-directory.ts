@@ -10,19 +10,12 @@ import {
   sql,
 } from "drizzle-orm";
 import { readAreas } from "../areas.ts";
-import {
-  actor,
-  apiToken,
-  event,
-  keyBundle,
-  keyVersion,
-  task,
-} from "../db/schema.ts";
+import { actor, apiToken, event, keyVersion, task } from "../db/schema.ts";
 import { agentMachines } from "./agent-machines.ts";
 import type { RunContext } from "./define.ts";
 import { searchLike } from "./fields.ts";
 import { historyAudience } from "./history-audience.ts";
-import { keyRef, visibleBundle } from "./key-bundles.ts";
+import { isCollection, keyCatalog, keyRef } from "./key-bundles.ts";
 import { mayListTokens } from "./people.ts";
 import { requestTaskVisibility } from "./request-access.ts";
 
@@ -169,17 +162,10 @@ export async function whoHas(ctx: RunContext, query: string) {
   const key = /^(?:([\w.-]+)\/)?([A-Z][A-Z0-9_]{1,127})$/.exec(query);
   if (key) {
     const [, collection, name] = key;
-    const bundles = (
-      await ctx.db
-        .select()
-        .from(keyBundle)
-        .where(
-          and(
-            isNull(keyBundle.archivedAt),
-            collection ? eq(keyBundle.name, collection) : undefined,
-          ),
-        )
-    ).filter((bundle) => visibleBundle(ctx, bundle));
+    // key.get's catalogue and its collection matcher (`personal` is yours).
+    const bundles = (await keyCatalog(ctx)).filter(
+      (bundle) => !collection || isCollection(bundle, collection),
+    );
     const ref = (id: string) =>
       keyRef(bundles.find((bundle) => bundle.id === id) as never, name);
     if (bundles.length) {

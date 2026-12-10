@@ -200,7 +200,6 @@ it("applies personal defaults and lets only the original worker resume a waiting
     }),
   ).toMatchObject({
     state: "needs_input",
-    resumeAnswer: "PDF",
     externalRef: "session-1",
     summary: reason,
     endedAt: null,
@@ -223,7 +222,6 @@ it("applies personal defaults and lets only the original worker resume a waiting
   ).toMatchObject({
     state: "needs_input",
     launchedAt: null,
-    resumeAnswer: "PDF",
   });
   await callOp(ctx(agent, 132), "worker.pulse", worker);
   const resumedAgain = await callOp(ctx(agent, 133), "run.continue", lease);

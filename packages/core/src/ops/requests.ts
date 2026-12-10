@@ -5,6 +5,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNotNull,
@@ -57,11 +58,7 @@ import {
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
 import { fieldLimits } from "../text-limits.ts";
-import {
-  currentMachine,
-  resolveInstallation,
-  splitAddress,
-} from "./agent-machines.ts";
+import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { defineOp, idempotencyKey } from "./define.ts";
@@ -92,12 +89,7 @@ import {
   keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
-import {
-  activeActor,
-  recentlyConnected,
-  routable,
-  storedKeyRef,
-} from "./recipients.ts";
+import { activeActor, routable, storedKeyRef } from "./recipients.ts";
 import { samePerson } from "./records.ts";
 import {
   assertRequestTaskAvailable,
@@ -746,6 +738,7 @@ const reportPrompt = defineOp({
 
 const requestCursor = alias(request, "request_cursor");
 
+const claimer = alias(actor, "claimer");
 function claimableNeeds(ctx: OpContext) {
   const agent = ctx.actor;
   const tags = agent.capabilityProfile?.tags ?? [];
@@ -770,7 +763,19 @@ function claimableNeeds(ctx: OpContext) {
     isNull(request.routedAt),
     unanswered,
     gt(request.deadline, ctx.now.toISOString()),
-    recentlyConnected(ctx, sql`${agent.id}::uuid`),
+    // The one routing check for the taker, and an asker still active.
+    exists(
+      ctx.db
+        .select({ id: claimer.id })
+        .from(claimer)
+        .where(and(eq(claimer.id, agent.id), routable(ctx, claimer))),
+    ),
+    exists(
+      ctx.db
+        .select({ id: claimer.id })
+        .from(claimer)
+        .where(and(eq(claimer.id, request.requesterId), activeActor(claimer))),
+    ),
     requestTaskAvailable(request.taskId),
     or(
       inArray(sql`${request.handoff}->>'capability'`, tags),
@@ -794,14 +799,21 @@ const needOf = (row: Request) => ({
  */
 async function releasedToMe(ctx: RunContext, row: Request) {
   if (ctx.actor.kind !== "agent" || !row.handoff) return false;
-  // Both as stored now, as routing reads them: a profile may have changed.
+  // As stored now, as routing reads them: a profile may have changed, and
+  // a disabled asker's need reaches nobody.
   const people = await ctx.db
     .select()
     .from(actor)
-    .where(and(inArray(actor.id, [row.ownerId, ctx.actor.id]), activeActor()));
+    .where(
+      and(
+        inArray(actor.id, [row.ownerId, ctx.actor.id, row.requesterId]),
+        activeActor(),
+      ),
+    );
   const owner = people.find((item) => item.id === row.ownerId);
   const self = people.find((item) => item.id === ctx.actor.id);
-  if (!owner || !self) return false;
+  if (!owner || !self || !people.some((item) => item.id === row.requesterId))
+    return false;
   const { tag, sharedText, question } = needOf(row);
   return handoffRoute(ctx, owner, self, tag, sharedText, question).then(
     (route) => !!route.decision,
@@ -1151,7 +1163,6 @@ async function replyInThread(
       ? [
           {
             id: released ? row.targetId : null,
-            machine: handoff.machine,
             connectionId: handoff.connectionId,
           },
         ]
@@ -1160,7 +1171,6 @@ async function replyInThread(
       ? [
           {
             id: row.requesterId,
-            machine: handoff.fromMachine,
             connectionId: handoff.fromConnectionId,
           },
         ]
@@ -1177,7 +1187,6 @@ async function replyInThread(
           actorId: ctx.actor.id,
           kind: "request_follow_up",
           message: `@${ctx.actor.handle} replied on request ${row.id}: ${text}`,
-          machine: recipient.machine ?? null,
           connectionId: recipient.connectionId ?? null,
           at: ctx.now.toISOString(),
         },
@@ -1454,6 +1463,7 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
   });
   if (owner && (await canSeeRequestTask({ ...ctx, actor: owner }, row.taskId)))
     await notifyOwner(ctx, updated, true);
+  else await clearInbox(ctx, row.id);
   return updated;
 }
 
@@ -1461,10 +1471,12 @@ async function escalateHandoff(ctx: RunContext, row: Request, expired = false) {
 const isQuestion = (row: Request) => row.handoff?.form === "question";
 
 async function persistFallback(ctx: RunContext, row: Request) {
+  // A routed target that did not deliver goes to the owner; an unrouted
+  // need only when nobody was named (capability only), as in the sweep.
   if (
     row.handoff &&
     !isQuestion(row) &&
-    (row.targetId || !row.handoff.ownerNotifiedAt)
+    (row.targetId || (!row.handoff.ownerNotifiedAt && !row.handoff.target))
   )
     row = await escalateHandoff(ctx, row, true);
   const settled = await ctx.audit.update("request", row, {
@@ -1549,6 +1561,8 @@ export async function recordRequestFollowUp(
     kind: "request_follow_up",
     actorId: ctx.actor.id,
     message: text,
+    // Back to the session that asked, like every follow-up.
+    connectionId: row.handoff?.fromConnectionId ?? null,
     at: ctx.now.toISOString(),
   });
   const run =
@@ -1809,7 +1823,8 @@ export async function sweepRequests(ctx: RunContext) {
         isNull(request.targetId),
         unanswered,
         isNull(request.fallbackAt),
-        sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null`,
+        // Capability only: a named target, online or not, is no card.
+        sql`${request.handoff}->>'ownerNotifiedAt' is null and ${request.handoff}->>'capability' is not null and ${request.handoff}->>'target' is null`,
         // A question nobody takes waits for its deadline, without a card.
         sql`${request.handoff}->>'form' <> 'question'`,
         sql`${ctx.now.toISOString()}::timestamptz >= least(${request.createdAt} + interval '10 minutes', ${request.createdAt} + (${request.deadline} - ${request.createdAt}) / 2)`,
@@ -1949,6 +1964,8 @@ export async function rerouteUnavailableHandoffs(
       (await canSeeRequestTask({ ...ctx, actor: recipient }, row.taskId))
     )
       await notifyOwner(ctx, rerouted, true);
+    // Nobody new decides: the former reviewer's card goes with the route.
+    else await clearInbox(ctx, row.id);
   }
 }
 
@@ -2093,7 +2110,6 @@ const handoff = defineOp({
     if (input.key && input.form !== "credential")
       validation("key names the key a credential need is for.");
     const address = input.target ? splitAddress(input.target) : null;
-    const here = await currentMachine(ctx);
     // `handle@machine` names one installation, resolved and stored now.
     const installation = address?.machine
       ? await resolveInstallation(
@@ -2180,7 +2196,6 @@ const handoff = defineOp({
         key: input.key,
         machine: installation?.machine,
         connectionId: installation?.connectionId,
-        fromMachine: here ?? undefined,
         // Replies and the outcome go back to the session that asked.
         fromConnectionId: ctx.connectionId,
       },
@@ -2309,7 +2324,8 @@ const claim = defineOp({
       .select({ handle: actor.handle })
       .from(actor)
       .where(eq(actor.id, row.requesterId));
-    return route.decision
+    // Read back like every other read: the receiver check, not the route.
+    return (await handoffRole(ctx, claimed)) === "receiver"
       ? { ...presentation(claimed, ctx.now), from: requester?.handle }
       : pendingNeed(claimed, requester?.handle, false);
   },
@@ -3045,7 +3061,6 @@ export async function assignedHandoffs(ctx: OpContext) {
     .where(
       and(
         eq(request.targetId, ctx.actor.id),
-        recentlyConnected(ctx, request.targetId),
         requestTaskVisibility(ctx, request.taskId),
         requestTaskAvailable(request.taskId),
         isRequestReceiver(ctx),

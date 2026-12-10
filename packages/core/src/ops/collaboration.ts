@@ -41,6 +41,7 @@ import {
   portfolioChangePreview,
 } from "./portfolio-fields.ts";
 import { inboxRoleSql } from "./records.ts";
+import { requestParticipant } from "./request-access.ts";
 
 import {
   getRoutine,
@@ -424,6 +425,12 @@ export async function listInbox(
           : sql`${s.inboxItem.action} is distinct from ${areaReviewAction}`,
         visibleInboxItems(true),
         visibleInboxAreas(await readAreas(ctx.db)),
+        // A request card only while its viewer takes part in the request
+        // (the audience request.list uses): a former reviewer sees nothing.
+        or(
+          isNull(s.inboxItem.requestId),
+          sql`exists (select 1 from ${s.request} where ${s.request.id} = ${s.inboxItem.requestId} and ${requestParticipant(ctx)})`,
+        ),
         // A card about a meeting this person may no longer see is gone.
         or(
           isNull(s.meeting.id),
