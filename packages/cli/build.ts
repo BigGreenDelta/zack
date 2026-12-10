@@ -54,9 +54,14 @@ const packageNotices = {
 
 const noticesPlaceholder = "__ZACK_EMBEDDED_NOTICES__";
 
-/** The whole Apache-2.0 licence: its terms, every section in order, and their end. */
+/**
+ * The whole Apache-2.0 licence: its terms, every section in order, their end,
+ * and the length of the text between (about 9,000 characters in the copies
+ * packages ship, which differ in a few characters; headings alone are not it).
+ */
 function fullApache(text: string) {
   const flat = text.replace(/\s+/g, " ");
+  const start = flat.indexOf("TERMS AND CONDITIONS FOR USE");
   let at = 0;
   for (const part of [
     "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
@@ -74,7 +79,7 @@ function fullApache(text: string) {
     at = flat.indexOf(part, at);
     if (at < 0) return false;
   }
-  return true;
+  return at - start > 8500;
 }
 
 /** Zack's licence, the notices of the packages the bundle contains, and the skills' notices. */
