@@ -10,7 +10,14 @@ import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { shellQueries } from "../shell/data";
 import type { Project, Side, Status, TaskCard, Tier } from "../tasks/model";
-import { toast } from "../ui/Toast";
+import { toast, undoVisibleToast } from "../ui/Toast";
+
+import {
+  canLiftProject,
+  type Placement,
+  planPlacement,
+  savePlacement,
+} from "./placement";
 
 /** Every open task (drafts included); used by the graph. */
 export const openTasksQuery = opQuery("task.list", { limit: 500 });
@@ -89,7 +96,7 @@ export function useProjectActions() {
      * restore and their undo: a child's tasks leave or rejoin its parent).
      */
     const settle = (tasks = false) => {
-      void client.invalidateQueries({ queryKey: projectsKey });
+      const list = client.invalidateQueries({ queryKey: projectsKey });
       if (tasks) {
         void client.invalidateQueries({ queryKey: opKey("task.list") });
         void client.invalidateQueries({ queryKey: opKey("task.get") });
@@ -98,6 +105,7 @@ export function useProjectActions() {
         queryKey: archivedProjectsQuery.queryKey,
       });
       void client.invalidateQueries({ queryKey: opKey("history.list") });
+      return list;
     };
     /** Applies `change` to the cached list, runs `write`, rolls back on error. */
     async function optimistic<T>(
@@ -122,6 +130,41 @@ export function useProjectActions() {
         list.map((p) => (p.slug === slug ? { ...p, ...values } : p));
 
     return {
+      move: (slug: string, targetSlug: string | null, place: Placement) => {
+        const list = snapshot();
+        const picked = list.find((p) => p.slug === slug);
+        if (!picked || !canLiftProject(picked.id)) return;
+        const target = list.find((p) => p.slug === targetSlug);
+        if (targetSlug !== null && !target) return;
+        const plan = planPlacement(list, picked, target ?? null, place);
+        if (plan.refused) {
+          toast.error(t(plan.refused));
+          return;
+        }
+        return savePlacement(async () => {
+          const { events } = await optimistic(
+            () => plan.ordered,
+            () => opWithEvents("project.update", plan.input),
+            !!target && picked.tier !== target.tier,
+          );
+          if (!events.length) return;
+          offerUndo(
+            t("webProjects.moved", { name: picked.name }),
+            // Its own turn after a move in flight; the list is the server's
+            // again before the next move may plan from it.
+            () =>
+              savePlacement(async () => {
+                try {
+                  await revertEvents(events);
+                } finally {
+                  await settle(true);
+                }
+                return undefined;
+              }, true),
+          );
+          return undoVisibleToast;
+        }).catch((error) => toast.error(errorText(error, language)));
+      },
       create: (values: { name: string; tier: Tier; parent?: Project }) => {
         const all = [
           ...snapshot(),
