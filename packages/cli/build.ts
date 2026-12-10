@@ -39,6 +39,15 @@ const credits = await readFile(
 const notice = credits.slice(credits.indexOf("## MIT License"));
 if (!notice.startsWith("## MIT License") || notice.includes("*/"))
   throw new Error("docs/agents/CREDITS.md lacks a usable MIT notice block.");
+// The package tarball carries Zack's licence and the notices of the
+// JavaScript packages bundled into zack.mjs.
+const packageNotices = {
+  LICENSE: new URL("../../LICENSE", import.meta.url),
+  "THIRD_PARTY_NOTICES.txt": new URL(
+    "../../apps/web/public/third-party-notices.txt",
+    import.meta.url,
+  ),
+};
 
 const stage = await mkdtemp(join(tmpdir(), "zack-package-"));
 try {
@@ -47,7 +56,7 @@ try {
     target: "node",
     outdir: stage,
     naming: "zack.mjs",
-    banner: `/*! Third-party notices for Zack's bundled agent skills\n${notice}*/`,
+    banner: `/*! Zack is MIT-licensed. The notices for the bundled JavaScript packages are in THIRD_PARTY_NOTICES.txt in the npm package and at /third-party-notices.txt on every Zack server.\n\nThird-party notices for Zack's bundled agent skills\n${notice}*/`,
     plugins: [
       {
         name: "embed-zack-catalog",
@@ -78,6 +87,8 @@ export const embeddedVersion = ${JSON.stringify(version)};`,
   const executable = join(stage, "zack.mjs");
   const bytes = await readFile(executable);
   await chmod(executable, 0o755);
+  for (const [name, source] of Object.entries(packageNotices))
+    await writeFile(join(stage, name), await readFile(source));
   await writeFile(
     join(stage, "package.json"),
     JSON.stringify({
@@ -85,7 +96,7 @@ export const embeddedVersion = ${JSON.stringify(version)};`,
       version,
       engines: pkg.engines,
       bin: { zack: "./zack.mjs" },
-      files: ["zack.mjs"],
+      files: ["zack.mjs", ...Object.keys(packageNotices)],
     }),
   );
   const [pack] = JSON.parse(
