@@ -5,6 +5,7 @@ use super::*;
 use rune::TextStyle;
 use crate::{
     api::{InboxItem, InboxKind, Snapshot, Status},
+    i18n::messages as m,
     requests::{self, Field, Form, Sender},
 };
 
@@ -79,7 +80,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
 }
 
 fn who(item: &InboxItem, data: Option<&Snapshot>) -> String {
-    data.map_or_else(|| "Jemand".into(), |d| requests::sender(item, d).name().to_string())
+    data.map_or_else(|| m::desktop_wiki_someone().into(), |d| requests::sender(item, d).name().to_string())
 }
 
 /// Line one of three: why you see this card (the web's card files say the same).
@@ -91,29 +92,29 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
         return Some(requests::why(request));
     }
     if let Some(card) = &item.meeting {
-        return card.data.as_ref().map(|m| format!("Meeting vom {}", super::meetings::weekday_day(&m.started_at)));
+        return card.data.as_ref().map(|meeting| m::web_inbox_meeting_from(super::meetings::weekday_day(&meeting.started_at)));
     }
     let who = who(item, data);
     let noted = item.is_record();
     Some(match item.kind {
-        InboxKind::Draft if noted => format!("{who} hat das für die eigene Arbeit notiert. Nichts wartet auf dich."),
-        InboxKind::Draft => format!("{who} schlägt dir diese Aufgabe vor."),
-        InboxKind::Assigned if item.comment_id.is_some() => format!("{who} hat dir die Aufgabe zurückgegeben."),
-        InboxKind::Assigned if noted => format!("{who} hat das für dich angelegt. Nichts wartet auf dich."),
-        InboxKind::Assigned => format!("{who} hat dir diese Aufgabe gegeben."),
-        InboxKind::Answer => format!("{who} wartet auf deine Antwort."),
-        InboxKind::Approval => format!("{who} meldet das als fertig."),
-        InboxKind::Expiry => "Liegt im Backlog und läuft ab, wenn du nichts tust.".into(),
-        InboxKind::Suggestion => format!("{who} schlägt eine Änderung vor."),
-        InboxKind::Mention => format!("{who} hat dich erwähnt. Nichts wartet auf dich."),
-        InboxKind::Request => "Ein Agent hat dich etwas gefragt.".into(),
-        InboxKind::ExperimentDue => "Das Experiment ist fällig.".into(),
-        InboxKind::IdeaRevisit => "Du wolltest diese Idee wieder ansehen.".into(),
-        InboxKind::IdeaDraft => format!("{who} schlägt eine neue Idee vor."),
-        InboxKind::IdeaSuggestion => format!("{who} schlägt eine Änderung an der Idee vor."),
+        InboxKind::Draft if noted => m::web_inbox_why_note(&who),
+        InboxKind::Draft => m::web_inbox_why_draft(&who),
+        InboxKind::Assigned if item.comment_id.is_some() => m::web_inbox_why_returned(&who),
+        InboxKind::Assigned if noted => m::web_inbox_why_placed(&who),
+        InboxKind::Assigned => m::web_inbox_why_assigned(&who),
+        InboxKind::Answer => m::web_inbox_why_answer(&who),
+        InboxKind::Approval => m::web_inbox_why_approval(&who),
+        InboxKind::Expiry => m::web_inbox_why_expiry().into(),
+        InboxKind::Suggestion => m::web_inbox_why_suggestion(&who),
+        InboxKind::Mention => m::web_inbox_why_mention(&who),
+        InboxKind::Request => m::desktop_inbox_why_request().into(),
+        InboxKind::ExperimentDue => m::web_inbox_why_experiment().into(),
+        InboxKind::IdeaRevisit => m::web_inbox_why_idea_revisit().into(),
+        InboxKind::IdeaDraft => m::web_inbox_why_idea_draft(&who),
+        InboxKind::IdeaSuggestion => m::web_inbox_why_idea_suggestion(&who),
         InboxKind::MemoryDigest => {
-            let day = item.digest.as_ref().and_then(|d| d.day.as_deref()).map_or("Heute".to_string(), berlin_day);
-            format!("Gedächtnis · {day}")
+            let day = item.digest.as_ref().and_then(|d| d.day.as_deref()).map_or(m::dates_today().to_string(), berlin_day);
+            m::web_inbox_memory_day(day)
         }
         // Time items have their own card and Notiert rows (`views::time::inbox_time`); the
         // rest says everything in its title.
@@ -121,12 +122,10 @@ pub fn why_line(item: &InboxItem, data: Option<&Snapshot>) -> Option<String> {
     })
 }
 
-/// "2026-12-08" as "08.12.2026".
+/// "2026-12-08" as "08.12.2026" (or "8 Dec 2026").
 fn berlin_day(day: &str) -> String {
-    match day.split('-').collect::<Vec<_>>().as_slice() {
-        [y, m, d] => format!("{d}.{m}.{y}"),
-        _ => day.to_string(),
-    }
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_or_else(|_| day.to_string(), |date| date.format(m::desktop_dates_numeric_date()).to_string())
 }
 
 /// Line two of three: what is needed from you.
@@ -140,7 +139,7 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
         let mut lines = requests::key_release_lines(card, super::keys::until);
         if !requests::key_extension(card) {
             lines.push(if ticked.is_empty() {
-                "Kein Schlüssel ausgewählt. Wähle mindestens einen oder lehne ab.".into()
+                m::web_inbox_no_key_chosen().into()
             } else {
                 requests::key_timing(card, &ticked)
             });
@@ -153,13 +152,13 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     if let Some(card) = &item.meeting {
         let external = card.data.as_ref().is_some_and(|m| m.external);
         return match card.asking() {
-            true if external => Some("Externe waren dabei. Auswerten?".into()),
-            true => Some("Als privat markiert. Auswerten?".into()),
+            true if external => Some(m::web_inbox_meeting_ask_external().into()),
+            true => Some(m::web_inbox_meeting_ask_private().into()),
             // Opened, the details are on screen: only what accepting means stays.
             false if card.open() > 0 && state.inbox_ui.open.as_deref() == Some(item.id.as_str()) => {
-                Some("Was du annimmst, sieht das Team.".into())
+                Some(m::desktop_inbox_meeting_ask_open().into())
             }
-            false if card.open() > 0 => Some("Was du annimmst, sieht das Team. In den Details (D) durchsehen und annehmen.".into()),
+            false if card.open() > 0 => Some(m::web_inbox_meeting_ask().into()),
             false => None,
         };
     }
@@ -167,30 +166,29 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
     let question = item.task.as_ref().is_some_and(|t| t.answer.is_none() && t.options.as_ref().is_some_and(|o| !o.is_empty()));
     Some(
         match item.kind {
-            InboxKind::Answer | InboxKind::Assigned if question => "Welche Option?".to_string(),
-            InboxKind::Draft if noted => "Festschreiben oder verwerfen".into(),
-            InboxKind::Draft => "Auf deinen Plan setzen?".into(),
-            InboxKind::Assigned if noted => "Auf deiner Liste".into(),
-            InboxKind::Assigned | InboxKind::Answer => "Übernimmst du das?".into(),
-            InboxKind::Approval => "Als fertig gemeldet. Freigeben?".into(),
+            InboxKind::Answer | InboxKind::Assigned if question => m::web_inbox_ask_question().to_string(),
+            InboxKind::Draft if noted => m::web_inbox_ask_note().into(),
+            InboxKind::Draft => m::web_inbox_ask_draft().into(),
+            InboxKind::Assigned if noted => m::web_inbox_ask_placed().into(),
+            InboxKind::Assigned | InboxKind::Answer => m::web_inbox_ask_assigned().into(),
+            InboxKind::Approval => m::web_inbox_ask_approval().into(),
             InboxKind::Expiry => {
                 let left = item.task.as_ref().and_then(|t| t.expires_at).map(|at| (at - chrono::Utc::now()).num_days().max(0));
                 match left {
-                    None => "Noch relevant?".into(),
-                    Some(0) => "Abgelaufen. Noch relevant?".into(),
-                    Some(1) => "Läuft in 1 Tag ab. Noch relevant?".into(),
-                    Some(n) => format!("Läuft in {n} Tagen ab. Noch relevant?"),
+                    None => m::web_inbox_still_relevant().into(),
+                    Some(0) => m::web_inbox_expired().into(),
+                    Some(n) => m::web_inbox_expires_in(n),
                 }
             }
-            InboxKind::Suggestion => "Änderung übernehmen?".into(),
-            InboxKind::Mention => "Hat dich erwähnt.".into(),
-            InboxKind::Request => "Die Anfrage wird geladen. Antworten geht, sobald sie da ist.".into(),
-            InboxKind::ExperimentDue => "Experiment auswerten".into(),
-            InboxKind::IdeaRevisit => "Wieder ansehen?".into(),
-            InboxKind::IdeaDraft => "Idee auf die Wand übernehmen?".into(),
-            InboxKind::IdeaSuggestion => "Änderung an der Idee übernehmen?".into(),
+            InboxKind::Suggestion => m::web_inbox_ask_suggestion().into(),
+            InboxKind::Mention => m::web_inbox_ask_mention().into(),
+            InboxKind::Request => m::desktop_inbox_request_loading().into(),
+            InboxKind::ExperimentDue => m::web_inbox_ask_experiment().into(),
+            InboxKind::IdeaRevisit => m::web_inbox_ask_idea_revisit().into(),
+            InboxKind::IdeaDraft => m::web_inbox_ask_idea_draft().into(),
+            InboxKind::IdeaSuggestion => m::web_inbox_ask_idea_suggestion().into(),
             InboxKind::MemoryDigest if item.digest.as_ref().is_some_and(|d| d.open() > 0) => {
-                "Übernehmen, freigeben oder bestätigen, direkt in der Karte.".into()
+                m::web_inbox_memory_ask().into()
             }
             _ => return None,
         },
@@ -213,15 +211,15 @@ fn idea_body(item: &InboxItem, idea: &crate::api::ideas::InboxIdea) -> Option<St
             vec![
                 idea.experiment_title.clone(),
                 idea.experiment_hypothesis.clone(),
-                idea.experiment_threshold.as_ref().map(|t| format!("Schwelle: {t}")),
+                idea.experiment_threshold.as_ref().map(m::web_inbox_threshold),
             ],
             "\n",
         ),
         InboxKind::IdeaRevisit => join(
-            vec![idea.revisit_trigger.as_ref().map(|t| format!("Auslöser: {t}")), idea.body.clone()],
+            vec![idea.revisit_trigger.as_ref().map(m::web_inbox_trigger), idea.body.clone()],
             "\n",
         ),
-        InboxKind::IdeaDraft => join(vec![idea.body.clone(), idea.quote.as_ref().map(|q| format!("„{q}“"))], "\n\n"),
+        InboxKind::IdeaDraft => join(vec![idea.body.clone(), idea.quote.as_ref().map(m::web_inbox_quoted)], "\n\n"),
         _ => idea.body.clone(),
     }
 }
@@ -237,11 +235,11 @@ pub fn title(item: &InboxItem) -> String {
     if let Some(request) = &item.request {
         let q = &request.question;
         if let Some(withdrawal) = &q.withdrawal {
-            return format!("Zurückgezogen · {} · @{}: {}", q.question, withdrawal.by, withdrawal.reason);
+            return m::web_inbox_withdrawn_title(&withdrawal.by, &q.question, &withdrawal.reason);
         }
         if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
             let why = request.answer.as_deref().unwrap_or(&q.blocker);
-            return format!("Zurückgegeben · {} · {why}", q.question);
+            return m::web_inbox_handed_back_title(&q.question, why);
         }
         if let Some((_, card)) = request.key_review() {
             return requests::key_sentence(card, &request.owner_id);
@@ -259,9 +257,8 @@ pub fn title(item: &InboxItem) -> String {
         let name = card.name(item.title.as_deref());
         return match card.open() {
             _ if card.asking() => name.to_string(),
-            0 => format!("„{name}“: nichts mehr offen"),
-            1 => format!("1 Vorschlag aus „{name}“"),
-            n => format!("{n} Vorschläge aus „{name}“"),
+            0 => m::web_inbox_meeting_settled(name),
+            n => m::web_inbox_meeting_title(n as i64, name),
         };
     }
     match item.kind {
@@ -271,17 +268,15 @@ pub fn title(item: &InboxItem) -> String {
                 d.lines.iter().filter(|l| !l.resolved && l.kind != "more").count()
             });
             match (open, hints) {
-                (0, 0) => "Wiki: alles erledigt".into(),
-                (0, 1) => "Wiki: 1 Hinweis".into(),
-                (0, n) => format!("Wiki: {n} Hinweise"),
-                (1, _) => "1 Punkt im Wiki".into(),
-                (n, _) => format!("{n} Punkte im Wiki"),
+                (0, 0) => m::web_inbox_memory_settled().into(),
+                (0, n) => m::web_inbox_memory_notes(n as i64),
+                (n, _) => m::web_inbox_memory_title(n as i64),
             }
         }
-        InboxKind::KeyEnded => item.title.clone().unwrap_or_else(|| "Ein Schlüsselzugriff ist beendet".into()),
-        InboxKind::DocChange => item.title.clone().unwrap_or_else(|| "Ein Agent hat eine Seite geändert".into()),
-        InboxKind::AgentConnected | InboxKind::Notice => item.title.clone().unwrap_or_else(|| "Hinweis".into()),
-        InboxKind::Request => item.title.clone().unwrap_or_else(|| "Anfrage".into()),
+        InboxKind::KeyEnded => item.title.clone().unwrap_or_else(|| m::web_inbox_key_ended_fallback_title().into()),
+        InboxKind::DocChange => item.title.clone().unwrap_or_else(|| m::web_inbox_doc_fallback_title().into()),
+        InboxKind::AgentConnected | InboxKind::Notice => item.title.clone().unwrap_or_else(|| m::web_inbox_notice_eyebrow().into()),
+        InboxKind::Request => item.title.clone().unwrap_or_else(|| m::inbox_link_eyebrow().into()),
         _ => item
             .task
             .as_ref()
@@ -291,7 +286,7 @@ pub fn title(item: &InboxItem) -> String {
     }
 }
 
-/// One answer row on a card: its number key, the answer, "Empfohlen" and → on the recommended
+/// One answer row on a card: its number key, the answer, "Recommended" and → on the recommended
 /// one. A click answers; a step (the first of several clarifications) only moves on.
 fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::Choice, interactive: bool) -> El {
     let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
@@ -309,7 +304,7 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
         .child(keycap(&(index + 1).to_string()))
         .child(label(&choice.label, LEDE, if choice.danger { hex("#ffb59e") } else { text_1() }).grow(1.0).min_w(0.0).wrap());
     if armed {
-        row = row.child(label("Nochmal zum Bestätigen", META_STRONG, strom()));
+        row = row.child(label(m::inbox_waiting_confirm_again(), META_STRONG, strom()));
     } else if let Some(hint) = choice.hint {
         row = row.child(super::lists::capsule(hint, strom()));
     }
@@ -337,11 +332,11 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
     let open = state.inbox_ui.field.as_ref().is_some_and(|(id, f)| *id == item.id && *f == field);
     if !open || !interactive {
         let caption = match field {
-            Field::Reply => "Etwas anderes …",
-            Field::Change => "Ändern …",
-            Field::Credential => "Zugangsdaten übergeben …",
-            Field::Decline => "Mit Nachricht ablehnen …",
-            Field::Return => "Zurückgeben …",
+            Field::Reply => m::web_inbox_something_else(),
+            Field::Change => m::desktop_inbox_change_more(),
+            Field::Credential => m::desktop_inbox_credential_more(),
+            Field::Decline => m::desktop_inbox_decline_more(),
+            Field::Return => m::desktop_inbox_hand_back_more(),
             Field::Cannot => crate::i18n::messages::inbox_takeover_cannot(),
         };
         let mut quiet = row()
@@ -405,9 +400,9 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
     );
     let slot = item.request.as_ref().and_then(|r| r.credential_delivery()).flatten();
     let note = match (field, slot) {
-        (Field::Credential, Some(slot)) => format!("Geht nur an „{slot}“, Zack behält nichts davon. Enter sendet · Esc verwirft."),
-        (Field::Credential, None) => "Wird nicht gespeichert, nur übergeben. Enter sendet · Esc verwirft.".into(),
-        _ => "Enter sendet · Esc schließt".into(),
+        (Field::Credential, Some(slot)) => m::desktop_inbox_credential_slot_note(slot),
+        (Field::Credential, None) => m::desktop_inbox_credential_note().into(),
+        _ => m::desktop_inbox_field_note().into(),
     };
     column = column.child(label(note, META, text_3()));
     column
@@ -441,14 +436,14 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 let facts = requests::facts(request);
                 if request.complete_payload().is_none() {
                     content = content.child(
-                        label("Die Anfrage ist unvollständig und kann nicht freigegeben werden. Bitte lass sie erneut anfragen.", LEDE, text_2())
+                        label(m::desktop_inbox_approval_incomplete(), LEDE, text_2())
                             .key("approval-incomplete")
                             .wrap(),
                     );
                 } else {
                     let mut list = col().key("approval-facts").w_full().gap(6.0).px(14.0).py(10.0).radius(14.0)
                         .fill(shade(0.25)).border(1.0, line())
-                        .child(label("Genau das wird freigegeben", META_STRONG, text_2()));
+                        .child(label(m::web_inbox_facts_title(), META_STRONG, text_2()));
                     for (name, value) in facts {
                         // Never cut: two bound parameters must never read the same.
                         list = list.child(
@@ -473,7 +468,7 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 let all = request.clarify.as_deref().unwrap_or_default();
                 let step = state.inbox_ui.picked(item).len().min(all.len().saturating_sub(1));
                 if all.len() > 1 {
-                    content = content.child(label(format!("Frage {} von {}", step + 1, all.len()), META_STRONG, text_2()));
+                    content = content.child(label(m::web_inbox_question_step(step + 1, all.len()), META_STRONG, text_2()));
                 }
                 if let Some(current) = all.get(step) {
                     content = content.child(label(&current.question, TITLE, text_1()).wrap());
@@ -483,18 +478,18 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 // What blocks and why it was asked are in the opened card; the face keeps
                 // the answers in view.
                 if let Some(handoff) = &request.handoff {
-                    content = content.child(label(format!("Fertig, wenn · {}", handoff.evidence_needed), BODY, text_2()).wrap());
+                    content = content.child(label(m::web_inbox_done_when(&handoff.evidence_needed), BODY, text_2()).wrap());
                 }
                 // Where a credential goes, said before it is typed.
                 if let Some(slot) = request.credential_delivery() {
                     let to = slot.map_or_else(
-                        || format!("verschlüsselt an {}, eine Stunde lang abrufbar", request.who()),
-                        |slot| format!("nur in „{slot}“"),
+                        || m::desktop_inbox_credentials_go_private(request.who()),
+                        m::desktop_inbox_credentials_go_slot,
                     );
                     content = content.child(
                         row().key("credential-destination").gap(8.0).center_y()
                             .child(icon(&icons::EXTERNAL, 14.0, text_2()))
-                            .child(label(format!("Zugangsdaten gehen {to}"), BODY, text_1()).wrap()),
+                            .child(label(to, BODY, text_1()).wrap()),
                     );
                 }
             }
@@ -554,7 +549,7 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
         return content;
     };
     if item.kind == InboxKind::Draft && task.source_id.is_some() {
-        content = content.child(label("aus einem Transkript", META, text_2()));
+        content = content.child(label(m::desktop_inbox_from_transcript(), META, text_2()));
     }
     if let Some(stand) = &item.stand {
         content = content.child(stand_lines(stand));
@@ -590,7 +585,7 @@ pub fn body(state: &State, item: &InboxItem, interactive: bool, open: bool, room
 /// The task's Stand on an assignment card: what comes next, what is open.
 fn stand_lines(stand: &crate::api::Stand) -> El {
     let mut lines = col().key("card-stand").w_full().gap(3.0).px(12.0).py(8.0).radius(12.0).fill(shade(0.2)).border(1.0, line());
-    for (name, value) in [("Weiter", &stand.next), ("Offen", &stand.open)] {
+    for (name, value) in [(m::web_inbox_next(), &stand.next), (m::desktop_inbox_stand_open(), &stand.open)] {
         if let Some(value) = Some(value.as_str()).filter(|v| !v.trim().is_empty()) {
             lines = lines.child(
                 row().w_full().gap(8.0)
@@ -640,24 +635,24 @@ fn burst_body(state: &State, item: &InboxItem, interactive: bool, open: bool) ->
         for line in crate::card::burst_preview(item) {
             body = body.child(label(line, BODY, text_2()).w_full().truncate());
         }
-        return body.child(label("↵ zum Durchsehen und Auswählen", META, text_3()).pt(4.0));
+        return body.child(label(m::desktop_inbox_burst_open_hint(), META, text_3()).pt(4.0));
     }
     let ticked = state.burst_ticked(item);
     let all = !ticked.is_empty() && ticked.len() == item.rows.len();
     let card = item.id.clone();
     let mut head = row().w_full().gap(8.0).center_y().pb(4.0)
-        .child(label(format!("{} von {} ausgewählt", ticked.len(), item.rows.len()), META_STRONG, text_2()).grow(1.0));
+        .child(label(m::desktop_inbox_burst_selected(ticked.len(), item.rows.len()), META_STRONG, text_2()).grow(1.0));
     if interactive {
         head = head.child(super::ghost(
             "burst-tick-all",
-            if all { "Keine" } else { "Alle auswählen" },
+            if all { m::web_inbox_select_none() } else { m::web_inbox_select_all() },
             None,
             move |s, _| s.tick_all(&card, !all),
         ));
     }
     body = body.child(head);
     for draft in &item.rows {
-        let title = draft.task.as_ref().map_or("Entwurf", |t| t.title.as_str()).to_string();
+        let title = draft.task.as_ref().map_or(m::web_inbox_eyebrow_draft(), |t| t.title.as_str()).to_string();
         let checked = ticked.contains(&draft.id);
         let (card, row_id) = (item.id.clone(), draft.id.clone());
         let mut line = row().key(format!("burst-row-{}", draft.id)).w_full().gap(6.0).center_y()
@@ -665,7 +660,7 @@ fn burst_body(state: &State, item: &InboxItem, interactive: bool, open: bool) ->
                 s.tick_draft(&card, &row_id)
             }).grow(1.0).min_w(0.0));
         if let Some(num) = draft.task.as_ref().map(|t| t.num) {
-            line = line.child(super::ghost(&format!("burst-open-{}", draft.id), &format!("Öffnen · Z-{num}"), None, move |s, tx| {
+            line = line.child(super::ghost(&format!("burst-open-{}", draft.id), &m::desktop_inbox_open_task_ref(num), None, move |s, tx| {
                 s.open_task(num, tx)
             }));
         }
@@ -686,8 +681,8 @@ pub fn key_body(state: &State, item: &InboxItem, interactive: bool) -> Option<El
     let mut list = col().key("key-review").w_full().gap(2.0).px(8.0).py(6.0).radius(12.0).fill(shade(0.2)).border(1.0, line());
     for group in requests::key_groups(card, &review.keys) {
         let when = group.part.filter(|_| !extension).map(|part| match &part.next {
-            None => ("gilt sofort".to_string(), strom()),
-            Some(next) => (format!("gilt, wenn auch {} zustimmt", next.name), text_2()),
+            None => (m::desktop_inbox_applies_now().to_string(), strom()),
+            Some(next) => (m::desktop_inbox_applies_when(&next.name), text_2()),
         });
         let mut heading = row().key(format!("key-group-{}", group.heading)).w_full().gap(8.0).pt(4.0).center_y()
             .child(label(&group.heading, META_STRONG, text_2()).grow(1.0).min_w(0.0).truncate());
@@ -734,18 +729,18 @@ fn meeting_body(state: &State, card: &crate::api::meetings::MeetingCard, open: b
     let Some(meeting) = card.data.as_deref() else { return col() };
     if card.asking() {
         let people: Vec<String> =
-            meeting.people.iter().map(|p| if p.external { format!("{} (extern)", p.name) } else { p.name.clone() }).collect();
-        return if people.is_empty() { col() } else { label(format!("Dabei: {}", people.join(", ")), META, text_2()).w_full().wrap() };
+            meeting.people.iter().map(|p| if p.external { m::desktop_inbox_external(&p.name) } else { p.name.clone() }).collect();
+        return if people.is_empty() { col() } else { label(m::desktop_inbox_attendees(people.join(", ")), META, text_2()).w_full().wrap() };
     }
     let mine = meeting.mine();
     if open {
-        // The opened card grows to the window; "Alle annehmen" only where the whole list fits
+        // The opened card grows to the window; "Accept all" only where the whole list fits
         // under the card's title in what it shows at once.
         let seen = room.map(|room| super::meetings::Seen {
             height: room.height,
             width: room.text_width,
-            // The card's title ("3 Vorschläge aus „…“") in CARD type: about 14 points a character.
-            above: lines(&format!("{} Vorschläge aus „{}“", mine.len(), meeting.title), room.text_width * 8.0 / 14.0) * 34.0 + 12.0,
+            // The card's title ("3 proposals from “…”") in CARD type: about 14 points a character.
+            above: lines(&m::web_inbox_meeting_title(mine.len() as i64, &meeting.title), room.text_width * 8.0 / 14.0) * 34.0 + 12.0,
         });
         return super::meetings::review(state, &meeting.id, &mine, true, seen);
     }
@@ -754,7 +749,7 @@ fn meeting_body(state: &State, card: &crate::api::meetings::MeetingCard, open: b
         lines = lines.child(label(format!("• {}", proposal.proposed.title), LEDE, text_2()).w_full().wrap());
     }
     if mine.len() > crate::card::PREVIEW {
-        lines = lines.child(label(format!("… und {} weitere", mine.len() - crate::card::PREVIEW), META, text_3()));
+        lines = lines.child(label(m::web_inbox_and_more(mine.len() - crate::card::PREVIEW), META, text_3()));
     }
     lines
 }
@@ -793,13 +788,13 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             continue;
         }
         let (badge, tone) = match line.kind.as_str() {
-            "doc_suggestion" => ("Vorschlag", hex("#e8c66a")),
-            "doc_draft" => ("Entwurf", text_2()),
-            "stale_doc" => ("Stimmt das noch?", glut()),
-            "dormant_project" => ("Ruhend", text_2()),
-            "task_duplicates" => ("Doppelt?", glut()),
-            "fact_flag" => ("Nicht belegt", glut()),
-            _ => ("Hinweis", text_2()),
+            "doc_suggestion" => (m::web_inbox_digest_suggestion(), hex("#e8c66a")),
+            "doc_draft" => (m::web_inbox_digest_draft(), text_2()),
+            "stale_doc" => (m::web_inbox_digest_stale(), glut()),
+            "dormant_project" => (m::web_inbox_digest_dormant(), text_2()),
+            "task_duplicates" => (m::web_inbox_digest_duplicates(), glut()),
+            "fact_flag" => (m::web_inbox_digest_fact_flag(), glut()),
+            _ => (m::web_inbox_digest_lint(), text_2()),
         };
         let mut text = col().grow(1.0).min_w(0.0).gap(2.0);
         let caption = label(&line.label, BODY, text_1()).w_full().wrap();
@@ -825,7 +820,7 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
         if interactive && open && !line.resolved && line.correction.is_some() {
             let (row_id, settle) = (item.id.clone(), line.clone());
             text = text.child(row().w_full().pt(6.0).child(
-                super::ghost(&format!("digest-settle-{}", line.id), "Übernehmen", None, move |s, tx| {
+                super::ghost(&format!("digest-settle-{}", line.id), m::web_inbox_accept(), None, move |s, tx| {
                     s.submit(crate::api::Edit::DigestLine { row: row_id.clone(), line: settle.clone() }, crate::Submitted::None, tx);
                 })
                 .disabled(busy),
@@ -836,12 +831,12 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             .child(text);
         if line.resolved {
             let done = match line.resolution.as_deref() {
-                Some("applied") => "Übernommen",
-                Some("dismissed" | "rejected") => "Verworfen",
-                Some("approved") => "Freigegeben",
-                Some("verified") => "Bestätigt",
-                Some("woken") => "Aufgeweckt",
-                _ => "Erledigt",
+                Some("applied") => m::web_inbox_resolved_applied(),
+                Some("dismissed" | "rejected") => m::web_inbox_resolved_discarded(),
+                Some("approved") => m::web_inbox_resolved_approved(),
+                Some("verified") => m::web_inbox_resolved_verified(),
+                Some("woken") => m::web_inbox_resolved_woken(),
+                _ => m::web_inbox_done(),
             };
             entry = entry.child(row().gap(4.0).center_y().child(icon(&icons::CHECK, 13.0, strom())).child(label(done, META_STRONG, strom())));
         } else if interactive {
@@ -854,25 +849,25 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             };
             let slug = line.reference.clone();
             entry = match line.kind.as_str() {
-                "stale_doc" => entry.child(settle("Stimmt noch")),
-                "dormant_project" => entry.child(settle("Aufwecken")),
+                "stale_doc" => entry.child(settle(m::web_inbox_still_true())),
+                "dormant_project" => entry.child(settle(m::web_inbox_wake())),
                 // One click, only where the whole change is shown: beside it when it fits on the
-                // card, under it in the opened card, and otherwise "Ansehen" opens the card there.
+                // card, under it in the opened card, and otherwise "View" opens the card there.
                 "doc_suggestion" if line.correction.is_some() && open => entry,
-                "doc_suggestion" if line.correction.is_some() && whole(line) => entry.child(settle("Übernehmen")),
+                "doc_suggestion" if line.correction.is_some() && whole(line) => entry.child(settle(m::web_inbox_accept())),
                 "doc_suggestion" if line.correction.is_some() => {
                     let id = line.id.clone();
-                    entry.child(super::ghost(&format!("digest-open-{}", line.id), "Ansehen", Some(&icons::CHEVRON), move |s, tx| {
+                    entry.child(super::ghost(&format!("digest-open-{}", line.id), m::web_inbox_view(), Some(&icons::CHEVRON), move |s, tx| {
                         s.open_card_at(&id, tx)
                     }))
                 }
                 // The change is decided on the page, where it is shown: a suggestion opens at the
                 // page's suggestions.
-                "doc_suggestion" => entry.child(super::ghost(&format!("digest-open-{}", line.id), "Ansehen", Some(&icons::CHEVRON), move |s, tx| {
+                "doc_suggestion" => entry.child(super::ghost(&format!("digest-open-{}", line.id), m::web_inbox_view(), Some(&icons::CHEVRON), move |s, tx| {
                     s.wiki_open_at(&slug, "wiki-suggestions", tx)
                 })),
                 "doc_draft" | "fact_flag" | "lint" => {
-                    let caption = if line.kind == "doc_draft" { "Ansehen" } else { "Prüfen" };
+                    let caption = if line.kind == "doc_draft" { m::web_inbox_view() } else { m::web_inbox_review() };
                     entry.child(super::ghost(&format!("digest-open-{}", line.id), caption, Some(&icons::CHEVRON), move |s, tx| s.open_doc(&slug, tx)))
                 }
                 _ => entry,
@@ -888,7 +883,7 @@ fn task_ref(line: &crate::api::DigestLine) -> Option<u32> {
     (line.kind == "task_duplicates").then(|| line.reference.trim_start_matches("Z-").parse().ok()).flatten()
 }
 
-/// The card's title ("6 Punkte im Wiki") and the gap under it, above the first digest line.
+/// The card's title ("6 items in the wiki") and the gap under it, above the first digest line.
 pub const TITLE_HEIGHT: f32 = 42.0;
 
 /// Lines `text` takes at `width` in BODY (15 points); 8 points a character keeps the count on the
@@ -911,7 +906,7 @@ fn line_height(line: &crate::api::DigestLine, width: f32) -> f32 {
 pub fn correction_height(line: &crate::api::DigestLine, width: f32) -> f32 {
     let Some(correction) = &line.correction else { return 0.0 };
     let texts = lines(&line.label, width) + lines(&correction.passage, width) + lines(&correction.replacement, width)
-        + lines(&format!("„{}“", correction.quote), width - 10.0);
+        + lines(&m::web_inbox_quoted(&correction.quote), width - 10.0);
     texts * 22.0 + 3.0 * 19.0 + 4.0 + 2.0 * 6.0 + 2.0
 }
 
@@ -919,12 +914,12 @@ pub fn correction_height(line: &crate::api::DigestLine, width: f32) -> f32 {
 fn correction_block(id: &str, correction: &crate::api::Correction) -> El {
     let part = |caption: String, value: El| col().w_full().gap(1.0).child(label(caption, META, text_3())).child(value);
     col().key(format!("digest-correction-{id}")).w_full().gap(6.0).pt(4.0)
-        .child(part("Steht im Stand".into(), label(&correction.passage, BODY, text_3()).w_full().wrap()))
-        .child(part("Wird zu".into(), label(&correction.replacement, BODY, text_1()).w_full().wrap()))
+        .child(part(m::web_inbox_correction_passage().into(), label(&correction.passage, BODY, text_3()).w_full().wrap()))
+        .child(part(m::web_inbox_correction_replacement().into(), label(&correction.replacement, BODY, text_1()).w_full().wrap()))
         .child(part(
-            format!("Laut {}", correction.label),
+            m::web_inbox_correction_source(&correction.label),
             row().w_full().pl(8.0).border_sides([0.0, 0.0, 0.0, 2.0], line())
-                .child(label(format!("„{}“", correction.quote), BODY, text_2()).w_full().wrap()),
+                .child(label(m::web_inbox_quoted(&correction.quote), BODY, text_2()).w_full().wrap()),
         ))
 }
 
@@ -942,22 +937,22 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
     let data = state.model.data.as_ref();
     let mut sections = col().key("card-opened").w_full().gap(14.0);
     if let Some(why) = why_line(item, data) {
-        sections = sections.child(section("Warum du das siehst", text(why)));
+        sections = sections.child(section(m::web_inbox_why_you_see(), text(why)));
     }
     if let Some(request) = &item.request {
         let q = &request.question;
         for (name, value) in [
-            ("Warum gefragt", &q.reason),
-            ("Was blockiert ist", &q.blocker),
-            ("Was der Agent währenddessen tut", &q.activity),
-            ("Ohne Antwort", &q.fallback),
+            (m::web_inbox_detail_reason(), &q.reason),
+            (m::web_inbox_detail_blocker(), &q.blocker),
+            (m::web_inbox_detail_activity(), &q.activity),
+            (m::web_inbox_detail_fallback(), &q.fallback),
         ] {
             if !value.trim().is_empty() {
                 sections = sections.child(section(name, text(value)));
             }
         }
         if let Some(at) = requests::deadline_label(&request.deadline) {
-            sections = sections.child(section("Bis", text(at)));
+            sections = sections.child(section(m::web_inbox_detail_deadline(), text(at)));
         }
     }
     let task = state
@@ -969,24 +964,24 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
     if let Some(task) = task {
         let body = task.body.as_ref().or(task.preview.as_ref()).filter(|b| !b.trim().is_empty());
         sections = sections.child(section(
-            "Der ganze Text",
-            text(body.map_or("Kein weiterer Text.", String::as_str)),
+            m::web_inbox_full_text(),
+            text(body.map_or(m::web_inbox_no_more_text(), String::as_str)),
         ));
         let person = |id: Option<&str>, handle: Option<&str>| {
             data.and_then(|d| d.actor(id, handle)).map(|a| a.display().to_string())
                 .or_else(|| handle.map(str::to_string))
-                .unwrap_or_else(|| "Niemand".into())
+                .unwrap_or_else(|| m::web_inbox_nobody().into())
         };
-        let status = if task.status == Status::Unknown { "Unbekannt" } else { task.status.label() };
+        let status = if task.status == Status::Unknown { m::desktop_task_detail_unknown() } else { task.status.label() };
         sections = sections.child(section(
-            "Stand",
+            m::web_inbox_task_state(),
             col().w_full().gap(2.0)
                 .child(label(format!("{} · {}", task.reference(), status), STRONG, text_1()))
                 .child(label(
                     format!(
-                        "Angelegt von {} · Zugewiesen an {}",
-                        person(task.creator_id.as_deref(), task.creator.as_deref()),
-                        person(task.assignee_id.as_deref(), task.assignee.as_deref()),
+                        "{} · {}",
+                        m::web_inbox_created_by(person(task.creator_id.as_deref(), task.creator.as_deref())),
+                        m::web_inbox_assigned_to(person(task.assignee_id.as_deref(), task.assignee.as_deref())),
                     ),
                     META,
                     text_2(),
@@ -1004,7 +999,7 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
                     .child(label(&comment.body, META, text_2()).grow(1.0).min_w(0.0).wrap()),
             );
         }
-        sections = sections.child(section("Zuletzt dazu geschrieben", list));
+        sections = sections.child(section(m::web_inbox_latest_comments(), list));
     }
     sections
 }
@@ -1054,7 +1049,6 @@ pub fn switch(state: &State) -> El {
 /// A request a link opened that no longer waits (`zack://inbox/<id>`): the asking agent's
 /// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
 pub fn linked(state: &State) -> Option<El> {
-    use crate::i18n::messages as m;
     let (_, loaded) = state.inbox_ui.linked.as_ref()?;
     let mut card = tile(col().key("inbox-linked").w_full().gap(8.0).px(16.0).py(14.0).radius(18.0))
         .role("group")
@@ -1091,7 +1085,7 @@ pub fn linked(state: &State) -> Option<El> {
 pub fn receipt(state: &State) -> Option<El> {
     let receipt = state.inbox_ui.receipt.as_ref()?;
     let (glyph, color, line) = if receipt.sending {
-        (&icons::CLOCK, text_2(), format!("Wird gesendet · {}", receipt.title))
+        (&icons::CLOCK, text_2(), m::desktop_inbox_sending(&receipt.title))
     } else {
         (&icons::CHECK, strom(), receipt.text.clone())
     };
@@ -1116,17 +1110,17 @@ pub fn records(state: &State, look: Look) -> El {
     let records = state.model.records();
     let mut column = col().key("inbox-records").w_full().gap(10.0).px(16.0);
     let intro = col().grow(1.0).min_w(0.0).gap(4.0)
-        .child(label("Notiert", TITLE, text_1()))
+        .child(label(m::web_inbox_noted(), TITLE, text_1()))
         .child(label(
-            "Das haben deine Agents für ihre eigene Arbeit festgehalten, dazu kommen Hinweise. Nichts davon wartet auf dich.",
+            m::web_inbox_noted_sentence(),
             BODY,
             text_2(),
         ).wrap());
     let mut top = row().w_full().gap(16.0).center_y().child(intro);
     let single: Vec<_> = records.iter().filter_map(|item| state.keep_of(item)).collect();
     if !single.is_empty() {
-        // The web's header action: "Alle festschreiben" when every row keeps a draft.
-        let caption = if single.iter().all(|option| option.label == "Festschreiben") { "Alle festschreiben" } else { "Alle abhaken" };
+        // The web's header action: "Keep all" when every row keeps a draft.
+        let caption = if single.iter().all(|option| option.label == m::web_inbox_option_keep()) { m::web_inbox_keep_all() } else { m::web_inbox_tick_all() };
         top = top.child(super::ghost("records-keep-all", caption, Some(&icons::CHECK), |state, tx| {
             state.keep_all_records(tx)
         }));
@@ -1135,7 +1129,7 @@ pub fn records(state: &State, look: Look) -> El {
     let harvests = state.model.harvests();
     let review = data.and_then(|data| data.area_review.clone());
     if records.is_empty() && harvests.is_empty() && review.is_none() {
-        return column.child(super::empty("Nichts notiert.", "records-empty"));
+        return column.child(super::empty(m::desktop_inbox_nothing_noted(), "records-empty"));
     }
     let mut list = col().w_full().gap(14.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).min_h(0.0).shrink();
     // "Bereiche prüfen": one-time recommendation for owners, never waiting in the pile.
@@ -1248,7 +1242,7 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     let id = item.id.clone();
     let mut text = col().grow(1.0).min_w(0.0).gap(1.0);
     let headline = match (item.kind, &item.task) {
-        (InboxKind::Mention, _) => item.comment.clone().unwrap_or_else(|| "Erwähnung".into()),
+        (InboxKind::Mention, _) => item.comment.clone().unwrap_or_else(|| m::web_inbox_eyebrow_mention().into()),
         (_, Some(task)) => task.title.clone(),
         _ => title(item),
     };
@@ -1264,21 +1258,21 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         facts.push(task.reference());
         if let Some(at) = task.expires_at {
             let days = (at - chrono::Utc::now()).num_days().max(0);
-            facts.push(format!("verfällt in {days} Tagen"));
+            facts.push(m::desktop_inbox_expires_in_days(days));
         }
     }
     let kind = match item.kind {
-        InboxKind::Draft => "Notiert",
-        InboxKind::Assigned => "Auf deiner Liste",
-        InboxKind::Mention => "Erwähnung",
-        InboxKind::KeyEnded => "Schlüssel",
-        InboxKind::MemoryDigest => "Gedächtnis",
-        InboxKind::DocChange => "Wiki",
-        _ => "Zur Kenntnis",
+        InboxKind::Draft => m::web_inbox_noted(),
+        InboxKind::Assigned => m::web_inbox_ask_placed(),
+        InboxKind::Mention => m::web_inbox_eyebrow_mention(),
+        InboxKind::KeyEnded => m::web_inbox_key_ended_eyebrow(),
+        InboxKind::MemoryDigest => m::web_inbox_memory_eyebrow(),
+        InboxKind::DocChange => m::web_inbox_doc_eyebrow(),
+        _ => m::desktop_inbox_for_info(),
     };
     facts.push(kind.into());
     if let Some(page) = item.doc_change().and_then(|change| change.doc_title.or(change.doc)) {
-        facts.push(format!("„{page}“"));
+        facts.push(m::web_inbox_quoted(page));
     }
     if let Some(age) = ago(item.created_at.as_deref()) {
         facts.push(age);
@@ -1308,12 +1302,12 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         });
     }
     if let Some(slug) = item.doc_change().and_then(|change| change.doc) {
-        actions = actions.child(super::round(&format!("record-open-{id}"), "Seite öffnen", &icons::CHEVRON, move |s, tx| {
+        actions = actions.child(super::round(&format!("record-open-{id}"), m::desktop_wiki_open_page(), &icons::CHEVRON, move |s, tx| {
             s.open_doc(&slug, tx)
         }));
     }
     if let Some(num) = item.task.as_ref().map(|t| t.num) {
-        actions = actions.child(super::round(&format!("record-open-{id}"), "Öffnen", &icons::CHEVRON, move |s, tx| {
+        actions = actions.child(super::round(&format!("record-open-{id}"), m::web_inbox_open(), &icons::CHEVRON, move |s, tx| {
             s.open_task(num, tx)
         }));
     }
@@ -1336,32 +1330,36 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     }
 }
 
-const FIELD_NAMES: [(&str, &str); 7] = [
-    ("title", "Titel"),
-    ("standMd", "Stand"),
-    ("standSources", "Quellen"),
-    ("agentNotes", "Notizen für Agenten"),
-    ("bodyMd", "Text"),
-    ("kind", "Art"),
-    ("playbook", "Playbook"),
-];
+/// A changed field's name, as the web's `fieldName`.
+fn field_name(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "title" => m::web_inbox_field_title(),
+        "standMd" => m::web_inbox_field_stand(),
+        "standSources" => m::web_inbox_field_sources(),
+        "agentNotes" => m::web_inbox_field_agent_notes(),
+        "bodyMd" => m::web_inbox_field_body(),
+        "kind" => m::web_inbox_field_kind(),
+        "playbook" => m::web_inbox_field_playbook(),
+        _ => return None,
+    })
+}
 
-/// An agent's applied change, as `doc-change.card.tsx` shows it: "Quelle: … · Geändert: …",
+/// An agent's applied change, as `doc-change.card.tsx` shows it: "Source: … · Changed: …",
 /// then the Stand before and now and the source's words. `full` adds the page link (the pile's
 /// card; a Notiert row has its own open button).
 pub fn doc_change_body(id: &str, change: &crate::api::DocChange, full: bool) -> El {
     let mut body = col().key(format!("doc-change-{id}")).w_full().gap(8.0);
     let mut facts = Vec::new();
     if let Some(source) = change.source.as_deref().filter(|s| !s.is_empty()) {
-        facts.push(format!("Quelle: {source}"));
+        facts.push(m::web_inbox_doc_source(source));
     }
     if !change.fields.is_empty() {
         let names: Vec<&str> = change
             .fields
             .iter()
-            .map(|field| FIELD_NAMES.iter().find(|(key, _)| key == field).map_or(field.as_str(), |(_, name)| name))
+            .map(|field| field_name(field).unwrap_or(field.as_str()))
             .collect();
-        facts.push(format!("Geändert: {}", names.join(", ")));
+        facts.push(m::web_inbox_doc_fields(names.join(", ")));
     }
     if !facts.is_empty() {
         body = body.child(label(facts.join(" · "), META, text_2()).w_full().wrap());
@@ -1373,24 +1371,24 @@ pub fn doc_change_body(id: &str, change: &crate::api::DocChange, full: bool) -> 
     };
     if change.stand_changed() {
         body = body
-            .child(block("Vorher", change.before.as_deref().unwrap_or_default(), text_2()).key(format!("doc-change-before-{id}")))
-            .child(block("Jetzt", change.after.as_deref().unwrap_or_default(), text_1()).key(format!("doc-change-after-{id}")));
+            .child(block(m::web_inbox_doc_before(), change.before.as_deref().unwrap_or_default(), text_2()).key(format!("doc-change-before-{id}")))
+            .child(block(m::web_inbox_doc_after(), change.after.as_deref().unwrap_or_default(), text_1()).key(format!("doc-change-after-{id}")));
     }
     if let Some(quote) = change.quote.as_deref().filter(|q| !q.is_empty()) {
         body = body.child(
             row().w_full().pl(10.0).border_sides([0.0, 0.0, 0.0, 2.0], line())
-                .child(label(format!("Laut Quelle: „{quote}“"), BODY, text_2()).w_full().wrap()),
+                .child(label(m::desktop_inbox_doc_quote_line(quote), BODY, text_2()).w_full().wrap()),
         );
     }
     if full && let Some(slug) = change.doc.clone() {
-        body = body.child(super::ghost(&format!("doc-change-open-{id}"), "Seite öffnen", Some(&icons::CHEVRON), move |s, tx| s.open_doc(&slug, tx)));
+        body = body.child(super::ghost(&format!("doc-change-open-{id}"), m::desktop_wiki_open_page(), Some(&icons::CHEVRON), move |s, tx| s.open_doc(&slug, tx)));
     }
     body
 }
 
 /// Debug scenes on the made-up team of `mock::inbox::fragen`.
 pub mod scenes {
-    use crate::{State, api::Api, state::Screen};
+    use crate::{State, api::Api, i18n::messages as m, state::Screen};
     use rune::Tx;
 
     fn team(state: &mut State) {
@@ -1418,13 +1416,13 @@ pub mod scenes {
             data.inbox.iter_mut().find(|card| card.id == "in-r1")?.request.as_mut()
         }) {
             request.to = Some("scout-robin".into());
-            request.question.question = "Darf der Agent die Testnotiz für Lichtpunkt teilen?".into();
-            request.question.fallback = "Die Testnotiz bleibt intern.".into();
+            request.question.question = m::desktop_inbox_mock_share_question().into();
+            request.question.fallback = m::desktop_inbox_mock_share_fallback().into();
             request.handoff = Some(crate::requests::Handoff {
                 shared: true,
                 form: "text".into(),
                 capability: Some("testnotiz".into()),
-                evidence_needed: "Eine kurze Zusammenfassung".into(),
+                evidence_needed: m::desktop_inbox_mock_evidence().into(),
                 ..Default::default()
             });
         }
@@ -1448,8 +1446,16 @@ pub mod scenes {
             .and_then(|card| card.request.as_mut())
         {
             request.clarify = Some(vec![
-                crate::requests::Clarify { question: "Welche Breite soll die Startseite haben?".into(), options: vec!["Schmal".into(), "Breit".into()], recommended: "Breit".into() },
-                crate::requests::Clarify { question: "Mit Seitenleiste?".into(), options: vec!["Ja".into(), "Nein".into()], recommended: "Nein".into() },
+                crate::requests::Clarify {
+                    question: m::desktop_inbox_mock_width_question().into(),
+                    options: vec![m::desktop_inbox_mock_narrow().into(), m::desktop_inbox_mock_wide().into()],
+                    recommended: m::desktop_inbox_mock_wide().into(),
+                },
+                crate::requests::Clarify {
+                    question: m::desktop_inbox_mock_sidebar_question().into(),
+                    options: vec![m::web_inbox_yes().into(), m::web_inbox_no().into()],
+                    recommended: m::web_inbox_no().into(),
+                },
             ]);
         }
     }

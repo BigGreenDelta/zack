@@ -4,6 +4,7 @@ use crate::{
     CARD_WAKE, Flight,
     api::{InboxItem, InboxKind},
     card::{CardOption, Dir, Tone},
+    i18n::messages as m,
     requests::{self, Sender},
     state::eyebrow,
 };
@@ -37,7 +38,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         0 => crate::i18n::messages::inbox_nothing().to_string(),
         n => crate::i18n::messages::inbox_waiting(n as i64),
     };
-    let head = header("Inbox", Some(lede), Some(squares));
+    let head = header(m::inbox_title(), Some(lede), Some(squares));
     if state.inbox_ui.gallery {
         return gallery(state, look, head);
     }
@@ -79,7 +80,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     }
     column = column.children(super::time::inbox_time(state));
     let Some(item) = cards.first().copied() else {
-        let mut empty = super::empty("Alles erledigt.", "inbox-empty");
+        let mut empty = super::empty(m::web_inbox_all_done(), "inbox-empty");
         if let Some(flight) = &state.flight {
             empty = col()
                 .w_full()
@@ -117,7 +118,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     }
     let id = item.id.clone();
     stack = stack.child(super::context::with_menu(
-        card.focusable(true).role("group").label("Inbox-Eintrag"),
+        card.focusable(true).role("group").label(m::desktop_inbox_card_label()),
         move |state| context_items(state, &id),
     ));
     if let Some(flight) = &state.flight {
@@ -188,7 +189,7 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
         Tone::Plain => (fill_1(), line_strong(), text_1()),
     };
     let caption = match option.swipe.filter(|_| armed) {
-        Some(dir) => format!("Nochmal {}", arrow(dir)),
+        Some(dir) => m::desktop_inbox_again_arrow(arrow(dir)),
         None => option.label.clone(),
     };
     let mut button = row()
@@ -227,30 +228,30 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
 fn hints(state: &State, item: &InboxItem, options: &[CardOption], cards: usize) -> El {
     let mut hints = row().w_full().pt(16.0).gap(14.0).justify_center().flex_wrap();
     if options.len() > 1 {
-        hints = hints.child(shortcut(&format!("1 – {}", options.len()), "Option"));
+        hints = hints.child(shortcut(&format!("1 – {}", options.len()), m::desktop_inbox_option_hint()));
     }
     if let Some(right) = options.iter().find(|o| o.swipe == Some(Dir::Right)) {
         hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 0), &right.label));
     }
     match options.iter().find(|o| o.swipe == Some(Dir::Left)) {
         Some(left) => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), &left.label)),
-        None if cards > 1 => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), "Nach hinten")),
+        None if cards > 1 => hints = hints.child(shortcut(&crate::keys::hint_at("inbox.decide", 1), m::desktop_inbox_to_back())),
         None => {}
     }
     if cards > 1 {
-        hints = hints.child(shortcut(&format!("{} {}", crate::keys::hint_at("inbox.move", 0), crate::keys::hint_at("inbox.move", 2)), "Nächste"));
+        hints = hints.child(shortcut(&format!("{} {}", crate::keys::hint_at("inbox.move", 0), crate::keys::hint_at("inbox.move", 2)), m::desktop_inbox_next_card()));
     }
     let open = state.inbox_ui.open.as_deref() == Some(item.id.as_str());
     let recommended = item.kind == InboxKind::Request && state.request_choices(item).0.iter().any(|c| c.recommended);
-    hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 0), if recommended { "Empfohlen" } else if open { "Schließen" } else { "Details" }));
+    hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 0), if recommended { m::web_inbox_recommended() } else if open { m::common_close() } else { m::web_inbox_details() }));
     if recommended {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 1), if open { "Schließen" } else { "Details" }));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 1), if open { m::common_close() } else { m::web_inbox_details() }));
     }
     if let Some(field) = state.request_choices(item).1.first().filter(|_| item.kind == InboxKind::Request) {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 2), if *field == requests::Field::Reply { "Antworten" } else { field.caption() }));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 2), if *field == requests::Field::Reply { m::desktop_requests_reply() } else { field.caption() }));
     }
     if !item.is_burst() && (item.task.is_some() || item.request.as_ref().and_then(|r| r.task).is_some()) {
-        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 3), "Öffnen"));
+        hints = hints.child(shortcut(&crate::keys::hint_at("inbox.card", 3), m::web_inbox_open()));
     }
     if state.undo.is_some() {
         hints = hints.child(undo());
@@ -266,7 +267,7 @@ pub(super) fn context_items(state: &State, id: &str) -> Vec<super::context::Item
     let mut items = Vec::new();
     if let Some(task) = &item.task {
         let num = task.num;
-        items.push(Item::new("Aufgabe öffnen", move |s, tx| s.open_task(num, tx)));
+        items.push(Item::new(m::desktop_task_detail_open_task(), move |s, tx| s.open_task(num, tx)));
     }
     // The card's own options, each checked against the card and label it was drawn for.
     let mut danger = Vec::new();
@@ -382,11 +383,11 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
         _ => text_2(),
     };
     let caption = if item.is_burst() {
-        "Entwürfe"
+        m::web_inbox_drafts_eyebrow()
     } else if item.kind == InboxKind::Request {
         requests::eyebrow(item.request.as_deref())
     } else if item.meeting.as_ref().is_some_and(|m| m.late) {
-        "Nachtrag"
+        m::web_inbox_meeting_late()
     } else {
         eyebrow(item.kind)
     };
@@ -475,7 +476,7 @@ fn undo() -> El {
     row()
         .key("undo-inbox")
         .role("button")
-        .label("Rückgängig")
+        .label(m::web_inbox_undo())
         .focusable(true)
         .press_on_return()
         .h(28.0)
@@ -484,7 +485,7 @@ fn undo() -> El {
         .center_y()
         .hover_fill(fill_1())
         .on_press_tx(State::undo_last)
-        .child(shortcut(&crate::keys::hint("undo"), "Rückgängig"))
+        .child(shortcut(&crate::keys::hint("undo"), m::web_inbox_undo()))
 }
 
 fn drag_card(state: &mut State, drag: &mut Drag, tx: &mut Tx, reduced: bool) {

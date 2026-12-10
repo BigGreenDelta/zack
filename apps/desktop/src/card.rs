@@ -3,11 +3,12 @@
 //! direction, → the affirmative or recommended one, ← no or not now; an option that cannot be
 //! taken back is only armed by an arrow or a swipe. Every card type is drawn from here, in the
 //! pile and in the Notiert list, so keys, clicks, swipes and the Notiert rows all choose the
-//! same thing. The German text matches the web's card files.
+//! same thing. The words are the web's card files' (the webInbox catalogue).
 
 use crate::{
     State,
     api::{InboxAction, InboxItem, InboxKind},
+    i18n::messages as m,
     requests::{self, Reply, Side},
 };
 
@@ -106,12 +107,12 @@ impl CardOption {
 /// A meeting card (`meeting.card.tsx`): whether to read it at all, or "Alle verwerfen" beside
 /// the details where accepting is. A settled meeting is only taken note of.
 fn meeting_options(item: &InboxItem) -> Vec<CardOption> {
-    let seen = || vec![CardOption::new("Gesehen", Run::Clear("seen")).right()];
+    let seen = || vec![CardOption::new(m::web_inbox_seen(), Run::Clear("seen")).right()];
     let Some(card) = item.meeting.as_deref() else { return seen() };
     if card.asking() {
         return vec![
-            CardOption::new("Auswerten", Run::Meeting(MeetingRun::Read)).primary().right(),
-            CardOption::new("Verwerfen", Run::Meeting(MeetingRun::Skip)).hint("Text wird gelöscht").danger().left().armed(),
+            CardOption::new(m::web_inbox_analyse(), Run::Meeting(MeetingRun::Read)).primary().right(),
+            CardOption::new(m::web_inbox_discard(), Run::Meeting(MeetingRun::Skip)).hint(m::web_inbox_text_deleted()).danger().left().armed(),
         ];
     }
     let open = card.open();
@@ -122,8 +123,8 @@ fn meeting_options(item: &InboxItem) -> Vec<CardOption> {
     if card.data.is_none() {
         return Vec::new();
     }
-    vec![CardOption::new("Alle verwerfen", Run::Meeting(MeetingRun::DiscardAll))
-        .hint(if open == 1 { "1 Vorschlag".to_string() } else { format!("{open} Vorschläge") })
+    vec![CardOption::new(m::web_inbox_discard_all(), Run::Meeting(MeetingRun::DiscardAll))
+        .hint(m::web_inbox_proposals(open as i64))
         .danger()
         .left()
         .armed()]
@@ -142,18 +143,18 @@ impl State {
         match item.kind {
             InboxKind::Request => return self.request_options(item),
             InboxKind::MemoryDigest => {
-                return vec![CardOption::new("Erledigt", Run::Clear("done")).right()];
+                return vec![CardOption::new(m::web_inbox_done(), Run::Clear("done")).right()];
             }
             InboxKind::Meeting => return meeting_options(item),
             InboxKind::KeyEnded | InboxKind::AgentConnected | InboxKind::Notice => {
-                return vec![CardOption::new("Gelesen", Run::Clear("read")).right()];
+                return vec![CardOption::new(m::web_inbox_mark_read(), Run::Clear("read")).right()];
             }
-            // As `doc-change.card.tsx`: "Passt" keeps the change, "Zurücknehmen" takes it back.
+            // As `doc-change.card.tsx`: "Looks good" keeps the change, "Revert" takes it back.
             InboxKind::DocChange => {
                 let event = item.doc_change().and_then(|change| change.event_id);
-                let mut options = vec![CardOption::new(if event.is_some() { "Passt" } else { "Gelesen" }, Run::Clear("read")).right()];
+                let mut options = vec![CardOption::new(if event.is_some() { m::web_inbox_doc_fine() } else { m::web_inbox_mark_read() }, Run::Clear("read")).right()];
                 if let Some(event) = event {
-                    options.push(CardOption::new("Zurücknehmen", Run::Revert(event)).danger().left());
+                    options.push(CardOption::new(m::web_inbox_doc_revert(), Run::Revert(event)).danger().left());
                 }
                 return options;
             }
@@ -165,26 +166,26 @@ impl State {
             match item.kind {
                 InboxKind::ExperimentDue => {
                     return vec![
-                        CardOption::new("Auswerten", idea(Accept)).primary(),
-                        CardOption::new("Erledigt", idea(Drop)).right(),
+                        CardOption::new(m::web_inbox_analyse(), idea(Accept)).primary(),
+                        CardOption::new(m::web_inbox_done(), idea(Drop)).right(),
                     ];
                 }
                 InboxKind::IdeaRevisit => {
                     return vec![
-                        CardOption::new("Wieder öffnen", idea(Accept)).primary().right(),
-                        CardOption::new("Weiter parken", idea(Drop)).left(),
+                        CardOption::new(m::web_inbox_reopen(), idea(Accept)).primary().right(),
+                        CardOption::new(m::web_inbox_keep_parked(), idea(Drop)).left(),
                     ];
                 }
                 InboxKind::IdeaDraft => {
                     return vec![
-                        CardOption::new("Übernehmen", idea(Accept)).hint("Funke").primary().right(),
-                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                        CardOption::new(m::web_inbox_accept(), idea(Accept)).hint(m::web_inbox_spark()).primary().right(),
+                        CardOption::new(m::web_inbox_discard(), idea(Drop)).danger().left(),
                     ];
                 }
                 InboxKind::IdeaSuggestion if item.idea.as_ref().is_some_and(|i| i.comment_id.is_some()) => {
                     return vec![
-                        CardOption::new("Übernehmen", idea(Accept)).primary().right(),
-                        CardOption::new("Verwerfen", idea(Drop)).danger().left(),
+                        CardOption::new(m::web_inbox_accept(), idea(Accept)).primary().right(),
+                        CardOption::new(m::web_inbox_discard(), idea(Drop)).danger().left(),
                     ];
                 }
                 _ => {}
@@ -192,7 +193,7 @@ impl State {
         }
         let Some(task) = item.task.as_ref().filter(|_| item.kind != InboxKind::Unknown) else {
             // A row no card type draws: its title and one way to take note of it.
-            return vec![CardOption::new("Gesehen", Run::Clear("seen")).right()];
+            return vec![CardOption::new(m::web_inbox_seen(), Run::Clear("seen")).right()];
         };
         let noted = item.is_record();
         let question = matches!(item.kind, InboxKind::Answer | InboxKind::Assigned)
@@ -210,49 +211,49 @@ impl State {
                 .collect(),
             InboxKind::Assigned | InboxKind::Answer => vec![
                 if noted {
-                    CardOption::new("Gesehen", task_run(Accept)).hint("Bleibt, wie es ist")
+                    CardOption::new(m::web_inbox_seen(), task_run(Accept)).hint(m::web_inbox_option_stays())
                 } else {
-                    CardOption::new("Annehmen", task_run(Accept)).hint("Heute")
+                    CardOption::new(m::web_inbox_option_accept(), task_run(Accept)).hint(m::dates_today())
                 }
                 .primary()
                 .right(),
-                CardOption::new("Backlog", task_run(Later)).hint("für später"),
-                CardOption::new("Weitergeben …", task_run(Pass(None))),
-                CardOption::new("Zurückgeben", task_run(Drop)).hint("an Absender").left(),
+                CardOption::new(m::web_inbox_option_backlog(), task_run(Later)).hint(m::web_inbox_option_for_later()),
+                CardOption::new(m::web_inbox_option_pass_on(), task_run(Pass(None))),
+                CardOption::new(m::web_inbox_hand_back(), task_run(Drop)).hint(m::web_inbox_option_to_sender()).left(),
             ],
             InboxKind::Draft => {
                 let mut options = vec![
                     if noted {
-                        CardOption::new("Festschreiben", task_run(Accept)).hint("Bleibt als Eintrag")
+                        CardOption::new(m::web_inbox_option_keep(), task_run(Accept)).hint(m::web_inbox_option_stays_entry())
                     } else {
-                        CardOption::new("Auf den Plan setzen", task_run(Accept)).hint("Startet nichts")
+                        CardOption::new(m::web_inbox_option_put_on_plan(), task_run(Accept)).hint(m::web_inbox_option_starts_nothing())
                     }
                     .primary()
                     .right(),
-                    CardOption::new("Verwerfen", task_run(Drop)).danger().left(),
+                    CardOption::new(m::web_inbox_discard(), task_run(Drop)).danger().left(),
                 ];
                 if !noted {
-                    options.push(CardOption::new("Weitergeben …", task_run(Pass(None))));
+                    options.push(CardOption::new(m::web_inbox_option_pass_on(), task_run(Pass(None))));
                 }
                 options
             }
             InboxKind::Approval => vec![
-                CardOption::new("Abnehmen", task_run(Accept)).hint("Wird erledigt").primary().right(),
-                CardOption::new("Zurückgeben", task_run(Drop)).left(),
+                CardOption::new(m::web_inbox_option_sign_off(), task_run(Accept)).hint(m::web_inbox_option_becomes_done()).primary().right(),
+                CardOption::new(m::web_inbox_hand_back(), task_run(Drop)).left(),
             ],
             InboxKind::Expiry => vec![
-                CardOption::new("Verlängern", task_run(Accept)).hint("7 Tage").primary().right(),
-                CardOption::new("Weg damit", task_run(Drop)).danger().left(),
+                CardOption::new(m::web_inbox_option_extend(), task_run(Accept)).hint(m::web_inbox_days(7)).primary().right(),
+                CardOption::new(m::web_inbox_option_trash(), task_run(Drop)).danger().left(),
             ],
             InboxKind::Suggestion => vec![
-                CardOption::new("Übernehmen", task_run(Accept)).primary().right(),
-                CardOption::new("Verwerfen", task_run(Drop)).danger().left(),
+                CardOption::new(m::web_inbox_accept(), task_run(Accept)).primary().right(),
+                CardOption::new(m::web_inbox_discard(), task_run(Drop)).danger().left(),
             ],
             InboxKind::Mention => vec![
-                CardOption::new("Öffnen", task_run(Accept)).primary(),
-                CardOption::new("Gelesen", task_run(Drop)).right(),
+                CardOption::new(m::web_inbox_open(), task_run(Accept)).primary(),
+                CardOption::new(m::web_inbox_mark_read(), task_run(Drop)).right(),
             ],
-            _ => vec![CardOption::new("Gesehen", Run::Clear("seen")).right()],
+            _ => vec![CardOption::new(m::web_inbox_seen(), Run::Clear("seen")).right()],
         }
     }
 
@@ -296,16 +297,16 @@ impl State {
         let all: Vec<String> = item.rows.iter().map(|row| row.id.clone()).collect();
         let chosen = self.burst_ticked(item);
         let rest: Vec<String> = all.iter().filter(|id| !chosen.contains(id)).cloned().collect();
-        let drafts = |count: usize| if count == 1 { "1 Entwurf".to_string() } else { format!("{count} Entwürfe") };
+        let drafts = |count: usize| m::web_inbox_drafts(count as i64);
         if !chosen.is_empty() && chosen.len() < all.len() {
-            let mut untick = CardOption::new("Auswahl aufheben", Run::Untick);
+            let mut untick = CardOption::new(m::web_inbox_clear_selection(), Run::Untick);
             untick.step = true;
             return vec![
-                CardOption::new(format!("{} übernehmen", chosen.len()), Run::Drafts(true, chosen))
-                    .hint("Der Rest bleibt hier")
+                CardOption::new(m::web_inbox_accept_count(chosen.len()), Run::Drafts(true, chosen))
+                    .hint(m::web_inbox_rest_stays())
                     .primary()
                     .right(),
-                CardOption::new("Rest verwerfen", Run::Drafts(false, rest.clone()))
+                CardOption::new(m::web_inbox_discard_rest(), Run::Drafts(false, rest.clone()))
                     .hint(drafts(rest.len()))
                     .danger()
                     .left()
@@ -314,11 +315,11 @@ impl State {
             ];
         }
         vec![
-            CardOption::new("Alle übernehmen", Run::Drafts(true, all.clone()))
-                .hint(if all.len() == 1 { "1 Aufgabe".to_string() } else { format!("{} Aufgaben", all.len()) })
+            CardOption::new(m::inbox_adopt_all(), Run::Drafts(true, all.clone()))
+                .hint(m::web_inbox_tasks(all.len() as i64))
                 .primary()
                 .right(),
-            CardOption::new("Alle verwerfen", Run::Drafts(false, all.clone()))
+            CardOption::new(m::web_inbox_discard_all(), Run::Drafts(false, all.clone()))
                 .hint(drafts(all.len()))
                 .danger()
                 .left()
@@ -343,9 +344,9 @@ impl State {
     }
 }
 
-/// "47 Entwürfe von @agent".
+/// "47 drafts from @agent".
 pub fn burst_title(item: &InboxItem) -> String {
-    format!("{} Entwürfe von @{}", item.rows.len(), item.from.as_deref().unwrap_or("agent"))
+    m::inbox_draft_bundle(item.from.as_deref().unwrap_or("agent"), item.rows.len() as i64)
 }
 
 /// Where a burst came from: its source, or when the agent made it.
@@ -357,14 +358,14 @@ pub fn burst_origin(item: &InboxItem) -> String {
         .map(|at| at.with_timezone(&chrono::Local))
         .collect();
     let (Some(first), Some(last)) = (times.first(), times.last()) else {
-        return "Vorgeschlagen in einem Zug.".into();
+        return m::desktop_inbox_proposed_in_one_go().into();
     };
-    let day = first.format("%-d.%-m.").to_string();
+    let day = first.format(m::desktop_inbox_day_month_format()).to_string();
     let (from, to) = (first.format("%H:%M").to_string(), last.format("%H:%M").to_string());
     if from == to {
-        format!("Vorgeschlagen am {day} um {from} Uhr.")
+        m::web_inbox_proposed_at(&day, &from)
     } else {
-        format!("Vorgeschlagen am {day}, {from} bis {to} Uhr.")
+        m::web_inbox_proposed_between(&day, &from, &to)
     }
 }
 
@@ -374,10 +375,10 @@ pub fn burst_preview(item: &InboxItem) -> Vec<String> {
         .rows
         .iter()
         .take(PREVIEW)
-        .map(|row| format!("• {}", row.task.as_ref().map_or("Entwurf", |t| t.title.as_str())))
+        .map(|row| format!("• {}", row.task.as_ref().map_or(m::web_inbox_eyebrow_draft(), |t| t.title.as_str())))
         .collect();
     if item.rows.len() > PREVIEW {
-        lines.push(format!("… und {} weitere", item.rows.len() - PREVIEW));
+        lines.push(m::web_inbox_and_more(item.rows.len() - PREVIEW));
     }
     lines
 }
@@ -386,9 +387,9 @@ pub fn burst_preview(item: &InboxItem) -> Vec<String> {
 pub fn burst_ask(state: &State, item: &InboxItem) -> String {
     let chosen = state.burst_ticked(item).len();
     if chosen > 0 && chosen < item.rows.len() {
-        format!("{chosen} ausgewählt, {} weitere offen.", item.rows.len() - chosen)
+        m::web_inbox_burst_picked(chosen, item.rows.len() - chosen)
     } else {
-        "Alle übernehmen oder erst durchsehen?".into()
+        m::web_inbox_burst_ask().into()
     }
 }
 

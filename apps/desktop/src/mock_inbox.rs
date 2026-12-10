@@ -4,6 +4,7 @@
 
 use super::Mock;
 use crate::api::*;
+use crate::i18n::messages as m;
 use crate::requests::Request;
 use chrono::{TimeDelta, Utc};
 use serde_json::json;
@@ -37,14 +38,14 @@ pub fn fragen(mock: &mut Mock) {
         role: "member".into(),
         ..Actor::default()
     };
-    let mut me = person(&me_id, "Robin Albrecht");
+    let mut me = person(&me_id, "Robin Albrecht"); // i18n-ignore: fictional names
     me.handle = "robin".into();
     me.role = "owner".into();
     mock.data.me = me.clone();
     mock.data.actors = vec![
         me,
-        person("mara", "Mara Lindqvist"),
-        person("jonas", "Jonas Weber"),
+        person("mara", "Mara Lindqvist"), // i18n-ignore: fictional names
+        person("jonas", "Jonas Weber"), // i18n-ignore: fictional names
         agent("claude-robin", &me_id),
         agent("scout-robin", &me_id),
         agent("codex-mara", "mara"),
@@ -57,9 +58,9 @@ pub fn fragen(mock: &mut Mock) {
         ..Project::default()
     };
     mock.data.projects = vec![
-        project("werkstatt", "Werkstatt", "firma"),
-        project("lichtpunkt", "Lichtpunkt", "produkt"),
-        project("hafenblick", "Hafenblick", "beratung"),
+        project("werkstatt", "Werkstatt", "firma"), // i18n-ignore: fictional names
+        project("lichtpunkt", "Lichtpunkt", "produkt"), // i18n-ignore: fictional names
+        project("hafenblick", "Hafenblick", "beratung"), // i18n-ignore: fictional names
     ];
     let actors = mock.data.actors.clone();
     let kind_of = |id: &str| actors.iter().find(|a| a.id == id).map(|a| a.kind.clone());
@@ -83,20 +84,20 @@ pub fn fragen(mock: &mut Mock) {
     };
     let mine = Some(me_id.as_str());
     let mut tasks = vec![
-        task(71, "Startseite für Lichtpunkt neu aufbauen", "Die Startseite bekommt ein neues Raster. Die Navigation ist fertig, das Raster hängt an einer Entscheidung.", Status::Doing, &me_id, Some("claude-robin"), "lichtpunkt"),
-        task(72, "Angebot Lichtpunkt 2027 an Hafenblick", "Das Angebot ist fertig formuliert und wartet nur noch auf den Versand.", Status::Doing, &me_id, Some("claude-robin"), "hafenblick"),
-        task(74, "Texte für den Hafenblick-Workshop gegenlesen", "Drei Seiten Einladung und Ablauf. Mir geht es vor allem um den Ton im zweiten Absatz.", Status::Todo, "mara", mine, "hafenblick"),
-        task(75, "Messdaten aus dem Pilot auswerten", "Die Rohdaten liegen im Projektordner. Eine Seite Zusammenfassung reicht.", Status::Draft, "codex-mara", mine, "lichtpunkt"),
-        task(76, "Fix", "siehe oben", Status::Draft, "claude-robin", mine, "lichtpunkt"),
-        task(77, "Navigation der Startseite umbauen", "Für Z-71: Menüpunkte zusammenlegen.", Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
-        task(78, "Bildgrößen für Lichtpunkt prüfen", "Für Z-71: alle Bilder unter 200 KB.", Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
-        task(79, "Notizen aus dem Hafenblick-Gespräch ordnen", "Für das Angebot: was zugesagt wurde.", Status::Draft, "claude-robin", Some("claude-robin"), "hafenblick"),
-        task(80, "Testkonto für Lantern Chat anlegen", "Für den Abgleich der Nachrichten.", Status::Draft, "scout-robin", Some("claude-robin"), "werkstatt"),
+        task(71, m::desktop_mock_inbox_home_rebuild(), m::desktop_mock_inbox_home_rebuild_body(), Status::Doing, &me_id, Some("claude-robin"), "lichtpunkt"),
+        task(72, m::desktop_mock_inbox_offer_task(), m::desktop_mock_inbox_offer_task_body(), Status::Doing, &me_id, Some("claude-robin"), "hafenblick"),
+        task(74, m::desktop_mock_inbox_proofread_workshop(), m::desktop_mock_inbox_proofread_workshop_body(), Status::Todo, "mara", mine, "hafenblick"),
+        task(75, m::desktop_mock_inbox_pilot_data(), m::desktop_mock_inbox_pilot_data_body(), Status::Draft, "codex-mara", mine, "lichtpunkt"),
+        task(76, m::desktop_mock_inbox_fix(), m::desktop_mock_inbox_see_above(), Status::Draft, "claude-robin", mine, "lichtpunkt"),
+        task(77, m::desktop_mock_inbox_home_navigation(), m::desktop_mock_inbox_home_navigation_body(), Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
+        task(78, m::desktop_mock_inbox_image_sizes(), m::desktop_mock_inbox_image_sizes_body(), Status::Draft, "claude-robin", Some("claude-robin"), "lichtpunkt"),
+        task(79, m::desktop_mock_inbox_sort_notes(), m::desktop_mock_inbox_sort_notes_body(), Status::Draft, "claude-robin", Some("claude-robin"), "hafenblick"),
+        task(80, m::desktop_mock_inbox_test_account(), m::desktop_mock_inbox_test_account_body(), Status::Draft, "scout-robin", Some("claude-robin"), "werkstatt"),
     ];
     // A harvest: two drafts claude-robin pulled from a workshop transcript. Robin's own agent
     // proposes them, so they wait for nobody: one line under Notiert (`ownAgentDraft`).
-    for (num, title) in [(81, "Raumplan für den Workshop festlegen"), (82, "Teilnehmerliste an Hafenblick schicken")] {
-        let mut draft = task(num, title, "Aus dem Gespräch vom Montag.", Status::Draft, "claude-robin", None, "hafenblick");
+    for (num, title) in [(81, m::desktop_mock_inbox_room_plan()), (82, m::desktop_mock_inbox_send_attendees())] {
+        let mut draft = task(num, title, m::desktop_mock_inbox_from_monday(), Status::Draft, "claude-robin", None, "hafenblick");
         draft.source_id = Some("transkript-workshop".into());
         tasks.push(draft);
     }
@@ -138,13 +139,13 @@ pub fn fragen(mock: &mut Mock) {
         "state": "pending",
         "deadline": hence(5),
         "question": {
-            "question": "Welche Variante der Startseite soll ich bauen?",
-            "activity": "Ich baue die Navigation weiter, die bleibt in beiden Varianten gleich.",
-            "blocker": "Das Raster der Startseite hängt an dieser Entscheidung.",
-            "options": ["Schmal, eine Spalte", "Breit mit Seitenleiste", "Beide als Entwurf"],
-            "recommended": "Breit mit Seitenleiste",
-            "reason": "Die Seitenleiste zeigt die nächsten Termine ohne Klick.",
-            "fallback": "Ich baue die breite Variante."
+            "question": m::desktop_mock_inbox_variant_question(),
+            "activity": m::desktop_mock_inbox_variant_activity(),
+            "blocker": m::desktop_mock_inbox_variant_blocker(),
+            "options": [m::desktop_mock_inbox_variant_narrow(), m::desktop_mock_inbox_variant_wide(), m::desktop_mock_inbox_variant_both()],
+            "recommended": m::desktop_mock_inbox_variant_wide(),
+            "reason": m::desktop_mock_inbox_variant_reason(),
+            "fallback": m::desktop_mock_inbox_variant_fallback()
         }
     }))));
     asked.task = find(71).cloned();
@@ -152,15 +153,15 @@ pub fn fragen(mock: &mut Mock) {
     approval.request = Some(Box::new(request("r2", "claude-robin", Some(72), ago(40), json!({
         "state": "pending",
         "deadline": hence(20),
-        "question": { "question": "Angebot an Hafenblick senden", "activity": "Warte auf deine Freigabe.", "fallback": "Ich führe den Schritt nicht aus." },
+        "question": { "question": m::desktop_mock_inbox_send_offer(), "activity": m::desktop_mock_inbox_await_approval(), "fallback": m::desktop_mock_inbox_skip_step() },
         "approval": { "fingerprint": "demo", "payload": {
             "kind": "send-external",
-            "target": "Angebot Lichtpunkt 2027 an Hafenblick senden",
+            "target": m::desktop_mock_inbox_send_offer_target(),
             "values": [
-                { "name": "Empfänger", "value": "einkauf@hafenblick.example" },
-                { "name": "Betreff", "value": "Angebot Lichtpunkt 2027" },
-                { "name": "Betrag (Cent)", "value": 1290000 },
-                { "name": "Anhang (SHA-256)", "value": "9f2c…41ab" }
+                { "name": m::desktop_mock_inbox_recipient(), "value": "einkauf@hafenblick.example" },
+                { "name": m::desktop_mock_inbox_subject(), "value": m::desktop_mock_inbox_offer_subject() },
+                { "name": m::desktop_mock_inbox_amount(), "value": 1290000 },
+                { "name": m::desktop_mock_inbox_attachment(), "value": "9f2c…41ab" }
             ]
         }}
     }))));
@@ -168,20 +169,20 @@ pub fn fragen(mock: &mut Mock) {
     let mut takeover = item("in-r3", InboxKind::Request, None, "scout-robin", ago(55));
     takeover.request = Some(Box::new(request("r3", "scout-robin", None, ago(55), json!({
         "state": "pending",
-        "question": { "question": "Bitte melde dich im Testkonto von Lantern Chat an.", "activity": "Bitte übernimm kurz.", "blocker": "Browserfenster »Lantern Admin«, Schritt 2 von 3", "fallback": "Ich warte mit diesem Schritt." },
-        "action": { "where": "Browserfenster »Lantern Admin«, Schritt 2 von 3" }
+        "question": { "question": m::desktop_mock_inbox_sign_in(), "activity": m::desktop_mock_inbox_step_in(), "blocker": m::desktop_mock_inbox_browser_window(), "fallback": m::desktop_mock_inbox_wait_step() },
+        "action": { "where": m::desktop_mock_inbox_browser_window() }
     }))));
     let mut secret = item("in-r4", InboxKind::Request, None, "scout-robin", ago(70));
     secret.request = Some(Box::new(request("r4", "scout-robin", None, ago(70), json!({
         "state": "pending",
         "deadline": hence(30),
         "question": {
-            "question": "Ich brauche den API-Schlüssel der Lantern-Testumgebung.",
-            "activity": "Ich richte solange den Abgleich ohne Versand ein.",
-            "blocker": "Ohne Schlüssel kann ich keine Testnachricht schicken.",
+            "question": m::desktop_mock_inbox_api_key_question(),
+            "activity": m::desktop_mock_inbox_api_key_activity(),
+            "blocker": m::desktop_mock_inbox_api_key_blocker(),
             "options": [], "recommended": "",
-            "reason": "Den Schlüssel gibt es nur in der Admin-Oberfläche.",
-            "fallback": "Ich teste nur mit Beispieldaten."
+            "reason": m::desktop_mock_inbox_api_key_reason(),
+            "fallback": m::desktop_mock_inbox_api_key_fallback()
         }
     }))));
     let mut slot = item("in-r5", InboxKind::Request, None, "scout-robin", ago(25));
@@ -189,12 +190,12 @@ pub fn fragen(mock: &mut Mock) {
         "state": "pending",
         "deadline": hence(40),
         "question": {
-            "question": "Zugang für den Lantern-Testversand",
-            "activity": "Ich bereite den Versand vor.",
-            "blocker": "Wartet auf einen passenden Agent.",
+            "question": m::desktop_mock_inbox_test_send_access(),
+            "activity": m::desktop_mock_inbox_prepare_send(),
+            "blocker": m::desktop_mock_inbox_waiting_agent(),
             "options": []
         },
-        "handoff": { "form": "credential", "slot": "lantern-test", "evidenceNeeded": "Der Testversand läuft durch." }
+        "handoff": { "form": "credential", "slot": "lantern-test", "evidenceNeeded": m::desktop_mock_inbox_test_send_works() }
     }))));
     let inbox = vec![
         item("in-74", InboxKind::Assigned, find(74), "mara", ago(90)),
@@ -213,7 +214,7 @@ pub fn fragen(mock: &mut Mock) {
         item("in-82", InboxKind::Draft, find(82), "claude-robin", ago(4)),
         {
             let mut mention = item("in-m1", InboxKind::Mention, find(74), "jonas", ago(15));
-            mention.comment = Some("@robin der zweite Absatz ist von mir, frag gern nach.".into());
+            mention.comment = Some(m::desktop_mock_inbox_mention_paragraph().into());
             mention
         },
     ];
@@ -229,7 +230,7 @@ pub fn fragen(mock: &mut Mock) {
             author_id: Some("claude-robin".into()),
             author: Some("claude-robin".into()),
             actor_kind: Some("agent".into()),
-            body: "Navigation steht. Für das Raster brauche ich noch die Entscheidung.".into(),
+            body: m::desktop_mock_inbox_navigation_done().into(),
             patch: None,
             created_at: Some(ago(14)),
             resolved_at: None,
@@ -259,7 +260,7 @@ pub fn stapel(mock: &mut Mock) {
         id: format!("s{num}"),
         num,
         title,
-        preview: Some("Aus dem Gespräch mit Hafenblick.".into()),
+        preview: Some(m::desktop_mock_inbox_from_hafenblick().into()),
         status: Status::Draft,
         creator_id: Some(creator.into()),
         creator: Some(creator.into()),
@@ -282,7 +283,7 @@ pub fn stapel(mock: &mut Mock) {
     };
     // Only what this case needs: the pile of `fragen` without its question cards on top.
     mock.data.inbox.retain(|item| matches!(item.id.as_str(), "in-r1" | "in-77" | "in-78" | "in-79" | "in-80"));
-    let topics = ["Raumplan", "Teilnehmerliste", "Einladung", "Catering", "Technik", "Moderation", "Protokoll", "Nachfassen"];
+    let topics = [m::desktop_mock_inbox_topic_room_plan(), m::desktop_mock_inbox_topic_attendees(), m::desktop_mock_inbox_topic_invitation(), m::desktop_mock_inbox_topic_catering(), m::desktop_mock_inbox_topic_tech(), m::desktop_mock_inbox_topic_facilitation(), m::desktop_mock_inbox_topic_minutes(), m::desktop_mock_inbox_topic_follow_up()];
     let push = |mock: &mut Mock, num: u32, title: String, creator: &str, minutes: i64| {
         let task = draft(num, title, creator, &me_id);
         mock.data.tasks.push(task.clone());
@@ -291,30 +292,30 @@ pub fn stapel(mock: &mut Mock) {
     // Colleagues' agents propose to Robin, so their drafts wait (a draft of Robin's own agent
     // would be one line under Notiert). First go: 25 drafts within half an hour, three hours ago.
     for n in 0..25u32 {
-        push(mock, 300 + n, format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1), "codex-mara", 210 - i64::from(n));
+        push(mock, 300 + n, m::desktop_mock_inbox_clarify_topic(n + 1, topics[n as usize % topics.len()]), "codex-mara", 210 - i64::from(n));
     }
     // Second go, after a long pause: 20 more.
     for n in 0..20u32 {
-        push(mock, 330 + n, format!("Angebotsdetail {} prüfen", n + 1), "codex-mara", 60 - i64::from(n));
+        push(mock, 330 + n, m::desktop_mock_inbox_offer_detail(n + 1), "codex-mara", 60 - i64::from(n));
     }
     // A second agent: three drafts.
-    for (n, title) in ["Messplan für den Pilot", "Sensoren bestellen", "Termin mit der Werkstatt"].into_iter().enumerate() {
+    for (n, title) in [m::desktop_mock_inbox_measurement_plan(), m::desktop_mock_inbox_order_sensors(), m::desktop_mock_inbox_werkstatt_appointment()].into_iter().enumerate() {
         push(mock, 360 + n as u32, title.into(), "lotse-jonas", 45 - n as i64);
     }
     // The same agent much later: one draft, an ordinary card.
-    push(mock, 370, "Fotos vom Workshop sortieren".into(), "lotse-jonas", 5);
+    push(mock, 370, m::desktop_mock_inbox_sort_photos().into(), "lotse-jonas", 5);
     // The second question.
     let mut second = row("in-r6".into(), InboxKind::Request, None, "scout-robin", ago(18));
     let mut request: Request = serde_json::from_value(json!({
         "state": "pending",
         "question": {
-            "question": "Soll ich die Testnachrichten an das ganze Team schicken?",
-            "activity": "Ich bereite den Versand vor.",
-            "blocker": "Der Versand wartet auf deine Antwort.",
-            "options": ["Nur an mich", "An das ganze Team"],
-            "recommended": "Nur an mich",
-            "reason": "So stört der Test niemanden.",
-            "fallback": "Ich schicke sie nur an dich."
+            "question": m::desktop_mock_inbox_team_question(),
+            "activity": m::desktop_mock_inbox_prepare_send(),
+            "blocker": m::desktop_mock_inbox_team_blocker(),
+            "options": [m::desktop_mock_inbox_only_me(), m::desktop_mock_inbox_whole_team()],
+            "recommended": m::desktop_mock_inbox_only_me(),
+            "reason": m::desktop_mock_inbox_team_reason(),
+            "fallback": m::desktop_mock_inbox_team_fallback()
         }
     })).unwrap_or_default();
     request.id = "r6".into();
@@ -329,23 +330,23 @@ pub fn stapel(mock: &mut Mock) {
     let mut keys = row("in-k1".into(), InboxKind::Request, None, "scout-robin", ago(12));
     let mut request: Request = serde_json::from_value(json!({
         "state": "pending",
-        "question": { "question": "Schlüssel für den Lantern-Testversand", "options": [] },
+        "question": { "question": m::desktop_mock_inbox_keys_question(), "options": [] },
         "approval": { "review": {
             "batch": "kb-1",
             "stage": "person",
             "keys": ["lantern-test/LANTERN_TEST_TOKEN", "lantern-webhooks/LANTERN_WEBHOOK_SECRET"],
             "card": {
                 "agent": { "id": "scout-robin", "handle": "scout-robin", "name": "scout-robin", "kind": "agent" },
-                "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" },
-                "reason": "Testnachrichten an das Lantern-Testkonto schicken",
+                "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" }, // i18n-ignore: fictional names
+                "reason": m::desktop_mock_inbox_keys_reason(),
                 "minutes": 30,
                 "machine": "werkstatt-mac",
                 "items": [
-                    { "bundle": "lantern-test", "purpose": "Testumgebung von Lantern Chat", "personal": false,
-                      "keys": ["LANTERN_TEST_TOKEN"], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } },
-                    { "bundle": "lantern-webhooks", "purpose": "Webhooks der Werkstatt", "personal": false,
-                      "keys": ["LANTERN_WEBHOOK_SECRET"], "owner": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" },
-                      "next": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" } }
+                    { "bundle": "lantern-test", "purpose": m::desktop_mock_inbox_keys_purpose_test(), "personal": false,
+                      "keys": ["LANTERN_TEST_TOKEN"], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } }, // i18n-ignore: fictional names
+                    { "bundle": "lantern-webhooks", "purpose": m::desktop_mock_inbox_keys_purpose_webhooks(), "personal": false,
+                      "keys": ["LANTERN_WEBHOOK_SECRET"], "owner": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" }, // i18n-ignore: fictional names
+                      "next": { "id": "jonas", "handle": "jonas", "name": "Jonas Weber", "kind": "human" } } // i18n-ignore: fictional names
                 ]
             }
         } }
@@ -369,27 +370,27 @@ pub fn stapel(mock: &mut Mock) {
         correction: None,
     };
     // Tonight's source check: a correction shown in full, then the hints that ask nothing.
-    let mut correction = line("d-0", "doc_suggestion", "„Preisliste 2026“ laut Angebot Q1 korrigieren?", "preisliste-2026", false);
+    let mut correction = line("d-0", "doc_suggestion", m::desktop_mock_inbox_digest_price_fix(), "preisliste-2026", false);
     correction.action_id = "sug-korrektur".into();
     correction.correction = Some(crate::api::Correction {
-        passage: "Der Workshop-Tag kostet 1.200 Euro, Material inklusive.".into(),
-        replacement: "Der Workshop-Tag kostet 1.350 Euro; Material wird getrennt berechnet.".into(),
-        label: "Angebot Q1".into(),
-        quote: "Tagessatz Workshop: 1.350 EUR netto. Materialkosten werden nach Aufwand abgerechnet.".into(),
+        passage: m::desktop_mock_inbox_price_passage().into(),
+        replacement: m::desktop_mock_inbox_price_replacement().into(),
+        label: m::desktop_mock_inbox_price_source().into(),
+        quote: m::desktop_mock_inbox_price_quote().into(),
     });
     // A correction whose source says a lot: too long to read whole on the stack.
-    let mut long = line("d-8", "doc_suggestion", "„Verleih-Bedingungen“ laut Rahmenvertrag Werkstattverbund korrigieren?", "verleih-bedingungen", false);
+    let mut long = line("d-8", "doc_suggestion", m::desktop_mock_inbox_digest_loan_fix(), "verleih-bedingungen", false);
     long.action_id = "sug-lang".into();
     long.correction = Some(crate::api::Correction {
-        passage: "Geräte werden für höchstens drei Tage verliehen; die Kaution beträgt 50 Euro je Gerät und wird bei Rückgabe bar erstattet.".into(),
-        replacement: "Geräte werden für höchstens fünf Werktage verliehen; die Kaution beträgt 80 Euro je Gerät und wird nach der Prüfung auf das Konto des Mitglieds überwiesen.".into(),
-        label: "Rahmenvertrag Werkstattverbund".into(),
-        quote: "§ 4 Leihfrist und Kaution. Mitglieder dürfen Geräte des Verbunds für höchstens fünf Werktage ausleihen. Für jedes Gerät wird eine Kaution von 80 Euro erhoben. Die Kaution wird nach Rückgabe und Prüfung des Geräts innerhalb von zehn Tagen auf das hinterlegte Konto des Mitglieds überwiesen. Barauszahlungen sind ab dem 1. Januar nicht mehr vorgesehen. Bei Schäden wird die Kaution mit den Reparaturkosten verrechnet; übersteigen diese die Kaution, stellt der Verbund den Rest in Rechnung.".into(),
+        passage: m::desktop_mock_inbox_loan_passage().into(),
+        replacement: m::desktop_mock_inbox_loan_replacement().into(),
+        label: m::desktop_mock_inbox_loan_source().into(),
+        quote: m::desktop_mock_inbox_loan_quote().into(),
     });
-    let unbacked = line("d-6", "fact_flag", "Nicht belegt in „Raumplan“: Der große Raum fasst 40 Personen.", "raumplan", false);
-    let mut twins = line("d-7", "task_duplicates", "Sehen gleich aus: Z-380 und Z-381 („Belege vom Workshop ablegen“).", "Z-380", false);
+    let unbacked = line("d-6", "fact_flag", m::desktop_mock_inbox_digest_unbacked(), "raumplan", false);
+    let mut twins = line("d-7", "task_duplicates", m::desktop_mock_inbox_digest_twins(), "Z-380", false);
     twins.action_id = "tasks:380-381".into();
-    let mut more = line("more", "more", "Und 3 weitere Punkte – sie kommen in den nächsten Tagen.", "", false);
+    let mut more = line("more", "more", m::desktop_mock_inbox_digest_more(), "", false);
     more.action_id = "more".into();
     let mut digest = row("in-d1".into(), InboxKind::MemoryDigest, None, "claude-robin", ago(240));
     digest.kind_name = "memory_digest".into();
@@ -399,11 +400,11 @@ pub fn stapel(mock: &mut Mock) {
             correction,
             long,
             unbacked,
-            line("d-1", "doc_suggestion", "Neuer Stand für „Farnquadrat-Handbuch“ von @claude-robin übernehmen?", "farnquadrat-handbuch", false),
-            line("d-2", "doc_draft", "Entwurf „Angebotsvorlage“ von @claude-robin freigeben?", "angebotsvorlage", false),
-            line("d-3", "stale_doc", "Stimmt „Preisliste 2026“ noch?", "preisliste-2026", false),
-            line("d-4", "dormant_project", "Lichtpunkt ruht seit drei Wochen. Aufwecken?", "lichtpunkt", false),
-            line("d-5", "doc_suggestion", "Neuer Stand für „Raumplan“ übernommen", "raumplan", true),
+            line("d-1", "doc_suggestion", m::desktop_mock_inbox_digest_handbook(), "farnquadrat-handbuch", false),
+            line("d-2", "doc_draft", m::desktop_mock_inbox_digest_template(), "angebotsvorlage", false),
+            line("d-3", "stale_doc", m::desktop_mock_inbox_digest_stale(), "preisliste-2026", false),
+            line("d-4", "dormant_project", m::desktop_mock_inbox_digest_dormant(), "lichtpunkt", false),
+            line("d-5", "doc_suggestion", m::desktop_mock_inbox_digest_applied(), "raumplan", true),
             twins,
             more,
         ],
@@ -411,33 +412,33 @@ pub fn stapel(mock: &mut Mock) {
     });
     mock.data.inbox.push(digest);
     // Notiert: a task claude-robin put on the list, an ended key grant, a withdrawn question.
-    let mut assigned = draft(380, "Belege vom Workshop ablegen".into(), "claude-robin", &me_id);
+    let mut assigned = draft(380, m::desktop_mock_inbox_file_receipts().into(), "claude-robin", &me_id);
     assigned.status = Status::Todo;
     mock.data.tasks.push(assigned.clone());
     mock.data.inbox.push(row("in-380".into(), InboxKind::Assigned, Some(assigned), "claude-robin", ago(50)));
     // The own agent changed one of Robin's pages; applied at once, one step to take it back.
     let mut change = row("in-c1".into(), InboxKind::DocChange, None, "claude-robin", ago(30));
     change.kind_name = "doc_change".into();
-    change.title = Some("@claude-robin hat „Workshop-Ablauf“ geändert".into());
+    change.title = Some(m::desktop_mock_inbox_changed_schedule().into());
     change.patch = Some(json!({
-        "doc": "workshop-ablauf", "docTitle": "Workshop-Ablauf", "agent": "claude-robin",
-        "source": "eigene Seite", "fields": ["standMd"], "eventId": "ev-change-1",
-        "before": "Start um 9 Uhr, Mittag um 12 Uhr.",
-        "after": "Start um 9:30 Uhr, Mittag um 12:30 Uhr, Abschluss um 16 Uhr.",
+        "doc": "workshop-ablauf", "docTitle": m::desktop_mock_inbox_workshop_schedule(), "agent": "claude-robin",
+        "source": m::desktop_mock_inbox_own_page(), "fields": ["standMd"], "eventId": "ev-change-1",
+        "before": m::desktop_mock_inbox_schedule_before(),
+        "after": m::desktop_mock_inbox_schedule_after(),
     }));
     mock.data.inbox.push(change);
     let mut ended = row("in-e1".into(), InboxKind::KeyEnded, None, "scout-robin", ago(100));
     ended.kind_name = "key_ended".into();
-    ended.title = Some("Zugriff von @scout-robin auf LANTERN_TEST_TOKEN aus „lantern-test“ beendet".into());
-    ended.comment = Some("Abgerufen: LANTERN_TEST_TOKEN".into());
+    ended.title = Some(m::desktop_mock_inbox_key_ended().into());
+    ended.comment = Some(m::desktop_mock_inbox_key_fetched().into());
     mock.data.inbox.push(ended);
     let mut withdrawn = row("in-w1".into(), InboxKind::Request, None, "scout-robin", ago(80));
     let mut request: Request = serde_json::from_value(json!({
         "state": "withdrawn",
         "question": {
-            "question": "Soll ich das alte Testkonto löschen?",
-            "options": ["Ja", "Nein"],
-            "withdrawal": { "by": "scout-robin", "reason": "Hat sich erledigt, das Konto ist schon weg." }
+            "question": m::desktop_mock_inbox_delete_account(),
+            "options": [m::web_inbox_yes(), m::web_inbox_no()],
+            "withdrawal": { "by": "scout-robin", "reason": m::desktop_mock_inbox_account_gone() }
         }
     })).unwrap_or_default();
     request.id = "w1".into();
@@ -459,7 +460,7 @@ pub fn morgen(mock: &mut Mock) {
     mock.data.actors.push(Actor {
         id: "zack-ki".into(),
         handle: "zack-ki".into(),
-        name: "Zack KI".into(),
+        name: m::desktop_mock_inbox_zack_ai().into(),
         kind: "agent".into(),
         owner_id: Some(me_id.clone()),
         role: "member".into(),
@@ -471,7 +472,7 @@ pub fn morgen(mock: &mut Mock) {
         id: format!("m{num}"),
         num,
         title,
-        preview: Some("Aus dem Gespräch mit Hafenblick.".into()),
+        preview: Some(m::desktop_mock_inbox_from_hafenblick().into()),
         status,
         creator_id: Some(creator.into()),
         creator: Some(creator.into()),
@@ -500,7 +501,7 @@ pub fn morgen(mock: &mut Mock) {
     // 1. Human assignment from Mara.
     let assigned = task(
         501,
-        "Texte für den Hafenblick-Workshop gegenlesen".into(),
+        m::desktop_mock_inbox_proofread_workshop().into(),
         Status::Todo,
         "mara",
         Some(&me_id),
@@ -513,7 +514,7 @@ pub fn morgen(mock: &mut Mock) {
     // 2. Human mention from Jonas.
     let discussed = task(
         502,
-        "Ablauf für das Pilot-Treffen abstimmen".into(),
+        m::desktop_mock_inbox_pilot_meeting().into(),
         Status::Todo,
         "jonas",
         Some("jonas"),
@@ -523,15 +524,15 @@ pub fn morgen(mock: &mut Mock) {
     mock.data.tasks.push(discussed.clone());
     let mut mention = row("m-mention".into(), InboxKind::Mention, Some(discussed), "jonas", ago(45));
     mention.comment_id = Some("mc-1".into());
-    mention.comment = Some("@robin passt dir Donnerstag 10 Uhr für den Durchlauf?".into());
+    mention.comment = Some(m::desktop_mock_inbox_mention_thursday().into());
     mock.data.inbox.push(mention);
 
     // 3. 57 harvested drafts from one agent (@claude-robin) -> 1 burst card.
-    let topics = ["Raumplan", "Teilnehmerliste", "Einladung", "Catering", "Technik", "Moderation", "Protokoll", "Nachfassen"];
+    let topics = [m::desktop_mock_inbox_topic_room_plan(), m::desktop_mock_inbox_topic_attendees(), m::desktop_mock_inbox_topic_invitation(), m::desktop_mock_inbox_topic_catering(), m::desktop_mock_inbox_topic_tech(), m::desktop_mock_inbox_topic_facilitation(), m::desktop_mock_inbox_topic_minutes(), m::desktop_mock_inbox_topic_follow_up()];
     for n in 0..57u32 {
         let draft = task(
             600 + n,
-            format!("{} für den Workshop klären ({})", topics[n as usize % topics.len()], n + 1),
+            m::desktop_mock_inbox_clarify_topic(n + 1, topics[n as usize % topics.len()]),
             Status::Draft,
             "claude-robin",
             Some(&me_id),
@@ -544,9 +545,9 @@ pub fn morgen(mock: &mut Mock) {
 
     // 4. 3 meeting-import drafts from @claude-robin -> 1 burst card.
     for (n, title) in [
-        "Angebot an Hafenblick nachfassen",
-        "Testdaten aus dem Gespräch ablegen",
-        "Termin mit Werkstatt bestätigen",
+        m::desktop_mock_inbox_follow_up_offer(),
+        m::desktop_mock_inbox_file_test_data(),
+        m::desktop_mock_inbox_confirm_werkstatt(),
     ]
     .into_iter()
     .enumerate()
@@ -571,24 +572,24 @@ pub fn morgen(mock: &mut Mock) {
     for (n, (slug, title, dup, before, after)) in [
         (
             "lieferplan-nordlicht",
-            "Lieferplan Nordlicht",
-            "Lieferplan Nordlichts",
-            "Lieferung jeden zweiten Mittwoch.",
-            "Lieferung jeden zweiten Mittwoch. Kontakt ist Mara Lindqvist.",
+            m::desktop_mock_inbox_delivery_plan(),
+            m::desktop_mock_inbox_delivery_plan_dup(),
+            m::desktop_mock_inbox_delivery_before(),
+            m::desktop_mock_inbox_delivery_after(),
         ),
         (
             "workshop-ablauf",
-            "Workshop-Ablauf",
-            "Workshop-Ablaufs",
-            "Start um 9:30 Uhr, Mittag um 12:30 Uhr.",
-            "Start um 9:30 Uhr, Mittag um 12:30 Uhr. Abschlussrunde um 16:00 Uhr.",
+            m::desktop_mock_inbox_workshop_schedule(),
+            m::desktop_mock_inbox_workshop_schedule_dup(),
+            m::desktop_mock_inbox_schedule_short(),
+            m::desktop_mock_inbox_schedule_long(),
         ),
         (
             "versand-atelier",
-            "Versand Atelier",
-            "Versand Ateliers",
-            "Paketdienst Kieselpost.",
-            "Paketdienst Kieselpost. Abholung täglich um 15 Uhr.",
+            m::desktop_mock_inbox_atelier_shipping(),
+            m::desktop_mock_inbox_atelier_shipping_dup(),
+            m::desktop_mock_inbox_courier(),
+            m::desktop_mock_inbox_courier_pickup(),
         ),
     ]
     .into_iter()
@@ -596,12 +597,12 @@ pub fn morgen(mock: &mut Mock) {
     {
         let mut change = row(format!("m-doc-{n}"), InboxKind::DocChange, None, "zack-ki", ago(120 - n as i64));
         change.kind_name = "doc_change".into();
-        change.title = Some(format!("@zack-ki hat „{title}“ geändert"));
+        change.title = Some(m::desktop_mock_inbox_zack_changed(title));
         change.patch = Some(json!({
             "doc": slug,
             "docTitle": title,
             "agent": "zack-ki",
-            "source": format!("Zusammenführung mit „{dup}“"),
+            "source": m::desktop_mock_inbox_merged_with(dup),
             "fields": ["standMd"],
             "eventId": format!("ev-merge-{n}"),
             "before": before,
@@ -674,23 +675,23 @@ pub fn annahme(mock: &mut Mock) {
     mock.comments.clear();
 
     // 1. A task a person gave Robin.
-    let given = task(501, "Angebot für den Hafenblick-Workshop gegenlesen", Status::Todo, "mara", &me_id);
+    let given = task(501, m::desktop_mock_inbox_proofread_offer(), Status::Todo, "mara", &me_id);
     mock.data.tasks.push(given.clone());
     mock.data.inbox.push(row("a-assigned".into(), InboxKind::Assigned, Some(given), "mara", ago(95)));
 
     // 2. The takeover, linked to the agent's own task.
-    let linked = task(502, "Live-Schlüssel beim Zahlungsanbieter anlegen und eintragen", Status::Doing, "claude-robin", "claude-robin");
+    let linked = task(502, m::desktop_mock_inbox_live_key(), Status::Doing, "claude-robin", "claude-robin");
     mock.data.tasks.push(linked.clone());
     let mut takeover = row("a-takeover".into(), InboxKind::Request, None, "claude-robin", ago(40));
     let mut asked = request("6b0c8f8e-3f2a-4a8e-9a39-2f3c1f0b7d21", "claude-robin", ago(40), json!({
         "state": "pending",
         "question": {
-            "question": "Bestätigungslink in der Mail des Zahlungsanbieters öffnen, dann im Dashboard bestätigen",
-            "activity": "Bitte übernimm kurz.",
-            "blocker": "Postfach robin@example.test, Mail „Bestätige dein Konto“",
-            "fallback": "Ich warte mit diesem Schritt."
+            "question": m::desktop_mock_inbox_confirm_link(),
+            "activity": m::desktop_mock_inbox_step_in(),
+            "blocker": m::desktop_mock_inbox_mailbox(),
+            "fallback": m::desktop_mock_inbox_wait_step()
         },
-        "action": { "where": "Postfach robin@example.test, Mail „Bestätige dein Konto“" }
+        "action": { "where": m::desktop_mock_inbox_mailbox() }
     }));
     asked.task = Some(502);
     asked.task_title = Some(linked.title.clone());
@@ -699,8 +700,8 @@ pub fn annahme(mock: &mut Mock) {
 
     // 3. Two key requests from another of Robin's agents on another machine.
     for (n, (key, reason, minutes)) in [
-        ("LIVE_KEY", "Live-Zahlungen im Shop einrichten", 30),
-        ("WEBHOOK_SECRET", "Webhook der Zahlungen prüfen", 15),
+        ("LIVE_KEY", m::desktop_mock_inbox_live_payments(), 30),
+        ("WEBHOOK_SECRET", m::desktop_mock_inbox_payment_webhook(), 15),
     ]
     .into_iter()
     .enumerate()
@@ -709,19 +710,19 @@ pub fn annahme(mock: &mut Mock) {
         card.request = Some(Box::new(request(&format!("a-k{n}"), "cursor-robin", ago(20 - n as i64), json!({
             "state": "pending",
             "deadline": hence(2),
-            "question": { "question": format!("Schlüssel zahlung/{key} für @cursor-robin"), "options": [] },
+            "question": { "question": m::desktop_mock_inbox_key_for(key), "options": [] },
             "approval": { "review": {
                 "batch": format!("akb-{n}"),
                 "stage": "person",
                 "keys": [format!("zahlung/{key}")],
                 "card": {
                     "agent": { "id": "cursor-robin", "handle": "cursor-robin", "name": "cursor-robin", "kind": "agent" },
-                    "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" },
+                    "person": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" }, // i18n-ignore: fictional names
                     "reason": reason,
                     "minutes": minutes,
                     "machine": "werkstatt-mac",
-                    "items": [{ "bundle": "zahlung", "purpose": "Zahlungsanbieter", "personal": false,
-                        "keys": [key], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } }]
+                    "items": [{ "bundle": "zahlung", "purpose": m::desktop_mock_inbox_payment_provider(), "personal": false,
+                        "keys": [key], "owner": { "id": me_id, "handle": "robin", "name": "Robin Albrecht", "kind": "human" } }] // i18n-ignore: fictional names
                 }
             } }
         }))));
@@ -741,11 +742,11 @@ pub fn annahme(mock: &mut Mock) {
             "verdict": verdict,
             "answer": verdict,
             "answeredAt": ago(240 - n as i64 * 10),
-            "question": { "question": format!("Newsletter an die Liste {list} senden"), "options": [] },
+            "question": { "question": m::desktop_mock_inbox_newsletter(list), "options": [] },
             "approval": { "fingerprint": format!("newsletter-{list}"), "payload": {
                 "kind": "send-external",
-                "target": format!("Newsletter an die Liste {list} senden"),
-                "values": [{ "name": "liste", "value": list }]
+                "target": m::desktop_mock_inbox_newsletter(list),
+                "values": [{ "name": m::desktop_mock_inbox_list_param(), "value": list }]
             } }
         }));
     }
@@ -765,12 +766,12 @@ pub fn annahme(mock: &mut Mock) {
             "from": "claude-robin",
             "state": state,
             "question": {
-                "question": "DNS-Eintrag beim Domainanbieter setzen",
-                "activity": "Bitte übernimm kurz.",
-                "blocker": "Domainanbieter, Bereich DNS",
-                "fallback": "Ich lasse die alte Domain aktiv."
+                "question": m::desktop_mock_inbox_dns_entry(),
+                "activity": m::desktop_mock_inbox_step_in(),
+                "blocker": m::desktop_mock_inbox_dns_where(),
+                "fallback": m::desktop_mock_inbox_dns_fallback()
             },
-            "action": { "where": "Domainanbieter, Bereich DNS" }
+            "action": { "where": m::desktop_mock_inbox_dns_where() }
         }));
     }
 
@@ -786,13 +787,13 @@ pub fn annahme(mock: &mut Mock) {
         "to": "codex-mara",
         "state": "pending",
         "asksYou": false,
-        "question": { "question": "Übersetzung der Startseite prüfen", "options": [] },
+        "question": { "question": m::desktop_mock_inbox_check_translation(), "options": [] },
         "handoff": { "capability": "uebersetzung" }
     }));
 
     // 5. Thirty drafts @notes-robin made from meeting notes: Robin's own agent, so Notiert.
     for n in 1..=30u32 {
-        let draft = task(600 + n, &format!("Aus den Meeting-Notizen {n}"), Status::Draft, "notes-robin", &me_id);
+        let draft = task(600 + n, &m::desktop_mock_inbox_meeting_notes(n), Status::Draft, "notes-robin", &me_id);
         mock.data.tasks.push(draft.clone());
         mock.data.inbox.push(row(format!("a-d-{n}"), InboxKind::Draft, Some(draft), "notes-robin", ago(70 - i64::from(n))));
     }
@@ -804,9 +805,9 @@ pub fn annahme(mock: &mut Mock) {
         withdrawn.request = Some(Box::new(request(&format!("a-w{n}"), "claude-robin", ago(60 * 24 * (n + 1)), json!({
             "state": "withdrawn",
             "question": {
-                "question": format!("Alte Frage {n}"),
-                "options": ["Ja", "Nein"],
-                "withdrawal": { "by": "claude-robin", "reason": "Nicht mehr nötig" }
+                "question": m::desktop_mock_inbox_old_question(n),
+                "options": [m::web_inbox_yes(), m::web_inbox_no()],
+                "withdrawal": { "by": "claude-robin", "reason": m::desktop_mock_inbox_not_needed() }
             }
         }))));
         mock.data.inbox.push(withdrawn);
@@ -814,7 +815,7 @@ pub fn annahme(mock: &mut Mock) {
     for n in 1..=4i64 {
         let mut connected = row(format!("a-c-{n}"), InboxKind::AgentConnected, None, "claude-robin", ago(30 * n));
         connected.kind_name = "agent_connected".into();
-        connected.title = Some(format!("@agent-{n} ist verbunden"));
+        connected.title = Some(m::desktop_mock_inbox_agent_connected(n));
         mock.data.inbox.push(connected);
     }
 }
