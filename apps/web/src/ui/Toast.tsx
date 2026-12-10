@@ -156,6 +156,20 @@ export function undoVisibleToast() {
   return true;
 }
 
+/** Reserve the undo key as soon as a write starts, before its event IDs exist. */
+export function reserveUndo(undo: () => void) {
+  function release() {
+    if (newestUndo?.run !== run) return false;
+    newestUndo = undefined;
+    return true;
+  }
+  function run() {
+    if (release()) undo();
+  }
+  newestUndo = { run, expires: Number.POSITIVE_INFINITY };
+  return release;
+}
+
 /** A toast with an undo action; the `Z` key does the same. */
 export function undoToast(message: string, undo: () => void) {
   let ran = false;

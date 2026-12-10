@@ -10,7 +10,15 @@ import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { shellQueries } from "../shell/data";
 import type { Project, Side, Status, TaskCard, Tier } from "../tasks/model";
-import { toast } from "../ui/Toast";
+import { reserveUndo, toast } from "../ui/Toast";
+
+import {
+  canLiftProject,
+  type Placement,
+  planPlacement,
+  queuePlacement,
+  savePlacement,
+} from "./placement";
 
 /** Every open task (drafts included); used by the graph. */
 export const openTasksQuery = opQuery("task.list", { limit: 500 });
@@ -72,8 +80,6 @@ export function existingProject(
   return same.find((p) => !p.archivedAt) ?? same[0];
 }
 
-import { type Placement, planPlacement, savePlacement } from "./placement";
-
 const projectsKey = shellQueries.projects.queryKey;
 
 /** Project writes with optimistic cache updates, rollback and undo. */
@@ -91,7 +97,7 @@ export function useProjectActions() {
      * restore and their undo: a child's tasks leave or rejoin its parent).
      */
     const settle = (tasks = false) => {
-      void client.invalidateQueries({ queryKey: projectsKey });
+      const refreshed = client.invalidateQueries({ queryKey: projectsKey });
       if (tasks) {
         void client.invalidateQueries({ queryKey: opKey("task.list") });
         void client.invalidateQueries({ queryKey: opKey("task.get") });
@@ -100,6 +106,7 @@ export function useProjectActions() {
         queryKey: archivedProjectsQuery.queryKey,
       });
       void client.invalidateQueries({ queryKey: opKey("history.list") });
+      return refreshed;
     };
     /** Applies `change` to the cached list, runs `write`, rolls back on error. */
     async function optimistic<T>(
@@ -124,38 +131,51 @@ export function useProjectActions() {
         list.map((p) => (p.slug === slug ? { ...p, ...values } : p));
 
     return {
-      move: (slug: string, targetSlug: string, place: Placement) => {
-        const list = snapshot();
-        const source = list.find((p) => p.slug === slug);
-        const target = list.find((p) => p.slug === targetSlug);
-        if (!source || !target) return;
-        return savePlacement(source.id, async () => {
-          const plan = planPlacement(list, source, target, place);
+      move: (slug: string, targetSlug: string | null, place: Placement) => {
+        const picked = snapshot().find((p) => p.slug === slug);
+        if (!picked || !canLiftProject(picked.id)) return;
+        const write = savePlacement(picked.id, async () => {
+          await client.cancelQueries({ queryKey: projectsKey });
+          const list = snapshot();
+          const source = list.find((p) => p.id === picked.id);
+          const target = list.find((p) => p.slug === targetSlug);
+          if (!source || (targetSlug && !target)) return;
+          const plan = planPlacement(list, source, target ?? null, place);
           if (plan.refused) {
             toast.error(t(plan.refused));
             return;
           }
+          client.setQueryData(projectsKey, plan.ordered);
           try {
-            const { events } = await optimistic(
-              () => plan.ordered,
-              () => opWithEvents("project.update", plan.input),
-              source.tier !== target.tier,
-            );
-            if (events.length)
-              offerUndo(
-                t("webProjects.moved", { name: source.name }),
-                async () => {
-                  try {
-                    await revertEvents(events);
-                  } finally {
-                    settle(true);
-                  }
-                },
-              );
-          } catch (error) {
-            toast.error(errorText(error, language));
+            return (await opWithEvents("project.update", plan.input)).events;
+          } finally {
+            // Refetch on both success and failure before the next queued move.
+            await settle(target !== undefined && source.tier !== target.tier);
           }
         });
+        const undo = () =>
+          queuePlacement(async () => {
+            const events = await write;
+            if (!events?.length) return;
+            try {
+              await revertEvents(events);
+            } finally {
+              await settle(true);
+            }
+          });
+        const release = reserveUndo(() => {
+          void undo().catch((error) => toast.error(errorText(error, language)));
+        });
+        return write.then(
+          (events) => {
+            if (release() && events?.length)
+              offerUndo(t("webProjects.moved", { name: picked.name }), undo);
+          },
+          (error) => {
+            release();
+            toast.error(errorText(error, language));
+          },
+        );
       },
       create: (values: { name: string; tier: Tier; parent?: Project }) => {
         const all = [

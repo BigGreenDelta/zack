@@ -24,7 +24,6 @@ import { Avatar } from "../../ui/Avatar";
 import { Bead } from "../../ui/Bead";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
-import { useSwipe } from "../../ui/useSwipe";
 import { useTaskKeys } from "../../views/useTaskKeys";
 
 const filter: TaskFilter = {
@@ -112,10 +111,6 @@ function Card({
   const t = useT();
   const human = useMe().kind === "human";
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
-  const swipe = useSwipe(
-    () => {},
-    () => setMenu("sheet"),
-  );
   const projects = useProjects();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -128,9 +123,7 @@ function Card({
       ref={(el) =>
         el && human ? bindTaskDrag(el, task, { touch: false }) : undefined
       }
-      {...swipe.handlers}
       onFocus={() => select(task.num)}
-      onPointerEnter={() => select(task.num)}
       onContextMenu={(event) => {
         if (
           !event.currentTarget.contains(event.target as Node) ||

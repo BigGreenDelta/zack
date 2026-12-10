@@ -20,7 +20,7 @@ export function MoveProject({
   const targets = list.filter(
     (p) => p.id !== source.id && !p.id.startsWith("temp-"),
   );
-  const [slug, setSlug] = useState(targets[0]?.slug);
+  const [slug, setSlug] = useState(targets[0]?.slug ?? "");
   const [place, setPlace] = useState<Placement>("before");
   const target = targets.find((p) => p.slug === slug);
   const reason = target && planPlacement(list, source, target, place).refused;
@@ -32,6 +32,7 @@ export function MoveProject({
     >
       <div className="grid gap-3 p-4">
         <select
+          disabled={!target}
           aria-label={t("webProjects.position")}
           value={place}
           onChange={(e) => setPlace(e.target.value as Placement)}
@@ -47,6 +48,9 @@ export function MoveProject({
           value={slug}
           onChange={(e) => setSlug(e.target.value)}
         >
+          {source.parentId && (
+            <option value="">{t("webProjects.topLevel")}</option>
+          )}
           {targets.map((p) => (
             <option key={p.id} value={p.slug}>
               {p.name} ({p.slug})
@@ -55,9 +59,9 @@ export function MoveProject({
         </select>
         {reason && <p>{t(reason)}</p>}
         <Button
-          disabled={!target || !!reason}
+          disabled={(!target && !source.parentId) || !!reason}
           onClick={() => {
-            if (target) void move(source.slug, target.slug, place);
+            void move(source.slug, target?.slug ?? null, place);
             close();
           }}
         >

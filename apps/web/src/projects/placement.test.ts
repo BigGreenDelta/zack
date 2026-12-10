@@ -28,3 +28,43 @@ it("blocks a second lift until the write settles, including a failure", async ()
   await expect(first).rejects.toThrow("offline");
   expect(canLiftProject("p")).toBe(true);
 });
+
+it("clears product focus in the visible row and write when moving to another tier", () => {
+  const product = {
+    id: "product",
+    slug: "product",
+    parentId: null,
+    tier: "produkt",
+    focus: "sales",
+  } as Project;
+  const company = {
+    id: "company",
+    slug: "company",
+    parentId: null,
+    tier: "firma",
+  } as Project;
+  const plan = planPlacement([product, company], product, company, "inside");
+  expect(plan.input).toMatchObject({
+    tier: "firma",
+    focus: null,
+    parent: "company",
+  });
+  expect(plan.ordered?.find((p) => p.id === product.id)).toMatchObject({
+    tier: "firma",
+    focus: null,
+    parentId: company.id,
+  });
+});
+
+it("waits for a different project's move to settle before starting the next one", async () => {
+  const firstWrite = Promise.withResolvers<void>();
+  const first = savePlacement("first", () => firstWrite.promise);
+  const nextWrite = vi.fn(async () => {});
+  const second = savePlacement("second", nextWrite);
+  await Promise.resolve();
+  expect(nextWrite).not.toHaveBeenCalled();
+  firstWrite.reject(new Error("conflict"));
+  await expect(first).rejects.toThrow("conflict");
+  await second;
+  expect(nextWrite).toHaveBeenCalledOnce();
+});

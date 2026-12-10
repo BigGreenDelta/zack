@@ -506,6 +506,7 @@ const update = defineOp({
             and(
               eq(s.project.tier, tier),
               isNull(s.project.archivedAt),
+              isNull(s.project.dormantAt),
               destinationId
                 ? eq(s.project.parentId, destinationId)
                 : isNull(s.project.parentId),
