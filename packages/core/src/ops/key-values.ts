@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, count, desc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import {
   keyAccess,
@@ -14,6 +14,7 @@ import { slug } from "./fields.ts";
 import {
   bundleByName,
   collectionOf,
+  keyCatalog,
   keyRef,
   personalName,
   personOf,
@@ -119,9 +120,7 @@ async function resolve(
 }
 /** The visible, open bundles that hold a name. */
 async function holders(ctx: RunContext, name: string) {
-  return (
-    await ctx.db.select().from(keyBundle).where(isNull(keyBundle.archivedAt))
-  ).filter((b) => b.variables.includes(name) && visibleBundle(ctx, b));
+  return (await keyCatalog(ctx)).filter((b) => b.variables.includes(name));
 }
 function owner(ctx: RunContext, bundle: Bundle) {
   if (ctx.actor.kind !== "human" || bundle.ownerId !== ctx.actor.id)
@@ -257,14 +256,11 @@ const get = defineOp({
     bundle: slug.optional(),
   }),
   async handler(ctx, i) {
-    const catalog = (
-      i.bundle
-        ? [await bundleByName(ctx, i.bundle)]
-        : await ctx.db
-            .select()
-            .from(keyBundle)
-            .where(isNull(keyBundle.archivedAt))
-    ).filter((b) => !b.archivedAt && visibleBundle(ctx, b));
+    const catalog = i.bundle
+      ? [await bundleByName(ctx, i.bundle)].filter(
+          (b) => !b.archivedAt && visibleBundle(ctx, b),
+        )
+      : await keyCatalog(ctx);
     const { bundle, names } = resolveRef(catalog, i.name);
     if (names.length !== 1)
       validation(`Name one key: ${collectionOf(bundle)}/NAME.`);

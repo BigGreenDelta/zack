@@ -71,7 +71,8 @@ const endFields = [
  * update ends a released hand-over whose release is no longer authorized,
  * the same update clears the decision, so the target is no receiver of the
  * ended request either (its terminal signal and every later read go by the
- * stored decision). Audit.update applies it to every request update.
+ * stored decision). Audit.update applies it to every request update; the
+ * first terminal transition decides and later updates leave it.
  */
 export async function releaseAtEnd(
   db: Db,
@@ -79,10 +80,16 @@ export async function releaseAtEnd(
   before: typeof s.request.$inferSelect,
   values: Partial<typeof s.request.$inferInsert>,
 ) {
+  // Only the first terminal transition decides; an ended row's decision is
+  // frozen (a later stop or close does not reopen the question).
+  const ended =
+    endFields.some((field) => before[field]) ||
+    (!!before.handoff?.returnedAt && !before.targetId);
   const ends =
-    endFields.some((field) => values[field] && !before[field]) ||
+    endFields.some((field) => values[field]) ||
     (!!values.handoff?.returnedAt && !before.handoff?.returnedAt);
   if (
+    ended ||
     !ends ||
     "decision" in values ||
     !before.targetId ||

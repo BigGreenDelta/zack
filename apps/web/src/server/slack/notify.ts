@@ -6,6 +6,7 @@ import {
   isAreaOn,
   languageOfActor,
   requestArea,
+  requestParticipant,
   schema,
   taskIsRecord,
 } from "@zack/core";
@@ -161,10 +162,17 @@ export async function runNotify(
     numberedOptions = !!item.requestId || item.kind === "answer";
     recipient = await actorById(runtime, item.actorId);
     if (item.requestId && recipient) {
+      // The same reader check as inbox.list: a card whose recipient is no
+      // longer a participant (a former reviewer) is never sent.
       const [row] = await db
         .select()
         .from(schema.request)
-        .where(eq(schema.request.id, item.requestId));
+        .where(
+          and(
+            eq(schema.request.id, item.requestId),
+            requestParticipant({ actor: recipient, now: new Date() }),
+          ),
+        );
       if (
         !row ||
         row.stoppedAt ||

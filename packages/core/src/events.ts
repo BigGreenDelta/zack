@@ -19,6 +19,20 @@ import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
 import { publicHandoff } from "./ops/request-access.ts";
 
+/**
+ * What leaves the server on `/api/v1/stream`. A request event says only
+ * that requests changed: no id, run, task or actor, for anyone. Clients
+ * refetch through request.list, which has the audience check.
+ */
+export function streamedEvent({
+  audience: _audience,
+  ...event
+}: LiveEvent): LiveEvent {
+  return event.entity === "request"
+    ? { entity: "request", id: "", op: "request.changed", actorId: null }
+    : event;
+}
+
 export class EventBus {
   private listeners = new Set<(event: LiveEvent) => void>();
 

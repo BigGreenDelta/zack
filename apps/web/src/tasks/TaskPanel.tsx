@@ -74,7 +74,7 @@ import {
   composerId,
   Suggestions,
 } from "./panel/Comments";
-import { InlineText } from "./panel/Editors";
+import { InlineText, useTextFields } from "./panel/Editors";
 import { History } from "./panel/History";
 import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
@@ -205,6 +205,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const timer = useTimer();
   const actions = useTaskActions();
   const apply = useApplyField();
+  // Title and description share one leave guard and its one dialog.
+  const text = useTextFields();
   const [field, setField] = useState<FieldKind | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addingTag, setAddingTag] = useState(false);
@@ -649,7 +651,10 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
 
         <div className="flex flex-col gap-1.5">
+          {text.dialog}
           <InlineText
+            fields={text.fields}
+            name="title"
             label={t("webTasks.titleLabel")}
             value={task.title}
             placeholder={t("webTasks.titleLabel")}
@@ -659,6 +664,8 @@ function PanelContent({ task }: { task: TaskDetail }) {
             className="text-panel font-semibold tracking-[-0.018em] text-balance"
           />
           <InlineText
+            fields={text.fields}
+            name="body"
             label={t("webTasks.descriptionLabel")}
             multiline
             value={task.body ?? ""}

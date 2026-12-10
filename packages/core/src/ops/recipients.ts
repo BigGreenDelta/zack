@@ -13,7 +13,7 @@ import { visibleRequest } from "../db/record-areas.ts";
 import { actor, agentConnection, apiToken, request } from "../db/schema.ts";
 import type { Actor, OpContext } from "./define.ts";
 import { readyWorker } from "./handoff-work.ts";
-import { personalName, personOf } from "./key-bundles.ts";
+import { keyCatalog, personalName, personOf } from "./key-bundles.ts";
 import {
   canSeeRequestTask,
   requestParticipant,
@@ -32,10 +32,7 @@ const connectionWindowMs = 30 * 60_000;
  * Reachable for routing: a ready worker, or a token or an OAuth connection
  * used in the last 30 minutes.
  */
-export function recentlyConnected(
-  ctx: Pick<OpContext, "now">,
-  agentId: SQLWrapper,
-) {
+function recentlyConnected(ctx: Pick<OpContext, "now">, agentId: SQLWrapper) {
   const cutoff = new Date(+ctx.now - connectionWindowMs).toISOString();
   return sql<boolean>`(${readyWorker(ctx, agentId)} or exists (
     select 1 from ${apiToken} where ${apiToken.actorId} = ${agentId}
@@ -179,11 +176,22 @@ export async function readableSignals<T extends SignalRow>(
         ).map((row) => row.id)
       : [],
   );
+  // A key signal points at a stored key: it must still be in the catalogue
+  // key.get reads for this reader (not erased, collection visible).
+  const catalog = rows.some((row) => row.key) ? await keyCatalog(ctx) : [];
+  const stored = (key: string | null) => {
+    if (!key) return true;
+    const { collection, name } = storedKeyRef(key, null);
+    return catalog.some(
+      (b) => b.name === collection && b.variables.includes(name),
+    );
+  };
   const kept: T[] = [];
   for (const row of rows)
     if (
       (!row.connectionId || row.connectionId === ctx.connectionId) &&
       (!row.requestId || readable.has(row.requestId)) &&
+      stored(row.key) &&
       (await mayLearn(ctx.db, ctx.actor, {
         key: storedKey(row.key),
         taskId: row.taskId,
