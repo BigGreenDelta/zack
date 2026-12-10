@@ -49,6 +49,7 @@ import {
   validation,
 } from "../errors.ts";
 import { Audit } from "../events.ts";
+import { requestRole, takenOver } from "../inbox-cards.ts";
 import {
   formatRequestWithdrawn,
   type RequestCopy,
@@ -225,7 +226,18 @@ async function taskReceipt(
   });
 }
 
-const presentation = (row: Request, now: Date, viewer?: string) => {
+/**
+ * A request as its requester reads it. `url` opens exactly this card in the
+ * person's Inbox (web; the desktop app follows the same link), also once it
+ * is answered, expired or withdrawn: the one link to hand a person. A key
+ * review's values show only to its owner (`viewer`).
+ */
+const presentation = (
+  row: Request,
+  now: Date,
+  origin?: string,
+  viewer?: string,
+) => {
   const rendered = renderRequestCopy(row, "en");
   if (row.recoveryRunId) {
     const option = (value: string) =>
@@ -235,6 +247,7 @@ const presentation = (row: Request, now: Date, viewer?: string) => {
   }
   return {
     ...rendered,
+    url: workspaceUrl({ origin }, `/inbox?r=${row.id}`),
     handoff: publicHandoff(rendered.handoff),
     approval:
       row.ownerId === viewer ? row.approval : redactKeyReview(row.approval),
@@ -260,12 +273,8 @@ export const requestCardUrl = (ctx: Pick<OpContext, "origin">, id: string) =>
  * waits and never answers its own request in their browser.
  */
 function asked(ctx: OpContext, row: Request) {
-  const url = requestCardUrl(ctx, row.id);
-  return {
-    ...presentation(row, ctx.now),
-    url,
-    next: cardNext([url], row.id),
-  };
+  const shown = presentation(row, ctx.now, ctx.origin);
+  return { ...shown, next: cardNext([shown.url], row.id) };
 }
 
 /**
@@ -435,10 +444,13 @@ export async function notifyOwner(
       const current = await db.query.inboxItem.findFirst({
         where: and(eq(inboxItem.id, delivery.id), isNull(inboxItem.clearedAt)),
       });
+      // Only what waits for the person pushes, as the badge counts it: a
+      // terminal-only harness prompt is noted, not pushed.
       if (
         !current ||
         current.actorId !== recipientId ||
-        current.action !== delivery.action
+        current.action !== delivery.action ||
+        requestRole(row, recipientId, ctx.now) !== "blocker"
       )
         return;
       await sendPush(db, push, recipientId, (language) => ({
@@ -715,7 +727,7 @@ const reportPrompt = defineOp({
       .where(
         and(eq(request.requesterId, ctx.actor.id), eq(request.promptKey, key)),
       );
-    if (existing) return presentation(existing, ctx.now);
+    if (existing) return presentation(existing, ctx.now, ctx.origin);
     if (choices && location.harness !== "claude")
       validation("Only Claude questions accept remote answers.");
     for (const value of [label, ...(choices ?? []), ...Object.values(location)])
@@ -744,7 +756,7 @@ const reportPrompt = defineOp({
       },
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now);
+    return presentation(row, ctx.now, ctx.origin);
   },
 });
 
@@ -892,6 +904,7 @@ const list = defineOp({
         to: target.handle,
         from: actor.handle,
         task: task.num,
+        taskTitle: task.title,
       })
       .from(request)
       .innerJoin(actor, eq(actor.id, request.requesterId))
@@ -968,12 +981,16 @@ const list = defineOp({
       page.map(({ row }) => row),
     );
     return {
-      requests: page.map(({ row, from, to, task }) => ({
+      requests: page.map(({ row, from, to, task, taskTitle }) => ({
         ...presentation(
           row,
           ctx.now,
+          ctx.origin,
           ctx.actor.kind === "human" ? ctx.actor.id : undefined,
         ),
+        // Whether it asks this viewer now (the Inbox role): a reader who is
+        // asked nothing gets it read-only, never counted or in the pile.
+        asksYou: requestRole(row, ctx.actor.id, ctx.now) === "blocker",
         answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
         answeredVia: origins.get(row.id)?.via ?? null,
         // Names only, and only to the person the card was for.
@@ -983,6 +1000,7 @@ const list = defineOp({
         from,
         to,
         task,
+        taskTitle,
       })),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
@@ -1048,9 +1066,7 @@ function tookOverHandoff(ctx: OpContext, row: Request) {
   return (
     ctx.actor.kind === "human" &&
     row.targetId === ctx.actor.id &&
-    row.reviewerId === ctx.actor.id &&
-    row.decision === "once" &&
-    !!row.handoff?.recoveredRunId
+    takenOver(row)
   );
 }
 
@@ -1170,7 +1186,7 @@ async function replyInThread(
   if (final) {
     // A question's answer stays on the request; its task gets no copy.
     await clearInbox(ctx, row.id);
-    return presentation(updated, ctx.now);
+    return presentation(updated, ctx.now, ctx.origin);
   }
   const released = releasedRequestDecisions.some(
     (value) => value === row.decision,
@@ -1215,7 +1231,7 @@ async function replyInThread(
       where: eq(agentRun.id, row.runId),
     }));
   if (run && !asker) await wakeTaskSession(ctx.db, run, ctx.now);
-  return presentation(updated, ctx.now);
+  return presentation(updated, ctx.now, ctx.origin);
 }
 
 const answer = defineOp({
@@ -1327,9 +1343,19 @@ const answer = defineOp({
         )
           forbidden("This agent’s action policy forbids the step.");
       }
-    } else if (verdict) validation("Only a Freigabe takes a verdict.");
-    if (row.action && (reply !== "Erledigt" || credential || selections))
-      validation("Confirm the action with reply Erledigt.");
+    } else if (verdict && !(row.action && verdict === "no"))
+      validation("Only a Freigabe takes a verdict.");
+    // A takeover is done (reply Erledigt) or cannot be done: verdict no with
+    // the reason as reply. Either releases the agent that waits on it.
+    if (
+      row.action &&
+      (credential ||
+        selections ||
+        (verdict === "no" ? !reply?.trim() : reply !== "Erledigt"))
+    )
+      validation(
+        "Confirm the action with reply Erledigt, or send verdict no with the reason as reply.",
+      );
     if (row.clarify) {
       if (
         !selections ||
@@ -1367,7 +1393,7 @@ const answer = defineOp({
         JSON.stringify(row.selections) ===
           JSON.stringify(keySelection ?? selections ?? null)
       )
-        return presentation(row, ctx.now);
+        return presentation(row, ctx.now, ctx.origin);
       conflict("This question already has an answer.");
     }
     if (credential && row.handoff && state(row, ctx.now) !== "pending")
@@ -1438,7 +1464,7 @@ const answer = defineOp({
       }
     }
     await clearInbox(ctx, id);
-    return presentation(result, ctx.now, ctx.actor.id);
+    return presentation(result, ctx.now, ctx.origin, ctx.actor.id);
   },
 });
 
@@ -1480,8 +1506,11 @@ async function persistFallback(ctx: RunContext, row: Request) {
   // Only a capability-only need goes to the owner at its deadline (routed
   // and undelivered, or never offered), as in the sweep. A named need ends
   // in the asker's outcome; the asking agent decides whether to ask its owner.
+  // A takeover past its deadline ends with its fallback, as answering it
+  // does: it stays the person's record and asks nobody (Inbox role, push).
   if (
     row.handoff &&
+    !takenOver(row) &&
     !isQuestion(row) &&
     !isNamed(row) &&
     (row.targetId || !row.handoff.ownerNotifiedAt)
@@ -1523,7 +1552,10 @@ async function settleWaitDeadline(
       !row.fallbackAt && state(row, now) === "fallback"
         ? await persistFallback({ ...ctx, db, now, audit }, row)
         : row;
-    return { result: presentation(updated, now), events: audit.events };
+    return {
+      result: presentation(updated, now, ctx.origin),
+      events: audit.events,
+    };
   });
   const jobs = ctx.afterCommit.splice(0);
   const publish = (db = ctx.db) => {
@@ -1639,7 +1671,7 @@ const wait = defineOp({
         const role = await handoffRole(ctx, row);
         if (role !== "asker" && role !== "receiver" && role !== "returned")
           forbidden("Only the requester can wait for this answer.");
-        const current: RequestWaitRow = presentation(row, now());
+        const current: RequestWaitRow = presentation(row, now(), ctx.origin);
         const followUps = await unreadRequestFollowUps(ctx, id, since ?? 0);
         if (followUps.length) {
           current.followUp = followUps[0];
@@ -1684,7 +1716,13 @@ const acknowledge = defineOp({
     outcome: z.enum(["fallback", "answered"]),
   }),
   async handler(ctx, { id, outcome }) {
-    const keys = await keyRequesterStatus(ctx.db, id, ctx.actor.id, ctx.now);
+    const keys = await keyRequesterStatus(
+      ctx.db,
+      id,
+      ctx.actor.id,
+      ctx.now,
+      ctx.origin,
+    );
     if (keys) {
       if (!(await isAreaOn(ctx.db, "keys"))) throw areaDisabled("keys");
       if (keys.pending.length || outcome !== "answered")
@@ -1761,7 +1799,7 @@ export async function requestBriefing(ctx: OpContext) {
     await Promise.all(
       rows.map(async (row) => {
         const batch = keyReviewBatch(row.approval);
-        if (!batch) return presentation(row, ctx.now);
+        if (!batch) return presentation(row, ctx.now, ctx.origin);
         const keys = await keyRequesterStatus(
           ctx.db,
           batch,
@@ -2244,7 +2282,10 @@ function handedOff(ctx: OpContext, row: Request) {
   // tagged need and it went to the owner. An offline target is no card.
   const person =
     !row.decision && (row.targetId !== null || !!row.handoff?.ownerNotifiedAt);
-  return person ? asked(ctx, row) : presentation(row, ctx.now);
+  if (person) return asked(ctx, row);
+  // Agents take it from the open needs: no person's card to pass on yet.
+  const { url: _card, ...shown } = presentation(row, ctx.now, ctx.origin);
+  return shown;
 }
 
 const claim = defineOp({
@@ -2271,7 +2312,10 @@ const claim = defineOp({
         .select({ handle: actor.handle })
         .from(actor)
         .where(eq(actor.id, row.requesterId));
-      return { ...presentation(row, ctx.now), from: requester?.handle };
+      return {
+        ...presentation(row, ctx.now, ctx.origin),
+        from: requester?.handle,
+      };
     }
     const [available] = await ctx.db
       .select({ id: request.id })
@@ -2334,7 +2378,10 @@ const claim = defineOp({
       .where(eq(actor.id, row.requesterId));
     // Read back like every other read: the receiver check, not the route.
     return (await handoffRole(ctx, claimed)) === "receiver"
-      ? { ...presentation(claimed, ctx.now), from: requester?.handle }
+      ? {
+          ...presentation(claimed, ctx.now, ctx.origin),
+          from: requester?.handle,
+        }
       : pendingNeed(claimed, requester?.handle, false);
   },
 });
@@ -2438,7 +2485,11 @@ const decide = defineOp({
         : {}),
     });
     await clearInbox(ctx, id);
-    return presentation(await deliverWorkTask(ctx, result), ctx.now);
+    return presentation(
+      await deliverWorkTask(ctx, result),
+      ctx.now,
+      ctx.origin,
+    );
   },
 });
 
@@ -2521,7 +2572,7 @@ async function returnHandoffWithReason(
   });
   await taskReceipt(ctx, row, "returned");
   await notifyOwner(ctx, returned, true);
-  return presentation(returned, ctx.now);
+  return presentation(returned, ctx.now, ctx.origin);
 }
 
 const returnHandoff = defineOp({
@@ -2587,7 +2638,7 @@ const deliver = defineOp({
     });
     await taskReceipt(ctx, row, credential ? "secret" : "done");
     await clearInbox(ctx, id);
-    return presentation(completed, ctx.now);
+    return presentation(completed, ctx.now, ctx.origin);
   },
 });
 
@@ -2730,7 +2781,7 @@ async function withdraw(ctx: RunContext, row: Request, reason: string) {
       await notifyOwner(ctx, done, true);
     }
   }
-  return presentation(changed, ctx.now);
+  return presentation(changed, ctx.now, ctx.origin);
 }
 
 /** The cards of one key request that still wait for a decision. */
@@ -2787,7 +2838,7 @@ const stop = defineOp({
     )
       forbidden("Only the involved owners can stop a handoff.");
     if (row.stoppedAt || (row.handoff.returnedAt && !row.targetId))
-      return presentation(row, ctx.now);
+      return presentation(row, ctx.now, ctx.origin);
     if (row.secretRef)
       await revokeSecret.handler(ctx, { ref: `secret://${row.secretRef}` });
     if (
@@ -2820,7 +2871,7 @@ const stop = defineOp({
       acknowledged: null,
     });
     await clearInbox(ctx, id);
-    return presentation(stopped, ctx.now);
+    return presentation(stopped, ctx.now, ctx.origin);
   },
 });
 
@@ -2828,9 +2879,14 @@ const setAutonomy = defineOp({
   name: "agent.autonomy",
   mcp: "code-only",
   kind: "write",
-  summary: "Set the default for your own agents.",
+  summary:
+    "Set the default for your own agents (approval gates tasks, Stand/notes edits and merges; additive wiki facts stay allowed).",
   positional: ["preset"],
-  input: z.strictObject({ preset: autonomyPreset }),
+  input: z.strictObject({
+    preset: autonomyPreset.describe(
+      "self: act freely; safe: ask before money or deletion; approval: ask before tasks, Stand/notes edits and merges (additive doc.remember facts stay allowed).",
+    ),
+  }),
   async handler(ctx, { preset }) {
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can set their agents’ autonomy.");
@@ -3062,7 +3118,10 @@ export async function assignedHandoffs(ctx: OpContext) {
     )
     .orderBy(desc(request.createdAt))
     .limit(21);
-  return rows.map(({ row, from }) => ({ ...presentation(row, ctx.now), from }));
+  return rows.map(({ row, from }) => ({
+    ...presentation(row, ctx.now, ctx.origin),
+    from,
+  }));
 }
 
 export async function availableHandoffs(ctx: RunContext) {

@@ -758,13 +758,26 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ask,
       why,
       question: !!question?.length,
+      // Under Notiert, many drafts are one line: a harvest by its source,
+      // an agent's own drafts (inbox-cards.ts ownAgentDraft) by the agent.
       batch:
         kind === "draft" && lead.sourceId
           ? {
               key: `harvest:${lead.sourceId}`,
               label: text.harvest,
             }
-          : undefined,
+          : kind === "draft" &&
+              lead.from &&
+              (!lead.assignee || lead.assignee === me.handle)
+            ? {
+                key: `drafts:${lead.from}`,
+                label: (count: number) =>
+                  t("inbox.draftBundle", {
+                    count,
+                    agent: lead.from as string,
+                  }),
+              }
+            : undefined,
       askTone: left !== null && left <= 1 ? "danger" : undefined,
       meta: [
         kind === "expiry" ? `Im Backlog seit ${timeAgo(oldest.createdAt)}` : "",

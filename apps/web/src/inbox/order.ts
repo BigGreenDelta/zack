@@ -1,25 +1,7 @@
+import { compareCards } from "@zack/core/inbox-cards";
 import type { Card } from "./contract";
 
-/**
- * The one order of the pile. First what an agent is stopped on until this
- * person acts (a key request, an approval, a credential, a question: a card
- * with `waiting`), the earliest deadline first. Then what people want before
- * what agents want; inside each, the earlier deadline first, then the older
- * arrival. Never by kind: a kind is something the stack does not know.
- */
-export function compareCards(a: Card, b: Card) {
-  const waits = (card: Card) => (card.waiting ? 0 : 1);
-  if (waits(a) !== waits(b)) return waits(a) - waits(b);
-  const from = (card: Card) => (card.from?.kind === "agent" ? 1 : 0);
-  if (from(a) !== from(b)) return from(a) - from(b);
-  if (a.due !== b.due) {
-    if (!a.due) return 1;
-    if (!b.due) return -1;
-    return a.due < b.due ? -1 : 1;
-  }
-  if (a.at !== b.at) return a.at < b.at ? -1 : 1;
-  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
-}
+export { compareCards };
 
 /**
  * Keeps the order a person is working in. Cards already in `order` keep
@@ -45,16 +27,25 @@ export type Session = { keys: string[]; late: string[] };
  * every reconcile is kept (`next`), so a refetch only drops cards that left and
  * appends the ones that arrived, which are `late`. `first` (a request link)
  * is brought to the top once its card is there (`placed`); it is not late.
+ * A card whose write is in flight (`held`) is hidden from `cards` but keeps
+ * its place and its arrival in the session until the write settles, so a
+ * failed write brings it back where it was, not as new.
  */
 export function pile(
   session: Session | null,
   cards: readonly Card[],
   first?: string,
+  held: ReadonlySet<string> = new Set(),
 ) {
   const lead = first && cards.some((card) => card.key === first) ? [first] : [];
   const keys = session?.keys.filter((key) => key !== first) ?? [];
-  const queue = reconcile([...lead, ...keys], cards);
-  const now = queue.map((card) => card.key);
+  const ordered = [...lead, ...keys];
+  const queue = reconcile(ordered, cards);
+  const present = new Set(cards.map((card) => card.key));
+  const now = [
+    ...ordered.filter((key) => present.has(key) || held.has(key)),
+    ...queue.map((card) => card.key).filter((key) => !ordered.includes(key)),
+  ];
   const late = session
     ? now.filter(
         (key) =>
@@ -69,6 +60,27 @@ export function pile(
   const next =
     (session || now.length) && !same ? { keys: now, late } : undefined;
   return { queue, next, placed: lead.length > 0 };
+}
+
+/**
+ * The session's order after the person rearranged the cards they see
+ * (`keys`): a card whose write is in flight (`held`, not among them) keeps
+ * its slot, the seen cards fill the others in their new order.
+ */
+export function rearrange(
+  order: readonly string[],
+  keys: readonly string[],
+  held: ReadonlySet<string>,
+) {
+  const rest = [...keys];
+  const kept = order.flatMap((key) =>
+    held.has(key) && !keys.includes(key)
+      ? [key]
+      : rest.length
+        ? [rest.shift() as string]
+        : [],
+  );
+  return [...kept, ...rest];
 }
 
 /**

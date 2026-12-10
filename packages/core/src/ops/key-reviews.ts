@@ -519,7 +519,7 @@ function describeKeyStatus(
   all: (Part & { destinationLive: boolean })[],
   batch: string,
   now: Date,
-  origin = "",
+  origin?: string,
 ) {
   const items = all.map(({ lease, bundle, destinationLive }) => {
     const expired =
@@ -559,7 +559,10 @@ function describeKeyStatus(
           ? [collectionOf(bundle)]
           : refs(lease.selected),
       reviewId: lease.reviewId,
-      card: lease.reviewId ? `${origin}/inbox?r=${lease.reviewId}` : null,
+      // The Inbox card a person decides this part on (request.* url).
+      card: lease.reviewId
+        ? workspaceUrl({ origin }, `/inbox?r=${lease.reviewId}`)
+        : null,
       minutes: lease.minutes,
       expiresAt: lease.expiresAt,
       fetched: refs(lease.fetched),
@@ -597,7 +600,8 @@ function describeKeyStatus(
       ),
     ),
   ];
-  const url = links[0] ?? null;
+  // The one link to hand a person: the card still waiting, else the first.
+  const url = links[0] ?? items.find((i) => i.card)?.card ?? null;
   const next = pending.length
     ? `${cardNext(links, batch)} No longer needed? request.stop ${batch} with a reason.`
     : approved.length

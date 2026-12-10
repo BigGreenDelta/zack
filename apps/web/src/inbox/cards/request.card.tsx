@@ -1,12 +1,13 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { OpOutput } from "@zack/core";
+import { takenOver } from "@zack/core/inbox-cards";
 import { renderRequestCopy, requestOptionLabel } from "@zack/core/inbox-copy";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDate, type Language, type Translate } from "@zack/i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n";
-import { errorText, op, opQuery } from "../../lib/api";
+import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
@@ -193,6 +194,71 @@ function answeredLine(row: Request, t: Translate, language: Language) {
     : "";
 }
 
+/**
+ * A link to a request that waits but has no row among the loaded ones (past
+ * the listing's limit, or never in this Inbox): the row its ordinary card is
+ * drawn from, so it is answered right there. Only one that asks this viewer
+ * (the server's `asksYou`); one they only read, or one that ended, draws the
+ * read-only card.
+ */
+export function linkedRow(
+  focusId: string | undefined,
+  rows: readonly InboxItem[],
+  row: Request | undefined,
+) {
+  if (
+    !focusId ||
+    !row?.asksYou ||
+    rows.some((item) => item.requestId === focusId)
+  )
+    return undefined;
+  return {
+    id: `link:${focusId}`,
+    kind: "request",
+    requestId: focusId,
+    card: `request:${focusId}`,
+    role: "blocker",
+    createdAt: row.createdAt,
+    title: row.question.question,
+  } as InboxItem;
+}
+
+/**
+ * The key of a row's card. A link to a request that does not ask this viewer
+ * (the server's `asksYou`) opens the read-only card under the request's key,
+ * also while a row of it is still in the Inbox: that row keeps its ordinary
+ * card under Notiert, under a key of its own.
+ */
+export function rowCardKey(
+  item: InboxItem,
+  focusId: string | undefined,
+  row: Request | undefined,
+) {
+  return focusId && item.requestId === focusId && row?.asksYou === false
+    ? `noted:${item.card}`
+    : item.card;
+}
+
+/**
+ * A card waits only if the viewer can do something on it the server accepts.
+ * A request card that does not wait (its row's role, or the request read
+ * since says `asksYou: false`) has one action, "Gesehen" (`seen`): nothing
+ * on it is sent to the request, also not by "Alle abhaken" or a key. Its rows
+ * count as records at once, before the Inbox is read again.
+ */
+export function asRecord(card: Card, seen: CardOption): Card {
+  return {
+    ...card,
+    waiting: undefined,
+    question: false,
+    selection: undefined,
+    replies: undefined,
+    back: undefined,
+    options: [seen],
+    items: card.items.map((item) => ({ ...item, role: "record" as const })),
+  };
+}
+
 function settledLines(row: Request, t: Translate, language: Language) {
   return [
     row.closedAt ? text.settled.closed : "",
@@ -259,8 +325,8 @@ function RequestDetail({
 }
 
 function useCards(items: InboxItem[], env: CardEnv): Card[] {
-  const me = useMe();
   const t = useT();
+  const me = useMe();
   const language = useLanguage();
   const actors = useActors();
   const actions = useTaskActions();
@@ -278,7 +344,6 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     refetchInterval: 30_000,
   });
   const focusId = env.focus;
-  const focusInStack = rows.some((item) => item.requestId === focusId);
   // Every request the Inbox points at that the first page of open ones does
   // not hold (more than 50 open, or one that arrived a moment ago) is loaded
   // by its id, so none turns into a bare "Gesehen".
@@ -304,6 +369,18 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       ...singles.flatMap((query) => query.data?.requests ?? []),
     ].map((row) => [row.id, renderRequestCopy(row, language)]),
   );
+  // A request read since the Inbox was (a takeover that expired meanwhile)
+  // that no longer asks: its row is drawn as a record at once (`asRecord`),
+  // and the Inbox is read again so counts and order follow.
+  const outdated = rows.some(
+    (item) =>
+      item.role === "blocker" &&
+      byId.get(item.requestId as string)?.asksYou === false,
+  );
+  useEffect(() => {
+    if (outdated)
+      void client.invalidateQueries({ queryKey: opKey("inbox.list") });
+  }, [outdated, client]);
   /** Still on its way, as opposed to confirmed missing or failed. */
   const lookup = (id: string) => singles[missing.indexOf(id)];
   const unresolved = (id: string) =>
@@ -340,12 +417,20 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   });
 
   const cards: Card[] = [];
-  for (const item of rows) {
+  const linked = linkedRow(
+    focusId,
+    rows,
+    focusId ? byId.get(focusId) : undefined,
+  );
+  for (const item of linked ? [...rows, linked] : rows) {
     if (!item.requestId) continue;
     const row = byId.get(item.requestId);
-    const key = item.card;
+    const key = rowCardKey(item, focusId, row);
+    const waits = item.role === "blocker" && row?.asksYou !== false;
+    const add = (card: Card) =>
+      cards.push(waits ? card : asRecord(card, dismiss(item)));
     if (item.action === "withdrawn" || row?.question.withdrawal) {
-      cards.push({
+      add({
         key,
         type: "request",
         at: item.createdAt,
@@ -361,7 +446,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     if (!row) {
       // Not loaded yet: the card is there, waiting for its text. Only a
       // request the server confirms is gone becomes a plain "Gesehen".
-      cards.push({
+      add({
         key,
         type: "request",
         at: item.createdAt,
@@ -386,7 +471,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       if (row.handoff?.returnedAt) {
         const senderId = row.handoff.returnedBy?.at(-1);
         const sender = senderId ? actors.byId.get(senderId) : undefined;
-        cards.push({
+        add({
           key,
           type: "request",
           at: item.createdAt,
@@ -404,7 +489,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const q = row.question;
     const handoffMine =
       !!row.handoff && !!row.to && (row.reviewerId ?? row.ownerId) === me.id;
-    const tookOver = !!row.handoff?.recoveredRunId && row.targetId === me.id;
+    const tookOver = takenOver(row) && row.targetId === me.id;
     const expired = row.state === "fallback";
     const kind = row.approval
       ? "approval"
@@ -420,25 +505,30 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     const why = tookOver
       ? "Du hast diese Übergabe übernommen."
       : text.why[kind](row.from, q.activity);
-    // An agent is stopped on this until the person acts: it goes first. A
-    // harness question counts; only a prompt answered in the terminal does not.
-    const waits =
-      !expired &&
-      !(kind === "prompt" && !row.prompt?.interactive) &&
-      !(kind === "handoff" && (row.decision || !handoffMine));
     const base = {
       key,
       type: "request",
+      // An agent is stopped on this until the person acts: it goes first.
       waiting: waits ? `@${row.from}` : undefined,
       due: row.deadline,
-      at: row.createdAt,
+      // The Inbox row's arrival, as the server slices the pile (`cardOrder`).
+      at: item.createdAt,
       eyebrow: text.eyebrow[kind === "prompt" ? "prompt" : kind],
       chip: kind === "approval" ? ("gold" as const) : undefined,
       why,
       project: item.project ?? undefined,
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
-      meta: [row.task == null ? "" : taskId(row.task)].filter(Boolean),
+      meta: [
+        row.task == null
+          ? ""
+          : row.taskTitle
+            ? t("inbox.linkedTask", {
+                task: taskId(row.task),
+                title: row.taskTitle,
+              })
+            : taskId(row.task),
+      ].filter(Boolean),
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -453,7 +543,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
 
     const review = kind === "approval" && !expired && keyCard(row, base);
     if (review) {
-      cards.push(review);
+      add(review);
     } else if (kind === "approval") {
       const payload = row.approval?.payload;
       const facts = payload
@@ -466,7 +556,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             })),
           ]
         : undefined;
-      cards.push({
+      add({
         ...base,
         title: payload?.target ?? text.eyebrow.approval,
         body: !payload ? text.noPayload : undefined,
@@ -513,11 +603,51 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             : undefined,
       });
     } else if (kind === "action") {
-      cards.push({
+      // The instruction is the title, where to do it the line under it; one
+      // click releases the agent either way, nobody types "done" in a chat.
+      const where = row.action?.where || q.blocker;
+      // Past its deadline the agent went on with its fallback: nothing to do.
+      if (expired) {
+        add({
+          ...base,
+          title: q.question,
+          ask: t("inbox.settledExpired", {
+            at: fullDate(row.fallbackAt ?? row.deadline),
+            agent: row.from,
+            fallback: q.fallback,
+          }),
+          options: [dismiss(item)],
+        });
+        continue;
+      }
+      add({
         ...base,
         title: q.question,
-        body: lines(q.activity, q.blocker, row.action?.where),
-        options: [reply(text.done)],
+        body: lines(where && t("inbox.takeoverWhere", { where })),
+        options: [
+          {
+            label: t("inbox.takeoverDone"),
+            hint: t("inbox.takeoverDoneHint", { agent: row.from }),
+            tone: "primary",
+            swipe: "right",
+            run: () => answer(row, { reply: "Erledigt" }, text.undo.done),
+          },
+        ],
+        replies: [
+          {
+            label: t("inbox.takeoverCannot"),
+            placeholder: t("inbox.takeoverCannotPlaceholder", {
+              agent: row.from,
+            }),
+            maxLength: fieldLimits.requestReply,
+            run: (reason: string) =>
+              answer(
+                row,
+                { verdict: "no", reply: reason },
+                t("inbox.takeoverCannotDone"),
+              ),
+          },
+        ],
       });
     } else if (kind === "clarify" && row.clarify) {
       const clarify = row.clarify;
@@ -525,7 +655,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       const step = Math.min(chosen.length, clarify.length - 1);
       const current = clarify[step];
       const last = step === clarify.length - 1;
-      cards.push({
+      add({
         ...base,
         question: true,
         detail: (
@@ -583,7 +713,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
             undoLabel: undefined,
           })
           .then(() => toast(undoLabel));
-      cards.push({
+      add({
         ...base,
         title: q.question,
         body: lines(
@@ -631,14 +761,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
               ],
       });
     } else if (tookOver && expired) {
-      cards.push({
+      add({
         ...base,
         title: q.question,
         body: text.expiredHandoff(q.fallback),
         options: [dismiss(item)],
       });
     } else if (q.multiple) {
-      cards.push({
+      add({
         ...base,
         question: true,
         title: q.question,
@@ -673,7 +803,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           }
         },
       };
-      cards.push({
+      add({
         ...base,
         question: !terminalOnly && q.options.length > 0,
         title: q.question,
@@ -752,8 +882,33 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     }
   }
 
-  // A request opened from a link that is no longer in the inbox: shown as it ended.
+  // A request opened from a link whose card is no longer in the pile (answered,
+  // expired, withdrawn), or that does not ask this viewer (`rowCardKey`):
+  // shown on top as it is, saying what happened.
+  const focusInStack = cards.some((card) => card.key === `request:${focusId}`);
   const settled = focusId && !focusInStack ? byId.get(focusId) : undefined;
+  const settledStatus = (row: Request) => {
+    const at = fullDate(row.answeredAt ?? row.fallbackAt ?? row.deadline);
+    const withdrawal = row.question.withdrawal;
+    if (withdrawal)
+      return t("inbox.settledWithdrawn", {
+        by: withdrawal.by,
+        reason: withdrawal.reason,
+      });
+    if (row.closedAt) return t("inbox.settledClosed");
+    if (row.action && row.answeredAt)
+      return row.verdict === "no"
+        ? t("inbox.settledCannot", { at, reason: row.answer ?? "" })
+        : t("inbox.settledDone", { at, agent: row.from });
+    if (row.answeredAt) return t("inbox.settledAnswered", { at });
+    if (row.state === "fallback")
+      return t("inbox.settledExpired", {
+        at,
+        agent: row.from,
+        fallback: row.question.fallback,
+      });
+    return t("inbox.linkReadOnly");
+  };
   if (settled)
     cards.push({
       key: `request:${settled.id}`,
@@ -761,11 +916,29 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: settled.createdAt,
       eyebrow: text.eyebrow.settled,
       from: { handle: settled.from, kind: "agent" },
-      group: settled.question.withdrawal ? "noted" : undefined,
-      title: settled.question.withdrawal
-        ? `Zurückgezogen · ${settled.question.question} · @${settled.question.withdrawal.by}: ${settled.question.withdrawal.reason}`
-        : settled.question.question,
-      body: settledLines(settled, t, language).join("\n") || undefined,
+      title: settled.question.question,
+      ask: settledStatus(settled),
+      meta:
+        settled.task == null
+          ? []
+          : [
+              settled.taskTitle
+                ? t("inbox.linkedTask", {
+                    task: taskId(settled.task),
+                    title: settled.taskTitle,
+                  })
+                : taskId(settled.task),
+            ],
+      body:
+        settledLines(
+          {
+            ...settled,
+            closedAt: null,
+            question: { ...settled.question, withdrawal: undefined },
+          },
+          t,
+          language,
+        ).join("\n") || undefined,
       options: [
         {
           label: text.settled.close,
@@ -778,6 +951,8 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       items: [],
     });
   // A link to a request outside the Inbox: a card while it loads, or fails.
+  // One the server does not return (gone, or for someone else) says only
+  // that, the same way for both, and leads back to the pile.
   if (focusId && !focusInStack && !byId.has(focusId))
     cards.push({
       key: `request:${focusId}`,
@@ -785,8 +960,24 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       at: new Date(0).toISOString(),
       eyebrow: text.eyebrow.settled,
       title: text.eyebrow.settled,
-      body: failed(focusId) ? text.loadFailed : text.loading,
-      options: failed(focusId) ? [retry(focusId)] : [],
+      body: failed(focusId)
+        ? text.loadFailed
+        : unresolved(focusId)
+          ? text.loading
+          : t("inbox.linkMissing"),
+      options: failed(focusId)
+        ? [retry(focusId)]
+        : unresolved(focusId)
+          ? []
+          : [
+              {
+                label: text.settled.close,
+                step: true,
+                run: async () => {
+                  await navigate({ to: "/inbox", search: {} });
+                },
+              },
+            ],
       items: [],
     });
   return cards;

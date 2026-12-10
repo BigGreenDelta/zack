@@ -3,7 +3,7 @@
  * standing block and the Stop checkpoint.
  */
 export const taskRule =
-  "Work of more than a few minutes (code, documents, anything promised) has a task. Close finished work with proof; keep the Stand of work that continues true.";
+  "Create a task only when someone asked for it or it must outlive this session for someone else—extra tasks clutter and steal attention. Close finished work with proof; keep Stand true.";
 
 /**
  * One runnable import of local notes, the form `zack doc import --input`
@@ -37,7 +37,7 @@ export const writingRules = [
   agentCommentRule,
   "A wiki Stand is what a person reads first: plain language with sources. Technical detail goes in agentNotes. The server stops at 1,800 and 4,000 characters.",
   "When blocked, say the cause and the next step. Close work with one line of proof (commit, URL or test result) so a reviewer can check it without asking.",
-  "Write what you have where it belongs: a fact or someone's decision on the page it concerns, naming who said it; a commitment your person made or work they asked for as a task with confirmed (for them, you or their agents), which waits for nobody; your own work as your own task, a record you close with proof (it expires after 7 days); your own proposal in the meeting entry or the page, a draft only when it is ready to start. Work that commits a colleague, their agent or the shared board arrives as a draft they accept; each draft costs a person time.",
+  "Write what you have where it belongs: a fact or someone's decision on the page it concerns, naming who said it; work your person asked for or promised as a task with confirmed (for them, you or their agents; skips approval unless their autonomy preset is approval); notes, observations and proposals on the meeting entry or page, not as tasks. Only create a task for yourself when the work must outlive this session (unconfirmed own tasks are Notiert records you close with proof, expiring after 7 days, unless autonomy is approval). Work for a colleague, their agent or the shared board arrives as a draft they accept; each draft costs a person time.",
   "For a choice, use request.ask linked to the task rather than a task that only asks for a yes. Keep working while it is open; prime shows the answer later.",
   "Suggest edits to human-written tasks in comments; the text stays theirs.",
   "Look in Zack before asking a person: prime with project, topic or task adds a brief, search finds the rest. Write what you learn back with doc.remember and its source, so nobody has to answer twice.",
@@ -50,6 +50,14 @@ export const writingRules = [
  */
 export const zackLine =
   "Zack is this team's shared brain. Call prime first; it returns your manual.";
+
+/**
+ * Three things agents got wrong with their person (PR #113): asking again for
+ * what the person just said, asking them to type "done" in chat for a filed
+ * request, and clicking through the web app instead of calling Zack.
+ */
+export const sessionRule =
+  'Your person\'s instruction in this session approves that step, subject to the configured action policy. Wait on a filed request and show its url; never ask the person to type "done". Use Zack through these tools, the CLI or REST, never its web app.';
 
 /**
  * The block an agent adds to its always-loaded instructions when Zack cannot

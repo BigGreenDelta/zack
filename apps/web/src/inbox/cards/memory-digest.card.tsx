@@ -16,6 +16,8 @@ const text = {
   eyebrow: "Gedächtnis",
   title: (open: number) =>
     open === 1 ? "1 Punkt im Wiki" : `${open} Punkte im Wiki`,
+  hints: (count: number) =>
+    count === 1 ? "Wiki: 1 Hinweis" : `Wiki: ${count} Hinweise`,
   settled: "Wiki: alles erledigt",
   ask: "Übernehmen, freigeben oder bestätigen, direkt in der Karte.",
   done: "Erledigt",
@@ -33,13 +35,21 @@ function useCards(items: InboxItem[]): Card[] {
   return items
     .filter((item) => groupKey(item))
     .map((item) => {
-      const open = (item.digestLines ?? []).filter(digestLineWaits).length;
+      const lines = item.digestLines ?? [];
+      const open = lines.filter(digestLineWaits).length;
+      const hints = lines.filter(
+        (line) => !line.resolved && line.kind !== "more",
+      ).length;
       return {
         key: item.card,
         type: "memory_digest",
         at: item.createdAt,
         eyebrow: text.eyebrow,
-        title: open ? text.title(open) : text.settled,
+        title: open
+          ? text.title(open)
+          : hints
+            ? text.hints(hints)
+            : text.settled,
         body: item.digestSummary ?? undefined,
         ask: open ? text.ask : undefined,
         detail: <DigestBody item={item} />,

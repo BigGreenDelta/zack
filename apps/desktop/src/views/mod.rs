@@ -548,6 +548,16 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("inbox-schluessel", inbox_cards::scenes::keys),
     ("inbox-digest", inbox_cards::scenes::digest),
     ("inbox-stapel-notiert", inbox_cards::scenes::stapel_notiert),
+    ("inbox-morgen", inbox_cards::scenes::morgen),
+    ("inbox-morgen-notiert", inbox_cards::scenes::morgen_notiert),
+    ("inbox-annahme", inbox_cards::scenes::annahme),
+    ("inbox-annahme-notiert", inbox_cards::scenes::annahme_notiert),
+    ("inbox-annahme-link", inbox_cards::scenes::annahme_link),
+    ("inbox-annahme-erledigt", inbox_cards::scenes::annahme_settled),
+    ("inbox-annahme-schluessel", inbox_cards::scenes::annahme_key_link),
+    ("inbox-annahme-offen", inbox_cards::scenes::annahme_unloaded),
+    ("inbox-annahme-abgelaufen", inbox_cards::scenes::annahme_expired),
+    ("inbox-annahme-fremd", inbox_cards::scenes::annahme_read_only),
     ("meetings", meetings::scenes::list),
     ("meeting", meetings::scenes::one),
     ("meeting-fragen", meetings::scenes::asking),
@@ -911,7 +921,7 @@ fn rail(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
         .child(keycap("C"));
     let mut nav = col().w_full().gap(2.0).child(new_task);
     for item in Screen::NAV.into_iter().filter(|item| state.screen_visible(*item)) {
-        let badge = (item == Screen::Inbox).then(|| state.model.waiting() + time::inbox_time_weeks(state));
+        let badge = (item == Screen::Inbox).then(|| state.model.waiting());
         nav = nav.child(nav_item(state, item, screen == item, badge));
     }
     nav = nav.child(row().w_full().center_y()

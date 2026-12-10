@@ -70,6 +70,8 @@ pub struct InboxUi {
     pub key_decline: TextEdit,
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
+    /// A request a link opened that no longer waits in the pile: its id, then how it stands.
+    pub linked: Option<(String, Option<crate::api::Result<crate::requests::Request>>)>,
 }
 
 impl InboxUi {
@@ -117,6 +119,7 @@ impl InboxUi {
             Field::Credential => &mut self.credential,
             Field::Decline => &mut self.decline,
             Field::Return => &mut self.give_back,
+            Field::Cannot => &mut self.decline,
         }
     }
 }
@@ -378,9 +381,7 @@ impl State {
         self.inbox_ui.armed = None;
     }
 
-    /// A notification's card on top of the pile, if it still waits there. A request that was
-    /// answered meanwhile says where it went (who, when, through which door), as the web's
-    /// settled card.
+    /// A notification's card on top of the pile, if it still waits there.
     pub fn bring_card(&mut self, id: &str) -> bool {
         self.inbox_ui.notiert = false;
         if self.model.inbox().iter().any(|card| card.id == id) {
@@ -390,31 +391,81 @@ impl State {
             self.inbox_check();
             return true;
         }
-        let settled = self.model.data.as_ref().and_then(|data| {
-            let item = data.inbox.iter().find(|item| item.id == id)?;
-            requests::settled_line(item.request.as_deref()?)
-        });
-        if let Some(line) = settled {
-            self.notice(line, false);
-            return true;
-        }
         false
     }
 
-    /// A notification's card: [`bring_card`](Self::bring_card), and when the card already
-    /// left the snapshot (answered and cleared), its request read by id says how it ended.
-    pub fn open_card(&mut self, id: &str, request: Option<String>) {
+    /// A notification's card: on top if it still waits, else its request by id, the one path
+    /// a link takes ([`open_request`](Self::open_request)): how it ended, who answered and where.
+    pub fn open_card(&mut self, id: &str, request: Option<String>, tx: &mut Tx) {
         if !self.bring_card(id) && let Some(request) = request {
-            self.load(crate::api::Page::SettledRequest(request));
+            self.open_request(&request, tx);
         }
     }
 
-    /// The request [`open_card`](Self::open_card) read: who answered, when, through which door.
-    pub fn settled_loaded(&mut self, result: crate::api::Result<crate::api::Loaded>) {
-        if let Ok(crate::api::Loaded::Requests(rows, _)) = result
-            && let Some(line) = rows.first().and_then(requests::settled_line)
-        {
-            self.notice(line, false);
+    /// A link to one request (`zack://inbox/<id>`): its card on top of the pile and open, as the
+    /// web opens `/inbox?r=<id>`. One that no longer waits (answered, expired, withdrawn) is read
+    /// by its id and shown above the pile as it ended.
+    pub fn open_request(&mut self, id: &str, tx: &mut Tx) {
+        self.inbox_ui.notiert = false;
+        self.inbox_ui.linked = None;
+        if let Some(card) = self.request_card(id) {
+            self.bring_card(&card);
+            if self.inbox_ui.open.as_deref() != Some(card.as_str()) {
+                self.toggle_card(tx);
+            }
+            return;
+        }
+        self.inbox_ui.linked = Some((id.to_string(), None));
+        self.load(crate::api::Page::Request(id.to_string()));
+    }
+
+    /// The card of request `id` the Inbox holds now, listed or opened by a link.
+    fn request_card(&self, id: &str) -> Option<String> {
+        self.model
+            .inbox()
+            .iter()
+            .find(|item| item.request.as_ref().is_some_and(|r| r.id == id))
+            .map(|item| item.id.clone())
+    }
+
+    pub fn linked_loaded(&mut self, id: String, result: crate::api::Result<crate::api::Loaded>) {
+        let card = format!("link:{id}");
+        let shown = self.model.data.as_ref().and_then(|d| d.linked.as_ref()).is_some_and(|l| l.id == card);
+        if self.inbox_ui.linked.as_ref().is_none_or(|(wanted, _)| *wanted != id) {
+            // A refresh re-read the card a link opened: it stays while it still asks the person,
+            // and leaves once it was answered elsewhere, rerouted or is gone. A failed read keeps it.
+            if let (true, Ok(crate::api::Loaded::Requests(rows, _))) = (shown, result) {
+                match rows.into_iter().find(|r| r.id == id && r.asks_you) {
+                    Some(request) => drop(self.model.link_card(request)),
+                    None => self.model.remove_card(&card),
+                }
+            }
+            return;
+        }
+        let result = result.and_then(|loaded| match loaded {
+            crate::api::Loaded::Requests(rows, _) => rows
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
+            _ => Err(crate::api::ApiError::local(crate::i18n::messages::inbox_link_missing())),
+        });
+        // One that asks the person (the server's `asksYou`) is its ordinary card, on top and
+        // open, with its answers; one they only read, or one that ended, is read-only.
+        if let Some(request) = result.as_ref().ok().filter(|r| r.asks_you) {
+            // A refresh may have listed it while the read was on its way: that card is opened,
+            // no second copy made.
+            let card = match self.request_card(&id) {
+                Some(listed) if listed != card => listed,
+                _ => self.model.link_card(request.clone()),
+            };
+            self.inbox_ui.linked = None;
+            self.bring_card(&card);
+            self.inbox_ui.open = Some(card);
+            self.inbox_ui.detail = None;
+            return;
+        }
+        if let Some((_, slot)) = self.inbox_ui.linked.as_mut() {
+            *slot = Some(result);
         }
     }
 
@@ -467,7 +518,7 @@ impl State {
         if self.pending.is_some() {
             return;
         }
-        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.items().find(|i| i.id == id)).cloned() else { return };
         let (choices, _) = self.request_choices(&item);
         let Some(choice) = choices.get(index).filter(|choice| choice.label == label).cloned() else { return };
         if choice.arm && !self.inbox_ui.armed(id, index, tx.clock()) {
@@ -487,7 +538,7 @@ impl State {
         if self.pending.is_some() || self.inbox_ui.key_note.as_deref() != Some(id) {
             return;
         }
-        let Some(item) = self.model.data.as_ref().and_then(|d| d.inbox.iter().find(|i| i.id == id)).cloned() else { return };
+        let Some(item) = self.model.data.as_ref().and_then(|d| d.items().find(|i| i.id == id)).cloned() else { return };
         let text = self.inbox_ui.key_decline.text.trim().to_string();
         if text.is_empty() || !self.request_choices(&item).1.contains(&Field::Decline) {
             return;
@@ -538,7 +589,7 @@ impl State {
                 edit.replace_text("");
                 Reply::Credential(Secret::new(value))
             }
-            Field::Reply | Field::Change | Field::Decline | Field::Return => {
+            Field::Reply | Field::Change | Field::Decline | Field::Return | Field::Cannot => {
                 let text = edit.text.trim().to_string();
                 if text.is_empty() {
                     return;
@@ -548,6 +599,7 @@ impl State {
                     Field::Change => Reply::Verdict("change", Some(text)),
                     Field::Decline => Reply::KeysDeclined(Some(text)),
                     Field::Return => Reply::Return(text),
+                    Field::Cannot => Reply::Verdict("no", Some(text)),
                     _ => Reply::Text(text),
                 }
             }
@@ -777,9 +829,8 @@ mod tests {
         let (mut state, mut tx) = state();
         // What an agent waits on comes first (by deadline), then people before agents: the
         // open requests, then Mara's and Jonas's cards.
-        let me = state.me_id();
         let pile = state.model.inbox();
-        let idle = pile.iter().position(|c| !requests::waiting(c, &me)).unwrap();
+        let idle = pile.iter().position(|c| !requests::waiting(c)).unwrap();
         assert!(idle > 0 && pile[..idle].iter().all(|c| c.kind == InboxKind::Request));
         let people: Vec<_> = pile[idle..].iter().take(2).map(|c| c.from.clone().unwrap_or_default()).collect();
         assert_eq!(people, ["mara", "jonas"]);
@@ -851,15 +902,72 @@ mod tests {
 
     #[test]
     fn a_notification_for_a_card_that_left_the_pile_says_who_answered_it() {
-        let (mut state, _) = state();
+        let (mut state, mut tx) = state();
         // Answered and cleared: no longer in the snapshot, only on the server.
         state.mock.as_mut().unwrap().handoffs.rows.push((false, serde_json::json!({
             "id": "r-gone", "state": "answered", "answeredBy": "mara", "answeredVia": "slack",
             "answeredAt": "2026-12-09 13:03:00+00",
         })));
-        state.open_card("in-gone", Some("r-gone".into()));
-        let (notice, _) = state.activity.notice.clone().expect("a notice");
-        assert!(notice.contains("@mara") && notice.contains("Slack"), "{notice}");
+        // The link's path: the request read by its id, above the pile as it ended.
+        state.open_card("in-gone", Some("r-gone".into()), &mut tx);
+        let Some((_, Some(Ok(request)))) = &state.inbox_ui.linked else { panic!("not read") };
+        let line = requests::settled_status(request).unwrap();
+        assert!(line.contains("@mara") && line.contains("Slack"), "{line}");
+    }
+
+    #[test]
+    fn a_linked_card_past_the_limit_counts_once_and_leaves_once_answered_elsewhere() {
+        let (mut state, mut tx) = state();
+        let row = |asks: bool| serde_json::json!({
+            "id": "r-far", "state": if asks { "pending" } else { "answered" }, "asksYou": asks,
+            "from": "claude-robin", "createdAt": "2026-12-09T08:00:00Z", "deadline": "2099-01-01T00:00:00Z",
+            "question": { "question": "Weit hinten?", "options": ["Ja", "Nein"] },
+        });
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, row(true)));
+        // The server counted it past its limit (`waitingLeft`); the link adds no second one.
+        let refresh = |state: &mut State| {
+            let mut next = state.mock.as_mut().unwrap().snapshot().unwrap();
+            next.waiting_left = 1;
+            state.snapshot(Ok(next));
+        };
+        refresh(&mut state);
+        let counted = state.model.waiting();
+        state.open_card("in-far", Some("r-far".into()), &mut tx);
+        assert!(state.model.inbox().iter().any(|c| c.id == "link:r-far"));
+        assert_eq!(state.model.waiting(), counted);
+        // A refresh reads it again by its id: still asking, it stays, counted once.
+        refresh(&mut state);
+        assert!(state.model.inbox().iter().any(|c| c.id == "link:r-far"));
+        assert_eq!(state.model.waiting(), counted);
+        // Answered in Slack meanwhile: the next refresh drops it.
+        state.mock.as_mut().unwrap().handoffs.rows.retain(|(_, r)| r["id"] != "r-far");
+        state.mock.as_mut().unwrap().handoffs.rows.push((false, row(false)));
+        refresh(&mut state);
+        assert!(state.model.inbox().iter().all(|c| c.id != "link:r-far"));
+    }
+
+    #[test]
+    fn a_link_whose_request_a_refresh_listed_meanwhile_opens_the_listed_card() {
+        let (mut state, _) = state();
+        let mut data = state.model.data.clone().unwrap();
+        let mut listed = data.inbox.iter().find(|c| c.id == "in-r1").cloned().unwrap();
+        listed.id = "in-near".into();
+        listed.card = "request:r-near".into();
+        let mut request = listed.request.clone().unwrap();
+        request.id = "r-near".into();
+        request.asks_you = true;
+        listed.request = Some(request.clone());
+        // The link asked for r-near by its id; before the answer came, a refresh listed it.
+        state.inbox_ui.linked = Some(("r-near".into(), None));
+        data.inbox.push(listed);
+        state.model.replace(data);
+        let cards = state.model.inbox().len();
+        let loaded = crate::api::Loaded::Requests(vec![*request], None);
+        state.linked_loaded("r-near".into(), Ok(loaded));
+        assert_eq!(state.model.inbox().len(), cards);
+        assert!(state.model.inbox().iter().all(|c| c.id != "link:r-near"));
+        assert_eq!(state.inbox_ui.open.as_deref(), Some("in-near"));
+        assert!(state.inbox_ui.linked.is_none());
     }
 
     #[test]
@@ -882,9 +990,8 @@ mod tests {
     #[test]
     fn a_late_request_with_an_earlier_deadline_is_named_when_everything_already_waits() {
         let (mut state, _) = state();
-        let me = state.me_id();
         let mut data = state.model.data.clone().unwrap();
-        data.inbox.retain(|card| card.is_record() || requests::waiting(card, &me));
+        data.inbox.retain(|card| card.is_record() || requests::waiting(card));
         state.model.replace(data.clone());
         assert!(state.model.waiting_behind().is_none());
         // The person brings a later card forward: no card arrived late, so the line stays quiet.
@@ -991,15 +1098,16 @@ mod tests {
     }
 
     #[test]
-    fn drafts_taken_from_one_source_are_one_card_in_the_pile_counted_once() {
-        // From a source, drafts wait for the person (`isRecord`): one burst card, not a
-        // Notiert row and not two cards.
+    fn drafts_the_own_agent_took_from_one_source_are_one_line_under_notiert() {
+        // Robin's own agent proposes them, so they wait for nobody (`ownAgentDraft`): one
+        // harvest line under Notiert, no card and no count.
         let (state, _) = state();
-        let card = state.model.inbox().into_iter().find(|c| c.is_burst()).cloned().unwrap();
-        assert_eq!(card.card, "burst:claude-robin:source:transkript-workshop");
-        assert_eq!(card.row_ids(), ["in-81", "in-82"]);
-        assert!(state.model.harvests().is_empty());
-        assert_eq!(state.model.inbox().iter().filter(|c| c.row_ids().iter().any(|id| id == "in-81")).count(), 1);
+        assert!(state.model.inbox().iter().all(|c| !c.row_ids().iter().any(|id| id == "in-81" || id == "in-82")));
+        let harvests = state.model.harvests();
+        let (_, rows) = harvests.iter().find(|(source, _)| source == "transkript-workshop").unwrap();
+        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["in-81", "in-82"]);
+        // Its single draft for Robin without a source is a line of its own (`drafts:<agent>`).
+        assert!(harvests.iter().any(|(source, rows)| source == "drafts:claude-robin" && rows.len() == 1));
     }
 
     /// A two-step clarification on top of the pile, as `request.clarify` makes it.

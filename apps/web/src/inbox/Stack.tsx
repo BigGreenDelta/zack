@@ -21,7 +21,7 @@ import type { Card, CardEnv, CardOption, CardReply } from "./contract";
 import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
-import { pile, type Session, waitingBehind } from "./order";
+import { pile, rearrange, type Session, waitingBehind } from "./order";
 import { useAllCards, usePileCount } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type Swipe, type Velocity } from "./StackCard";
@@ -97,7 +97,13 @@ export function Stack({
   const client = useQueryClient();
 
   const [view, setViewState] = useState<View>("stack");
-  useEffect(() => setViewState(readView(me.id)), [me.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the view is read once per person
+  useEffect(() => {
+    const next = readView(me.id);
+    setViewState(next);
+    // In the list, the card a link opened is open, not one line among many.
+    if (next === "list" && focus) setOpened(`request:${focus}`);
+  }, [me.id]);
   const setView = (next: View) => {
     setViewState(next);
     setOpened(null);
@@ -139,22 +145,36 @@ export function Stack({
   const noted = everything.filter(
     (card) => card.group === "noted" && !pending.has(card.key),
   );
+  // List view: which row is selected, and whether its card is open.
+  const [selectedKey, setSelectedKey] = useState<string | undefined>();
+  const [opened, setOpened] = useState<string | null>(null);
   // The order of this Inbox session, set by the first cards shown and kept
   // after every refetch: cards that leave drop out, new ones join the end.
   const [session, setSession] = useState<Session | null>(null);
-  // A request link (`?r=`) brings its card to the top once, also a later one.
+  // A request link (`?r=`) brings its card to the top once, also a later one,
+  // and the card open or selected follows it.
   const link = focus ? `request:${focus}` : undefined;
   const [linked, setLinked] = useState(link);
   const [promote, setPromote] = useState(link);
+  // Detail is per card: a new top card starts closed, except the card a link
+  // opened, which starts expanded.
+  const [detail, setDetail] = useState<string | null>(link ?? null);
   if (link !== linked) {
     setLinked(link);
     setPromote(link);
+    if (link) {
+      setSelectedKey(link);
+      setDetail(link);
+      if (opened || view === "list") setOpened(link);
+    } else if (linked && opened === linked) setOpened(null);
   }
-  // Cards in flight keep their place in the session, so an undo finds it.
+  // Cards in flight keep their place and arrival in the session, so a failed
+  // write or an undo brings them back where they were.
   const placing = pile(
     session,
     everything.filter((card) => card.group !== "noted"),
     promote,
+    pending,
   );
   if (placing.next) setSession(placing.next);
   if (placing.placed) setPromote(undefined);
@@ -166,15 +186,10 @@ export function Stack({
     queueRef.current = next;
     arrange(next.map((card) => card.key));
   };
-  /** The session's new order; cards in flight it does not name keep theirs at the end. */
+  /** The session's new order; cards in flight it does not name keep their slot. */
   const arrange = (keys: string[]) =>
     setSession((now) => ({
-      keys: [
-        ...keys,
-        ...(now?.keys ?? []).filter(
-          (key) => !keys.includes(key) && pendingRef.current.has(key),
-        ),
-      ],
+      keys: rearrange(now?.keys ?? [], keys, pendingRef.current),
       late: now?.late ?? [],
     }));
   /** Cards the person put back this sitting: the waiting line does not name them again. */
@@ -208,9 +223,6 @@ export function Stack({
   };
   const history = useRef<Step[]>([]);
 
-  // List view: which row is selected, and whether its card is open.
-  const [selectedKey, setSelectedKey] = useState<string | undefined>();
-  const [opened, setOpened] = useState<string | null>(null);
   const inList = view === "list" && !opened;
   const selectedCard =
     queue.find((card) => card.key === selectedKey) ?? queue[0];
@@ -248,8 +260,6 @@ export function Stack({
     setOpened(null);
   };
 
-  // Detail is per card: a new top card starts closed.
-  const [detail, setDetail] = useState<string | null>(null);
   const detailOpen = !!head && detail === head.key;
   const root = useRef<HTMLDivElement>(null);
   const replyEls = useRef(new Map<number, HTMLInputElement>());

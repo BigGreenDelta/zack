@@ -289,8 +289,7 @@ impl Model {
         };
         let pile = |item: &&InboxItem| !item.is_record() && !item.kind.is_time_kind();
         let mut cards: Vec<_> = data
-            .inbox
-            .iter()
+            .items()
             .filter(pile)
             .filter(|item| !self.skipped.contains(&item.id))
             .collect();
@@ -300,7 +299,7 @@ impl Model {
         cards.extend(
             self.skipped
                 .iter()
-                .filter_map(|id| data.inbox.iter().filter(pile).find(|item| &item.id == id)),
+                .filter_map(|id| data.items().filter(pile).find(|item| &item.id == id)),
         );
         cards
     }
@@ -312,13 +311,12 @@ impl Model {
     /// as the web's `waitingBehind`.
     pub fn waiting_behind(&self) -> Option<&InboxItem> {
         let data = self.data.as_ref()?;
-        let me = data.me.id.as_str();
         let cards = self.inbox();
         cards
             .iter()
             .enumerate()
             .filter(|(index, card)| {
-                crate::requests::waiting(card, me)
+                crate::requests::waiting(card)
                     && self.late.contains(&card.id)
                     && !self.skipped.contains(&card.id)
                     && cards[..*index].iter().any(|ahead| crate::requests::compare(ahead, card, data).is_gt())
@@ -334,9 +332,9 @@ impl Model {
         let mut rows: Vec<(String, Vec<&InboxItem>)> = Vec::new();
         for item in data.inbox.iter().filter(|item| item.is_record()) {
             let Some(source) = crate::requests::harvest(item) else { continue };
-            match rows.iter_mut().find(|(s, _)| s == source) {
+            match rows.iter_mut().find(|(s, _)| *s == source) {
                 Some((_, items)) => items.push(item),
-                None => rows.push((source.to_string(), vec![item])),
+                None => rows.push((source, vec![item])),
             }
         }
         rows
@@ -344,9 +342,12 @@ impl Model {
 
     /// How many cards wait for the person: what the rail, the Dock badge and the header count.
     /// The server's answer for every row (`waitingCards` in `inbox-cards.ts`): the cards whose
-    /// role is `blocker`, a submitted week included, exactly what the web, push and `prime` count.
+    /// role is `blocker`, a submitted week included, plus those past the server's limit
+    /// (`waitingCount`), exactly what the web, push and `prime` count.
     pub fn waiting(&self) -> usize {
-        self.data.as_ref().map_or(0, |data| data.inbox.iter().filter(|item| !item.is_record()).count())
+        self.data.as_ref().map_or(0, |data| {
+            data.inbox.iter().filter(|item| !item.is_record()).count() + data.waiting_left
+        })
     }
 
     /// What blocks nobody ("Notiert"): grouped by sender, then project, oldest first. Time
@@ -435,8 +436,14 @@ impl Model {
                 }
             }
         }
-        self.skipped
-            .retain(|id| snapshot.inbox.iter().any(|item| &item.id == id));
+        // A request a link opened (`link_card`) stays until it is listed, or until its by-id
+        // read after this refresh (`State::snapshot`) finds it settled or gone.
+        snapshot.linked = self
+            .data
+            .as_ref()
+            .and_then(|previous| previous.linked.clone())
+            .filter(|linked| !snapshot.inbox.iter().any(|new| new.card == linked.card));
+        self.skipped.retain(|id| snapshot.items().any(|item| &item.id == id));
         self.restore(Some(snapshot));
         // Nothing moves under the hands: cards keep their place, new ones join the end. A card
         // that left keeps its place too, so one brought back by undo is on top again.
@@ -501,9 +508,31 @@ impl Model {
         self.update_task(id, |task| task.status = status);
     }
 
+    /// A request a link opened that waits but is not among the loaded cards (past the server's
+    /// limit, say): the ordinary card, answered like any other. Returns its card id.
+    pub fn link_card(&mut self, request: crate::requests::Request) -> String {
+        let id = format!("link:{}", request.id);
+        let item = InboxItem {
+            id: id.clone(),
+            kind: crate::api::InboxKind::Request,
+            card: format!("request:{}", request.id),
+            kind_name: "request".into(),
+            from: request.from.clone(),
+            from_kind: Some("agent".into()),
+            created_at: Some(request.created_at.clone()),
+            request: Some(Box::new(request)),
+            ..InboxItem::default()
+        };
+        if let Some(data) = &mut self.data {
+            data.linked = Some(item);
+        }
+        id
+    }
+
     pub fn remove_card(&mut self, id: &str) {
         if let Some(data) = &mut self.data {
             data.inbox.retain(|item| item.id != id);
+            data.linked = data.linked.take().filter(|item| item.id != id);
         }
         self.skipped.retain(|other| other != id);
     }
