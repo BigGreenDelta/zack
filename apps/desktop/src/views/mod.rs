@@ -8,6 +8,7 @@ pub(crate) mod handoffs;
 pub(crate) mod settings;
 pub(super) mod areas;
 pub(crate) mod projects;
+mod project_placement;
 pub(crate) mod timeline;
 pub(crate) mod graph;
 mod inbox;
@@ -52,6 +53,7 @@ use crate::{
     theme::{self, *},
 };
 use chrono::{Datelike, NaiveDate};
+use context::OpenReference;
 use rune::{Color, Cx, El, Icon, TextEdit, Transition, Tx, col, el, row, text_input};
 
 /// The height of the band the window controls sit in.
@@ -695,12 +697,18 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     };
     let toasts = [Some(top_toasts), activity_toast(state), error]
         .into_iter().flatten();
+    if let Some(top) = overlays.last_mut().filter(|top| top.key_ref().is_none()) {
+        top.set_key("context-modal-scope");
+    }
+    let scope = overlays.last().and_then(El::key_ref);
+    *state.menu_scope.borrow_mut() = scope.map(str::to_owned);
+    let menu = context::view(state, cx, scope);
     if let Some(top) = overlays.pop() {
         root = root.children(overlays).child(top.children(toasts));
     } else {
         root = root.children(toasts);
     }
-    capture::window_drop(state, root, look).children(context::view(state, cx.window_size()))
+    capture::window_drop(state, root, look).children(menu)
 }
 
 /// The floating "Neue Aufgabe" pill at the bottom of the work surface.
