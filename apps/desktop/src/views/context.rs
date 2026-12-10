@@ -319,7 +319,7 @@ pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Op
         .size(width_menu, height_menu)
         .padding(7.0)
         .radius(14.0)
-        .fill(hex("#171923"))
+        .fill(popover())
         .border(1.0, line_strong())
         .shadow(8.0, 24.0, shade(0.65))
         .scroll(rune::ScrollSpec {

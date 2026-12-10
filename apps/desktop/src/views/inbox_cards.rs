@@ -26,7 +26,7 @@ pub fn sender_head(state: &State, item: &InboxItem, eyebrow: &str, eyebrow_color
         face = face.child(
             el().pin(None, None, Some(-5.0), Some(-5.0))
                 .radius(999.0)
-                .border(2.0, hex("#111422"))
+                .border(2.0, sheet_fill())
                 .child(avatar(owner, 20.0)),
         );
     }
@@ -299,10 +299,10 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
         .gap(12.0)
         .center_y()
         .radius(12.0)
-        .fill(if choice.recommended { Color::WHITE.alpha(0.09) } else { Color::WHITE.alpha(0.05) })
+        .fill(if choice.recommended { contrast().alpha(0.09) } else { contrast().alpha(0.05) })
         .border(1.0, if choice.recommended || armed { strom().alpha(0.55) } else { line_strong() })
         .child(keycap(&(index + 1).to_string()))
-        .child(label(&choice.label, LEDE, if choice.danger { hex("#ffb59e") } else { text_1() }).grow(1.0).min_w(0.0).wrap());
+        .child(label(&choice.label, LEDE, if choice.danger { glut_ink() } else { text_1() }).grow(1.0).min_w(0.0).wrap());
     if armed {
         row = row.child(label(m::inbox_waiting_confirm_again(), META_STRONG, strom()));
     } else if let Some(hint) = choice.hint {
@@ -608,7 +608,7 @@ fn option_row(state: &State, item: &InboxItem, index: usize, option: &crate::car
         .gap(12.0)
         .center_y()
         .radius(12.0)
-        .fill(Color::WHITE.alpha(0.05))
+        .fill(contrast().alpha(0.05))
         .border(1.0, line_strong())
         .child(keycap(&(index + 1).to_string()))
         .child(label(&option.label, LEDE, text_1()).grow(1.0).min_w(0.0).wrap());
@@ -788,7 +788,7 @@ fn digest_body(state: &State, item: &InboxItem, interactive: bool, open: bool, r
             continue;
         }
         let (badge, tone) = match line.kind.as_str() {
-            "doc_suggestion" => (m::web_inbox_digest_suggestion(), hex("#e8c66a")),
+            "doc_suggestion" => (m::web_inbox_digest_suggestion(), if plain() { bernstein() } else { hex("#e8c66a") }),
             "doc_draft" => (m::web_inbox_digest_draft(), text_2()),
             "stale_doc" => (m::web_inbox_digest_stale(), glut()),
             "dormant_project" => (m::web_inbox_digest_dormant(), text_2()),
@@ -1316,7 +1316,7 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         row().key(format!("record-{id}")).w_full().min_h(52.0).px(12.0).py(8.0).gap(10.0).center_y().radius(14.0),
     )
     .border_dash(4.0, 4.0)
-    .child(el().size(16.0, 16.0).radius(8.0).border(1.4, Color::WHITE.alpha(0.4)).border_dash(2.5, 2.5))
+    .child(el().size(16.0, 16.0).radius(8.0).border(1.4, contrast().alpha(0.4)).border_dash(2.5, 2.5))
     .child(text)
     .child(actions);
     if let Some(change) = item.doc_change() {

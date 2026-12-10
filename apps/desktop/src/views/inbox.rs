@@ -30,8 +30,8 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
         squares = squares.child(
             el().size(11.0, 11.0)
                 .radius(3.0)
-                .fill(if index == 0 { Color::WHITE.alpha(0.5) } else { Color::WHITE.alpha(0.08) })
-                .border(1.0, Color::WHITE.alpha(0.12)),
+                .fill(if index == 0 { contrast().alpha(0.5) } else { contrast().alpha(0.08) })
+                .border(1.0, contrast().alpha(0.12)),
         );
     }
     let lede = match waiting {
@@ -185,7 +185,7 @@ pub(super) fn option_button(state: &State, item: &InboxItem, index: usize, optio
     let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
     let (fill, border, color) = match option.tone {
         Tone::Primary => (strom().alpha(0.22), strom().alpha(0.7), text_1()),
-        Tone::Danger => (glut().alpha(0.14), glut().alpha(0.6), hex("#ffb59e")),
+        Tone::Danger => (glut().alpha(0.14), glut().alpha(0.6), glut_ink()),
         Tone::Plain => (fill_1(), line_strong(), text_1()),
     };
     let caption = match option.swipe.filter(|_| armed) {
@@ -365,14 +365,14 @@ fn card_face(state: &State, item: &InboxItem, interactive: bool, look: Look, win
     card = card.radial_gradient(
         [0.5, -0.2],
         [520.0, 260.0],
-        [(0.0, sheen.alpha(0.14)), (1.0, Color::TRANSPARENT)],
+        [(0.0, sheen.alpha(if plain() { 0.0 } else { 0.14 })), (1.0, Color::TRANSPARENT)],
     );
     // An agent's card carries the agent shimmer on its edge; a draft is dashed.
     if sender.agent() {
         card = card.border_gradient(1.2, hex(SCHIMMER[0]).alpha(0.7), hex(SCHIMMER[2]).alpha(0.35));
     }
     if item.kind == InboxKind::Draft {
-        card = card.border(1.2, Color::WHITE.alpha(0.3)).border_dash(5.0, 5.0);
+        card = card.border(1.2, contrast().alpha(0.3)).border_dash(5.0, 5.0);
     }
     if matches!(item.kind, InboxKind::Expiry | InboxKind::ExperimentDue) {
         card = card.border(1.0, glut().alpha(0.5));

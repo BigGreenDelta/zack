@@ -170,7 +170,7 @@ fn error_line(err: Option<&str>) -> Option<El> {
             .gap(8.0)
             .center_y()
             .child(bead(glut(), 7.0))
-            .child(label(msg, META, hex("#ffb59e")).wrap().grow(1.0).min_w(0.0)),
+            .child(label(msg, META, glut_ink()).wrap().grow(1.0).min_w(0.0)),
     )
 }
 
@@ -197,7 +197,7 @@ fn segment_btn(
         .on_press_tx(press)
         .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
     if active {
-        btn = lit(btn.fill(Color::WHITE.alpha(0.08)));
+        btn = lit(btn.fill(contrast().alpha(0.08)));
     }
     btn
 }
@@ -219,7 +219,7 @@ fn danger_btn(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 's
         .press_scale(0.965)
         .focus_ring(2.0, 2.0, glut().alpha(0.8))
         .on_press_tx(press)
-        .child(label(caption, META_STRONG, hex("#ffb59e")))
+        .child(label(caption, META_STRONG, glut_ink()))
 }
 
 fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f32, f32)) -> El {

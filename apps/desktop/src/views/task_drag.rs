@@ -217,7 +217,7 @@ pub(super) fn source(element: El, state: &State, task: &Task) -> El {
         .drag_ghost_offset(0.0, 40.0)
         .drag_preview(move |state: &State| {
             let mut preview = col().w(PREVIEW_WIDTH).padding(10.0).gap(4.0).radius(12.0)
-                .fill(hex("#222638")).border(1.0, line_strong())
+                .fill(popover()).border(1.0, line_strong())
                 .child(label(&title, META_STRONG, text_1()).truncate());
             if state.task_drag.members.len() > 1 {
                 preview = preview.child(label(messages::task_selection_count(state.task_drag.members.len()), META, text_2()));

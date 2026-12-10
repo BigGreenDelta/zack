@@ -21,6 +21,8 @@ static LOADED_PALETTE: OnceLock<Option<LoadedPalette>> = OnceLock::new();
 pub struct Preferences {
     pub sounds: bool,
     pub notifications: bool,
+    /// "Darstellung": Glut im Glas, or plain dark or light.
+    pub look: crate::theme::Appearance,
 }
 
 impl Default for Preferences {
@@ -28,6 +30,7 @@ impl Default for Preferences {
         Self {
             sounds: true,
             notifications: true,
+            look: crate::theme::Appearance::Glut,
         }
     }
 }
@@ -38,6 +41,7 @@ struct RawPreferences {
     completion_sound: Option<bool>,
     copy_sound: Option<bool>,
     notifications: Option<bool>,
+    look: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Preferences {
@@ -60,6 +64,7 @@ impl Preferences {
         Self {
             sounds,
             notifications: raw.notifications.unwrap_or(true),
+            look: raw.look.as_deref().map_or_else(Default::default, crate::theme::Appearance::parse),
         }
     }
 
@@ -631,6 +636,7 @@ mod tests {
         let saved = Preferences {
             sounds: false,
             notifications: true,
+            look: crate::theme::Appearance::Light,
         };
         saved.save_to(dir.path()).unwrap();
         assert_eq!(Preferences::load_from(dir.path()), saved);

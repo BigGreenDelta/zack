@@ -54,7 +54,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                     .child(
                         tile(col().key("idea-detail-error").w_full().padding(20.0).gap(10.0).radius(18.0))
                             .child(label(messages::desktop_idea_detail_load_failed(), TITLE, text_1()))
-                            .child(label(err.one_line(), BODY, hex("#ffb59e")).wrap())
+                            .child(label(err.one_line(), BODY, glut_ink()).wrap())
                             .child(row().gap(8.0).child(ghost(
                                 "idea-detail-back",
                                 messages::desktop_idea_detail_back_to_ideas(),
@@ -429,7 +429,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
             .on_press_tx(commands.handler(stage_label(st)))
             .child(label(stage_label(st), META_STRONG, if active { text_1() } else { text_2() }));
         if active {
-            btn = lit(btn.fill(Color::WHITE.alpha(0.09)));
+            btn = lit(btn.fill(contrast().alpha(0.09)));
         }
         stages = stages.child(btn);
     }
@@ -475,7 +475,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
                         .hover_fill(glut().alpha(0.28))
                         .disabled(!commands.available(state, messages::desktop_idea_detail_discard_action()))
                         .on_press_tx(commands.handler(messages::desktop_idea_detail_discard_action()))
-                        .child(label(messages::desktop_idea_detail_discard_action(), META_STRONG, hex("#ffb59e"))),
+                        .child(label(messages::desktop_idea_detail_discard_action(), META_STRONG, glut_ink())),
                 );
         }
         actions
@@ -719,13 +719,13 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
             .filter(|a| a.state == "offen" || a.state == "wird_geprueft")
             .map(|a| {
                 let (color, fill) = if a.is_riskiest {
-                    (glut(), hex("#2d1514").alpha(0.92))
+                    (glut(), wash(hex("#2d1514").alpha(0.92), glut()))
                 } else if a.state == "wird_geprueft" {
-                    (strom(), hex("#101c38").alpha(0.92))
+                    (strom(), wash(hex("#101c38").alpha(0.92), strom()))
                 } else if a.importance == "hoch" && a.uncertainty == "hoch" {
-                    (bernstein(), hex("#292011").alpha(0.92))
+                    (bernstein(), wash(hex("#292011").alpha(0.92), bernstein()))
                 } else {
-                    (line_strong(), hex("#15192b").alpha(0.92))
+                    (line_strong(), wash(hex("#15192b").alpha(0.92), contrast()))
                 };
                 MatrixPoint {
                     id: a.id.clone(),
@@ -1734,7 +1734,7 @@ fn mode_pill(
         .on_press_tx(press)
         .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
     if active {
-        b = lit(b.fill(Color::WHITE.alpha(0.08)));
+        b = lit(b.fill(contrast().alpha(0.08)));
     }
     b
 }

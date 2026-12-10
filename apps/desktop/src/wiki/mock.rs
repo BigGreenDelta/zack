@@ -31,6 +31,8 @@ struct Doc {
 enum EventKind {
     Doc { before: Option<Doc>, after: Doc },
     Pin { doc_id: String, before: Option<String> },
+    /// `doc.delete`: the pages it removed, put back by a revert.
+    Deleted { docs: Vec<Doc> },
 }
 
 struct Event {
@@ -567,6 +569,26 @@ impl Backend for Mock {
                 }
                 Ok((val, events))
             }
+            "doc.delete" => {
+                let root = self.get(&slug)?.clone();
+                if !root.archived {
+                    return Err(conflict(messages::desktop_mock_wiki_archive_before_delete()));
+                }
+                let mut ids = vec![root.id.clone()];
+                let mut index = 0;
+                while index < ids.len() {
+                    let parent = ids[index].clone();
+                    ids.extend(self.docs.iter().filter(|d| d.parent.as_deref() == Some(parent.as_str())).map(|d| d.id.clone()));
+                    index += 1;
+                }
+                let gone: Vec<Doc> = self.docs.iter().filter(|d| ids.contains(&d.id)).cloned().collect();
+                self.docs.retain(|d| !ids.contains(&d.id));
+                let event = format!("e-{}", self.next);
+                self.next += 1;
+                let at = self.stamp();
+                self.events.push(Event { id: event.clone(), doc: root.id.clone(), at, kind: EventKind::Deleted { docs: gone } });
+                Ok((json!({ "deleted": ids.len(), "eventId": event }), vec![event]))
+            }
             "doc.restore" => match text("version") {
                 None => {
                     let root = self.get(&slug)?.clone();
@@ -645,7 +667,7 @@ impl Backend for Mock {
                             "id": e.id, "at": e.at, "op": "doc.update", "entity": "doc",
                             "after": { "bodyMd": after.body, "title": after.title },
                         })),
-                        EventKind::Pin { .. } => None,
+                        EventKind::Pin { .. } | EventKind::Deleted { .. } => None,
                     })
                     .collect();
                 let seeded: Vec<Value> = self
@@ -670,6 +692,10 @@ impl Backend for Mock {
                         if let Some(at) = before {
                             self.pins.push((doc_id, at));
                         }
+                        Ok((json!({ "ok": true }), vec![]))
+                    }
+                    EventKind::Deleted { docs } => {
+                        self.docs.extend(docs);
                         Ok((json!({ "ok": true }), vec![]))
                     }
                     EventKind::Doc { before, after } => {

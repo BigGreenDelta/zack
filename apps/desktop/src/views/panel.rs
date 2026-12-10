@@ -283,7 +283,7 @@ fn fields(state: &State, task: &Task) -> El {
             .gap(7.0)
             .center_y()
             .child(icon(&icons::FLAG, 13.0, if high { glut() } else { text_2() }))
-            .child(label(task.priority.label(), META_STRONG, if high { hex("#ffb59e") } else { text_1() })),
+            .child(label(task.priority.label(), META_STRONG, if high { glut_ink() } else { text_1() })),
         picker(Pick::Priority(task.clone())),
     )
     .label(messages::desktop_task_detail_priority());
@@ -355,7 +355,7 @@ fn actions(state: &State, panel: &Panel) -> El {
             .padding(14.0)
             .gap(10.0)
             .radius(16.0)
-            .fill(Color::WHITE.alpha(0.04))
+            .fill(contrast().alpha(0.04))
             .border(1.0, line())
             .child(label(messages::desktop_task_detail_evidence_prompt(), META_STRONG, text_1()))
             .child(
@@ -508,7 +508,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
             .padding(12.0)
             .gap(10.0)
             .radius(14.0)
-            .fill(Color::WHITE.alpha(0.05))
+            .fill(contrast().alpha(0.05))
             .border(1.0, hex(SCHIMMER[1]).alpha(0.4))
             .child(label(if resolved { messages::desktop_task_detail_suggestion_resolved() } else { messages::desktop_task_detail_suggestion() }, EYEBROW, hex(SCHIMMER[0])))
             .child(patch_view(comment.patch.as_ref(), task));
@@ -538,7 +538,7 @@ fn comment_view(state: &State, data: Option<&crate::api::Snapshot>, task: &Task,
                 .selectable(true)
                 .padding(12.0)
                 .radius(12.0)
-                .fill(Color::WHITE.alpha(0.05))
+                .fill(contrast().alpha(0.05))
                 .border_sides([0.0, 0.0, 0.0, 2.0], hex(SCHIMMER[1])),
         );
     } else {
@@ -639,7 +639,7 @@ fn answers(state: &State, task: &Task) -> Option<El> {
                 .gap(10.0)
                 .center_y()
                 .radius(12.0)
-                .fill(Color::WHITE.alpha(0.06))
+                .fill(contrast().alpha(0.06))
                 .border(1.0, line_strong())
                 .hover_fill(fill_2())
                 .press_scale(0.985)

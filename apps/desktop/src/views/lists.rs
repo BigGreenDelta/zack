@@ -257,7 +257,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
         .gap(14.0)
         .center_y()
         .radius(14.0)
-        .fill(if selected { Color::WHITE.alpha(0.06) } else { Color::TRANSPARENT })
+        .fill(if selected { contrast().alpha(0.06) } else { Color::TRANSPARENT })
         .hover_fill(fill_1())
         .motion(rune::tok::motion::SNAPPY);
     if selected {
@@ -278,8 +278,12 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
                 el().absolute(-1.0, 13.0)
                     .size(3.0, 30.0)
                     .radius(2.0)
-                    .linear_gradient(PI, [(0.0, hex("#ffd0b0")), (0.45, glut()), (1.0, hex("#ff3d6e"))])
-                    .shadow(0.0, 10.0, glut().alpha(0.7)),
+                    .apply(|e| if plain() {
+                        e.fill(glut())
+                    } else {
+                        e.linear_gradient(PI, [(0.0, hex("#ffd0b0")), (0.45, glut()), (1.0, hex("#ff3d6e"))])
+                            .shadow(0.0, 10.0, glut().alpha(0.7))
+                    }),
             );
     }
     if finishing && !look.reduced {
@@ -389,8 +393,8 @@ pub fn capsule(caption: &str, color: Color) -> El {
         .px(9.0)
         .center()
         .radius(999.0)
-        .fill(Color::WHITE.alpha(0.08))
-        .border(1.0, Color::WHITE.alpha(0.1))
+        .fill(contrast().alpha(0.08))
+        .border(1.0, contrast().alpha(0.1))
         .child(label(caption, EYEBROW, color))
 }
 
@@ -421,7 +425,7 @@ fn segmented(state: &State) -> El {
             .child(icon(glyph, 14.0, if active { text_1() } else { text_3() }))
             .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
         if active {
-            button = lit(button.fill(Color::WHITE.alpha(0.06)));
+            button = lit(button.fill(contrast().alpha(0.06)));
         }
         button
     };

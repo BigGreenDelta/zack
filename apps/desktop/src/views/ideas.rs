@@ -40,7 +40,7 @@ pub fn view(state: &State, look: Look, window_w: f32) -> El {
                     .child(
                         tile(col().key("ideas-error").w_full().padding(20.0).gap(12.0).radius(18.0))
                             .child(label(messages::desktop_ideas_load_failed(), TITLE, text_1()))
-                            .child(label(err.one_line(), BODY, hex("#ffb59e")).wrap())
+                            .child(label(err.one_line(), BODY, glut_ink()).wrap())
                             .child(row().child(ghost(
                                 "ideas-retry",
                                 messages::desktop_ideas_retry(),
@@ -205,7 +205,7 @@ fn chip_btn(
         .on_press_tx(press)
         .child(label(caption, META_STRONG, if active { text_1() } else { text_2() }));
     if active {
-        btn = lit(btn.fill(Color::WHITE.alpha(0.09)));
+        btn = lit(btn.fill(contrast().alpha(0.09)));
     }
     btn
 }
@@ -602,7 +602,7 @@ fn wand_card(state: &State, item: &IdeaListItem) -> El {
         stats = stats.child(label(messages::desktop_ideas_opinion_count(item.evidence.meinung as i64), META, text_3()));
     }
     if item.running_experiments > 0 {
-        let col_c = if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() };
+        let col_c = if item.overdue_experiments > 0 { glut_ink() } else { strom() };
         stats = stats.child(label(messages::desktop_ideas_running_experiment_count(item.running_experiments as i64), META, col_c));
     }
     let mut footer = row().w_full().gap(8.0).center_y().pt(4.0).child(stats);
@@ -697,7 +697,7 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
         let items = &cols[idx];
         let over_limit = col_kind == PipelineCol::Validierung && items.len() > 3;
         let dot_color = match col_kind {
-            PipelineCol::Funke => Color::WHITE.alpha(0.45),
+            PipelineCol::Funke => contrast().alpha(0.45),
             PipelineCol::Auswahl => strom(),
             PipelineCol::Validierung => if over_limit { bernstein() } else { minze() },
             PipelineCol::Entschieden => silber(),
@@ -713,10 +713,10 @@ fn pipeline_view(state: &State, content_w: f32) -> El {
             .padding(8.0)
             .gap(8.0)
             .radius(18.0)
-            .fill(if is_drop { strom().alpha(0.14) } else { hex("#080a18").alpha(0.32) })
+            .fill(if is_drop { strom().alpha(0.14) } else { lane() })
             .border(
                 if is_drop { 1.5 } else { 1.0 },
-                if is_drop { strom().alpha(0.6) } else { Color::WHITE.alpha(0.05) },
+                if is_drop { strom().alpha(0.6) } else { contrast().alpha(0.05) },
             )
             .child(
                 row()
@@ -820,7 +820,7 @@ fn pipeline_card(state: &State, item: &IdeaListItem, col_kind: PipelineCol, col_
         foot = foot.child(label(
             messages::desktop_ideas_experiment_count_short(item.running_experiments),
             META,
-            if item.overdue_experiments > 0 { hex("#ffb7a3") } else { strom() },
+            if item.overdue_experiments > 0 { glut_ink() } else { strom() },
         ));
     }
     foot = foot.child(el().grow(1.0));
@@ -1175,10 +1175,10 @@ fn matrix_view(state: &State, content_w: f32) -> El {
         .iter()
         .map(|item| {
             let (color, fill) = match item.avg_sicherheit {
-                Some(s) if s >= 4.0 => (minze(), hex("#0d2824").alpha(0.92)),
-                Some(s) if s >= 3.0 => (strom(), hex("#101c38").alpha(0.92)),
-                Some(_) => (bernstein(), hex("#292011").alpha(0.92)),
-                None => (line_strong(), hex("#15192b").alpha(0.92)),
+                Some(s) if s >= 4.0 => (minze(), wash(hex("#0d2824").alpha(0.92), minze())),
+                Some(s) if s >= 3.0 => (strom(), wash(hex("#101c38").alpha(0.92), strom())),
+                Some(_) => (bernstein(), wash(hex("#292011").alpha(0.92), bernstein())),
+                None => (line_strong(), wash(hex("#15192b").alpha(0.92), contrast())),
             };
             MatrixPoint {
                 id: item.num.to_string(),

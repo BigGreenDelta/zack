@@ -692,7 +692,7 @@ fn rows(state: &State) -> El {
                     .size(22.0, 22.0)
                     .center()
                     .radius(7.0)
-                    .hover_fill(Color::WHITE.alpha(0.08))
+                    .hover_fill(contrast().alpha(0.08))
                     .group_opacity(0.0, 1.0)
                     .on_press_tx(move |s: &mut State, tx| s.wiki_new_in_project(new_project.clone(), tx))
                     .child(icon(&icons::PLUS, 13.0, text_3())),
@@ -813,7 +813,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
             .size(20.0, 20.0)
             .center()
             .radius(6.0)
-            .hover_fill(Color::WHITE.alpha(0.08))
+            .hover_fill(contrast().alpha(0.08))
             .on_press_tx(move |s: &mut State, _| s.wiki_toggle(&toggle_id, None))
             .child(icon(&icons::CHEVRON, 12.0, text_3()).rotate(if expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
     } else {
@@ -828,7 +828,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
         .gap(1.0)
         .center_y()
         .radius(8.0)
-        .fill(hex("#121628").alpha(0.92))
+        .fill(sheet_fill().alpha(0.92))
         .group_opacity(if menu_open { 1.0 } else { 0.0 }, 1.0)
         .child(
             el().key(format!("doc-add-{slug}"))
@@ -838,7 +838,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
                 .size(24.0, 24.0)
                 .center()
                 .radius(7.0)
-                .hover_fill(Color::WHITE.alpha(0.1))
+                .hover_fill(contrast().alpha(0.1))
                 .on_press_tx(move |s: &mut State, tx| s.wiki_new_subpage(add_slug.clone(), tx))
                 .child(icon(&icons::PLUS, 13.0, text_2())),
         )
@@ -850,7 +850,7 @@ fn tree_row(state: &State, row_: &model::Row<'_>, current: Option<&str>, focused
                 .size(24.0, 24.0)
                 .center()
                 .radius(7.0)
-                .hover_fill(Color::WHITE.alpha(0.1))
+                .hover_fill(contrast().alpha(0.1))
                 .on_press_tx(move |s: &mut State, _| {
                     s.wiki.menu = if s.wiki.menu.as_deref() == Some(menu_slug.as_str()) { None } else { Some(menu_slug.clone()) };
                 })
@@ -1665,7 +1665,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
                 let dot = if current {
                     el().size(10.0, 10.0).radius(5.0).fill(strom()).shadow(0.0, 10.0, strom().alpha(0.8))
                 } else {
-                    el().size(10.0, 10.0).radius(5.0).border(1.0, Color::WHITE.alpha(0.35))
+                    el().size(10.0, 10.0).radius(5.0).border(1.0, contrast().alpha(0.35))
                 };
                 let mut item = row()
                     .key(format!("wiki-version-{index}"))
@@ -1736,6 +1736,7 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
 fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
     let data = state.model.data.as_ref();
     let busy = state.wiki.unarchiving.as_deref();
+    let deleting = state.wiki.deleting.as_deref();
     let mut list = col().w_full().px(12.0).pb(12.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for (doc, children) in model::archived_tops(&state.wiki.archived) {
         let project = doc
@@ -1755,6 +1756,34 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
         let restore = ghost(&format!("wiki-archive-restore-{}", doc.slug), caption, None, move |s: &mut State, tx| {
             s.wiki_unarchive(&slug, tx)
         });
+        let slug = doc.slug.clone();
+        let armed = state.wiki.delete_armed.as_deref() == Some(doc.slug.as_str());
+        let caption = if deleting == Some(doc.slug.as_str()) {
+            messages::desktop_wiki_deleting()
+        } else if armed {
+            messages::desktop_wiki_delete_for_good()
+        } else {
+            messages::desktop_wiki_delete()
+        };
+        let delete = row()
+            .key(format!("wiki-archive-delete-{}", doc.slug))
+            .role("button")
+            .label(caption)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 3.0, strom().alpha(0.8))
+            .h(32.0)
+            .px(12.0)
+            .center_y()
+            .radius(999.0)
+            .press_scale(0.965)
+            .on_press_tx(move |s: &mut State, tx| s.wiki_delete(&slug, tx));
+        let delete = if armed {
+            delete.fill(glut().alpha(0.18)).hover_fill(glut().alpha(0.26)).border(1.0, glut().alpha(0.7))
+                .child(label(caption, META_STRONG, glut()))
+        } else {
+            delete.hover_fill(fill_1()).child(label(caption, META_STRONG, text_2()))
+        };
         list = list.child(
             row()
                 .key(format!("wiki-archived-{}", doc.slug))
@@ -1773,6 +1802,7 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
                         .child(label(if doc.title.is_empty() { messages::desktop_wiki_untitled() } else { doc.title.as_str() }, META_STRONG, text_1()).truncate())
                         .child(label(meta, KEY, text_3()).truncate()),
                 )
+                .child(delete)
                 .child(restore),
         );
     }
@@ -1797,10 +1827,10 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
             .center_y()
             .child(label(messages::desktop_wiki_archive_title(), PANEL, text_1()).grow(1.0))
             .child(round("wiki-archive-close", messages::common_close(), &icons::CLOSE, |s: &mut State, tx| {
-                s.wiki.archive_open = false;
-                tx.blur();
+                s.dismiss_wiki_archive(tx);
             })),
     )
+    .child(label(messages::desktop_wiki_archive_delete_hint(), META, text_3()).wrap().px(24.0).pb(10.0))
     .child(list);
     sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(0.0, 16.0));
     super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-archive-overlay")).modal_trap())
@@ -1837,7 +1867,7 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
             super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-drawer-overlay")).modal_trap())
                 .on_escape(State::dismiss_wiki_drawer)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(State::dismiss_wiki_drawer))
+                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(scrim(0.6)).on_press_tx(State::dismiss_wiki_drawer))
                 .child(drawer),
         );
     }
@@ -2083,6 +2113,21 @@ pub mod scenes {
         let mut tx = Tx::default();
         state.show(Screen::Wiki, &mut tx);
         state.memory_show(crate::wiki::memory::View::Archive, &mut tx);
+    }
+
+    /// "Archiv (n)" opened, its second page asking "Endgültig löschen".
+    pub fn archived(state: &mut State) {
+        let mut tx = Tx::default();
+        state.show(Screen::Wiki, &mut tx);
+        let mut pages: Vec<_> = state.wiki.list().iter().filter(|d| d.parent_id.is_none()).take(3).cloned().collect();
+        for page in &mut pages {
+            page.archived_at = Some("2026-12-01 09:00:00+00".into());
+        }
+        if let Some(armed) = pages.get(1) {
+            state.wiki.delete_armed = Some(armed.slug.clone());
+        }
+        state.wiki.archived = pages;
+        state.wiki.archive_open = true;
     }
 
     pub fn import(state: &mut State) {

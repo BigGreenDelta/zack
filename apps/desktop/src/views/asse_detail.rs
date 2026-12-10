@@ -323,7 +323,7 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
                 .fill(if filled {
                     text_2()
                 } else {
-                    Color::WHITE.alpha(0.12)
+                    contrast().alpha(0.12)
                 })
                 .hover_fill(strom().alpha(0.8))
                 .focus_ring(2.0, 1.0, strom().alpha(0.7));

@@ -103,7 +103,7 @@ pub fn sign_in(state: &State, look: Look, insets: rune::ChromeInsets) -> El {
             .gap(8.0)
             .center_y()
             .child(bead(glut(), 7.0))
-            .child(label(error, META, hex("#ffb59e")).wrap().grow(1.0).min_w(0.0))
+            .child(label(error, META, glut_ink()).wrap().grow(1.0).min_w(0.0))
     }));
     if state.auth_busy() {
         card = card.child(label(crate::i18n::messages::login_busy(), META, text_2()).role("status").pt(6.0));
@@ -203,7 +203,7 @@ pub fn composer(state: &State, look: Look) -> El {
         .child(super::compose_fields::fields(state)))
     .child(super::memo::controls(state))
     .children(state.error.as_ref().map(|error| {
-        label(error, META, hex("#ffb59e")).w_full().wrap().role("status")
+        label(error, META, glut_ink()).w_full().wrap().role("status")
     }))
     .child(
         row()
@@ -652,7 +652,7 @@ pub fn palette(state: &State, palette: &Palette, look: Look, width: f32) -> El {
             .child(label(title, BODY, text_1()).grow(1.0).min_w(0.0).truncate())
             .children(meta.map(|m| label(m, MONO, text_3())));
         if selected {
-            item = lit(item.fill(Color::WHITE.alpha(0.06)));
+            item = lit(item.fill(contrast().alpha(0.06)));
         }
         list = list.child(item);
     }
@@ -894,7 +894,7 @@ pub fn picker(state: &State, picker: &Picker, look: Look) -> El {
             .child(lead)
             .child(label(caption, BODY, text_1()).grow(1.0).truncate());
         if selected {
-            item = lit(item.fill(Color::WHITE.alpha(0.06)));
+            item = lit(item.fill(contrast().alpha(0.06)));
         }
         list = list.child(item);
     }
