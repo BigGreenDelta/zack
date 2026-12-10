@@ -7,7 +7,6 @@ use super::*;
 use crate::{
     Submitted,
     api::{Edit, Loaded, Page, Result},
-    i18n::messages,
     requests::{HandoffTurn, Request, RequestState},
 };
 
