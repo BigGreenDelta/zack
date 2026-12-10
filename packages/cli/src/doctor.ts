@@ -77,9 +77,9 @@ export async function doctor() {
         advisory: true,
         ok: false,
         detail: {
-          insecure: "Automatische Updates brauchen HTTPS.",
-          skill: "Zack-Skill konnte nicht aktualisiert werden.",
-          cli: "Zack-CLI konnte nicht automatisch aktualisiert werden.",
+          insecure: "Automatic updates require HTTPS.",
+          skill: "Could not update the Zack skill.",
+          cli: "Could not update the Zack CLI automatically.",
         }[problem],
       });
     }

@@ -399,10 +399,14 @@ pub fn ai_problem_label(code: &str) -> Option<&'static str> {
 
 /// Older observations and the meeting model expose the diagnostic instead of a code.
 pub fn localize_ai_problem(problem: &str) -> &str {
+    known_ai_problem(problem, crate::i18n::lang()).unwrap_or(problem)
+}
+
+pub fn known_ai_problem(problem: &str, language: crate::i18n::Lang) -> Option<&'static str> {
     use crate::i18n::Lang;
     AI_PROBLEMS.iter()
         .find(|(_, copy)| problem == copy(Lang::De) || problem == copy(Lang::En))
-        .map_or(problem, |(_, copy)| copy(crate::i18n::lang()))
+        .map(|(_, copy)| copy(language))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

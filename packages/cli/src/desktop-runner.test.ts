@@ -22,7 +22,7 @@ it("reports each missing Bridge permission without trusting an unknown response"
       (item) => item.detail,
     ),
   ).toEqual([
-    expect.stringContaining("Bildschirmaufnahme"),
+    expect.stringContaining("Screen Recording"),
     expect.stringContaining("event-synthesizing"),
   ]);
   expect(desktopPermissions(permissions(true, true, true))).toEqual([]);

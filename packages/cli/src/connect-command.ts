@@ -214,9 +214,6 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
     if (retrySetup(error)) return;
     throw error;
   }
-  const mcpReady = report.mcp.filter(({ state }) =>
-    ["added", "current"].includes(state),
-  );
   const accessLabel =
     access === "read" || access === "work" || access === "admin"
       ? t(`connect.${access}`)
@@ -224,7 +221,7 @@ Show the link in a progress message now, then run \`${followup}\` immediately. C
   const tell = t("connect.connected", {
     handle: report.agent.handle,
     access: accessLabel ? ` (${accessLabel})` : "",
-    added: mcpReady.some(({ state }) => state === "added") ? "yes" : "no",
+    added: report.mcp.some(({ state }) => state === "added") ? "yes" : "no",
   });
   // Codex skips new hooks until the person trusts them; Zack cannot.
   const review =

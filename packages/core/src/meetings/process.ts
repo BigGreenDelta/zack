@@ -595,6 +595,7 @@ export async function decideProposals(
       ? (meeting.meta.touched as string[])
       : [],
   );
+  let workspaceLanguage: Language | undefined;
   for (const row of rows) {
     let taskId: string | null = null;
     let num: number | null = null;
@@ -647,13 +648,11 @@ export async function decideProposals(
           }: verwirf diesen Vorschlag oder öffne die Aufgabe wieder.`,
           "Discard this proposal (meeting.discard with its ID), or reopen the task and accept again.",
         );
-      const body =
-        own?.body ??
-        row.payload.note ??
-        t(
-          await resolvedWorkspaceLanguage(ctx.db),
-          "meetingContent.discussedAgain",
-        );
+      let body = own?.body ?? row.payload.note;
+      if (body == null) {
+        workspaceLanguage ??= await resolvedWorkspaceLanguage(ctx.db);
+        body = t(workspaceLanguage, "meetingContent.discussedAgain");
+      }
       const note = await shared.insert("comment", {
         taskId: task.id,
         authorId: ctx.actor.id,

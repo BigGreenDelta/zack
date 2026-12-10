@@ -65,5 +65,5 @@ export async function handToAgent(
     },
     voice ? undefined : { id: source.id, draft: false },
   );
-  await run.audit.flush(t(language, "sourceHandoff.audit"));
+  await run.audit.flush(t("de", "serverErrors.auditAiHandedOff"));
 }

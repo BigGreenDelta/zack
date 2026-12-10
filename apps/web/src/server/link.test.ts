@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { agentLink } from "./http.server";
 
+vi.mock("../i18n/request", () => ({ requestLanguage: async () => "en" }));
+
 afterEach(() => vi.unstubAllEnvs());
 const get = (path: string, headers: Record<string, string> = {}) => {
   vi.stubEnv("BETTER_AUTH_URL", "https://zack.example.test");

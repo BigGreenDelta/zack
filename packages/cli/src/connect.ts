@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { capabilityLimit } from "@zack/core/access";
-import { isPairingCode, pairingFailure } from "@zack/core/pairing";
+import { isPairingCode, pairingRelayFallback } from "@zack/core/pairing";
 import { parseStart } from "@zack/core/start";
 import {
   type Credentials,
@@ -375,9 +375,7 @@ async function pairWithCode(
     throw new PairingRefused(
       typeof body?.tellHuman === "string"
         ? body.tellHuman
-        : typeof body?.message === "string"
-          ? body.message
-          : pairingFailure,
+        : pairingRelayFallback,
     );
   await storeTokens(
     {
@@ -395,7 +393,12 @@ async function pairWithCode(
     },
   );
   const connected = await currentConnection(url);
-  if (!connected) throw new PairingRefused(pairingFailure);
+  if (!connected)
+    throw new PairingRefused(
+      typeof body.verificationFailure === "string"
+        ? body.verificationFailure
+        : pairingRelayFallback,
+    );
   return connected;
 }
 

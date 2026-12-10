@@ -1,6 +1,7 @@
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import { command } from "./executor.ts";
 import { builtInHarnesses, type Harness } from "./harness.ts";
 
@@ -12,16 +13,14 @@ export type DesktopConfig = {
 export type DesktopCheck = { ok: boolean; detail: string };
 const detail = {
   bridge:
-    "Öffne Peekaboo.app und prüfe den Bridge-Socket in der Runner-Konfiguration.",
-  display:
-    "Aktiviere für Peekaboo unter Datenschutz & Sicherheit die Bildschirmaufnahme.",
+    "Open Peekaboo.app and check the bridge socket in the runner configuration.",
+  display: "Allow Screen Recording for Peekaboo in Privacy & Security.",
   access:
-    "Aktiviere für Peekaboo unter Datenschutz & Sicherheit die Bedienungshilfen (neuere macOS-Versionen: Gerätesteuerung und Datenzugriff).",
+    "Allow Accessibility for Peekaboo in Privacy & Security (Device Control and Data Access on newer macOS versions).",
   events:
-    "Erlaube zielgerichtete Tastatureingaben mit `peekaboo permissions request event-synthesizing`.",
-  console: "Melde dich am Mac in deiner grafischen Sitzung an.",
-  paused:
-    "Die Mac-Steuerung ist pausiert. Aktiviere sie mit `zack runner desktop-resume`.",
+    "Allow targeted keyboard input with `peekaboo permissions request event-synthesizing`.",
+  console: "Sign in to your desktop session on the Mac.",
+  paused: "Mac control is paused. Resume it with `zack runner desktop-resume`.",
 };
 
 export const desktopPausedPath = (root: string) => join(root, "desktop-paused");
@@ -82,7 +81,7 @@ export async function desktopChecks(
         {
           ok: true,
           detail:
-            "Peekaboo-Bridge ist bereit. Zack nutzt gezielte Eingaben im Hintergrund.",
+            "The Peekaboo bridge is ready. Zack sends targeted input in the background.",
         },
       ];
 }
@@ -125,6 +124,7 @@ export async function desktopIdle(config: DesktopConfig, root: string) {
 
 export async function notifyDesktop(
   task: number,
+  language: Language,
   root: string,
   signal: AbortSignal,
 ) {
@@ -132,7 +132,7 @@ export async function notifyDesktop(
     "/usr/bin/osascript",
     [
       "-e",
-      `display notification "Aufgabe Z-${task} nutzt den Mac im Hintergrund." with title "Zack"`,
+      `display notification "${t(language, "connect.macNotification", { task: String(task) })}" with title "Zack"`,
     ],
     root,
     AbortSignal.any([signal, AbortSignal.timeout(2000)]),

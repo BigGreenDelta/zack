@@ -1064,8 +1064,8 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         "waiting" => body = body.child(card(label(messages::desktop_meetings_waiting_for_transcript(), BODY, text_2()).key("meeting-waiting"))),
         "processing" => body = body.child(card(label(messages::desktop_meetings_analysing(), BODY, text_2()).key("meeting-waiting"))),
         "agent" => {
-            let reason = meeting.agent.as_ref().and_then(|a| a.reason.as_ref()).map(|r| r.as_str().map_or_else(|| r.to_string(), String::from))
-                .unwrap_or_else(|| messages::desktop_meetings_ai_unavailable().into());
+            let stored = meeting.agent.as_ref().and_then(|a| a.reason.as_ref()).and_then(|r| r.as_str());
+            let reason = meeting_analysis_reason(stored, crate::i18n::lang());
             body = body.child(card(label(messages::desktop_meetings_awaiting_reason(reason), BODY, text_2()).key("meeting-agent").wrap()));
         }
         _ => {}
@@ -1132,6 +1132,29 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         .child(back)
         .child(header(&meeting.title, Some(lede), Some(browser_button())))
         .child(body)
+}
+
+fn meeting_analysis_reason(stored: Option<&str>, language: crate::i18n::Lang) -> &str {
+    use crate::i18n::Lang;
+    let fallback = messages::desktop_meetings_ai_unavailable_in(language);
+    let Some(reason) = stored else { return fallback };
+    if let Some(copy) = crate::api::agents::known_ai_problem(reason, language) {
+        return copy;
+    }
+    if [Lang::De, Lang::En].iter().any(|&lang| reason == messages::web_meetings_analysis_failed_in(lang)) {
+        return messages::web_meetings_analysis_failed_in(language);
+    }
+    if language == Lang::De { reason } else { fallback }
+}
+
+#[test]
+fn historical_meeting_reason_uses_the_reader_language() {
+    use crate::i18n::Lang;
+    let stored = messages::server_errors_ai_no_key_in(Lang::De);
+    for language in [Lang::En, Lang::De] {
+        assert_eq!(meeting_analysis_reason(Some(stored), language), messages::server_errors_ai_no_key_in(language));
+        assert_eq!(meeting_analysis_reason(None, language), messages::desktop_meetings_ai_unavailable_in(language));
+    }
 }
 
 /// Who sees the meeting. Only its owner until shared; sharing is one step, said before it is

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { t } from "@zack/i18n";
+import { resolveLanguage, t } from "@zack/i18n";
 import {
   and,
   count,
@@ -995,18 +995,22 @@ const pair = defineOp({
 
 /** Where a code stands, before any work is spent on it. */
 export async function pairingState(db: Db, code: string) {
-  const [row] = isPairingCode(code)
-    ? await db
-        .select({
-          ownerId: s.pairingCode.ownerId,
-          usedAt: s.pairingCode.usedAt,
-          expiresAt: s.pairingCode.expiresAt,
-        })
-        .from(s.pairingCode)
-        .where(eq(s.pairingCode.codeHash, pairingHash(code)))
-    : [];
+  const [row] = await db
+    .select({
+      own: s.actor.language,
+      workspace: s.workspaceSettings.defaultLanguage,
+      usedAt: s.pairingCode.usedAt,
+      expiresAt: s.pairingCode.expiresAt,
+    })
+    .from(s.pairingCode)
+    .innerJoin(s.actor, eq(s.actor.id, s.pairingCode.ownerId))
+    .leftJoin(
+      s.workspaceSettings,
+      eq(s.workspaceSettings.id, s.workspaceSettingsId),
+    )
+    .where(eq(s.pairingCode.codeHash, pairingHash(code)));
   return {
-    ownerId: row?.ownerId,
+    language: row ? resolveLanguage(row) : undefined,
     state: !row
       ? "unknown"
       : row.usedAt

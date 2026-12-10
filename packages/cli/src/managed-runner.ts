@@ -241,6 +241,7 @@ export async function runManaged(
   };
 
   const running = new Map<string, { work: Promise<void>; wake: () => void }>();
+  let ownerLanguage: OpOutput<"me">["recipientLanguage"];
   let awake: (() => void) | undefined;
   let scan = true;
   let scanAt = 0;
@@ -403,7 +404,7 @@ export async function runManaged(
             (check) => !check.ok,
           );
         if (unavailable) deferDesktop(unavailable.detail);
-        await notifyDesktop(task, root, runSignal);
+        await notifyDesktop(task, ownerLanguage, root, runSignal);
         if (await desktopPaused(root))
           deferDesktop("Die Mac-Steuerung ist pausiert.");
         localStop = setInterval(() => {
@@ -830,6 +831,7 @@ export async function runManaged(
       const actor = await api("me", {});
       if (actor.kind !== "agent")
         throw new Usage("Sign in as an agent before starting the runner.");
+      ownerLanguage = actor.recipientLanguage;
       status.agent = actor.handle;
     }
     const desktopOK =

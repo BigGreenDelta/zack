@@ -515,7 +515,14 @@ export async function runPlaybook(
     docId: doc.id,
     at: stamp(ctx),
     kind: "note",
-    text: `Gestartet für [[project:${project.slug}]]: ${tasks.map((t) => `[[Z-${t.num}]]`).join(", ")}.`,
+    text: t(
+      await resolvedWorkspaceLanguage(ctx.db),
+      "memoryUpkeep.playbookStarted",
+      {
+        project: project.slug,
+        tasks: tasks.map((task) => `[[Z-${task.num}]]`).join(", "),
+      },
+    ),
     source: `project:${project.slug}`,
     actorId: ctx.actor.id,
   });
