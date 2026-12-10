@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
+import { opKey, opQuery } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
 import { playSound } from "../settings/sound";
@@ -221,9 +222,14 @@ export function Stack({
   };
 
   const away = new Set(leaving.map((entry) => entry.card.key));
+  // An open card whose write is in flight holds its place empty: the linked
+  // request's settled card takes it, not the rest of the pile or "All done".
+  const holding = !!opened && pending.has(opened);
   const shown = openedCard
     ? [openedCard]
-    : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
+    : holding
+      ? []
+      : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
   // An agent waits on a card that arrived behind the pile: one quiet line
@@ -290,7 +296,10 @@ export function Stack({
     setPendingKey(card.key, true);
     cache(card.items, "hide");
     setArmed(null);
-    setOpened(null);
+    // The linked request stays open in the list, so its settled card
+    // ("Already answered …") shows in place; any other card closes.
+    const linkCard = card.key === link;
+    if (!linkCard) setOpened(null);
     const write = actions.tagged(tag, run);
     const settled = write.then(
       () => true,
@@ -307,11 +316,30 @@ export function Stack({
       .catch(async () => {
         await rollback(step);
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
+        // A failed write brings the question back closed, as before.
+        if (linkCard) setOpened((key) => (key === card.key ? null : key));
       })
-      // The card stays out until the server's own list has been read again.
+      // The card stays out until the server's own list has been read again;
+      // for the linked request (`?r=`) also the requests it is drawn from, so
+      // an answer turns it straight into its settled card, not the old
+      // question or a loading card. A read of them that started during the
+      // write may still carry the open request, so it is dropped first.
       .finally(() =>
-        client
-          .invalidateQueries({ queryKey: shellQueries.inbox.queryKey })
+        Promise.all([
+          client.invalidateQueries({ queryKey: shellQueries.inbox.queryKey }),
+          linkCard && focus
+            ? client
+                .cancelQueries({ queryKey: opKey("request.list") })
+                .then(() =>
+                  Promise.all([
+                    client.invalidateQueries({
+                      queryKey: opKey("request.list"),
+                    }),
+                    client.query(opQuery("request.list", { id: focus })),
+                  ]),
+                )
+            : undefined,
+        ])
           .catch(() => undefined)
           .finally(() => setPendingKey(card.key, false)),
       );
@@ -577,7 +605,7 @@ export function Stack({
     <Noted cards={noted} onChoose={takeNote} onKeepAll={keepAll} />
   );
 
-  if (!head && !selectedCard && !leaving.length)
+  if (!head && !selectedCard && !leaving.length && !holding)
     return (
       <div data-inbox>
         <EmptyState
