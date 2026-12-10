@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import type { Credentials } from "./client.ts";
+import { type Credentials, localSessionId } from "./client.ts";
 
 /** Code runs on the server; give it as long as the server allows. */
 const timeout = 5 * 60_000;
@@ -15,7 +15,11 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
   const write = (message: unknown) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   const forward = async (line: string): Promise<void> => {
-    let message: { id?: string | number; method?: string };
+    let message: {
+      id?: string | number;
+      method?: string;
+      params?: { name?: string; _meta?: Record<string, unknown> };
+    };
     try {
       message = JSON.parse(line);
     } catch {
@@ -30,6 +34,12 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
       });
     try {
       const { url, token } = await current();
+      const session = localSessionId();
+      // Modern stdio clients declare the revision per call. HTTP mirrors
+      // the envelope in headers, including on the opening server/discover.
+      const revision =
+        message.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+      const version = typeof revision === "string" ? revision : protocol;
       const response = await fetch(`${url}/mcp/code`, {
         method: "POST",
         headers: {
@@ -37,7 +47,16 @@ export async function serveCodeBridge(current: () => Promise<Credentials>) {
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
           "x-zack-via": "mcp",
-          ...(protocol ? { "mcp-protocol-version": protocol } : {}),
+          ...(session ? { "x-zack-session": session } : {}),
+          ...(version ? { "mcp-protocol-version": version } : {}),
+          ...(revision && message.method
+            ? { "mcp-method": message.method }
+            : {}),
+          ...(revision &&
+          message.method === "tools/call" &&
+          message.params?.name
+            ? { "mcp-name": message.params.name }
+            : {}),
         },
         body: line,
         redirect: "error",

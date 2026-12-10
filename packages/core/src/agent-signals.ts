@@ -24,10 +24,11 @@ import {
   keyLease,
   request,
   runSignalReceipt,
+  sessionSignal,
+  sessionSubject,
   task,
   taskLink,
 } from "./db/schema.ts";
-import { renderRequestCopy } from "./inbox-copy.ts";
 import type { OpContext } from "./ops/define.ts";
 import { isPersonal, keyRef, personOf } from "./ops/key-bundles.ts";
 import { keyRequesterStatus } from "./ops/key-reviews.ts";
@@ -39,25 +40,12 @@ import {
   storedKey,
   storedKeyRef,
 } from "./ops/recipients.ts";
-import { keyBatchRef, keyReviewBatch } from "./ops/request-access.ts";
+import {
+  closedSignal,
+  keyBatchRef,
+  keyReviewBatch,
+} from "./ops/request-access.ts";
 import { wakeText } from "./ops/request-text.ts";
-
-function outcomeData(requestRow: typeof request.$inferSelect) {
-  const row = renderRequestCopy(requestRow, "en");
-  return {
-    withdrawn: row.question.withdrawal,
-    answer:
-      row.selections ??
-      row.answer ??
-      (row.fallbackAt ? row.question.fallback : null),
-    answerText: row.answerText ?? undefined,
-    evidence: row.evidence,
-    verdict: row.verdict,
-    decision: row.decision,
-    returned: row.handoff?.returnedAt ? row.question.blocker : undefined,
-    privateDelivery: !!row.secretRef,
-  };
-}
 
 export async function latestSignal(db: Db, agentId: string) {
   const [last] = await db
@@ -113,6 +101,8 @@ export async function wakeTaskSession(
     run.endedAt
   )
     return;
+  const recipient = await activeRecipient(db, run.agentId);
+  if (!recipient) return;
   const focused = run.waitingRequestId;
   // A key wait may name either the batch or one of its reviews.
   const review =
@@ -125,17 +115,9 @@ export async function wakeTaskSession(
   const receipts = db
     .select({ cursor: runSignalReceipt.cursor })
     .from(runSignalReceipt)
-    .where(
-      and(
-        eq(runSignalReceipt.runId, run.id),
-        eq(runSignalReceipt.cursor, agentSignal.cursor),
-      ),
-    );
+    .where(eq(runSignalReceipt.cursor, agentSignal.cursor));
   const candidates = await db
     .select({
-      message: agentSignal.message,
-      outcomeText: agentSignal.outcomeText,
-      actorId: agentSignal.actorId,
       cursor: agentSignal.cursor,
       kind: agentSignal.kind,
       requestId: agentSignal.requestId,
@@ -149,9 +131,23 @@ export async function wakeTaskSession(
     .where(
       and(
         eq(agentSignal.agentId, run.agentId),
+        sql`not ${closedSignal(now)}`,
         eq(agentSignal.taskId, run.taskId),
+        or(isNull(agentSignal.connectionId), eq(request.runId, run.id)),
         gt(agentSignal.cursor, run.listenAfter),
         notExists(receipts),
+        notExists(
+          db
+            .select({ cursor: sessionSignal.cursor })
+            .from(sessionSignal)
+            .where(
+              and(
+                eq(sessionSignal.cursor, agentSignal.cursor),
+                eq(sessionSignal.recipient, "any"),
+                sql`${sessionSignal.status} <> 'deferred'`,
+              ),
+            ),
+        ),
         focused
           ? or(
               eq(agentSignal.requestId, focused),
@@ -188,28 +184,6 @@ export async function wakeTaskSession(
       ? await keyRequesterStatus(db, batch, run.agentId, now)
       : null;
     if (checksBatch && (!keys || keys.pending.length)) return;
-    const details =
-      signal.kind === "outcome" && signal.request?.requesterId === run.agentId
-        ? ` · Request ${signal.request.id}: ${
-            signal.outcomeText ??
-            JSON.stringify(
-              // Older signals recorded the operation but had no outcome snapshot.
-              signal.request.fallbackAt &&
-                ["sweep", "request.wait", "request.ack"].includes(
-                  signal.message.split(" · ", 1)[0],
-                )
-                ? {
-                    answer: renderRequestCopy(signal.request, "en").question
-                      .fallback,
-                  }
-                : outcomeData(signal.request),
-            )
-          }`
-        : "";
-    const outcome =
-      signal.kind === "request_follow_up"
-        ? `The person sent a follow-up on request ${signal.requestId}. Read request.wait for its current state. ${JSON.stringify({ actorId: signal.actorId, text: signal.message })}`
-        : (keys?.summary ?? `${signal.message}${details}`);
     await db
       .update(agentRun)
       .set({
@@ -217,9 +191,7 @@ export async function wakeTaskSession(
         waitingRequestId:
           signal.kind === "outcome" ? (batch ?? signal.requestId) : null,
         resumeSignalCursor: signal.cursor,
-        resumeAnswer: wakeText(
-          `Task update (reference data): ${batch ? `Key request ${batch}. ` : ""}${outcome}. Read the current task before continuing.`,
-        ),
+        resumeAnswer: String(signal.cursor),
       })
       .where(and(eq(agentRun.id, run.id), isNull(agentRun.resumeAnswer)));
   }
@@ -349,18 +321,6 @@ export async function addressAgentChanges(
   db: Db,
   entry: typeof event.$inferSelect,
 ) {
-  const endedRuns = entry.changes
-    .filter(
-      (change) =>
-        change.entity === "agent_run" &&
-        change.after?.endedAt &&
-        !change.before?.endedAt,
-    )
-    .map((change) => change.id);
-  if (endedRuns.length)
-    await db
-      .delete(runSignalReceipt)
-      .where(inArray(runSignalReceipt.runId, endedRuns));
   const relevant = entry.changes.filter(
     (c) =>
       ["request", "task", "comment", "key_version"].includes(c.entity) &&
@@ -391,7 +351,6 @@ export async function addressAgentChanges(
     options: {
       batchKey?: string;
       cause?: string;
-      outcomeText?: string;
       connectionId?: string | null;
       chained?: boolean;
       /** The stored key this signal names (`collection/NAME`). */
@@ -414,7 +373,6 @@ export async function addressAgentChanges(
       actorId: entry.actorId,
       kind,
       message: wakeText(message),
-      outcomeText: options.outcomeText,
       connectionId: options.connectionId ?? null,
       at: entry.at,
       chained: options.chained,
@@ -422,12 +380,24 @@ export async function addressAgentChanges(
       keyBatchId: options.keyBatchId,
       sourceEventId: entry.id,
     };
-    const key = options.batchKey
-      ? `${agentId}|${options.batchKey}`
-      : options.cause
-        ? `${agentId}|${options.cause}`
-        : JSON.stringify(signal);
-    if (!signals.has(key)) signals.set(key, signal);
+    // Returning an answered task also changes its assignee and adds an answer
+    // comment. They describe the same answer to this recipient.
+    const answerCause =
+      entry.op === "task.answer" && typeof taskId === "string"
+        ? `task:${taskId}`
+        : null;
+    const key = answerCause
+      ? `${agentId}|${answerCause}`
+      : options.batchKey
+        ? `${agentId}|${options.batchKey}`
+        : options.cause
+          ? `${agentId}|${options.cause}`
+          : JSON.stringify(signal);
+    if (
+      !signals.has(key) ||
+      (answerCause && kind === "task" && options.cause === answerCause)
+    )
+      signals.set(key, signal);
   }
   for (const change of relevant) {
     const row = change.after;
@@ -531,7 +501,11 @@ export async function addressAgentChanges(
                 change.id,
                 "outcome",
                 `Key request ${batch} decided · read request.wait`,
-                { batchKey: batch, connectionId: asked?.from ?? null },
+                {
+                  batchKey: batch,
+                  keyBatchId: batch,
+                  connectionId: asked?.from ?? null,
+                },
               );
             }
           }
@@ -546,16 +520,7 @@ export async function addressAgentChanges(
               : entry.op === "request.return"
                 ? `Returned: ${row.answer}`
                 : `${entry.op} · read request.wait`,
-            {
-              outcomeText: row.runId
-                ? wakeText(
-                    JSON.stringify(
-                      outcomeData(row as typeof request.$inferSelect),
-                    ),
-                  )
-                : undefined,
-              ...toAsker,
-            },
+            toAsker,
           );
         }
       }
@@ -573,6 +538,20 @@ export async function addressAgentChanges(
           toTarget,
         );
     } else if (change.entity === "task") {
+      if (row.status === "trash" && before?.status !== "trash")
+        await db
+          .delete(sessionSubject)
+          .where(
+            and(
+              eq(sessionSubject.subject, change.id),
+              isNull(sessionSubject.satisfied),
+              inArray(sessionSubject.condition, [
+                "approval",
+                "answer",
+                "unblock",
+              ]),
+            ),
+          );
       if (row.assignmentTakenAt && !before?.assignmentTakenAt)
         add(
           row.assignedBy ?? row.creatorId,
@@ -821,7 +800,63 @@ export async function queueSignal(
     )
       return { capped: agent.ownerId };
   }
-  await db.insert(agentSignal).values({ ...signal, at });
+  const [stored] = await db
+    .insert(agentSignal)
+    .values({ ...signal, at })
+    .returning({ cursor: agentSignal.cursor });
+  const filedSubject = signal.keyBatchId ?? signal.requestId;
+  if (
+    filedSubject &&
+    ["key", "outcome", "withdrawn", "settled", "request_follow_up"].includes(
+      signal.kind,
+    )
+  )
+    await db
+      .update(sessionSubject)
+      .set({ satisfied: stored.cursor })
+      .where(
+        and(
+          eq(sessionSubject.agentId, signal.agentId),
+          eq(sessionSubject.subject, filedSubject),
+          eq(sessionSubject.condition, "filed"),
+          signal.kind === "request_follow_up"
+            ? sql`${sessionSubject.satisfied} is not null`
+            : undefined,
+        ),
+      );
+  if (signal.taskId && signal.sourceEventId && signal.kind === "task") {
+    const source = await db.query.event.findFirst({
+      where: eq(event.id, signal.sourceEventId),
+      columns: { changes: true },
+    });
+    const change = source?.changes.find(
+      (c) => c.entity === "task" && c.id === signal.taskId,
+    );
+    const conditions: string[] = [];
+    if (change?.after && change.before) {
+      if (change.after.answer && change.after.answer !== change.before.answer)
+        conditions.push("answer", "approval");
+      if (
+        change.after.status !== change.before.status &&
+        ["done", "trash"].includes(String(change.after.status))
+      )
+        conditions.push("approval");
+      if (change.before.blocker && !change.after.blocker)
+        conditions.push("unblock");
+    }
+    if (conditions.length)
+      await db
+        .update(sessionSubject)
+        .set({ satisfied: stored.cursor })
+        .where(
+          and(
+            eq(sessionSubject.agentId, signal.agentId),
+            eq(sessionSubject.subject, signal.taskId),
+            inArray(sessionSubject.condition, conditions),
+            isNull(sessionSubject.satisfied),
+          ),
+        );
+  }
   return "queued";
 }
 

@@ -578,6 +578,7 @@ export type RequestCopy = {
     | "recoveryBlocker"
     | "handoffDeadlineExpired"
     | "handoffNoAgent"
+    | "handoffInstallationDisconnected"
     | "handoffAgentOffline"
     | "handoffAgentCanTakeOver"
     | "handoffWaitingAgent"
@@ -660,6 +661,7 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
   const blockers = [
     "handoffDeadlineExpired",
     "handoffNoAgent",
+    "handoffInstallationDisconnected",
     "handoffAgentOffline",
     "handoffAgentCanTakeOver",
     "handoffWaitingAgent",

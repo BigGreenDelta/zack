@@ -26,6 +26,11 @@ import {
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { installConnection, localMemoryInventory } from "./connect-install.ts";
+import {
+  readConnectLedger,
+  saveConnectLedger,
+  withConnectLock,
+} from "./connect-ledger.ts";
 import { embeddedVersion } from "./embedded.ts";
 import {
   antigravityHome,
@@ -36,7 +41,11 @@ import {
   type Harness,
 } from "./hook-events.ts";
 import { update } from "./local.ts";
-import { inspectRunner, manageRunner } from "./runner-service.ts";
+import {
+  inspectRunner,
+  linuxServiceEnv,
+  manageRunner,
+} from "./runner-service.ts";
 
 /**
  * Browser-approved sign-in for agents (OAuth device authorization grant,
@@ -827,6 +836,7 @@ export type ConnectReport = {
   memoryOps: string[];
   bridge: Awaited<ReturnType<typeof checkBridge>>;
   capabilities: string[];
+  wakeDelivery?: Record<string, string>;
   runner: {
     state: "installed" | "current" | "skipped" | "failed";
     detail: string;
@@ -915,8 +925,10 @@ export async function ownMachine(env = process.env) {
     );
   if ((await exists("/.dockerenv")) || (await exists("/run/.containerenv")))
     return false;
-  if (process.platform === "linux")
-    return !!(env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS);
+  if (process.platform === "linux") {
+    const service = await linuxServiceEnv(env);
+    return !!(service.XDG_RUNTIME_DIR || service.DBUS_SESSION_BUS_ADDRESS);
+  }
   return process.platform === "darwin" || process.platform === "win32";
 }
 
@@ -941,15 +953,28 @@ async function setUpRunner(
       detail: "Not a personal computer (CI, container or no user session).",
     };
   try {
-    const status = await inspectRunner(budget?.signal);
-    if (status?.installed)
-      return { state: "current", detail: "Already installed." };
-    await manageRunner("install", { origin, ...budget });
-    return {
-      state: "installed",
-      detail:
-        "Tasks assigned to this agent start by themselves (one at a time).",
-    };
+    return await withConnectLock(async () => {
+      const ledger = await readConnectLedger();
+      if (
+        !ledger ||
+        ledger.profile !== profile() ||
+        ledger.identity.url !== origin
+      )
+        throw new Error("Connect setup changed.");
+      const status = await inspectRunner(budget?.signal);
+      if (status?.installed)
+        return { state: "current" as const, detail: "Already installed." };
+      ledger.runnerProfiles = [
+        ...new Set([...(ledger.runnerProfiles ?? []), profile()]),
+      ];
+      await saveConnectLedger(ledger);
+      await manageRunner("install", { origin, ...budget });
+      return {
+        state: "installed" as const,
+        detail:
+          "Tasks assigned to this agent start by themselves (one at a time).",
+      };
+    }, budget?.deadline);
   } catch (error) {
     return {
       state: "failed",
@@ -1066,6 +1091,10 @@ export async function finishConnect(
   );
   signal?.throwIfAborted();
   const runner = await setUpRunner(options.runner ?? true, url, options.budget);
+  if (runner.state === "installed" || runner.state === "current") {
+    runner.detail +=
+      " Managed request wakes require the runner and harness to use the same saved agent connection. A named runner profile or ZACK_TOKEN_FILE can leave the run waiting. Use the same default saved connection for both.";
+  }
   signal?.throwIfAborted();
   const prime = await invoke(credentials, "prime", { since: "last" }).catch(
     (error) => ({ error: error instanceof Error ? error.message : error }),
@@ -1110,6 +1139,16 @@ export async function finishConnect(
     skills,
     mcp,
     changes,
+    wakeDelivery: {
+      "claude-code":
+        "Open terminal through the idle hook; background conversation resume when unavailable.",
+      codex:
+        "Open terminal through the local daemon; background resume when unavailable.",
+      gemini: "Background resume; reopen the conversation to inspect it.",
+      cursor: "Background resume; reopen the conversation to inspect it.",
+      antigravity: "Background resume when supported by the installed version.",
+      t3: "A new turn in the registered T3 thread.",
+    },
     hooks,
     memory,
     memoryOps,

@@ -57,6 +57,12 @@ import { getSecret, revokeSecret } from "./request-secrets.ts";
 import { requestOps } from "./requests.ts";
 import { routineOps } from "./routines.ts";
 import { runOps } from "./runs.ts";
+import { deliveryOps } from "./session-delivery.ts";
+import {
+  recordSessionSubjects,
+  sessionOps,
+  writingSession,
+} from "./sessions.ts";
 import { sourceOps, startJobs } from "./sources.ts";
 import { systemOps } from "./system.ts";
 import { taskOps } from "./tasks.ts";
@@ -77,6 +83,8 @@ export const operations = [
   ...deleteIdeaOps,
   ...deletePortfolioOps,
   ...connectionOps,
+  ...sessionOps,
+  ...deliveryOps,
   ...pushOps,
   ...languageOps,
   ...systemOps((): ManifestEntry[] => manifest),
@@ -322,6 +330,7 @@ export async function invokeOpWithEvents(
         );
         const run = async (tx: OpContext["db"]) => {
           const audit = new Audit(tx, identity(now.toISOString()), desktop);
+          const session = await writingSession({ ...opContext, db: tx });
           const data = await operation.run(
             { ...opContext, db: tx, audit },
             input,
@@ -330,10 +339,12 @@ export async function invokeOpWithEvents(
           if (ctx.via !== "system" && name !== "sweep" && name !== "doc.upkeep")
             await recordProjectActivity(tx, audit, now.toISOString());
           await audit.flush(operation.summary);
+          await recordSessionSubjects({ ...opContext, db: tx }, audit, session);
           const result =
             name.startsWith("task.") &&
             data &&
             typeof data === "object" &&
+            !Array.isArray(data) &&
             "ideaId" in data
               ? visibleRecordFields(await readAreas(tx), "task", data)
               : data;

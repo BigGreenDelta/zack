@@ -73,6 +73,7 @@ import {
 } from "./fields.ts";
 import { recordPlaybookLearning } from "./memory.ts";
 import { ownerAutonomy } from "./memory-core.ts";
+import { readableSignals } from "./recipients.ts";
 import {
   inOwnCircle,
   isRecord,
@@ -89,6 +90,7 @@ import {
   requireStand,
   taskStand,
 } from "./task-stand.ts";
+import { taskSignalTransition } from "./wait.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
   "todo",
@@ -1240,6 +1242,22 @@ const get = defineOp({
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
+        // The answer and the addressed cursor must come from the same SQL snapshot.
+        ...(ctx.actor.kind === "agent" && {
+          answer: s.task.answer,
+          answerCursor: sql<
+            number | null
+          >`case when ${s.task.answer} is not null or ${s.task.status} in ('done', 'trash') then (
+          select max(${s.agentSignal.cursor}) from ${s.agentSignal}
+          where ${s.agentSignal.agentId} = ${ctx.actor.id} and ${s.agentSignal.taskId} = ${s.task.id}
+          and case when ${s.task.answer} is not null
+            then ${taskSignalTransition("task-answer", true)}
+            else ${taskSignalTransition("task-end", true)}
+          end
+        ) end`.mapWith((value): number | null =>
+            value == null ? null : Number(value),
+          ),
+        }),
         assigneeName: assignee.name,
         assigneeRemovedAt: assignee.removedAt,
         creatorName: creator.name,
@@ -1255,6 +1273,13 @@ const get = defineOp({
       .leftJoin(s.source, eq(s.source.id, s.task.sourceId))
       .leftJoin(s.idea, eq(s.idea.id, s.task.ideaId))
       .where(eq(s.task.id, task.id));
+    if (card.answerCursor) {
+      const match = await ctx.db
+        .select()
+        .from(s.agentSignal)
+        .where(eq(s.agentSignal.cursor, card.answerCursor));
+      if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
+    }
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db

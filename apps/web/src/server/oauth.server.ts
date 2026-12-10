@@ -67,6 +67,7 @@ export async function oauthActor(
   request: Request,
   now = new Date(),
   touch = true,
+  transaction?: Db,
 ) {
   const claims = await verifiedClaims(request);
   if (!claims) return null;
@@ -77,7 +78,7 @@ export async function oauthActor(
   const clientId = typeof claims.azp === "string" ? claims.azp : null;
   const connectionId = claims[connectionClaim];
   if (!userId || !clientId || typeof connectionId !== "string") return null;
-  const { db } = await getRuntime();
+  const db = transaction ?? (await getRuntime()).db;
   const owner = alias(s.actor, "owner");
   const [row] = await db
     .select({ connection: s.agentConnection, agent: s.actor, owner })
@@ -103,7 +104,7 @@ export async function oauthActor(
   // A replayed refresh token ends its family (Better Auth deletes every
   // row of it); each access token minted from the family ends with it.
   if (claims[familyClaim] === true) {
-    const [family] = await db
+    const liveFamily = db
       .select({ id: s.oauthRefreshToken.id })
       .from(s.oauthRefreshToken)
       .where(
@@ -114,8 +115,12 @@ export async function oauthActor(
         ),
       )
       .limit(1);
+    // A revocation committing while the op waited for the domain lock wins.
+    // Hold the surviving family row through the write if issuance is still live.
+    const [family] = await (transaction ? liveFamily.for("share") : liveFamily);
     if (!family) return null;
   }
+  if (transaction && claims.exp * 1000 <= Date.now()) return null;
   const last = row.connection.lastUsedAt
     ? Date.parse(row.connection.lastUsedAt)
     : 0;

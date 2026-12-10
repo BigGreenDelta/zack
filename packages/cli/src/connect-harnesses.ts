@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { readFile, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { HookState } from "@zack/core/access";
@@ -234,7 +234,8 @@ export function hookEntries(harness: Harness): HookEntry[] {
       "--profile",
       profile(),
     ]);
-    const timeout = harness === "gemini" ? 5000 : 5;
+    const seconds = event === "session-start" || event === "stop" ? 12 : 5;
+    const timeout = harness === "gemini" ? 1000 * seconds : seconds;
     const model = { type: "command", timeout, command };
     const handler =
       harness === "gemini" ? { ...model, name: `zack-${event}` } : model;
@@ -258,6 +259,25 @@ export function hookEntries(harness: Harness): HookEntry[] {
         group: model,
         command,
       });
+  }
+  if (harness === "claude-code") {
+    const command = process.execPath;
+    const args = [
+      resolve(process.argv[1]),
+      "__zack-idle-claude",
+      "--profile",
+      profile(),
+    ];
+    entries.push({
+      event: "Stop",
+      command,
+      id: "idle wake",
+      group: {
+        hooks: [
+          { type: "command", command, args, asyncRewake: true, timeout: 86400 },
+        ],
+      },
+    });
   }
   return entries;
 }
@@ -351,10 +371,10 @@ export async function inspectCodexTrust(
  * often not on PATH where `zack connect` runs.
  */
 export async function codexBinary(
-  start = process.ppid,
+  start?: number,
   signal?: AbortSignal,
 ): Promise<string> {
-  let pid = start;
+  let pid = start ?? process.ppid;
   for (let depth = 0; depth < 16 && pid > 1; depth++) {
     signal?.throwIfAborted();
     const parent = await processInfo(pid, signal);

@@ -37,6 +37,7 @@ export type OpContext = {
   scopes?: readonly string[];
   /** The agent connection a request came through, if any. */
   connectionId?: string;
+  harnessSession?: string;
   /**
    * The connection's scopes now, read under the write lock; null when it
    * ended. Writes check these, not the ones read at authentication.
