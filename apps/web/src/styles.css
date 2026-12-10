@@ -541,6 +541,57 @@
   );
 }
 
+/*
+ * A scroll area inside a sheet: content fades out at an edge only while
+ * there is more beyond it, instead of being cut hard against the title or
+ * the sheet's bottom edge. Where scroll-driven animations are missing, or
+ * nothing scrolls, there is no fade.
+ */
+@property --scroll-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes scroll-fade {
+  0% {
+    --scroll-fade-top: 0px;
+    --scroll-fade-bottom: 20px;
+  }
+  4% {
+    --scroll-fade-top: 20px;
+  }
+  96% {
+    --scroll-fade-bottom: 20px;
+  }
+  100% {
+    --scroll-fade-top: 20px;
+    --scroll-fade-bottom: 0px;
+  }
+}
+@utility scroll-fade {
+  @supports (animation-timeline: scroll()) {
+    -webkit-mask-image: linear-gradient(
+      transparent,
+      #000 var(--scroll-fade-top),
+      #000 calc(100% - var(--scroll-fade-bottom)),
+      transparent
+    );
+    mask-image: linear-gradient(
+      transparent,
+      #000 var(--scroll-fade-top),
+      #000 calc(100% - var(--scroll-fade-bottom)),
+      transparent
+    );
+    animation: scroll-fade linear both;
+    animation-timeline: scroll(self);
+  }
+}
+
 @layer components {
   /*
    * ── Backdrop ─────────────────────────────────────────────────────────

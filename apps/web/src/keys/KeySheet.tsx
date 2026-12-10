@@ -118,7 +118,7 @@ export function KeySheet({
       {bundle && entry && (
         <>
           <SheetBar title={entry.name} mono />
-          <div className="flex-1 overflow-y-auto overscroll-contain pb-8">
+          <div className="scroll-fade flex-1 overflow-y-auto overscroll-contain pb-8">
             <p className="-mt-1 px-6 pb-4 text-meta text-text-2">
               <button
                 type="button"
@@ -811,7 +811,7 @@ export function BundleSheet({
       {bundle && (
         <>
           <SheetBar title={bundleLabel(bundle, language)} />
-          <div className="flex-1 overflow-y-auto overscroll-contain pb-8">
+          <div className="scroll-fade flex-1 overflow-y-auto overscroll-contain pb-8">
             <p className="-mt-1 px-6 pb-4 text-meta text-text-2">
               {bundle.personal
                 ? t("webKeys.deineEigenenSchluesselNiemand")

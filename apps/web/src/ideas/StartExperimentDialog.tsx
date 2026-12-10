@@ -141,7 +141,7 @@ function StartExperimentBody({
 
   if (!selected) {
     return (
-      <div className="flex max-h-[72dvh] flex-col gap-2.5 overflow-y-auto px-6 pt-4 pb-6">
+      <div className="scroll-fade flex max-h-[72dvh] flex-col gap-2.5 overflow-y-auto px-6 pt-4 pb-6">
         <p className="text-meta text-text-2">{t("webIdeas.schritt1Von2")}</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {playbooks.map((item) => {
@@ -199,7 +199,7 @@ function StartExperimentBody({
   return (
     <form
       onSubmit={submit}
-      className="flex max-h-[75dvh] flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-6"
+      className="scroll-fade flex max-h-[75dvh] flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-6"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">

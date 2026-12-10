@@ -82,7 +82,7 @@ export function ArchiveLink({ count }: { count: number }) {
             {t("webWiki.archiveDeleteHint")}
           </p>
         )}
-        <ul className="flex flex-col overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
+        <ul className="scroll-fade flex flex-col overflow-y-auto overscroll-contain px-3 pt-3 pb-4">
           {entries.map(({ doc, children }) => (
             <li
               key={doc.id}

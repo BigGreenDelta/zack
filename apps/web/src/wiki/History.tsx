@@ -138,7 +138,7 @@ export function History({
           }
         />
       </div>
-      <ol className="flex-1 overflow-y-auto overscroll-contain px-3 py-3">
+      <ol className="scroll-fade flex-1 overflow-y-auto overscroll-contain px-3 py-3">
         {versions?.map((version, index) => {
           const actor = byHandle.get(version.actor);
           const current = index === 0;

@@ -1391,7 +1391,7 @@ function Palette({ close }: { close: () => void }) {
       </div>
       <Command.List
         ref={listRef}
-        className="max-h-[min(460px,58dvh)] scroll-py-2 overflow-y-auto overscroll-contain p-2"
+        className="scroll-fade max-h-[min(460px,58dvh)] scroll-py-2 overflow-y-auto overscroll-contain p-2"
       >
         {visibleIds.length === 0 && (
           <Command.Empty className="px-3 py-8 text-center text-meta text-text-2">

@@ -629,7 +629,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         </div>
       </PanelHeader>
 
-      <div className="relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
+      <div className="scroll-fade relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pt-1 pb-8 max-sm:px-5">
         <div
           className={cx(
             "flex items-center gap-2",

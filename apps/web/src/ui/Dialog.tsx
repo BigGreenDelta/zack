@@ -96,7 +96,7 @@ export function Dialog({
             className={
               hideTitle
                 ? "sr-only"
-                : "shrink-0 px-6 pt-6 pr-16 text-panel font-semibold text-balance"
+                : "shrink-0 px-6 pt-6 pr-16 pb-1 text-panel font-semibold text-balance"
             }
           >
             {title}
@@ -118,11 +118,11 @@ export function Dialog({
             </div>
           )}
           {description && (
-            <Base.Description className="shrink-0 px-6 pt-1.5 text-body text-text-2">
+            <Base.Description className="shrink-0 px-6 pt-0.5 pb-1 text-body text-text-2">
               {description}
             </Base.Description>
           )}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+          <div className="scroll-fade flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
             {children}
           </div>
         </Base.Popup>
