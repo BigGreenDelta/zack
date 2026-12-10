@@ -13,6 +13,7 @@ pub(crate) mod graph;
 mod inbox;
 pub(crate) mod inbox_cards;
 mod lists;
+pub(crate) mod task_drag;
 mod markdown;
 mod pages;
 pub(crate) mod history;
@@ -549,6 +550,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("inbox-annahme-notiert", inbox_cards::scenes::annahme_notiert),
     ("inbox-annahme-link", inbox_cards::scenes::annahme_link),
     ("inbox-annahme-erledigt", inbox_cards::scenes::annahme_settled),
+    ("inbox-annahme-schluessel", inbox_cards::scenes::annahme_key_link),
     ("inbox-annahme-offen", inbox_cards::scenes::annahme_unloaded),
     ("inbox-annahme-abgelaufen", inbox_cards::scenes::annahme_expired),
     ("meetings", meetings::scenes::list),
@@ -815,8 +817,7 @@ fn nav_item(state: &State, screen: Screen, active: bool, badge: Option<usize>) -
     if let Some(id) = crate::keys::nav_id(screen) {
         item = item.help(crate::keys::hint(id));
     }
-    let _ = state;
-    item
+    task_drag::nav_target(item, state, screen)
 }
 
 use rune::TextStyle;
@@ -1044,6 +1045,7 @@ fn project_item(state: &State, project: &crate::api::Project, child: bool) -> El
     if active {
         item = lit(item.fill(Color::WHITE.alpha(0.06)));
     }
+    let item = task_drag::target(item, state, task_drag::Target::project(project));
     projects::context_menu(item, project)
 }
 

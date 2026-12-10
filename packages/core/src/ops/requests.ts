@@ -30,6 +30,7 @@ import {
   agentRun,
   agentSignal,
   apiToken,
+  event,
   inboxItem,
   request,
   task,
@@ -72,8 +73,10 @@ import { redactKeyReview } from "./key-review-privacy.ts";
 import {
   applyKeyReview,
   endOwnKeyBatch,
+  type KeyOutcome,
   keyBatchOf,
   keyRequesterStatus,
+  keyReviewOutcome,
   withdrawKeyBatch,
 } from "./key-reviews.ts";
 import { samePerson } from "./records.ts";
@@ -101,7 +104,7 @@ import {
   sealCredential,
 } from "./request-secrets.ts";
 import { requestSlot } from "./request-slots.ts";
-import { requestLine as line, requestText } from "./request-text.ts";
+import { cardNext, requestLine as line, requestText } from "./request-text.ts";
 import { waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -194,6 +197,89 @@ const presentation = (
 function questionWithCopy(row: Request, copy: RequestCopy) {
   const question = renderRequestCopy(row, "en").question;
   return { ...question, generatedCopy: { ...question.generatedCopy, ...copy } };
+}
+
+/** The person's card for a request: the link to pass on as it is. */
+export const requestCardUrl = (ctx: Pick<OpContext, "origin">, id: string) =>
+  workspaceUrl(ctx, `/inbox?r=${id}`);
+
+/**
+ * What an agent gets back when it asks a person: the request, its card's
+ * link and what to do with it. The person answers on the card; the agent
+ * waits and never answers its own request in their browser.
+ */
+function asked(ctx: OpContext, row: Request) {
+  const shown = presentation(row, ctx.now, ctx.origin);
+  return { ...shown, next: cardNext([shown.url], row.id) };
+}
+
+/**
+ * Who answered each request, when and through which door (`ui` is the web
+ * app, `slack`, `api`, `cli`, `mcp`): read from the answer's history event,
+ * so the request needs no column of its own.
+ */
+/** The door an answer came through: the audit `via`, or the desktop app. */
+type AnsweredVia = (typeof event.$inferSelect)["via"] | "desktop";
+
+async function answerOrigins(ctx: OpContext, rows: Request[]) {
+  const answered = rows.filter((row) => row.answeredAt);
+  const origins = new Map<
+    string,
+    {
+      by: string | null;
+      via: AnsweredVia;
+      keys: KeyOutcome | null;
+    }
+  >();
+  if (!answered.length) return origins;
+  const events = await ctx.db
+    .select({
+      at: event.at,
+      actorId: event.actorId,
+      via: event.via,
+      changes: event.changes,
+      by: actor.handle,
+    })
+    .from(event)
+    .leftJoin(actor, eq(actor.id, event.actorId))
+    .where(
+      inArray(event.at, [
+        ...new Set(answered.map((row) => row.answeredAt as string)),
+      ]),
+    );
+  for (const row of answered)
+    for (const entry of events) {
+      // The change that set `answeredAt`, whichever op it was: an answer, a denial.
+      const change = entry.changes.find(
+        (item) =>
+          item.entity === "request" &&
+          item.id === row.id &&
+          !item.before?.answeredAt &&
+          item.after?.answeredAt === row.answeredAt,
+      );
+      // Older answers from the desktop app carry no mark and read as "api".
+      if (change)
+        origins.set(row.id, {
+          by: entry.by,
+          via: change.app ? "desktop" : entry.via,
+          // A key card's outcome is what the answer did to its leases. An
+          // extension over several collections flushes each earlier lease as
+          // its own event of the same answer: same moment, same actor.
+          keys: row.approval?.review
+            ? await keyReviewOutcome(
+                ctx.db,
+                events
+                  .filter(
+                    (other) =>
+                      other.at === entry.at && other.actorId === entry.actorId,
+                  )
+                  .flatMap((other) => other.changes),
+                row.id,
+              )
+            : null,
+        });
+    }
+  return origins;
 }
 
 async function requestById(ctx: OpContext, id: string, actionable = false) {
@@ -561,7 +647,7 @@ const ask = defineOp({
       deadline: due,
     });
     await notifyOwner(ctx, row);
-    return presentation(row, ctx.now, ctx.origin);
+    return asked(ctx, row);
   },
 });
 
@@ -785,26 +871,37 @@ const list = defineOp({
       )
       .orderBy(desc(request.createdAt), desc(request.id))
       .limit(limit + 1);
+    const page = rows.slice(0, limit);
+    const origins = input.available
+      ? new Map()
+      : await answerOrigins(
+          ctx,
+          page.map(({ row }) => row),
+        );
     return {
-      requests: rows
-        .slice(0, limit)
-        .map(({ row, from, to, task, taskTitle }) => {
-          const hidden = input.available && row.ownerId !== ctx.actor.ownerId;
-          return {
-            ...(input.available
-              ? availablePresentation(row, ctx)
-              : presentation(
-                  row,
-                  ctx.now,
-                  ctx.origin,
-                  ctx.actor.kind === "human" ? ctx.actor.id : undefined,
-                )),
-            from,
-            to,
-            task: hidden ? null : task,
-            taskTitle: hidden ? null : taskTitle,
-          };
-        }),
+      requests: page.map(({ row, from, to, task, taskTitle }) => {
+        const hidden = input.available && row.ownerId !== ctx.actor.ownerId;
+        return {
+          ...(input.available
+            ? availablePresentation(row, ctx)
+            : presentation(
+                row,
+                ctx.now,
+                ctx.origin,
+                ctx.actor.kind === "human" ? ctx.actor.id : undefined,
+              )),
+          answeredBy: (origins.get(row.id)?.by ?? null) as string | null,
+          answeredVia: origins.get(row.id)?.via ?? null,
+          // Names only, and only to the person the card was for.
+          keyOutcome: (row.ownerId === ctx.actor.id
+            ? (origins.get(row.id)?.keys ?? null)
+            : null) as KeyOutcome | null,
+          from,
+          to,
+          task: hidden ? null : task,
+          taskTitle: hidden ? null : taskTitle,
+        };
+      }),
       before: rows.length > limit ? rows[limit - 1].row.id : null,
     };
   },
@@ -1734,7 +1831,7 @@ const handoff = defineOp({
           eq(request.handoffKey, input.idempotencyKey),
         ),
       });
-      if (existing) return presentation(existing, ctx.now, ctx.origin);
+      if (existing) return handedOff(ctx, existing);
     }
     if (!input.target && !input.capability)
       validation("Provide a target agent or a capability tag.");
@@ -1817,9 +1914,27 @@ const handoff = defineOp({
     });
     if ((route && !route.decision) || (!route && !tag))
       await notifyOwner(ctx, row);
-    return presentation(await deliverWorkTask(ctx, row), ctx.now, ctx.origin);
+    return handedOff(ctx, await deliverWorkTask(ctx, row));
   },
 });
+
+/**
+ * A handoff as its requester sees it. While a person decides (the receiving
+ * owner approves, or no agent fits and the owner takes it), it carries the
+ * card's link and what to do with it, like any request to a person.
+ */
+function handedOff(ctx: OpContext, row: Request) {
+  // A person decides: one was asked, or no agent took it and it went to the owner.
+  const person =
+    !row.decision &&
+    (row.targetId !== null ||
+      !row.handoff?.capability ||
+      !!row.handoff.ownerNotifiedAt);
+  if (person) return asked(ctx, row);
+  // Agents take it from the open needs: no person's card to pass on yet.
+  const { url: _card, ...shown } = presentation(row, ctx.now, ctx.origin);
+  return shown;
+}
 
 const claim = defineOp({
   name: "request.claim",
@@ -2716,7 +2831,7 @@ async function createHumanPrompt(
     },
   });
   await notifyOwner(ctx, row);
-  return presentation(row, ctx.now, ctx.origin);
+  return asked(ctx, row);
 }
 
 const approval = defineOp({
@@ -2788,7 +2903,7 @@ const takeover = defineOp({
           ),
         )
         .limit(1);
-      if (prior[0]) return presentation(prior[0], ctx.now, ctx.origin);
+      if (prior[0]) return asked(ctx, prior[0]);
     }
     return createHumanPrompt(ctx, {
       title: input.instruction,

@@ -1282,6 +1282,10 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
     if let Some(age) = ago(item.created_at.as_deref()) {
         facts.push(age);
     }
+    // An answered request: who answered, when, through which door.
+    if let Some(line) = item.request.as_deref().and_then(requests::settled_line) {
+        facts.push(line);
+    }
     meta = meta.child(label(facts.join(" · "), META, text_3()).key(format!("record-meta-{id}")).min_w(0.0).shrink().truncate());
     text = text.child(meta);
     // The card's own options: its right-hand one, and its left-hand one when it has one.
@@ -1569,6 +1573,12 @@ pub mod scenes {
     pub fn annahme_settled(state: &mut State) {
         annahme(state);
         follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000001");
+    }
+
+    /// A key review opened by its request id, as the Keys page and its link open it.
+    pub fn annahme_key_link(state: &mut State) {
+        annahme(state);
+        state.go_to(crate::desktop::Target::InboxRequest("a-k0".into()), &mut Tx::default());
     }
 
     /// The link of a takeover that waits but is not among the loaded cards: read by its id, it

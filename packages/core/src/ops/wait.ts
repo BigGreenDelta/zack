@@ -135,6 +135,7 @@ export async function waitForAgentEvents(
         keyBatch,
         ctx.actor.id,
         ctx.clock?.() ?? ctx.now,
+        ctx.origin,
       );
       return { ...event, requestId: keyBatch, outcome: keys };
     }),

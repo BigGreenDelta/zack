@@ -14,10 +14,10 @@ use crate::i18n::messages;
 use crate::{
     Submitted,
     api::{
-        Edit, Loaded, Outcome, Page, Result,
+        Edit, InboxItem, Loaded, Outcome, Page, Result,
         keys::{self, Bundle, Grant, KeysData, KeysEdit, KeysPage, Overview, Subject, Version, Who, list_names},
     },
-    requests::Secret,
+    requests::{Field, Secret},
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -647,8 +647,10 @@ impl State {
 
 pub fn view(state: &State, _look: Look) -> El {
     let me = state.model.data.as_ref().map(|d| d.me.id.clone()).unwrap_or_default();
+    // Key requests that wait come first, inside the scroll: long ones keep their buttons in reach.
     let mut body = col().key("keys-list").w_full().grow(1.0).min_h(0.0).pb(24.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false });
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .children(waiting(state, &me));
     let mut lede = "API-Schlüssel und Tokens des Teams, verschlüsselt".to_string();
     let mut right = row().gap(8.0).center_y();
     let mut search_section: Option<El> = None;
@@ -762,6 +764,83 @@ pub fn view(state: &State, _look: Look) -> El {
             .child(header("Schlüssel", Some(lede), Some(right.child(browser_button()))))
             .children(search_section)
             .child(body))
+}
+
+/// Key requests that wait for this person, on top of the page: the same ticks, the same
+/// release and decline and the same write as their Inbox card. Nothing while nothing waits.
+fn waiting(state: &State, me: &str) -> Option<El> {
+    let data = state.model.data.as_ref()?;
+    let mut items: Vec<_> = data
+        .inbox
+        .iter()
+        .filter(|item| {
+            crate::requests::waiting(item, me)
+                && item.request.as_ref().is_some_and(|r| r.owner_id == me && r.key_review().is_some())
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    items.sort_by(|a, b| crate::requests::compare(a, b, data));
+    let heading = crate::i18n::messages::web_keys_waiting_for_you(items.len() as i64);
+    let mut section = col().key("keys-waiting").w_full().gap(12.0).pb(20.0)
+        .child(label(heading, META_STRONG, text_2()).px(4.0));
+    for item in items {
+        let mut card = tile(col().w_full().padding(20.0).gap(10.0).radius(20.0))
+            .key(format!("keys-waiting-{}", item.id))
+            .child(label(super::inbox_cards::title(item), TITLE, text_1()).wrap());
+        if let Some(why) = super::inbox_cards::why_line(item, Some(data)) {
+            card = card.child(label(why, BODY, text_2()).wrap());
+        }
+        if let Some(ask) = super::inbox_cards::ask_line(state, item) {
+            card = card.child(label(ask, BODY, text_1()).wrap());
+        }
+        card = card.children(super::inbox_cards::key_body(state, item, true));
+        let (choices, fields) = state.request_choices(item);
+        let mut actions = row().gap(8.0).center_y();
+        for (index, choice) in choices.into_iter().enumerate() {
+            let armed = state.inbox_ui.armed(&item.id, index, state.shell.clock);
+            let caption = if armed { crate::i18n::messages::inbox_waiting_confirm_again().to_string() } else { choice.label.clone() };
+            let (id, shown) = (item.id.clone(), choice.label.clone());
+            actions = actions.child(ghost(&format!("keys-waiting-{}-{index}", item.id), &caption, None, move |s, tx| {
+                s.key_page_choice(&id, index, &shown, tx);
+            }));
+        }
+        // The key review opens as any request link does: by its id, on top and open.
+        let (id, request) = (item.id.clone(), item.request.as_ref().map(|r| r.id.clone()));
+        actions = actions.child(ghost(&format!("keys-waiting-{}-inbox", item.id), crate::i18n::messages::inbox_waiting_to_inbox(), None, move |s, tx| {
+            s.show(Screen::Inbox, tx);
+            match &request {
+                Some(request) => s.open_request(request, tx),
+                None => {
+                    s.bring_card(&id);
+                }
+            }
+        }));
+        card = card.child(actions);
+        if fields.contains(&Field::Decline) {
+            card = card.child(decline_note(state, item));
+        }
+        section = section.child(card);
+    }
+    Some(section)
+}
+
+/// The Inbox card's "Mit Nachricht ablehnen": a quiet button that opens the note, Enter sends.
+fn decline_note(state: &State, item: &InboxItem) -> El {
+    let (id, key) = (item.id.clone(), format!("keys-decline-{}", item.id));
+    if state.inbox_ui.key_note.as_deref() != Some(item.id.as_str()) {
+        let caption = format!("{} …", Field::Decline.caption());
+        return ghost(&format!("{key}-open"), &caption, None, move |s, tx| {
+            s.inbox_ui.key_note = Some(id.clone());
+            s.inbox_ui.key_decline.replace_text("");
+            tx.focus_when_shown(format!("keys-decline-{id}"), true);
+        });
+    }
+    input(&state.inbox_ui.key_decline, &key, Field::Decline.caption(), Field::Decline.hint())
+        .max_len(crate::text_limits::REQUEST_REPLY)
+        .on_edit(|s: &mut State| &mut s.inbox_ui.key_decline)
+        .on_submit(move |s: &mut State, tx| s.key_page_decline(&id, tx))
 }
 
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {

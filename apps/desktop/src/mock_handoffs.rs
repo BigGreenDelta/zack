@@ -64,6 +64,7 @@ impl MockHandoffs {
 }
 
 impl Mock {
+    /// `request.list { id }`: the one request, wherever it went.
     pub fn load_handoffs(&self, outgoing: bool) -> Vec<Request> {
         self.handoffs
             .rows

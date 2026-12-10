@@ -140,7 +140,7 @@ beforeAll(async () => {
     expect(keys.url).toBe(`${origin}/inbox?r=${card}`);
     expect(keys.items[0].card).toBe(keys.url);
     expect(keys.summary).toContain(
-      `Pass on the card link: ${origin}/inbox?r=${card}`,
+      `Send the person this link to their card: ${origin}/inbox?r=${card}`,
     );
   }
 
