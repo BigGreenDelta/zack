@@ -31,6 +31,25 @@ type Connection = {
   lastUsedAt: string | null;
   expiresAt: string | null;
   capabilities: string[];
+  wakeEnabled?: boolean;
+  agentWakeEnabled?: boolean;
+  sessions?: {
+    id: string;
+    session: string;
+    harness: string;
+    machine: string;
+    state: string;
+    lastSeen: string;
+    taskNum?: number | null;
+    wakes?: {
+      id: string;
+      at: string;
+      kind: string;
+      status: string;
+      reasonCode: string;
+      outputPath: string | null;
+    }[];
+  }[];
   hooks: Partial<Record<string, HookState>>;
   workFrom: "owner" | "anyone";
 };
@@ -153,6 +172,55 @@ export function Connections() {
                   .filter(Boolean)
                   .join(" · ")}
               </p>
+              {row.sessions?.map((session) => (
+                <div key={session.id} className="text-meta text-text-2">
+                  <span title={session.session}>
+                    {t("agentsConnect.session", {
+                      harness: session.harness,
+                      machine: session.machine,
+                      state: session.state,
+                      seen: format.clock(session.lastSeen),
+                    })}{" "}
+                    · <code>{session.session.slice(0, 12)}</code>
+                  </span>
+                  {session.taskNum ? ` · Z-${session.taskNum}` : ""}
+                  {session.wakes?.map((wake) => (
+                    <p key={wake.id}>
+                      {t("agentsConnect.wake", {
+                        at: format.clock(wake.at),
+                        kind: wake.kind,
+                        status: wake.reasonCode ?? wake.status,
+                      })}
+                      {wake.outputPath ? ` · ${wake.outputPath}` : ""}
+                    </p>
+                  ))}
+                </div>
+              ))}
+              {row.owner === me.handle &&
+                (["agentWakeEnabled", "wakeEnabled"] as const).map((field) => (
+                  <label
+                    key={field}
+                    className="flex items-center gap-2 text-meta text-text-2"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={row[field] ?? true}
+                      onChange={(event) =>
+                        void run(
+                          op("connection.update", {
+                            id: row.id,
+                            [field]: event.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    {t(
+                      field === "wakeEnabled"
+                        ? "agentsConnect.machineWakes"
+                        : "agentsConnect.agentWakes",
+                    )}
+                  </label>
+                ))}
               {Object.entries(row.hooks ?? {}).map(([harness, state]) =>
                 state && state !== "ready" ? (
                   <p key={harness} className="text-meta text-text">

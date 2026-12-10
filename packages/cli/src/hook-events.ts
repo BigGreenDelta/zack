@@ -15,6 +15,7 @@ export const hookEvents = [
   "stop",
   "pre-compact",
   "subagent-start",
+  "session-end",
 ] as const;
 export type HookEvent = (typeof hookEvents)[number];
 
@@ -33,6 +34,7 @@ const modelHooks = {
     prompt: "UserPromptSubmit",
     stop: "Stop",
     "pre-compact": "PreCompact",
+    "session-end": "SessionEnd",
     "subagent-start": "SubagentStart",
   },
   codex: {
@@ -44,6 +46,7 @@ const modelHooks = {
   gemini: {
     "session-start": "SessionStart",
     prompt: "BeforeAgent",
+    "session-end": "SessionEnd",
     stop: "AfterAgent",
   },
   antigravity: {
