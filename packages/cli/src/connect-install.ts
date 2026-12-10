@@ -205,6 +205,7 @@ export async function installConnection(
       ledger.hooksVersion = embeddedVersion;
       ledger.skillsAttempt = embeddedVersion;
       ledger.reportPending = true;
+      delete ledger.reportAfter;
       await saveConnectLedger(ledger);
     }
     return { skills, mcp, changes, hooks };
@@ -261,99 +262,106 @@ export async function updateStandingBlocks(
       (!hooksOnly &&
         (reportDue(ledger) || ledger.skillsAttempt !== embeddedVersion)));
   if (!due(await readConnectLedger())) return;
-  return withConnectLock(async () => {
-    const ledger = await readConnectLedger();
-    if (!ledger || !due(ledger)) return;
-    if (!onlyIfOutdated || refreshDue(ledger)) {
-      const files = new ConnectFiles(ledger);
-      let complete = true;
-      for (const entry of ledger.entries.filter(
-        ({ id }) => id === "standing block",
-      )) {
-        try {
-          const block = findStandingBlock((await readLocal(entry.path)) ?? "");
-          if (block.state === "present" && block.version !== standingVersion)
-            await files.replaceBlock(
-              entry.path,
-              block.text,
-              standingBlock(ledger.identity),
-            );
-        } catch {
-          complete = false;
-        }
-      }
-      for (const harness of ledger.harnesses) {
-        const paths = new Set(
-          ledger.entries
-            .filter(
-              (e) =>
-                e.id.startsWith(`hook ${harness} `) &&
-                !e.id.includes(" trust "),
-            )
-            .map((e) => e.path),
-        );
-        for (const path of paths) {
+  return withConnectLock(
+    async () => {
+      const ledger = await readConnectLedger();
+      if (!ledger || !due(ledger)) return;
+      if (!onlyIfOutdated || refreshDue(ledger)) {
+        const files = new ConnectFiles(ledger);
+        let complete = true;
+        for (const entry of ledger.entries.filter(
+          ({ id }) => id === "standing block",
+        )) {
           try {
-            await installHooks(files, harness, undefined, path);
+            const block = findStandingBlock(
+              (await readLocal(entry.path)) ?? "",
+            );
+            if (block.state === "present" && block.version !== standingVersion)
+              await files.replaceBlock(
+                entry.path,
+                block.text,
+                standingBlock(ledger.identity),
+              );
           } catch {
             complete = false;
           }
         }
+        for (const harness of ledger.harnesses) {
+          const paths = new Set(
+            ledger.entries
+              .filter(
+                (e) =>
+                  e.id.startsWith(`hook ${harness} `) &&
+                  !e.id.includes(" trust "),
+              )
+              .map((e) => e.path),
+          );
+          for (const path of paths) {
+            try {
+              await installHooks(files, harness, undefined, path);
+            } catch {
+              complete = false;
+            }
+          }
+        }
+        if (complete) {
+          ledger.hooksVersion = embeddedVersion;
+          delete ledger.refreshRetry;
+          ledger.reportPending = true;
+          delete ledger.reportAfter;
+        } else {
+          const previous = ledger.refreshRetry;
+          ledger.refreshRetry = {
+            version: embeddedVersion,
+            attempts:
+              (previous?.version === embeddedVersion ? previous.attempts : 0) +
+              1,
+            after: Date.now() + 60000,
+          };
+        }
+        await saveConnectLedger(ledger);
       }
-      if (complete) {
-        ledger.hooksVersion = embeddedVersion;
-        delete ledger.refreshRetry;
-        ledger.reportPending = true;
-      } else {
-        const previous = ledger.refreshRetry;
-        ledger.refreshRetry = {
-          version: embeddedVersion,
-          attempts:
-            (previous?.version === embeddedVersion ? previous.attempts : 0) + 1,
-          after: Date.now() + 60000,
-        };
+      if (hooksOnly) return;
+      if (!onlyIfOutdated || ledger.skillsAttempt !== embeddedVersion) {
+        ledger.skillsAttempt = embeddedVersion;
+        await saveConnectLedger(ledger);
+        for (const { harness, root } of ledger.skills) {
+          await installConnectSkill(skillClient(harness), root, true).catch(
+            () => undefined,
+          );
+        }
       }
+      if (!reportDue(ledger)) return;
+      ledger.reportAfter = Date.now() + 30000;
       await saveConnectLedger(ledger);
-    }
-    if (hooksOnly) return;
-    if (!onlyIfOutdated || ledger.skillsAttempt !== embeddedVersion) {
-      ledger.skillsAttempt = embeddedVersion;
-      await saveConnectLedger(ledger);
-      for (const { harness, root } of ledger.skills) {
-        await installConnectSkill(skillClient(harness), root, true).catch(
-          () => undefined,
-        );
-      }
-    }
-    if (!reportDue(ledger)) return;
-    ledger.reportAfter = Date.now() + 30000;
-    await saveConnectLedger(ledger);
-    void (async () => {
-      const credentials = await getCredentials();
-      if (!credentials || credentials.url !== ledger.identity.url) return;
-      const { reportHooks } = await import("./connect.ts");
-      if (
-        !(await reportHooks(
-          credentials,
-          await invoke(credentials, "me", {}),
-          {},
-        ))
-      )
-        return;
-      await withConnectLock(async () => {
-        const latest = await readConnectLedger();
+      void (async () => {
+        const credentials = await getCredentials();
+        if (!credentials || credentials.url !== ledger.identity.url) return;
+        const { reportHooks } = await import("./connect.ts");
         if (
-          latest?.reportAfter !== ledger.reportAfter ||
-          latest?.hooksVersion !== ledger.hooksVersion ||
-          !latest
+          !(await reportHooks(
+            credentials,
+            await invoke(credentials, "me", {}),
+            {},
+          ))
         )
           return;
-        delete latest.reportPending;
-        delete latest.reportAfter;
-        await saveConnectLedger(latest);
-      }, Date.now() + 5000);
-    })().catch(() => undefined);
-  });
+        await withConnectLock(async () => {
+          const latest = await readConnectLedger();
+          if (
+            !latest ||
+            latest.reportAfter !== ledger.reportAfter ||
+            latest.hooksVersion !== ledger.hooksVersion
+          )
+            return;
+          delete latest.reportPending;
+          delete latest.reportAfter;
+          await saveConnectLedger(latest);
+        }, Date.now() + 5000);
+      })().catch(() => undefined);
+    },
+    onlyIfOutdated ? Date.now() : Date.now() + 20000,
+  );
 }
 
 async function clearHookCache(name: string) {
