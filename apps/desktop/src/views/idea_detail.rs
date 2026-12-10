@@ -405,7 +405,7 @@ fn back_bar() -> El {
         .center_y()
         .radius(8.0)
         .hover_fill(fill_1())
-        .on_press_tx(|s: &mut State, tx| s.close_idea_detail(tx))
+        .on_press_tx(State::idea_page_escape)
         .child(label(messages::desktop_idea_detail_back_to_ideas_arrow(), META_STRONG, text_2()))
 }
 

@@ -1613,13 +1613,9 @@ fn move_picker_modal(state: &State, look: Look) -> Option<El> {
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center().modal_trap()
         )
-            .on_escape(|s: &mut State, tx| {
-                s.wiki.moving = None;
-                tx.blur();
-            })
-            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55)).on_press_tx(|s: &mut State, _| {
-                s.wiki.moving = None;
-            }))
+            .on_escape(State::dismiss_wiki_move)
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
+                .on_press_tx(State::dismiss_wiki_move))
             .child(dialog),
     )
 }
@@ -1728,13 +1724,10 @@ fn versions(state: &State, page: &Page, look: Look, cx: &Cx<State>) -> El {
     .child(list);
     sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(36.0, 0.0));
     super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-versions-overlay")).modal_trap())
-        .on_escape(|s: &mut State, tx| { if let Some(page) = &mut s.wiki.page { page.history = None; } tx.blur(); })
+        .on_escape(State::dismiss_wiki_versions)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| {
-            if let Some(page) = &mut s.wiki.page {
-                page.history = None;
-            }
-        }))
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3))
+            .on_press_tx(State::dismiss_wiki_versions))
         .child(sheet)
 }
 
@@ -1811,9 +1804,9 @@ fn archive_sheet(state: &State, look: Look, cx: &Cx<State>) -> El {
     .child(list);
     sheet = super::sheets::overlay_motion(sheet, look, Transition::offset(0.0, 16.0));
     super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-archive-overlay")).modal_trap())
-        .on_escape(|s: &mut State, tx| { s.wiki.archive_open = false; tx.blur(); })
+        .on_escape(State::dismiss_wiki_archive)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(|s: &mut State, _| s.wiki.archive_open = false))
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.3)).on_press_tx(State::dismiss_wiki_archive))
         .child(sheet)
 }
 
@@ -1842,9 +1835,9 @@ pub fn overlays(state: &State, look: Look, cx: &Cx<State>) -> Vec<El> {
         }
         out.push(
             super::file_drop::Place::Refuse.target(overlay_fade(el().key("wiki-drawer-overlay")).modal_trap())
-        .on_escape(|s: &mut State, tx| { s.wiki.drawer = false; tx.blur(); })
+                .on_escape(State::dismiss_wiki_drawer)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(|s: &mut State, _| s.wiki.drawer = false))
+                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex("#020309").alpha(0.6)).on_press_tx(State::dismiss_wiki_drawer))
                 .child(drawer),
         );
     }

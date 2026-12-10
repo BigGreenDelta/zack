@@ -220,8 +220,8 @@ pub fn sheet(state: &State, look: Look, insets: rune::ChromeInsets, width: f32) 
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .modal_trap()
     )
-        .on_escape(|s: &mut State, tx| { s.back_asse(tx); })
-        .child(layer().fill(shade(0.25)).on_press_tx(State::close_asset_detail))
+        .on_escape(State::dismiss_asset_detail)
+        .child(layer().fill(shade(0.25)).on_press_tx(State::dismiss_asset_detail))
         .child(panel)
 }
 

@@ -1420,20 +1420,24 @@ fn archive(state: &State) -> El {
 }
 
 fn project_dialog(content: El, caption: &str, key: &str, look: Look) -> El {
+    let dismiss = |s: &mut State, tx: &mut Tx| {
+        if s.projects.confirm.is_none()
+            && s.projects.details.as_ref().is_some_and(|form| {
+                form.name.text != form.original.name || form.tier != project_tier(&form.original)
+                    || form.color != form.original.color || form.focus != form.original.focus
+                    || form.parent_changed
+            })
+        {
+            tx.blur();
+        } else {
+            s.close_project_form(tx);
+        }
+    };
     super::file_drop::Place::Refuse.target(
         overlay_fade(el()).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().modal_trap()
     )
-        .on_escape(|s: &mut State, tx| {
-            if s.projects.confirm.is_none()
-                && s.projects.details.as_ref().is_some_and(|form| form.name.text != form.original.name)
-            {
-                tx.blur();
-            } else {
-                s.close_project_form(tx);
-            }
-        })
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55))
-            .on_press_tx(|s: &mut State, tx| { s.close_project_form(tx); }))
+        .on_escape(dismiss)
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(shade(0.55)).on_press_tx(dismiss))
         .child(super::sheets::rise(overlay_sheet(col().key(key).role("dialog").label(caption).w(570.0)
             .max_h(520.0).gap(12.0).padding(20.0).radius(18.0))
             .child(label(caption, TITLE, text_1()))

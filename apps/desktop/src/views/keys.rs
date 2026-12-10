@@ -309,23 +309,22 @@ impl State {
         open
     }
 
-    /// Esc: the innermost layer of the page first.
     pub fn keys_back(&mut self, tx: &mut Tx) -> bool {
         if self.keys.add.is_some() {
             self.escape_add_keys(tx);
-            true
-        } else if self.keys.extending.take().is_some() {
-            true
-        } else if std::mem::take(&mut self.keys.erase) || std::mem::take(&mut self.keys.giving) {
-            true
-        } else if self.close_keys_sheet() {
-            true
+        } else if self.keys.open.is_some() {
+            self.dismiss_key_sheet(tx);
+        } else if self.inbox_ui.key_note.is_some() {
+            if self.inbox_ui.key_decline.text.is_empty() {
+                self.inbox_ui.key_note = None;
+            }
+            tx.blur();
         } else if !self.keys.search.text.is_empty() {
             self.clear_keys_search();
-            true
         } else {
-            false
+            return false;
         }
+        true
     }
 
     pub fn clear_keys_search(&mut self) {
@@ -552,12 +551,25 @@ impl State {
         }
     }
 
-    fn escape_key_sheet(&mut self, tx: &mut Tx) {
-        if !self.keys.new_value.text.is_empty() || self.keys.purpose.has_history() {
-            tx.blur();
-        } else {
-            self.keys_back(tx);
+    fn dismiss_key_sheet(&mut self, tx: &mut Tx) {
+        let purpose_dirty = match &self.keys.open {
+            Some(Open::Bundle(name)) => self.keys.purpose.has_history()
+                && self.keys.bundle(name).is_none_or(|bundle| self.keys.purpose.text.trim() != bundle.purpose),
+            _ => false,
+        };
+        if self.keys.extending.take().is_none()
+            && !std::mem::take(&mut self.keys.erase)
+            && !std::mem::take(&mut self.keys.giving)
+            && self.keys.new_value.text.is_empty()
+            && !purpose_dirty
+        {
+            self.close_keys_sheet();
         }
+        tx.blur();
+    }
+
+    pub(super) fn keys_add_frozen(&self) -> bool {
+        self.keys.add.as_ref().is_some_and(|form| form.save.is_some())
     }
 
     fn close_add_keys(&mut self, tx: &mut Tx) {
@@ -584,7 +596,7 @@ impl State {
     }
 
     pub(super) fn drop_keys(&mut self, path: &std::path::Path, tx: &mut Tx) -> bool {
-        if self.keys.add.as_ref().is_some_and(|form| form.save.is_some()) { return false; }
+        if self.keys_add_frozen() { return false; }
         let parsed = super::file_drop::key_file(path);
         if parsed.is_ok() && self.keys.add.is_none() {
             self.open_add_keys(tx);
@@ -1077,12 +1089,12 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
     match &state.keys.open {
         Some(Open::Key { bundle, name }) => {
             if let Some((b, key)) = state.keys.bundle(bundle).and_then(|b| b.keys.iter().find(|k| &k.name == name).map(|k| (b, k))) {
-                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me)).on_escape(State::escape_key_sheet));
+                out.push(key_sheet_modal(&key.name, look, key_sheet(state, b, key, &me)));
             }
         }
         Some(Open::Bundle(bundle)) => {
             if let Some(b) = state.keys.bundle(bundle) {
-                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me)).on_escape(State::escape_key_sheet));
+                out.push(key_sheet_modal(&bundle_label(b), look, bundle_sheet(state, b, &me)));
             }
         }
         None => {}
@@ -1095,9 +1107,17 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
             } else {
                 super::file_drop::Place::Keys
             },
-        ).on_escape(State::escape_add_keys));
+            State::escape_add_keys,
+        ));
     }
     out
+}
+
+fn key_sheet_modal(title: &str, look: Look, body: El) -> El {
+    super::time::modal_shell_with_drop(
+        "key-sheet", title, 560.0, look, close_sheet, body,
+        super::file_drop::Place::Refuse, State::dismiss_key_sheet,
+    )
 }
 
 fn close_sheet(state: &mut State, tx: &mut Tx) {
@@ -1524,6 +1544,14 @@ pub mod scenes {
             }
         }
         state.show(Screen::Keys, &mut Tx::default());
+    }
+
+    pub fn pending_write(state: &mut State) {
+        page(state);
+        // Headless fixture: an unrelated write has been sent but has not replied.
+        state.pending = Some(crate::Pending {
+            before: None, submitted: Submitted::None, finish_sound: None, caption: None,
+        });
     }
 
     pub fn key(state: &mut State) {

@@ -146,8 +146,7 @@ pub fn dialog_shell(
     )
     .children(footer);
     let surface = key.to_owned();
-    sheets::scrim_with_close(&format!("{key}-overlay"), close)
-        .modal_trap().on_escape(move |s: &mut State, tx| {
+    sheets::dismissible_scrim(&format!("{key}-overlay"), move |s: &mut State, tx| {
             if dialog_has_draft(s, &surface) { tx.blur(); } else { close(s, tx); }
         }).child(
         col()

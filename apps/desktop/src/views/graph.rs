@@ -689,8 +689,7 @@ pub fn editor(state: &State, look: Look) -> Option<El> {
         },
     )));
     Some(
-        super::sheets::scrim_with_close("graph-link-overlay", |s, tx| { s.close_graph_editor(tx); })
-            .modal_trap().on_escape(|s: &mut State, tx| {
+        super::sheets::dismissible_scrim("graph-link-overlay", |s: &mut State, tx| {
                 if s.graph.editor.as_ref().is_some_and(|form| !form.query.text.is_empty()) {
                     tx.blur();
                 } else {

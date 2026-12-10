@@ -492,16 +492,7 @@ pub fn capture_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim_with_close("asse-win-overlay", State::close_win_capture).modal_trap()
-        .on_escape(|s: &mut State, tx| {
-            if s.asse.win_capture.as_ref().is_some_and(|form| form.sentence.has_history() || form.at.has_history()
-                || (form.id.is_none() && !form.sentence.text.is_empty()))
-            {
-                tx.blur();
-            } else {
-                s.close_win_capture(tx);
-            }
-        }).child(
+    super::sheets::dismissible_scrim("asse-win-overlay", State::dismiss_win_capture).child(
         col()
             .pin(Some(0.0), Some(80.0), Some(0.0), None)
             .items_center()

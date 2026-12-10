@@ -80,6 +80,7 @@ impl State {
             field.replace_text(task.planned_on.as_deref().unwrap_or_default());
             // Selected, so typed words replace the day instead of trailing it.
             field.set_selection(0, field.text.len());
+            panel.activate_editor(crate::PanelEditor::Due);
             panel.extra.due = Some(Editor::new(field));
             panel.extra.due_plan = true;
             tx.focus("panel-due-input", true);

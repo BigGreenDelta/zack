@@ -42,7 +42,7 @@ impl Place {
                 accepted
             }
             Self::Keys => {
-                if state.pending.is_some() {
+                if state.keys_add_frozen() {
                     return Self::Refuse.receive(state, path, tx);
                 }
                 state.drop_keys(path, tx)
@@ -166,6 +166,25 @@ mod tests {
                 assert!(state.keys.add.is_none());
             }
         }
+    }
+
+    #[test]
+    fn keys_preview_accepts_drop_during_an_unrelated_write_but_save_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "FIXTURE_KEY=fixture-only").unwrap();
+        let mut state = State::new();
+        state.pending = Some(crate::Pending {
+            before: None, submitted: crate::Submitted::None, finish_sound: None, caption: None,
+        });
+        let mut tx = Tx::default();
+        Place::Keys.receive(&mut state, &env, &mut tx);
+        state.save_add_keys(&mut tx);
+        let form = state.keys.add.as_ref().unwrap();
+        assert_eq!(form.block.as_ref().unwrap().entries[0].0, "FIXTURE_KEY");
+        assert!(!state.keys_add_frozen());
+        assert!(state.error.is_none());
+        assert!(matches!(state.pending.unwrap().submitted, crate::Submitted::None));
     }
 
     #[test]

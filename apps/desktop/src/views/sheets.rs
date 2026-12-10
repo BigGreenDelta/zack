@@ -6,15 +6,16 @@ use crate::{
 };
 use rune::{Curve, Easing, ScrollSpec};
 
-pub(super) fn scrim_with_close(key: &str, close: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(super) fn dismissible_scrim(
+    key: &str,
+    dismiss: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
     super::file_drop::Place::Refuse.target(overlay_fade(el()
         .key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(layer().fill(shade(0.45)).on_press_tx(close))))
-}
-
-pub(super) fn dismissible_scrim(key: &str, close: fn(&mut State, &mut Tx)) -> El {
-    scrim_with_close(key, close).modal_trap().on_escape(close)
+        .modal_trap()
+        .on_escape(dismiss.clone())
+        .child(layer().fill(shade(0.45)).on_press_tx(dismiss))))
 }
 
 pub(super) fn rise(sheet: El, look: Look, distance: f32) -> El {
@@ -225,7 +226,7 @@ pub fn composer(state: &State, look: Look) -> El {
             }),
     );
     sheet = rise(sheet, look, 40.0);
-    scrim_with_close("composer-overlay", State::close_composer).modal_trap().on_escape(State::composer_escape).child(
+    dismissible_scrim("composer-overlay", State::composer_escape).child(
         col()
             .pin(Some(0.0), None, Some(0.0), Some(26.0))
             .items_center()

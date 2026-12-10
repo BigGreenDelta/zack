@@ -281,30 +281,31 @@ impl State {
         self.meetings.connect = None;
     }
 
-    /// Esc: the innermost layer of the page first.
+    /// Back and Escape both dismiss the active part of the current Meetings page.
     pub fn meetings_back(&mut self, tx: &mut Tx) -> bool {
-        if self.meetings.connect.as_ref().is_some_and(|form| !form.admin.text.is_empty() || !form.key.text.is_empty())
-            || (self.meetings.connect.is_none() && !self.meetings.sharing && !self.meetings.filing
-                && self.meetings.deleting.is_none()
-                && self.meetings.drafts.values().any(|draft| draft.title.has_history() || draft.body.has_history()))
-        {
-            tx.blur();
-            return true;
-        }
-        if self.meetings.connect.take().is_some()
-            || std::mem::take(&mut self.meetings.sharing)
-            || std::mem::take(&mut self.meetings.filing)
-            || self.meetings.deleting.take().is_some()
-        {
-            return true;
-        }
         if self.meetings.open.is_some() {
-            self.close_meeting();
-            self.load_meetings();
-            tx.focus("meetings-list", false);
+            if self.meetings.deleting.take().is_some()
+                || std::mem::take(&mut self.meetings.sharing)
+                || std::mem::take(&mut self.meetings.filing)
+            {
+                return true;
+            }
+            if self.meetings.drafts.values().any(|draft| draft.title.has_history() || draft.body.has_history()) {
+                tx.blur();
+            } else {
+                self.close_meeting();
+                self.load_meetings();
+                tx.focus("meetings-list", false);
+            }
+        } else if self.meetings.deleting.take().is_some() {
             return true;
+        } else if self.meetings.connect.is_some() {
+            self.meetings.connect.take_if(|form| form.admin.text.is_empty() && form.key.text.is_empty());
+            tx.blur();
+        } else {
+            return false;
         }
-        false
+        true
     }
 
     pub fn meeting_submit(&mut self, edit: MeetingEdit, action: Action, tx: &mut Tx) {

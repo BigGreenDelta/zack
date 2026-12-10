@@ -2816,7 +2816,12 @@ pub fn modal_shell(
     close: fn(&mut State, &mut Tx),
     body: El,
 ) -> El {
-    modal_shell_with_drop(key, title, max_w, look, close, body, super::file_drop::Place::Refuse)
+    let surface = key.to_owned();
+    modal_shell_with_drop(key, title, max_w, look, close, body, super::file_drop::Place::Refuse,
+        move |s, tx| {
+            if s.time_modal_draft(&surface) { tx.blur(); } else { close(s, tx); }
+        },
+    )
 }
 
 pub(super) fn modal_shell_with_drop(
@@ -2827,6 +2832,7 @@ pub(super) fn modal_shell_with_drop(
     close: fn(&mut State, &mut Tx),
     body: El,
     drop: super::file_drop::Place,
+    dismiss: impl Fn(&mut State, &mut Tx) + Clone + 'static,
 ) -> El {
     let sheet = theme::sheet(
         col()
@@ -2857,11 +2863,7 @@ pub(super) fn modal_shell_with_drop(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(body),
     );
-    let surface = key.to_owned();
-    sheets::scrim_with_close(&format!("{key}-overlay"), close).modal_trap()
-        .on_escape(move |s: &mut State, tx| {
-            if s.time_modal_draft(&surface) { tx.blur(); } else { close(s, tx); }
-        })
+    sheets::dismissible_scrim(&format!("{key}-overlay"), dismiss)
         .child(
             col()
                 .pin(Some(16.0), Some(24.0), Some(16.0), Some(24.0))

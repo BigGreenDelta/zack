@@ -477,6 +477,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("detail-team", |s| { team_scene(s); detail(s) }),
     ("composer-team", |s| { team_scene(s); composer(s) }),
     ("schluessel", keys::scenes::page),
+    ("schluessel-pending", keys::scenes::pending_write),
     ("schluessel-key", keys::scenes::key),
     ("schluessel-sammlung", keys::scenes::bundle),
     ("schluessel-neu", keys::scenes::add),

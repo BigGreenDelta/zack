@@ -233,7 +233,7 @@ pub fn dialog(state: &State, form: &Form, look: Look, _: &Cx<State>) -> El {
     .child(col().key("transcript-scroll").w_full().min_h(0.0).shrink()
         .scroll(ScrollSpec { stick_bottom: false }).child(fields))
 ;
-    sheets::scrim_with_close("transcript-overlay", close).modal_trap().on_escape(|s: &mut State, tx| {
+    sheets::dismissible_scrim("transcript-overlay", |s: &mut State, tx| {
         if s.capture.form.as_ref().is_some_and(Form::has_text) { tx.blur(); } else { close(s, tx); }
     }).child(
         col()

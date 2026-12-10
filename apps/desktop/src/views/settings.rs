@@ -557,8 +557,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             )),
     )
     .child(content);
-    super::sheets::scrim_with_close("settings-overlay", State::close_settings).modal_trap()
-        .on_escape(|s: &mut State, tx| {
+    super::sheets::dismissible_scrim("settings-overlay", |s: &mut State, tx| {
             if s.settings_dirty() { tx.blur(); } else { s.close_settings(tx); }
         }).child(
         col()

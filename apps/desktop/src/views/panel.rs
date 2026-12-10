@@ -114,19 +114,18 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
     // Clicks beside the sheet close it.
     super::file_drop::Place::Refuse.target(overlay_fade(el().key("detail-overlay")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal_trap()))
-        .on_escape(State::panel_escape)
+        .on_escape(State::dismiss_panel)
         .child(
             layer()
                 .fill(shade(0.25))
-                .on_press_tx(request_close),
+                .on_press_tx(State::dismiss_panel),
         )
         .child(sheet)
 }
 
 fn request_close(state: &mut State, tx: &mut Tx) {
     if let Some(panel) = &mut state.panel
-        && (!panel.input.text.is_empty() || panel.has_draft_on_escape()
-            || panel.extra.inline.as_ref().is_some_and(|inline| inline.dirty()))
+        && panel.has_draft()
     {
         panel.confirm_discard = true;
         tx.focus_when_shown("task-discard-stay", true);
@@ -427,6 +426,7 @@ fn actions(state: &State, panel: &Panel) -> El {
             row_ = row_.child(
                 ghost("start-close", messages::desktop_task_detail_complete(), Some(&icons::CHECK), |s: &mut State, tx| {
                     if let Some(panel) = &mut s.panel {
+                        panel.activate_editor(crate::PanelEditor::Closing);
                         panel.closing = Some(TextEdit::default());
                     }
                     tx.focus("close-note", true);
@@ -438,6 +438,7 @@ fn actions(state: &State, panel: &Panel) -> El {
             if task.blocker.is_none() {
                 row_ = row_.child(ghost("start-block", messages::desktop_task_detail_block_action(), Some(&icons::BLOCK), |s: &mut State, tx| {
                     if let Some(panel) = &mut s.panel {
+                        panel.activate_editor(crate::PanelEditor::Blocking);
                         panel.blocking = Some(TextEdit::default());
                     }
                     tx.focus("block-text", true);

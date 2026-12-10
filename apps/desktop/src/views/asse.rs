@@ -316,6 +316,10 @@ pub(super) struct RoutineForm {
 }
 
 impl RoutineForm {
+    fn has_draft(&self) -> bool {
+        [&self.title, &self.body, &self.time, &self.every_weeks].iter().any(|field| field.has_history())
+    }
+
     pub fn rev(&self) -> FormRev {
         FormRev {
             id: self.form_id,
@@ -800,65 +804,72 @@ impl State {
         self.asse.more_open = false;
     }
 
-    pub fn back_asse_modal(&mut self, tx: &mut Tx) -> bool {
+    pub fn dismiss_win_capture(&mut self, tx: &mut Tx) {
+        if self.asse.win_capture.as_ref().is_some_and(|form| {
+            form.sentence.has_history() || form.at.has_history()
+                || (form.id.is_none() && !form.sentence.text.is_empty())
+        }) {
+            tx.blur();
+        } else {
+            self.close_win_capture(tx);
+        }
+    }
+
+    pub fn dismiss_asset_connection(&mut self, tx: &mut Tx) {
+        if self.asse.connect.as_ref().is_some_and(|form| form.label.text.is_empty() && form.note.text.is_empty()) {
+            self.asse.connect = None;
+        }
+        tx.blur();
+    }
+
+    pub fn dismiss_asset_detail(&mut self, tx: &mut Tx) {
+        let edited = |fields: &[&TextEdit]| fields.iter().any(|field| field.has_history());
+        if let Some(form) = &self.asse.editing {
+            if !edited(&[&form.title, &form.summary, &form.relationship, &form.use_for,
+                &form.last_contact, &form.expected_effect, &form.tags, &form.notes])
+            {
+                self.asse.editing = None;
+            }
+        } else if let Some(form) = &self.asse.routine_form {
+            if !form.has_draft() {
+                self.asse.routine_form = None;
+            }
+        } else if let Some(form) = &self.asse.metric_form {
+            if !edited(&[&form.label, &form.value, &form.date]) {
+                self.asse.metric_form = None;
+            }
+        } else {
+            self.close_asset_detail(tx);
+            return;
+        }
+        tx.blur();
+    }
+
+    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
         if self.asse.pick.take().is_some() {
             return true;
         }
         if self.asse.win_capture.is_some() {
-            self.close_win_capture(tx);
-            return true;
-        }
-        false
-    }
-
-    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
-        if self.back_asse_modal(tx) {
-            return true;
-        }
-        if self.asse.connect.take().is_some() {
+            self.dismiss_win_capture(tx);
+        } else if self.asse.connect.is_some() {
+            self.dismiss_asset_connection(tx);
+        } else if self.asse.detail_id.is_some() {
+            self.dismiss_asset_detail(tx);
+        } else if let Some(form) = &self.asse.routine_form {
+            if !form.has_draft() {
+                self.asse.routine_form = None;
+            }
             tx.blur();
-            return true;
-        }
-        let edited = |fields: &[&TextEdit]| fields.iter().any(|field| field.has_history());
-        let dirty = if let Some(form) = &self.asse.routine_form {
-            edited(&[&form.title, &form.body, &form.time, &form.every_weeks])
-        } else if let Some(form) = &self.asse.metric_form {
-            edited(&[&form.label, &form.value, &form.date])
-        } else if let Some(form) = &self.asse.editing {
-            edited(&[&form.title, &form.summary, &form.relationship, &form.use_for,
-                &form.last_contact, &form.expected_effect, &form.tags, &form.notes])
+        } else if let Some(form) = &self.asse.inline_add {
+            if form.title.text.is_empty() {
+                self.asse.inline_add = None;
+                self.asse.inline_error = None;
+            }
+            tx.blur();
         } else {
-            self.asse.inline_add.as_ref().is_some_and(|form| !form.title.text.is_empty())
-        };
-        if dirty {
-            tx.blur();
-            return true;
+            return std::mem::take(&mut self.asse.more_open);
         }
-        if self.asse.routine_form.take().is_some() {
-            tx.blur();
-            return true;
-        }
-        if self.asse.metric_form.take().is_some() {
-            tx.blur();
-            return true;
-        }
-        if self.asse.editing.take().is_some() {
-            tx.blur();
-            return true;
-        }
-        if self.asse.detail_id.is_some() {
-            self.close_asset_detail(tx);
-            return true;
-        }
-        if self.asse.inline_add.take().is_some() {
-            self.asse.inline_error = None;
-            tx.blur();
-            return true;
-        }
-        if std::mem::take(&mut self.asse.more_open) {
-            return true;
-        }
-        false
+        true
     }
 
     pub fn poll_asse(&mut self, tx: &mut Tx) -> bool {

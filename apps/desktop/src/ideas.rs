@@ -585,6 +585,22 @@ impl DetailDraft {
         }
     }
 
+    fn has_draft(&self) -> bool {
+        [
+            (&self.title, &self.loaded.title), (&self.summary, &self.loaded.summary),
+            (&self.brief_for_whom, &self.loaded.brief_for_whom),
+            (&self.brief_problem, &self.loaded.brief_problem),
+            (&self.brief_today, &self.loaded.brief_today),
+            (&self.brief_solution, &self.loaded.brief_solution),
+            (&self.brief_why_now, &self.loaded.brief_why_now), (&self.notes, &self.loaded.notes),
+        ].iter().any(|(field, saved)| field.text != **saved)
+            || !self.new_assumption.text.is_empty()
+            || !self.comment.text.is_empty()
+            || [&self.ev_text, &self.ev_source, &self.ev_value, &self.ev_link]
+                .iter().any(|field| field.has_history())
+            || self.editing_assumption.as_ref().is_some_and(|form| form.statement.has_history())
+    }
+
     pub fn sync_from(&mut self, detail: &IdeaDetail) {
         if self.num != detail.num {
             *self = Self::from_detail(detail);
@@ -994,14 +1010,7 @@ impl State {
     }
 
     pub fn idea_page_escape(&mut self, tx: &mut Tx) {
-        if self.ideas.detail_draft.as_ref().is_some_and(|draft| [
-            &draft.title, &draft.summary, &draft.brief_for_whom, &draft.brief_problem,
-            &draft.brief_today, &draft.brief_solution, &draft.brief_why_now, &draft.notes,
-            &draft.new_assumption, &draft.ev_text, &draft.ev_source, &draft.ev_value,
-            &draft.ev_link, &draft.comment,
-        ].iter().any(|field| field.has_history())
-            || draft.editing_assumption.as_ref().is_some_and(|form| form.statement.has_history()))
-        {
+        if self.ideas.detail_draft.as_ref().is_some_and(DetailDraft::has_draft) {
             tx.blur();
         } else if self.ideas.open.is_some() {
             self.close_idea_detail(tx);

@@ -262,6 +262,7 @@ impl State {
             value,
             error: None,
         });
+        panel.activate_editor(crate::PanelEditor::Inline);
         tx.focus(field.key(), true);
     }
 
@@ -468,6 +469,7 @@ impl State {
                 field.replace_text(task.due_on.as_deref().unwrap_or_default());
                 // Selected, so typed words replace the day instead of trailing it.
                 field.set_selection(0, field.text.len());
+                panel.activate_editor(crate::PanelEditor::Due);
                 panel.extra.due = Some(Editor::new(field));
                 panel.extra.due_plan = false;
                 tx.focus("panel-due-input", true);
