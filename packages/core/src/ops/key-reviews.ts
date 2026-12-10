@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import {
   actor,
-  agentRun,
   type Change,
   type KeyReviewCard,
   keyBundle,
