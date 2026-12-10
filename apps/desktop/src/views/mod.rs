@@ -681,7 +681,8 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     overlays.extend(graph::editor(state, look));
     overlays.extend(idea_dialogs::overlays(state, look, cx.window_size()));
     overlays.extend(time::overlays(state, look));
-    overlays.extend(keys::overlays(state, look));
+    let mut menu = context::view(state, cx.window_size());
+    overlays.extend(keys::overlays(state, look, &mut menu));
     if state.shell.help {
         overlays.push(shell::help(state, look, cx.window_size()));
     }
@@ -701,7 +702,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         root = root.children(toasts);
     }
-    capture::window_drop(state, root, look).children(context::view(state, cx.window_size()))
+    capture::window_drop(state, root, look).children(menu)
 }
 
 /// The floating "Neue Aufgabe" pill at the bottom of the work surface.

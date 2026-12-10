@@ -2816,37 +2816,57 @@ pub fn modal_shell(
     close: fn(&mut State, &mut Tx),
     body: El,
 ) -> El {
-    let sheet = theme::sheet(
-        col()
-            .key(key)
-            .role("dialog")
-            .label(title)
-            .w(max_w)
-            .max_h(680.0)
-            .min_h(0.0)
-            .padding(20.0)
-            .gap(14.0)
-            .radius(24.0)
-            .modal_trap(),
-        look.blur,
-    )
-    .child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(label(title, PANEL, text_1()).grow(1.0).truncate())
-            .child(round(&format!("{key}-close"), messages::common_close(), &icons::CLOSE, close)),
-    )
-    .child(
-        col()
-            .w_full()
-            .min_h(0.0)
-            .shrink()
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(body),
-    );
-    sheets::scrim(&format!("{key}-overlay"))
+    modal_shell_with_menu(key, title, max_w, look, close, body, None)
+}
+
+pub(super) fn modal_shell_with_menu(
+    key: &str,
+    title: &str,
+    max_w: f32,
+    look: Look,
+    close: fn(&mut State, &mut Tx),
+    body: El,
+    menu: Option<El>,
+) -> El {
+    let panel = col()
+        .key(key)
+        .role("dialog")
+        .label(title)
+        .w(max_w)
+        .max_h(680.0)
+        .min_h(0.0)
+        .padding(20.0)
+        .gap(14.0)
+        .radius(24.0);
+    let scrim = sheets::scrim(&format!("{key}-overlay"));
+    let (panel, scrim) = if menu.is_some() {
+        (panel, scrim.modal_trap())
+    } else {
+        (panel.modal_trap(), scrim)
+    };
+    let sheet = theme::sheet(panel, look.blur)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(label(title, PANEL, text_1()).grow(1.0).truncate())
+                .child(round(
+                    &format!("{key}-close"),
+                    messages::common_close(),
+                    &icons::CLOSE,
+                    close,
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .min_h(0.0)
+                .shrink()
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(body),
+        );
+    scrim
         .on_press_tx(close)
         .child(
             col()
@@ -2854,6 +2874,7 @@ pub fn modal_shell(
                 .center()
                 .child(sheets::rise(sheet, look, 16.0)),
         )
+        .children(menu)
 }
 
 pub fn overlays(state: &State, look: Look) -> Vec<El> {

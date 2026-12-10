@@ -848,38 +848,41 @@ fn decline_note(state: &State, item: &InboxItem) -> El {
         .on_submit(move |s: &mut State, tx| s.key_page_decline(&id, tx))
 }
 
-fn bundle_menu(element: El, bundle: &Bundle, compact: bool, open: bool) -> El {
-    let name = bundle.name.clone();
-    let valid = name.clone();
-    super::context::with_checked_menu(
-        element,
-        move |s| s.keys.bundle(&valid).is_some(),
-        move |s| {
-            let mut items = Vec::new();
-            if compact {
-                let toggle = name.clone();
-                items.push(super::context::Item::new(
-                    if open {
-                        messages::desktop_wiki_collapse()
-                    } else {
-                        messages::desktop_wiki_expand()
-                    },
-                    move |s, _| s.toggle_key_bundle(&toggle),
-                ));
-            }
-            let manage = name.clone();
-            let title = messages::desktop_keys_manage(bundle_label(s.keys.bundle(&name).unwrap()));
-            items.push(super::context::Item::new(title, move |s, tx| {
-                s.open_key_bundle(&manage, tx)
-            }));
-            items
-        },
-    )
+fn bundle_actions(name: &str, compact: bool) -> super::context::Actions {
+    let name = name.to_owned();
+    super::context::Actions::new(move |s| {
+        let Some(bundle) = s.keys.bundle(&name) else {
+            return vec![];
+        };
+        let open = if s.keys.search.text.trim().is_empty() {
+            s.keys.expanded.contains(&name)
+        } else {
+            !s.keys.search_closed.contains(&name)
+        };
+        let mut items = Vec::new();
+        if compact {
+            let toggle = name.clone();
+            items.push(super::context::Item::new(
+                if open {
+                    messages::desktop_wiki_collapse()
+                } else {
+                    messages::desktop_wiki_expand()
+                },
+                move |s, _| s.toggle_key_bundle(&toggle),
+            ));
+        }
+        let manage = name.clone();
+        let title = messages::desktop_keys_manage(bundle_label(bundle));
+        items.push(super::context::Item::new(title, move |s, tx| {
+            s.open_key_bundle(&manage, tx)
+        }));
+        items
+    })
 }
 
 fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, filtered: bool) -> El {
-    let toggle_name = bundle.name.clone();
-    let manage_name = bundle.name.clone();
+    let actions = bundle_actions(&bundle.name, true);
+    let toggle_title = if open { messages::desktop_wiki_collapse() } else { messages::desktop_wiki_expand() };
     let who = access_words(bundle, me);
     let access_line = if bundle.personal {
         messages::desktop_keys_personal_approval().to_string()
@@ -908,7 +911,7 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         .center_y()
         .radius(12.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, _| s.toggle_key_bundle(&toggle_name))
+        .on_press_tx(actions.handler(toggle_title))
         .child(
             icon(&icons::CHEVRON, 14.0, if open { text_2() } else { text_3() })
                 .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
@@ -934,12 +937,12 @@ fn compact_group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str, open: bool, f
         .gap(4.0)
         .py(2.0)
         .center_y()
-        .child(bundle_menu(toggle, bundle, true, open))
+        .child(actions.menu(toggle))
         .child(round(
             &format!("key-bundle-manage-{}", bundle.name),
             &messages::desktop_keys_manage(bundle_label(bundle)),
             &icons::SETTINGS,
-            move |s, tx| s.open_key_bundle(&manage_name, tx),
+            actions.handler(messages::desktop_keys_manage(bundle_label(bundle))),
         ));
     let mut out = col()
         .key(format!("key-group-{}", bundle.name))
@@ -972,10 +975,11 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
     } else {
         format!("{}/{}", keys.len(), bundle.keys.len())
     };
+    let actions = bundle_actions(&name, false);
     let mut head = col().key(format!("key-bundle-{name}")).role("button").label(bundle_label(bundle))
         .focusable(true).press_on_return().w_full().px(12.0).pb(8.0).gap(2.0).radius(10.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, tx| s.open_key_bundle(&name, tx))
+        .on_press_tx(actions.handler(messages::desktop_keys_manage(bundle_label(bundle))))
         .child(row().gap(8.0).items_end()
             .child(label(bundle_label(bundle), META_STRONG, text_2()))
             .child(label(count, META, text_3())));
@@ -994,7 +998,7 @@ fn group(bundle: &Bundle, keys: &[keys::KeyRow], me: &str) -> El {
         .key(format!("key-group-{}", bundle.name))
         .w_full()
         .gap(4.0)
-        .child(bundle_menu(head, bundle, false, false))
+        .child(actions.menu(head))
         .child(list)
 }
 
@@ -1007,7 +1011,6 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             None => messages::desktop_keys_missing_value().into(),
         },
     };
-    let (bundle_name, key_name) = (bundle.name.clone(), key.name.clone());
     let mut name_col = row().grow(1.0).min_w(0.0).gap(8.0).center_y()
         .child(label(&key.name, MONO, text_1()).wrap());
     if !key.services.is_empty() {
@@ -1026,7 +1029,6 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
         .center_y()
         .radius(14.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, tx| s.open_key(&bundle_name, &key_name, tx))
         .child(icon(&icons::KEY, 14.0, text_3()))
         .child(name_col)
         .children((!grants.is_empty()).then(|| el().size(6.0, 6.0).radius(3.0).fill(strom())))
@@ -1043,68 +1045,95 @@ fn key_line(bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
 }
 
 fn key_menu(element: El, bundle: &Bundle, key: &keys::KeyRow) -> El {
-    let mine = bundle.mine;
-    let usable = bundle.usable;
-    let bundle = bundle.name.clone();
-    let name = key.name.clone();
-    let valid = (bundle.clone(), name.clone());
-    super::context::with_checked_menu(
-        element,
-        move |s| {
-            s.keys
-                .bundle(&valid.0)
-                .is_some_and(|b| b.mine == mine && b.usable == usable && b.keys.iter().any(|k| k.name == valid.1))
-        },
-        move |state| {
-            let (bundle, name) = (bundle.clone(), name.clone());
-            let open = {
+    let actions = key_actions(bundle, key);
+    actions.menu(element.on_press_tx(actions.handler(messages::capture_open())))
+}
+
+fn move_destination(from: &Bundle, key: &keys::KeyRow, target: &Bundle) -> bool {
+    from.mine && target.mine && target.name != from.name && !target.keys.iter().any(|k| k.name == key.name)
+}
+
+fn key_actions(bundle: &Bundle, key: &keys::KeyRow) -> super::context::Actions {
+    let (b, n) = (bundle.name.clone(), key.name.clone());
+    super::context::Actions::new(move |state| {
+        let Some(current) = state.keys.bundle(&b) else {
+            return vec![];
+        };
+        let Some(key) = current.keys.iter().find(|k| k.name == n) else {
+            return vec![];
+        };
+        let (mine, usable) = (current.mine, current.usable);
+        let (bundle, name) = (b.clone(), n.clone());
+        let open = {
+            let (b, n) = (bundle.clone(), name.clone());
+            move |s: &mut State, tx: &mut Tx| s.open_key(&b, &n, tx)
+        };
+        let mut items =
+            vec![super::context::Item::new(messages::capture_open(), open.clone()).shortcut("list.open")];
+        let b = bundle.clone();
+        items.push(super::context::Item::new(
+            messages::desktop_keys_collection(),
+            move |s, tx| s.open_key_bundle(&b, tx),
+        ));
+        if usable && state.pending.is_none() {
+            for (title, copy) in [
+                (messages::desktop_keys_reveal(), false),
+                (messages::desktop_keys_copy(), true),
+            ] {
                 let (b, n) = (bundle.clone(), name.clone());
-                move |s: &mut State, tx: &mut Tx| s.open_key(&b, &n, tx)
-            };
-            let mut items = vec![
-                super::context::Item::new(messages::capture_open(), open.clone())
-                    .shortcut("list.open"),
-            ];
-            let b = bundle.clone();
+                items.push(super::context::Item::new(title, move |s, tx| {
+                    if !matches!(&s.keys.open, Some(Open::Key {bundle,name}) if bundle == &b && name == &n) {
+                        s.open_key(&b, &n, tx);
+                    }
+                    s.reveal_key(&b, &n, copy, tx);
+                }));
+            }
+        }
+        if mine {
+            let edit = open.clone();
             items.push(super::context::Item::new(
-                messages::desktop_keys_collection(),
-                move |s, tx| s.open_key_bundle(&b, tx),
+                messages::desktop_keys_new_value(),
+                move |s, tx| {
+                    edit(s, tx);
+                    tx.focus("key-new-value", true);
+                },
             ));
-            if usable && state.pending.is_none() {
-                for (title,copy) in [(messages::desktop_keys_reveal(),false),(messages::desktop_keys_copy(),true)] {
-                    let (b,n)=(bundle.clone(),name.clone());
-                    items.push(super::context::Item::new(title,move |s,tx| {
-                        if s.pending.is_none(){
-                            s.open_key(&b,&n,tx);
-                            s.reveal_key(&b,&n,copy,tx);
-                        }
-                    }));
+            if state.pending.is_none()
+                && let Some(overview) = state.keys.overview()
+            {
+                for target in overview
+                    .bundles
+                    .iter()
+                    .filter(|b| move_destination(current, key, b))
+                {
+                    let (from, n, to) = (bundle.clone(), name.clone(), target.name.clone());
+                    items.push(
+                        super::context::Item::new(
+                            format!("{} {}", messages::desktop_keys_move_to(), bundle_label(target)),
+                            move |s, tx| {
+                                s.keys_submit(
+                                    KeysEdit::Move {
+                                        bundle: from.clone(),
+                                        name: n.clone(),
+                                        to: to.clone(),
+                                    },
+                                    Action::Moved {
+                                        name: n.clone(),
+                                        to: to.clone(),
+                                    },
+                                    tx,
+                                );
+                            },
+                        )
+                        .identified(format!("move-{}", target.name)),
+                    );
                 }
             }
-            if mine {
-                let edit = open.clone();
-                items.push(super::context::Item::new(
-                    messages::desktop_keys_new_value(),
-                    move |s, tx| {
-                        edit(s, tx);
-                        tx.focus("key-new-value", true);
-                    },
-                ));
-                if let Some(overview)=state.keys.overview() {
-                    for target in overview.bundles.iter().filter(|b|b.mine && b.name != bundle && !b.keys.iter().any(|k|k.name==name)) {
-                        let (from,n,to)=(bundle.clone(),name.clone(),target.name.clone());
-                        items.push(super::context::Item::new(format!("{} {}",messages::desktop_keys_move_to(),bundle_label(target)),move |s,tx| {
-                            if s.keys.bundle(&to).is_some_and(|b|b.mine && !b.keys.iter().any(|k|k.name==n)) {
-                                s.keys_submit(KeysEdit::Move{bundle:from.clone(),name:n.clone(),to:to.clone()},Action::Moved{name:n.clone(),to:to.clone()},tx);
-                            }
-                        }));
-                    }
-                }
-                items.push(
+            items.push(
                     super::context::Item::new(
                         messages::desktop_keys_delete_more(),
                         move |s, tx| {
-                            open(s, tx);
+                            if !matches!(&s.keys.open, Some(Open::Key {bundle: b,name: n}) if b == &bundle && n == &name) { open(s, tx); }
                             s.keys.erase = true;
                             tx.focus("key-erase-cancel", true);
                             tx.scroll_into_view("key-erase-confirm");
@@ -1112,17 +1141,16 @@ fn key_menu(element: El, bundle: &Bundle, key: &keys::KeyRow) -> El {
                     )
                     .danger(),
                 );
-            }
-            items
-        },
-    )
+        }
+        items
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Sheets and the add dialog
 // ---------------------------------------------------------------------------
 
-pub fn overlays(state: &State, look: Look) -> Vec<El> {
+pub fn overlays(state: &State, look: Look, menu: &mut Option<El>) -> Vec<El> {
     let mut out = Vec::new();
     if state.model.screen != Screen::Keys {
         return out;
@@ -1131,12 +1159,12 @@ pub fn overlays(state: &State, look: Look) -> Vec<El> {
     match &state.keys.open {
         Some(Open::Key { bundle, name }) => {
             if let Some((b, key)) = state.keys.bundle(bundle).and_then(|b| b.keys.iter().find(|k| &k.name == name).map(|k| (b, k))) {
-                out.push(super::time::modal_shell("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me)));
+                out.push(super::time::modal_shell_with_menu("key-sheet", &key.name, 560.0, look, close_sheet, key_sheet(state, b, key, &me), menu.take()));
             }
         }
         Some(Open::Bundle(bundle)) => {
             if let Some(b) = state.keys.bundle(bundle) {
-                out.push(super::time::modal_shell("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me)));
+                out.push(super::time::modal_shell_with_menu("key-sheet", &bundle_label(b), 560.0, look, close_sheet, bundle_sheet(state, b, &me), menu.take()));
             }
         }
         None => {}
@@ -1175,11 +1203,11 @@ fn key_sheet(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El
     if !key.services.is_empty() {
         lede.push_str(&messages::desktop_keys_aliases(key.services.join(messages::desktop_keys_alias_separator())));
     }
-    let bundle_name = bundle.name.clone();
+    let actions = key_actions(bundle, key);
     let mut sheet = col().w_full().gap(14.0)
         .child(row().w_full().gap(8.0).center_y()
             .child(label(lede, META, text_2()).grow(1.0).min_w(0.0).wrap())
-            .child(ghost("key-open-bundle", messages::desktop_keys_collection(), None, move |s, tx| s.open_key_bundle(&bundle_name, tx))))
+            .child(actions.button(state, "key-open-bundle", messages::desktop_keys_collection(), None)))
         .children(state.keys.error.as_deref().map(error_line));
     sheet = sheet.child(part(messages::desktop_keys_value(), None, if bundle.usable {
         reveal(state, bundle, key)
@@ -1219,7 +1247,7 @@ fn key_sheet(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El
 /// The value, masked until asked for (the web's `Reveal`).
 fn reveal(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
     let shown = state.keys.shown.as_ref().filter(|s| s.bundle == bundle.name && s.name == key.name);
-    let (b1, n1, b2, n2) = (bundle.name.clone(), key.name.clone(), bundle.name.clone(), key.name.clone());
+    let actions = key_actions(bundle, key);
     let field = match shown {
         // A secure field, revealed: the characters show, every other protection stays.
         Some(shown) => well(text_input(&shown.text, MONO).key("key-value").label(messages::desktop_keys_value_of(&key.name))
@@ -1227,14 +1255,10 @@ fn reveal(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
         None => well(label("••••••••••••••••", MONO, text_3()).key("key-value").label(messages::desktop_keys_hidden_value(&key.name))
             .w_full().h(40.0).px(12.0).py(9.0).radius(12.0)),
     };
-    let busy = state.pending.is_some();
     col().w_full().gap(6.0)
-        .child(row().w_full().gap(8.0).center_y()
-            .child(field.grow(1.0).min_w(0.0))
-            .child(ghost("key-reveal", if shown.is_some() { messages::desktop_keys_hide() } else { messages::desktop_keys_reveal() }, None,
-                move |s, tx| s.reveal_key(&b1, &n1, false, tx)).disabled(busy))
-            .child(ghost("key-copy", if state.keys.copied.is_some() { messages::desktop_keys_copied() } else { messages::desktop_keys_copy() }, Some(&icons::COPY),
-                move |s, tx| s.reveal_key(&b2, &n2, true, tx)).disabled(busy)))
+        .child(row().w_full().gap(8.0).center_y().child(field.grow(1.0).min_w(0.0))
+            .child(actions.named_button(state, "key-reveal", messages::desktop_keys_reveal(), if shown.is_some() { messages::desktop_keys_hide() } else { messages::desktop_keys_reveal() }, None))
+            .child(actions.named_button(state, "key-copy", messages::desktop_keys_copy(), if state.keys.copied.is_some() { messages::desktop_keys_copied() } else { messages::desktop_keys_copy() }, Some(&icons::COPY))))
         .child(label(if shown.is_some() {
             messages::desktop_keys_hide_soon()
         } else {
@@ -1263,11 +1287,23 @@ fn access(state: &State, bundle: &Bundle, me: &str) -> El {
     let busy = state.pending.is_some();
     for (id, caption, subject) in rows {
         let name = bundle.name.clone();
-        list = list.child(row().key(format!("key-access-{id}")).w_full().min_h(36.0).gap(8.0).center_y()
-            .child(label(&caption, BODY, text_1()).grow(1.0).truncate())
-            .children(bundle.mine.then(|| ghost(&format!("key-revoke-{id}"), messages::desktop_keys_revoke(), None, move |s, tx| {
+        let actions = super::context::Actions::new(move |s| {
+            let Some(b) = s.keys.bundle(&name) else { return vec![] };
+            let exists = match &subject {
+                Subject::Person(h) => b.access.people.iter().any(|p| p.handle == *h && p.id != b.owner.id),
+                Subject::Role(r) => b.access.roles.contains(r),
+                Subject::Group(g) => b.access.groups.contains(g),
+            };
+            if !exists || !b.mine || s.pending.is_some() { return vec![] }
+            let (name, subject) = (name.clone(), subject.clone());
+            vec![super::context::Item::new(messages::desktop_keys_revoke(), move |s,tx| {
                 s.keys_submit(KeysEdit::Revoke { bundle: name.clone(), from: subject.clone() }, Action::Write, tx)
-            }).disabled(busy))));
+            }).danger()]
+        });
+        let entry = row().key(format!("key-access-{id}")).focusable(bundle.mine).w_full().min_h(36.0).gap(8.0).center_y()
+            .child(label(&caption, BODY, text_1()).grow(1.0).truncate())
+            .children(bundle.mine.then(|| actions.button(state, &format!("key-revoke-{id}"), messages::desktop_keys_revoke(), None)));
+        list = list.child(actions.menu(entry));
     }
     if !bundle.mine {
         return list.child(label(messages::desktop_keys_can_change(&bundle.owner.name), META, text_3()));
@@ -1314,20 +1350,35 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             until(grant.until.as_deref().unwrap_or_default()),
         );
         let id = grant.id.clone();
+        let (b, n, gid) = (bundle.name.clone(), key.name.clone(), id.clone());
+        let actions = super::context::Actions::new(move |s| {
+            let Some(b) = s.keys.bundle(&b) else { return vec![] };
+            let Some(g) = b.grants.iter().find(|g| g.id == gid && g.names.contains(&n) && self::live(g)) else { return vec![] };
+            if s.pending.is_some() { return vec![] }
+            let mut items = Vec::new();
+            if g.can_extend {
+                let id = gid.clone();
+                items.push(super::context::Item::new(messages::key_extensions_also_for(), move |s,_| {
+                    s.keys.extending = (s.keys.extending.as_deref() != Some(&id)).then(|| id.clone());
+                }));
+            }
+            if b.mine || s.model.data.as_ref().is_some_and(|d| d.me.id == g.person.id) {
+                let id = gid.clone();
+                items.push(super::context::Item::new(messages::desktop_keys_end(), move |s,tx| {
+                    s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)
+                }).danger());
+            }
+            items
+        });
         let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
         let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
                 .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
                 .child(label(line, META, text_3()).wrap()))
-            .children(grant.can_extend.then(|| {
-                let id = grant.id.clone();
-                ghost(&format!("key-extend-{id}"), messages::key_extensions_also_for(), None, move |s, _| {
-                    s.keys.extending = (s.keys.extending.as_deref() != Some(id.as_str())).then(|| id.clone());
-                }).disabled(state.pending.is_some())
-            }))
-            .children((bundle.mine || grant.person.id == me).then(|| ghost(&format!("key-end-{}", grant.id), messages::desktop_keys_end(), None,
-                move |s, tx| s.keys_submit(KeysEdit::End { id: id.clone() }, Action::Write, tx)).disabled(state.pending.is_some())));
-        list = list.child(release);
+            .focusable(true)
+            .children(grant.can_extend.then(|| actions.button(state, &format!("key-extend-{id}"), messages::key_extensions_also_for(), None)))
+            .children((bundle.mine || grant.person.id == me).then(|| actions.button(state, &format!("key-end-{id}"), messages::desktop_keys_end(), None)));
+        list = list.child(actions.menu(release));
         if grant.can_extend && state.keys.extending.as_deref() == Some(grant.id.as_str()) {
             list = list.child(extension_choices(state, grant));
         }
@@ -1361,33 +1412,35 @@ fn versions(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> Option<El> {
     let mut rows = col().w_full().gap(2.0);
     for version in older {
         let (b, n, v) = (bundle.name.clone(), key.name.clone(), version.version);
-        rows = rows.child(row().key(format!("key-version-{v}")).w_full().min_h(36.0).gap(8.0).center_y()
-            .child(label(messages::desktop_keys_version(ago(Some(&version.created_at)).unwrap_or_default(), v), BODY, text_2()).grow(1.0))
-            .child(ghost(&format!("key-restore-{v}"), messages::desktop_keys_restore(), None, move |s, tx| {
+        let actions = super::context::Actions::new(move |s| {
+            if s.pending.is_some() || !s.keys.bundle(&b).is_some_and(|b| b.mine && b.keys.iter().any(|k| k.name == n && k.version != v))
+                || !s.keys.versions.get(&(b.clone(),n.clone())).and_then(|r| r.as_ref().ok()).is_some_and(|vs| vs.iter().any(|item| item.version == v)) { return vec![] }
+            let (b,n) = (b.clone(),n.clone());
+            vec![super::context::Item::new(messages::desktop_keys_restore(), move |s,tx| {
                 s.keys_submit(KeysEdit::Restore { bundle: b.clone(), name: n.clone(), version: v }, Action::Write, tx)
-            }).disabled(state.pending.is_some())));
+            })]
+        });
+        rows = rows.child(actions.menu(row().key(format!("key-version-{v}")).focusable(true).w_full().min_h(36.0).gap(8.0).center_y()
+            .child(label(messages::desktop_keys_version(ago(Some(&version.created_at)).unwrap_or_default(), v), BODY, text_2()).grow(1.0))
+            .child(actions.button(state, &format!("key-restore-{v}"), messages::desktop_keys_restore(), None))));
     }
     Some(part(messages::desktop_keys_previous_values(), Some(messages::desktop_keys_restore_help().into()), rows))
 }
 
 /// Move to another of my collections, or delete after a confirmation that names the loss.
 fn manage(state: &State, bundle: &Bundle, key: &keys::KeyRow) -> El {
-    let targets: Vec<&Bundle> = state.keys.overview().map(|o| o.bundles.iter()
-        .filter(|b| b.mine && b.name != bundle.name && !b.keys.iter().any(|k| k.name == key.name)).collect()).unwrap_or_default();
+    let actions = key_actions(bundle, key);
     let busy = state.pending.is_some();
     let mut out = col().w_full().gap(10.0).pt(14.0).border_sides([1.0, 0.0, 0.0, 0.0], line());
-    if !targets.is_empty() {
-        let mut moves = row().key("key-move").w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_keys_move_to(), META, text_2()));
-        for target in targets {
-            let (b, n, to) = (bundle.name.clone(), key.name.clone(), target.name.clone());
-            moves = moves.child(ghost(&format!("key-move-{}", target.name), &bundle_label(target), None, move |s, tx| {
-                s.keys_submit(KeysEdit::Move { bundle: b.clone(), name: n.clone(), to: to.clone() }, Action::Moved { name: n.clone(), to: to.clone() }, tx)
-            }).disabled(busy));
-        }
-        out = out.child(moves);
+    let mut moves = row().key("key-move").w_full().gap(6.0).center_y().flex_wrap().child(label(messages::desktop_keys_move_to(), META, text_2()));
+    let mut has_moves = false;
+    for target in state.keys.overview().into_iter().flat_map(|o| &o.bundles).filter(|b| move_destination(bundle, key, b)) {
+        has_moves = true;
+        moves = moves.child(actions.named_button(state, &format!("key-move-{}", target.name), &format!("move-{}", target.name), &bundle_label(target), None));
     }
+    if has_moves { out = out.child(moves); }
     if !state.keys.erase {
-        return out.child(row().w_full().justify_end().child(ghost("key-erase", messages::desktop_keys_delete_more(), Some(&icons::TRASH), |s, _| s.keys.erase = true)));
+        return out.child(row().w_full().justify_end().child(actions.button(state, "key-erase", messages::desktop_keys_delete_more(), Some(&icons::TRASH))));
     }
     let count = key.version.min(3);
     let grants: Vec<String> = bundle.grants.iter().filter(|g| g.names.contains(&key.name)).map(|g| format!("@{}", g.to.handle)).collect();
@@ -1443,7 +1496,6 @@ fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
         list = list.child(label(messages::desktop_keys_empty_collection(), BODY, text_3()));
     }
     for key in &bundle.keys {
-        let (b, n) = (bundle.name.clone(), key.name.clone());
         list = list.child(key_menu(
             row()
                 .key(format!("key-sheet-row-{}", key.name))
@@ -1457,7 +1509,6 @@ fn bundle_sheet(state: &State, bundle: &Bundle, me: &str) -> El {
                 .center_y()
                 .radius(10.0)
                 .hover_fill(fill_1())
-                .on_press_tx(move |s: &mut State, tx| s.open_key(&b, &n, tx))
                 .child(label(&key.name, MONO, text_1()).wrap()),
             bundle,
             key,

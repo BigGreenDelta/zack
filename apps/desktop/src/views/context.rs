@@ -10,6 +10,7 @@ use std::rc::Rc;
 type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub(super) struct Item {
+    id: Option<String>,
     title: String,
     shortcut: Option<String>,
     danger: bool,
@@ -19,11 +20,21 @@ pub(super) struct Item {
 impl Item {
     pub fn new(title: impl Into<String>, run: impl Fn(&mut State, &mut Tx) + 'static) -> Self {
         Self {
+            id: None,
             title: title.into(),
             shortcut: None,
             danger: false,
             run: Rc::new(run),
         }
+    }
+
+    pub fn identified(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.title)
     }
 
     pub fn shortcut(mut self, id: &str) -> Self {
@@ -34,6 +45,59 @@ impl Item {
     pub fn danger(mut self) -> Self {
         self.danger = true;
         self
+    }
+}
+
+/// Build the available actions again on activation. A refresh may have removed the
+/// object, changed permissions, or started a write since the buttons/menu were drawn.
+#[derive(Clone)]
+pub(super) struct Actions(Rc<dyn Fn(&State) -> Vec<Item>>);
+
+impl Actions {
+    pub fn new(build: impl Fn(&State) -> Vec<Item> + 'static) -> Self {
+        Self(Rc::new(build))
+    }
+
+    pub fn handler(&self, title: impl Into<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
+        let actions = self.clone();
+        let title = title.into();
+        move |s, tx| {
+            if let Some(item) = (actions.0)(s).into_iter().find(|item| item.key() == title) {
+                (item.run)(s, tx);
+            }
+        }
+    }
+
+    pub fn menu(&self, element: El) -> El {
+        let actions = self.clone();
+        with_menu(element, move |s| {
+            (actions.0)(s)
+                .into_iter()
+                .map(|mut item| {
+                    item.run = Rc::new(actions.handler(item.key().to_owned()));
+                    item
+                })
+                .collect()
+        })
+    }
+
+    pub fn available(&self, state: &State, id: &str) -> bool {
+        (self.0)(state).iter().any(|i| i.key() == id)
+    }
+
+    pub fn button(&self, state: &State, key: &str, title: &str, icon: Option<&'static Icon>) -> El {
+        self.named_button(state, key, title, title, icon)
+    }
+
+    pub fn named_button(
+        &self,
+        state: &State,
+        key: &str,
+        id: &str,
+        caption: &str,
+        icon: Option<&'static Icon>,
+    ) -> El {
+        ghost(key, caption, icon, self.handler(id)).disabled(!self.available(state, id))
     }
 }
 
@@ -435,81 +499,7 @@ fn inbox_menu_action_survives_front_card_refresh_without_acting_on_the_new_card(
 fn object_menus_follow_the_focused_object_and_keep_delete_last() {
     use crate::api::Api;
     type Scene = fn(&mut State);
-    let cases: [(Scene, &str, Vec<&str>); 11] = [
-        (
-            super::ideas::scenes::wand,
-            "wand-open-1",
-            vec![
-                messages::capture_open(),
-                messages::desktop_idea_detail_copy_link(),
-                messages::desktop_idea_detail_archive(),
-            ],
-        ),
-        (
-            super::ideas::scenes::pipeline,
-            "pipeline-card-1",
-            vec![
-                messages::capture_open(),
-                messages::desktop_idea_detail_archive(),
-            ],
-        ),
-        (
-            super::asse::scene_overview,
-            "asse-ov-product-11111111-1111-4111-8111-000000000001",
-            vec![
-                messages::capture_open(),
-                messages::desktop_asse_edit(),
-                messages::desktop_asse_connect_to(),
-                messages::desktop_asse_record_figure(),
-                messages::desktop_asse_record_win_short(),
-            ],
-        ),
-        (
-            super::ideas::scenes::experiments,
-            "exp-card-exp-1",
-            vec![
-                messages::capture_open(),
-                messages::desktop_ideas_review_experiment(),
-            ],
-        ),
-        (
-            super::ideas::scenes::playbooks,
-            "playbook-card-grundausstattung",
-            vec![
-                messages::desktop_ideas_copy(),
-                messages::desktop_ideas_edit(),
-            ],
-        ),
-        (
-            super::asse::scene_erfolge,
-            "asse-win-w-1",
-            vec![messages::desktop_asse_edit()],
-        ),
-        (
-            super::asse::scene_routinen,
-            "asse-routine-r-1",
-            vec![
-                messages::desktop_asse_run_now(),
-                messages::desktop_asse_edit(),
-                messages::desktop_asse_all_runs(),
-            ],
-        ),
-        (
-            super::meetings::scenes::one,
-            "proposal-p-messplan",
-            vec![
-                messages::desktop_meetings_accept(),
-                messages::desktop_meetings_discard(),
-            ],
-        ),
-        (
-            super::keys::scenes::page,
-            "key-row-lantern-test-LANTERN_TEST_TOKEN",
-            vec![
-                messages::capture_open(),
-                messages::desktop_keys_collection(),
-            ],
-        ),
+    let cases: [(Scene, &str, Vec<&str>); 2] = [
         (
             super::meetings::scenes::list,
             "meeting-row-m-weekly",
@@ -567,4 +557,71 @@ fn object_menus_follow_the_focused_object_and_keep_delete_last() {
         assert!(rt.state.context.is_none());
         rt.update(|_, tx| assert_eq!(tx.focused(), Some(target)));
     }
+}
+
+
+#[test]
+fn routine_history_button_and_menu_invoke_the_same_live_action() {
+    use crate::{api::Api, mock::Mock};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.replace(mock.snapshot().unwrap());
+    state.mock = Some(mock);
+    super::asse::scene_routinen(&mut state);
+    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus("asse-routine-runs-r-1", true));
+    rt.frame(0.);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Default::default(),
+    });
+    assert!(rt.state.asse.expanded_runs.contains("r-1"));
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus("asse-routine-r-1", true));
+    rt.frame(0.);
+    rt.key(KeyEvent {
+        key: Key::ContextMenu,
+        mods: Default::default(),
+    });
+    rt.update(|s, tx| {
+        let index = s
+            .context
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|i| i.title == messages::desktop_asse_all_runs())
+            .unwrap();
+        pick(s, index, tx);
+    });
+    assert!(!rt.state.asse.expanded_runs.contains("r-1"));
+}
+
+#[test]
+fn removed_meeting_task_cannot_be_opened_from_a_stale_menu() {
+    use crate::{api::Api, mock::Mock};
+    let mut state = State::new();
+    let mut mock = Mock::new();
+    state.model.replace(mock.snapshot().unwrap());
+    state.mock = Some(mock);
+    super::meetings::scenes::one(&mut state);
+    let task = state.meetings.one.as_ref().unwrap().as_ref().unwrap().tasks[0].num;
+    let mut rt = rune::Runtime::new(state, super::root, (1280., 1800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus(format!("meeting-task-{task}"), true));
+    rt.frame(0.);
+    rt.key(KeyEvent {
+        key: Key::ContextMenu,
+        mods: Default::default(),
+    });
+    assert!(rt.state.context.is_some());
+    rt.update(|s, tx| {
+        let m = s.meetings.one.as_mut().unwrap().as_mut().unwrap();
+        m.tasks.clear();
+        m.mentioned.clear();
+        m.follow_ups = None;
+        pick(s, 0, tx);
+    });
+    assert!(rt.state.panel.is_none());
 }

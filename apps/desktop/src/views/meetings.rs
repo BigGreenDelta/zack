@@ -45,6 +45,12 @@ impl Default for Connect {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MeetingControl {
+    Share,
+    Project,
+}
+
 #[derive(Default)]
 pub struct Meetings {
     pub status: Option<Result<Status>>,
@@ -60,6 +66,7 @@ pub struct Meetings {
     pub deleting: Option<String>,
     pub connect: Option<Connect>,
     pub filing: bool,
+    control: Option<MeetingControl>,
     pub error: Option<String>,
 }
 
@@ -263,8 +270,45 @@ impl State {
         tx.focus("meeting-back", false);
     }
 
+    fn show_meeting_control(&mut self, id: &str, control: MeetingControl, tx: &mut Tx) {
+        if self.meetings.open.as_deref() != Some(id) {
+            self.open_meeting(id, tx);
+        }
+        self.meetings.control = Some(control);
+        self.apply_meeting_control(tx);
+    }
+
+    pub fn apply_meeting_control(&mut self, tx: &mut Tx) -> bool {
+        let Some(control) = self.meetings.control else {
+            return false;
+        };
+        let Some(result) = &self.meetings.one else {
+            return false;
+        };
+        self.meetings.control = None;
+        let Ok(m) = result else { return false };
+        if !m.yours || self.pending.is_some() {
+            return false;
+        }
+        let target = match control {
+            MeetingControl::Share if !m.shared => {
+                self.meetings.sharing = true;
+                "meeting-share-cancel"
+            }
+            MeetingControl::Share => return false,
+            MeetingControl::Project => {
+                self.meetings.filing = !self.meetings.filing;
+                "meeting-file"
+            }
+        };
+        tx.focus_when_shown(target, true);
+        tx.scroll_into_view(target);
+        true
+    }
+
     /// Back to the list; the meeting's content and the typed wording go with it.
     pub fn close_meeting(&mut self) {
+        self.meetings.control = None;
         self.meetings.open = None;
         self.meetings.one = None;
         self.meetings.drafts.clear();
@@ -517,54 +561,21 @@ pub fn review(state: &State, id: &str, proposals: &[&Proposal], decides: bool, s
         }
         entry = entry.child(label(messages::common_quoted(&proposal.evidence.quote), META, text_2()).wrap());
         if decides {
-            let (mid, pid) = (id.to_string(), proposal.id.clone());
-            let (mid2, pid2) = (mid.clone(), pid.clone());
-            entry = entry.child(
-                row().w_full().gap(8.0).justify_end()
-                    .child(ghost(&format!("proposal-discard-{}", proposal.id), messages::desktop_meetings_discard(), None, move |s, tx| {
-                        s.decide_meeting(&mid, false, std::slice::from_ref(&pid), tx)
-                    }).disabled(busy))
-                    .child(ghost(&format!("proposal-accept-{}", proposal.id), messages::desktop_meetings_accept(), Some(&icons::CHECK), move |s, tx| {
-                        s.decide_meeting(&mid2, true, std::slice::from_ref(&pid2), tx)
-                    }).disabled(busy)),
-            );
-        }
-        if decides && state.model.screen == Screen::Meetings {
-            let meeting = id.to_string();
-            let proposal = proposal.id.clone();
-            let valid = (meeting.clone(), proposal.clone());
-            entry = super::context::with_checked_menu(
-                entry.focusable(true),
-                move |s| {
-                    s.pending.is_none()
-                        && s.meeting_shown(&valid.0)
-                            .is_some_and(|m| m.mine().iter().any(|p| p.id == valid.1))
-                },
-                move |_| {
-                    let (mid, pid) = (meeting.clone(), proposal.clone());
-                    let (discard_mid, discard_pid) = (mid.clone(), pid.clone());
-                    vec![
-                        super::context::Item::new(
-                            messages::desktop_meetings_accept(),
-                            move |s, tx| {
-                                s.decide_meeting(&mid, true, std::slice::from_ref(&pid), tx)
-                            },
-                        ),
-                        super::context::Item::new(
-                            messages::desktop_meetings_discard(),
-                            move |s, tx| {
-                                s.decide_meeting(
-                                    &discard_mid,
-                                    false,
-                                    std::slice::from_ref(&discard_pid),
-                                    tx,
-                                )
-                            },
-                        )
-                        .danger(),
-                    ]
-                },
-            );
+            let (meeting, proposal_id) = (id.to_owned(), proposal.id.clone());
+            let actions = super::context::Actions::new(move |s| {
+                if s.pending.is_some() || !s.meeting_shown(&meeting).is_some_and(|m| m.mine().iter().any(|p| p.id == proposal_id)) { return vec![] }
+                [true, false].into_iter().map(|accept| {
+                    let (mid, pid) = (meeting.clone(), proposal_id.clone());
+                    let item = super::context::Item::new(if accept { messages::desktop_meetings_accept() } else { messages::desktop_meetings_discard() }, move |s,tx| {
+                        s.decide_meeting(&mid, accept, std::slice::from_ref(&pid), tx)
+                    });
+                    if accept { item } else { item.danger() }
+                }).collect()
+            });
+            entry = entry.child(row().w_full().gap(8.0).justify_end()
+                .child(actions.button(state, &format!("proposal-discard-{}", proposal.id), messages::desktop_meetings_discard(), None))
+                .child(actions.button(state, &format!("proposal-accept-{}", proposal.id), messages::desktop_meetings_accept(), Some(&icons::CHECK))));
+            if state.model.screen == Screen::Meetings { entry = actions.menu(entry.focusable(true)); }
         }
         list = list.child(entry);
     }
@@ -620,7 +631,7 @@ fn points(items: &[String], empty: Option<&str>) -> El {
     list
 }
 
-fn task_row(task: &MeetingTask, assignee: bool) -> El {
+fn task_row(meeting_id: &str, task: &MeetingTask, assignee: bool) -> El {
     let num = task.num;
     let status = task.status.clone().unwrap_or_else(|| if task.done { "done".into() } else { "todo".into() });
     let mut meta = Vec::new();
@@ -631,6 +642,12 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         meta.push(messages::desktop_meetings_due(due));
     }
     meta.push(format!("Z-{num}"));
+    let meeting_id = meeting_id.to_owned();
+    let actions = super::context::Actions::new(move |s| {
+        let Some(m) = s.meetings.meeting().filter(|m| m.id == meeting_id) else { return vec![] };
+        if !m.tasks.iter().chain(&m.mentioned).chain(m.follow_ups.iter().flat_map(|f| &f.tasks)).any(|t| t.num == num) { return vec![] }
+        vec![super::context::Item::new(messages::capture_open(), move |s,tx| s.open_task(num,tx)).shortcut("list.open")]
+    });
     let row = row()
         .key(format!("meeting-task-{num}"))
         .role("button")
@@ -644,7 +661,7 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
         .center_y()
         .radius(12.0)
         .hover_fill(fill_1())
-        .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx))
+        .on_press_tx(actions.handler(messages::capture_open()))
         .child(el().size(16.0, 16.0).radius(8.0)
             .fill(if status == "done" { minze().alpha(0.8) } else { shade(0.0) })
             .border(1.5, if status == "done" { minze() } else { line_strong() }))
@@ -652,12 +669,7 @@ fn task_row(task: &MeetingTask, assignee: bool) -> El {
             .child(label(&task.title, BODY, if status == "done" { text_2() } else { text_1() }).wrap())
             .child(label(meta.join(" · "), META, text_2())))
         .child(chip(label(status_label(&status), META, text_2())));
-    super::context::with_menu(row, move |_| {
-        vec![
-            super::context::Item::new(messages::capture_open(), move |s, tx| s.open_task(num, tx))
-                .shortcut("list.open"),
-        ]
-    })
+    actions.menu(row)
 }
 
 pub fn view(state: &State, _look: Look, window: (f32, f32)) -> El {
@@ -875,6 +887,7 @@ fn model(status: &Status) -> El {
 
 fn recent_row(state: &State, meeting: &Row) -> El {
     let id = meeting.id.clone();
+    let actions = meeting_actions(&id);
     // A departed person's meeting: listed for the workspace owner to delete, never to read.
     let meta = match (&meeting.started_at, &meeting.provider) {
         (Some(at), Some(provider)) => Some(format!(
@@ -897,10 +910,9 @@ fn recent_row(state: &State, meeting: &Row) -> El {
     if meeting.orphan {
         line = line.child(text);
     } else {
-        let open = id.clone();
         line = line.role("button").label(meeting.title.as_deref().unwrap_or(messages::desktop_meetings_meeting())).focusable(true).press_on_return()
             .hover_fill(fill_1())
-            .on_press_tx(move |s: &mut State, tx| s.open_meeting(&open, tx))
+            .on_press_tx(actions.handler(messages::capture_open()))
             .child(text);
     }
     if let Some(state_name) = &meeting.state {
@@ -913,104 +925,101 @@ fn recent_row(state: &State, meeting: &Row) -> El {
     }
     if meeting.yours || meeting.orphan {
         let armed = state.meetings.deleting.as_deref() == Some(meeting.id.as_str());
-        let target = id.clone();
-        let mut button = ghost(&format!("meeting-delete-{}", meeting.id), if armed { messages::desktop_meetings_confirm_delete() } else { messages::desktop_meetings_delete() }, armed.then_some(&icons::TRASH), move |s, tx| {
-            if s.meetings.deleting.as_deref() == Some(target.as_str()) {
-                s.meeting_submit(MeetingEdit::Delete { id: target.clone() }, Action::Deleted(target.clone()), tx);
-            } else {
-                s.meetings.deleting = Some(target.clone());
-            }
-        })
-        .disabled(state.pending.is_some());
+        let title = if armed { messages::desktop_meetings_confirm_delete() } else { messages::desktop_meetings_delete() };
+        let mut button = actions.button(state, &format!("meeting-delete-{id}"), title, armed.then_some(&icons::TRASH));
         if armed {
             button = button.border(1.0, glut()).fill(glut().alpha(0.16));
         }
         line = line.child(button);
     }
-    let asking = meeting.state.as_deref() == Some("asking");
-    let shared = meeting.shared;
-    let yours = meeting.yours;
-    let orphan = meeting.orphan;
-    let checked = id.clone();
-    super::context::with_checked_menu(
-        line.focusable(true),
-        move |s| {
-            s.meetings
-                .list
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(|rows| {
-                    rows.iter().any(|r| {
-                        r.id == checked
-                            && r.orphan == orphan
-                            && r.yours == yours
-                            && r.shared == shared
-                            && (r.state.as_deref() == Some("asking")) == asking
-                    })
-                })
-        },
-        move |state| {
-            let mut items = Vec::new();
-            if !orphan {
-                let id = id.clone();
-                items.push(super::context::Item::new(
-                    messages::capture_open(),
-                    move |s, tx| s.open_meeting(&id, tx),
-                ));
-            }
-            if yours && !orphan && state.pending.is_none() {
-                if asking {
-                    for (title, read) in [
-                        (messages::desktop_meetings_analyse(), true),
-                        (messages::desktop_meetings_do_not_analyse(), false),
-                    ] {
-                        let id = id.clone();
-                        items.push(super::context::Item::new(title, move |s, tx| {
-                            let edit = if read {
-                                MeetingEdit::Read { id: id.clone() }
-                            } else {
-                                MeetingEdit::Skip { id: id.clone() }
-                            };
-                            s.meeting_submit(edit, Action::Write, tx);
-                        }));
-                    }
-                }
-                if !shared {
+    actions.menu(line.focusable(true))
+}
+
+fn meeting_actions(id: &str) -> super::context::Actions {
+    let id = id.to_owned();
+    super::context::Actions::new(move |state| {
+        let (orphan, yours, shared, asking) = if let Some(m) = state.meetings.meeting().filter(|m| m.id == id)
+        {
+            (false, m.yours, m.shared, m.state == "asking")
+        } else if let Some(r) = state
+            .meetings
+            .list
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|rows| rows.iter().find(|r| r.id == id))
+        {
+            (r.orphan, r.yours, r.shared, r.state.as_deref() == Some("asking"))
+        } else {
+            return vec![];
+        };
+        let mut items = Vec::new();
+        if !orphan {
+            let id = id.clone();
+            items.push(super::context::Item::new(
+                messages::capture_open(),
+                move |s, tx| s.open_meeting(&id, tx),
+            ));
+        }
+        if yours && !orphan && state.pending.is_none() {
+            if asking {
+                for (title, read) in [
+                    (messages::desktop_meetings_analyse(), true),
+                    (messages::desktop_meetings_do_not_analyse(), false),
+                ] {
                     let id = id.clone();
-                    items.push(super::context::Item::new(
-                        messages::desktop_meetings_share(),
-                        move |s, tx| {
-                            s.open_meeting(&id, tx);
-                            s.meetings.sharing = true;
-                            tx.focus("meeting-share-cancel", true);
-                            tx.scroll_into_view("meeting-sharing");
-                        },
-                    ));
+                    items.push(super::context::Item::new(title, move |s, tx| {
+                        let edit = if read {
+                            MeetingEdit::Read { id: id.clone() }
+                        } else {
+                            MeetingEdit::Skip { id: id.clone() }
+                        };
+                        s.meeting_submit(edit, Action::Write, tx);
+                    }));
                 }
+            }
+            if !shared {
                 let id = id.clone();
                 items.push(super::context::Item::new(
-                    messages::labels_field_project(),
+                    messages::desktop_meetings_share(),
                     move |s, tx| {
-                        s.open_meeting(&id, tx);
-                        s.meetings.filing = true;
-                        tx.focus("meeting-file", true);
-                        tx.scroll_into_view("meeting-filing");
+                        s.show_meeting_control(&id, MeetingControl::Share, tx);
                     },
                 ));
             }
-            if (orphan || yours) && state.pending.is_none() {
-                let id = id.clone();
-                items.push(
-                    super::context::Item::new(messages::desktop_meetings_delete(), move |s, tx| {
+            let id = id.clone();
+            items.push(super::context::Item::new(
+                messages::labels_field_project(),
+                move |s, tx| {
+                    s.show_meeting_control(&id, MeetingControl::Project, tx);
+                },
+            ));
+        }
+        if (orphan || yours) && state.pending.is_none() {
+            let id = id.clone();
+            items.push(
+                super::context::Item::new(
+                    if state.meetings.deleting.as_ref() == Some(&id) {
+                        messages::desktop_meetings_confirm_delete()
+                    } else {
+                        messages::desktop_meetings_delete()
+                    },
+                    move |s, tx| {
+                        if s.meetings.deleting.as_ref() == Some(&id) {
+                            return s.meeting_submit(
+                                MeetingEdit::Delete { id: id.clone() },
+                                Action::Deleted(id.clone()),
+                                tx,
+                            );
+                        }
                         s.meetings.deleting = Some(id.clone());
                         tx.focus(format!("meeting-delete-{id}"), true);
-                    })
-                    .danger(),
-                );
-            }
-            items
-        },
-    )
+                    },
+                )
+                .danger(),
+            );
+        }
+        items
+    })
 }
 
 fn meeting_page(state: &State, window: (f32, f32)) -> El {
@@ -1025,7 +1034,6 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         }
         Some(Ok(meeting)) => meeting,
     };
-    let busy = state.pending.is_some();
     let id = meeting.id.clone();
     let people: Vec<String> = meeting.people.iter().map(|p| if p.external { messages::desktop_meetings_external_person(&p.name) } else { p.name.clone() }).collect();
     let lede = format!("{} · {} · {}", provider_name(&meeting.provider), when(&meeting.started_at), people.join(", "));
@@ -1035,12 +1043,12 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
         body = body.child(error_line(error));
     }
     if meeting.state == "asking" && meeting.yours {
-        let (read, skip) = (id.clone(), id.clone());
+        let actions = meeting_actions(&id);
         body = body.child(card(col().key("meeting-asking").gap(12.0)
             .child(label(if meeting.external { messages::desktop_meetings_ask_external() } else { messages::desktop_meetings_ask_analyse() }, BODY, text_1()).wrap())
             .child(row().gap(8.0)
-                .child(ghost("meeting-read", messages::desktop_meetings_analyse(), Some(&icons::CHECK), move |s, tx| s.meeting_submit(MeetingEdit::Read { id: read.clone() }, Action::Write, tx)).disabled(busy))
-                .child(ghost("meeting-skip", messages::desktop_meetings_do_not_analyse(), None, move |s, tx| s.meeting_submit(MeetingEdit::Skip { id: skip.clone() }, Action::Write, tx)).disabled(busy)))));
+                .child(actions.button(state, "meeting-read", messages::desktop_meetings_analyse(), Some(&icons::CHECK)))
+                .child(actions.button(state, "meeting-skip", messages::desktop_meetings_do_not_analyse(), None)))));
     }
     match meeting.state.as_str() {
         "waiting" => body = body.child(card(label(messages::desktop_meetings_waiting_for_transcript(), BODY, text_2()).key("meeting-waiting"))),
@@ -1087,14 +1095,14 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
     if !meeting.tasks.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.tasks {
-            list = list.child(task_row(task, true));
+            list = list.child(task_row(&meeting.id, task, true));
         }
         body = body.child(section("meeting-tasks", messages::desktop_meetings_all_tasks(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }
     if !meeting.mentioned.is_empty() {
         let mut list = col().w_full();
         for task in &meeting.mentioned {
-            list = list.child(task_row(task, false));
+            list = list.child(task_row(&meeting.id, task, false));
         }
         body = body.child(section("meeting-mentioned", messages::desktop_meetings_already_exists(), Some(messages::desktop_meetings_accepted_notes()), tile(list.px(6.0).py(6.0).radius(18.0))));
     }
@@ -1104,7 +1112,7 @@ fn meeting_page(state: &State, window: (f32, f32)) -> El {
             .child(row().px(4.0).pb(4.0).child(ghost("meeting-earlier", &format!("{}, {}", follow.meeting.title, when(&follow.meeting.started_at)), Some(&icons::CHEVRON),
                 move |s, tx| s.open_meeting(&earlier, tx))));
         for task in &follow.tasks {
-            list = list.child(task_row(task, true));
+            list = list.child(task_row(&meeting.id, task, true));
         }
         body = body.child(section("meeting-follow-ups", messages::desktop_meetings_from_last_time(), None, tile(list.px(6.0).py(6.0).radius(18.0))));
     }
@@ -1137,10 +1145,7 @@ fn sharing(state: &State, meeting: &Meeting) -> El {
                 s.meeting_submit(MeetingEdit::Share { id: id.clone() }, Action::Write, tx)
             }).disabled(busy).border(1.0, bernstein()))
     } else {
-        buttons.child(ghost("meeting-share", messages::desktop_meetings_share(), None, |s, tx| {
-            s.meetings.sharing = true;
-            tx.focus("meeting-share-cancel", false);
-        }).disabled(busy))
+        buttons.child(meeting_actions(&meeting.id).button(state, "meeting-share", messages::desktop_meetings_share(), None))
     };
     section("meeting-sharing", messages::desktop_meetings_visibility(), None, card(col().gap(12.0)
         .child(label(if asking {
@@ -1162,9 +1167,7 @@ fn filing(state: &State, meeting: &Meeting) -> El {
     let mut content = col().gap(10.0).child(row().w_full().gap(10.0).center_y()
         .child(label(&current, BODY, text_1()).grow(1.0).min_w(0.0))
         .children(filed.map(|f| chip(label(f, META, text_2()))))
-        .children(meeting.yours.then(|| ghost("meeting-file", if state.meetings.filing { messages::settings_areas_done() } else { messages::desktop_meetings_change() }, None, |s, _| {
-            s.meetings.filing = !s.meetings.filing;
-        }))));
+        .children(meeting.yours.then(|| meeting_actions(&meeting.id).named_button(state, "meeting-file", messages::labels_field_project(), if state.meetings.filing { messages::settings_areas_done() } else { messages::desktop_meetings_change() }, None))));
     if state.meetings.filing && meeting.yours {
         let projects = state.model.data.as_ref().map(|d| d.projects.clone()).unwrap_or_default();
         let mut chips = row().key("meeting-projects").w_full().gap(6.0).flex_wrap();
@@ -1281,6 +1284,33 @@ mod tests {
 
     fn draft(title: &str, body: &str) -> Draft {
         Draft { title: TextEdit::new(title), body: TextEdit::new(body) }
+    }
+
+    #[test]
+    fn share_waits_for_the_open_meetings_detail_and_permissions() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+        state.meetings.open = Some("weekly".into());
+        state.show_meeting_control("weekly", MeetingControl::Share, &mut tx);
+        assert!(!state.meetings.sharing);
+        state.meetings.one = Some(Ok(Meeting {
+            id: "weekly".into(),
+            yours: true,
+            ..Default::default()
+        }));
+        assert!(state.apply_meeting_control(&mut tx));
+        assert!(state.meetings.sharing);
+        assert!(!state.apply_meeting_control(&mut tx));
+        state.close_meeting();
+        state.meetings.open = Some("weekly".into());
+        state.show_meeting_control("weekly", MeetingControl::Project, &mut tx);
+        state.meetings.one = Some(Ok(Meeting {
+            id: "weekly".into(),
+            yours: false,
+            ..Default::default()
+        }));
+        assert!(!state.apply_meeting_control(&mut tx));
+        assert!(!state.meetings.filing);
     }
 
     #[test]

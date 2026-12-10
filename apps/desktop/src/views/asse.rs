@@ -345,7 +345,7 @@ pub struct Asse {
     pub(super) wins: Option<(WinsKey, Result<Vec<Win>>)>,
     pub(super) routines: Option<Result<Vec<Routine>>>,
     pub(super) levers: Vec<Asset>,
-    edit_when_loaded: bool,
+    detail_control: Option<AssetControl>,
     pub(super) detail_id: Option<String>,
     pub(super) detail: Option<Result<Box<AssetDetail>>>,
     pub(super) detail_routines: Option<Result<Vec<Routine>>>,
@@ -405,7 +405,7 @@ impl Default for Asse {
             wins: None,
             routines: None,
             levers: Vec::new(),
-            edit_when_loaded: false,
+            detail_control: None,
             detail_id: None,
             detail: None,
             detail_routines: None,
@@ -685,7 +685,7 @@ impl State {
     }
 
     pub fn open_asset_detail(&mut self, id: String, tx: &mut Tx) {
-        self.asse.edit_when_loaded = false;
+        self.asse.detail_control = None;
         self.asse.detail_id = Some(id.clone());
         self.asse.detail = None;
         self.asse.detail_routines = None;
@@ -701,8 +701,45 @@ impl State {
         tx.focus("asse-detail-close", false);
     }
 
+    fn show_asset_control(&mut self, id: &str, control: AssetControl, tx: &mut Tx) {
+        if self.asse.detail_id.as_deref() != Some(id) {
+            self.open_asset_detail(id.to_owned(), tx);
+        }
+        self.asse.detail_control = Some(control);
+        self.apply_asset_control(tx);
+    }
+
+    fn apply_asset_control(&mut self, tx: &mut Tx) -> bool {
+        let Some(control) = self.asse.detail_control else {
+            return false;
+        };
+        let Some(result) = &self.asse.detail else {
+            return false;
+        };
+        self.asse.detail_control = None;
+        let Ok(asset) = result else { return false };
+        if asset.archived_at.is_some() {
+            return false;
+        }
+        let target = match control {
+            AssetControl::Edit => {
+                self.fill_asset_edit(&asset.clone());
+                "asse-edit-title"
+            }
+            AssetControl::Metric if asset.kind == "produkt" => {
+                self.new_asset_metric(tx);
+                "asse-metric-label"
+            }
+            AssetControl::Metric => return false,
+        };
+        tx.focus_when_shown(target, true);
+        tx.scroll_into_view(target);
+        true
+    }
+
     pub fn close_asset_detail(&mut self, tx: &mut Tx) {
         self.asse.detail_id = None;
+        self.asse.detail_control = None;
         self.asse.detail = None;
         self.asse.detail_routines = None;
         self.asse.editing = None;
@@ -795,6 +832,7 @@ impl State {
         self.asse.win_capture = None;
         self.asse.connect = None;
         self.asse.detail_id = None;
+        self.asse.detail_control = None;
         self.asse.detail = None;
         self.asse.editing = None;
         self.asse.metric_form = None;
@@ -851,6 +889,7 @@ impl State {
 
     pub fn poll_asse(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.flush_pending_win_scroll(tx);
+        changed |= self.apply_asset_control(tx);
         if self.model.screen == Screen::Asse && self.asse.tab.kind().is_some() {
             let current = self.asse.search.text.trim().to_string();
             if current != self.asse.last_search {
@@ -893,17 +932,12 @@ impl State {
             }
             (AssePage::Detail(id), Ok(AsseLoaded::Detail(detail))) => {
                 if self.asse.detail_id.as_deref() == Some(id.as_str()) {
-                    if std::mem::take(&mut self.asse.edit_when_loaded)
-                        && detail.archived_at.is_none()
-                    {
-                        self.fill_asset_edit(&detail);
-                    }
                     self.asse.detail = Some(Ok(detail));
                 }
             }
             (AssePage::Detail(id), Err(e)) => {
                 if self.asse.detail_id.as_deref() == Some(id.as_str()) {
-                    self.asse.edit_when_loaded = false;
+                    self.asse.detail_control = None;
                     self.asse.detail = Some(Err(e));
                 }
             }
@@ -1283,80 +1317,77 @@ trait AssetOpen {
 
 impl AssetOpen for El {
     fn asset_open(self, id: String, project: Option<String>, product: bool) -> El {
-        let open = {
-            let (id, project) = (id.clone(), project.clone());
-            move |s: &mut State, tx: &mut Tx| match &project {
-                Some(slug) => s.show_project(slug, tx),
-                None => s.open_asset_detail(id.clone(), tx),
-            }
-        };
-        let button = self.on_press_tx(open.clone());
-        let valid = id.clone();
-        super::context::with_checked_menu(
-            button,
-            move |s| {
-                let overview = s.asse.overview.as_ref().and_then(|r| r.as_ref().ok());
-                overview.is_some_and(|o| {
-                    o.products.iter().any(|a| a.id == valid)
-                        || o.contacts.iter().any(|a| a.id == valid)
-                }) || s
-                    .asse
-                    .list
-                    .as_ref()
-                    .and_then(|(_, r)| r.as_ref().ok())
-                    .is_some_and(|l| l.iter().any(|a| a.id == valid))
-                    || s.asse.levers.iter().any(|a| a.id == valid)
-            },
-            move |_| {
-                let mut items = vec![
-                    super::context::Item::new(messages::capture_open(), open.clone())
-                        .shortcut("list.open"),
-                ];
-                let edit = id.clone();
-                items.push(super::context::Item::new(
-                    messages::desktop_asse_edit(),
-                    move |s, tx| {
-                        s.open_asset_detail(edit.clone(), tx);
-                        if let Some(asset) = s
-                            .asse
-                            .detail
-                            .as_ref()
-                            .and_then(|r| r.as_ref().ok())
-                            .cloned()
-                        {
-                            if asset.archived_at.is_none() {
-                                s.fill_asset_edit(&asset);
-                            }
-                        } else {
-                            s.asse.edit_when_loaded = true;
-                        }
-                        tx.focus("asse-edit-title", true);
-                    },
-                ));
-                if product {
-                    let id = id.clone();
-                    items.push(super::context::Item::new(
-                        messages::desktop_asse_record_figure(),
-                        move |s, tx| {
-                            s.open_asset_detail(id.clone(), tx);
-                            s.new_asset_metric(tx);
-                        },
-                    ));
-                }
-                let link = asse::ref_for(&id);
-                items.push(super::context::Item::new(
-                    messages::desktop_asse_connect_to(),
-                    move |s, tx| s.open_connect_dialog(link.clone(), String::new(), true, tx),
-                ));
-                let win = asse::ref_for(&id);
-                items.push(super::context::Item::new(
-                    messages::desktop_asse_record_win_short(),
-                    move |s, tx| s.open_win_capture(None, Some(win.clone()), tx),
-                ));
-                items
-            },
-        )
+        let actions = asset_actions(&id, project, product);
+        actions.menu(self.on_press_tx(actions.handler(messages::capture_open())))
     }
+}
+
+#[derive(Clone, Copy)]
+enum AssetControl {
+    Edit,
+    Metric,
+}
+
+pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) -> super::context::Actions {
+    let id = id.to_owned();
+    let open = {
+        let (id, project) = (id.clone(), project.clone());
+        move |s: &mut State, tx: &mut Tx| match &project {
+            Some(slug) => s.show_project(slug, tx),
+            None => s.open_asset_detail(id.clone(), tx),
+        }
+    };
+    super::context::Actions::new(move |s| {
+        let valid = &id;
+        let detail = s
+            .asse
+            .detail
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .filter(|d| d.id == id);
+        let overview = s.asse.overview.as_ref().and_then(|r| r.as_ref().ok());
+        let exists = detail.is_some()
+            || overview.is_some_and(|o| {
+                o.products.iter().any(|a| &a.id == valid) || o.contacts.iter().any(|a| &a.id == valid)
+            })
+            || s.asse
+                .list
+                .as_ref()
+                .and_then(|(_, r)| r.as_ref().ok())
+                .is_some_and(|l| l.iter().any(|a| &a.id == valid))
+            || s.asse.levers.iter().any(|a| &a.id == valid);
+        if !exists {
+            return vec![];
+        }
+        let mut items =
+            vec![super::context::Item::new(messages::capture_open(), open.clone()).shortcut("list.open")];
+        if detail.is_some_and(|d| d.archived_at.is_some()) {
+            return items;
+        }
+        let edit = id.clone();
+        items.push(super::context::Item::new(
+            messages::desktop_asse_edit(),
+            move |s, tx| s.show_asset_control(&edit, AssetControl::Edit, tx),
+        ));
+        if product {
+            let id = id.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_record_figure(),
+                move |s, tx| s.show_asset_control(&id, AssetControl::Metric, tx),
+            ));
+        }
+        let link = asse::ref_for(&id);
+        items.push(super::context::Item::new(
+            messages::desktop_asse_connect_to(),
+            move |s, tx| s.open_connect_dialog(link.clone(), String::new(), true, tx),
+        ));
+        let win = asse::ref_for(&id);
+        items.push(super::context::Item::new(
+            messages::desktop_asse_record_win_short(),
+            move |s, tx| s.open_win_capture(None, Some(win.clone()), tx),
+        ));
+        items
+    })
 }
 
 pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {
@@ -2917,6 +2948,28 @@ pub(super) fn trim_json_opt(s: &str) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::api::Api;
+
+    #[test]
+    fn asset_controls_wait_for_the_selected_live_detail() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+        for control in [AssetControl::Metric, AssetControl::Edit] {
+            state.asse.detail_id = Some("asset".into());
+            state.show_asset_control("asset", control, &mut tx);
+            assert!(state.asse.metric_form.is_none() && state.asse.editing.is_none());
+            state.asse.detail = Some(Ok(Box::new(AssetDetail {
+                id: "asset".into(),
+                kind: "produkt".into(),
+                ..Default::default()
+            })));
+            assert!(state.apply_asset_control(&mut tx));
+            match control {
+                AssetControl::Metric => assert!(state.asse.metric_form.is_some()),
+                AssetControl::Edit => assert!(state.asse.editing.is_some()),
+            }
+            state.close_asset_detail(&mut tx);
+        }
+    }
 
     #[test]
     fn parses_asse_deep_links() {

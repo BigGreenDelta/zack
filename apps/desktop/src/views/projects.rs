@@ -763,7 +763,7 @@ fn project_row(state: &State, data: &Snapshot, project: &Project, nested: bool) 
             messages::web_projects_move(),
             None,
             move |s, tx| super::project_placement::open(s, &move_slug, tx),
-        ));
+        ).disabled(state.pending.is_some()));
         if project.parent_id.is_none() {
             let parent = (slug.clone(), project.name.clone());
             let tier = project_tier(project);

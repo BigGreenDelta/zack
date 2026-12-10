@@ -132,11 +132,7 @@ pub fn win_card(
             .gap(6.0)
             .center_y()
             .py(4.0)
-            .on_press_tx(move |s: &mut State, _| {
-                if !s.asse.expanded_evidence.remove(&wid) {
-                    s.asse.expanded_evidence.insert(wid.clone());
-                }
-            })
+            .on_press_tx(win_actions(&wid,hero).handler(messages::desktop_asse_transcript_evidence()))
             .child(icon(&icons::CHEVRON, 12.0, text_2()))
             .child(label(messages::desktop_asse_transcript_evidence(), META, text_2()));
         card = card.child(toggle);
@@ -145,73 +141,75 @@ pub fn win_card(
         }
     }
 
-    let win = win.clone();
-    let id = win.id.clone();
-    super::context::with_checked_menu(
-        card.focusable(true),
-        move |s| {
-            s.asse
-                .wins
-                .as_ref()
-                .and_then(|(_, r)| r.as_ref().ok())
-                .into_iter()
-                .flatten()
-                .chain(
-                    s.asse
-                        .overview
-                        .as_ref()
-                        .and_then(|r| r.as_ref().ok())
-                        .into_iter()
-                        .flat_map(|o| o.latest_wins.iter().chain(&o.pinned_wins)),
-                )
-                .chain(
-                    s.asse
-                        .detail
-                        .as_ref()
-                        .and_then(|r| r.as_ref().ok())
-                        .into_iter()
-                        .flat_map(|d| &d.wins),
-                )
-                .any(|w| w.id == id && w.pinned == win.pinned)
-        },
-        move |state| {
-            let edit = win.clone();
-            let mut items = vec![super::context::Item::new(
-                messages::desktop_asse_edit(),
-                move |s, tx| s.open_win_capture(Some(edit.clone()), None, tx),
-            )];
-            if state.pending.is_none() {
-                let id = win.id.clone();
-                let pinned = win.pinned;
-                items.push(super::context::Item::new(
-                    if pinned {
-                        messages::desktop_asse_unpin_win()
-                    } else {
-                        messages::desktop_asse_pin_win()
-                    },
-                    move |s, tx| {
-                        s.submit_asse(
-                            AsseEdit::UpdateWin(json!({"id":id,"pinned":!pinned})),
-                            Action::WinUpdated(None),
-                            tx,
-                        );
-                    },
-                ));
-            }
-            if !hero && win.evidence.as_ref().is_some_and(|ev| !ev.is_empty()) {
-                let id = win.id.clone();
-                items.push(super::context::Item::new(
-                    messages::desktop_asse_transcript_evidence(),
-                    move |s, _| {
-                        if !s.asse.expanded_evidence.remove(&id) {
-                            s.asse.expanded_evidence.insert(id.clone());
-                        }
-                    },
-                ));
-            }
-            items
-        },
-    )
+    win_actions(&win.id, hero).menu(card.focusable(true))
+}
+
+fn win_actions(id: &str, hero: bool) -> super::context::Actions {
+    let id = id.to_owned();
+    super::context::Actions::new(move |s| {
+        let Some(win) = s
+            .asse
+            .wins
+            .as_ref()
+            .and_then(|(_, r)| r.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .chain(
+                s.asse
+                    .overview
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .into_iter()
+                    .flat_map(|o| o.latest_wins.iter().chain(&o.pinned_wins)),
+            )
+            .chain(
+                s.asse
+                    .detail
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .into_iter()
+                    .flat_map(|d| &d.wins),
+            )
+            .find(|w| w.id == id)
+        else {
+            return vec![];
+        };
+        let edit = win.clone();
+        let mut items = vec![super::context::Item::new(
+            messages::desktop_asse_edit(),
+            move |s, tx| s.open_win_capture(Some(edit.clone()), None, tx),
+        )];
+        if s.pending.is_none() {
+            let id = win.id.clone();
+            let pinned = win.pinned;
+            items.push(super::context::Item::new(
+                if pinned {
+                    messages::desktop_asse_unpin_win()
+                } else {
+                    messages::desktop_asse_pin_win()
+                },
+                move |s, tx| {
+                    s.submit_asse(
+                        AsseEdit::UpdateWin(json!({"id":id,"pinned":!pinned})),
+                        Action::WinUpdated(None),
+                        tx,
+                    );
+                },
+            ));
+        }
+        if !hero && win.evidence.as_ref().is_some_and(|ev| !ev.is_empty()) {
+            let id = win.id.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_transcript_evidence(),
+                move |s, _| {
+                    if !s.asse.expanded_evidence.remove(&id) {
+                        s.asse.expanded_evidence.insert(id.clone());
+                    }
+                },
+            ));
+        }
+        items
+    })
 }
 
 pub fn wall_view(state: &State, wide: bool) -> El {
@@ -297,38 +295,12 @@ pub fn wall_view(state: &State, wide: bool) -> El {
     let mut cards: Vec<El> = Vec::with_capacity(wins.len());
     for win in wins {
         let belongs = node_title(map, win.of.as_deref());
-        let wid = win.id.clone();
-        let pinned = win.pinned;
-        let edit_win = win.clone();
+        let commands = win_actions(&win.id, false);
+        let pin = if win.pinned { messages::desktop_asse_unpin_win() } else { messages::desktop_asse_pin_win() };
         let focused = state.asse.win_focus.as_deref() == Some(win.id.as_str());
-        let actions = row()
-            .gap(4.0)
-            .center_y()
-            .child(
-                round(
-                    &format!("asse-win-pin-{}", win.id),
-                    if pinned {
-                        messages::desktop_asse_unpin_win()
-                    } else {
-                        messages::desktop_asse_pin_win()
-                    },
-                    &icons::PIN,
-                    move |s, tx| {
-                        s.submit_asse(
-                            AsseEdit::UpdateWin(json!({ "id": wid.clone(), "pinned": !pinned })),
-                            Action::WinUpdated(None),
-                            tx,
-                        );
-                    },
-                )
-                .disabled(state.pending.is_some()),
-            )
-            .child(ghost(
-                &format!("asse-win-edit-{}", win.id),
-                messages::desktop_asse_edit(),
-                None,
-                move |s, tx| s.open_win_capture(Some(edit_win.clone()), None, tx),
-            ));
+        let actions = row().gap(4.0).center_y()
+            .child(round(&format!("asse-win-pin-{}", win.id), pin, &icons::PIN, commands.handler(pin)).disabled(!commands.available(state,pin)))
+            .child(commands.button(state, &format!("asse-win-edit-{}", win.id), messages::desktop_asse_edit(), None));
         let mut card = win_card(state, win, false, belongs.as_deref(), Some(actions));
         if focused {
             card = card.border(1.5, strom());

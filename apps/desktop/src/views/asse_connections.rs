@@ -85,6 +85,18 @@ pub fn connection_list(
             body = body.child(label(&edge.note, META, text_3()).w_full().wrap());
         }
 
+        let detail = only.is_some();
+        let commands = super::context::Actions::new(move |s| {
+            let exists = if detail {
+                s.asse.detail.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|d| d.links.iter().any(|e| e.id == edge_id))
+            } else {
+                s.asse.map.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|m| m.edges.iter().any(|e| e.id == edge_id))
+            };
+            if !exists || s.pending.is_some() { return vec![] }
+            let id = edge_id.clone();
+            vec![super::context::Item::new(messages::desktop_asse_remove_connection(), move |s,tx|
+                s.submit_asse(AsseEdit::RemoveLink(id.clone()),Action::LinkRemoved,tx)).danger()]
+        });
         let card = tile(
                 row()
                     .key(format!("asse-conn-{}", edge.id))
@@ -102,26 +114,11 @@ pub fn connection_list(
                     &format!("asse-conn-remove-{}", edge.id),
                     messages::desktop_asse_remove_connection(),
                     &icons::TRASH,
-                    move |s, tx| {
-                        s.submit_asse(
-                            AsseEdit::RemoveLink(edge_id.clone()),
-                            Action::LinkRemoved,
-                            tx,
-                        );
-                    },
+                    commands.handler(messages::desktop_asse_remove_connection()),
                 )
-                .disabled(state.pending.is_some()),
+                .disabled(!commands.available(state, messages::desktop_asse_remove_connection())),
             );
-        let id=edge.id.clone();
-        let checked=id.clone();
-        list=list.child(super::context::with_checked_menu(card.focusable(true),move |s| {
-            s.pending.is_none() && (s.asse.map.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|m|m.edges.iter().any(|e|e.id==checked))
-                || s.asse.detail.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|d|d.links.iter().any(|e|e.id==checked)))
-        },move |_| {
-            let id=id.clone();
-            vec![super::context::Item::new(messages::desktop_asse_remove_connection(),move |s,tx|
-                s.submit_asse(AsseEdit::RemoveLink(id.clone()),Action::LinkRemoved,tx)).danger()]
-        }));
+        list = list.child(commands.menu(card.focusable(true)));
 
     }
     list

@@ -141,7 +141,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .unwrap_or_else(|| messages::desktop_idea_detail_no_owner().into());
     let idea_num = idea.num;
     let my_vote = idea.votes.my_vote;
-    let idea_title_for_arch = idea.title.clone();
+    let commands = super::ideas::idea_actions(idea_num, false);
     let copied = state.ideas.copied_until.is_some();
 
     let mut meta = row()
@@ -209,7 +209,8 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .border(1.0, if is_voted { strom().alpha(0.6) } else { line() })
         .child(icon(&icons::ARROW_UP, 13.0, if is_voted { text_1() } else { text_2() }))
         .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }))
-        .on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(idea_num, my_vote, tx));
+        .disabled(!commands.available(state, super::ideas::vote_title(my_vote)))
+        .on_press_tx(commands.handler(super::ideas::vote_title(my_vote)));
     let mut right_meta = row()
         .gap(6.0)
         .center_y()
@@ -225,21 +226,14 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
             );
         }))
         .child(detail_vote_btn)
-        .child(ghost(
-            "idea-copy-link",
+        .child(commands.named_button(state,
+            "idea-copy-link", messages::desktop_idea_detail_copy_link(),
             if copied { messages::desktop_idea_detail_copied() } else { messages::desktop_idea_detail_copy_link() },
             Some(&icons::COPY),
-            move |s, tx| s.copy_idea_link(idea_num, tx),
         ));
     if idea.archived_at.is_none() {
-        right_meta = right_meta.child(ghost(
-            "idea-archive-btn",
-            messages::desktop_idea_detail_archive(),
-            Some(&icons::TRASH),
-            move |s, _| {
-                s.ideas.archive_confirm =
-                    Some((crate::DraftId::default(), idea_num, idea_title_for_arch.clone()));
-            },
+        right_meta = right_meta.child(commands.button(state,
+            "idea-archive-btn", messages::desktop_idea_detail_archive(), Some(&icons::TRASH),
         ));
     }
     meta = meta.child(el().grow(1.0)).child(right_meta);
@@ -1110,7 +1104,6 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
 
     for exp in &idea.experiments {
         let exp_id = exp.id.clone();
-        let exp_clone = exp.clone();
         let status_chip = if exp.state == "laeuft" {
             super::lists::capsule(
                 if exp.is_overdue { messages::desktop_idea_detail_overdue() } else { messages::desktop_idea_detail_running() },
@@ -1127,40 +1120,16 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             super::lists::capsule(messages::labels_status_draft(), text_3())
         };
 
+        let commands = super::ideas::experiment_actions(&exp_id, idea.num);
         let mut actions = row().gap(6.0).center_y();
-        if exp.state == "entwurf" {
-            let id_start = exp_id.clone();
-            let title_start = exp.title.clone();
-            let slug_start = exp.playbook_slug.clone();
-            let proto_warn = idea.prototype_warning;
-            actions = actions.child(ghost(&format!("idea-exp-start-{exp_id}"), messages::desktop_idea_detail_start(), None, move |s, tx| {
-                s.start_draft_experiment(
-                    id_start.clone(),
-                    title_start.clone(),
-                    slug_start.as_deref(),
-                    Some(proto_warn),
-                    tx,
-                );
-            }).h(28.0));
-        }
-        if exp.state != "beendet" {
-            let e_edit = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-edit-{exp_id}"), messages::desktop_idea_detail_edit(), None, move |s, tx| {
-                s.open_edit_experiment(&e_edit, tx);
-            }).h(28.0));
-        }
-        if exp.state == "laeuft" {
-            let e_conc = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-conclude-{exp_id}"), messages::desktop_idea_detail_review(), None, move |s, tx| {
-                s.open_conclude_experiment(
-                    e_conc.id.clone(),
-                    e_conc.title.clone(),
-                    e_conc.hypothesis.clone(),
-                    e_conc.threshold.clone(),
-                    e_conc.initial_threshold.clone(),
-                    tx,
-                );
-            }).h(28.0));
+        for (key, action, caption) in [
+            ("start", messages::desktop_ideas_start(), messages::desktop_idea_detail_start()),
+            ("edit", messages::desktop_idea_detail_edit(), messages::desktop_idea_detail_edit()),
+            ("conclude", messages::desktop_ideas_review_experiment(), messages::desktop_idea_detail_review()),
+        ] {
+            if commands.available(state, action) {
+                actions = actions.child(commands.named_button(state, &format!("idea-exp-{key}-{exp_id}"), action, caption, None).h(28.0));
+            }
         }
 
         let mut box_el = col()
@@ -1269,7 +1238,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             }
             box_el = box_el.child(tcol);
         }
-        card = card.child(box_el);
+        card = card.child(commands.menu(box_el.focusable(true)));
     }
     card
 }

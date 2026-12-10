@@ -248,16 +248,8 @@ fn detail_content(state: &State, asset: &AssetDetail, close_btn: El) -> El {
     }
     bar = bar.child(el().grow(1.0));
     if state.asse.editing.is_none() && asset.archived_at.is_none() {
-        let edit_asset = asset.clone();
-        bar = bar.child(ghost(
-            "asse-detail-edit",
-            messages::desktop_asse_edit(),
-            None,
-            move |s, tx| {
-                s.fill_asset_edit(&edit_asset);
-                tx.focus("asse-edit-title", true);
-            },
-        ));
+        bar = bar.child(asset_actions(&asset.id, None, asset.kind == "produkt").button(state,
+            "asse-detail-edit", messages::desktop_asse_edit(), None));
     }
     bar = bar.child(close_btn);
 
@@ -440,13 +432,12 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     }
 
     // Connections
-    let conn_from = own_ref.clone();
+    let actions = asset_actions(&asset.id, None, asset.kind == "produkt");
     let conn_btn = (!archived).then(|| {
-        ghost(
+        actions.button(state,
             "asse-detail-connect",
             messages::desktop_asse_connect_to(),
             Some(&icons::LINK),
-            move |s, tx| s.open_connect_dialog(conn_from.clone(), String::new(), true, tx),
         )
     });
     let mut conn_sec = col()
@@ -472,13 +463,11 @@ fn read_body(state: &State, asset: &AssetDetail) -> El {
     sections = sections.child(conn_sec);
 
     // Wins
-    let win_of = own_ref.clone();
     let win_btn = (!archived).then(|| {
-        ghost(
+        actions.button(state,
             "asse-detail-add-win",
             messages::desktop_asse_record_win_short(),
             Some(&icons::PLUS),
-            move |s, tx| s.open_win_capture(None, Some(win_of.clone()), tx),
         )
     });
     let mut wins_sec = col().w_full().gap(10.0).child(heading(messages::desktop_asse_wins(), win_btn));
@@ -577,11 +566,10 @@ fn metrics_section(state: &State, asset: &AssetDetail) -> El {
         groups.entry(m.label.as_str()).or_default().push(m);
     }
     let add_btn = (asset.archived_at.is_none() && state.asse.metric_form.is_none()).then(|| {
-        ghost(
+        asset_actions(&asset.id, None, true).button(state,
             "asse-metric-open",
             messages::desktop_asse_record_figure(),
             Some(&icons::PLUS),
-            State::new_asset_metric,
         )
     });
 

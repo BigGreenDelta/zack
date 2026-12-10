@@ -252,7 +252,7 @@ pub(crate) fn apply_move(
             .iter()
             .filter(|p| {
                 p.id != source.id
-                    && p.archived_at.is_none()
+                    && p.archived_at.is_none() && p.dormant_at.is_none()
                     && p.tier == tier
                     && p.parent_id == parent
             })
