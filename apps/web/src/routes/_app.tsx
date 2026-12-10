@@ -15,13 +15,16 @@ import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
 
-type AppSearch = { t?: number };
+type AppSearch = { t?: number; settings?: true };
 
 /** Every signed-in page: auth guard, shell data, the `?t=12` task panel. */
 export const Route = createFileRoute("/_app")({
   validateSearch: (search: Record<string, unknown>): AppSearch => {
     const t = Number(String(search.t ?? "").replace(/^Z-/i, ""));
-    return Number.isInteger(t) && t > 0 ? { t } : {};
+    return {
+      t: Number.isInteger(t) && t > 0 ? t : undefined,
+      settings: search.settings === true ? true : undefined,
+    };
   },
   // Signed-in pages are never served from the HTTP cache (Back after
   // signing out would show them again).
