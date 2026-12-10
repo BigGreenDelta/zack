@@ -20,7 +20,7 @@ import { useMe, useProjects } from "../shell/data";
 import { toast } from "../ui/Toast";
 import type { TaskActions } from "./actions";
 import { type ChainStep, useTaskActions } from "./actions";
-import { BatchRefusal } from "./batch";
+import { BatchRefusal, currentJob } from "./batch";
 import { agentRefusal, isoDate, type Side, type TaskCard } from "./model";
 
 /**
@@ -170,8 +170,14 @@ const TASK = Symbol("task");
 const LANDS = Symbol("lands");
 type Data = Record<string | symbol, unknown>;
 
+type CurrentRow = (num: number) => DragTask | undefined;
 const MEMBERS = Symbol("members");
-export const taskDragData = (task: DragTask, members?: DragTask[]): Data => ({
+export const taskDragData = (
+  task: DragTask,
+  members?: DragTask[],
+  current?: CurrentRow,
+): Data => ({
+  current,
   [TASK]: task,
   [MEMBERS]: members,
 });
@@ -271,90 +277,92 @@ export const liftable = (num: number) => !saving.has(num);
 function land(
   task: DragTask,
   verdict: Verdict,
-  {
-    run,
-    t,
-    batch,
-    target,
-  }: Pick<TargetState, "run" | "t" | "batch" | "target">,
-  group?: { task: DragTask; verdict: Verdict }[],
+  { run, t, batch, target, who, accepts }: TargetState,
+  group?: DragTask[],
+  current: CurrentRow = (num) => group?.find((task) => task.num === num),
 ) {
-  if (group && group.length > 1 && batch) {
-    if (group.some((member) => !liftable(member.task.num))) return;
+  let started: unknown;
+  let playCue: (result: unknown) => boolean;
+  if (group && group.length > 1 && batch && target) {
+    if (group.some((member) => !liftable(member.num))) return;
+    const resolve = (num: number) => {
+      const row = current(num);
+      return row && row.status !== "trash" && accepts?.(row) !== false
+        ? row
+        : undefined;
+    };
     const newestFirst =
       target?.kind === "side"
         ? target.newestFirst
         : target?.kind === "status" && target.status === "done";
     const ordered = newestFirst ? group.toReversed() : group;
-    const jobs = ordered.map(({ task, verdict }) => ({
-      num: task.num,
-      task,
-      step: (): ChainStep | null => {
-        const id = task.num;
-        if (!verdict) return null;
-        if ("refused" in verdict)
-          throw new BatchRefusal(reasonText(t, verdict.refused));
-        const { op } = verdict;
-        switch (op.op) {
-          case "release":
-            return { name: "task.release", input: { id } };
-          case "assign":
-            return {
-              name: "task.assign",
-              input: { id, assignee: op.assignee },
-            };
-          case "plan":
-            return { name: "todo.plan", input: { id, on: op.on } };
-          case "project":
-            return { name: "task.update", input: { id, project: op.slug } };
-          case "side":
-            return { name: "task.update", input: { id, side: op.side } };
-          case "backlog":
-            return { name: "task.status", input: { id, status: "backlog" } };
-          case "status":
-            return { name: "task.status", input: { id, status: op.status } };
-          case "complete":
-            return task.status === "review"
-              ? { name: "task.approve", input: { id } }
-              : { name: "task.status", input: { id, status: "done" } };
-        }
-      },
-    }));
-    const write = () => batch(jobs);
-    const placement = group.find(
-      (member) =>
-        member.verdict &&
-        "op" in member.verdict &&
-        member.verdict.op.op === "side",
+    const jobs = ordered.map(({ num }) =>
+      currentJob(
+        num,
+        resolve,
+        t("desktopApi.taskChanged"),
+        (task): ChainStep | null => {
+          const verdict = dropVerdict(task, target, who);
+          const id = task.num;
+          if (!verdict) return null;
+          if ("refused" in verdict)
+            throw new BatchRefusal(reasonText(t, verdict.refused));
+          const { op } = verdict;
+          switch (op.op) {
+            case "release":
+              return { name: "task.release", input: { id } };
+            case "assign":
+              return {
+                name: "task.assign",
+                input: { id, assignee: op.assignee },
+              };
+            case "plan":
+              return { name: "todo.plan", input: { id, on: op.on } };
+            case "project":
+              return { name: "task.update", input: { id, project: op.slug } };
+            case "side":
+              return { name: "task.update", input: { id, side: op.side } };
+            case "backlog":
+              return { name: "task.status", input: { id, status: "backlog" } };
+            case "status":
+              return { name: "task.status", input: { id, status: op.status } };
+            case "complete":
+              return task.status === "review"
+                ? { name: "task.approve", input: { id } }
+                : { name: "task.status", input: { id, status: "done" } };
+          }
+        },
+      ),
     );
-    for (const member of group) saving.add(member.task.num);
-    const started =
-      placement?.verdict && "op" in placement.verdict
-        ? run(placement.task, placement.verdict.op, write)
-        : write();
-    void Promise.resolve(started)
-      .catch(() => undefined)
-      .finally(() => {
-        for (const member of group) saving.delete(member.task.num);
-      });
-    return;
+    const write = () => batch(jobs);
+    const side = target.kind === "side" ? target.side : null;
+    const placement =
+      side &&
+      group
+        .map((t) => resolve(t.num))
+        .find((t) => t && (t.side ?? "produkt") !== side);
+    for (const member of group) saving.add(member.num);
+    started =
+      placement && side ? run(placement, { op: "side", side }, write) : write();
+    playCue = (result) => !!side && Array.isArray(result) && result.length > 0;
+  } else {
+    if (!verdict) return;
+    if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
+    saving.add(task.num);
+    const { op } = verdict;
+    started = run(task, op);
+    playCue = (result) =>
+      op.op !== "complete" &&
+      (op.op === "side" ? started !== undefined : result !== undefined);
   }
-  if (!verdict) return;
-  if ("refused" in verdict) return void toast(reasonText(t, verdict.refused));
-  saving.add(task.num);
-  const { op } = verdict;
-  const started = run(task, op);
   void Promise.resolve(started)
     .then((result) => {
-      // Quiet actions resolve undefined when the write failed; a side move
-      // resolves void when it saved, and returns nothing when it did not start.
-      const saved =
-        op.op === "side" ? started !== undefined : result !== undefined;
-      const completes = op.op === "complete";
-      if (saved && !completes) playSound("drop");
+      if (playCue(result)) playSound("drop");
     })
     .catch(() => undefined)
-    .finally(() => saving.delete(task.num));
+    .finally(() => {
+      for (const member of group ?? [task]) saving.delete(member.num);
+    });
 }
 
 function useWho() {
@@ -590,7 +598,13 @@ export function bindTaskDrag(
     hideSource = false,
     touch = true,
     members,
-  }: { hideSource?: boolean; touch?: boolean; members?: DragTask[] } = {},
+    current,
+  }: {
+    current?: CurrentRow;
+    hideSource?: boolean;
+    touch?: boolean;
+    members?: DragTask[];
+  } = {},
 ) {
   watchDrags();
   const release = retainMainScroll();
@@ -601,7 +615,7 @@ export function bindTaskDrag(
       (!members || members.every((member) => liftable(member.num))) &&
       liftable(task.num) &&
       grabbable(element, input.clientX, input.clientY),
-    getInitialData: () => taskDragData(task, members),
+    getInitialData: () => taskDragData(task, members, current),
     onGenerateDragPreview: ({ nativeSetDragImage, location }) => {
       disableNativeDragPreview({ nativeSetDragImage });
       liftCopy(
@@ -643,16 +657,16 @@ export function useDropByKey() {
     target: TaskDrop,
     run: RunDrop = runDefault,
     members?: DragTask[],
+    current?: CurrentRow,
+    accepts?: TargetState["accepts"],
   ) => {
     if (liftable(task.num))
       land(
         task,
         dropVerdict(task, target, who),
-        { run, t, batch, target },
-        members?.map((member) => ({
-          task: member,
-          verdict: dropVerdict(member, target, who),
-        })),
+        { run, t, batch, target, who, accepts },
+        members,
+        current,
       );
   };
 }
@@ -776,10 +790,8 @@ export function taskTarget(
           task,
           verdictFor(task),
           read(),
-          membersOf(source.data)?.map((member) => ({
-            task: member,
-            verdict: verdictFor(member),
-          })),
+          membersOf(source.data),
+          source.data.current as CurrentRow | undefined,
         );
     },
   } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;

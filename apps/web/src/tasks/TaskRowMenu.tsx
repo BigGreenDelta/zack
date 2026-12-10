@@ -21,7 +21,7 @@ import {
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { useTaskActions } from "./actions";
-import { nextPlanDay, type TaskCard } from "./model";
+import { nextPlanDay, offersStatus, type TaskCard } from "./model";
 import { requestBlocker } from "./TaskPanel";
 import { useListSelection } from "./useTaskSelection";
 
@@ -114,6 +114,9 @@ export function TaskRowMenu({
                     ) : (
                       <IconPlay size={14} />
                     ),
+                  disabled:
+                    task.status !== "doing" &&
+                    !offersStatus(task.status, "doing"),
                   shortcut: "task.start" as const,
                   onSelect: () => actions.toggleStart(task),
                 },

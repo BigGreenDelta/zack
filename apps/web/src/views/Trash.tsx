@@ -9,7 +9,7 @@ import { useTaskActions } from "../tasks/actions";
 import { type TaskCard, type TaskFilter, timeAgo } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import {
-  renderTaskList,
+  SelectionContext,
   useListSelection,
   useTaskSelection,
 } from "../tasks/useTaskSelection";
@@ -54,14 +54,18 @@ export function TrashList({ tasks: raw }: { tasks?: TaskCard[] }) {
         {t("webViews.trashEmpty")}
       </EmptyState>
     );
-  return renderTaskList(
-    multi,
+  const content = (
     <div className="-mx-3.5 flex flex-col gap-0.5">
       {tasks.map((task) => (
         <TrashRow key={task.num} task={task} />
       ))}
-    </div>,
-    true,
+    </div>
+  );
+  return (
+    <SelectionContext.Provider value={multi}>
+      {content}
+      {multi.bar}
+    </SelectionContext.Provider>
   );
 }
 

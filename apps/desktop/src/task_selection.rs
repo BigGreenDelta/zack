@@ -162,13 +162,19 @@ mod tests {
         let (hard, easy) = (task(48), task(51));
         let mut state = State::new();
         state.model.data = Some(data);
-        let big = Task { weight: Some("big".into()), status: Status::Todo, ..Task::default() };
-        let pick = crate::Pick::Selection(Box::new(crate::Pick::Assign(big.clone())), vec![big.clone(), big]);
+        state.model.screen = Screen::Alle;
+        let big_ids = [37, 59];
+        for t in state.model.data.as_mut().unwrap().tasks.iter_mut().filter(|t| big_ids.contains(&t.num)) {
+            t.weight = Some("big".into());
+            t.assignee = None;
+            t.assignee_id = None;
+        }
+        let pick = crate::Pick::Selection(Box::new(crate::Pick::Assign(easy.clone())), big_ids.to_vec());
         assert!(!crate::views::pick_options(&state, &pick).iter().any(|(_, v)| v.as_ref() == Some(&agent)));
         for targets in [[hard.clone(), easy.clone()], [easy.clone(), hard.clone()]] {
             let pick = crate::Pick::Selection(
                 Box::new(crate::Pick::Assign(targets[0].clone())),
-                targets.to_vec(),
+                targets.each_ref().map(|t| t.num).to_vec(),
             );
             assert!(
                 crate::views::pick_options(&state, &pick)
@@ -176,7 +182,7 @@ mod tests {
                     .any(|(_, v)| v.as_ref() == Some(&agent))
             );
             let edit = state.selection_edit(
-                &targets,
+                &targets.each_ref().map(|t| t.num),
                 Edit::Assign(targets[0].clone(), Some(agent.clone())),
             );
             let outcome = mock.edit(edit).unwrap();
@@ -405,25 +411,38 @@ impl State {
         true
     }
 
-    pub fn selected_targets(&self, num: u32) -> Vec<Task> {
+    pub fn selected_targets(&self, num: u32) -> Vec<u32> {
         if !self.lists.selection.ids.contains(&num) {
             return Vec::new();
         }
         self.selection_rows()
             .into_iter()
             .filter(|t| self.lists.selection.ids.contains(&t.num))
-            .cloned()
+            .map(|t| t.num)
             .collect()
     }
 
-    pub fn selection_edit(&self, tasks: &[Task], edit: Edit) -> Edit {
+    pub(crate) fn selection_jobs(&self, ids: impl IntoIterator<Item=u32>, mut operation: impl FnMut(&Task) -> Result<Option<Edit>, String>) -> Vec<crate::api::TaskJob> {
+        let rows = self.selection_rows();
+        ids.into_iter().map(|num| (num, rows.iter().find(|t| t.num == num)
+            .ok_or_else(|| crate::i18n::messages::desktop_api_task_changed().to_owned())
+            .and_then(|task| operation(task)))).collect()
+    }
+
+    pub fn selection_edit(&self, tasks: &[u32], edit: Edit) -> Edit {
         if tasks.is_empty() {
             return edit;
         }
-        let jobs = tasks
-            .iter()
-            .map(|t| {
+        let jobs = self.selection_jobs(tasks.iter().copied(), |t| {
+                if let Edit::Status(_, next, _) = &edit && !t.offers_status(*next) {
+                    return Err(if t.status == Status::Draft { crate::i18n::messages::task_drag_approve_first() } else { crate::i18n::messages::desktop_api_task_changed() }.into());
+                }
                 let job = match &edit {
+                    Edit::Approve(_) | Edit::Reject(_) if t.status != Status::Draft =>
+                        return Err(crate::i18n::messages::desktop_api_task_changed().into()),
+                    Edit::Assign(..) | Edit::Update(..) if t.status == Status::Draft =>
+                        return Err(crate::i18n::messages::task_drag_approve_first().into()),
+                    Edit::Reject(_) => Edit::Reject(t.clone()),
                     Edit::Status(_, Status::Done, _) if t.status == Status::Review => {
                         Edit::Approve(t.clone())
                     }
@@ -433,13 +452,15 @@ impl State {
                     }
                     Edit::Assign(_, v) => Edit::Assign(t.clone(), v.clone()),
                     Edit::Plan(_, v) => Edit::Plan(t.clone(), v.clone()),
+                    Edit::Update(_, crate::api::Field::Side(_)) if !self.model.data.as_ref()
+                        .and_then(|d| d.project(t)).is_some_and(|p| p.tier.as_deref() == Some("produkt")) =>
+                        return Err(crate::i18n::messages::desktop_api_task_changed().into()),
                     Edit::Update(_, v) => Edit::Update(t.clone(), v.clone()),
                     Edit::Approve(_) => Edit::Approve(t.clone()),
                     _ => unreachable!(),
                 };
-                (t.num, Ok(Some(job)))
-            })
-            .collect();
+                Ok(Some(job))
+            });
         Edit::Selection(jobs)
     }
 }

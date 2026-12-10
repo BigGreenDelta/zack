@@ -452,7 +452,17 @@ fn selected_actions(num: u32) -> Actions {
         }
         let selected: Vec<_> = state.selection_rows().into_iter()
             .filter(|t| state.lists.selection.ids.contains(&t.num)).collect();
+        let drafts = selected.iter().all(|t| t.status == Status::Draft);
         let mut items = Vec::new();
+        if drafts {
+            for (id, approve, label) in [("task.assign", true, messages::web_tasks_approve()), ("task.done", false, messages::web_tasks_discard())] {
+                let task = task.clone();
+                items.push(Item::new(label, move |s,tx| {
+                    let edit = if approve { Edit::Approve(task.clone()) } else { Edit::Reject(task.clone()) };
+                    s.submit(s.selection_edit(&s.selected_targets(num), edit), Submitted::None, tx);
+                }).identified(id).shortcut(id));
+            }
+        }
         for (id, next, label) in [
             ("task.done", Status::Done, messages::labels_status_done()),
             ("task.start", Status::Doing, messages::web_tasks_start()),
@@ -469,10 +479,11 @@ fn selected_actions(num: u32) -> Actions {
             ),
         ] {
             let task = task.clone();
+            let enabled = selected.iter().any(|t| t.offers_status(next));
             let mut item = Item::new(label, move |s, tx| {
                 let edit = s.selection_edit(&s.selected_targets(num), Edit::Status(task.clone(), next, None));
                 s.submit(edit, Submitted::None, tx)
-            }).identified(id).shortcut(id);
+            }).identified(id).shortcut(id).disabled(!enabled);
             if next == Status::Trash && !selected.is_empty() && selected.iter().all(|t| t.status == Status::Backlog) {
                 item.alias = Some("task.drop");
             }
@@ -500,6 +511,7 @@ fn selected_actions(num: u32) -> Actions {
                 messages::capture_choose_side(),
             ),
         ] {
+            if drafts { continue; }
             if id == "task.plan" && !selected.iter().copied().any(crate::plan::plannable) {
                 continue;
             }
@@ -526,14 +538,10 @@ pub(crate) fn selection_shortcut(state: &mut State, event: &KeyEvent, tx: &mut T
     let actions = selected_actions(num);
     for item in (actions.build)(state) {
         let id = item.key();
-        let triggered = match id {
-            "side" => false,
-            "list.deleteSelection" => crate::keys::hit(state, event, tx, "list.deleteSelection"),
-            id => crate::keys::hit(state, event, tx, id),
-        }
+        let triggered = id != "side" && crate::keys::hit(state, event, tx, id)
             || item.alias.is_some_and(|alias| crate::keys::hit(state, event, tx, alias));
         if triggered {
-            (item.run)(state, tx);
+            if !item.disabled { (item.run)(state, tx); }
             return true;
         }
     }
@@ -566,7 +574,7 @@ pub(super) fn selection_bar(state: &State) -> Option<El> {
         messages::web_tasks_actions(),
         None,
         move |s, tx| {
-            let items = (selected_actions(num).build)(s);
+            let items = (selected_actions(num).build)(s).into_iter().filter(|item| !item.disabled).collect();
             let point = tx
                 .press_point()
                 .map(|p| p.window())
@@ -590,7 +598,7 @@ pub(super) fn selection_bar(state: &State) -> Option<El> {
 
 pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Item> {
     if state.lists.selection.ids.len() > 1 && state.lists.selection.ids.contains(&num) {
-        return (selected_actions(num).build)(state);
+        return (selected_actions(num).build)(state).into_iter().filter(|item| !item.disabled).collect();
     }
     let mut items = vec![Item::new(messages::desktop_task_detail_open_task(), move |s, tx| {
         s.open_task(num, tx)
@@ -634,6 +642,7 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                 if task.status == Status::Doing {
                     items.push(status(messages::desktop_task_detail_pause(), task, Status::Todo));
                 } else if task.status == Status::Backlog {
+                    items.push(status(messages::desktop_task_detail_start(), task, Status::Doing));
                     items.push(status(messages::desktop_task_detail_move_to_today(), task, Status::Todo));
                     if task.due_on.is_none() {
                         items.push(Item::new(messages::desktop_task_detail_extend_seven_days(), move |s, tx| {
@@ -643,7 +652,7 @@ pub(super) fn task_menu(state: &State, num: u32, task: Option<&Task>) -> Vec<Ite
                         }));
                     }
                 } else {
-                    items.push(status(messages::desktop_task_detail_start(), task, Status::Doing));
+                    if task.offers_status(Status::Doing) { items.push(status(messages::desktop_task_detail_start(), task, Status::Doing)); }
                     items.push(status(messages::desktop_task_detail_move_to_backlog(), task, Status::Backlog));
                 }
                 if crate::plan::plannable(task) {
@@ -845,4 +854,30 @@ fn removed_meeting_task_cannot_be_opened_from_a_stale_menu() {
     rt.frame(0.);
     assert!(rt.state.context.is_none() && rt.state.panel.is_none());
     assert_eq!(rt.state.error.as_deref(), Some(messages::desktop_task_detail_entry_gone()));
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    #[test]
+    fn drafts_cannot_start_but_their_startable_neighbor_can() {
+        use crate::api::Api;
+        let mut mock = crate::mock::Mock::new();
+        let mut state = State::new();
+        state.model.screen = Screen::Alle;
+        state.model.data = mock.snapshot().ok();
+        let rows = state.selection_rows();
+        let draft = (*rows.iter().find(|t| t.status == Status::Draft).unwrap()).clone();
+        let ready = (*rows.iter().find(|t| t.status == Status::Todo).unwrap()).clone();
+        state.lists.selection.ids.insert(draft.num);
+        let menu = |s: &State| (selected_actions(draft.num).build)(s).into_iter().filter(|item| !item.disabled).map(|item| item.key().to_owned()).collect::<Vec<_>>();
+        assert!(!menu(&state).iter().any(|key| key == "task.start"));
+        state.lists.selection.ids.insert(ready.num);
+        assert!(menu(&state).iter().any(|key| key == "task.start"));
+        let edit = state.selection_edit(&[draft.num,ready.num],Edit::Status(ready.clone(),Status::Doing,None));
+        let result=mock.edit(edit).unwrap();
+        assert_eq!(result.changed,[ready.num]);
+        assert!(result.notice.unwrap().contains(&draft.reference()));
+    }
+
 }

@@ -71,7 +71,7 @@ impl State {
     }
 
     /// "Datum eingeben …" in the plan picker: the panel's date field, for the planned day.
-    pub fn plan_custom(&mut self, task: Task, targets: Vec<Task>, tx: &mut Tx) {
+    pub fn plan_custom(&mut self, task: Task, targets: Vec<u32>, tx: &mut Tx) {
         if self.panel.as_ref().is_none_or(|panel| panel.task.num != task.num) {
             self.open_task(task.num, tx);
         }

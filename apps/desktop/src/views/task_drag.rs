@@ -145,10 +145,8 @@ fn liftable(state: &State, task: &Task) -> bool {
 }
 
 fn decision(state: &State, task: &Task, data: &Snapshot, target: &Target, today: &str) -> Verdict {
-    if !liftable(state, task)
-        || matches!(target, Target::Side(side) if super::projects::task_move_target(state, task) != Some(*side))
-    {
-        return Verdict::Inert;
+    if !liftable(state, task) || matches!(target, Target::Side(_) if super::projects::task_move_target(state, task).is_none()) {
+        return Verdict::Refuse(messages::desktop_api_task_changed().into());
     }
     verdict(data, task, target, today)
 }
@@ -312,18 +310,13 @@ pub(crate) fn land(state: &mut State, mut ids: Vec<u32>, target: &Target, focus:
     if state.pending.is_some() { return; }
     let today = today_date().to_string();
     if matches!(target, Target::Status(Status::Done)) { ids.reverse(); }
-    let visible = state.selection_order();
-    let mut jobs = Vec::new();
-    for &num in &ids {
-        let job = match lookup(state, Payload(num)) {
-            Some((data, task)) if liftable(state, task) && (ids.len() == 1 || visible.contains(&num)) =>
-                drop_edit(task, decision(state, task, data, target, &today), target, &today),
-            _ => Err(messages::desktop_api_task_changed().into()),
-        };
-        jobs.push((num, job));
-    }
-    let edit = if ids.len() > 1 { Edit::Selection(jobs) } else {
-        match jobs.pop().unwrap().1 {
+    let job = |task: &Task| {
+        let data = state.model.data.as_ref().unwrap();
+        drop_edit(task, decision(state, task, data, target, &today), target, &today)
+    };
+    let edit = if ids.len() > 1 { Edit::Selection(state.selection_jobs(ids, job)) } else {
+        let Some((_, task)) = lookup(state, Payload(lead)) else { return };
+        match job(task) {
             Ok(Some(edit)) => edit,
             Ok(None) => return,
             Err(reason) => return state.notice(reason, false),
@@ -333,13 +326,12 @@ pub(crate) fn land(state: &mut State, mut ids: Vec<u32>, target: &Target, focus:
         (Target::Side(side), _) => crate::Submitted::ProjectTaskSide(lead, side, focus),
         (Target::Project(slug), Edit::Update(task, _)) => {
             let Some(project) = state.model.data.as_ref().and_then(|d| d.projects.iter().find(|p| &p.slug == slug)) else { return };
-            crate::Submitted::TaskDrop(messages::desktop_app_task_drop_undo(messages::task_drag_moved_to_project(&project.name), task.reference()))
+            crate::Submitted::TaskDrop(messages::desktop_app_task_drop_undo(messages::task_drag_moved_to_project(&project.name), task.reference()), None)
         }
-        (Target::Status(Status::Done), Edit::Status(task, ..)) => crate::Submitted::TaskDrop(messages::desktop_app_task_drop_undo(messages::labels_status_done(), task.reference())),
-        (Target::Status(_), _) => crate::Submitted::BoardDrop,
+        (Target::Status(Status::Done), Edit::Status(task, ..)) => crate::Submitted::TaskDrop(messages::desktop_app_task_drop_undo(messages::labels_status_done(), task.reference()), Some(lead)),
+        (Target::Status(_), _) => crate::Submitted::BoardDrop(lead),
         _ => crate::Submitted::None,
     };
-    if matches!(target, Target::Status(_)) { state.lists.board_selected = Some(lead); }
     state.submit(edit, submitted, tx);
 }
 
@@ -443,6 +435,31 @@ mod tests {
             );
         }
         assert!(state.last_undo().is_none());
+    }
+
+    #[test]
+    fn moved_day_and_trashed_member_are_resolved_at_submission() {
+        let mut state = State::new();
+        state.model.screen = Screen::Alle;
+        let mut mock = crate::mock::Mock::new();
+        let original = task(&mock.data, 37).clone();
+        let day = Some(today_date().to_string());
+        let captured = Task { planned_on: day.clone(), ..original.clone() };
+        state.picker = Some(crate::Picker { pick: crate::Pick::Selection(Box::new(crate::Pick::Plan(captured)),vec![37]), selected: 0 });
+        mock.data.tasks.iter_mut().find(|t| t.num == 37).unwrap().planned_on = Some("2027-01-15".into());
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        state.pick(0, &mut Tx::default());
+        let mut mock = state.mock.take().unwrap();
+        assert_eq!(task(&mock.data, 37).planned_on, day);
+        let ids = vec![37,59];
+        mock.edit(Edit::Status(original, Status::Trash, None)).unwrap();
+        state.model.data = mock.snapshot().ok();
+        state.mock = Some(mock);
+        land(&mut state, ids, &Target::Status(Status::Doing), false, &mut Tx::default());
+        assert_eq!(state.lists.board_selected, Some(59));
+        assert!(state.activity.notice.as_ref().unwrap().0.contains("Z-37"));
+        assert!(!state.model.data.unwrap().tasks.iter().any(|t| t.num == 37 && t.status != Status::Trash));
     }
 
     #[test]

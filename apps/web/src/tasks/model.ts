@@ -147,6 +147,17 @@ export function timeAgo(
   return "";
 }
 
+export function offersStatus(
+  status: TaskCard["status"],
+  next: TaskCard["status"],
+) {
+  if (status === "draft" || status === "trash") return false;
+  if (status === "done") return next === "todo";
+  if (next === "doing") return status === "todo" || status === "backlog";
+  if (next === "todo") return status === "doing" || status === "backlog";
+  return true;
+}
+
 export function agentRefusal(
   t: Partial<Pick<TaskCard, "weight" | "assignee" | "status">>,
 ) {

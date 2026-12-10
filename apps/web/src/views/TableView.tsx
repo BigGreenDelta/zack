@@ -9,6 +9,7 @@ import { priorityKey, statusShortKey } from "../tasks/labels";
 import { dueLabel, type Status, type TaskCard, timeAgo } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
 import { useTasks } from "../tasks/queries";
+import { TaskRowMenu } from "../tasks/TaskRowMenu";
 import { bindTaskDrag } from "../tasks/task-drag";
 import { useTaskSelection } from "../tasks/useTaskSelection";
 import { Avatar } from "../ui/Avatar";
@@ -289,9 +290,8 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
             const isSelected = multi.ids.size
               ? multi.ids.has(task.num)
               : task.num === selectedNum;
-            return (
+            const openButton = (
               <button
-                key={task.num}
                 type="button"
                 onContextMenu={(event) => multi.contextMenu(event, task.num)}
                 aria-current={isSelected || undefined}
@@ -421,6 +421,20 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                 </span>
               </button>
             );
+            return (
+              <div key={task.num} className="flex items-center gap-1">
+                {openButton}
+                <TaskRowMenu
+                  task={task}
+                  onOpen={() => openTask(task.num)}
+                  groupItems={
+                    multi.ids.has(task.num) && multi.selected.length > 1
+                      ? multi.entries
+                      : undefined
+                  }
+                />
+              </div>
+            );
           })}
         </div>
       </div>
@@ -495,6 +509,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                     element && me.kind === "human"
                       ? bindTaskDrag(element, task, {
                           touch: false,
+                          current: multi?.current,
                           members: multi.ids.has(task.num)
                             ? multi.selected
                             : undefined,

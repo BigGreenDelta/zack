@@ -725,10 +725,21 @@ pub fn due_options() -> Vec<(String, Option<String>)> {
 
 pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)> {
     let (pick, targets) = match pick {
-        Pick::Selection(inner, tasks) => (inner.as_ref(), tasks.as_slice()),
-        single => (single, &[][..]),
+        Pick::Selection(inner, ids) => (inner.as_ref(), Some(ids)),
+        single => (single, None),
     };
     let data = state.model.data.as_ref();
+    let agent_refusal = match (pick, targets) {
+        (Pick::Assign(task), None) => task.agent_refusal(),
+        (Pick::Assign(_), Some(ids)) => {
+            let rows = state.selection_rows();
+            let members = rows.into_iter().filter(|t| ids.contains(&t.num));
+            if members.clone().all(|t| t.agent_refusal().is_some()) {
+                members.filter_map(|task| task.agent_refusal()).next()
+            } else { None }
+        }
+        _ => None,
+    };
     let people = |none: &str| {
         let mut list = vec![(none.to_string(), None)];
         if let Some(d) = data {
@@ -772,24 +783,24 @@ pub fn pick_options(state: &State, pick: &Pick) -> Vec<(String, Option<String>)>
             .filter(|(_, h)| h.as_deref() != data.map(|d| d.me.handle.as_str()))
             .collect(),
         Pick::Selection(..) => unreachable!(),
-        Pick::Assign(task) if task.agent_refusal().is_some() && targets.iter().all(|t| t.agent_refusal().is_some()) => {
-            let mut list = people(messages::desktop_palette_nobody());
+        Pick::Assign(_) if agent_refusal.is_some() => {
+            let mut list = people(messages::capture_nobody());
             for (caption, value) in &mut list {
                 if value.as_deref().and_then(|handle| data.and_then(|data| data.actor(None, Some(handle))))
                     .is_some_and(|actor| actor.agent()) {
-                    *caption = format!("{caption} · {}", task.agent_refusal().unwrap());
+                    *caption = format!("{caption} · {}", agent_refusal.unwrap());
                     *value = Some("__disabled".into());
                 }
             }
             list
         }
-        Pick::Assign(_) => people(messages::desktop_palette_nobody()),
+        Pick::Assign(_) => people(messages::capture_nobody()),
         Pick::FilterPerson => {
             let mut list = people(messages::nav_all());
             list.insert(1, (messages::desktop_palette_nobody().into(), Some("__none".into())));
             list
         }
-        Pick::Project(_) => projects(messages::desktop_palette_no_project()),
+        Pick::Project(_) => projects(messages::capture_no_project()),
         Pick::FilterProject => projects(messages::desktop_palette_all_projects()),
         Pick::FilterStatus => vec![
             (messages::desktop_palette_open_tasks().into(), None), (messages::desktop_palette_all_statuses().into(), Some("all".into())),

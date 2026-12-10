@@ -1,9 +1,9 @@
 import {
   createContext,
   type MouseEvent,
-  type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -16,8 +16,9 @@ import { Dialog } from "../ui/Dialog";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { type ChainStep, useTaskActions } from "./actions";
+import { BatchRefusal, currentJob } from "./batch";
 import type { Side, TaskCard } from "./model";
-import { agentRefusal } from "./model";
+import { agentRefusal, offersStatus } from "./model";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
 import { TaskRowMenu } from "./TaskRowMenu";
@@ -86,8 +87,17 @@ export function useTaskSelection(
   const [menuOpen, setMenuOpen] = useState(false);
   const [picker, setPicker] = useState<{
     field: Field;
-    tasks: TaskCard[];
+    ids: number[];
   } | null>(null);
+  const latest = useRef(rows);
+  const current = (num: number) =>
+    latest.current.find((task) => task.num === num);
+  useLayoutEffect(() => {
+    latest.current = rows;
+    return () => {
+      latest.current = [];
+    };
+  }, [rows]);
   const order = rows.map((task) => task.num);
   const ids = new Set(selection.ids);
   const selected = rows.filter((task) => ids.has(task.num));
@@ -141,26 +151,38 @@ export function useTaskSelection(
     enabled: keyboard && !menuOpen && !rowMenu && !!selected.length,
   });
   const apply = (
-    tasks: TaskCard[],
+    tasks: readonly number[],
     step: (task: TaskCard) => ChainStep | null,
   ) =>
     actions.batch(
-      tasks.map((task) => ({ num: task.num, task, step: () => step(task) })),
+      tasks.map((num) =>
+        currentJob(num, current, t("desktopApi.taskChanged"), step),
+      ),
     );
+  const selectedIds = selected.map((t) => t.num);
+  const pickerRows = rows.filter((t) => picker?.ids.includes(t.num));
   const status = (value: "done" | "trash" | "backlog" | "doing" | "todo") =>
-    apply(selected, (task) =>
-      value === "done" && task.status === "review"
+    apply(selectedIds, (task) => {
+      if (!offersStatus(task.status, value))
+        throw new BatchRefusal(
+          t(
+            task.status === "draft"
+              ? "taskDrag.approveFirst"
+              : "desktopApi.taskChanged",
+          ),
+        );
+      return value === "done" && task.status === "review"
         ? { name: "task.approve", input: { id: task.num } }
-        : { name: "task.status", input: { id: task.num, status: value } },
-    );
+        : { name: "task.status", input: { id: task.num, status: value } };
+    });
   const recovery =
     selected.length > 0 && selected.every((task) => task.status === "trash");
   const restore = (value: "backlog" | "todo") =>
-    apply(selected, (task) => ({
+    apply(selectedIds, (task) => ({
       name: "task.restore",
       input: { id: task.num, status: value },
     }));
-  const field = (field: Field) => setPicker({ field, tasks: selected });
+  const field = (field: Field) => setPicker({ field, ids: selectedIds });
   const product = (task: TaskCard) =>
     task.project && projects.bySlug.get(task.project)?.tier === "produkt";
   const item = (
@@ -169,41 +191,70 @@ export function useTaskSelection(
     onSelect: () => void,
     disabled = false,
   ): SelectionCommand => ({ label: t(label), shortcut, onSelect, disabled });
-  const entries: SelectionCommand[] = recovery
-    ? [
-        item("webViews.restore", "task.backlog", () => restore("backlog")),
-        item("webViews.toToday", "task.today", () => restore("todo")),
-      ]
-    : [
-        item("labels.statusDone", "task.done", () => status("done")),
-        item("webTasks.start", "task.start", () => status("doing")),
-        item("labels.statusTodo", "task.today", () => status("todo")),
-        item("webTasks.toBacklog", "task.backlog", () => status("backlog")),
-        item(
-          "webTasks.planDay",
-          "task.plan",
-          () => field("plan"),
-          !selected.some((task) =>
-            ["todo", "doing", "backlog"].includes(task.status),
-          ),
-        ),
-        item("webTasks.assignEllipsis", "task.assign", () => field("assignee")),
-        item("capture.chooseProject", "task.project", () => field("project")),
-        item(
-          "capture.chooseSide",
-          undefined,
-          () => field("side"),
-          !selected.some(product),
-        ),
-        {
-          ...item("webTasks.toTrash", "list.deleteSelection", () =>
-            status("trash"),
-          ),
-          alias: selected.every((task) => task.status === "backlog")
-            ? "task.drop"
-            : undefined,
-        },
-      ];
+  const statusItem = (
+    label: PlainKey,
+    shortcut: SelectionCommand["shortcut"],
+    value: Parameters<typeof status>[0],
+  ) =>
+    item(
+      label,
+      shortcut,
+      () => status(value),
+      !selected.some((task) => offersStatus(task.status, value)),
+    );
+  const decide = (name: "task.approve" | "task.reject") =>
+    apply(selectedIds, (task) => {
+      if (task.status !== "draft")
+        throw new BatchRefusal(t("desktopApi.taskChanged"));
+      return { name, input: { id: task.num } };
+    });
+  const entries: SelectionCommand[] =
+    selected.length && selected.every((task) => task.status === "draft")
+      ? [
+          item("webTasks.approve", "task.assign", () => decide("task.approve")),
+          item("webTasks.discard", "task.done", () => decide("task.reject")),
+        ]
+      : recovery
+        ? [
+            item("webViews.restore", "task.backlog", () => restore("backlog")),
+            item("webViews.toToday", "task.today", () => restore("todo")),
+          ]
+        : [
+            statusItem("labels.statusDone", "task.done", "done"),
+            statusItem("webTasks.start", "task.start", "doing"),
+            statusItem("labels.statusTodo", "task.today", "todo"),
+            statusItem("webTasks.toBacklog", "task.backlog", "backlog"),
+            item(
+              "webTasks.planDay",
+              "task.plan",
+              () => field("plan"),
+              !selected.some((task) =>
+                ["todo", "doing", "backlog"].includes(task.status),
+              ),
+            ),
+            item("webTasks.assignEllipsis", "task.assign", () =>
+              field("assignee"),
+            ),
+            item("capture.chooseProject", "task.project", () =>
+              field("project"),
+            ),
+            item(
+              "capture.chooseSide",
+              undefined,
+              () => field("side"),
+              !selected.some(product),
+            ),
+            {
+              ...statusItem(
+                "webTasks.toTrash",
+                "list.deleteSelection",
+                "trash",
+              ),
+              alias: selected.every((task) => task.status === "backlog")
+                ? "task.drop"
+                : undefined,
+            },
+          ];
   const menuEntries = entries.filter((entry) => !entry.disabled);
   const bind = (id: Exclude<MenuEntry, "separator">["shortcut"]) => {
     const entry = entries.find(
@@ -247,6 +298,7 @@ export function useTaskSelection(
   return {
     ids,
     selected,
+    current,
     click,
     entries: menuEntries,
     contextMenu(event: MouseEvent, id: number) {
@@ -295,16 +347,19 @@ export function useTaskSelection(
             <PickerCommand
               kind={picker.field}
               values={{
-                project: picker.tasks.find(product)?.project,
-                agentRefusal: picker.tasks.every(agentRefusal)
-                  ? agentRefusal(picker.tasks[0])
-                  : undefined,
+                project: pickerRows.find(product)?.project,
+                agentRefusal:
+                  pickerRows.length && pickerRows.every(agentRefusal)
+                    ? agentRefusal(pickerRows[0])
+                    : undefined,
               }}
               onSelect={(value) => {
-                const { field, tasks } = picker;
+                const { field, ids } = picker;
                 setPicker(null);
-                void apply(tasks, (task) => {
+                void apply(ids, (task) => {
                   const id = task.num;
+                  if (task.status === "draft")
+                    throw new BatchRefusal(t("taskDrag.approveFirst"));
                   switch (field) {
                     case "assignee":
                       return {
@@ -312,6 +367,8 @@ export function useTaskSelection(
                         input: { id, assignee: value },
                       };
                     case "side":
+                      if (!product(task))
+                        throw new BatchRefusal(t("desktopApi.taskChanged"));
                       return {
                         name: "task.update",
                         input: { id, side: value as Side | null },
@@ -337,17 +394,4 @@ export function useTaskSelection(
 export const SelectionContext = createContext<ReturnType<
   typeof useTaskSelection
 > | null>(null);
-export function renderTaskList(
-  selection: ReturnType<typeof useTaskSelection>,
-  rows: ReactNode,
-  active: boolean,
-) {
-  return (
-    <SelectionContext.Provider value={selection}>
-      {rows}
-      {active && selection.bar}
-    </SelectionContext.Provider>
-  );
-}
-
 export const useListSelection = () => useContext(SelectionContext);

@@ -105,7 +105,14 @@ export function useTaskActions() {
               error.message === "This event has already been reverted."
             )
               entry.events.splice(i, 1);
-            else errors.push(errorText(error, language));
+            else {
+              if (
+                error instanceof ApiError &&
+                ["forbidden", "not_found"].includes(error.code)
+              )
+                entry.events.splice(i, 1);
+              errors.push(errorText(error, language));
+            }
           }
         }
         if (entry.toastId !== undefined) toast.dismiss(entry.toastId);
@@ -120,6 +127,10 @@ export function useTaskActions() {
           return false;
         }
         undoStack.splice(undoStack.indexOf(entry), 1);
+        if (errors.length) {
+          toast.error(errors.join(", "));
+          return false;
+        }
         toast(t("webTasks.undone"));
         return true;
       };

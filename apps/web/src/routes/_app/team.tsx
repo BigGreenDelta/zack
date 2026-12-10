@@ -19,7 +19,7 @@ import {
   useTaskDrop,
 } from "../../tasks/task-drag";
 import {
-  renderTaskList,
+  SelectionContext,
   useListSelection,
   useTaskSelection,
 } from "../../tasks/useTaskSelection";
@@ -233,8 +233,7 @@ function PersonBlock({
     { enabled: active, onStep: setCursor },
   );
   const drop = useTaskDrop(personDrop(person));
-  return renderTaskList(
-    multi,
+  const content = (
     <section
       onFocus={(event) => {
         activate();
@@ -322,8 +321,13 @@ function PersonBlock({
           ))}
         </div>
       )}
-    </section>,
-    active,
+    </section>
+  );
+  return (
+    <SelectionContext.Provider value={multi}>
+      {content}
+      {active && multi.bar}
+    </SelectionContext.Provider>
   );
 }
 
@@ -435,6 +439,7 @@ function TaskLine({
   useEffect(() => {
     if (ref.current && me.kind === "human")
       return bindTaskDrag(ref.current, task, {
+        current: multi?.current,
         members: multi?.ids.has(task.num) ? multi.selected : undefined,
       });
   }, [task, me.kind, multi]);

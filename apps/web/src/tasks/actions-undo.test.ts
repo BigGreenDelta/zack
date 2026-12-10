@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api";
 import { useTaskActions } from "./actions";
 
 const { send, notify, refresh } = vi.hoisted(() => ({
@@ -24,7 +25,14 @@ vi.mock("../i18n", () => ({
 }));
 vi.mock("../settings/sound", () => ({ playSound: vi.fn() }));
 vi.mock("../lib/api", () => ({
-  ApiError: class extends Error {},
+  ApiError: class extends Error {
+    constructor(
+      public code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
   errorText: String,
   opKey: () => [],
 }));
@@ -68,4 +76,26 @@ it("can retry an older toast after undoing an overlapping plan, without revertin
   await vi.waitFor(() =>
     expect(reverted.toSorted()).toEqual(["1", "2", "3", "4", "5"]),
   );
+});
+
+it("keyboard Undo advances past a forbidden receipt", async () => {
+  const reverted: string[] = [];
+  send.mockImplementation(async ({ name, input }) => {
+    if (name !== "history.revert") return { events: [String(input.id)] };
+    reverted.push(input.id);
+    if (input.id === "2") throw new ApiError("forbidden", "Denied");
+    return { events: [] };
+  });
+  const a = useTaskActions();
+  for (const num of [1, 2])
+    await a.batch([
+      {
+        num,
+        step: () => ({ name: "todo.plan", input: { id: num, on: null } }),
+      },
+    ]);
+  a.undo();
+  await vi.waitFor(() => expect(reverted).toEqual(["2"]));
+  a.undo();
+  await vi.waitFor(() => expect(reverted).toEqual(["2", "1"]));
 });

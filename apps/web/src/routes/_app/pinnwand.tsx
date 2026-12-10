@@ -152,6 +152,7 @@ function Card({
         el && human
           ? bindTaskDrag(el, task, {
               touch: false,
+              current: multi?.current,
               members: multi?.ids.has(task.num) ? multi.selected : undefined,
             })
           : undefined

@@ -245,6 +245,7 @@ export function BoardView({ filter }: ViewProps) {
         drop,
         run,
         multi.ids.has(selected.num) ? multi.selected : undefined,
+        multi.current,
       );
   };
   useShortcut("list.down", () => vertical(1));
@@ -520,6 +521,7 @@ const BoardCard = memo(function BoardCard({
   useEffect(() => {
     if (ref.current && human)
       return bindTaskDrag(ref.current, task, {
+        current: multi?.current,
         members: multi?.ids.has(task.num) ? multi.selected : undefined,
       });
   }, [task, human, multi]);

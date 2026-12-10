@@ -269,13 +269,20 @@ function ProductTaskSides({
   };
   // Shift+←/→ and the row menu land like a drop: same lock, refusal and cue.
   const dropByKey = useDropByKey();
-  const moveByKey = (task: TaskCard, side: Side, members?: TaskCard[]) =>
+  const moveByKey = (
+    task: TaskCard,
+    side: Side,
+    members?: TaskCard[],
+    current?: (num: number) => TaskCard | undefined,
+  ) =>
     dropByKey(
       task,
       { kind: "side", side, newestFirst },
       (held, op, write) =>
         op.op === "side" ? move(held.num, op.side, true, write) : undefined,
       members,
+      current,
+      editable,
     );
   const drag = useTaskSideDrag(
     (num, side, write) => move(num, side, false, write),

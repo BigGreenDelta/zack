@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyBatch } from "./batch";
+import { applyBatch, currentJob } from "./batch";
 import { emptySelection, selectTask } from "./selection";
 
 it("keeps an anchor while extending and shrinking across groups", () => {
@@ -34,11 +34,14 @@ it("skips unchanged plans and records only successful changes, including assignm
     { ...current, plannedOn: null },
   ];
   const sent: number[] = [];
-  const jobs = rows.map((task, num) => ({
-    num,
-    task,
-    step: () => ({ name: "todo.plan" as const, input: { id: num, on: day } }),
-  }));
+  const jobs = rows.map((_, num) =>
+    currentJob(
+      num,
+      (id) => rows[id],
+      "gone",
+      () => ({ name: "todo.plan", input: { id: num, on: day } }),
+    ),
+  );
   const result = await applyBatch(jobs, async (op) => {
     if (op.name !== "todo.plan") throw Error("unexpected operation");
     const id = Number(op.input.id);

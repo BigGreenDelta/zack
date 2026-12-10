@@ -21,7 +21,7 @@ import { usePanelStep } from "./panel-step";
 import { TaskRow } from "./TaskRow";
 import { TaskRowMenu } from "./TaskRowMenu";
 import { bindTaskDrag, useDraggingTask } from "./task-drag";
-import { renderTaskList, useTaskSelection } from "./useTaskSelection";
+import { SelectionContext, useTaskSelection } from "./useTaskSelection";
 
 export type TaskSection = { id: string; label?: string; tasks: TaskCard[] };
 
@@ -119,7 +119,12 @@ export function TaskList({
   /** Focus this task, or the remembered selection when null. */
   selectNum?: number | null;
   onSelectionFocused?: (num?: number) => void;
-  onMoveSide?: (task: TaskCard, side: Side, members?: TaskCard[]) => void;
+  onMoveSide?: (
+    task: TaskCard,
+    side: Side,
+    members?: TaskCard[],
+    current?: (num: number) => TaskCard | undefined,
+  ) => void;
 }) {
   const t = useT();
   const me = useMe();
@@ -326,6 +331,7 @@ export function TaskList({
         task,
         "sales",
         multi.ids.has(task.num) ? multi.selected : undefined,
+        multi.current,
       ),
     ),
     {
@@ -339,6 +345,7 @@ export function TaskList({
         task,
         "produkt",
         multi.ids.has(task.num) ? multi.selected : undefined,
+        multi.current,
       ),
     ),
     {
@@ -411,6 +418,7 @@ export function TaskList({
       ? (element: HTMLDivElement | null) =>
           element
             ? bindTaskDrag(element, item.task, {
+                current: multi?.current,
                 members: multi.ids.has(item.task.num)
                   ? multi.selected
                   : undefined,
@@ -475,8 +483,7 @@ export function TaskList({
       />
     );
 
-  return renderTaskList(
-    multi,
+  const content = (
     <div
       role="listbox"
       aria-multiselectable="true"
@@ -526,7 +533,12 @@ export function TaskList({
         ))
       )}
       {footer}
-    </div>,
-    keyboard,
+    </div>
+  );
+  return (
+    <SelectionContext.Provider value={multi}>
+      {content}
+      {keyboard && multi.bar}
+    </SelectionContext.Provider>
   );
 }
