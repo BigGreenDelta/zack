@@ -230,11 +230,8 @@ export function KeysPage() {
               role="status"
               className="mt-2.5 px-1 text-meta text-text-3 tabular"
             >
-              {filtered.length}{" "}
-              {filtered.length === 1
-                ? t("webKeys.sammlung")
-                : t("webKeys.sammlungen")}{" "}
-              · {t("webKeys.schluessel3", { matchedKeys })}
+              {t("webKeys.searchCollections", { count: filtered.length })} ·{" "}
+              {t("webKeys.schluessel3", { matchedKeys })}
             </p>
           )}
         </div>
