@@ -40,6 +40,7 @@ function useCards(items: InboxItem[]): Card[] {
             ? t("webInbox.memoryNotes", { count: hints })
             : t("webInbox.memorySettled"),
         body: item.digestSummary ?? undefined,
+        rowSwipe: false,
         ask: open ? t("webInbox.memoryAsk") : undefined,
         detail: <DigestBody item={item} />,
         options: [

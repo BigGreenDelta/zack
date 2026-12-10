@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
-import { ApiError } from "../lib/api";
 import { usePushDevices } from "../settings/push-device";
 import { openSettings } from "../settings/Settings";
 import { playSound } from "../settings/sound";
@@ -265,6 +264,12 @@ export function Stack({
       root.current?.focus({ preventScroll: true });
   }, [headKey, view, opened]);
 
+  const rollback = async (step: Step) => {
+    history.current = history.current.filter((entry) => entry !== step);
+    await actions.undoTag(step.tag);
+    cache(step.card.items, "show");
+  };
+
   const decide = (
     card: Card,
     option: Pick<CardOption, "undo" | "swipe" | "rows">,
@@ -299,19 +304,8 @@ export function Stack({
     };
     history.current.push(step);
     void write
-      .catch(async (error) => {
-        history.current = history.current.filter((entry) => entry !== step);
-        // Already decided elsewhere (a second window, an agent): it is gone, not back.
-        if (error instanceof ApiError && error.code === "conflict") {
-          void client.invalidateQueries({
-            queryKey: shellQueries.inbox.queryKey,
-          });
-          return;
-        }
-        // A write that got through before a later step failed is taken back
-        // first: the card returns as it was, not half decided.
-        await actions.undoTag(tag);
-        cache(card.items, "show");
+      .catch(async () => {
+        await rollback(step);
         setLeaving((l) => l.filter((entry) => entry.card.key !== card.key));
       })
       // The card stays out until the server's own list has been read again.
@@ -352,13 +346,7 @@ export function Stack({
     };
     history.current.push(step);
     void write
-      .catch(async (error) => {
-        history.current = history.current.filter((entry) => entry !== step);
-        if (!(error instanceof ApiError && error.code === "conflict"))
-          await actions.undoTag(tag);
-        if (!(error instanceof ApiError && error.code === "conflict"))
-          cache(rows, "show");
-      })
+      .catch(() => rollback(step))
       .finally(
         () =>
           void client.invalidateQueries({
@@ -369,6 +357,7 @@ export function Stack({
 
   /** Chooses an option for a card; false when the card stays. */
   const choose = (card: Card, option: CardOption, velocity?: Velocity) => {
+    if (option.disabled) return false;
     if (option.step) {
       void option.run();
       return false;
@@ -393,16 +382,19 @@ export function Stack({
   };
 
   const directionOf = (card: Card, dir: Swipe, canSkip: boolean) =>
-    card.options.find((entry) => entry.swipe === dir) ??
+    card.options.find((entry) => entry.swipe === dir && !entry.disabled) ??
     (canSkip && dir === "left" && queueRef.current.length > 1
       ? "skip"
       : undefined);
 
   /** A list swipe can answer a decision, including one with a follow-up step. */
   const canSwipeRow = (card: Card) =>
+    card.rowSwipe !== false &&
     !card.question &&
     !card.selection &&
-    card.options.some((option) => option.swipe && !option.step);
+    card.options.some(
+      (option) => option.swipe && !option.step && !option.disabled,
+    );
 
   /** A swipe or an arrow key: right is yes, left is no or not now. */
   const direct = (dir: Swipe, velocity?: Velocity, target?: Card) => {

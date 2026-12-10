@@ -58,7 +58,9 @@ const transport = createIsomorphicFn()
       serverOp(name, input),
   )
   .client(async (name: string, input: unknown) => {
-    const response = await fetch(`/api/v1/op/${encodeURIComponent(name)}`, {
+    let operation = encodeURIComponent(name);
+    if (name === "inbox.list") operation += `?lang=${documentLanguage()}`;
+    const response = await fetch(`/api/v1/op/${operation}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),

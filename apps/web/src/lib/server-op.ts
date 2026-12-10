@@ -1,5 +1,5 @@
 import { createServerOnlyFn } from "@tanstack/react-start";
-import { getRequestHeaders, getRequestUrl } from "@tanstack/react-start/server";
+import { getRequestHeaders } from "@tanstack/react-start/server";
 import {
   type Envelope,
   invokeOp,
@@ -30,8 +30,7 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
         // i18n-ignore: internal protocol envelope, translated by error code
         error: { code: "forbidden", message: "Only read operations." },
       };
-    const headers = getRequestHeaders();
-    const identity = await sessionIdentity(headers);
+    const identity = await sessionIdentity(getRequestHeaders());
     if (!identity || identity.actor.disabledAt)
       return {
         ok: false,
@@ -42,8 +41,6 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
     const readerLanguage =
       name === "inbox.list"
         ? readRequestLanguage(
-            headers,
-            getRequestUrl().searchParams.get("lang"),
             identity.actor.language,
             await workspaceLanguage(db),
           )

@@ -1,6 +1,7 @@
 import { createIsomorphicFn, createServerOnlyFn } from "@tanstack/react-start";
 import {
   deleteCookie,
+  getCookie,
   getRequestHeaders,
   getRequestUrl,
   setCookie,
@@ -37,7 +38,7 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   } catch {
     // Not signed in, or the database is not ready: fall through to the browser.
   }
-  return readRequestLanguage(getRequestHeaders(), asked, own, workspace);
+  return readRequestLanguage(own, workspace, asked);
 });
 
 export const requestLanguage = createIsomorphicFn()
@@ -45,22 +46,19 @@ export const requestLanguage = createIsomorphicFn()
   .client(() => documentLanguage());
 
 export function readRequestLanguage(
-  headers: Headers,
-  asked: string | null,
   own?: string | null,
   workspace?: string,
+  asked = getRequestUrl().searchParams.get("lang"),
 ): Language {
-  const cookies = headers.get("cookie") ?? "";
   return resolveLanguage({
     forced: isLanguage(asked)
       ? asked
       : asked === "auto"
         ? null
-        : /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.exec(cookies)?.[1],
+        : getCookie("zack_lang_force"),
     own,
     workspace,
     browser:
-      /(?:^|;\s*)zack_lang=(en|de)(?:;|$)/.exec(cookies)?.[1] ??
-      headers.get("accept-language"),
+      getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
   });
 }
