@@ -88,6 +88,10 @@ export async function releaseAtEnd(
   const ends =
     endFields.some((field) => values[field]) ||
     (!!values.handoff?.returnedAt && !before.handoff?.returnedAt);
+  // A return always ends the release: the receiver gave the work back. The
+  // receiver and reviewer stay readers (handoff.returnedFrom).
+  if (!ended && values.handoff?.returnedAt && !before.handoff?.returnedAt)
+    return before.decision === null ? {} : { decision: null };
   if (
     ended ||
     !ends ||

@@ -77,11 +77,10 @@ export async function deliverWorkTask(ctx: RunContext, row: Request) {
     projectId: origin?.projectId,
     side: origin?.side,
     ...placement,
-    body: [
-      row.question.activity,
-      row.handoff.evidenceNeeded,
-      `Anfrage ${row.id}`,
-    ].join("\n"),
+    // A team-visible work record: what to do and when it is done. The why,
+    // the request and its result stay behind requestParticipant; the worker
+    // gets the request through its dispatch instructions.
+    body: row.handoff.evidenceNeeded,
   });
   return ctx.audit.update("request", row, {
     handoff: {

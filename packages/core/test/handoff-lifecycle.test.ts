@@ -412,7 +412,7 @@ it.each(["answer", "deliver"])(
   },
 );
 
-it("allows a sender to withdraw queued work before launch and leaves the reason on its source", async () => {
+it("allows a sender to withdraw queued work before launch and leaves a receipt on its source, the reason in the request", async () => {
   const { row, owner, agent, sender, origin, child, start } = await fixture();
   for (const actor of [owner, agent])
     await expect(
@@ -441,15 +441,13 @@ it("allows a sender to withdraw queued work before launch and leaves the reason 
       expect.objectContaining({ kind: "withdrawn", requestId: row.id }),
     ]),
   );
-  expect(
-    await callOp(ctx(sender, -5), "comment.list", { id: origin.num }),
-  ).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        body: expect.stringContaining("Schon erledigt."),
-      }),
-    ]),
-  );
+  // The task is a team record: the receipt names the request, the reason
+  // stays in it.
+  const receipts = (
+    await callOp(ctx(sender, -5), "comment.list", { id: origin.num })
+  ).map((c) => c.body);
+  expect(receipts.join(" ")).toContain(row.id);
+  expect(receipts.join(" ")).not.toContain("Schon erledigt.");
 });
 
 it("preserves a launched handoff through delivery and explains the delivered outcome", async () => {

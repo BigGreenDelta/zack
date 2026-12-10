@@ -744,6 +744,7 @@ export const ask = defineOp({
         taskId,
         runId: run?.id ?? null,
         deadline: new Date(+ctx.now + 86400000).toISOString(),
+        askedFrom: ctx.connectionId ?? null,
       };
       const prior =
         ctx.actor.kind === "agent" &&

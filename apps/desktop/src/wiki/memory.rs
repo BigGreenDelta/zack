@@ -7,6 +7,7 @@
 //! None of these writes sends a body: a Stand or note edit is `doc.update` with that one field,
 //! so the text of the page stays exactly as stored.
 
+use crate::i18n::messages;
 use super::api::{self, Backend};
 use super::model::{DocDetail, DocItem};
 use super::Reply as WikiReply;
@@ -123,18 +124,24 @@ pub struct Suggestion {
 }
 
 /// The kinds of Verlauf entries, in the web's order, with its words.
-pub const ENTRY_KINDS: [(&str, &str); 4] =
-    [("note", "Notiz"), ("decision", "Entscheidung"), ("learning", "Erkenntnis"), ("correction", "Korrektur")];
+pub fn entry_kinds() -> [(&'static str, &'static str); 4] {
+    [
+        ("note", messages::desktop_wiki_core_note()),
+        ("decision", messages::desktop_wiki_core_decision()),
+        ("learning", messages::desktop_wiki_core_insight()),
+        ("correction", messages::desktop_wiki_core_correction()),
+    ]
+}
 
 pub fn entry_kind_label(kind: &str) -> &str {
-    ENTRY_KINDS.iter().find(|(k, _)| *k == kind).map_or(kind, |(_, label)| label)
+    entry_kinds().iter().find(|(k, _)| *k == kind).map_or(kind, |(_, label)| *label)
 }
 
 pub fn doc_kind_label(kind: &str) -> &str {
     match kind {
-        "note" => "Notiz",
-        "entity" => "Wissensseite",
-        "playbook" => "Playbook",
+        "note" => messages::desktop_wiki_core_note(),
+        "entity" => messages::desktop_wiki_core_knowledge_page(),
+        "playbook" => messages::desktop_wiki_core_playbook(),
         other => other,
     }
 }
@@ -142,10 +149,10 @@ pub fn doc_kind_label(kind: &str) -> &str {
 /// `08.12.2026` in local time, as the web's `shortDate`; the value itself when it is no date.
 pub fn short_date(value: &str) -> String {
     if let Some(at) = super::model::parse_time(value) {
-        return at.with_timezone(&chrono::Local).format("%d.%m.%Y").to_string();
+        return at.with_timezone(&chrono::Local).format(messages::desktop_dates_numeric_date()).to_string();
     }
     match chrono::NaiveDate::parse_from_str(value.get(..10).unwrap_or(value), "%Y-%m-%d") {
-        Ok(day) => day.format("%d.%m.%Y").to_string(),
+        Ok(day) => day.format(messages::desktop_dates_numeric_date()).to_string(),
         Err(_) => value.to_string(),
     }
 }
@@ -439,7 +446,7 @@ impl State {
         let Some(page) = &self.wiki.page else { return };
         let Some(edit) = &page.mem.stand else { return };
         let body = json!({ "slug": page.slug(), "standMd": trimmed(&edit.text) });
-        self.memory_write("stand", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.update", body)), "Stand gespeichert.".into(), After::Refresh, tx);
+        self.memory_write("stand", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.update", body)), messages::desktop_wiki_core_status_saved().into(), After::Refresh, tx);
     }
 
     /// "Speichern" under the agent notes: `doc.update` with the notes alone.
@@ -447,7 +454,7 @@ impl State {
         let Some(page) = &self.wiki.page else { return };
         let Some(edit) = &page.mem.notes else { return };
         let body = json!({ "slug": page.slug(), "agentNotes": trimmed(&edit.text) });
-        self.memory_write("notes", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.update", body)), "Agenten-Notizen gespeichert.".into(), After::Refresh, tx);
+        self.memory_write("notes", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.update", body)), messages::desktop_wiki_core_agent_notes_saved().into(), After::Refresh, tx);
     }
 
     /// "Stimmt noch", "Wieder einblenden" and "Freigeben": `doc.verify`.
@@ -455,11 +462,11 @@ impl State {
         let Some(page) = &self.wiki.page else { return };
         let data = &page.mem.data;
         let message = if data.draft {
-            "Seite freigegeben."
+            messages::desktop_wiki_core_page_approved()
         } else if data.faded {
-            "Wieder eingeblendet."
+            messages::desktop_wiki_core_shown_again()
         } else {
-            "Stand bestätigt."
+            messages::desktop_wiki_core_status_confirmed()
         };
         let body = json!({ "slug": page.slug() });
         self.memory_write(key, Box::new(move |api: &mut dyn Backend| api::call(api, "doc.verify", body)), message.into(), After::Refresh, tx);
@@ -471,9 +478,9 @@ impl State {
         let fixed = !page.mem.data.fixed;
         let body = json!({ "slug": page.slug(), "fixed": fixed });
         let message = if fixed {
-            "Seite festgehalten: Agenten schlagen nur noch vor."
+            messages::desktop_wiki_core_page_locked()
         } else {
-            "Agenten ändern die Seite wieder mit Quelle."
+            messages::desktop_wiki_core_page_unlocked()
         };
         self.memory_write("fixed", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.update", body)), message.into(), After::Refresh, tx);
     }
@@ -482,15 +489,15 @@ impl State {
     pub fn memory_reject_draft(&mut self, tx: &mut Tx) {
         let Some(page) = &self.wiki.page else { return };
         let body = json!({ "slug": page.slug() });
-        self.memory_write("reject", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.archive", body)), "Entwurf verworfen.".into(), After::Leave, tx);
+        self.memory_write("reject", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.archive", body)), messages::desktop_wiki_core_draft_discarded().into(), After::Leave, tx);
     }
 
     pub fn memory_resolve(&mut self, id: &str, apply: bool, tx: &mut Tx) {
         let body = json!({ "id": id });
         let (key, send, message): (String, Send, &str) = if apply {
-            (format!("apply:{id}"), Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.apply", body)), "Vorschlag übernommen.")
+            (format!("apply:{id}"), Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.apply", body)), messages::desktop_wiki_core_proposal_applied())
         } else {
-            (format!("dismiss:{id}"), Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.dismiss", body)), "Vorschlag verworfen.")
+            (format!("dismiss:{id}"), Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.dismiss", body)), messages::desktop_wiki_core_proposal_discarded())
         };
         self.memory_write(&key, send, message.into(), After::Refresh, tx);
     }
@@ -514,9 +521,10 @@ impl State {
         if text.is_empty() || source.is_empty() {
             return;
         }
-        let kind = ENTRY_KINDS[form.kind.min(ENTRY_KINDS.len() - 1)].0;
+        let kinds = entry_kinds();
+        let kind = kinds[form.kind.min(kinds.len() - 1)].0;
         let body = json!({ "doc": page.slug(), "kind": kind, "text": text, "source": source });
-        self.memory_write("entry", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.remember", body)), "Im Verlauf festgehalten.".into(), After::Refresh, tx);
+        self.memory_write("entry", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.remember", body)), messages::desktop_wiki_core_recorded().into(), After::Refresh, tx);
     }
 
     /// "n ältere Einträge anzeigen": the page read with its whole Verlauf.
@@ -559,7 +567,7 @@ impl State {
     pub fn memory_run_playbook(&mut self, tx: &mut Tx) {
         let Some((project, _)) = self.memory_run_project() else { return };
         let Some(slug) = self.memory_page_slug() else { return };
-        let message = format!("Playbook für {project} gestartet.");
+        let message = messages::desktop_wiki_core_playbook_started(&project);
         self.memory_write("run-playbook", Box::new(move |api: &mut dyn Backend| api::call(api, "doc.playbook", json!({ "slug": slug, "project": project }))), message, After::Refresh, tx);
     }
 
@@ -714,16 +722,16 @@ impl State {
     /// "Aufwecken": a sleeping project wakes (`project.restore`).
     pub fn memory_wake(&mut self, slug: &str, name: &str, tx: &mut Tx) {
         let body = json!({ "slug": slug });
-        self.memory_views_write(format!("wake:{slug}"), Box::new(move |api: &mut dyn Backend| api::call(api, "project.restore", body)), format!("{name} wieder aufgeweckt."), tx);
+        self.memory_views_write(format!("wake:{slug}"), Box::new(move |api: &mut dyn Backend| api::call(api, "project.restore", body)), messages::desktop_wiki_core_woken_again(name), tx);
     }
 
     /// "Freigeben", "Stimmt noch" and "Wieder einblenden" in the archive list.
     pub fn memory_verify_listed(&mut self, slug: &str, tx: &mut Tx) {
         let doc = self.wiki.views.archive.as_ref().and_then(|a| a.docs.iter().find(|d| d.slug == slug));
         let (key, message) = match doc {
-            Some(d) if d.draft => (format!("approve:{slug}"), "Seite freigegeben."),
-            Some(d) if d.faded => (format!("verify:{slug}"), "Wieder eingeblendet."),
-            _ => (format!("verify:{slug}"), "Stand bestätigt."),
+            Some(d) if d.draft => (format!("approve:{slug}"), messages::desktop_wiki_core_page_approved()),
+            Some(d) if d.faded => (format!("verify:{slug}"), messages::desktop_wiki_core_shown_again()),
+            _ => (format!("verify:{slug}"), messages::desktop_wiki_core_status_confirmed()),
         };
         let body = json!({ "slug": slug });
         self.memory_views_write(key, Box::new(move |api: &mut dyn Backend| api::call(api, "doc.verify", body)), message.into(), tx);
@@ -732,7 +740,7 @@ impl State {
     /// "Verwerfen" on a draft in the archive list.
     pub fn memory_reject_listed(&mut self, slug: &str, tx: &mut Tx) {
         let body = json!({ "slug": slug });
-        self.memory_views_write(format!("reject:{slug}"), Box::new(move |api: &mut dyn Backend| api::call(api, "doc.archive", body)), "Entwurf verworfen.".into(), tx);
+        self.memory_views_write(format!("reject:{slug}"), Box::new(move |api: &mut dyn Backend| api::call(api, "doc.archive", body)), messages::desktop_wiki_core_draft_discarded().into(), tx);
     }
 
     /// "Fristen speichern" (owner only): the web's floors and defaults.
@@ -746,7 +754,7 @@ impl State {
         for field in &mut self.wiki.views.period_fields {
             field.focused = false;
         }
-        self.memory_views_write("periods".into(), Box::new(move |api: &mut dyn Backend| api::call(api, "doc.settings", body)), "Gedächtnis-Einstellungen gespeichert.".into(), tx);
+        self.memory_views_write("periods".into(), Box::new(move |api: &mut dyn Backend| api::call(api, "doc.settings", body)), messages::desktop_wiki_core_memory_settings_saved().into(), tx);
     }
 
     pub fn memory_pick_batch(&mut self, id: &str) {
@@ -760,11 +768,11 @@ impl State {
         let title = batch.pages.iter().find(|p| p.slug == page).map(|p| p.title.clone()).unwrap_or_default();
         let mut body = json!({ "importId": batch.id, "doc": page, "decision": decision });
         let message = match decision {
-            "accept_all" => format!("Alle Einträge für „{title}“ übernommen."),
-            "reject_all" => format!("Alle Einträge für „{title}“ verworfen."),
-            "accept" => "Übernommen.".into(),
-            "reject" => "Verworfen.".into(),
-            _ => "Bearbeitet und übernommen.".into(),
+            "accept_all" => messages::desktop_wiki_core_all_applied(title),
+            "reject_all" => messages::desktop_wiki_core_all_discarded(title),
+            "accept" => messages::desktop_wiki_core_applied().into(),
+            "reject" => messages::desktop_wiki_core_discarded().into(),
+            _ => messages::desktop_wiki_core_edited_and_applied().into(),
         };
         if let Some(entry) = entry {
             body["entryId"] = json!(entry);
@@ -800,9 +808,9 @@ impl State {
     pub fn memory_resolve_imported(&mut self, id: &str, apply: bool, tx: &mut Tx) {
         let body = json!({ "id": id });
         let (send, message): (Send, &str) = if apply {
-            (Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.apply", body)), "Stand-Vorschlag übernommen.")
+            (Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.apply", body)), messages::desktop_wiki_core_status_proposal_applied())
         } else {
-            (Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.dismiss", body)), "Stand-Vorschlag verworfen.")
+            (Box::new(move |api: &mut dyn Backend| api::call(api, "suggestion.dismiss", body)), messages::desktop_wiki_core_status_proposal_discarded())
         };
         let key = format!("{}:{id}", if apply { "sug-apply" } else { "sug-dismiss" });
         self.memory_views_write(key, send, message.into(), tx);
@@ -813,7 +821,7 @@ impl State {
         let Some(batch) = self.wiki.views.active_batch() else { return };
         let Some(event) = batch.event_id.clone() else { return };
         let key = format!("revert:{}", batch.id);
-        self.memory_views_write(key, Box::new(move |api: &mut dyn Backend| api::call(api, "history.revert", json!({ "id": event }))), "Ganzen Import rückgängig gemacht.".into(), tx);
+        self.memory_views_write(key, Box::new(move |api: &mut dyn Backend| api::call(api, "history.revert", json!({ "id": event }))), messages::desktop_wiki_core_import_reverted().into(), tx);
     }
 }
 

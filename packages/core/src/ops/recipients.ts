@@ -138,7 +138,7 @@ export async function mayLearn(
   return true;
 }
 
-type SignalRow = {
+export type SignalRow = {
   requestId: string | null;
   taskId: string | null;
   key: string | null;

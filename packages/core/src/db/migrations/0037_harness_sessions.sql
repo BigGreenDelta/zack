@@ -6,6 +6,7 @@ CREATE TABLE "harness_session" (
 	"task_id" uuid,
 	"thread" text,
 	"machine" text NOT NULL,
+	"generation" integer DEFAULT 0 NOT NULL,
 	"state" text NOT NULL,
 	"last_seen" timestamp with time zone NOT NULL
 );
@@ -31,6 +32,8 @@ CREATE TABLE "session_wake" (
 	"session_id" uuid NOT NULL,
 	"cursor" bigint NOT NULL,
 	"at" timestamp with time zone NOT NULL,
+	"generation" integer DEFAULT 0 NOT NULL,
+	"awaiting_start" boolean DEFAULT false NOT NULL,
 	"mode" text NOT NULL,
 	"status" text NOT NULL,
 	"reason" text

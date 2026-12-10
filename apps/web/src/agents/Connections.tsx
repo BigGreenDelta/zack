@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Access,
   accessLabels,
@@ -12,11 +12,12 @@ import { useId, useState } from "react";
 import { useFormat, useT } from "../i18n";
 import { errorText, op, opKey, opQuery } from "../lib/api";
 import { playSound } from "../settings/sound";
-import { useMe } from "../shell/data";
+import { useActors, useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { toast } from "../ui/Toast";
+import { tokensQuery } from "./Tokens";
 
 type Connection = {
   id: string;
@@ -76,9 +77,15 @@ const until = (iso: string) =>
  * since when, last use and access, each changeable or disconnectable.
  */
 export function Connections() {
-  const me = useMe();
   const t = useT();
+  const me = useMe();
   const format = useFormat();
+  const { agents } = useActors();
+  const tokenLists = useQueries({
+    queries: agents
+      .filter((agent) => agent.ownerId === me.id || me.role === "owner")
+      .map((agent) => tokensQuery(agent.handle)),
+  });
   const client = useQueryClient();
   const { data } = useQuery(opQuery("connection.list", {}));
   const [confirmAll, setConfirmAll] = useState(false);
@@ -101,12 +108,15 @@ export function Connections() {
     }
   };
   const mine = rows.filter((row) => row.owner === me.handle);
-  if (!rows.length)
+  if (!rows.length) {
+    if (!data || !tokenLists.every((list) => list.data?.length === 0))
+      return null;
     return (
       <p className="px-1 text-meta text-text-2">
-        Noch nichts verbunden. Kopier oben den Prompt für deinen Agent.
+        {t("agentsConnect.nothingConnected")}
       </p>
     );
+  }
   return (
     <div className="flex flex-col gap-2">
       <ul className="glass-tile flex flex-col divide-y divide-line rounded-[18px] px-4">

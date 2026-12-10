@@ -82,9 +82,7 @@ export async function pendingDispatch(
 
 // A stored key and installation alone can have
 // multiple outstanding batches filed from different native sessions.
-function storedKeyBatch(
-  signal: typeof agentSignal.$inferSelect & { keyBatchId?: string | null },
-) {
+function storedKeyBatch(signal: typeof agentSignal.$inferSelect) {
   return signal.kind === "key" ? signal.keyBatchId : undefined;
 }
 

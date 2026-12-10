@@ -1,24 +1,27 @@
-//! "Übergaben" and "Offene eigene Anfragen" on the Agents screen, as the web's `HandoffLog`
-//! (`apps/web/src/inbox/RequestCards.tsx`): hand-overs with "Stoppen" or "Lieferung sperren"
+//! Incoming handoffs and outgoing requests on the Agents screen, as the web's `HandoffLog`
+//! (`apps/web/src/inbox/RequestCards.tsx`): hand-overs with stop and block-delivery actions
 //! for the people they involve, and the person's own open questions, each withdrawn with a
 //! reason (`request.stop`). Pages of 15, newer and older.
+use crate::i18n::messages;
 use super::*;
 use crate::{
     Submitted,
     api::{Edit, Loaded, Page, Result},
-    i18n::messages,
     requests::{HandoffTurn, Request, RequestState},
 };
 
-const STATUS: [(&str, &str); 7] = [
-    ("submitted", "Wartet auf passenden Agent"),
-    ("working", "In Übergabe"),
-    ("input_required", "Braucht eine Entscheidung"),
-    ("completed", "Abgeschlossen"),
-    ("rejected", "Abgelehnt"),
-    ("canceled", "Gestoppt"),
-    ("failed", "Frist abgelaufen"),
-];
+fn status_label(status: &str) -> &str {
+    match status {
+        "submitted" => messages::desktop_handoffs_waiting_for_agent(),
+        "working" => messages::desktop_handoffs_working(),
+        "input_required" => messages::desktop_handoffs_needs_decision(),
+        "completed" => messages::desktop_handoffs_completed(),
+        "rejected" => messages::desktop_handoffs_rejected(),
+        "canceled" => messages::desktop_handoffs_stopped(),
+        "failed" => messages::desktop_handoffs_expired(),
+        _ => "",
+    }
+}
 
 /// Which list and which page of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,7 +72,7 @@ impl State {
         }
         self.handoffs.page = Some(result.and_then(|loaded| match loaded {
             Loaded::Requests(rows, before) => Ok((rows, before)),
-            _ => Err(crate::api::ApiError::local("Unerwartete Antwort.")),
+            _ => Err(crate::api::ApiError::local(messages::desktop_handoffs_unexpected())),
         }));
     }
 
@@ -131,7 +134,7 @@ pub fn view(state: &State) -> El {
     let data = state.model.data.as_ref();
     let me = data.map(|d| d.me.id.clone()).unwrap_or_default();
     let mut tabs = row().key("handoff-tabs").gap(6.0);
-    for (key, caption, outgoing) in [("handoffs-in", "Übergaben", false), ("handoffs-out", "Offene eigene Anfragen", true)] {
+    for (key, caption, outgoing) in [("handoffs-in", messages::desktop_handoffs_handoffs(), false), ("handoffs-out", messages::desktop_handoffs_outgoing(), true)] {
         let on = log.outgoing == outgoing;
         let mut tab = ghost(key, caption, None, move |s, _| {
             if s.handoffs.outgoing != outgoing {
@@ -146,10 +149,10 @@ pub fn view(state: &State) -> El {
     }
     let mut list = col().key("handoff-list").w_full().gap(8.0);
     match &log.page {
-        None => list = list.child(label("Anfragen werden geladen …", META, text_2())),
+        None => list = list.child(label(messages::desktop_handoffs_loading(), META, text_2())),
         Some(Err(error)) => list = list.child(label(error.one_line(), META, glut()).role("alert").wrap()),
         Some(Ok((rows, _))) if rows.is_empty() => {
-            list = list.child(label(if log.outgoing { "Keine offenen eigenen Anfragen." } else { "Keine Übergaben." }, META, text_2()))
+            list = list.child(label(if log.outgoing { messages::desktop_handoffs_no_outgoing() } else { messages::desktop_handoffs_no_handoffs() }, META, text_2()))
         }
         Some(Ok((rows, _))) => {
             for request in rows {
@@ -159,10 +162,10 @@ pub fn view(state: &State) -> El {
     }
     let mut pages = row().gap(8.0);
     if !log.cursors.is_empty() {
-        pages = pages.child(ghost("handoffs-newer", "Neuere", None, |s, _| s.handoff_page(false)));
+        pages = pages.child(ghost("handoffs-newer", messages::desktop_handoffs_newer(), None, |s, _| s.handoff_page(false)));
     }
     if log.page.as_ref().and_then(|p| p.as_ref().ok()).is_some_and(|(_, before)| before.is_some()) {
-        pages = pages.child(ghost("handoffs-older", "Ältere", None, |s, _| s.handoff_page(true)));
+        pages = pages.child(ghost("handoffs-older", messages::desktop_handoffs_older(), None, |s, _| s.handoff_page(true)));
     }
     col().key("handoffs").w_full().gap(10.0).child(tabs).child(list).child(pages)
 }
@@ -176,45 +179,42 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
         _ => String::new(),
     };
     let status = if request.question.withdrawal.is_some() {
-        "Zurückgezogen"
+        messages::desktop_handoffs_withdrawn()
     } else {
-        request.status.as_deref().and_then(|s| STATUS.iter().find(|(k, _)| *k == s)).map_or("", |(_, v)| *v)
+        request.status.as_deref().map_or("", status_label)
     };
     let mut meta = format!("@{}{to}", request.from.as_deref().unwrap_or("?"));
     if !status.is_empty() {
         meta.push_str(&format!(" · {status}"));
     }
     if let Some(at) = crate::api::parse_time(&request.created_at) {
-        meta.push_str(&format!(" · {}", at.with_timezone(&chrono::Local).format("%d.%m.%y, %H:%M")));
+        meta.push_str(&format!(" · {}", at.with_timezone(&chrono::Local).format(messages::desktop_handoffs_timestamp())));
     }
     let id = request.id.clone();
     let mut tile_body = col().key(format!("handoff-{}", request.id)).w_full().gap(4.0)
-        .child(label(&request.question.question, STRONG, text_1()).wrap())
+        .child(label(request.question_text(crate::i18n::lang()), STRONG, text_1()).wrap())
         .child(label(meta, META, text_2()).wrap());
     if let Some(preset) = &request.autonomy {
-        let words = match preset.as_str() {
-            "self" => "Alles selbst",
-            "safe" => "Selbst, außer Geld bewegen und endgültig löschen",
-            "approval" => "Alles mit Freigabe",
-            other => other,
-        };
+        let words = crate::api::agents::AUTONOMY.iter()
+            .find(|(id, _)| *id == preset)
+            .map_or(preset.as_str(), |(_, caption)| caption());
         tile_body = tile_body.child(label(words, META, text_2()));
     }
     match request.handoff.as_ref() {
-        Some(h) if h.slot.is_some() => tile_body = tile_body.child(label(format!("Ziel · {}", h.slot.as_deref().unwrap_or_default()), META, text_2())),
+        Some(h) if h.slot.is_some() => tile_body = tile_body.child(label(messages::desktop_handoffs_destination(h.slot.as_deref().unwrap_or_default()), META, text_2())),
         Some(h) if h.form == "credential" => {
-            tile_body = tile_body.child(label(format!("Ziel · privater Abruf durch @{}", request.from.as_deref().unwrap_or("?")), META, text_2()))
+            tile_body = tile_body.child(label(messages::desktop_handoffs_private_destination(request.from.as_deref().unwrap_or("?")), META, text_2()))
         }
         _ => {}
     }
     if let Some(w) = &request.question.withdrawal {
-        tile_body = tile_body.child(label(format!("Zurückgezogen von @{} · {}", w.by, w.reason), BODY, text_2()).wrap());
+        tile_body = tile_body.child(label(messages::desktop_handoffs_withdrawn_by(&w.by, &w.reason), BODY, text_2()).wrap());
     }
     let thread = request.handoff.as_ref().map(|h| h.thread.as_slice()).unwrap_or_default();
     if !thread.is_empty() {
         tile_body = tile_body.child(self::thread(&request.id, thread));
     }
-    if let Some(answer) = request.answer.as_ref().filter(|_| !thread.last().is_some_and(|turn| turn.r#final)) {
+    if let Some(answer) = request.answer_text().filter(|_| !thread.last().is_some_and(|turn| turn.r#final)) {
         tile_body = tile_body.child(label(answer, BODY, text_2()).wrap());
     }
     if let Some(evidence) = &request.evidence {
@@ -224,16 +224,16 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
         if log.editing.as_deref() == Some(request.id.as_str()) {
             let ready = !log.reason.text.trim().is_empty();
             tile_body = tile_body
-                .child(label("Grund für den Rückzug", META, text_2()))
-                .child(input(&log.reason, "handoff-reason", "Grund für den Rückzug", "Grund für den Rückzug")
+                .child(label(messages::desktop_handoffs_reason(), META, text_2()))
+                .child(input(&log.reason, "handoff-reason", messages::desktop_handoffs_reason(), messages::desktop_handoffs_reason())
                     .max_len(crate::text_limits::REQUEST_STOP_REASON)
                     .on_edit(|s: &mut State| &mut s.handoffs.reason)
                     .on_submit(|s: &mut State, tx| s.withdraw_own(tx)))
                 .child(row().gap(8.0)
-                    .child(ghost("handoff-withdraw-confirm", "Rückzug bestätigen", None, |s, tx| s.withdraw_own(tx)).disabled(!ready || busy))
-                    .child(ghost("handoff-withdraw-cancel", "Abbrechen", None, |s, _| s.handoffs.editing = None)));
+                    .child(ghost("handoff-withdraw-confirm", messages::desktop_handoffs_confirm_withdraw(), None, |s, tx| s.withdraw_own(tx)).disabled(!ready || busy))
+                    .child(ghost("handoff-withdraw-cancel", messages::desktop_handoffs_cancel(), None, |s, _| s.handoffs.editing = None)));
         } else if request.question.withdrawal.is_none() {
-            tile_body = tile_body.child(row().child(ghost(&format!("handoff-withdraw-{}", request.id), "Zurückziehen", None, move |s, tx| {
+            tile_body = tile_body.child(row().child(ghost(&format!("handoff-withdraw-{}", request.id), messages::desktop_handoffs_withdraw(), None, move |s, tx| {
                 s.handoffs.editing = Some(id.clone());
                 s.handoffs.reason.clear();
                 s.handoffs.error = None;
@@ -241,7 +241,7 @@ fn entry(state: &State, request: &Request, me: &str, busy: bool) -> El {
             })));
         }
     } else if can_stop(request, me) {
-        let caption = if request.state == RequestState::Pending { "Stoppen" } else { "Lieferung sperren" };
+        let caption = if request.state == RequestState::Pending { messages::desktop_handoffs_stop() } else { messages::desktop_handoffs_block_delivery() };
         tile_body = tile_body.child(row().child(ghost(&format!("handoff-stop-{}", request.id), caption, None, move |s, tx| {
             s.stop_request(id.clone(), None, tx)
         }).disabled(busy)));

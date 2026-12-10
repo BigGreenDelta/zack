@@ -91,6 +91,7 @@ export async function waitForAgentEvents(
           kind: agentSignal.kind,
           taskId: agentSignal.taskId,
           key: agentSignal.key,
+          keyBatchId: agentSignal.keyBatchId,
           connectionId: agentSignal.connectionId,
           actorId: agentSignal.actorId,
           message: agentSignal.message,

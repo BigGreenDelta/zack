@@ -23,6 +23,7 @@ import {
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
+import { publicRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -473,12 +474,10 @@ async function prepareDispatch(
   return { scope, instructions, payload };
 }
 
-type WithoutAnswer<T> = T extends { resumeAnswer: unknown }
-  ? Omit<T, "resumeAnswer">
-  : T;
 /**
- * Run rows leave the server without the queued answer: only run.continue
- * hands it out, after resumeReadable checks it again (rule E).
+ * Run rows leave the server without their pointers into requests and
+ * signals (internalRunFields): only run.continue hands out the answer, as
+ * `answer`, after resumeReadable checks it again (rule E).
  */
 function defineRunOp<const N extends string, S extends z.ZodObject, O>(
   op: Parameters<typeof defineOp<N, S, O>>[0],
@@ -486,11 +485,7 @@ function defineRunOp<const N extends string, S extends z.ZodObject, O>(
   return defineOp({
     ...op,
     async handler(ctx, input) {
-      const out = await op.handler(ctx, input);
-      if (!out || typeof out !== "object" || !("resumeAnswer" in out))
-        return out as WithoutAnswer<O>;
-      const { resumeAnswer: _answer, ...rest } = out;
-      return rest as WithoutAnswer<O>;
+      return publicRun(await op.handler(ctx, input));
     },
   });
 }
