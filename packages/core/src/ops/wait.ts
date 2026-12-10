@@ -8,9 +8,9 @@ import { keyRequesterStatus } from "./key-reviews.ts";
 import { readableSignals } from "./recipients.ts";
 import { keyBatchRef } from "./request-access.ts";
 
-// Part 1 owns this audit pointer. Legacy rows have no provable transition.
+// A legacy signal without an audit pointer cannot prove a particular transition.
 function signalSourceEvent() {
-  return sql`(to_jsonb(${agentSignal})->>'source_event_id')::uuid`;
+  return agentSignal.sourceEventId;
 }
 
 /** One event may change several objects. Match the task's own before/after
@@ -124,6 +124,7 @@ export async function waitForAgentEvents(
           taskId: agentSignal.taskId,
           key: agentSignal.key,
           keyBatchId: agentSignal.keyBatchId,
+          sourceEventId: agentSignal.sourceEventId,
           connectionId: agentSignal.connectionId,
           actorId: agentSignal.actorId,
           message: agentSignal.message,

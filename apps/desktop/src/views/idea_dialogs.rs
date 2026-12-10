@@ -1,5 +1,6 @@
 use crate::i18n::messages;
 use super::*;
+use super::ideas::IdeaButton;
 use crate::{
     api::ideas::{
         decision_reasons, decision_reason_label, find_similar, playbook_assignee_label,
@@ -12,6 +13,30 @@ use crate::{
     },
 };
 use rune::ScrollSpec;
+
+fn dialog_has_draft(state: &State, key: &str) -> bool {
+    let ideas = &state.ideas;
+    use crate::draft_changed;
+    match key {
+        "quick-idea-dialog" => ideas.quick.as_ref().is_some_and(|form|
+            draft_changed(Some([form.title.text.as_str(), &form.summary.text]), ["", ""])),
+        "decision-dialog" => ideas.decision.as_ref().is_some_and(|form| {
+            let building = form.decision == "bauen";
+            draft_changed(Some(form.learning.text.as_str()), "")
+                || draft_changed((!building).then_some(form.failed_assumption.text.as_str()), "")
+                || draft_changed((form.decision == "geparkt").then_some([
+                    form.revisit_trigger.text.as_str(), &form.revisit_on.text,
+                ]), ["", ""])
+                || draft_changed((building && form.create_project && form.existing_project.is_none())
+                    .then_some(form.project_name.text.as_str()), form.title.as_str())
+        }),
+        "start-exp-dialog" => ideas.start_exp.as_ref().is_some_and(StartExpDraft::has_draft),
+        "conclude-exp-dialog" => ideas.conclude_exp.as_ref().is_some_and(|form|
+            draft_changed(Some([form.result.text.as_str(), &form.learning.text]), ["", ""])),
+        "playbook-dialog" => ideas.playbook_dialog.as_ref().is_some_and(PlaybookDraft::has_draft),
+        _ => false,
+    }
+}
 
 pub fn overlays(state: &State, look: Look, size: (f32, f32)) -> Vec<El> {
     let mut out = Vec::new();
@@ -65,6 +90,20 @@ pub fn dialog_shell(
     body: El,
     footer: Option<El>,
 ) -> El {
+    let dismiss: fn(&mut crate::ideas::Ideas) = match key {
+        "quick-idea-dialog" => |ideas| ideas.quick = None,
+        "decision-dialog" => |ideas| ideas.decision = None,
+        "start-exp-dialog" => |ideas| ideas.start_exp = None,
+        "start-draft-dialog" => |ideas| ideas.start_draft_confirm = None,
+        "conclude-exp-dialog" => |ideas| ideas.conclude_exp = None,
+        "playbook-dialog" => |ideas| ideas.playbook_dialog = None,
+        "archive-idea-dialog" => |ideas| ideas.archive_confirm = None,
+        _ => unreachable!("unknown idea dialog: {key}"),
+    };
+    let close = move |s: &mut State, tx: &mut Tx| {
+        dismiss(&mut s.ideas);
+        tx.blur();
+    };
     let w = (size.0 - 28.0).clamp(320.0, width);
     let max_h = (size.1 - 48.0).clamp(280.0, 740.0);
     let mut head = col()
@@ -85,8 +124,7 @@ pub fn dialog_shell(
             .min_h(0.0)
             .padding(22.0)
             .gap(14.0)
-            .radius(24.0)
-            .modal_trap(),
+            .radius(24.0),
         look.blur,
     )
     .child(
@@ -99,9 +137,7 @@ pub fn dialog_shell(
                 &format!("{key}-close"),
                 messages::common_close(),
                 &icons::CLOSE,
-                |s, tx| {
-                    s.close_idea_dialogs(tx);
-                },
+                close,
             )),
     )
     .child(
@@ -113,7 +149,10 @@ pub fn dialog_shell(
             .child(body),
     )
     .children(footer);
-    sheets::scrim(&format!("{key}-overlay")).child(
+    let surface = key.to_owned();
+    sheets::dismissible_scrim(&format!("{key}-overlay"), move |s: &mut State, tx| {
+            if dialog_has_draft(s, &surface) { tx.blur(); } else { close(s, tx); }
+        }).child(
         col()
             .pin(Some(14.0), Some(20.0), Some(14.0), Some(20.0))
             .center()
@@ -224,10 +263,7 @@ fn quick_idea_dialog(state: &State, draft: &QuickIdeaDraft, look: Look, size: (f
                     .center_y()
                     .radius(10.0)
                     .hover_fill(fill_2())
-                    .on_press_tx(move |s: &mut State, tx| {
-                        s.ideas.quick = None;
-                        s.open_idea(num, tx);
-                    })
+                    .idea_reference(num)
                     .child(label(format!("I-{num}"), MONO, text_3()))
                     .child(label(&item.title, META, text_1()).grow(1.0).min_w(0.0).truncate())
                     .child(super::lists::capsule(stage_label(&item.stage), color)),
@@ -1201,6 +1237,7 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
                         let mut day_offset = TextEdit::default();
                         day_offset.text = day;
                         pb.steps.push(PlaybookStepDraft {
+                            baseline: [String::new(), day_offset.text.clone()],
                             preset_title: false,
                             title: TextEdit::default(),
                             weight: "easy",
@@ -1218,8 +1255,10 @@ fn playbook_dialog(state: &State, draft: &PlaybookDraft, look: Look, size: (f32,
         .pt(8.0)
         .gap(8.0)
         .center_y()
-        .children((draft.editing_slug.is_some() && !draft.built_in).then(|| {
-            danger_btn("pb-archive", messages::desktop_idea_dialogs_archive(), |s, tx| s.archive_playbook(tx))
+        .children(draft.editing_slug.as_ref().filter(|_| !draft.built_in).map(|slug| {
+            let actions = super::ideas::playbook_actions(slug);
+            let title = messages::desktop_idea_dialogs_archive();
+            danger_btn("pb-archive", title, actions.handler(title)).disabled(!actions.available(state, title))
         }))
         .child(el().grow(1.0))
         .child(ghost("pb-cancel", messages::desktop_idea_dialogs_cancel(), None, |s, tx| {

@@ -57,6 +57,7 @@ import {
 } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { resolveInstallation, splitAddress } from "./agent-machines.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
@@ -206,8 +207,9 @@ async function taskReceipt(
   ctx: RunContext,
   row: Request,
   kind: "done" | "secret" | "returned" | "withdrawn",
+  taskId: string | null = row.taskId,
 ) {
-  if (!row.taskId || row.handoff?.form === "question") return;
+  if (!taskId || row.handoff?.form === "question") return;
   const language = await resolvedWorkspaceLanguage(ctx.db);
   const id = row.id;
   const body =
@@ -222,7 +224,7 @@ async function taskReceipt(
             })
           : t(language, "serverInbox.handoffDone", { id });
   await ctx.audit.insert("comment", {
-    taskId: row.taskId,
+    taskId,
     authorId: ctx.actor.id,
     kind: "answer",
     body,
@@ -365,19 +367,7 @@ async function insertRequest(
   input: typeof request.$inferInsert,
 ) {
   await assertRequestTaskAvailable(ctx, input.taskId ?? null);
-  const [run] = input.taskId
-    ? await ctx.db
-        .select({ id: agentRun.id })
-        .from(agentRun)
-        .where(
-          and(
-            eq(agentRun.taskId, input.taskId),
-            eq(agentRun.agentId, ctx.actor.id),
-            eq(agentRun.state, "running"),
-          ),
-        )
-        .limit(1)
-    : [];
+  const run = input.taskId ? await sessionRun(ctx, input.taskId) : undefined;
   return ctx.audit.insert("request", { ...input, runId: run?.id ?? null });
 }
 
@@ -2704,17 +2694,23 @@ const deliver = defineOp({
   },
 });
 
+/**
+ * A finished run delivers the hand-over its task works. Result and evidence
+ * go into the request only; the work task gets the receipt (taskReceipt).
+ */
 export async function finishHandoffWork(
   ctx: RunContext,
   row: Request,
   bullets: string[],
   evidence: string,
+  workTaskId: string | null,
 ) {
   if (!row.handoff || !row.decision || row.decision === "denied") return;
   if (row.handoff.form === "credential") {
     await returnHandoffWithReason(ctx, row.id, {
       key: "serverInbox.handoffPrivateChannel",
     });
+    await taskReceipt(ctx, row, "returned", workTaskId);
     return;
   }
   await deliver.handler(ctx, {
@@ -2722,6 +2718,7 @@ export async function finishHandoffWork(
     result: (bullets[0] ?? evidence).slice(0, fieldLimits.handoffAnswer),
     evidence: evidence.slice(0, 240),
   });
+  await taskReceipt(ctx, row, "done", workTaskId);
 }
 
 /** The receiver acts only while released, and only in its addressed session. */

@@ -14,6 +14,7 @@ fn edit_stand(state: &mut State, tx: &mut Tx) {
     if let Some(panel) = &mut state.panel {
         let lines = panel.task.stand.as_ref().map(stand_lines).unwrap_or_default();
         panel.extra.stand = Some(crate::task_detail::Editor::new(lines.map(TextEdit::new)));
+        panel.activate_editor(crate::PanelEditor::Stand);
         panel.extra.detail_error = None;
         tx.focus("stand-goal", true);
         tx.scroll_into_view("stand-goal");
@@ -188,6 +189,9 @@ pub fn more_button() -> El {
     ghost("task-more", messages::desktop_task_detail_more_actions(), None, |state, _| {
         if let Some(panel) = &mut state.panel {
             panel.extra.menu = !panel.extra.menu;
+            if panel.extra.menu {
+                panel.activate_editor(crate::PanelEditor::Menu);
+            }
         }
     })
 }
@@ -277,6 +281,7 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
                     panel.extra.menu = false;
                     let mut field = TextEdit::default();
                     field.replace_text(panel.task.blocker.as_deref().unwrap_or_default());
+                    panel.activate_editor(crate::PanelEditor::Blocking);
                     panel.blocking = Some(field);
                     tx.focus("block-text", true);
                 }
@@ -297,6 +302,7 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
                     })
                     .collect();
                 fields.resize_with(2.max(fields.len()), TextEdit::default);
+                panel.activate_editor(crate::PanelEditor::Answers);
                 panel.extra.answers = Some(crate::task_detail::Editor::new(fields));
                 tx.focus("panel-option-0", true);
             }
@@ -308,7 +314,12 @@ pub fn more(state: &State, panel: &Panel) -> Option<El> {
 }
 
 pub fn forms(state: &State, panel: &Panel) -> Option<El> {
-    if let Some(date) = &panel.extra.due {
+    let editor = panel.editors.iter().rev().copied().find(|editor| {
+        matches!(editor, crate::PanelEditor::Due | crate::PanelEditor::Answers)
+            && panel.editor_is_open(*editor)
+    })?;
+    if editor == crate::PanelEditor::Due {
+        let date = panel.extra.due.as_ref()?;
         return Some(
             row()
                 .w_full()
@@ -462,6 +473,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                     Some(&icons::LINK),
                     |state, tx| {
                         if let Some(panel) = &mut state.panel {
+                            panel.activate_editor(crate::PanelEditor::Link);
                             panel.extra.link = Some(Default::default());
                         }
                         tx.focus("link-query", true);
@@ -496,9 +508,8 @@ pub fn links(state: &State, panel: &Panel) -> El {
         let from = link.from;
         let to = link.to;
         let caption = format!("Z-{other} {title}");
-        let button = ghost_frame(&format!("link-{other}"), &caption, move |state, tx| {
-            state.open_task(other, tx);
-        })
+        let open = move |s: &mut State, tx: &mut Tx| s.open_task(other, tx);
+        let button = ghost_frame(&format!("link-{other}"), &caption, open)
         .grow(1.0)
         .min_w(0.0)
         .shrink()
@@ -509,7 +520,7 @@ pub fn links(state: &State, panel: &Panel) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(label(verb, META, text_2()))
-                .child(super::context::task_number(button, other))
+                .child(super::context::reference(button, open))
                 .child(round(
                     &format!("unlink-{other}"),
                     messages::desktop_task_detail_unlink(),
@@ -736,12 +747,13 @@ pub fn run_section(
         let mut item = tile(col().w_full().padding(10.0).gap(5.0).radius(12.0));
         if team {
             let num = run.task;
-            item = item.child(super::context::task_number(ghost(
+            let open = move |s: &mut State, tx: &mut Tx| s.open_task(num, tx);
+            item = item.child(super::context::reference(ghost(
                 &format!("open-run-{}", run.id),
                 &format!("Z-{num} · {}", run.title),
                 None,
-                move |state, tx| state.open_task(num, tx),
-            ), num));
+                open,
+            ), open));
         }
         item = item.child(
             row()
@@ -843,6 +855,7 @@ fn run_details(state: &State, run: &Run) -> Vec<El> {
                         .on_edit(move |s: &mut State| {
                             let panel = s.panel.as_mut().unwrap();
                             if panel.extra.run_answer.as_ref().is_none_or(|(open, _)| *open != edit_id) {
+                                panel.activate_editor(crate::PanelEditor::RunAnswer);
                                 panel.extra.run_answer = Some((edit_id.clone(), TextEdit::default()));
                             }
                             &mut panel.extra.run_answer.as_mut().unwrap().1

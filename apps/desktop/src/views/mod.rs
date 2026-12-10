@@ -8,6 +8,7 @@ pub(crate) mod handoffs;
 pub(crate) mod settings;
 pub(super) mod areas;
 pub(crate) mod projects;
+mod project_placement;
 pub(crate) mod timeline;
 pub(crate) mod graph;
 mod inbox;
@@ -20,6 +21,7 @@ pub(crate) mod history;
 mod panel;
 mod sheets;
 mod capture;
+pub(crate) mod file_drop;
 mod memo;
 mod compose_fields;
 mod task_detail;
@@ -52,6 +54,7 @@ use crate::{
     theme::{self, *},
 };
 use chrono::{Datelike, NaiveDate};
+use context::OpenReference;
 use rune::{Color, Cx, El, Icon, TextEdit, Transition, Tx, col, el, row, text_input};
 
 /// The height of the band the window controls sit in.
@@ -476,6 +479,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("detail-team", |s| { team_scene(s); detail(s) }),
     ("composer-team", |s| { team_scene(s); composer(s) }),
     ("schluessel", keys::scenes::page),
+    ("schluessel-pending", keys::scenes::pending_write),
     ("schluessel-key", keys::scenes::key),
     ("schluessel-sammlung", keys::scenes::bundle),
     ("schluessel-neu", keys::scenes::add),
@@ -572,9 +576,9 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     let look = Look::of(state, cx);
     let insets = cx.chrome_insets();
     if state.onboarding() {
-        return sheets::sign_in(state, look, insets).children(
+        return file_drop::Place::Refuse.target(sheets::sign_in(state, look, insets)).children(
             update::notice(state).map(|notice| notice.pin(None, Some(56.0), Some(18.0), None).max_w(320.0)),
-        );
+        ).children(state.error.as_deref().map(|message| toast(message, look)));
     }
     let body = if state.model.data.is_none() {
         let status = match state.sync_error.as_ref() {
@@ -633,7 +637,11 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
         update::notice(state).map(|notice| row().w_full().justify_end().px(28.0).pb(8.0)
             .child(notice.max_w(320.0).items_end()))
     } else { None })
-    .child(body);
+    .child(match state.model.screen {
+        Screen::Today | Screen::Meetings if state.model.data.is_some() => file_drop::Place::Transcript.target(body),
+        Screen::Keys if state.model.data.is_some() => file_drop::Place::Keys.target(body),
+        _ => body,
+    });
     // The pill floats over task lists only; the board, Wiki, Team and Verlauf use the rail's entry.
     if state.model.data.is_some() && state.model.floats_pill() && !state.graph_active()
         && (state.model.screen != Screen::Project || state.projects.tab == projects::Tab::Tasks)
@@ -656,6 +664,7 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(panel) = &state.panel {
         overlays.push(panel::view(state, panel, look, insets, cx.window_size().0));
+        overlays.extend(panel::discard_dialog(panel, look));
     }
     if state.composer {
         overlays.push(sheets::composer(state, look));
@@ -665,9 +674,6 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     }
     if state.model.data.is_some() {
         overlays.extend(asse::modal_overlays(state, look));
-    }
-    if let Some(palette) = &state.palette {
-        overlays.push(sheets::palette(state, palette, look, cx.window_size().0));
     }
     if let Some(picker) = &state.picker {
         overlays.push(sheets::picker(state, picker, look));
@@ -684,6 +690,9 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     if state.shell.help {
         overlays.push(shell::help(state, look, cx.window_size()));
     }
+    if let Some(palette) = &state.palette {
+        overlays.push(sheets::palette(state, palette, look, cx.window_size().0));
+    }
     let top_toasts = col().key("capture-toasts").transition(Transition::none()).pin(None, Some(18.0), Some(18.0), None)
         .items_end().gap(6.0).children(memo::created(state)).child(capture::toasts(state));
     let sync_error = state.sync_error.as_ref().map(crate::api::ApiError::one_line);
@@ -695,12 +704,21 @@ pub fn root(state: &State, cx: &mut Cx<State>) -> El {
     };
     let toasts = [Some(top_toasts), activity_toast(state), error]
         .into_iter().flatten();
+    if let Some(top) = overlays.last_mut().filter(|top| top.key_ref().is_none()) {
+        top.set_key("context-modal-scope");
+    }
+    let scope = overlays.last().and_then(El::key_ref);
+    *state.menu_scope.borrow_mut() = scope.map(str::to_owned);
+    let menu = context::view(state, cx, scope);
     if let Some(top) = overlays.pop() {
         root = root.children(overlays).child(top.children(toasts));
     } else {
         root = root.children(toasts);
     }
-    capture::window_drop(state, root, look).children(context::view(state, cx.window_size()))
+    file_drop::Place::Refuse.target(root)
+        .on_escape(State::page_escape)
+        .children(file_drop::hint(state, look))
+        .children(menu)
 }
 
 /// The floating "Neue Aufgabe" pill at the bottom of the work surface.

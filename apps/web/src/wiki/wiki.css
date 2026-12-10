@@ -461,11 +461,14 @@
   .wiki-figure {
     margin-inline: 0;
   }
+  /* An image keeps its own size, never wider than the column; a width
+     set with the handle fills the frame. */
   .wiki-image-frame {
     position: relative;
+    width: fit-content;
     max-width: 100%;
   }
-  .wiki-image-frame img {
+  .wiki-image-frame.is-sized img {
     width: 100%;
   }
   .wiki-image-frame.is-selected img {

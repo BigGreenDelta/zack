@@ -8,7 +8,7 @@ use crate::{
         outcome_label, stage_label,
     },
     ideas::{
-        AssumptionEditDraft, AssumptionMode, DecisionDraft, DetailDraft, IdeaAction,
+        AssumptionEditDraft, AssumptionMode, DetailDraft, IdeaAction,
         stage_tone_color,
     },
     views::ideas::{MatrixPoint, MatrixSpec, clean_math, scatter_matrix},
@@ -131,7 +131,6 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
     page = page.child(title_row);
 
     // 2. Meta line: back, I-num, stage, agent, project, owner cycle, vote, Copy link, Archive
-    let next_owner = next_human_owner(state, idea.owner.as_deref());
     let owner_label = idea
         .owner
         .as_deref()
@@ -141,7 +140,7 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .unwrap_or_else(|| messages::desktop_idea_detail_no_owner().into());
     let idea_num = idea.num;
     let my_vote = idea.votes.my_vote;
-    let idea_title_for_arch = idea.title.clone();
+    let commands = super::ideas::idea_actions(idea_num, false);
     let copied = state.ideas.copied_until.is_some();
 
     let mut meta = row()
@@ -209,41 +208,26 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
         .border(1.0, if is_voted { strom().alpha(0.6) } else { line() })
         .child(icon(&icons::ARROW_UP, 13.0, if is_voted { text_1() } else { text_2() }))
         .child(label(vote_caption, MONO, if is_voted { text_1() } else { text_2() }))
-        .on_press_tx(move |s: &mut State, tx| s.toggle_idea_vote(idea_num, my_vote, tx));
+        .disabled(!commands.available(state, super::ideas::vote_title(my_vote)))
+        .on_press_tx(commands.handler(super::ideas::vote_title(my_vote)));
     let mut right_meta = row()
         .gap(6.0)
         .center_y()
         .flex_wrap()
-        .child(ghost("idea-owner-cycle", &owner_label, Some(&icons::USER), move |s, tx| {
-            s.submit_idea(
-                "idea.update",
-                json!({ "id": idea_num, "owner": next_owner }),
-                Some(messages::desktop_idea_detail_owner_changed().into()),
-                false,
-                IdeaAction::Generic,
-                tx,
-            );
-        }))
+        .child(commands.named_button(state, "idea-owner-cycle", "idea-owner-cycle", &owner_label, Some(&icons::USER)))
         .child(detail_vote_btn)
-        .child(ghost(
-            "idea-copy-link",
+        .child(commands.named_button(state,
+            "idea-copy-link", messages::desktop_idea_detail_copy_link(),
             if copied { messages::desktop_idea_detail_copied() } else { messages::desktop_idea_detail_copy_link() },
             Some(&icons::COPY),
-            move |s, tx| s.copy_idea_link(idea_num, tx),
         ));
     if idea.archived_at.is_none() {
-        right_meta = right_meta.child(ghost(
-            "idea-archive-btn",
-            messages::desktop_idea_detail_archive(),
-            Some(&icons::TRASH),
-            move |s, _| {
-                s.ideas.archive_confirm =
-                    Some((crate::DraftId::default(), idea_num, idea_title_for_arch.clone()));
-            },
+        right_meta = right_meta.child(commands.button(state,
+            "idea-archive-btn", messages::desktop_idea_detail_archive(), Some(&icons::TRASH),
         ));
     }
     meta = meta.child(el().grow(1.0)).child(right_meta);
-    page = page.child(meta);
+    page = page.child(commands.menu(meta.key("idea-detail-actions").focusable(true)));
 
     // 3. Editable summary
     page = page.child(
@@ -277,26 +261,10 @@ pub fn view(state: &State, _look: Look, content_w: f32) -> El {
                     .grow(1.0)
                     .wrap(),
             )
-            .child(ghost("idea-draft-reject", messages::desktop_idea_detail_discard(), None, move |s, tx| {
-                s.submit_idea(
-                    "idea.reject",
-                    json!({ "id": idea_num }),
-                    Some(messages::desktop_idea_detail_idea_suggestion_rejected().into()),
-                    true,
-                    IdeaAction::Generic,
-                    tx,
-                );
-            }))
-            .child(primary_btn(state, "idea-draft-approve", messages::desktop_idea_detail_approve(), 118.0, move |s, tx| {
-                s.submit_idea(
-                    "idea.approve",
-                    json!({ "id": idea_num }),
-                    Some(messages::desktop_idea_detail_accepted_idea().into()),
-                    true,
-                    IdeaAction::Generic,
-                    tx,
-                );
-            })),
+            .child(commands.named_button(state, "idea-draft-reject", "reject-draft", messages::desktop_idea_detail_discard(), None))
+            .child(primary_btn(state, "idea-draft-approve", messages::desktop_idea_detail_approve(), 118.0,
+                commands.handler(messages::desktop_idea_detail_approve()))
+                .disabled(!commands.available(state, messages::desktop_idea_detail_approve()))),
         );
     }
 
@@ -405,11 +373,11 @@ fn back_bar() -> El {
         .center_y()
         .radius(8.0)
         .hover_fill(fill_1())
-        .on_press_tx(|s: &mut State, tx| s.close_idea_detail(tx))
+        .on_press_tx(State::idea_page_escape)
         .child(label(messages::desktop_idea_detail_back_to_ideas_arrow(), META_STRONG, text_2()))
 }
 
-fn next_human_owner(state: &State, current: Option<&str>) -> Option<String> {
+pub(super) fn next_human_owner(state: &State, current: Option<&str>) -> Option<String> {
     let humans: Vec<String> = state
         .model
         .data
@@ -439,7 +407,7 @@ fn next_human_owner(state: &State, current: Option<&str>) -> Option<String> {
 
 fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
     let num = idea.num;
-    let title = idea.title.clone();
+    let commands = super::ideas::idea_actions(num, false);
     let mut stages = row().gap(6.0).flex_wrap();
     for st in ["funke", "auswahl", "validierung"] {
         let active = idea.stage == st;
@@ -457,16 +425,8 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
             .fill(fill_1())
             .border(1.0, line())
             .hover_fill(fill_2())
-            .on_press_tx(move |s: &mut State, tx| {
-                s.submit_idea(
-                    "idea.stage",
-                    json!({ "id": num, "stage": st }),
-                    Some(messages::desktop_idea_detail_display_stage(stage_label(st))),
-                    true,
-                    IdeaAction::Generic,
-                    tx,
-                );
-            })
+            .disabled(!commands.available(state, stage_label(st)))
+            .on_press_tx(commands.handler(stage_label(st)))
             .child(label(stage_label(st), META_STRONG, if active { text_1() } else { text_2() }));
         if active {
             btn = lit(btn.fill(Color::WHITE.alpha(0.09)));
@@ -474,9 +434,6 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
         stages = stages.child(btn);
     }
 
-    let t1 = title.clone();
-    let t2 = title.clone();
-    let t3 = title;
     tile(
         row()
             .key("idea-decision-bar")
@@ -495,20 +452,13 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
         let mut actions = row()
             .gap(8.0)
             .center_y()
-            .child(ghost("idea-decide-bauen", messages::desktop_idea_detail_start_as_project(), None, move |s, tx| {
-                s.ideas.decision = Some(DecisionDraft::new(num, t1.clone(), "bauen"));
-                tx.focus("decision-learning", true);
-            }))
+            .child(commands.button(state, "idea-decide-bauen", messages::desktop_idea_detail_start_as_project(), None))
             .child(round("idea-decide-more", messages::desktop_idea_detail_change_decision(), &icons::MORE, |s, _| {
                 s.ideas.decide_more = !s.ideas.decide_more;
             }));
         if more_open {
             actions = actions
-                .child(ghost("idea-decide-parken", messages::desktop_idea_detail_park(), None, move |s, tx| {
-                    s.ideas.decide_more = false;
-                    s.ideas.decision = Some(DecisionDraft::new(num, t2.clone(), "geparkt"));
-                    tx.focus("decision-learning", true);
-                }))
+                .child(commands.button(state, "idea-decide-parken", messages::desktop_idea_detail_park(), None))
                 .child(
                     row()
                         .key("idea-decide-verwerfen")
@@ -523,11 +473,8 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
                         .fill(glut().alpha(0.18))
                         .border(1.0, glut().alpha(0.5))
                         .hover_fill(glut().alpha(0.28))
-                        .on_press_tx(move |s: &mut State, tx| {
-                            s.ideas.decide_more = false;
-                            s.ideas.decision = Some(DecisionDraft::new(num, t3.clone(), "verworfen"));
-                            tx.focus("decision-learning", true);
-                        })
+                        .disabled(!commands.available(state, messages::desktop_idea_detail_discard_action()))
+                        .on_press_tx(commands.handler(messages::desktop_idea_detail_discard_action()))
                         .child(label(messages::desktop_idea_detail_discard_action(), META_STRONG, hex("#ffb59e"))),
                 );
         }
@@ -537,7 +484,7 @@ fn stage_and_decision_bar(state: &State, idea: &IdeaDetail) -> El {
 
 fn decision_record(state: &State, idea: &IdeaDetail) -> El {
     let num = idea.num;
-    let title = idea.title.clone();
+    let commands = super::ideas::idea_actions(num, false);
     let edge_color = match idea.stage.as_str() {
         "bauen" => minze(),
         "geparkt" => bernstein(),
@@ -580,22 +527,11 @@ fn decision_record(state: &State, idea: &IdeaDetail) -> El {
 
     let mut actions = row().gap(8.0).center_y();
     if idea.stage == "bauen" && idea.project.is_none() {
-        let t = title.clone();
-        actions = actions.child(primary_btn(state, "idea-promote-project-btn", messages::desktop_idea_detail_create_project(), 142.0, move |s, tx| {
-            s.ideas.decision = Some(DecisionDraft::new(num, t.clone(), "bauen"));
-            tx.focus("dec-project-name", true);
-        }));
+        let caption = messages::desktop_idea_detail_create_project();
+        actions = actions.child(primary_btn(state, "idea-promote-project-btn", caption, 142.0,
+            commands.handler(caption)).disabled(!commands.available(state, caption)));
     }
-    actions = actions.child(ghost("idea-reopen-btn", messages::desktop_idea_detail_reopen(), None, move |s, tx| {
-        s.submit_idea(
-            "idea.reopen",
-            json!({ "id": num }),
-            Some(messages::desktop_idea_detail_idea_reopened_short(num)),
-            true,
-            IdeaAction::Generic,
-            tx,
-        );
-    }));
+    actions = actions.child(commands.button(state, "idea-reopen-btn", messages::desktop_idea_detail_reopen(), None));
 
     tile(
         row()
@@ -616,7 +552,7 @@ fn next_step_callout(
     idea: &IdeaDetail,
     riskiest: Option<&crate::api::ideas::Assumption>,
 ) -> El {
-    let running_exp = idea.experiments.iter().find(|e| e.state == "laeuft").cloned();
+    let running_exp = idea.experiments.iter().find(|e| e.state == "laeuft");
     let heading = if riskiest.is_some() { messages::desktop_idea_detail_riskiest_heading() } else { messages::desktop_idea_detail_next_step() };
     let language = crate::i18n::lang();
     let suggested = &idea.suggested_next_step;
@@ -631,16 +567,10 @@ fn next_step_callout(
 
     let cta = if idea.suggested_next_step.playbook.is_none() && running_exp.is_some() {
         let exp = running_exp.unwrap();
-        primary_btn(state, "idea-cta-conclude", messages::desktop_idea_detail_review_experiment(), 184.0, move |s, tx| {
-            s.open_conclude_experiment(
-                exp.id.clone(),
-                exp.title.clone(),
-                exp.hypothesis.clone(),
-                exp.threshold.clone(),
-                exp.initial_threshold.clone(),
-                tx,
-            );
-        })
+        let actions = super::ideas::experiment_actions(&exp.id, idea.num);
+        let review = messages::desktop_ideas_review_experiment();
+        primary_btn(state, "idea-cta-conclude", messages::desktop_idea_detail_review_experiment(), 184.0, actions.handler(review))
+            .disabled(!actions.available(state, review))
     } else {
         let pb = idea.suggested_next_step.playbook.clone();
         let caption = if language == crate::i18n::Lang::De && pb.is_some() {
@@ -991,6 +921,7 @@ fn assumptions_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft, le
                                 stmt.text = a_clone.statement.clone();
                                 d.editing_assumption = Some(AssumptionEditDraft {
                                     id: a_clone.id.clone(),
+                                    baseline: stmt.text.clone(),
                                     statement: stmt,
                                     kind: match a_clone.kind.as_str() {
                                         "zahlen" => "zahlen",
@@ -1110,7 +1041,6 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
 
     for exp in &idea.experiments {
         let exp_id = exp.id.clone();
-        let exp_clone = exp.clone();
         let status_chip = if exp.state == "laeuft" {
             super::lists::capsule(
                 if exp.is_overdue { messages::desktop_idea_detail_overdue() } else { messages::desktop_idea_detail_running() },
@@ -1127,40 +1057,16 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             super::lists::capsule(messages::labels_status_draft(), text_3())
         };
 
+        let commands = super::ideas::experiment_actions(&exp_id, idea.num);
         let mut actions = row().gap(6.0).center_y();
-        if exp.state == "entwurf" {
-            let id_start = exp_id.clone();
-            let title_start = exp.title.clone();
-            let slug_start = exp.playbook_slug.clone();
-            let proto_warn = idea.prototype_warning;
-            actions = actions.child(ghost(&format!("idea-exp-start-{exp_id}"), messages::desktop_idea_detail_start(), None, move |s, tx| {
-                s.start_draft_experiment(
-                    id_start.clone(),
-                    title_start.clone(),
-                    slug_start.as_deref(),
-                    Some(proto_warn),
-                    tx,
-                );
-            }).h(28.0));
-        }
-        if exp.state != "beendet" {
-            let e_edit = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-edit-{exp_id}"), messages::desktop_idea_detail_edit(), None, move |s, tx| {
-                s.open_edit_experiment(&e_edit, tx);
-            }).h(28.0));
-        }
-        if exp.state == "laeuft" {
-            let e_conc = exp_clone.clone();
-            actions = actions.child(ghost(&format!("idea-exp-conclude-{exp_id}"), messages::desktop_idea_detail_review(), None, move |s, tx| {
-                s.open_conclude_experiment(
-                    e_conc.id.clone(),
-                    e_conc.title.clone(),
-                    e_conc.hypothesis.clone(),
-                    e_conc.threshold.clone(),
-                    e_conc.initial_threshold.clone(),
-                    tx,
-                );
-            }).h(28.0));
+        for (key, action, caption) in [
+            ("start", messages::desktop_ideas_start(), messages::desktop_idea_detail_start()),
+            ("edit", messages::desktop_idea_detail_edit(), messages::desktop_idea_detail_edit()),
+            ("conclude", messages::desktop_ideas_review_experiment(), messages::desktop_idea_detail_review()),
+        ] {
+            if commands.available(state, action) {
+                actions = actions.child(commands.named_button(state, &format!("idea-exp-{key}-{exp_id}"), action, caption, None).h(28.0));
+            }
         }
 
         let mut box_el = col()
@@ -1252,7 +1158,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
                         .center_y()
                         .radius(8.0)
                         .hover_fill(fill_2())
-                        .on_press_tx(move |s: &mut State, tx| s.open_task(tnum, tx))
+                        .open_reference(move |s: &mut State, tx| s.open_task(tnum, tx))
                         .child(ring(&fake_task, 14.0, false))
                         .child(
                             label(
@@ -1269,7 +1175,7 @@ fn experiments_section(state: &State, idea: &IdeaDetail) -> El {
             }
             box_el = box_el.child(tcol);
         }
-        card = card.child(box_el);
+        card = card.child(commands.menu(box_el.focusable(true)));
     }
     card
 }
@@ -1286,8 +1192,11 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .child(title)
                 .children(open.then(|| ghost("idea-ev-toggle", messages::desktop_idea_detail_add_evidence(), Some(&icons::PLUS), |s, tx| {
                     if let Some(d) = &mut s.ideas.detail_draft {
-                        d.evidence_open = !d.evidence_open;
-                        d.editing_evidence_id = None;
+                        if d.evidence_open {
+                            d.close_evidence();
+                        } else {
+                            d.evidence_open = true;
+                        }
                     }
                     tx.focus("evidence-text", true);
                 }))),
@@ -1423,8 +1332,7 @@ fn evidence_section(state: &State, idea: &IdeaDetail, draft: &DetailDraft) -> El
                 .center_y()
                 .child(ghost("ev-cancel", messages::desktop_idea_detail_cancel(), None, |s, _| {
                     if let Some(d) = &mut s.ideas.detail_draft {
-                        d.evidence_open = false;
-                        d.editing_evidence_id = None;
+                        d.close_evidence();
                     }
                 }))
                 .child(primary(
@@ -1795,7 +1703,7 @@ fn tasks_section(idea: &IdeaDetail) -> El {
                 .center_y()
                 .radius(10.0)
                 .hover_fill(fill_2())
-                .on_press_tx(move |s: &mut State, tx| s.open_task(tnum, tx))
+                .open_reference(move |s: &mut State, tx| s.open_task(tnum, tx))
                 .child(ring(&fake, 15.0, false))
                 .child(label(&t.title, META, text_1()).grow(1.0).min_w(0.0).truncate())
                 .child(label(format!("Z-{tnum} · {}", t.status.label()), MONO, text_3())),

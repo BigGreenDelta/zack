@@ -134,16 +134,16 @@ pub(super) struct WinsKey {
 #[derive(Clone, Debug)]
 pub enum Action {
     AssetCreated { kind: String, form: FormRev },
-    AssetUpdated(FormRev),
+    AssetUpdated(FormRev, [String; 8]),
     AssetRated,
     AssetArchived { kind: String, id: String, form: FormRev },
     MetricAdded(FormRev),
     LinkAdded(FormRev),
     LinkRemoved,
-    WinAdded(FormRev),
-    WinUpdated(Option<FormRev>),
+    WinAdded(FormRev, [String; 2]),
+    WinUpdated(Option<(FormRev, [String; 2])>),
     WinRemoved { form: FormRev },
-    RoutineSaved(FormRev),
+    RoutineSaved(FormRev, [String; 4]),
     RoutineToggled,
     RoutineRan,
     RoutineRemoved { form: FormRev },
@@ -182,6 +182,7 @@ impl InlineAdd {
 }
 
 pub(super) struct AssetEditForm {
+    pub(super) baseline: [String; 8],
     pub form_id: u64,
     pub id: String,
     pub kind: String,
@@ -202,6 +203,11 @@ pub(super) struct AssetEditForm {
 }
 
 impl AssetEditForm {
+    pub(super) fn values(&self) -> [&str; 8] {
+        [&self.title.text, &self.summary.text, &self.relationship.text, &self.use_for.text,
+            &self.last_contact.text, &self.expected_effect.text, &self.tags.text, &self.notes.text]
+    }
+
     pub fn rev(&self) -> FormRev {
         FormRev {
             id: self.form_id,
@@ -271,6 +277,7 @@ impl ConnectForm {
 }
 
 pub(super) struct WinForm {
+    pub(super) baseline: [String; 2],
     pub form_id: u64,
     pub id: Option<String>,
     pub sentence: TextEdit,
@@ -284,6 +291,10 @@ pub(super) struct WinForm {
 }
 
 impl WinForm {
+    pub(super) fn values(&self) -> [&str; 2] {
+        [&self.sentence.text, &self.at.text]
+    }
+
     pub fn rev(&self) -> FormRev {
         FormRev {
             id: self.form_id,
@@ -300,6 +311,7 @@ impl WinForm {
 }
 
 pub(super) struct RoutineForm {
+    pub(super) baseline: [String; 4],
     pub form_id: u64,
     pub id: Option<String>,
     pub scoped_asset: Option<String>,
@@ -316,6 +328,17 @@ pub(super) struct RoutineForm {
 }
 
 impl RoutineForm {
+    pub(super) fn values(&self) -> [&str; 4] {
+        [&self.title.text, &self.body.text, &self.time.text, &self.every_weeks.text]
+    }
+
+    fn has_draft(&self) -> bool {
+        crate::draft_changed(
+            Some(self.values()),
+            self.baseline.each_ref().map(String::as_str),
+        )
+    }
+
     pub fn rev(&self) -> FormRev {
         FormRev {
             id: self.form_id,
@@ -345,6 +368,7 @@ pub struct Asse {
     pub(super) wins: Option<(WinsKey, Result<Vec<Win>>)>,
     pub(super) routines: Option<Result<Vec<Routine>>>,
     pub(super) levers: Vec<Asset>,
+    detail_control: Option<AssetControl>,
     pub(super) detail_id: Option<String>,
     pub(super) detail: Option<Result<Box<AssetDetail>>>,
     pub(super) detail_routines: Option<Result<Vec<Routine>>>,
@@ -404,6 +428,7 @@ impl Default for Asse {
             wins: None,
             routines: None,
             levers: Vec::new(),
+            detail_control: None,
             detail_id: None,
             detail: None,
             detail_routines: None,
@@ -683,6 +708,7 @@ impl State {
     }
 
     pub fn open_asset_detail(&mut self, id: String, tx: &mut Tx) {
+        self.asse.detail_control = None;
         self.asse.detail_id = Some(id.clone());
         self.asse.detail = None;
         self.asse.detail_routines = None;
@@ -698,8 +724,45 @@ impl State {
         tx.focus("asse-detail-close", false);
     }
 
+    fn show_asset_control(&mut self, id: &str, control: AssetControl, tx: &mut Tx) {
+        if self.asse.detail_id.as_deref() != Some(id) {
+            self.open_asset_detail(id.to_owned(), tx);
+        }
+        self.asse.detail_control = Some(control);
+        self.apply_asset_control(tx);
+    }
+
+    fn apply_asset_control(&mut self, tx: &mut Tx) -> bool {
+        let Some(control) = self.asse.detail_control else {
+            return false;
+        };
+        let Some(result) = &self.asse.detail else {
+            return false;
+        };
+        self.asse.detail_control = None;
+        let Ok(asset) = result else { return false };
+        if asset.archived_at.is_some() {
+            return false;
+        }
+        let target = match control {
+            AssetControl::Edit | AssetControl::Archive => {
+                self.fill_asset_edit(&asset.clone());
+                if matches!(control, AssetControl::Archive) { "asse-edit-archive" } else { "asse-edit-title" }
+            }
+            AssetControl::Metric if asset.kind == "produkt" => {
+                self.new_asset_metric(tx);
+                "asse-metric-label"
+            }
+            AssetControl::Metric => return false,
+        };
+        tx.focus_when_shown(target, true);
+        tx.scroll_into_view(target);
+        true
+    }
+
     pub fn close_asset_detail(&mut self, tx: &mut Tx) {
         self.asse.detail_id = None;
+        self.asse.detail_control = None;
         self.asse.detail = None;
         self.asse.detail_routines = None;
         self.asse.editing = None;
@@ -728,6 +791,7 @@ impl State {
         };
         let form_id = self.asse.next_form_id();
         self.asse.win_capture = Some(WinForm {
+            baseline: [sentence.text.clone(), at.text.clone()],
             form_id,
             id,
             sentence,
@@ -792,6 +856,7 @@ impl State {
         self.asse.win_capture = None;
         self.asse.connect = None;
         self.asse.detail_id = None;
+        self.asse.detail_control = None;
         self.asse.detail = None;
         self.asse.editing = None;
         self.asse.metric_form = None;
@@ -800,54 +865,84 @@ impl State {
         self.asse.more_open = false;
     }
 
-    pub fn back_asse_modal(&mut self, tx: &mut Tx) -> bool {
+    pub fn dismiss_win_capture(&mut self, tx: &mut Tx) {
+        if self.asse.win_capture.as_ref().is_some_and(|form| {
+            let [sentence, at] = form.baseline.each_ref().map(String::as_str);
+            crate::draft_changed(Some(form.sentence.text.as_str()), sentence)
+                || crate::draft_changed(form.show_details.then_some(form.at.text.as_str()), at)
+        }) {
+            tx.blur();
+        } else {
+            self.close_win_capture(tx);
+        }
+    }
+
+    pub fn dismiss_asset_connection(&mut self, tx: &mut Tx) {
+        if self.asse.connect.as_ref().is_some_and(|form| form.label.text.is_empty() && form.note.text.is_empty()) {
+            self.asse.connect = None;
+        }
+        tx.blur();
+    }
+
+    pub fn dismiss_asset_detail(&mut self, tx: &mut Tx) {
+        use crate::draft_changed;
+        if let Some(form) = &self.asse.editing {
+            let [title, summary, relationship, use_for, last_contact, expected_effect, tags, notes] =
+                form.baseline.each_ref().map(String::as_str);
+            let dirty = draft_changed(Some([form.title.text.as_str(), &form.summary.text, &form.tags.text, &form.notes.text]),
+                [title, summary, tags, notes])
+                || draft_changed((form.kind == "kontakt").then_some([
+                    form.relationship.text.as_str(), &form.use_for.text, &form.last_contact.text,
+                ]), [relationship, use_for, last_contact])
+                || draft_changed((form.kind == "hebel").then_some(form.expected_effect.text.as_str()), expected_effect);
+            if !dirty {
+                self.asse.editing = None;
+            }
+        } else if let Some(form) = &self.asse.routine_form {
+            if !form.has_draft() {
+                self.asse.routine_form = None;
+            }
+        } else if let Some(form) = &self.asse.metric_form {
+            if !draft_changed(Some([form.label.text.as_str(), &form.value.text, &form.date.text]), ["", "", ""]) {
+                self.asse.metric_form = None;
+            }
+        } else {
+            self.close_asset_detail(tx);
+            return;
+        }
+        tx.blur();
+    }
+
+    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
         if self.asse.pick.take().is_some() {
             return true;
         }
         if self.asse.win_capture.is_some() {
-            self.close_win_capture(tx);
-            return true;
-        }
-        false
-    }
-
-    pub fn back_asse(&mut self, tx: &mut Tx) -> bool {
-        if self.back_asse_modal(tx) {
-            return true;
-        }
-        if self.asse.connect.take().is_some() {
+            self.dismiss_win_capture(tx);
+        } else if self.asse.connect.is_some() {
+            self.dismiss_asset_connection(tx);
+        } else if self.asse.detail_id.is_some() {
+            self.dismiss_asset_detail(tx);
+        } else if let Some(form) = &self.asse.routine_form {
+            if !form.has_draft() {
+                self.asse.routine_form = None;
+            }
             tx.blur();
-            return true;
-        }
-        if self.asse.routine_form.take().is_some() {
+        } else if let Some(form) = &self.asse.inline_add {
+            if form.title.text.is_empty() {
+                self.asse.inline_add = None;
+                self.asse.inline_error = None;
+            }
             tx.blur();
-            return true;
+        } else {
+            return std::mem::take(&mut self.asse.more_open);
         }
-        if self.asse.metric_form.take().is_some() {
-            tx.blur();
-            return true;
-        }
-        if self.asse.editing.take().is_some() {
-            tx.blur();
-            return true;
-        }
-        if self.asse.detail_id.is_some() {
-            self.close_asset_detail(tx);
-            return true;
-        }
-        if self.asse.inline_add.take().is_some() {
-            self.asse.inline_error = None;
-            tx.blur();
-            return true;
-        }
-        if std::mem::take(&mut self.asse.more_open) {
-            return true;
-        }
-        false
+        true
     }
 
     pub fn poll_asse(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.flush_pending_win_scroll(tx);
+        changed |= self.apply_asset_control(tx);
         if self.model.screen == Screen::Asse && self.asse.tab.kind().is_some() {
             let current = self.asse.search.text.trim().to_string();
             if current != self.asse.last_search {
@@ -895,6 +990,7 @@ impl State {
             }
             (AssePage::Detail(id), Err(e)) => {
                 if self.asse.detail_id.as_deref() == Some(id.as_str()) {
+                    self.asse.detail_control = None;
                     self.asse.detail = Some(Err(e));
                 }
             }
@@ -964,16 +1060,16 @@ impl State {
     ) {
         let caption = match &action {
             Action::AssetCreated { kind, .. } => Some(messages::desktop_asse_asset_created(category_label(kind))),
-            Action::AssetUpdated(_) => Some(messages::desktop_asse_changes_saved().into()),
+            Action::AssetUpdated(..) => Some(messages::desktop_asse_changes_saved().into()),
             Action::AssetRated => Some(messages::desktop_asse_rating_saved().into()),
             Action::AssetArchived { kind, .. } => Some(messages::desktop_asse_asset_archived(category_label(kind))),
             Action::MetricAdded(_) => Some(messages::desktop_asse_metric_recorded().into()),
             Action::LinkAdded(_) => Some(messages::desktop_asse_connection_created().into()),
             Action::LinkRemoved => Some(messages::desktop_asse_connection_removed().into()),
-            Action::WinAdded(_) => Some(messages::desktop_asse_win_saved().into()),
+            Action::WinAdded(..) => Some(messages::desktop_asse_win_saved().into()),
             Action::WinUpdated(_) => None,
             Action::WinRemoved { .. } => Some(messages::desktop_asse_win_removed().into()),
-            Action::RoutineSaved(_) => None,
+            Action::RoutineSaved(..) => None,
             Action::RoutineToggled => None,
             Action::RoutineRan => None,
             Action::RoutineRemoved { .. } => Some(messages::desktop_asse_routine_removed().into()),
@@ -999,9 +1095,13 @@ impl State {
                     }
                 }
             }
-            Action::AssetUpdated(form) => {
-                if self.asse.editing.as_ref().is_some_and(|f| f.rev() == form) {
-                    self.asse.editing = None;
+            Action::AssetUpdated(revision, saved) => {
+                if let Some(form) = self.asse.editing.as_mut().filter(|form| form.form_id == revision.id) {
+                    if form.rev() == revision {
+                        self.asse.editing = None;
+                    } else {
+                        form.baseline = saved;
+                    }
                 }
             }
             Action::AssetArchived { id, form, .. } => {
@@ -1021,9 +1121,13 @@ impl State {
                     self.asse.connect = None;
                 }
             }
-            Action::WinAdded(form) | Action::WinUpdated(Some(form)) => {
-                if self.asse.win_capture.as_ref().is_some_and(|f| f.rev() == form) {
-                    self.close_win_capture(tx);
+            Action::WinAdded(revision, saved) | Action::WinUpdated(Some((revision, saved))) => {
+                if let Some(form) = self.asse.win_capture.as_mut().filter(|form| form.form_id == revision.id) {
+                    if form.rev() == revision {
+                        self.close_win_capture(tx);
+                    } else {
+                        form.baseline = saved;
+                    }
                 }
             }
             Action::WinRemoved { form } => {
@@ -1032,9 +1136,13 @@ impl State {
                 }
             }
             Action::WinUpdated(None) => {}
-            Action::RoutineSaved(form) => {
-                if self.asse.routine_form.as_ref().is_some_and(|f| f.rev() == form) {
-                    self.asse.routine_form = None;
+            Action::RoutineSaved(revision, saved) => {
+                if let Some(form) = self.asse.routine_form.as_mut().filter(|form| form.form_id == revision.id) {
+                    if form.rev() == revision {
+                        self.asse.routine_form = None;
+                    } else {
+                        form.baseline = saved;
+                    }
                 }
             }
             Action::RoutineRemoved { form } => {
@@ -1065,7 +1173,7 @@ impl State {
                 self.asse.inline_error = Some(message.to_string());
                 true
             }
-            Action::AssetUpdated(form) => {
+            Action::AssetUpdated(form, _) => {
                 if let Some(editing) = self.asse.editing.as_mut().filter(|f| f.rev() == *form) {
                     editing.error = Some(message.to_string());
                     return true;
@@ -1093,7 +1201,7 @@ impl State {
                 }
                 false
             }
-            Action::WinAdded(form) | Action::WinUpdated(Some(form)) => {
+            Action::WinAdded(form, _) | Action::WinUpdated(Some((form, _))) => {
                 if let Some(win) = self.asse.win_capture.as_mut().filter(|f| f.rev() == *form) {
                     win.error = Some(message.to_string());
                     return true;
@@ -1108,7 +1216,7 @@ impl State {
                 }
                 false
             }
-            Action::RoutineSaved(form) => {
+            Action::RoutineSaved(form, _) => {
                 if let Some(routine) = self.asse.routine_form.as_mut().filter(|f| f.rev() == *form) {
                     routine.error = Some(message.to_string());
                     return true;
@@ -1266,6 +1374,106 @@ pub(super) fn text_link(key: &str, caption: &str, press: impl Fn(&mut State, &mu
         .on_press_tx(press)
         .child(label(caption, META_STRONG, text_2()))
         .child(icon(&icons::CHEVRON, 13.0, text_2()))
+}
+
+trait AssetOpen {
+    fn asset_open(self, id: String, project: Option<String>, product: bool) -> El;
+}
+
+impl AssetOpen for El {
+    fn asset_open(self, id: String, project: Option<String>, product: bool) -> El {
+        let actions = asset_actions(&id, project, product);
+        actions.menu(self.on_press_tx(actions.handler(messages::capture_open())))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AssetControl {
+    Archive,
+    Edit,
+    Metric,
+}
+
+pub(super) fn asset_actions(id: &str, project: Option<String>, product: bool) -> super::context::Actions {
+    let id = id.to_owned();
+    let open = {
+        let (id, project) = (id.clone(), project.clone());
+        move |s: &mut State, tx: &mut Tx| match &project {
+            Some(slug) => s.show_project(slug, tx),
+            None => s.open_asset_detail(id.clone(), tx),
+        }
+    };
+    super::context::Actions::new(move |s| {
+        let valid = &id;
+        let detail = s
+            .asse
+            .detail
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .filter(|d| d.id == id);
+        let overview = s.asse.overview.as_ref().and_then(|r| r.as_ref().ok());
+        let exists = detail.is_some()
+            || overview.is_some_and(|o| {
+                o.products.iter().any(|a| &a.id == valid) || o.contacts.iter().any(|a| &a.id == valid)
+            })
+            || s.asse
+                .list
+                .as_ref()
+                .and_then(|(_, r)| r.as_ref().ok())
+                .is_some_and(|l| l.iter().any(|a| &a.id == valid))
+            || s.asse.levers.iter().any(|a| &a.id == valid);
+        if !exists {
+            return vec![];
+        }
+        let mut items =
+            vec![super::context::Item::new(messages::capture_open(), open.clone()).shortcut("list.open")];
+        if detail.is_some_and(|d| d.archived_at.is_some()) {
+            return items;
+        }
+        let edit = id.clone();
+        items.push(super::context::Item::new(
+            messages::desktop_asse_edit(),
+            move |s, tx| s.show_asset_control(&edit, AssetControl::Edit, tx),
+        ));
+        if product {
+            let id = id.clone();
+            items.push(super::context::Item::new(
+                messages::desktop_asse_record_figure(),
+                move |s, tx| s.show_asset_control(&id, AssetControl::Metric, tx),
+            ));
+        }
+        let link = asse::ref_for(&id);
+        items.push(super::context::Item::new(
+            messages::desktop_asse_connect_to(),
+            move |s, tx| s.open_connect_dialog(link.clone(), String::new(), true, tx),
+        ));
+        let win = asse::ref_for(&id);
+        items.push(super::context::Item::new(
+            messages::desktop_asse_record_win_short(),
+            move |s, tx| s.open_win_capture(None, Some(win.clone()), tx),
+        ));
+        let archive = id.clone();
+        items.push(
+            super::context::Item::new(messages::desktop_asse_archive(), move |s, tx| {
+                if let Some(form) = s.asse.editing.as_ref().filter(|f| f.id == archive) {
+                    s.submit_asse(
+                        AsseEdit::ArchiveAsset(archive.clone()),
+                        Action::AssetArchived {
+                            kind: form.kind.clone(),
+                            id: archive.clone(),
+                            form: form.rev(),
+                        },
+                        tx,
+                    );
+                } else {
+                    s.show_asset_control(&archive, AssetControl::Archive, tx);
+                }
+            })
+            .disabled(s.pending.is_some())
+            .danger(),
+        );
+        items
+    })
 }
 
 pub(super) fn asset_label(kind: &str, status: Option<&str>) -> El {
@@ -1682,10 +1890,7 @@ fn overview_view(state: &State, wide: bool) -> El {
                         .hover_fill(fill_1())
                         .press_scale(0.99)
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .on_press_tx(move |s: &mut State, tx| match &slug {
-                            Some(slug) => s.show_project(slug, tx),
-                            None => s.open_asset_detail(id.clone(), tx),
-                        })
+                        .asset_open(id, slug, true)
                         .child(left)
                         .children(right),
                 );
@@ -1782,7 +1987,7 @@ fn overview_view(state: &State, wide: bool) -> El {
                     .hover_fill(fill_1())
                     .press_scale(0.99)
                     .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                    .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                    .asset_open(id, None, false)
                     .child(initial_badge(&contact.title))
                     .child(info)
                     .child(rating_bars(messages::desktop_asse_confidence(), contact.confidence)),
@@ -2196,7 +2401,7 @@ fn assets_list_view(state: &State, kind: &'static str, wide: bool) -> El {
                 .hover_fill(fill_2())
                 .press_scale(0.992)
                 .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                .asset_open(id, None, asset.kind == "produkt")
                 .child(lead)
                 .child(col().w(state_w).min_w(state_w).child(state_cell))
                 .child(col().w(rate_w).min_w(rate_w).child(rating_bars(messages::desktop_asse_value(), asset.value)))
@@ -2272,7 +2477,7 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
                         .border(1.0, line_strong())
                         .hover_fill(Color::WHITE.alpha(0.14))
                         .focus_ring(2.0, 2.0, strom().alpha(0.7))
-                        .on_press_tx(move |s: &mut State, tx| s.open_asset_detail(id.clone(), tx))
+                        .asset_open(id, None, false)
                         .children(automated.then(|| bead(strom(), 7.0)))
                         .child(
                             label(&item.title, META_STRONG, text_1())
@@ -2342,17 +2547,12 @@ fn lever_matrix_view(state: &State, assets: &[Asset]) -> El {
     if let Some((val, eff)) = state.asse.matrix_cell {
         let mut chosen = row().w_full().gap(6.0).flex_wrap();
         for asset in assets.iter().filter(|a| a.value == val && a.effort == eff) {
-            let id = asset.id.clone();
+            let actions = asset_actions(&asset.id, None, false);
             let auto = asset.status.as_deref() == Some("automatisiert");
-            chosen = chosen.child(
-                ghost(
-                    &format!("asse-matrix-pick-{}", asset.id),
-                    &asset.title,
-                    None,
-                    move |s, tx| s.open_asset_detail(id.clone(), tx),
-                )
-                .children(auto.then(|| bead(strom(), 7.0))),
-            );
+            let button = actions.named_button(state, &format!("asse-matrix-pick-{}", asset.id),
+                messages::capture_open(), &asset.title, None)
+                .children(auto.then(|| bead(strom(), 7.0)));
+            chosen = chosen.child(actions.menu(button));
         }
         frame = frame.child(chosen);
     }
@@ -2708,10 +2908,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
                 .w(380.0)
                 .padding(14.0)
                 .gap(8.0)
-                .radius(22.0)
-                .modal_tx(true, |s: &mut State, _| {
-                    s.asse.pick = None;
-                }),
+                .radius(22.0),
             look.blur,
         )
         .child(
@@ -2728,7 +2925,7 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
         14.0,
     );
 
-    super::sheets::scrim("asse-pick-overlay").child(layer().center().child(dialog))
+    super::sheets::dismissible_scrim("asse-pick-overlay", |s, _| { s.asse.pick = None; }).child(layer().center().child(dialog))
 }
 
 // ============================================================================
@@ -2831,6 +3028,28 @@ mod tests {
     use crate::api::Api;
 
     #[test]
+    fn asset_controls_wait_for_the_selected_live_detail() {
+        let mut state = State::new();
+        let mut tx = Tx::default();
+        for control in [AssetControl::Metric, AssetControl::Edit] {
+            state.asse.detail_id = Some("asset".into());
+            state.show_asset_control("asset", control, &mut tx);
+            assert!(state.asse.metric_form.is_none() && state.asse.editing.is_none());
+            state.asse.detail = Some(Ok(Box::new(AssetDetail {
+                id: "asset".into(),
+                kind: "produkt".into(),
+                ..Default::default()
+            })));
+            assert!(state.apply_asset_control(&mut tx));
+            match control {
+                AssetControl::Metric => assert!(state.asse.metric_form.is_some()),
+                AssetControl::Edit | AssetControl::Archive => assert!(state.asse.editing.is_some()),
+            }
+            state.close_asset_detail(&mut tx);
+        }
+    }
+
+    #[test]
     fn parses_asse_deep_links() {
         use crate::desktop::{Target, parse_link};
         assert_eq!(parse_link("zack://asse"), Some(Target::Screen(Screen::Asse)));
@@ -2931,6 +3150,7 @@ mod tests {
         let mut title_a = TextEdit::default();
         title_a.text = "Alt A".into();
         let form_a = AssetEditForm {
+            baseline: Default::default(),
             form_id: state.asse.next_form_id(),
             id: "asset-a".into(),
             kind: "produkt".into(),
@@ -2953,6 +3173,7 @@ mod tests {
         let mut title_b = TextEdit::default();
         title_b.text = "Entwurf B".into();
         let form_b = AssetEditForm {
+            baseline: Default::default(),
             form_id: state.asse.next_form_id(),
             id: "asset-b".into(),
             kind: "produkt".into(),
@@ -2974,10 +3195,10 @@ mod tests {
         state.asse.editing = Some(form_b);
 
         // A's failure must not attach its error to B.
-        assert!(!state.asse_edit_failed(&Action::AssetUpdated(rev_a), "Fehler A"));
+        assert!(!state.asse_edit_failed(&Action::AssetUpdated(rev_a, form_a.values().map(str::to_owned)), "Fehler A"));
         assert_eq!(state.asse.editing.as_ref().unwrap().error, None);
         // A's success must not clear B.
-        state.asse_edited(Action::AssetUpdated(rev_a), &crate::api::Outcome::default(), &mut tx);
+        state.asse_edited(Action::AssetUpdated(rev_a, form_a.values().map(str::to_owned)), &crate::api::Outcome::default(), &mut tx);
         assert_eq!(state.asse.editing.as_ref().unwrap().id, "asset-b");
 
         // Same isolation for wins: open A, replace with B, finish A.
@@ -2985,9 +3206,9 @@ mod tests {
         let win_a = state.asse.win_capture.as_ref().unwrap().rev();
         state.open_win_capture(None, None, &mut tx);
         state.asse.win_capture.as_mut().unwrap().sentence.text = "Neuer Erfolg B".into();
-        assert!(!state.asse_edit_failed(&Action::WinAdded(win_a), "Win-Fehler"));
+        assert!(!state.asse_edit_failed(&Action::WinAdded(win_a, Default::default()), "Win-Fehler"));
         assert_eq!(state.asse.win_capture.as_ref().unwrap().error, None);
-        state.asse_edited(Action::WinAdded(win_a), &crate::api::Outcome::default(), &mut tx);
+        state.asse_edited(Action::WinAdded(win_a, Default::default()), &crate::api::Outcome::default(), &mut tx);
         assert_eq!(
             state.asse.win_capture.as_ref().unwrap().sentence.text,
             "Neuer Erfolg B"
@@ -3068,14 +3289,14 @@ mod tests {
         assert!(state.panel.is_some());
 
         // Escape closes WinCapture first without closing the panel underneath.
-        assert!(state.back(&mut tx));
+        crate::capture_draft_tests::escape(&mut state, &mut tx);
         assert!(state.asse.win_capture.is_none());
         assert!(state.panel.is_some());
 
         // Same when composer is open.
         state.open_composer(&mut tx);
         state.open_win_capture(None, None, &mut tx);
-        assert!(state.back(&mut tx));
+        crate::capture_draft_tests::escape(&mut state, &mut tx);
         assert!(state.asse.win_capture.is_none());
         assert!(state.composer);
     }
@@ -3116,11 +3337,11 @@ mod tests {
         state.asse.win_capture.as_mut().unwrap().sentence.text = "Erster Satz".into();
         let submitted = state.asse.win_capture.as_ref().unwrap().rev();
         state.asse.win_capture.as_mut().unwrap().sentence.text = "Überarbeiteter Satz".into();
-        assert!(!state.asse_edit_failed(&Action::WinAdded(submitted), "Speichern fehlgeschlagen"));
+        assert!(!state.asse_edit_failed(&Action::WinAdded(submitted, Default::default()), "Speichern fehlgeschlagen"));
         assert_eq!(state.asse.win_capture.as_ref().unwrap().error, None);
         // The unchanged draft still gets its own error.
         state.asse.win_capture.as_mut().unwrap().sentence.text = "Erster Satz".into();
-        assert!(state.asse_edit_failed(&Action::WinAdded(submitted), "Speichern fehlgeschlagen"));
+        assert!(state.asse_edit_failed(&Action::WinAdded(submitted, Default::default()), "Speichern fehlgeschlagen"));
 
         // Same for the inline asset add.
         let form_id = state.asse.next_form_id();

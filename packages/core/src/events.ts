@@ -772,10 +772,13 @@ export function publicSnapshot(
 ) {
   if (!value) return null;
   const { tokenHash: _tokenHash, email: _emailBlock, ...rest } = value;
+  // An agent_run snapshot saved before a field became internal loses it here.
   const data =
     !entity || entity === "source"
       ? (({ text: _sourceText, ...clean }) => clean)(rest)
-      : rest;
+      : entity === "agent_run"
+        ? (snapshot("agent_run", rest) as s.Snapshot)
+        : rest;
   if (entity === "request" && data.handoff)
     data.handoff = publicHandoff(data.handoff as s.Snapshot);
   if (entity === "request" && data.approval && data.ownerId !== viewerId)

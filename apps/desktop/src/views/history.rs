@@ -1005,10 +1005,7 @@ pub fn revert_dialog(state: &State, look: Look) -> Option<El> {
             .gap(12.0)
             .radius(22.0)
             .role("dialog")
-            .label(messages::desktop_history_undo_confirmation())
-            .modal_tx(true, |s: &mut State, tx| {
-                s.close_history_revert(tx);
-            }),
+            .label(messages::desktop_history_undo_confirmation()),
     )
     .child(label(messages::desktop_history_undo_confirmation(), PANEL, text_1()))
     .child(label(summary, META_STRONG, text_1()).wrap())
@@ -1052,7 +1049,7 @@ pub fn revert_dialog(state: &State, look: Look) -> Option<El> {
             ),
     );
     Some(
-        super::sheets::scrim("history-revert-overlay").child(
+        super::sheets::dismissible_scrim("history-revert-overlay", |s, tx| { s.close_history_revert(tx); }).child(
             col()
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .padding(16.0)

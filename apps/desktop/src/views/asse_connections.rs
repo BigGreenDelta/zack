@@ -85,8 +85,19 @@ pub fn connection_list(
             body = body.child(label(&edge.note, META, text_3()).w_full().wrap());
         }
 
-        list = list.child(
-            tile(
+        let detail = only.is_some();
+        let commands = super::context::Actions::new(move |s| {
+            let exists = if detail {
+                s.asse.detail.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|d| d.links.iter().any(|e| e.id == edge_id))
+            } else {
+                s.asse.map.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|m| m.edges.iter().any(|e| e.id == edge_id))
+            };
+            if !exists || s.pending.is_some() { return vec![] }
+            let id = edge_id.clone();
+            vec![super::context::Item::new(messages::desktop_asse_remove_connection(), move |s,tx|
+                s.submit_asse(AsseEdit::RemoveLink(id.clone()),Action::LinkRemoved,tx)).danger()]
+        });
+        let card = tile(
                 row()
                     .key(format!("asse-conn-{}", edge.id))
                     .w_full()
@@ -103,17 +114,12 @@ pub fn connection_list(
                     &format!("asse-conn-remove-{}", edge.id),
                     messages::desktop_asse_remove_connection(),
                     &icons::TRASH,
-                    move |s, tx| {
-                        s.submit_asse(
-                            AsseEdit::RemoveLink(edge_id.clone()),
-                            Action::LinkRemoved,
-                            tx,
-                        );
-                    },
+                    commands.handler(messages::desktop_asse_remove_connection()),
                 )
-                .disabled(state.pending.is_some()),
-            ),
-        );
+                .disabled(!commands.available(state, messages::desktop_asse_remove_connection())),
+            );
+        list = list.child(commands.menu(card.focusable(true)));
+
     }
     list
 }
@@ -127,6 +133,16 @@ fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
     }
     let id = node.id.clone();
     let kind = node.kind.clone();
+    let open = move |s: &mut State, tx: &mut Tx| {
+        if kind == "project" {
+            if let Some(slug) = id.strip_prefix("project:") {
+                s.close_asset_detail(tx);
+                s.show_project(slug, tx);
+            }
+        } else if let Some(aid) = id.strip_prefix("asset:") {
+            s.open_asset_detail(aid.into(), tx);
+        }
+    };
     row()
         .key(format!("asse-node-link-{edge_id}-{role_suffix}"))
         .role("button")
@@ -138,16 +154,7 @@ fn node_link(node: Option<&MapNode>, edge_id: &str, role_suffix: &str) -> El {
         .radius(6.0)
         .hover_fill(fill_2())
         .focus_ring(2.0, 1.0, strom().alpha(0.7))
-        .on_press_tx(move |s: &mut State, tx| {
-            if kind == "project" {
-                if let Some(slug) = id.strip_prefix("project:") {
-                    s.close_asset_detail(tx);
-                    s.show_project(slug, tx);
-                }
-            } else if let Some(aid) = id.strip_prefix("asset:") {
-                s.open_asset_detail(aid.into(), tx);
-            }
-        })
+        .open_reference(open)
         .child(label(&node.title, STRONG, strom()).wrap())
 }
 
@@ -241,11 +248,7 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
                 .w(460.0)
                 .padding(20.0)
                 .gap(14.0)
-                .radius(22.0)
-                .modal_tx(true, |s: &mut State, tx| {
-                    s.asse.connect = None;
-                    tx.blur();
-                }),
+                .radius(22.0),
             look.blur,
         )
         .child(
@@ -277,5 +280,5 @@ pub fn connect_dialog(state: &State, look: Look) -> El {
         16.0,
     );
 
-    super::sheets::scrim("asse-connect-overlay").child(layer().center().child(dialog))
+    super::sheets::dismissible_scrim("asse-connect-overlay", State::dismiss_asset_connection).child(layer().center().child(dialog))
 }

@@ -85,6 +85,10 @@ impl Mock {
                 project.status_by = Some(by);
             }
             ProjectEdit::Focus { slug, focus } => self.find_project(&slug)?.focus = focus,
+            ProjectEdit::Move { slug, patch } => {
+                let undo = apply_move(&mut self.data, &slug, &patch)?;
+                outcome.undo = Some(Undo::ProjectMock(undo));
+            }
             ProjectEdit::Details { slug, patch } => {
                 let parent = patch.parent.map(|parent| {
                     parent.and_then(|slug| self.find_project(&slug).ok().map(|p| p.id.clone()))
@@ -180,6 +184,30 @@ impl Mock {
 
     pub(super) fn undo_project(&mut self, undo: ProjectUndo) {
         match undo {
+            ProjectUndo::Move { projects, sides } => {
+                for original in projects {
+                    if let Ok(p) = self.find_project(&original.slug) {
+                        p.parent_id = original.parent_id;
+                        p.tier = original.tier;
+                        p.focus = original.focus;
+                        p.sort = original.sort;
+                    }
+                }
+                self.data
+                    .projects
+                    .sort_by(|a, b| (a.sort, &a.name).cmp(&(b.sort, &b.name)));
+                for (id, side) in sides {
+                    if let Some(task) = self
+                        .data
+                        .tasks
+                        .iter_mut()
+                        .chain(&mut self.data.done)
+                        .find(|t| t.id == id)
+                    {
+                        task.side = side;
+                    }
+                }
+            }
             ProjectUndo::Archive(project) => {
                 if let Some(current) = self.data.projects.iter_mut().find(|p| p.id == project.id) {
                     *current = project;

@@ -98,7 +98,9 @@ function ImageView({
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
       setDragWidth(null);
-      updateAttributes({ width: next >= max - 2 ? null : next });
+      // Kept even at the column edge: without a width an image shows at its
+      // own size, and the CSS caps any width at the column.
+      updateAttributes({ width: next });
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
@@ -121,7 +123,11 @@ function ImageView({
       ) : (
         <div
           ref={frame}
-          className={cx("wiki-image-frame", selected && "is-selected")}
+          className={cx(
+            "wiki-image-frame",
+            width !== null && "is-sized",
+            selected && "is-selected",
+          )}
           style={width ? { width } : undefined}
         >
           <img
