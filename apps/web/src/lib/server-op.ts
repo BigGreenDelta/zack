@@ -7,7 +7,7 @@ import {
   operations,
   workspaceLanguage,
 } from "@zack/core";
-import { readRequestLanguage } from "../i18n/request";
+import { readLanguage } from "../i18n/request";
 import { sessionIdentity } from "../server/auth.server";
 import { getRuntime } from "../server/runtime.server";
 
@@ -40,10 +40,7 @@ async function run(name: string, input: unknown): Promise<Envelope<unknown>> {
     const { db, bus } = await getRuntime();
     const readerLanguage =
       name === "inbox.list"
-        ? readRequestLanguage(
-            identity.actor.language,
-            await workspaceLanguage(db),
-          )
+        ? readLanguage(identity.actor.language, await workspaceLanguage(db))
         : undefined;
     return {
       ok: true,

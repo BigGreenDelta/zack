@@ -38,27 +38,28 @@ const resolveOnServer = createServerOnlyFn(async (): Promise<Language> => {
   } catch {
     // Not signed in, or the database is not ready: fall through to the browser.
   }
-  return readRequestLanguage(own, workspace, asked);
+  return readLanguage(own, workspace, asked);
 });
 
 export const requestLanguage = createIsomorphicFn()
   .server(() => resolveOnServer())
   .client(() => documentLanguage());
 
-export function readRequestLanguage(
-  own?: string | null,
-  workspace?: string,
-  asked = getRequestUrl().searchParams.get("lang"),
-): Language {
-  return resolveLanguage({
-    forced: isLanguage(asked)
-      ? asked
-      : asked === "auto"
-        ? null
-        : getCookie("zack_lang_force"),
-    own,
-    workspace,
-    browser:
-      getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
-  });
-}
+export const readLanguage = createServerOnlyFn(
+  (
+    own?: string | null,
+    workspace?: string,
+    asked = getRequestUrl().searchParams.get("lang"),
+  ): Language =>
+    resolveLanguage({
+      forced: isLanguage(asked)
+        ? asked
+        : asked === "auto"
+          ? null
+          : getCookie("zack_lang_force"),
+      own,
+      workspace,
+      browser:
+        getCookie("zack_lang") ?? getRequestHeaders().get("accept-language"),
+    }),
+);
