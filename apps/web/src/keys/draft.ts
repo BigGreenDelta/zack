@@ -1,6 +1,6 @@
 import { type Language, translator } from "@zack/i18n";
 import { envFileText, parseEnvBlock } from "./env";
-import { listNames } from "./model";
+import { type Bundle, listNames } from "./model";
 import { type Saved, type Step, saveSteps } from "./save";
 
 /**
@@ -56,15 +56,74 @@ export const choose = (draft: Draft, name: string, on: boolean): Draft =>
     : draft;
 
 /** A dropped file as a draft, or the sentence saying why it is none. */
-export async function readDraft(file: File) {
+async function readDraft(file: File) {
   const text = await envFileText(file);
   if (text === null) return "fileDrop.unreadable" as const;
   return draftFrom(text) ?? ("fileDrop.noKeysInFile" as const);
 }
 
-/** After a Save of `pressed`: closed if that draft is still on screen. */
-export const closeIfShown = (pressed: Draft) => (shown: Draft | null) =>
-  shown?.id === pressed.id ? null : shown;
+/**
+ * Only the newest read of a dropped file may become the draft; `stale`
+ * (a paste, a Save, closing) drops every read still running.
+ */
+export function newestRead() {
+  let turn = 0;
+  return {
+    stale: () => {
+      turn++;
+    },
+    /** The file as a draft or a refusal; null when a newer step came first. */
+    read: async (file: File) => {
+      const mine = ++turn;
+      const result = await readDraft(file);
+      return mine === turn ? result : null;
+    },
+  };
+}
+
+/**
+ * The add dialog. A draft that is being saved cannot change and cannot be
+ * replaced: no ticks, pastes or drops until its Save ends. Closing the
+ * dialog stays possible; opening it again shows that draft still saving.
+ */
+export type Adding = Readonly<{
+  /** The draft on screen; null while the dialog is closed. */
+  shown: Draft | null;
+  /** The draft whose Save runs, on screen or not. */
+  saving: Draft | null;
+  /** What the last Save that closed its own draft wrote. */
+  closed: Readonly<{ name: string | null; bundle: string }> | null;
+}>;
+
+export const notAdding: Adding = { shown: null, saving: null, closed: null };
+
+export const reopen = (a: Adding): Adding => ({
+  ...a,
+  shown: a.saving ?? a.shown ?? blankDraft(),
+});
+export const dismiss = (a: Adding): Adding => ({ ...a, shown: null });
+/** A paste, a dropped file or "one key instead" replaces the draft. */
+export const show = (a: Adding, next: Draft): Adding =>
+  a.saving ? a : { ...a, shown: next };
+export const tick = (a: Adding, name: string, on: boolean): Adding =>
+  a.saving || !a.shown ? a : { ...a, shown: choose(a.shown, name, on) };
+export const startSave = (a: Adding): Adding =>
+  a.saving || !a.shown ? a : { ...a, saving: a.shown };
+/** `wrote` is null after a failure; the draft stays for the retry. */
+export const endSave = (
+  a: Adding,
+  pressed: Draft,
+  wrote: Adding["closed"],
+): Adding =>
+  a.saving?.id !== pressed.id
+    ? a
+    : wrote && a.shown?.id === pressed.id
+      ? { shown: null, saving: null, closed: wrote }
+      : { ...a, saving: null };
+
+/** Whether the collection holds a value for the name; a declared, empty slot does not. */
+export const holds = (bundle: Bundle | undefined, name: string) =>
+  !!bundle?.keys.some((k) => k.name === name && k.version > 0);
 
 /** A step that only a save of this draft can skip. */
 export const stepOf = (draft: Draft, step: Step): Step => ({

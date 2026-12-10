@@ -3,7 +3,6 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
-import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { useFileTaker } from "../shell/file-places";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
@@ -20,8 +19,8 @@ import {
 } from "../ui/icons";
 import { Kbd } from "../ui/Kbd";
 import { toast } from "../ui/Toast";
-import { AddKeys } from "./AddKeys";
-import { blankDraft, closeIfShown, type Draft, readDraft } from "./draft";
+import { AddKeys, useAddKeys } from "./AddKeys";
+import { reopen } from "./draft";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
   accessWords,
@@ -54,25 +53,15 @@ export function KeysPage() {
   const t = useT();
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
-  // The add dialog's draft while it is open. A dropped .env file opens it
-  // as if its text had been pasted.
-  const [adding, setAdding] = useState<Draft | null>(null);
+  // A dropped .env file opens the add dialog as if its text had been pasted.
+  const keys = useAddKeys();
   useFileTaker("page", {
     hint: {
       icon: <IconKey size={26} className="text-strom" />,
       title: t("fileDrop.keysTitle"),
       detail: t("fileDrop.keysDetail"),
     },
-    take: async ([file]) => {
-      const draft = await readDraft(file);
-      if (typeof draft === "string") {
-        playSound("error");
-        toast.error(t(draft));
-        return;
-      }
-      playSound("drop");
-      setAdding(draft);
-    },
+    take: ([file]) => void keys.drop(file, (message) => toast.error(message)),
   });
   const [open, setOpen] = useState<Open>(null);
   const [query, setQuery] = useState("");
@@ -82,6 +71,15 @@ export function KeysPage() {
   const [searchClosed, setSearchClosed] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Only a Save that closed its own draft shows where the keys went; the
+  // key's sheet never opens behind another draft.
+  const closed = keys.adding.closed;
+  useEffect(() => {
+    if (!closed) return;
+    if (closed.bundle) setExpanded((prev) => new Set(prev).add(closed.bundle));
+    if (closed.name)
+      setOpen({ kind: "key", bundle: closed.bundle, name: closed.name });
+  }, [closed]);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // A grant stops showing as running the moment it ends.
@@ -157,7 +155,7 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => setAdding(blankDraft())}>
+            <Button icon={<IconPlus />} onClick={() => keys.act(reopen)}>
               {t("webKeys.hinzufuegen")}
             </Button>
           )
@@ -174,7 +172,7 @@ export function KeysPage() {
           className="min-h-[40vh]"
           hint={t("webKeys.hierLiegenApiSchluessel")}
           action={
-            <Button variant="primary" onClick={() => setAdding(blankDraft())}>
+            <Button variant="primary" onClick={() => keys.act(reopen)}>
               {t("webKeys.erstenSchluesselHinzufuegen")}
             </Button>
           }
@@ -308,18 +306,7 @@ export function KeysPage() {
           ))}
         </div>
       )}
-      {data && (
-        <AddKeys
-          draft={adding}
-          setDraft={setAdding}
-          overview={data}
-          onSaved={(pressed, name, bundle) => {
-            setAdding(closeIfShown(pressed));
-            if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
-            return name ? setOpen({ kind: "key", bundle, name }) : undefined;
-          }}
-        />
-      )}
+      {data && <AddKeys keys={keys} overview={data} />}
       {data && (
         <KeySheet
           overview={data}

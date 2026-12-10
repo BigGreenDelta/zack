@@ -2,13 +2,22 @@ import { describe, expect, it } from "vitest";
 import {
   blankDraft,
   choose,
-  closeIfShown,
   type Draft,
+  dismiss,
   draftFrom,
   type Entry,
+  endSave,
+  holds,
+  newestRead,
+  notAdding,
+  reopen,
   saveDraft,
+  show,
+  startSave,
   type Target,
+  tick,
 } from "./draft";
+import type { Bundle } from "./model";
 import type { Saved } from "./save";
 
 /** A collection that records every write and can fail an overwrite. */
@@ -50,16 +59,76 @@ describe("the add-keys draft", () => {
     ]);
   });
 
-  it("closes after a Save only while its draft is on screen", () => {
+  it("keeps a draft that is saving as it is: no ticks, no drops", () => {
     const pressed = draft("FIXTURE_KEY=example");
-    // Ticking a name is the same draft; the Save closes it.
-    expect(closeIfShown(pressed)(choose(pressed, "FIXTURE_KEY", true))).toBe(
-      null,
-    );
-    // Closed and opened again while the Save ran: the new dialog stays.
-    for (const reopened of [blankDraft(), draft("FIXTURE_KEY=example-2")])
-      expect(closeIfShown(pressed)(reopened)).toBe(reopened);
-    expect(closeIfShown(pressed)(null)).toBe(null);
+    const saving = startSave(show(notAdding, pressed));
+    const dropped = draft("FIXTURE_KEY=example-2");
+    expect(tick(saving, "FIXTURE_KEY", true)).toBe(saving);
+    expect(show(saving, dropped)).toBe(saving);
+    // Closed and opened again, the dialog shows the same draft still saving.
+    expect(reopen(dismiss(saving)).shown).toBe(pressed);
+  });
+
+  it("lets only the newest read of a dropped file become the draft", async () => {
+    const later = (text: string, ms: number) =>
+      Object.assign(new File([text], ".env"), {
+        arrayBuffer: () =>
+          new Promise<ArrayBuffer>((done) =>
+            setTimeout(() => done(new Blob([text]).arrayBuffer()), ms),
+          ),
+      });
+    const reads = newestRead();
+    const first = reads.read(later("FIXTURE_A=example\n", 30));
+    const second = reads.read(later("FIXTURE_B=example\n", 5));
+    expect(await first).toBeNull();
+    expect(((await second) as Draft).preview?.names).toEqual(["FIXTURE_B"]);
+    // A paste, a Save or closing makes a running read stale.
+    const third = reads.read(later("FIXTURE_C=example\n", 5));
+    reads.stale();
+    expect(await third).toBeNull();
+  });
+
+  it("opens the key's sheet only when the Save closed its own draft", () => {
+    const pressed = blankDraft();
+    const saving = startSave(show(notAdding, pressed));
+    const wrote = { name: "FIXTURE_KEY", bundle: "fixture" };
+    expect(endSave(saving, pressed, wrote)).toEqual({
+      shown: null,
+      saving: null,
+      closed: wrote,
+    });
+    // Closed during the Save: nothing opens.
+    expect(endSave(dismiss(saving), pressed, wrote).closed).toBeNull();
+    // A failed Save keeps its draft on screen for the retry.
+    expect(endSave(saving, pressed, null)).toEqual({
+      shown: pressed,
+      saving: null,
+      closed: null,
+    });
+  });
+
+  it("writes an empty slot without a tick after a save that stopped halfway", async () => {
+    // The collection was made with both names, then the import failed:
+    // the overview lists them without a value (version 0).
+    const made = {
+      keys: [
+        { name: "FIXTURE_A", version: 0 },
+        { name: "FIXTURE_B", version: 0 },
+      ],
+    } as unknown as Bundle;
+    const { target, writes } = collection();
+    const pressed = draft("FIXTURE_A=example\nFIXTURE_B=example\n");
+    target.has = (name) => holds(made, name);
+    await saveDraft(pressed, target, new Map(), "en");
+    expect(writes).toEqual([
+      {
+        entries: [
+          { name: "FIXTURE_A", credential: "example" },
+          { name: "FIXTURE_B", credential: "example" },
+        ],
+        overwrite: false,
+      },
+    ]);
   });
 
   it("writes a new drop's values after a save that stopped halfway", async () => {
