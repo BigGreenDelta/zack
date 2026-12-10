@@ -527,10 +527,10 @@ impl Http {
             AgentsPage::RunOutput(id) => {
                 #[derive(Deserialize)]
                 struct Output {
-                    output: String,
+                    output: Option<String>,
                 }
                 let Output { output } = self.call("run.output", json!({"id": id}))?;
-                AgentsData::RunOutput(output)
+                AgentsData::RunOutput(output.unwrap_or_default())
             }
         })
     }

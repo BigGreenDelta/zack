@@ -49,6 +49,7 @@ import {
 import { renderManual } from "../manual.ts";
 import { eventVisible, liveMeeting } from "../meetings/visibility.ts";
 import { writingRules } from "../rules.ts";
+import { runOutputReadable } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import {
   checkTimeChange,
@@ -939,6 +940,12 @@ const historyList = defineOp({
         revertsId: s.event.revertsId,
         summary: s.event.summary,
         changes: s.event.changes,
+        runOutputReadable: sql<boolean>`case when ${s.event.entity} = 'agent_run' then ${runOutputReadable(
+          ctx,
+          sql`coalesce(${s.event.after}, ${s.event.before})->>'taskId'`,
+          sql`coalesce(${s.event.after}, ${s.event.before})->>'agentId'`,
+          sql`coalesce(${s.event.after}, ${s.event.before})->>'scopeEventId'`,
+        )} else true end`,
         // Whether a later event reversed this one, whatever the filters hide:
         // a change from last week that was undone today is not undoable again.
         reverted: sql<boolean>`exists (
@@ -1013,7 +1020,8 @@ const historyList = defineOp({
       .limit(limit ?? 100);
     const money = areas.time && (await isTimeOwner(ctx));
     const facts = await keyFacts(ctx.db, rows);
-    return rows.map(({ before, after, changes: _changes, ...row }, i) => {
+    return rows.map(({ before, after, changes: _changes, ...entry }, i) => {
+      const { runOutputReadable: outputReadable, ...row } = entry;
       const forOwnerId = delegatedTaskOwner({ ...row, before, after });
       return {
         ...row,
@@ -1032,12 +1040,14 @@ const historyList = defineOp({
           money,
           row.entity,
           ctx.actor.id,
+          outputReadable,
         ),
         after: publicSnapshot(
           visibleRecordFields(areas, row.entity, after),
           money,
           row.entity,
           ctx.actor.id,
+          outputReadable,
         ),
       };
     });

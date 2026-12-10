@@ -23,7 +23,7 @@ import {
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
-import { publicRun } from "../run-fields.ts";
+import { publicRun, runForReader, runOutputReadable } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { defineOp, type RunContext } from "./define.ts";
 import {
@@ -479,13 +479,15 @@ async function prepareDispatch(
  * signals (internalRunFields): only run.continue hands out the answer, as
  * `answer`, after resumeReadable checks it again (rule E).
  */
-function defineRunOp<const N extends string, S extends z.ZodObject, O>(
-  op: Parameters<typeof defineOp<N, S, O>>[0],
-) {
+function defineRunOp<
+  const N extends string,
+  S extends z.ZodObject,
+  O extends Pick<Run, "id" | "agentId">,
+>(op: Parameters<typeof defineOp<N, S, O>>[0]) {
   return defineOp({
     ...op,
     async handler(ctx, input) {
-      return publicRun(await op.handler(ctx, input));
+      return runForReader(ctx, await op.handler(ctx, input));
     },
   });
 }
@@ -1224,7 +1226,7 @@ const output = defineOp({
   positional: ["id"],
   input: byRun,
   async handler(ctx, { id }) {
-    const run = await getRun(ctx, id);
+    const run = await runForReader(ctx, await getRun(ctx, id));
     return { id, output: run.outputTail };
   },
 });
@@ -1242,9 +1244,10 @@ const list = defineOp({
   }),
   async handler(ctx, input) {
     const task = input.task ? await getTask(ctx, input.task) : undefined;
-    return ctx.db
+    const rows = await ctx.db
       .select({
         id: s.agentRun.id,
+        outputReadable: runOutputReadable(ctx),
         active: sql<boolean>`${activeRun(ctx)}`,
         task: s.task.num,
         title: s.task.title,
@@ -1281,6 +1284,9 @@ const list = defineOp({
       )
       .orderBy(desc(s.agentRun.createdAt), desc(s.agentRun.id))
       .limit(input.limit ?? 100);
+    return rows.map(({ outputReadable, ...row }) =>
+      publicRun(row, outputReadable),
+    );
   },
 });
 
