@@ -2,7 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type ClipboardEvent,
+  type Dispatch,
   type FormEvent,
+  type SetStateAction,
   useEffect,
   useId,
   useRef,
@@ -18,14 +20,16 @@ import { Dialog } from "../ui/Dialog";
 import { FieldMessage, field, Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
 import {
-  bundleSlug,
-  type EnvBlock,
-  envFileText,
-  isEnvBlock,
-  keyName,
-  normalizeName,
-  parseEnvBlock,
-} from "./env";
+  blankDraft,
+  choose,
+  type Draft,
+  draftFrom,
+  namesToWrite,
+  readDraft,
+  saveDraft,
+  stepOf,
+} from "./draft";
+import { bundleSlug, isEnvBlock, keyName, normalizeName } from "./env";
 import { bundleLabel, listNames, type Overview, storedNote } from "./model";
 import { type Saved, saveSteps } from "./save";
 
@@ -35,37 +39,36 @@ const NEW = "\u0000new";
  * Adding keys: a name and a masked value, or a pasted or dropped .env block
  * that shows the names it found (never the values). Names that exist already
  * are listed as such and left alone unless their value should be replaced.
+ * Open while there is a draft; null closes it.
  */
 export function AddKeys({
-  open,
-  onOpenChange,
-  file,
+  draft,
+  setDraft,
   overview,
   onSaved,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** A file dropped on the Keys page, read as if its text had been pasted. */
-  file?: File | null;
+  draft: Draft | null;
+  setDraft: Dispatch<SetStateAction<Draft | null>>;
   overview: Overview;
-  onSaved: (name: string | null, bundle: string) => void;
+  /** After a Save of `pressed`, whichever draft is on screen by then. */
+  onSaved: (pressed: Draft, name: string | null, bundle: string) => void;
 }) {
   const t = useT();
   return (
     <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
+      open={draft !== null}
+      onOpenChange={(open) => {
+        if (!open) setDraft(null);
+      }}
       title={t("webKeys.schluesselHinzufuegen")}
       description={t("webKeys.nameUndWertEine")}
     >
-      {open && (
+      {draft && (
         <Form
-          file={file ?? null}
+          draft={draft}
+          setDraft={setDraft}
           overview={overview}
-          onDone={(name, bundle) => {
-            onOpenChange(false);
-            onSaved(name, bundle);
-          }}
+          onSaved={onSaved}
         />
       )}
     </Dialog>
@@ -73,13 +76,15 @@ export function AddKeys({
 }
 
 function Form({
-  file,
+  draft,
+  setDraft,
   overview,
-  onDone,
+  onSaved,
 }: {
-  file: File | null;
+  draft: Draft;
+  setDraft: (draft: Draft) => void;
   overview: Overview;
-  onDone: (name: string | null, bundle: string) => void;
+  onSaved: (pressed: Draft, name: string | null, bundle: string) => void;
 }) {
   const language = useLanguage();
   const t = useT();
@@ -90,27 +95,23 @@ function Form({
   const [hasValue, setHasValue] = useState(false);
   const [target, setTarget] = useState("");
   const [fresh, setFresh] = useState({ name: "", purpose: "" });
-  const [block, setBlock] = useState<EnvBlock | null>(null);
-  const [replace, setReplace] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const value = useRef<HTMLInputElement>(null);
   const ids = useId();
-  // Values of a pasted block wait here for the one save; never in state.
-  const pasted = useRef<Map<string, string>>(new Map());
-  // What a failed save already did, so the retry continues from there.
+  // What saves already did, by step of a draft, so a retry of that draft
+  // continues where it stopped. Another draft never matches its steps.
   const saved = useRef<Saved>(new Map());
-  // Each file read counts up; Save and closing count too, so a read that
-  // resolves after them changes nothing.
+  // Each file read and paste counts up, and so does closing: only the
+  // latest read may replace the draft.
   const reads = useRef(0);
-  const saving = useRef(false);
   useEffect(
     () => () => {
       reads.current++;
-      pasted.current.clear();
     },
     [],
   );
+  const block = draft.preview;
 
   // A name is unique within its collection only: another project may have
   // its own DATABASE_URL. So only the chosen collection can already have it.
@@ -124,24 +125,11 @@ function Form({
     into?.keys.some((k) => k.name === key) ? into : undefined;
   const holderOf = holder(name);
 
-  /** Shows the names of an .env block and keeps its values for the save. */
-  const takeBlock = (text: string) => {
-    const parsed = parseEnvBlock(text);
-    if (
-      !parsed.entries.length &&
-      !parsed.invalid.length &&
-      !parsed.empty.length
-    )
-      return false;
-    pasted.current = new Map(parsed.entries.map((e) => [e.name, e.value]));
-    setBlock({
-      entries: parsed.entries.map((e) => ({ name: e.name, value: "" })),
-      invalid: parsed.invalid,
-      empty: parsed.empty,
-    });
-    setReplace([]);
+  /** A pasted or dropped block replaces the whole draft. */
+  const show = (next: Draft) => {
+    reads.current++;
+    setDraft(next);
     setError(null);
-    return true;
   };
 
   const onPaste = (
@@ -151,34 +139,30 @@ function Form({
     const text = event.clipboardData.getData("text");
     const multi = /\n/.test(text.trim());
     if (!(multi || (from === "name" && isEnvBlock(text)))) return;
-    if (takeBlock(text)) event.preventDefault();
+    const next = draftFrom(text);
+    if (!next) return;
+    event.preventDefault();
+    show(next);
   };
 
   // A dropped file goes where pasted text goes; its text is never kept.
   const takeFile = async (dropped: File) => {
-    if (saving.current) return;
     const turn = ++reads.current;
-    const text = await envFileText(dropped);
+    const next = await readDraft(dropped);
     if (turn !== reads.current) return;
-    if (text !== null && takeBlock(text)) playSound("drop");
-    else {
+    if (typeof next !== "string") {
+      playSound("drop");
+      show(next);
+    } else {
       playSound("error");
-      setError(
-        t(text === null ? "fileDrop.unreadable" : "fileDrop.noKeysInFile"),
-      );
+      setError(t(next));
     }
   };
-  // While saving, the dialog takes no file: the save is for what was shown.
+  // While saving, the dialog takes no file: one Save at a time.
   useFileTaker(
     "add-keys",
     busy ? null : { take: ([dropped]) => void takeFile(dropped) },
   );
-  // A file dropped on the page opens the dialog with it; if the effect runs
-  // again (a new file, development's double run), only the last read counts.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read when the file changes
-  useEffect(() => {
-    if (file) void takeFile(file);
-  }, [file]);
 
   const bundleName = async () => {
     // Always name the collection: the same name may live in several.
@@ -198,139 +182,100 @@ function Form({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    // Exactly the values on screen now; a later drop or paste cannot reach them.
-    const values = new Map(pasted.current);
-    reads.current++;
-    saving.current = true;
+    // The draft on screen when Save was pressed; everything below is for it.
+    const pressed = draft;
     setBusy(true);
     setError(null);
+    let bundle = "";
     try {
-      const bundle = await bundleName();
-      if (block) {
-        const fresh = block.entries.filter((e) => !holder(e.name));
-        const replaced = block.entries.filter(
-          (e) => holder(e.name) && replace.includes(e.name),
+      bundle = await bundleName();
+      const create =
+        target === NEW
+          ? (names: string[]) => createBundle(bundle, names)
+          : undefined;
+      let key: string | null = null;
+      let names: string[];
+      if (pressed.preview) {
+        names = await saveDraft(
+          pressed,
+          {
+            bundle,
+            has: (n) => !!holder(n),
+            create,
+            write: (entries, overwrite) =>
+              op("key.import", {
+                entries,
+                bundle,
+                ...(overwrite && { overwrite: true }),
+              }),
+          },
+          saved.current,
+          language,
         );
-        const entries = (list: { name: string }[]) =>
-          list.map((e) => ({
-            name: e.name,
-            credential: values.get(e.name) ?? "",
-          }));
-        if (!fresh.length && !replaced.length)
-          throw new Error(t("webKeys.nothingToSave"));
-        const names = (list: { name: string }[]) => list.map((e) => e.name);
+      } else {
+        key = normalizeName(name);
+        const input = value.current;
+        if (!keyName.test(key)) throw new Error(t("webKeys.invalidKeyName"));
+        if (!input?.value) throw new Error(t("webKeys.missingValue"));
+        if (holderOf)
+          throw new Error(
+            t("webKeys.keyExistsElsewhere", {
+              key,
+              collection: bundleLabel(holderOf, language),
+            }),
+          );
+        const one = key;
+        const credential = input.value;
         await saveSteps(
           [
-            ...(bundle && target === NEW && fresh.length
+            ...(create
               ? [
                   {
                     id: `create:${bundle}`,
                     done: t("webKeys.sammlungAngelegt", { bundle }),
-                    run: () => createBundle(bundle, names(fresh)),
+                    run: () => create([one]),
                   },
                 ]
               : []),
-            ...(fresh.length
-              ? [
-                  {
-                    id: `import:${bundle ?? ""}:${names(fresh)}`,
-                    done: t("webKeys.savedKeys", {
-                      names: listNames(names(fresh), language),
-                    }),
-                    run: () =>
-                      op("key.import", { entries: entries(fresh), bundle }),
-                  },
-                ]
-              : []),
-            // Existing names stay where they are; only their value changes.
-            ...(replaced.length
-              ? [
-                  {
-                    id: `replace:${names(replaced)}`,
-                    done: t("webKeys.replacedKeys", {
-                      names: listNames(names(replaced), language),
-                    }),
-                    run: () =>
-                      op("key.import", {
-                        entries: entries(replaced),
-                        bundle,
-                        overwrite: true,
-                      }),
-                  },
-                ]
-              : []),
-          ],
+            {
+              id: `set:${bundle}:${one}`,
+              done: t("webKeys.savedKeys", { names: one }),
+              // Straight from the masked field to the server, never into React state.
+              run: () => op("key.set", { name: one, bundle, credential }),
+            },
+          ].map((step) => stepOf(pressed, step)),
           saved.current,
           language,
         );
-        pasted.current.clear();
-        saved.current.clear();
-        toast(
-          t("webKeys.savedKeysToast", {
-            names: listNames(
-              [...fresh, ...replaced].map((e) => e.name),
-              language,
-            ),
-          }),
-        );
-        await client.invalidateQueries({ queryKey: ["op"] });
-        onDone(null, bundle === "personal" ? (personal?.name ?? "") : bundle);
-        return;
+        input.value = "";
+        names = [key];
       }
-      const key = normalizeName(name);
-      const input = value.current;
-      if (!keyName.test(key)) throw new Error(t("webKeys.invalidKeyName"));
-      if (!input?.value) throw new Error(t("webKeys.missingValue"));
-      if (holderOf)
-        throw new Error(
-          t("webKeys.keyExistsElsewhere", {
-            key,
-            collection: bundleLabel(holderOf, language),
-          }),
-        );
-      const credential = input.value;
-      await saveSteps(
-        [
-          ...(bundle && target === NEW
-            ? [
-                {
-                  id: `create:${bundle}`,
-                  done: t("webKeys.sammlungAngelegt", { bundle }),
-                  run: () => createBundle(bundle, [key]),
-                },
-              ]
-            : []),
-          {
-            id: `set:${bundle ?? ""}:${key}`,
-            done: t("webKeys.savedKeys", { names: key }),
-            // Straight from the masked field to the server, never into React state.
-            run: () => op("key.set", { name: key, bundle, credential }),
-          },
-        ],
-        saved.current,
-        language,
-      );
-      saved.current.clear();
-      input.value = "";
-      toast(t("webKeys.savedKeysToast", { names: key }));
+      toast(t("webKeys.savedKeysToast", { names: listNames(names, language) }));
       await client.invalidateQueries({ queryKey: ["op"] });
-      onDone(key, bundle === "personal" ? (personal?.name ?? "") : bundle);
+      onSaved(
+        pressed,
+        key,
+        bundle === "personal" ? (personal?.name ?? "") : bundle,
+      );
     } catch (failure) {
       setError(
         failure instanceof Error && !("code" in failure)
           ? failure.message
           : errorText(failure),
       );
+      // A collection made before the failure is chosen from now on, and the
+      // overview is fresh before the next Save decides what exists.
+      if (madeCollection(pressed, bundle)) setTarget(bundle);
+      await client.invalidateQueries({ queryKey: ["op"] });
     } finally {
-      saving.current = false;
-      values.clear();
       setBusy(false);
     }
   };
+  const madeCollection = (pressed: Draft, bundle: string) =>
+    target === NEW && saved.current.has(`${pressed.id}:create:${bundle}`);
 
-  const ready = block
-    ? block.entries.some((e) => !holder(e.name) || replace.includes(e.name))
-    : !!name.trim() && hasValue;
+  const writes = namesToWrite(draft, (n) => !!holder(n));
+  const ready = block ? writes.length > 0 : !!name.trim() && hasValue;
 
   return (
     <form
@@ -341,38 +286,34 @@ function Form({
       {block ? (
         <div className="flex flex-col gap-2">
           <p className="text-body text-text-2">
-            {block.entries.length === 0
+            {block.names.length === 0
               ? t("webKeys.keineWerteGefunden")
-              : block.entries.length === 1
+              : block.names.length === 1
                 ? t("webKeys.text1NameGefundenDie")
                 : t("webKeys.namenGefundenDieWerte", {
-                    length: block.entries.length,
+                    length: block.names.length,
                   })}
           </p>
-          {block.entries.length > 0 && (
+          {block.names.length > 0 && (
             <ul className="well flex max-h-[40vh] flex-col overflow-y-auto rounded-[14px] px-3.5 py-1.5">
-              {block.entries.map((entry) => {
-                const at = holder(entry.name);
+              {block.names.map((entry) => {
+                const at = holder(entry);
                 return (
                   <li
-                    key={entry.name}
+                    key={entry}
                     className="flex min-h-10 items-center gap-3 border-b border-line py-1 last:border-0 max-sm:flex-wrap"
                   >
                     <span className="min-w-0 flex-1 font-mono [overflow-wrap:anywhere] text-[13.5px] text-text">
-                      {entry.name}
+                      {entry}
                     </span>
                     {at ? (
                       <label className="flex shrink-0 items-center gap-2 text-meta text-text-2 max-sm:basis-full">
                         <input
                           type="checkbox"
                           className="size-[18px] accent-[var(--color-strom)]"
-                          checked={replace.includes(entry.name)}
+                          checked={block.replace.includes(entry)}
                           onChange={(event) =>
-                            setReplace((current) =>
-                              event.target.checked
-                                ? [...current, entry.name]
-                                : current.filter((n) => n !== entry.name),
-                            )
+                            setDraft(choose(draft, entry, event.target.checked))
                           }
                         />
                         {t("webKeys.gibtEsSchonIn", {
@@ -407,10 +348,7 @@ function Form({
             variant="ghost"
             size="sm"
             className="self-start"
-            onClick={() => {
-              pasted.current.clear();
-              setBlock(null);
-            }}
+            onClick={() => show(blankDraft())}
           >
             {t("webKeys.dochNurEinenSchluessel")}
           </Button>
@@ -529,11 +467,7 @@ function Form({
       <div className="flex justify-end">
         <Button type="submit" variant="primary" disabled={!ready || busy}>
           {block
-            ? t("webKeys.saveCount", {
-                count: block.entries.filter(
-                  (e) => !holder(e.name) || replace.includes(e.name),
-                ).length,
-              })
+            ? t("webKeys.saveCount", { count: writes.length })
             : t("settings.save")}
         </Button>
       </div>

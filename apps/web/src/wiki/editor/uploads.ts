@@ -1,10 +1,9 @@
-import type { Editor } from "@tiptap/core";
-import type { Transaction } from "@tiptap/pm/state";
+import type { Editor, EditorEvents } from "@tiptap/core";
 import { errorText } from "../../lib/api";
 import { uploadFile } from "../../lib/upload";
 import { playSound } from "../../settings/sound";
 import { toast } from "../../ui/Toast";
-import { blockBoundary } from "./blocks";
+import { blockBoundary, mapThrough } from "./blocks";
 
 /** Images the browser shows from an `octet-stream` download (no SVG). */
 const showable = /^image\/(png|jpe?g|gif|webp|avif)$/;
@@ -21,12 +20,17 @@ export async function insertFiles(
   onBusy: (delta: number) => void,
   dropped = false,
 ) {
-  // Edits made while uploading move the spot: it follows every change and
-  // is checked again before each insert, so typing in front of it during an
-  // upload never splits a word. Each file lands after the one before.
+  // Edits made while uploading move the spot: it follows every change,
+  // including what plugins append, and is checked again before each insert,
+  // so typing in front of it never splits a word. Each file lands after the
+  // one before.
   let at = pos;
-  const follow = ({ transaction }: { transaction: Transaction }) => {
-    if (at !== undefined) at = transaction.mapping.map(at, 1);
+  const follow = ({
+    transaction,
+    appendedTransactions,
+  }: EditorEvents["transaction"]) => {
+    if (at !== undefined)
+      at = mapThrough(at, [transaction, ...appendedTransactions]);
   };
   editor.on("transaction", follow);
   let failed = false;

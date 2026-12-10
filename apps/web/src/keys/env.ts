@@ -7,8 +7,6 @@ export {
   parseEnvBlock,
 } from "@zack/core/env";
 
-import { readDropped } from "../shell/file-places";
-
 /** Larger files are not `.env` files. */
 const maxEnvFileBytes = 256 * 1024;
 
@@ -17,14 +15,23 @@ export const mayHoldKeys = (file: File) =>
   (file.type === "" || file.type.startsWith("text/")) &&
   file.size <= maxEnvFileBytes;
 
-/** NUL and other controls (tab and line ends aside), or text that was not UTF-8. */
-function binary(text: string) {
+/** NUL and other controls, tab and line ends aside. */
+function hasControls(text: string) {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    const control = code < 32 && code !== 9 && code !== 10 && code !== 13;
-    if (control || code === 127 || code === 0xfffd) return true;
+    if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127)
+      return true;
   }
   return false;
+}
+
+/** The bytes as UTF-8 text, or null when they are not UTF-8. */
+function utf8(bytes: ArrayBuffer) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -33,6 +40,8 @@ function binary(text: string) {
  */
 export async function envFileText(file: File): Promise<string | null> {
   if (!mayHoldKeys(file)) return "";
-  const text = await readDropped(file);
-  return text !== null && binary(text) ? "" : text;
+  const bytes = await file.arrayBuffer().catch(() => null);
+  if (!bytes) return null;
+  const text = utf8(bytes);
+  return text === null || hasControls(text) ? "" : text;
 }

@@ -1,7 +1,9 @@
 import { getSchema } from "@tiptap/core";
 import type { Node as PmNode } from "@tiptap/pm/model";
+import { EditorState } from "@tiptap/pm/state";
+import { tableEditing } from "@tiptap/pm/tables";
 import { describe, expect, it } from "vitest";
-import { blockBoundary } from "./blocks";
+import { blockBoundary, mapThrough } from "./blocks";
 import {
   documentExtensions,
   parseMarkdown,
@@ -52,5 +54,45 @@ describe("an image dropped into a wiki page", () => {
     const at = inWord(page, word, word.length - 1);
     const { dropped, reloaded } = dropAndReload(page, at);
     expect(reloaded.eq(dropped)).toBe(true);
+  });
+
+  it("keeps its spot when a plugin repairs a table in front of it", () => {
+    const cell = (text: string) => ({
+      type: "tableCell",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+    // A table missing a cell, then a short paragraph the files go after.
+    let state = EditorState.create({
+      doc: schema.nodeFromJSON({
+        type: "doc",
+        content: [
+          {
+            type: "table",
+            content: [
+              { type: "tableRow", content: [cell("a"), cell("b")] },
+              { type: "tableRow", content: [cell("c")] },
+            ],
+          },
+          { type: "paragraph", content: [{ type: "text", text: "Hi" }] },
+          { type: "paragraph", content: [{ type: "text", text: "Ende" }] },
+        ],
+      }),
+      plugins: [tableEditing()],
+    });
+    let at = blockBoundary(state.doc, inWord(state.doc, "Hi", 2));
+    const apply = (tr: ReturnType<typeof state.tr.insert>) => {
+      const result = state.applyTransaction(tr);
+      state = result.state;
+      at = mapThrough(at, result.transactions);
+      return result.transactions.length;
+    };
+    // Typing in the table while the upload runs; the plugin adds the cell.
+    expect(apply(state.tr.insertText("x", 3))).toBe(2);
+    for (const src of ["/eins", "/zwei"]) {
+      at = blockBoundary(state.doc, at);
+      apply(state.tr.insert(at, schema.nodes.image.create({ src })));
+    }
+    const order = state.doc.children.map((n) => n.attrs.src ?? n.textContent);
+    expect(order).toEqual(["xabc", "Hi", "/eins", "/zwei", "Ende"]);
   });
 });

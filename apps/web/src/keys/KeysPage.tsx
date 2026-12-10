@@ -21,7 +21,7 @@ import {
 import { Kbd } from "../ui/Kbd";
 import { toast } from "../ui/Toast";
 import { AddKeys } from "./AddKeys";
-import { mayHoldKeys } from "./env";
+import { blankDraft, closeIfShown, type Draft, readDraft } from "./draft";
 import { BundleSheet, KeySheet } from "./KeySheet";
 import {
   accessWords,
@@ -54,23 +54,24 @@ export function KeysPage() {
   const t = useT();
   const me = useMe();
   const { data, isError } = useQuery(overviewQuery);
-  const [adding, setAdding] = useState(false);
-  // A dropped .env file opens the add dialog as if its text had been pasted.
-  const [dropped, setDropped] = useState<File | null>(null);
+  // The add dialog's draft while it is open. A dropped .env file opens it
+  // as if its text had been pasted.
+  const [adding, setAdding] = useState<Draft | null>(null);
   useFileTaker("page", {
     hint: {
       icon: <IconKey size={26} className="text-strom" />,
       title: t("fileDrop.keysTitle"),
       detail: t("fileDrop.keysDetail"),
     },
-    take: ([file]) => {
-      if (!mayHoldKeys(file)) {
+    take: async ([file]) => {
+      const draft = await readDraft(file);
+      if (typeof draft === "string") {
         playSound("error");
-        toast.error(t("fileDrop.noKeysInFile"));
+        toast.error(t(draft));
         return;
       }
-      setDropped(file);
-      setAdding(true);
+      playSound("drop");
+      setAdding(draft);
     },
   });
   const [open, setOpen] = useState<Open>(null);
@@ -156,7 +157,7 @@ export function KeysPage() {
         meta={meta}
         actions={
           count > 0 && (
-            <Button icon={<IconPlus />} onClick={() => setAdding(true)}>
+            <Button icon={<IconPlus />} onClick={() => setAdding(blankDraft())}>
               {t("webKeys.hinzufuegen")}
             </Button>
           )
@@ -173,7 +174,7 @@ export function KeysPage() {
           className="min-h-[40vh]"
           hint={t("webKeys.hierLiegenApiSchluessel")}
           action={
-            <Button variant="primary" onClick={() => setAdding(true)}>
+            <Button variant="primary" onClick={() => setAdding(blankDraft())}>
               {t("webKeys.erstenSchluesselHinzufuegen")}
             </Button>
           }
@@ -309,14 +310,11 @@ export function KeysPage() {
       )}
       {data && (
         <AddKeys
-          open={adding}
-          onOpenChange={(next) => {
-            setAdding(next);
-            if (!next) setDropped(null);
-          }}
-          file={dropped}
+          draft={adding}
+          setDraft={setAdding}
           overview={data}
-          onSaved={(name, bundle) => {
+          onSaved={(pressed, name, bundle) => {
+            setAdding(closeIfShown(pressed));
             if (bundle) setExpanded((prev) => new Set(prev).add(bundle));
             return name ? setOpen({ kind: "key", bundle, name }) : undefined;
           }}

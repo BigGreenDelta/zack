@@ -66,6 +66,12 @@ describe("a file dropped on Keys", () => {
     );
   });
 
+  it("keeps a replacement character that was written into the file", async () => {
+    expect(await text(["FIXTURE_KEY=ex\uFFFDample\n"])).toBe(
+      "FIXTURE_KEY=ex\uFFFDample\n",
+    );
+  });
+
   it("gives nothing for images and binaries, even with KEY=value inside", async () => {
     expect(
       await text([new Uint8Array([137, 80, 78, 71])], "a.png", "image/png"),
@@ -78,7 +84,7 @@ describe("a file dropped on Keys", () => {
 
   it("says when the browser cannot read the file", async () => {
     const gone = Object.assign(new File([""], ".env"), {
-      text: () => Promise.reject(new Error("NotReadableError")),
+      arrayBuffer: () => Promise.reject(new Error("NotReadableError")),
     });
     expect(await envFileText(gone)).toBeNull();
   });

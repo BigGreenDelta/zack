@@ -1,5 +1,6 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Node as PmNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import type { Translate } from "../../i18n";
 
 /** A block type people can turn text into ("Umwandeln in"). */
@@ -141,3 +142,11 @@ export function blockBoundary(doc: PmNode, pos: number) {
   }
   return pos;
 }
+
+/**
+ * Where `pos` is after a change and every transaction plugins appended to
+ * it, such as a table repair. It stays after anything inserted exactly
+ * there, so the next file lands behind the one before.
+ */
+export const mapThrough = (pos: number, transactions: readonly Transaction[]) =>
+  transactions.reduce((at, tr) => tr.mapping.map(at, 1), pos);
