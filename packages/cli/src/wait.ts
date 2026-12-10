@@ -226,9 +226,19 @@ export async function waitForFocusedAnswer(
     const batchId = batch.id;
     if (batchId) {
       const events = waitPointers(batch.events);
-      await deliverWaitBatch(credentials, batchId, target, events, signal, () =>
-        print(events),
-      );
+      if (
+        !(await deliverWaitBatch(
+          credentials,
+          batchId,
+          target,
+          events,
+          signal,
+          () => print(events),
+        ))
+      ) {
+        await delay(1000, undefined, { signal });
+        continue;
+      }
     }
     const outstanding = batch.deferred;
     if (!outstanding?.length) return;

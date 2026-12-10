@@ -36,7 +36,7 @@ import { forbidden, found, validation } from "../errors.ts";
 import { defineOp, type OpContext } from "./define.ts";
 import { getTask, recordId, taskRef } from "./fields.ts";
 import { activeRecipient, readableSignals } from "./recipients.ts";
-import { closedQuestionUpdate, keyBatchRef } from "./request-access.ts";
+import { closedSignal, keyBatchRef } from "./request-access.ts";
 import { registeredSessions } from "./sessions.ts";
 import { taskSignalTransition } from "./wait.ts";
 
@@ -156,13 +156,19 @@ export const receiveSessionSignals = defineOp({
     if (mode === "bind") {
       if (!task || !registered)
         validation("A task wait requires its registered session.");
-      const subject = (await getTask(ctx, task)).id;
+      const subject = await getTask(ctx, task);
+      if (
+        subject.answer ||
+        subject.status === "done" ||
+        subject.status === "trash"
+      )
+        return { id: null, events: [], known: true, enabled };
       await ctx.db
         .insert(sessionSubject)
         .values({
           agentId: ctx.actor.id,
           sessionId: session,
-          subject,
+          subject: subject.id,
           condition: "approval",
         })
         .onConflictDoNothing();
@@ -218,56 +224,62 @@ export const receiveSessionSignals = defineOp({
       task === undefined ? undefined : (await getTask(ctx, task)).id;
     if (!(await activeRecipient(ctx.db, ctx.actor.id)))
       return { id: null, events: [], known: false, enabled: false };
+    const recipient = sql<string>`coalesce((select w.session_id::text from session_subject w join harness_session h on h.id=w.session_id where w.condition <> 'filed' and w.satisfied=${agentSignal.cursor} and ${listener ? sql`h.connection_id=${ctx.connectionId}` : sql`h.id=${session}`} order by w.session_id limit 1), 'any')`;
     const match = and(
       mode !== "wait" ? gt(agentSignal.cursor, ctx.actor.wakeAfter) : undefined,
-      notExists(
-        ctx.db
-          .select({ id: agentRun.id })
-          .from(agentRun)
-          .where(
-            and(
-              eq(agentRun.agentId, ctx.actor.id),
-              eq(agentRun.taskId, agentSignal.taskId),
-              isNull(agentSignal.connectionId),
-              eq(agentSignal.kind, "task"),
-              gt(agentSignal.cursor, agentRun.listenAfter),
-              isNull(agentRun.endedAt),
-            ),
+      or(
+        sql`${recipient} <> 'any'`,
+        and(
+          notExists(
+            ctx.db
+              .select({ id: agentRun.id })
+              .from(agentRun)
+              .where(
+                and(
+                  eq(agentRun.agentId, ctx.actor.id),
+                  eq(agentRun.taskId, agentSignal.taskId),
+                  isNull(agentSignal.connectionId),
+                  eq(agentSignal.kind, "task"),
+                  gt(agentSignal.cursor, agentRun.listenAfter),
+                  isNull(agentRun.endedAt),
+                ),
+              ),
           ),
-      ),
-      // Managed runs use their dedicated lease, answer snapshot and receipt.
-      notExists(
-        ctx.db
-          .select({ id: runSignalReceipt.runId })
-          .from(runSignalReceipt)
-          .where(eq(runSignalReceipt.cursor, agentSignal.cursor)),
-      ),
-      notExists(
-        ctx.db
-          .select({ id: agentRun.id })
-          .from(agentRun)
-          .where(
-            and(
-              eq(agentRun.agentId, ctx.actor.id),
-              eq(agentRun.resumeSignalCursor, agentSignal.cursor),
-            ),
+          // Managed runs use their dedicated lease, answer snapshot and receipt.
+          notExists(
+            ctx.db
+              .select({ id: runSignalReceipt.runId })
+              .from(runSignalReceipt)
+              .where(eq(runSignalReceipt.cursor, agentSignal.cursor)),
           ),
-      ),
-      notExists(
-        ctx.db
-          .select({ id: requestRow.id })
-          .from(requestRow)
-          .innerJoin(agentRun, eq(agentRun.id, requestRow.runId))
-          .where(
-            and(
-              eq(requestRow.id, agentSignal.requestId),
-              // A managed run owns the outcomes of requests it filed, including
-              // those addressed to its asking installation.
-              inArray(agentSignal.kind, ["request_follow_up", "outcome"]),
-              isNull(agentRun.endedAt),
-              eq(agentRun.agentId, ctx.actor.id),
-            ),
+          notExists(
+            ctx.db
+              .select({ id: agentRun.id })
+              .from(agentRun)
+              .where(
+                and(
+                  eq(agentRun.agentId, ctx.actor.id),
+                  eq(agentRun.resumeSignalCursor, agentSignal.cursor),
+                ),
+              ),
           ),
+          notExists(
+            ctx.db
+              .select({ id: requestRow.id })
+              .from(requestRow)
+              .innerJoin(agentRun, eq(agentRun.id, requestRow.runId))
+              .where(
+                and(
+                  eq(requestRow.id, agentSignal.requestId),
+                  // A managed run owns the outcomes of requests it filed, including
+                  // those addressed to its asking installation.
+                  inArray(agentSignal.kind, ["request_follow_up", "outcome"]),
+                  isNull(agentRun.endedAt),
+                  eq(agentRun.agentId, ctx.actor.id),
+                ),
+              ),
+          ),
+        ),
       ),
       eq(agentSignal.agentId, ctx.actor.id),
       request
@@ -292,17 +304,19 @@ export const receiveSessionSignals = defineOp({
       taskId ? eq(agentSignal.taskId, taskId) : undefined,
       cursors ? inArray(agentSignal.cursor, cursors) : undefined,
     );
-    const recipient = sql<string>`coalesce((select w.session_id::text from session_subject w join harness_session h on h.id=w.session_id where w.condition <> 'filed' and w.satisfied=${agentSignal.cursor} and ${listener ? sql`h.connection_id=${ctx.connectionId}` : sql`h.id=${session}`} order by w.session_id limit 1), 'any')`;
-    const deferred: { cursor: number; until: string }[] = [];
+
+    const deferred: { cursor: number; until: string; state?: "in_flight" }[] =
+      [];
     const consumed: number[] = [];
     const candidates = await ctx.db
       .select({
         ...getTableColumns(agentSignal),
-        closed: closedQuestionUpdate(ctx.now),
+        closed: closedSignal(ctx.now),
         previous: sessionSignal.status,
         previousBatch: sessionSignal.batch,
         priorReason: sessionSignal.reason,
-        priorAt: sessionSignal.at,
+        inFlight: sql<boolean>`coalesce(${sessionSignal.status} in ('handed','queueing','uncertain','failed') or
+          (${sessionSignal.status} in ('claimed','failed_before_input') and ${sessionSignal.at} > ${claimCutoff(ctx.now)}),false)`,
         recipient,
         reviewBatch: sql<string | null>`${keyBatchRef}`,
         // Existing takeover outcomes predate sender attribution. A request
@@ -328,34 +342,34 @@ export const receiveSessionSignals = defineOp({
       .where(
         and(
           match,
-          or(
-            isNull(sessionSignal.cursor),
-            mode === "wait"
-              ? inArray(sessionSignal.status, [
-                  "deferred",
-                  "delivered",
-                  "queued",
-                  "closed",
-                ])
-              : undefined,
-            and(
-              eq(sessionSignal.status, "deferred"),
-              eq(sessionSignal.reason, "Session wake limit"),
-              lte(sessionSignal.at, new Date(+ctx.now - 60000).toISOString()),
-            ),
-            start
-              ? inArray(sessionSignal.status, [
-                  "deferred",
-                  "failed",
-                  "failed_before_input",
-                  "uncertain",
-                ])
-              : undefined,
-            and(
-              inArray(sessionSignal.status, ["claimed", "failed_before_input"]),
-              lte(sessionSignal.at, claimCutoff(ctx.now)),
-            ),
-          ),
+          mode === "wait"
+            ? undefined
+            : or(
+                isNull(sessionSignal.cursor),
+                and(
+                  eq(sessionSignal.status, "deferred"),
+                  eq(sessionSignal.reason, "Session wake limit"),
+                  lte(
+                    sessionSignal.at,
+                    new Date(+ctx.now - 60000).toISOString(),
+                  ),
+                ),
+                start
+                  ? inArray(sessionSignal.status, [
+                      "deferred",
+                      "failed",
+                      "failed_before_input",
+                      "uncertain",
+                    ])
+                  : undefined,
+                and(
+                  inArray(sessionSignal.status, [
+                    "claimed",
+                    "failed_before_input",
+                  ]),
+                  lte(sessionSignal.at, claimCutoff(ctx.now)),
+                ),
+              ),
         ),
       )
       .orderBy(
@@ -461,14 +475,14 @@ export const receiveSessionSignals = defineOp({
       sender,
       previous,
       previousBatch,
-      priorAt,
+      inFlight,
       priorReason,
       recipient: slot,
       closed,
       reviewBatch,
       ...signal
     } of pending) {
-      const batchSubject = signal.kind === "key" ? signal.keyBatchId : null;
+      const batchSubject = signal.keyBatchId;
       const matched = bindings.filter(
         (row) => row.condition !== "filed" && row.satisfied === signal.cursor,
       );
@@ -481,6 +495,7 @@ export const receiveSessionSignals = defineOp({
         map.get(reviewBatch ?? "");
       if (
         batchSubject &&
+        signal.connectionId &&
         binding &&
         binding.connectionId !== signal.connectionId
       )
@@ -501,6 +516,14 @@ export const receiveSessionSignals = defineOp({
         ["delivered", "queued", "closed"].includes(previous)
       ) {
         consumed.push(signal.cursor);
+        continue;
+      }
+      if (mode === "wait" && inFlight) {
+        deferred.push({
+          cursor: signal.cursor,
+          until: new Date(+ctx.now + 1000).toISOString(),
+          state: "in_flight",
+        });
         continue;
       }
       const origin = bound
@@ -565,8 +588,7 @@ export const receiveSessionSignals = defineOp({
           cursor: signal.cursor,
           until: new Date(until).toISOString(),
         });
-        if (previous === "deferred" && priorReason === reason && priorAt)
-          continue;
+        if (previous === "deferred" && priorReason === reason) continue;
       }
       const status = closed ? "closed" : reason ? "deferred" : "claimed";
       const item = {
@@ -582,7 +604,11 @@ export const receiveSessionSignals = defineOp({
         possiblySeen: previous === "uncertain" || previous === "failed",
       };
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-      if (reservations >= 16 || bytes + size > 16384) break;
+      if (reservations >= 16 || bytes + size > 16384) {
+        if (mode !== "wait") break;
+        deferred.push({ cursor: signal.cursor, until: ctx.now.toISOString() });
+        continue;
+      }
       reservations++;
       if (
         previousBatch &&
@@ -764,7 +790,7 @@ export const recordReceipt = defineOp({
       const rows = await ctx.db
         .select({
           ...getTableColumns(agentSignal),
-          closed: closedQuestionUpdate(ctx.now),
+          closed: closedSignal(ctx.now),
         })
         .from(sessionSignal)
         .innerJoin(agentSignal, eq(agentSignal.cursor, sessionSignal.cursor))

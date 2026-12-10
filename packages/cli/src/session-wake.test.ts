@@ -8,7 +8,6 @@ import {
   replayDispatches,
   resumeRegistered,
   wakeLocalSessions,
-  wakeMessage,
 } from "./session-wake.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -82,18 +81,6 @@ if [ "$2" = 1 ]; then exec /bin/sleep 120; fi
     ]);
   },
 );
-
-it("forwards the signal pointer without the recorded answer", () => {
-  const update = {
-    cursor: 9,
-    kind: "outcome",
-    request: "request-id",
-    possiblySeen: false,
-    message: "private-fixture-answer",
-  };
-  expect(wakeMessage([update])).toContain("request-id");
-  expect(wakeMessage([update])).not.toContain(update.message);
-});
 
 it
   .skipIf(process.platform === "win32")

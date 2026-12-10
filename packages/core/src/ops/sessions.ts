@@ -15,7 +15,7 @@ import type { Audit } from "../events.ts";
 import { defineOp, type OpContext } from "./define.ts";
 
 import { readableSignals } from "./recipients.ts";
-import { requestTaskVisibility } from "./request-access.ts";
+import { keyReviewBatch, requestTaskVisibility } from "./request-access.ts";
 import {
   pendingDispatch,
   receiveSessionSignals,
@@ -313,7 +313,10 @@ export async function recordSessionSubjects(
         !change.before &&
         change.after?.requesterId === ctx.actor.id
       )
-        subjects.set(change.id, "filed");
+        subjects.set(
+          keyReviewBatch(change.after.approval) ?? change.id,
+          "filed",
+        );
       if (change.entity === "task") {
         if (
           change.after?.askedBy === ctx.actor.id &&

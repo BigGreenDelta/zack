@@ -172,10 +172,22 @@ export async function handoffRole(
   return null;
 }
 
-/** An ended question is information for the wake log and never starts another turn. */
-export const closedQuestionUpdate = (
+/** Closing a wait records a receipt without starting a turn. */
+export const closedSignal = (
   now: Date,
-) => sql<boolean>`(${agentSignal.kind} = 'settled' or (
+) => sql<boolean>`(${agentSignal.kind} in ('settled','withdrawn') or (
+    ${agentSignal.kind} = 'task' and exists (
+      select 1 from ${event} cross join lateral jsonb_array_elements(${event.changes}) change
+      where ${event.id} = ${agentSignal.sourceEventId} and change->>'entity' = 'task'
+      and change->>'id' = ${agentSignal.taskId}::text and change->'after'->>'status' = 'trash'
+      and change->'before'->>'status' is distinct from 'trash'
+    )
+  ) or (
+    ${agentSignal.kind} in ('outcome','request_follow_up') and exists (
+      select 1 from ${request} where ${request.id} = ${agentSignal.requestId} and ${request.stoppedAt} is not null
+      and ${request.question}->'withdrawal'->>'actorId' = ${agentSignal.agentId}::text
+    )
+  ) or (
   ${agentSignal.kind} in ('handoff', 'request_follow_up') and exists (
     select 1 from ${request} where ${request.id} = ${agentSignal.requestId} and ${request.handoff}->>'form' = 'question'
     and (${request.answeredAt} is not null or ${request.stoppedAt} is not null or ${request.fallbackAt} is not null or ${request.deadline} <= ${now.toISOString()})

@@ -41,7 +41,7 @@ import {
   storedKeyRef,
 } from "./ops/recipients.ts";
 import {
-  closedQuestionUpdate,
+  closedSignal,
   keyBatchRef,
   keyReviewBatch,
 } from "./ops/request-access.ts";
@@ -131,7 +131,7 @@ export async function wakeTaskSession(
     .where(
       and(
         eq(agentSignal.agentId, run.agentId),
-        sql`not ${closedQuestionUpdate(now)}`,
+        sql`not ${closedSignal(now)}`,
         eq(agentSignal.taskId, run.taskId),
         or(isNull(agentSignal.connectionId), eq(request.runId, run.id)),
         gt(agentSignal.cursor, run.listenAfter),
@@ -143,6 +143,7 @@ export async function wakeTaskSession(
             .where(
               and(
                 eq(sessionSignal.cursor, agentSignal.cursor),
+                eq(sessionSignal.recipient, "any"),
                 sql`${sessionSignal.status} <> 'deferred'`,
               ),
             ),
@@ -379,12 +380,24 @@ export async function addressAgentChanges(
       keyBatchId: options.keyBatchId,
       sourceEventId: entry.id,
     };
-    const key = options.batchKey
-      ? `${agentId}|${options.batchKey}`
-      : options.cause
-        ? `${agentId}|${options.cause}`
-        : JSON.stringify(signal);
-    if (!signals.has(key)) signals.set(key, signal);
+    // Returning an answered task also changes its assignee and adds an answer
+    // comment. They describe the same answer to this recipient.
+    const answerCause =
+      entry.op === "task.answer" && typeof taskId === "string"
+        ? `task:${taskId}`
+        : null;
+    const key = answerCause
+      ? `${agentId}|${answerCause}`
+      : options.batchKey
+        ? `${agentId}|${options.batchKey}`
+        : options.cause
+          ? `${agentId}|${options.cause}`
+          : JSON.stringify(signal);
+    if (
+      !signals.has(key) ||
+      (answerCause && kind === "task" && options.cause === answerCause)
+    )
+      signals.set(key, signal);
   }
   for (const change of relevant) {
     const row = change.after;
@@ -488,7 +501,11 @@ export async function addressAgentChanges(
                 change.id,
                 "outcome",
                 `Key request ${batch} decided · read request.wait`,
-                { batchKey: batch, connectionId: asked?.from ?? null },
+                {
+                  batchKey: batch,
+                  keyBatchId: batch,
+                  connectionId: asked?.from ?? null,
+                },
               );
             }
           }
@@ -521,6 +538,20 @@ export async function addressAgentChanges(
           toTarget,
         );
     } else if (change.entity === "task") {
+      if (row.status === "trash" && before?.status !== "trash")
+        await db
+          .delete(sessionSubject)
+          .where(
+            and(
+              eq(sessionSubject.subject, change.id),
+              isNull(sessionSubject.satisfied),
+              inArray(sessionSubject.condition, [
+                "approval",
+                "answer",
+                "unblock",
+              ]),
+            ),
+          );
       if (row.assignmentTakenAt && !before?.assignmentTakenAt)
         add(
           row.assignedBy ?? row.creatorId,
