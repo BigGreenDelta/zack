@@ -1395,7 +1395,7 @@ impl Sender {
     pub fn agent(&self) -> bool {
         matches!(self, Sender::MyAgent(_) | Sender::TheirAgent(..))
     }
-    /// "Dein Agent", "Agent von Mara Feld", "" for people.
+    /// "Dein Agent", "Agent von Mara Lindqvist", "" for people.
     pub fn relation(&self) -> Option<String> {
         match self {
             Sender::MyAgent(_) => Some(messages::desktop_requests_your_agent().into()),

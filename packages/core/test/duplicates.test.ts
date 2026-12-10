@@ -33,7 +33,7 @@ beforeAll(async () => {
     .insert(schema.user)
     .values([
       { id: "nela", name: "Nela Flock", email: "nela@example.test" },
-      { id: "jonas", name: "Jonas Beispiel", email: "jonas@example.test" },
+      { id: "jonas", name: "Jonas Weber", email: "jonas@example.test" },
     ])
     .returning();
   nela = await provisionActor(database.db, users[0]);

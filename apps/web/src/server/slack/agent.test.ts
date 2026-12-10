@@ -91,13 +91,13 @@ beforeAll(async () => {
     .values([
       {
         id: "lea",
-        name: "Lea Muster",
+        name: "Lea Sommer",
         email: "lea@example.test",
         emailVerified: true,
       },
       {
         id: "jonas",
-        name: "Jonas Beispiel",
+        name: "Jonas Weber",
         email: "jonas@example.test",
         emailVerified: true,
       },
@@ -123,9 +123,9 @@ beforeAll(async () => {
     token,
     team: "T1",
     users: {
-      ULEA: { name: "Lea Muster", email: "lea@example.test" },
+      ULEA: { name: "Lea Sommer", email: "lea@example.test" },
       UROBIN: { name: "Robin Albrecht", email: "robin@example.test" },
-      UJONAS: { name: "Jonas Beispiel", email: "jonas@example.test" },
+      UJONAS: { name: "Jonas Weber", email: "jonas@example.test" },
       UMAL: { name: "Mallory", email: "mallory@evil.test" },
       UUNV: { name: "Unverified", email: "unv@example.test" },
     },
@@ -1064,7 +1064,7 @@ describe("round 2", () => {
         ? tool("zack_task", { action: "create", title: "Plakat drucken" })
         : text("Ok.");
     const message =
-      "<@UZACK> leg für <@UJONAS> und <@UMAL|Lea Muster> an: Plakat drucken";
+      "<@UZACK> leg für <@UJONAS> und <@UMAL|Lea Sommer> an: Plakat drucken";
     const ts = slack.say("C20", "ULEA", message);
     await send({
       type: "app_mention",

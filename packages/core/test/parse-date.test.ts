@@ -309,7 +309,12 @@ describe("time.parse, history.list date range, and search actor open tasks", () 
           handle: "robin",
           name: "Robin Albrecht",
         },
-        { kind: "human", role: "member", handle: "mara", name: "Mara Meyer" },
+        {
+          kind: "human",
+          role: "member",
+          handle: "mara",
+          name: "Mara Lindqvist",
+        },
       ])
       .returning();
   }, 30000);
@@ -377,7 +382,7 @@ describe("time.parse, history.list date range, and search actor open tasks", () 
     expect(hits.actors).toHaveLength(1);
     expect(hits.actors[0]).toMatchObject({
       handle: "mara",
-      name: "Mara Meyer",
+      name: "Mara Lindqvist",
       openCount: 2,
     });
     expect(hits.actors[0].openTasks.map((t) => t.title)).toEqual([

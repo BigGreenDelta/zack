@@ -54,8 +54,8 @@ beforeAll(async () => {
   const users = await database.db
     .insert(schema.user)
     .values([
-      { id: "lea", name: "Lea Muster", email: "lea@example.test" },
-      { id: "jonas", name: "Jonas Beispiel", email: "jonas@example.test" },
+      { id: "lea", name: "Lea Sommer", email: "lea@example.test" },
+      { id: "jonas", name: "Jonas Weber", email: "jonas@example.test" },
     ])
     .returning();
   lea = await provisionActor(database.db, users[0]);
@@ -811,7 +811,7 @@ describe("authority comes from the requester's own message", () => {
     const authorizer = new AiAuthorizer({ db: database.db, provider });
     const input = {
       request: "Setz Z-4 auf erledigt",
-      requester: { handle: "lea", name: "Lea Muster" },
+      requester: { handle: "lea", name: "Lea Sommer" },
       today: "2026-12-08",
     };
     const good = {

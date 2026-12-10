@@ -83,7 +83,7 @@ describe("scorePaletteItem", () => {
   it("ranks a matching person ahead of a task merely mentioning their name", () => {
     const mara: RankableItem = {
       id: "person:mara",
-      label: "Mara Meyer",
+      label: "Mara Lindqvist",
       keywords: ["mara", "@mara"],
       category: "person",
     };
