@@ -334,6 +334,7 @@ export type LoginResult =
   | { state: "declined" }
   | { state: "superseded" };
 type Actor = {
+  recipientLanguage: import("@zack/i18n").Language;
   handle: string;
   name?: string;
   ownerId?: string;
