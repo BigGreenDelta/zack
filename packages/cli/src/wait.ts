@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpOutput } from "@zack/core";
+import { listenerMode } from "@zack/core/access";
 import {
   type Credentials,
   directory,
@@ -98,14 +99,41 @@ type Delivery = {
 };
 type Resume = ReturnType<typeof sessionResume>;
 
-async function registeredSession(
+type ListenerOutput = (result: unknown, mode: string) => void;
+
+async function waitLogin(
   credentials: Credentials,
   resume: Resume,
   signal: AbortSignal,
 ) {
+  const identity = (await invoke(
+    { ...credentials, signal },
+    "me",
+    {},
+  )) as OpOutput<"me">;
+  const mode = listenerMode(
+    identity.kind,
+    identity.connection?.id,
+    identity.connection?.scopes,
+  );
+  return {
+    actor: identity.id,
+    mode,
+    session: () =>
+      mode
+        ? undefined
+        : registeredSession(credentials, resume, identity, signal),
+  };
+}
+
+async function registeredSession(
+  credentials: Credentials,
+  resume: Resume,
+  identity: OpOutput<"me">,
+  signal: AbortSignal,
+) {
   const id = resume?.session ?? localSessionId();
   if (!id) return;
-  const identity = (await invoke(credentials, "me", {})) as OpOutput<"me">;
   const sessions = (await invoke(credentials, "session.list", {
     waiting: true,
   })) as OpOutput<"session.list">;
@@ -200,8 +228,14 @@ export async function waitForFocusedAnswer(
   focused: NonNullable<ReturnType<typeof focusedWaitCommand>>,
   signal: AbortSignal,
   print: (events: Delivery["events"]) => void,
+  printListener: ListenerOutput,
 ) {
-  const target = await registeredSession(credentials, focused.resume, signal);
+  const { mode, session } = await waitLogin(
+    credentials,
+    focused.resume,
+    signal,
+  );
+  const target = await session();
   if (target && focused.family === "task")
     await invoke(credentials, "session.receive", {
       session: target.id,
@@ -215,13 +249,16 @@ export async function waitForFocusedAnswer(
     signal,
     focused.since,
   );
-  if (!observed?.cursors.length) return;
+  if (!observed) return;
+  if (mode) return printListener(observed.result, mode);
+  if (!observed.cursors.length) return;
   while (!signal.aborted) {
     const batch = (await invoke(credentials, "session.receive", {
       session: target?.id,
       mode: "wait",
       [focused.family]: focused.id,
-      ...observed,
+      focus: observed.focus,
+      cursors: observed.cursors,
     })) as OpOutput<"session.receive">;
     const batchId = batch.id;
     if (batchId) {
@@ -252,23 +289,12 @@ export async function waitForAgent(
   since: string,
   signal: AbortSignal,
   print: (page: Delivery) => void | Promise<void>,
+  printListener: ListenerOutput,
   resume?: Resume,
 ) {
-  const identity = await responseData<{ id: string }>(
-    await fetchApi(
-      credentials.url,
-      "/api/v1/op/me",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-        signal,
-      },
-      credentials.token,
-    ),
-  );
+  const { actor, mode, session } = await waitLogin(credentials, resume, signal);
   const key = createHash("sha256")
-    .update(JSON.stringify([credentials.url, identity.id, profile()]))
+    .update(JSON.stringify([credentials.url, actor, profile()]))
     .digest("hex");
   const path = join(directory, `wait-${key}.json`);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -285,7 +311,7 @@ export async function waitForAgent(
         throw new Usage("Another zack wait listener is using this checkpoint.");
       throw error;
     }
-    const target = await registeredSession(credentials, resume, signal);
+    const target = await session();
     const saved = since === "last" ? await readJson(path) : undefined;
     let cursor = since === "last" ? (saved?.cursor ?? 0) : Number(since);
     const deliver = async (batch: PendingPage) => {
@@ -322,7 +348,7 @@ export async function waitForAgent(
       cursor = through;
       return !!events.length;
     };
-    if (saved?.pending && (await deliver(saved.pending))) return;
+    if (!mode && saved?.pending && (await deliver(saved.pending))) return;
 
     let retry = 500;
     while (!signal.aborted) {
@@ -343,6 +369,11 @@ export async function waitForAgent(
             Extract<OpOutput<"request.wait">, { events: unknown[] }>
           >(response);
         if (page.events.length) {
+          if (mode) {
+            printListener(page, mode);
+            await saveJson(path, { cursor: page.cursor });
+            return;
+          }
           const batch = {
             cursor: page.cursor,
             events: page.events.map(({ cursor }) => ({ cursor })),
@@ -376,6 +407,7 @@ async function waitForAnswer(
   since?: number,
 ): Promise<
   | {
+      result: unknown;
       focus: "outcome" | "follow-up" | "task-answer" | "task-end";
       cursors: number[];
     }
@@ -428,6 +460,7 @@ async function waitForAnswer(
           if ("pending" in row) {
             if (!row.pending.length)
               return {
+                result: row,
                 focus: "outcome",
                 cursors: row.outcomeCursor ? [row.outcomeCursor] : [],
               };
@@ -444,6 +477,7 @@ async function waitForAnswer(
             row.status !== "rejected"
           ) {
             return {
+              result: row,
               focus: "follow-up",
               cursors: (row.followUps ?? [row.followUp]).map(
                 (item) => item.cursor,
@@ -455,6 +489,7 @@ async function waitForAnswer(
             row.status === "canceled"
           )
             return {
+              result: row,
               focus: "outcome",
               cursors: row.outcomeCursor ? [row.outcomeCursor] : [],
             };
@@ -466,6 +501,7 @@ async function waitForAnswer(
           subject = row.id;
           if (row.answer || row.status === "done" || row.status === "trash")
             return {
+              result: row,
               focus: row.answer ? "task-answer" : "task-end",
               cursors: row.answerCursor ? [row.answerCursor] : [],
             };

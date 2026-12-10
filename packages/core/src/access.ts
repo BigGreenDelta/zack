@@ -79,6 +79,19 @@ export function permits(
   );
 }
 
+/** Reason this login reads wait results directly instead of claiming session deliveries. */
+export function listenerMode(
+  kind: string,
+  connectionId: string | null | undefined,
+  scopes: readonly string[] | undefined,
+) {
+  if (kind !== "agent" || !connectionId)
+    return "Listener mode · no agent connection";
+  if (!permits(scopes, { kind: "write" }))
+    return "Listener mode · read-only agent connection";
+  return null;
+}
+
 /**
  * Operations only the signed-in app can use: the web app on a browser session,
  * or the desktop app on its app session (`ctx.app`), never a token a person

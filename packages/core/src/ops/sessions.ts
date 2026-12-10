@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { listenerMode } from "../access.ts";
 import {
   agentConnection,
   agentSignal,
@@ -265,6 +266,7 @@ const list = defineOp({
     const wake = await connectionWakeStatus(ctx);
     return {
       sessions: rows,
+      listenerMode: listenerMode(ctx.actor.kind, ctx.connectionId, ctx.scopes),
       connections: Array.from(wake, ([id, { client, reason }]) => ({
         id,
         client,

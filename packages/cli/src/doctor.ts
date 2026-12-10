@@ -1,5 +1,5 @@
 import type { OpOutput } from "@zack/core";
-import { type HookState, wakeModeText } from "@zack/core/access";
+import { type HookState, listenerMode, wakeModeText } from "@zack/core/access";
 import { versionLabel } from "@zack/core/version";
 import {
   type Credentials,
@@ -195,17 +195,20 @@ export async function doctor() {
   if (!reachable || !url || !credentials) return { checks, actor, exit };
   try {
     actor = await invoke(credentials, "me", {});
-    const who = actor as {
-      handle: string;
-      kind: string;
-      connection?: { access: string };
-    };
+    const who = actor as OpOutput<"me">;
     add(
       "token",
       `${who.handle} (${who.kind}${who.connection ? `, connection: ${who.connection.access}` : ""})`,
     );
     await reportHooks(credentials, actor, hooks);
-    for (const detail of await wakeLines(credentials).catch(() => []))
+    const mode = listenerMode(
+      who.kind,
+      who.connection?.id,
+      who.connection?.scopes,
+    );
+    for (const detail of mode
+      ? [mode]
+      : await wakeLines(credentials).catch(() => []))
       checks.push({ name: "wake mode", ok: true, advisory: true, detail });
   } catch (error) {
     const auth =
