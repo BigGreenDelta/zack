@@ -322,15 +322,22 @@ export function Stack({
       // The card stays out until the server's own list has been read again;
       // for the linked request (`?r=`) also the requests it is drawn from, so
       // an answer turns it straight into its settled card, not the old
-      // question or a loading card.
+      // question or a loading card. A read of them that started during the
+      // write may still carry the open request, so it is dropped first.
       .finally(() =>
         Promise.all([
           client.invalidateQueries({ queryKey: shellQueries.inbox.queryKey }),
           linkCard && focus
-            ? Promise.all([
-                client.invalidateQueries({ queryKey: opKey("request.list") }),
-                client.query(opQuery("request.list", { id: focus })),
-              ])
+            ? client
+                .cancelQueries({ queryKey: opKey("request.list") })
+                .then(() =>
+                  Promise.all([
+                    client.invalidateQueries({
+                      queryKey: opKey("request.list"),
+                    }),
+                    client.query(opQuery("request.list", { id: focus })),
+                  ]),
+                )
             : undefined,
         ])
           .catch(() => undefined)
