@@ -981,6 +981,7 @@ const finish = defineRunOp({
       conflict(
         "T3 must confirm that the turn stopped before Zack records cancellation.",
       );
+    const language = await runLanguage(ctx, run);
     if (!cancelled && !infrastructureFailure) {
       if (
         run.workerId &&
@@ -988,7 +989,6 @@ const finish = defineRunOp({
           task.stand.runId !== run.id ||
           task.stand.by !== ctx.actor.id)
       ) {
-        const language = await runLanguage(ctx, run);
         await writeTaskStand(
           ctx,
           task,
@@ -1056,7 +1056,7 @@ const finish = defineRunOp({
         ? [evidence]
         : [
             ...bullets.map((line) => `- ${line}`),
-            `- ${run.workerId ? "Beleg" : "Evidence"}: ${evidence}`,
+            `- ${t(language, "runner.reportEvidence", { evidence })}`,
             ...(branch ? [`- Branch: ${branch}`] : []),
             ...(url ? [`- PR: ${url}`] : []),
           ];
@@ -1081,17 +1081,13 @@ const finish = defineRunOp({
       await notify(ctx, review, "approval", await reviewers(ctx, review));
     } else if (current) {
       const queued = await transition(ctx, task, "todo");
-      const language =
-        handoffId || (cancelled && run.workerId)
-          ? await runLanguage(ctx, run)
-          : "en";
       await ctx.audit.update("task", queued, {
         blocker: handoffId
           ? handoffBlocker(language, handoffId, state === "cancelled")
           : cancelled
             ? run.workerId
               ? t(language, "serverErrors.runCancelledCheckState")
-              : `Run cancelled. ${evidence}`
+              : t(language, "runner.cancelledEvidence", { evidence })
             : evidence,
       });
     }

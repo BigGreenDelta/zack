@@ -4,10 +4,12 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { OpInput, OpOutput } from "@zack/core";
-import { getCredentials, invoke, profile } from "./client.ts";
+import { t } from "@zack/i18n";
+import { getCredentials, invoke, profile, readJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { mkdir, rename, rm, writeFile } from "./home-fs.ts";
 import { shouldSilence } from "./hook-events.ts";
+import { hookCache } from "./hook-runtime.ts";
 
 const harnesses = {
   claude: {
@@ -191,13 +193,17 @@ export async function reportHook(harness: Harness, raw: string) {
       ? questions[0]
       : undefined;
   const tool = input.tool_name?.match(/^[a-zA-Z0-9_]{1,60}$/)?.[0];
+  const brief = await readJson(join(hookCache(), "brief.json")).catch(
+    () => null,
+  );
+  const language = brief?.recipientLanguage === "de" ? "de" : "en";
   const label =
     event === "PermissionRequest" ||
     input.notification_type === "ToolPermission"
-      ? `Freigabe im Terminal erforderlich${tool ? ` (${tool})` : ""}`
+      ? t(language, "runner.permission", { suffix: tool ? ` (${tool})` : "" })
       : isQuestion
-        ? "Claude hat eine Frage im Terminal"
-        : "Bitte öffne die wartende Sitzung";
+        ? t(language, "runner.claudeQuestion")
+        : t(language, "runner.openSession");
   const key = createHash("sha256")
     .update(
       JSON.stringify([

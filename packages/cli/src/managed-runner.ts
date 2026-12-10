@@ -4,7 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpInput, OpName, OpOutput } from "@zack/core";
-import { t } from "@zack/i18n";
+import { type Language, t } from "@zack/i18n";
 import {
   type Credentials,
   invoke,
@@ -111,13 +111,11 @@ async function workspaceInput(
   const { cwd, mapped } = await taskDirectory(config, task.num, task.project);
   const top = mapped ? await repoRoot(cwd).catch(() => undefined) : undefined;
   if (!top && task.previousRun?.branch)
-    throw new Usage("Ordne das Repository mit dem verlorenen Branch zu.");
+    throw new Usage("Map the repository that contains the lost branch.");
   if (!top) return { cwd };
   const repo = await realpath(top);
   if (!config.allowedDirectories.some((path) => within(path, repo)))
-    throw new Usage(
-      "Das Repository liegt außerhalb der erlaubten Verzeichnisse.",
-    );
+    throw new Usage("The repository is outside the allowed directories.");
   const baseCommit = await checkoutBase(repo, task.previousRun?.branch, signal);
   return { cwd, checkout: { repo, baseCommit } };
 }
@@ -137,19 +135,18 @@ async function workspace(
   run: OpOutput<"run.start">,
   task: number,
   signal: AbortSignal,
+  ownerLanguage: Language,
 ): Promise<Workspace> {
   const { checkout } = run;
   if (
     checkout?.repo !== input.checkout?.repo ||
     checkout?.baseCommit !== input.checkout?.baseCommit
   )
-    throw new Usage(
-      "Zack hat ein anderes Repository oder einen anderen Basis-Commit bestätigt.",
-    );
+    throw new Usage(t(ownerLanguage, "runner.checkoutMismatch"));
   if (!checkout) return { cwd: input.cwd };
   const { repo, baseCommit: base } = checkout;
   if ((await realpath(await repoRoot(repo))) !== repo)
-    throw new Usage("Das bestätigte Repository ist nicht mehr erreichbar.");
+    throw new Usage(t(ownerLanguage, "runner.repoUnavailable"));
   const branch = `zack/Z-${task}-${run.id.slice(0, 8)}`;
   const worktree = join(workerHome(), "runs", run.id, "workspace");
   await git(repo, signal, ["worktree", "add", "-b", branch, worktree, base]);
@@ -337,9 +334,7 @@ export async function runManaged(
       }
     };
     const watching = watch();
-    let result: RunResult = blocked(
-      "Der Harness konnte nicht gestartet werden. Prüfe die lokale Einrichtung.",
-    );
+    let result: RunResult = blocked(t(ownerLanguage, "runner.launchFailed"));
     let externalRef: string | undefined;
     let providerRunId: string | undefined;
     let started = false;
@@ -364,11 +359,9 @@ export async function runManaged(
       const executable = harness && (await resolveExecutable(harness.command));
       const t3 = name === "t3" ? config.t3 : undefined;
       if (!harness || (!t3 && !executable))
-        throw new Usage("Der konfigurierte Harness ist nicht verfügbar.");
+        throw new Usage(t(ownerLanguage, "runner.harnessUnavailable"));
       await mkdir(folder, { recursive: true, mode: 0o700 }).catch(() => {
-        throw new Usage(
-          "Der Runner kann das Sitzungsverzeichnis nicht öffnen.",
-        );
+        throw new Usage(t(ownerLanguage, "runner.sessionOpenFailed"));
       });
       const prepared = await prepare(runSignal);
       const gitCommonDir =
@@ -377,18 +370,14 @@ export async function runManaged(
               prepared.session.workspace.cwd,
               runSignal,
             ).catch(() => {
-              throw new Usage(
-                "Das gemeinsame Git-Verzeichnis ist nicht erreichbar.",
-              );
+              throw new Usage(t(ownerLanguage, "runner.commonDirUnavailable"));
             })
           : undefined;
       if (
         gitCommonDir &&
         !config.allowedDirectories.some((path) => within(path, gitCommonDir))
       )
-        throw new Usage(
-          "Das gemeinsame Git-Verzeichnis liegt außerhalb der erlaubten Verzeichnisse.",
-        );
+        throw new Usage(t(ownerLanguage, "runner.commonDirOutside"));
       if (harness.desktop) {
         await requireIdle();
         desktopLock = await claimRunner(join(homedir(), ".zack-desktop")).catch(
@@ -437,6 +426,7 @@ export async function runManaged(
           ? await runT3Turn(
               t3Client(t3),
               {
+                ownerLanguage,
                 projectId: t3.projectId,
                 task,
                 lease: turnLeaseId,
@@ -458,6 +448,7 @@ export async function runManaged(
               harness,
               executable,
               {
+                ownerLanguage,
                 run: id,
                 task,
                 folder,
@@ -490,15 +481,13 @@ export async function runManaged(
         (await git(repo, runSignal, ["rev-parse", "--verify", branch])) === base
       )
         result = {
-          ...blocked("Auf dem Arbeitsbranch fehlt ein Commit."),
+          ...blocked(t(ownerLanguage, "runner.missingCommit")),
           branch,
         };
     } catch (error) {
       if (!started && error instanceof Usage) result = blocked(error.message);
       if (started && !runSignal.aborted)
-        result = blocked(
-          "Der Harness-Lauf ist fehlgeschlagen. Prüfe die lokale Sitzung.",
-        );
+        result = blocked(t(ownerLanguage, "runner.runFailed"));
     } finally {
       clearInterval(localStop);
       desktopLock?.close();
@@ -543,8 +532,7 @@ export async function runManaged(
             turnLeaseId,
             outcome: "blocked",
             infrastructureFailure: "invalid-report",
-            evidence:
-              "Zack hat das Ergebnis abgelehnt. Prüfe die lokale Sitzung.",
+            evidence: t(ownerLanguage, "runner.rejected"),
           }).catch(() => undefined);
           return;
         }
@@ -610,7 +598,7 @@ export async function runManaged(
           providerRunId: turn.providerRunId,
           outcome: "cancelled",
           stopConfirmed: true,
-          evidence: "T3 bestätigt, dass der wartende Lauf beendet ist.",
+          evidence: t(ownerLanguage, "runner.waitingEnded"),
         });
       } catch (error) {
         if (!claimRejected(error)) throw error;
@@ -644,7 +632,7 @@ export async function runManaged(
         const saved: SessionSettings | null = await readJson(
           join(root, "runs", run.id, "session.json"),
         ).catch(() => {
-          throw new Usage("Die Sitzungsdatei ist nicht lesbar.");
+          throw new Usage(t(ownerLanguage, "runner.unreadable"));
         });
         if (
           typeof saved?.workspace?.cwd !== "string" ||
@@ -656,15 +644,13 @@ export async function runManaged(
             saved.effort,
           ].some((value) => value !== undefined && typeof value !== "string")
         )
-          throw new Usage("Die Sitzungsdatei fehlt oder ist ungültig.");
+          throw new Usage(t(ownerLanguage, "runner.invalidSession"));
         const { workspace } = saved;
         const cwd = await realpath(workspace.cwd).catch(() => {
-          throw new Usage(
-            "Das Arbeitsverzeichnis der Sitzung ist nicht erreichbar.",
-          );
+          throw new Usage(t(ownerLanguage, "runner.cwdUnavailable"));
         });
         const localRoot = await realpath(root).catch(() => {
-          throw new Usage("Das Runner-Verzeichnis ist nicht erreichbar.");
+          throw new Usage(t(ownerLanguage, "runner.runnerDirUnavailable"));
         });
         const roots = [localRoot, ...config.allowedDirectories];
         if (
@@ -674,9 +660,7 @@ export async function runManaged(
               within(path, workspace.repo ?? ""),
             ))
         )
-          throw new Usage(
-            "Das Sitzungsverzeichnis liegt außerhalb der erlaubten Verzeichnisse.",
-          );
+          throw new Usage(t(ownerLanguage, "runner.sessionOutside"));
         const checkout = run.checkout;
         if (
           workspace.repo !== checkout?.repo ||
@@ -685,9 +669,7 @@ export async function runManaged(
             (await gitCommonDirectory(cwd, runSignal)) !==
               (await gitCommonDirectory(checkout.repo, runSignal)))
         )
-          throw new Usage(
-            "Die Sitzung gehört nicht zum bestätigten Repository und Basis-Commit.",
-          );
+          throw new Usage(t(ownerLanguage, "runner.sessionMismatch"));
         if (checkout)
           await git(cwd, runSignal, [
             "merge-base",
@@ -695,9 +677,7 @@ export async function runManaged(
             checkout.baseCommit,
             "HEAD",
           ]).catch(() => {
-            throw new Usage(
-              "Die Sitzung basiert nicht mehr auf dem bestätigten Commit.",
-            );
+            throw new Usage(t(ownerLanguage, "runner.sessionBaseChanged"));
           });
         return {
           session: { ...saved, workspace: { ...workspace, cwd } },
@@ -723,7 +703,7 @@ export async function runManaged(
         if (task.previousRun?.branch)
           await api(
             "request.takeover",
-            missingCheckout(task.num, task.previousRun),
+            missingCheckout(ownerLanguage, task.num, task.previousRun),
           ).catch((error) => {
             if (!claimRejected(error)) throw error;
           });
@@ -746,7 +726,13 @@ export async function runManaged(
       if (!run) continue;
       track(run, task.num, requestStarted, async (runSignal) => {
         const session = {
-          workspace: await workspace(local, run, task.num, runSignal),
+          workspace: await workspace(
+            local,
+            run,
+            task.num,
+            runSignal,
+            ownerLanguage,
+          ),
           model: task.preference?.model,
           effort: task.preference?.effort,
         };

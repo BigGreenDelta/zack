@@ -193,6 +193,7 @@ export async function dispatch(
   const actor = await api("me", {});
   if (actor.kind !== "agent")
     throw new RemoteError("forbidden", "zack work requires an agent token.");
+  const ownerLanguage = actor.recipientLanguage ?? "en";
   const results: OpOutput<"run.finish">[] = [];
   async function dispatchInput(task: Candidate, project: string, repo: string) {
     const checkout = await (execution.checkout ?? resolveCheckout)(
@@ -214,7 +215,7 @@ export async function dispatch(
       )
         await api(
           "request.takeover",
-          missingCheckout(task.num, task.previousRun),
+          missingCheckout(ownerLanguage, task.num, task.previousRun),
         );
       return null;
     }
@@ -297,7 +298,8 @@ export async function dispatch(
               ? (waiter.result ?? null)
               : {
                   ...t3Blocked(
-                    "hat nach dem Runner-Neustart keinen lokalen Warteprozess",
+                    ownerLanguage,
+                    "runner.t3WaiterLost",
                     ref,
                     runBranch(run),
                   ),
@@ -452,6 +454,7 @@ export async function dispatch(
           job,
           folder,
           signal,
+          ownerLanguage,
           (running) => {
             waiter.running = running;
           },

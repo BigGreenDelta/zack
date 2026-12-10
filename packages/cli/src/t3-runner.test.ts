@@ -25,7 +25,13 @@ it.each(["interrupted", "running"])(
             name === "t3_thread_interrupt" ? "interrupt_requested" : status,
         };
       },
-      { projectId: "project", task: 1, prompt: "Fixture", lease: "lease-1" },
+      {
+        ownerLanguage: "en",
+        projectId: "project",
+        task: 1,
+        prompt: "Fixture",
+        lease: "lease-1",
+      },
       async (thread) => {
         calls.push(`persist:${thread}`);
       },
@@ -49,7 +55,13 @@ it("returns the exact provider turn ID when T3 suspends", async () => {
       });
       return { status: "waiting", runId: "provider-turn-1" };
     },
-    { projectId: "project", task: 1, prompt: "Fixture", lease: "lease-1" },
+    {
+      ownerLanguage: "en",
+      projectId: "project",
+      task: 1,
+      prompt: "Fixture",
+      lease: "lease-1",
+    },
     async () => {},
     AbortSignal.timeout(1000),
   );
@@ -74,6 +86,7 @@ it.each(["replacement-1", undefined])(
         return { status: "waiting", runId: waitingRunId };
       },
       {
+        ownerLanguage: "en",
         projectId: "project",
         task: 1,
         prompt: "Answer",
@@ -96,6 +109,7 @@ it("does not confirm a stop before sending an answer to a legacy session", async
       throw new Error("No provider call expected.");
     },
     {
+      ownerLanguage: "en",
       projectId: "project",
       task: 1,
       prompt: "Answer",
@@ -131,6 +145,7 @@ it.each(["matching receipt", "only stale receipts"])(
         };
       },
       {
+        ownerLanguage: "en",
         projectId: "project",
         task: 1,
         prompt: "Answer",

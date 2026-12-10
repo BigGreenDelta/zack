@@ -408,11 +408,11 @@ ESCAPED=$(
       if (ideen_obj != "") {
         ia = extract_num(ideen_obj, "active")
         ie = extract_num(ideen_obj, "runningExperiments")
-        brief = brief "\\nIdeen: " ia " active, " ie " running experiments"
+        brief = brief "\\nIdeas: " ia " active, " ie " running experiments"
       }
 
       if (index(raw, "\\"portfolio\\":") > 0) {
-        brief = brief "\\nAsse: enabled"
+        brief = brief "\\nAces: enabled"
       }
 
       combined = rules "\\n\\nLive brief (read-only):" brief

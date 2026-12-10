@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type Language, t } from "@zack/i18n";
 import { readJson, saveJson } from "./client.ts";
 
 export type ExecutorName = "t3" | "claude" | "codex";
@@ -226,6 +227,7 @@ export async function checkoutBase(
 }
 
 export function missingCheckout(
+  language: Language,
   task: number,
   previous: { id: string; branch: string | null },
 ) {
@@ -233,8 +235,7 @@ export function missingCheckout(
     task,
     previousRunId: previous.id,
     where: previous.branch ?? "Repository",
-    instruction:
-      "Sichere die offenen Änderungen auf dem verlorenen Branch und stelle ihn im Repository des neuen Runners bereit.",
+    instruction: t(language, "runner.takeover"),
     deadline: new Date(Date.now() + 86400000).toISOString(),
   };
 }
@@ -255,19 +256,30 @@ function approvedBase(job: Job) {
   return job.baseCommit;
 }
 
-export function t3Blocked(reason: string, thread?: string, branch?: string) {
-  const subject = thread
-    ? `T3-Thread ${thread}`
+export function t3Blocked(
+  language: Language,
+  reason:
+    | "runner.t3Waiting"
+    | "runner.t3MissingCommit"
+    | "runner.t3WaitTimeout"
+    | "runner.t3NoReceipt"
+    | "runner.t3WaiterLost",
+  thread?: string,
+  branch?: string,
+) {
+  const target = thread
+    ? t(language, "serverErrors.runT3Thread", { ref: thread })
     : branch
-      ? `T3-Aufgabe ${branch}`
-      : "Der T3-Lauf";
-  return blocked(`${subject} ${reason}.`);
+      ? t(language, "serverErrors.runT3Task", { name: branch })
+      : t(language, "runner.t3Run");
+  return blocked(t(language, reason, { target }));
 }
 
 export async function waitForT3(
   job: Job,
   folder: string,
   signal: AbortSignal,
+  language: Language,
   onRunning?: (running: boolean) => void,
 ): Promise<RunResult> {
   const timeout = AbortSignal.timeout(
@@ -310,7 +322,7 @@ export async function waitForT3(
         : undefined;
     if (thread) await saveJson(join(folder, "external.json"), { id: thread });
     if (response?.status === "waiting" || waiter.code === 2)
-      return t3Blocked("wartet auf eine Eingabe", thread, job.branch);
+      return t3Blocked(language, "runner.t3Waiting", thread, job.branch);
     if (
       waiter.code === 0 &&
       response?.status === "completed" &&
@@ -324,16 +336,15 @@ export async function waitForT3(
         const verified = await verifyCommit(result, job, base, deadline);
         return verified.outcome === result.outcome
           ? verified
-          : t3Blocked("hat keinen Commit auf dem Arbeitsbranch", thread);
+          : t3Blocked(language, "runner.t3MissingCommit", thread);
       }
     }
   } catch {
     // The local waiter cannot establish the outcome of a disconnected turn.
   }
   return t3Blocked(
-    timeout.aborted
-      ? "hat beim Warten das Zeitlimit erreicht"
-      : "hat kein bestätigtes Ergebnis vom ursprünglichen Warteprozess",
+    language,
+    timeout.aborted ? "runner.t3WaitTimeout" : "runner.t3NoReceipt",
     thread,
     job.branch,
   );
