@@ -28,7 +28,8 @@ const sha =
   }).trim();
 if (!/^[a-f0-9]{7,64}$/i.test(sha))
   throw new Error("Set ZACK_GIT_SHA to a commit hash.");
-const packageName = process.env.ZACK_CLI_PACKAGE_NAME ?? pkg.name;
+// An empty build argument counts as unset.
+const packageName = process.env.ZACK_CLI_PACKAGE_NAME || pkg.name;
 if (!validatePackageName(packageName).validForNewPackages)
   throw new Error("ZACK_CLI_PACKAGE_NAME must be a valid npm package name.");
 const version = `${pkg.version}+git.${sha.slice(0, 12)}`;
