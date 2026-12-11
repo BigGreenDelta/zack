@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { manifest, skillSetBundle } from "@zack/core";
+import validatePackageName from "validate-npm-package-name";
 import { installedPackage, render } from "../../scripts/publication/notices.ts";
 import pkg from "./package.json";
 
@@ -27,6 +28,10 @@ const sha =
   }).trim();
 if (!/^[a-f0-9]{7,64}$/i.test(sha))
   throw new Error("Set ZACK_GIT_SHA to a commit hash.");
+// An empty build argument counts as unset.
+const packageName = process.env.ZACK_CLI_PACKAGE_NAME || pkg.name;
+if (!validatePackageName(packageName).validForNewPackages)
+  throw new Error("ZACK_CLI_PACKAGE_NAME must be a valid npm package name.");
 const version = `${pkg.version}+git.${sha.slice(0, 12)}`;
 const bundle = `zack-${version}.mjs`;
 const tarball = `zack-${version}.tgz`;
@@ -193,7 +198,7 @@ export const embeddedVersion = ${JSON.stringify(version)};`,
   await writeFile(
     join(stage, "package.json"),
     JSON.stringify({
-      name: pkg.name,
+      name: packageName,
       version,
       engines: pkg.engines,
       bin: { zack: "./zack.mjs" },
