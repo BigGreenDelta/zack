@@ -237,7 +237,7 @@ pub fn fragen(mock: &mut Mock) {
     );
 }
 
-/// Tonight's case, made up: one agent proposed 25 and then 20 drafts in two goes, a second
+/// A full pile, made up: one agent proposed 25 and then 20 drafts in two goes, a second
 /// agent three, a third one single draft; two questions, a key request and the day's wiki
 /// digest wait. Under Notiert: the agent's own notes, a task its own agent put on the list,
 /// an ended key grant and a withdrawn question. The pile is eight cards, not 54 rows.
@@ -368,7 +368,7 @@ pub fn stapel(mock: &mut Mock) {
         resolution: resolved.then(|| "applied".into()),
         correction: None,
     };
-    // Tonight's source check: a correction shown in full, then the hints that ask nothing.
+    // The source check: a correction shown in full, then the hints that ask nothing.
     let mut correction = line("d-0", "doc_suggestion", m::desktop_mock_inbox_digest_price_fix(), "preisliste-2026", false);
     correction.action_id = "sug-korrektur".into();
     correction.correction = Some(crate::api::Correction {

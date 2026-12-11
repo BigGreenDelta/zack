@@ -77,7 +77,7 @@ describe("trigram similarity", () => {
         "Nordlicht anrufen wegen Zahlungsweise",
         "Nordlicht zur Zahlungsweise anrufen",
       ],
-      ["DATEV-Format prüfen", "DATEV-Exportformat prüfen"],
+      ["Ticket-Format prüfen", "Ticket-Exportformat prüfen"],
     ];
     for (const [a, b] of twins)
       expect(await similarity(a, b), `${a} / ${b}`).toBeGreaterThanOrEqual(

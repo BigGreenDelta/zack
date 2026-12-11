@@ -332,7 +332,7 @@ function DecisionForm({
                   id="decision-revisit-trigger"
                   value={revisitTrigger}
                   onChange={(e) => setRevisitTrigger(e.target.value)}
-                  placeholder={t("webIdeas.zBDatevApi")}
+                  placeholder={t("webIdeas.zBApiPublic")}
                 />
               </div>
               <div className="flex flex-col gap-1.5">

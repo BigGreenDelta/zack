@@ -1001,8 +1001,8 @@ it("never truncates old waiting approvals behind non-waiting rows, bundles befor
   expect(seen.size).toBeGreaterThanOrEqual(32);
 
   // A plain call lists every kind (a list without its requests made agents
-  // conclude nothing waited); only the exact call desktop builds from before
-  // 2026-12-08 make ({limit: 500}, a person's token, plain REST) stays narrow.
+  // conclude nothing waited); only the exact call older desktop
+  // builds make ({limit: 500}, a person's token, plain REST) stays narrow.
   const cliRows = await callOp(
     { ...context(owner), via: "cli" },
     "inbox.list",

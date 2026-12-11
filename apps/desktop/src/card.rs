@@ -405,7 +405,7 @@ mod tests {
     use crate::{api::Api, mock::Mock, requests::Field, state::Screen};
     use rune::Tx;
 
-    /// Tonight's case on the mock: one agent's 25 and 20 drafts, a second agent's three, a
+    /// The full pile on the mock: one agent's 25 and 20 drafts, a second agent's three, a
     /// single draft, two questions, a key request, the day's digest.
     fn stapel() -> (State, Tx) {
         let mut state = State::new();

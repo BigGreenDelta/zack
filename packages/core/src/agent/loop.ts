@@ -610,11 +610,7 @@ export async function runAgentTurn(options: {
     };
   };
 
-  if (overtaken)
-    return finish(
-      "Inzwischen ging es im Thread weiter. Frag bitte noch einmal.",
-      false,
-    );
+  if (overtaken) return finish(t(language, "slackThread.movedOn"), false);
 
   const addCards = (more: AgentCard[]) => {
     for (const card of more)
@@ -1110,7 +1106,7 @@ export async function runAgentTurn(options: {
       role: "assistant",
       content: usable.length
         ? usable
-        : [{ type: "text", text: "Das war zu lang. Frag bitte enger." }],
+        : [{ type: "text", text: t(language, "slackThread.tooLong") }],
     });
     await save();
   }

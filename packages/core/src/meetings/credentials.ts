@@ -8,8 +8,7 @@ import {
 /**
  * Sealed connection secrets (a Google service-account key today). The key is
  * derived from BETTER_AUTH_SECRET, so no extra variable is needed; rotating
- * that secret means connecting again. The `hub` branch's connection store can
- * take this module over unchanged.
+ * that secret means connecting again.
  */
 function key(env: NodeJS.ProcessEnv) {
   const secret = env.BETTER_AUTH_SECRET;

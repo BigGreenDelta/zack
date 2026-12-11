@@ -30,7 +30,7 @@ const canonical = {
   nestedMarks:
     "**fett mit *kursiv* darin** und [**fetter** Link](https://example.com)",
   links:
-    "[Seite](/wiki/onboarding), [Projekt](/projekte/kompass), [Z-12 Login reparieren](/?t=12) und https://example.com/pfad_mit_unterstrich",
+    "[Seite](/wiki/onboarding), [Projekt](/projekte/tonregal), [Z-12 Login reparieren](/?t=12) und https://example.com/pfad_mit_unterstrich",
   linkTitle: '[Link](https://example.com "Mit Titel")',
   person: "Frag @toni oder @claude-toni.",
   hardBreak: "Zeile eins\\\nZeile zwei",

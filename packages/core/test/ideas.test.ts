@@ -253,10 +253,10 @@ describe("Ideenbörse core operations", () => {
       idea: idea.num,
       assumption: highWollen.id,
       kind: "zusage",
-      text: "Büro Lindner hat Pilot-LOI unterschrieben.",
+      text: "Chor Rollenkorb hat Pilot-LOI unterschrieben.",
       verdict: "stuetzt",
       strength: "einsatz",
-      sourceLabel: "Architekturbüro Lindner",
+      sourceLabel: "Chor Rollenkorb",
     });
     const detailAfterEvidence = await callOp(ctx(), "idea.get", {
       id: idea.num,

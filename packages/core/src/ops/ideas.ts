@@ -439,11 +439,11 @@ const ideaCreate = defineOp({
       .max(textLimits.ideaTitle[0])
       .describe("Short idea title."),
     summary: shortText.describe("Optional 1–2 sentence problem pitch."),
-    briefForWhom: shortText.describe("Für wen?"),
-    briefProblem: shortText.describe("Welches Problem?"),
-    briefToday: shortText.describe("Wie lösen sie es heute?"),
-    briefSolution: shortText.describe("Unsere Lösung in einem Satz."),
-    briefWhyNow: shortText.describe("Warum wir, warum jetzt?"),
+    briefForWhom: shortText.describe("For whom?"),
+    briefProblem: shortText.describe("Which problem?"),
+    briefToday: shortText.describe("How do they solve it today?"),
+    briefSolution: shortText.describe("Our solution in one sentence."),
+    briefWhyNow: shortText.describe("Why us, why now?"),
     notesMd: z
       .string()
       .nullable()
@@ -536,11 +536,11 @@ const ideaUpdate = defineOp({
       .optional()
       .describe("Idea title."),
     summary: shortText.describe("1–2 sentence summary."),
-    briefForWhom: shortText.describe("Für wen?"),
-    briefProblem: shortText.describe("Welches Problem?"),
-    briefToday: shortText.describe("Wie lösen sie es heute?"),
-    briefSolution: shortText.describe("Unsere Lösung in einem Satz."),
-    briefWhyNow: shortText.describe("Warum wir, warum jetzt?"),
+    briefForWhom: shortText.describe("For whom?"),
+    briefProblem: shortText.describe("Which problem?"),
+    briefToday: shortText.describe("How do they solve it today?"),
+    briefSolution: shortText.describe("Our solution in one sentence."),
+    briefWhyNow: shortText.describe("Why us, why now?"),
     notesMd: z.string().nullable().optional().describe("Markdown notes."),
     owner: actorRef.nullable().optional().describe("Human owner handle."),
     project: projectRef.nullable().optional().describe("Linked project slug."),

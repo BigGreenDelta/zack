@@ -35,7 +35,7 @@ if (command === "count") {
 const sql = postgres(process.env.DATABASE_URL as string, { max: 1 });
 try {
   if (command === "clear") {
-    // Only the test person's pile, so the comparison starts from tonight's case alone.
+    // Only the test person's pile, so the comparison starts from this pile alone.
     await sql`update inbox_item set cleared_at = now(), action = 'read'
       where actor_id = ${person} and cleared_at is null`;
     // Earlier runs' tasks go to the bin: the server folds a new task into an open one with

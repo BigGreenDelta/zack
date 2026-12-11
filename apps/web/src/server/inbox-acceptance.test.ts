@@ -236,7 +236,7 @@ afterAll(async () => {
 
 it("puts exactly the four things that wait on Toni first, on every surface", async () => {
   // A plain call lists everything that waits, over every surface. Only the
-  // exact call installed desktop builds from before 2026-12-08 make, a
+  // exact call older installed desktop builds make, a
   // person's token over plain REST with {limit: 500}, keeps the narrow list
   // they can read (desktop-startup.test.ts).
   const legacy = await callOp(context(toni, "api"), "inbox.list", {

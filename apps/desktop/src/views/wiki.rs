@@ -2117,7 +2117,7 @@ pub mod scenes {
         memory(state);
         if let Some(sug) = state.wiki.page.as_mut().and_then(|p| p.mem.data.suggestions.as_mut()).and_then(|s| s.first_mut()) {
             sug.reason = Some(
-                "Stand aus neueren Einträgen zu Preis, Stripe, Funnel und Fahrerhaus-Regeln zusammengefasst; der alte Stand nannte noch den Testmodus".into(), // i18n-ignore: demo content
+                "Stand aus neueren Einträgen zu Staffelpreis, Buchungsfenster, Lichtpartitur und Tournee-Regeln zusammengefasst; der alte Stand nannte noch den Probebetrieb".into(), // i18n-ignore: demo content
             );
         }
     }

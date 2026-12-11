@@ -97,7 +97,7 @@ describe("the human click is the rule", () => {
       kind: "entity",
       project: "flockentakt",
       standMd: "Brennplan in Pilotphase.",
-      agentNotes: "tenant=km_prod_042",
+      agentNotes: "tenant=demo_prod_042",
       bodyMd: "Hintergrund zu [[project:flockentakt]].",
     });
     // A fixed page: even a sourced agent change waits for the owner
@@ -179,7 +179,7 @@ describe("the human click is the rule", () => {
               {
                 doc: slug,
                 text: "Abrechnung über DATEV.",
-                source: "notion:km",
+                source: "notion:demo",
                 confidence: 0.9,
               },
             ],
@@ -1177,7 +1177,7 @@ describe("rollout and upkeep", () => {
       slug: "lager-adresse",
       title: "Lager Adresse",
       project: projA.slug,
-      standMd: "Hafenstraße 4, Hamburg.",
+      standMd: "Musterstraße 4, Musterstadt.",
     });
     const emptyDup = await callOp(ctx(owner, atDays(52, 3)), "doc.create", {
       slug: "lager-adresse-leer",

@@ -129,12 +129,12 @@ describe("wiki tree", () => {
         doc("a", null, null),
         doc("b", "a", null),
         doc("c", "gone", null),
-        doc("d", null, "kompass"),
+        doc("d", null, "tonregal"),
       ],
-      [{ slug: "kompass", name: "Kompass" }],
+      [{ slug: "tonregal", name: "Tonregal" }],
       "de",
     );
-    expect(sections.map((s) => s.label)).toEqual(["Allgemein", "Kompass"]);
+    expect(sections.map((s) => s.label)).toEqual(["Allgemein", "Tonregal"]);
     expect(sections[0].nodes.map((n) => n.slug)).toEqual(["a", "c"]);
     expect(
       visibleRows(sections, new Set(["a"])).map((r) => r.node.slug),

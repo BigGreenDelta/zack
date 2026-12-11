@@ -23,7 +23,7 @@ vi.mock("../../../apps/web/src/server/auth.server", () => ({
   getAuth: vi.fn(),
 }));
 
-// Two people and three agents, as in the walk-through: Toni owns a laptop
+// Two people and three agents: Toni owns a laptop
 // and a server agent, Sasha owns one agent. All names are invented.
 const start = new Date("2026-12-09T10:00:00Z");
 const at = (minutes: number) => new Date(+start + minutes * 60_000);
@@ -127,7 +127,7 @@ beforeEach(() => {
   clock += 90;
 });
 
-// Item 1: talking on a task.
+// Talking on a task.
 
 it("signals a mentioned agent and the assignee on another agent's comment, once per receiver", async () => {
   await online(laptop, other);
@@ -175,7 +175,7 @@ it("signals a mentioned agent and the assignee on another agent's comment, once 
   expect(fromPerson[0].hop).toBe(0);
 });
 
-// Item 3: fan-out.
+// Fan-out.
 
 it("signals each blocked task once when its blocker is done, without naming the blocker", async () => {
   const blocker = await call(ctx(sasha), "task.create", {
@@ -347,7 +347,7 @@ it("stops a chain of agent-caused signals at eight hops with one line to the own
   ]);
 });
 
-// Item 3: keys.
+// Keys.
 
 it("tells an agent asking for a key that it was stored elsewhere and who else asked, never the value", async () => {
   await call(ctx(toni), "key.create", {
@@ -515,7 +515,7 @@ it("signals only the agent that asked for a key, by collection or by name", asyn
   );
 });
 
-// Item 2: needing something from another agent.
+// Needing something from another agent.
 
 async function requestCards(owner: Actor, requestId: string) {
   return database.db
@@ -1011,7 +1011,7 @@ it("keeps thread turns out of the hourly budget and caps agent turns per thread 
   expect(daily.message).toContain("request.ask");
 });
 
-// Item 5: the same agent on two machines.
+// The same agent on two machines.
 
 /** Connects an agent from a machine the way `zack connect` names it. */
 async function connectFrom(
@@ -1303,7 +1303,7 @@ it("returns a pinned release to its owner when its installation is revoked", asy
   ).toHaveLength(0);
 });
 
-// Rules A to I as one table: callers that are not, not yet or no longer the
+// The reading rules as one table: callers that are not, not yet or no longer the
 // receiver, against every operation that could show them a need.
 it("shows no caller a need, reply, request id or host name it may not read", async () => {
   const mark = "NEED-7f3a";
@@ -1777,7 +1777,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   });
 });
 
-// Round 4 rows of the table: a returned hand-over, the task a worker makes
+// More rows of the table: a returned hand-over, the task a worker makes
 // from a released need and its receipts, a key signal for one installation,
 // a run's internal fields, a question's owner and reviewer, and a named
 // need that expires.
@@ -3041,7 +3041,7 @@ it("writes one capped-chain line per blocked task, naming only its receivers", a
   }
 });
 
-// Item 4: finding the agent that has it.
+// Finding the agent that has it.
 
 it("lists whose agent it is, where it is reachable, what it works on, and who has a task or key", async () => {
   await online(other);

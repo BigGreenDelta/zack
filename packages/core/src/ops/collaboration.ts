@@ -272,8 +272,8 @@ const weekPerson = alias(s.actor, "week_person");
 const ideaCreator = alias(s.actor, "idea_creator");
 const ideaCommentAuthor = alias(s.actor, "idea_comment_author");
 const portfolioAuthor = alias(s.actor, "portfolio_author");
-// The only kinds a desktop build from before 2026-12-08 can deserialize; such
-// a build calls inbox.list over REST with its person's own token and without
+// The only kinds the earliest desktop builds can deserialize; such a build
+// calls inbox.list over REST with its person's own token and without
 // includeAllKinds.
 export const defaultInboxKinds = [
   "assigned",
@@ -808,7 +808,7 @@ const inboxList = defineOp({
   // Everything that waits on the person, unless a caller opts out: a plain
   // call that silently left out every request made agents conclude nothing
   // waited. One exception keeps the narrow list it can read: exactly the call
-  // installed desktop builds from before 2026-12-08 make, `{limit: 500}` with
+  // the earliest installed desktop builds make, `{limit: 500}` with
   // a person's token over plain REST. Those clients send no other field and
   // no client header to match.
   handler: (ctx, input) =>

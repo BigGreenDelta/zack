@@ -46,7 +46,7 @@ beforeAll(async () => {
     .returning();
   const client = await callOp(ctx(owner), "client.create", {
     name: "Töpferei Flockentakt",
-    address: "Hauptstraße 1\n10115 Berlin",
+    address: "Musterstraße 1\n12345 Musterstadt",
   });
   await callOp(ctx(owner), "project.create", {
     slug: "portal",

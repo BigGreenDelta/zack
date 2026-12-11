@@ -64,7 +64,7 @@ export const aiJobs = {
     label: "Wiki: check facts against sources",
     effort: "low",
     maxTokens: 3_000,
-    why: "Not measured yet. Its correction is applied without a person, so it starts on the tier that writes timeline decisions until an eval shows the fast tier quotes the deciding source as reliably.",
+    why: "Its proposed correction must quote the deciding source, so it runs on the tier that writes timeline decisions; the fast tier has not been measured on this job.",
   },
   "memory.playbook": {
     tier: "fast",
