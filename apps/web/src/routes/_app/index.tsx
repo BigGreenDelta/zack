@@ -117,7 +117,7 @@ function Heute() {
           </time>
         }
         aside={
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 max-md:w-full">
             <DayBar open={open} />
             <EnabledTodayTime />
           </div>

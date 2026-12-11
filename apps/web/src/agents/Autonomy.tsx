@@ -4,6 +4,8 @@ import { type PlainKey, useT } from "../i18n";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 
+import { usePhone } from "../ui/media";
+
 type Preset = OpInput<"agent.autonomy">["preset"];
 const autonomyLabels: Record<Preset, PlainKey> = {
   self: "webAgents.autonomyAll",
@@ -20,6 +22,7 @@ export function Autonomy() {
   const me = useMe();
   const t = useT();
   const client = useQueryClient();
+  const phone = usePhone();
   const current = me.autonomyPreset ?? "safe";
   const save = useMutation({
     mutationFn: (preset: Preset) => op("agent.autonomy", { preset }),
@@ -40,10 +43,15 @@ export function Autonomy() {
           }}
         >
           <option value="self">{t(autonomyLabels.self)}</option>
-          <option value="safe">{t(autonomyLabels.safe)}</option>
+          <option value="safe">
+            {t(phone ? "webAgents.autonomySafeShort" : autonomyLabels.safe)}
+          </option>
           <option value="approval">{t(autonomyLabels.approval)}</option>
         </select>
       </label>
+      {phone && current === "safe" && (
+        <p className="text-meta text-text-2">{t(autonomyLabels.safe)}</p>
+      )}
       {current === "approval" && (
         <p className="text-meta text-text-2">
           {t("memoryUpkeep.approvalNote")}

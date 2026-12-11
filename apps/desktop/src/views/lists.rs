@@ -196,9 +196,10 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
     list
 }
 
-fn meta_line(state: &State, task: &Task) -> El {
+fn meta_line(state: &State, task: &Task, board: bool) -> El {
     let data = state.model.data.as_ref();
     let mut meta = row().gap(6.0).center_y().min_w(0.0);
+    if board { meta = meta.flex_wrap(); }
     if task.voice_file_id.is_some() {
         meta = meta.child(icon(&icons::MIC, 13.0, text_3()).label(messages::desktop_lists_voice_note()));
     }
@@ -207,14 +208,15 @@ fn meta_line(state: &State, task: &Task) -> El {
         meta = meta.child(label(messages::desktop_lists_working_on_it(), META, hex(SCHIMMER[0])).truncate());
     }
     if let Some(project) = data.and_then(|d| d.project(task)) {
-        meta = meta
+        meta = meta.child(row().gap(6.0).center_y().min_w(0.0)
             .child(bead(project_hue(data, project), 6.0))
-            .child(label(&project.name, META, text_3()));
+            .child(label(&project.name, META, text_3()).wrap()));
     }
     meta = meta.children(super::time::task_row_meta(state, task));
     if task.side.as_deref() == Some("sales") {
         meta = meta.child(label(messages::labels_side_sales(), EYEBROW, text_2()).pl(2.0));
     }
+    if board { return meta; }
     let note = task
         .blocker
         .as_ref()
@@ -226,12 +228,8 @@ fn meta_line(state: &State, task: &Task) -> El {
                 .map(|p| (p, text_3()))
         });
     if let Some((note, color)) = note {
-        meta = meta.child(
-            label(note.lines().next().unwrap_or_default(), META, color)
-                .pl(4.0)
-                .min_w(0.0)
-                .truncate(),
-        );
+        let text = label(note.lines().next().unwrap_or_default(), META, color).pl(4.0).min_w(0.0);
+        meta = meta.child(text.truncate());
     }
     meta
 }
@@ -330,7 +328,7 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
             .min_w(0.0)
             .gap(2.0)
             .child(heading)
-            .child(meta_line(state, task)),
+            .child(meta_line(state, task, false)),
     );
     let mut right = row().gap(12.0).center_y();
     if draft {
@@ -577,12 +575,15 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                 row()
                     .gap(8.0)
                     .center_y()
-                    .child(meta_line(state, task).grow(1.0))
+                    .child(meta_line(state, task, true).w(0.0).grow(1.0))
                     .child(avatar(
                         data.and_then(|d| d.actor(task.assignee_id.as_deref(), task.assignee.as_deref())),
                         20.0,
                     )),
             );
+            if let Some(reason) = task.blocker.as_deref() {
+                card = card.child(label(reason, META, bernstein()).w_full().wrap());
+            }
             if state.lists.selection.marked(task.num, state.lists.board_selected == Some(task.num)) {
                 card = lit(card);
             }

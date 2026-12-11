@@ -46,7 +46,7 @@ export function DayBar({ open }: { open: TaskCard[] }) {
   return (
     <div className="flex items-center gap-3 text-meta text-text-2 max-md:w-full max-md:text-[14.5px]">
       <div
-        className="day-blocks fit flex-1 max-md:gap-[5px] max-md:[--block:16px] md:flex-none"
+        className="day-blocks fit flex-1 max-md:gap-0.5 max-md:[--block:16px] md:flex-none"
         aria-hidden="true"
       >
         {states.slice(0, MAX_BLOCKS).map((state, index) => (

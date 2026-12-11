@@ -1112,15 +1112,12 @@ pub fn browser_button() -> El {
     round("open-browser", messages::desktop_app_open_in_browser(), &icons::EXTERNAL, State::open_in_browser)
 }
 
-/// The activity notice ("Timer gestartet · Rückgängig") sits centred in the header
-/// band at the top, between a page's title and its actions: it covers neither the
-/// rail's profile row nor a list row a person might click.
+/// Anchor action feedback at the lower right, clear of page headings and their actions.
 fn activity_toast(state: &State) -> Option<El> {
     let (caption, undo) = state.activity.notice.as_ref()?;
     Some(
         row()
-            .pin(Some(0.0), Some(18.0), Some(0.0), None)
-            .justify_center()
+            .pin(None, None, Some(18.0), Some(18.0))
             .child(floating_overlay(
                 row().key("activity-toast").role("status").max_w(440.0)
                     .padding(10.0).gap(8.0).center_y().radius(16.0)
