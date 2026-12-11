@@ -1017,7 +1017,7 @@ describe("reliability", () => {
       .where(eq(schema.comment.taskId, tasks[0].id));
     expect(comments.map((comment) => comment.body)).toEqual([
       expect.stringContaining(
-        "Aus Slack: https://example.slack.com/archives/C12/",
+        "Aus Slack: https://slack.example.test/archives/C12/",
       ),
     ]);
     const [job] = await database.db
@@ -1058,7 +1058,7 @@ describe("reliability", () => {
   });
 });
 
-describe("round 2", () => {
+describe("Slack message delivery and stored results", () => {
   it("shows the authoriser mentions as Zack handles, never Slack names", async () => {
     script = (call) =>
       call === 0
@@ -1421,7 +1421,7 @@ const actionIds = (blocks: unknown[]) =>
     ),
   );
 
-describe("round 3", () => {
+describe("Slack turn and action recovery", () => {
   it("retries an inconclusive read instead of posting the answer twice", async () => {
     script = (call) =>
       call === 0
@@ -1599,7 +1599,8 @@ describe("round 3", () => {
     expect(update?.text).toMatch(/^✗ .+ declined · /);
     expect(outcome).not.toContain("abgelehnt");
 
-    // A stale action on an English card: worded for the card, stored as on main.
+    // A stale action keeps the card's English wording and stores the
+    // result in the current actor language.
     const moved = await callOp(asLea, "task.create", { title: "Karte EN 2" });
     await setLanguage("en");
     const stale = await card(moved.num);
@@ -1817,7 +1818,7 @@ describe("round 3", () => {
   });
 });
 
-describe("round 4", () => {
+describe("Slack retries and concurrent card updates", () => {
   it("does not post an answer again after a manual retry when the stream delivered it", async () => {
     script = (call) =>
       call === 0
@@ -2065,7 +2066,7 @@ describe("round 4", () => {
   });
 });
 
-describe("round 5", () => {
+describe("Recovering Slack card and notice delivery", () => {
   /** A request whose extraction finishes late, in its own thread. */
   async function lateResults(channel: string, title: string) {
     let release!: () => void;
@@ -3472,7 +3473,7 @@ describe("language", () => {
       errors: { title: "Ein Titel fehlt." },
     });
     // Only `settle` reads the runtime, once per request, to record the
-    // receipt as on main; the language itself costs no lookup.
+    // receipt without a language lookup.
     expect(runtimeMock.get).toHaveBeenCalledTimes(2);
   });
 
@@ -3515,7 +3516,7 @@ describe("language", () => {
       expect(hints()).toHaveLength(before);
       await drain();
       expect(hints().at(-1)).toMatch(/^How it works: /);
-      // With Slack off no queue runs: the hint comes back inline, as on main.
+      // With Slack off no queue runs: the hint comes back inline.
       await callOp(as(lea), "area.set", { area: "slack", enabled: false });
       const off = await bare("trig.bare.off");
       await callOp(as(lea), "area.set", { area: "slack", enabled: true });

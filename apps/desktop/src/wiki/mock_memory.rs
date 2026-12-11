@@ -139,24 +139,24 @@ impl Mock {
             *store.fields(&doc) = Fields {
                 kind: Some("entity"),
                 verified_at: Some(ago(12)),
-                stand: Some(messages::desktop_mock_wiki_gateway_status().into()),
+                stand: Some(messages::desktop_mock_wiki_shelf_status().into()),
                 stand_at: Some(ago(6)),
                 sources: 2,
-                notes: Some(messages::desktop_mock_wiki_gateway_notes().into()),
+                notes: Some(messages::desktop_mock_wiki_label_notes().into()),
                 ..Fields::default()
             };
-            store.entry(&doc, 9, "decision", messages::desktop_mock_wiki_tuesday_updates(), messages::desktop_mock_wiki_team_meeting(), "jonas", false);
-            store.entry(&doc, 6, "learning", messages::desktop_mock_wiki_readiness(), "Z-41", AGENT, true);
-            store.entry(&doc, 2, "note", messages::desktop_mock_wiki_maintenance_reminder(), messages::desktop_mock_wiki_mail_source(), "mara", false);
+            store.entry(&doc, 9, "decision", messages::desktop_mock_wiki_sorting_decision(), messages::desktop_mock_wiki_team_meeting(), "jonas", false);
+            store.entry(&doc, 6, "learning", messages::desktop_mock_wiki_cooling_tip(), "Z-41", AGENT, true);
+            store.entry(&doc, 2, "note", messages::desktop_mock_wiki_shelf_reminder(), messages::desktop_mock_wiki_mail_source(), "mara", false);
             let sug = store.id("sug");
             store.suggestions.push(Suggestion {
                 id: sug,
                 doc: doc.clone(),
-                stand: Some(messages::desktop_mock_wiki_certificate_renewed().into()),
+                stand: Some(messages::desktop_mock_wiki_labels_printed().into()),
                 notes: None,
                 body: None,
                 title: None,
-                reason: Some(messages::desktop_mock_wiki_certificate_call().into()),
+                reason: Some(messages::desktop_mock_wiki_label_update().into()),
                 author: AGENT.into(),
                 resolved: None,
                 import: None,
@@ -189,8 +189,8 @@ impl Mock {
             let batch = store.id("import");
             let event = store.id("import-event");
             for (doc, text, source, confidence) in [
-                (&handbook, messages::desktop_mock_wiki_maintenance_window(), "meeting:2026-12-08", 0.92),
-                (&handbook, messages::desktop_mock_wiki_report_outage(), "meeting:2026-12-08", 0.81),
+                (&handbook, messages::desktop_mock_wiki_sorting_session(), "meeting:2026-12-08", 0.92),
+                (&handbook, messages::desktop_mock_wiki_broken_tile(), "meeting:2026-12-08", 0.81),
                 (&onboarding, messages::desktop_mock_wiki_ticket_access(), "meeting:2026-12-08", 0.88),
             ] {
                 let id = store.entry(doc, 1, "note", text, source, AGENT, true);

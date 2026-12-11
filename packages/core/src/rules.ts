@@ -52,9 +52,8 @@ export const zackLine =
   "Zack is this team's shared brain. Call prime first; it returns your manual.";
 
 /**
- * Three things agents got wrong with their person (PR #113): asking again for
- * what the person just said, asking them to type "done" in chat for a filed
- * request, and clicking through the web app instead of calling Zack.
+ * The agent uses the person's current instruction, waits on filed requests,
+ * and interacts with Zack through its tools, CLI or REST API.
  */
 export const sessionRule =
   'Your person\'s instruction in this session approves that step, subject to the configured action policy. Wait on a filed request and show its url; never ask the person to type "done". Use Zack through these tools, the CLI or REST, never its web app.';

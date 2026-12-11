@@ -357,7 +357,7 @@ it("does not import a channel huddle's canvas twice when someone else shares it 
     files: [{ id: "FNOTES", filetype: "quip" }],
   });
   const after = await database.db.select().from(schema.meeting);
-  // No write to the other person's row (P3).
+  // No write to the other person's row.
   expect(after).toEqual(before);
   // Someone else's meeting: the same reply as for a new one, nothing more.
   expect(slack.replies("DJONAS").length).toBe(replies + 1);

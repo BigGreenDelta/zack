@@ -547,7 +547,7 @@ const disabledArea = { code: "area_disabled" };
 
 it.each([
   {
-    label: "N1 routine suggestions remain core",
+    label: "routine suggestions remain core",
     area: "asse",
     async prepare() {
       const { agent, routine, asset } = await boundaryRoutine("suggestions");
@@ -607,7 +607,7 @@ it.each([
     },
   },
   {
-    label: "N2 trash refuses hidden request dependencies",
+    label: "trash refuses hidden request dependencies",
     area: "runner",
     async prepare() {
       const { task, snapshot } = await boundaryRequests("trash");
@@ -660,7 +660,7 @@ it.each([
     },
   },
   {
-    label: "N4 clearing a hidden Inbox item is refused",
+    label: "clearing a hidden Inbox item is refused",
     area: "runner",
     async prepare() {
       const { card, approvalCard, snapshot } = await boundaryRequests("clear");
@@ -685,7 +685,7 @@ it.each([
     },
   },
   {
-    label: "N6 portfolio endpoints remain hidden and protected",
+    label: "portfolio endpoints remain hidden and protected",
     area: "ideas",
     async prepare() {
       const { link, asset, project, win, snapshot } = await boundaryLink();
@@ -794,7 +794,7 @@ it.each([
     },
   },
   {
-    label: "N7 round-tripped routine edits preserve their hidden asset",
+    label: "round-tripped routine edits preserve their hidden asset",
     area: "asse",
     async prepare() {
       const { routine } = await boundaryRoutine("masked-link");

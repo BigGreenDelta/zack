@@ -759,7 +759,7 @@ mod tests {
     fn deserializes_overview_and_detail_payloads() {
         let overview: AssetOverview = serde_json::from_value(json!({
             "products": [{
-                "id": "a1", "title": "Sprechzimmer-Brücke", "kind": "produkt",
+                "id": "a1", "title": "Glasurfächer", "kind": "produkt",
                 "status": "aktiv", "summary": "Kurz", "tags": ["demo"],
                 "value": 5, "effort": 3, "confidence": 5, "project": "farnquadrat",
                 "agentWritten": false,
@@ -773,7 +773,7 @@ mod tests {
             }],
             "pinnedWins": [],
             "routines": [{
-                "id": "r1", "title": "Praxisfundstück", "body": "Text", "time": "09:15",
+                "id": "r1", "title": "Werkstatttipp", "body": "Text", "time": "09:15",
                 "weekdays": [1,2,3,4,5], "everyWeeks": 1, "pausedAt": null, "assetId": "a2",
                 "weight": "easy", "agentWritten": false, "assignee": "claude-robin",
                 "assigneeKind": "agent", "project": "farnquadrat", "total": 2, "completed": 1,

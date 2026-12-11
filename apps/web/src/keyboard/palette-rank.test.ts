@@ -23,7 +23,7 @@ describe("scorePaletteItem", () => {
       },
       {
         id: "task:40",
-        label: "Praxisfunk: Video-Tutorial für Praxisteams",
+        label: "Video-Tutorial für das Pilotteam",
         category: "result",
         serverMatched: true,
       },
@@ -148,7 +148,7 @@ describe("chooseSelectedId", () => {
   });
 });
 
-describe("S12: quickAssignQuery", () => {
+describe("quickAssignQuery", () => {
   it("requires whitespace after word prefixes while keeping @ as a sigil", () => {
     expect(quickAssignQuery("Tom")).toBe("tom");
     expect(quickAssignQuery("Forrest")).toBe("forrest");

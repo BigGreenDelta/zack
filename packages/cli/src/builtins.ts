@@ -13,7 +13,7 @@ export const builtins = {
       "keys run <collection | collection/NAME | NAME…> -- <program> | keys set [COLLECTION/]NAME | keys import FILE --collection COLLECTION [--overwrite] | keys run [COLLECTION/]NAME --file PATH | keys reveal [COLLECTION/]NAME",
     summary:
       "One collection per project: run a project with its environment, or store a key privately.",
-    example: "zack keys run praxis -- bun run dev",
+    example: "zack keys run orchard -- bun run dev",
   },
   hook: {
     usage: "hook install | hook remove | hook <event> <harness>",

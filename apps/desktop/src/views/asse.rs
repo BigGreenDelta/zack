@@ -3226,7 +3226,7 @@ mod tests {
         let prod = Asset {
             id: "p-1".into(),
             kind: "produkt".into(),
-            title: "Sprechzimmer-Brücke".into(),
+            title: "Glasurfächer".into(),
             ..Default::default()
         };
         state.asse.list = Some((prod_key, Ok(vec![prod.clone()])));

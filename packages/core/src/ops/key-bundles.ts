@@ -39,7 +39,7 @@ export async function keyCatalog(ctx: Pick<RunContext, "db" | "actor">) {
  */
 export const collectionOf = (b: Pick<Bundle, "name" | "ownerId">) =>
   isPersonal(b) ? "personal" : b.name;
-/** The reference that names exactly one key: `praxis/DATABASE_URL`. */
+/** The reference that names exactly one key: `orchard/DATABASE_URL`. */
 export const keyRef = (b: Pick<Bundle, "name" | "ownerId">, name: string) =>
   `${collectionOf(b)}/${name}`;
 /** "a, b and c" (or "a, b or c") for refusals that name collections. */
@@ -47,7 +47,7 @@ export const series = (items: string[], last = "and") =>
   items.length < 2
     ? items.join("")
     : `${items.slice(0, -1).join(", ")} ${last} ${items.at(-1)}`;
-/** `praxis/DATABASE_URL` → collection and name; `DATABASE_URL` → name only. */
+/** `orchard/DATABASE_URL` → collection and name; `DATABASE_URL` → name only. */
 export function splitRef(ref: string) {
   const at = ref.indexOf("/");
   return at < 0
@@ -77,7 +77,7 @@ export function grantedIn(name: string, collections: string[]) {
 /**
  * What a reference means, decided from the collections the caller can see,
  * archived ones included, the same way for request, approval and pickup:
- * - `praxis/NAME` (or `praxis/alias`) is one key of that collection;
+ * - `orchard/NAME` (or `orchard/alias`) is one key of that collection;
  * - a bare collection name is the whole collection, and it wins over an
  *   alias of the same spelling. An archived collection keeps its name, so
  *   a reference to it is refused rather than passed to an alias;
@@ -211,7 +211,7 @@ const create = defineOp({
     requestText(bundle);
     if (reservedName(bundle))
       validation(
-        `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like praxis.`,
+        `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like orchard.`,
       );
     validateAliases(data.aliases, data.variables);
     return ctx.audit.insert("key_bundle", {

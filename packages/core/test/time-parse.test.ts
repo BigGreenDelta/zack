@@ -37,14 +37,20 @@ describe("parseTimePhrase", () => {
     ["Dienstag 1h Mails", { day: "2026-12-08", text: "Mails" }],
     ["letzten Dienstag 1h Mails", { day: "2026-12-01" }],
     ["am Fr 2h Tests", { day: "2026-12-04", seconds: 7200, text: "Tests" }],
-    ["3.12. 2h für Morgenfeld", { day: "2026-12-03", text: "Morgenfeld" }],
+    [
+      "3.12. 2h für Würfelmond-Demo",
+      { day: "2026-12-03", text: "Würfelmond-Demo" },
+    ],
     ["vorgestern 4h Z-12", { day: "2026-12-06", task: 12, text: "" }],
     ["2h #lindenau-app Login", { project: "lindenau-app", text: "Login" }],
     [
       "2h Abstimmung nicht abrechenbar",
       { billable: false, text: "Abstimmung" },
     ],
-    ["Angebot Morgenfeld", { text: "Angebot Morgenfeld", dayNamed: false }],
+    [
+      "Angebot Würfelmond-Demo",
+      { text: "Angebot Würfelmond-Demo", dayNamed: false },
+    ],
   ])("%s", (input, expected) => {
     expect(parseTimePhrase(input, today)).toMatchObject(expected);
   });
@@ -124,17 +130,17 @@ describe("time.phrase", () => {
       ])
       .returning();
     const client = await callOp(ctx(), "client.create", {
-      name: "Kanzlei Morgenfeld",
+      name: "Kanzlei Würfelmond-Demo",
     });
     await callOp(ctx(), "project.create", {
-      slug: "morgenfeld",
-      name: "Kanzlei Morgenfeld",
+      slug: "wuerfelmond-demo",
+      name: "Kanzlei Würfelmond-Demo",
       tier: "beratung",
       client: client.id,
       billable: true,
     });
     await callOp(ctx(), "project.create", {
-      slug: "morgenfeld-portal",
+      slug: "wuerfelmond-demo-portal",
       name: "Mandantenportal",
       tier: "beratung",
       client: client.id,
@@ -147,7 +153,7 @@ describe("time.phrase", () => {
     offer = (
       await callOp(ctx(), "task.create", {
         title: "Angebot Mandantenportal überarbeiten",
-        project: "morgenfeld",
+        project: "wuerfelmond-demo",
         assignee: "robin",
       })
     ).num;
@@ -177,7 +183,7 @@ describe("time.phrase", () => {
 
   it("finds the task from a word of its title and keeps the client words out of the text", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "2h gestern Angebot Morgenfeld",
+      text: "2h gestern Angebot Würfelmond-Demo",
     });
     expect(result.action).toBe("add");
     expect(result.task?.num).toBe(offer);
@@ -188,7 +194,7 @@ describe("time.phrase", () => {
       end: "2026-12-07T12:30:00.000Z",
     });
     expect(result.summary).toBe(
-      `2:00 · Gestern 11:30–13:30 · Kanzlei Morgenfeld · Z-${offer} Angebot Mandantenportal überarbeiten · Beratung · abrechenbar`,
+      `2:00 · Gestern 11:30–13:30 · Kanzlei Würfelmond-Demo · Z-${offer} Angebot Mandantenportal überarbeiten · Beratung · abrechenbar`,
     );
   });
 
@@ -212,7 +218,7 @@ describe("time.phrase", () => {
       text: "9 bis 11 Workshop Mandantenportal",
     });
     expect(result.entry).toEqual({
-      project: "morgenfeld-portal",
+      project: "wuerfelmond-demo-portal",
       description: "Workshop",
       start: "2026-12-08T08:00:00.000Z",
       end: "2026-12-08T10:00:00.000Z",
@@ -250,30 +256,30 @@ describe("time.phrase", () => {
 
   it("names client, area and billing in the preview and offers other matches as rows", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "Kundenprojekt Morgenfeld",
+      text: "Kundenprojekt Würfelmond-Demo",
     });
     expect(result.action).toBe("start");
     expect(result.summary).toContain("Beratung");
     expect(result.project).toMatchObject({
       area: "Beratung",
-      client: { name: "Kanzlei Morgenfeld" },
+      client: { name: "Kanzlei Würfelmond-Demo" },
     });
     const portal = result.choices.find(
       (choice) =>
         choice.kind === "project" &&
-        choice.project?.slug === "morgenfeld-portal",
+        choice.project?.slug === "wuerfelmond-demo-portal",
     );
     expect(portal).toMatchObject({
       kind: "project",
       label: "Mandantenportal",
-      input: { project: "morgenfeld-portal" },
+      input: { project: "wuerfelmond-demo-portal" },
     });
     expect(portal?.detail).toBe(
-      "Kanzlei Morgenfeld · Mandantenportal · Beratung · intern",
+      "Kanzlei Würfelmond-Demo · Mandantenportal · Beratung · intern",
     );
     expect(result.choices.length).toBeLessThanOrEqual(5);
     const started = await callOp(ctx(), "time.start", portal?.input ?? {});
-    expect(started.entry.project?.slug).toBe("morgenfeld-portal");
+    expect(started.entry.project?.slug).toBe("wuerfelmond-demo-portal");
     await callOp(ctx(), "time.delete", { id: started.entry.id });
   });
 
@@ -288,13 +294,15 @@ describe("time.phrase", () => {
     ].entries())
       added.push(
         await callOp(ctx(), "time.add", {
-          project: "morgenfeld",
+          project: "wuerfelmond-demo",
           description,
           start: `2026-12-04T${10 + i}:00:00+01:00`,
           end: `2026-12-04T${10 + i}:30:00+01:00`,
         }),
       );
-    const result = await callOp(ctx(), "time.phrase", { text: "Morgenfeld" });
+    const result = await callOp(ctx(), "time.phrase", {
+      text: "Würfelmond-Demo",
+    });
     expect(result.choices.length).toBe(5);
     expect(
       result.choices.filter((choice) => choice.kind === "project").length,
@@ -308,7 +316,7 @@ describe("time.phrase", () => {
 
   it("keeps the timing of the phrase in every row", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "2h gestern Morgenfeld",
+      text: "2h gestern Würfelmond-Demo",
     });
     expect(result.action).toBe("add");
     for (const choice of result.choices)

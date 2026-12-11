@@ -10,7 +10,7 @@ export type SearchableKey = {
 };
 
 export type SearchableCollection = {
-  /** Names that identify this collection (e.g. ["praxis-dev"] or ["personal", "Nur für dich"]). */
+  /** Names that identify this collection (e.g. ["orchard-dev"] or ["personal", "Nur für dich"]). */
   names: readonly string[];
   purpose: string;
   keys: readonly SearchableKey[];

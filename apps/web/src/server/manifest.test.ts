@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { webManifestResponse } from "./manifest.server";
 
-describe("S13: dynamic web manifest", () => {
+describe("dynamic web manifest", () => {
   it("serves English metadata and shortcuts for English viewers", async () => {
     const response = await webManifestResponse(
       new Request("https://zack.example/manifest.webmanifest?lang=en"),

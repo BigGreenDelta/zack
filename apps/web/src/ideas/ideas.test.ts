@@ -38,7 +38,7 @@ const sample = (overrides: Partial<IdeaListItem>): IdeaListItem => ({
 });
 
 describe("Ideen views", () => {
-  it("passes archive-inclusive ideas to Archiv while keeping active views unarchived (S15)", () => {
+  it("passes archive-inclusive ideas to Archiv while keeping active views unarchived", () => {
     const active = sample({ num: 1, archivedAt: null });
     const archived = sample({
       id: "00000000-0000-4000-8000-000000000002",

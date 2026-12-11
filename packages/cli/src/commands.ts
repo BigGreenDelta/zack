@@ -117,7 +117,7 @@ const keyExamples: Record<string, string> = {
   names: "SPEECH_KEY",
   variables: "SPEECH_KEY",
   purpose: '"Speech tests"',
-  query: "praxis",
+  query: "orchard",
   person: "jonas",
   reason: '"Run the speech tests"',
   minutes: "30",

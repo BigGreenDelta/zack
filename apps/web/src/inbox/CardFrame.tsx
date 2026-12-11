@@ -514,8 +514,6 @@ function ReplyRow({
             />
           )}
         </label>
-        {/* MICROPHONE: the shared answer component (from ux-erfassen) goes here,
-          between the field and the send button; its text lands in `value`. */}
         <button
           type="submit"
           disabled={

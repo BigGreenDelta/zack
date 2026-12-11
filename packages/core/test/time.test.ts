@@ -199,7 +199,7 @@ it("sets a cell without moving timers and reverts a split", async () => {
   });
 });
 
-it("S20 rejects a stale stop, then targets the displayed timer and its undo", async () => {
+it("rejects a stale stop, then targets the displayed timer and its undo", async () => {
   const prior = await callOp(ctx(), "time.start", {
     project: "time-test",
     at: "2026-04-20T08:00:00Z",
@@ -223,7 +223,7 @@ it("S20 rejects a stale stop, then targets the displayed timer and its undo", as
   await callOp(ctx(), "time.stop", { id: next.entry.id });
 });
 
-it("S15 freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
+it("freezes lock dates, approved weeks and invoiced entries and restores decisions", async () => {
   const values = { project: "time-test", date: "2026-04-06", duration: 60 };
   const created = await invokeOpWithEvents(ctx(member), "time.add", values);
   const entry = created.data as { id: string };
@@ -743,7 +743,7 @@ it("reports agent run wall time separately and keeps the billing currency attach
   ).rejects.toThrow("frozen rate or invoice");
 });
 
-it("S1, S4, S10, S13 keep invoice totals, select exact lines, and undo submission across an invoice", async () => {
+it("keep invoice totals, select exact lines, and undo submission across an invoice", async () => {
   const values = {
     project: "time-test",
     actor: member.handle,
@@ -810,7 +810,7 @@ it("S1, S4, S10, S13 keep invoice totals, select exact lines, and undo submissio
   });
 });
 
-it("S2 and S9 extend and clear agent-entered manual time", async () => {
+it("extend and clear agent-entered manual time", async () => {
   await callOp(ctx(), "time.settings_update", { roundingMinutes: 6 });
   const cell = { date: "2026-02-10", project: "time-test" };
   const entry = await callOp(ctx(memberAgent), "time.add", {
@@ -856,8 +856,8 @@ it("previews Clockify curation and retains Zack project billing settings", async
     clients: [{ id: "unused", name: "Internal" }],
     projects: [
       {
-        id: "goae-test",
-        name: "GOÄ",
+        id: "office-planning-test",
+        name: "Büroplanung",
         clientId: "unused",
         rate: { amount: 8000, currency: "USD" },
         billable: true,
@@ -872,7 +872,7 @@ it("previews Clockify curation and retains Zack project billing settings", async
     map: {
       clients: { unused: { skip: true as const } },
       projects: {
-        "goae-test": { tier: "beratung" as const, client: null },
+        "office-planning-test": { tier: "beratung" as const, client: null },
         "matched-test": "time-test",
       },
       people: { shared: { skip: true as const } },
@@ -890,7 +890,7 @@ it("previews Clockify curation and retains Zack project billing settings", async
       },
     ],
     projects: [
-      { target: "goae", tier: "beratung", clientId: null },
+      { target: "bueroplanung", tier: "beratung", clientId: null },
       {
         target: "time-test",
         warnings: expect.arrayContaining([
@@ -970,7 +970,7 @@ it("rejects competing Clockify client rules and applies compatible rules once", 
   ).toMatchObject({ clientId: id, externalRef: null });
 });
 
-it("S3 and S7 preserve frozen Clockify records and imported rates", async () => {
+it("preserve frozen Clockify records and imported rates", async () => {
   const date = "2026-02-16";
   const project = "import-rates";
   await callOp(ctx(), "project.create", {
@@ -1082,7 +1082,7 @@ it("S3 and S7 preserve frozen Clockify records and imported rates", async () => 
   }
 });
 
-it("S11 completes a task when its timer still needs a description", async () => {
+it("completes a task when its timer still needs a description", async () => {
   const task = await callOp(ctx(), "task.create", {
     title: "Complete with a timer",
     project: "time-test",
@@ -1102,7 +1102,7 @@ it("S11 completes a task when its timer still needs a description", async () => 
   await callOp(ctx(), "time.settings_update", { requireDescription: false });
 });
 
-it("S26 totals every entry of an invoice independently of the entry cursor", async () => {
+it("totals every entry of an invoice independently of the entry cursor", async () => {
   const values = {
     project: "time-test",
     date: "2026-04-04",
@@ -1146,7 +1146,7 @@ it("S26 totals every entry of an invoice independently of the entry cursor", asy
   );
 });
 
-it("S19 copies week totals with required descriptions", async () => {
+it("copies week totals with required descriptions", async () => {
   const task = await callOp(ctx(), "task.create", {
     title: "Copy this task's time",
     project: "time-test",

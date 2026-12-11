@@ -326,7 +326,7 @@ describe("one decision for blocker or record", () => {
 
     // A stricter person ("approval") gets waiting drafts even for confirmed
     // own-circle tasks (including self and sibling agents), bundled as a burst,
-    // with a stable code, and the agent cannot close them itself (S5).
+    // with a stable code, and the agent cannot close them itself.
     const strictBot = await agent("strict-bot", owner);
     // First prove default preset ("safe") keeps main behavior: confirmed own-circle opens, unconfirmed is a record.
     const safeConfirmed = await callOp(context(strictBot), "task.create", {

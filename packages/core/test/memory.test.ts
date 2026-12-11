@@ -87,18 +87,18 @@ afterAll(async () => {
 describe("the human click is the rule", () => {
   it("routes every agent write into a fixed page to a suggestion, draft or refusal", async () => {
     await callOp(ctx(), "project.create", {
-      slug: "morgenfeld",
-      name: "Kanzlei Morgenfeld",
+      slug: "wuerfelmond-demo",
+      name: "Kanzlei Würfelmond-Demo",
       tier: "beratung",
     });
     const published = await callOp(ctx(), "doc.create", {
-      slug: "kanzlei-morgenfeld",
-      title: "Kanzlei Morgenfeld",
+      slug: "kanzlei-wuerfelmond-demo",
+      title: "Kanzlei Würfelmond-Demo",
       kind: "entity",
-      project: "morgenfeld",
+      project: "wuerfelmond-demo",
       standMd: "Mandantenportal in Pilotphase.",
       agentNotes: "tenant=km_prod_042",
-      bodyMd: "Hintergrund zu [[project:morgenfeld]].",
+      bodyMd: "Hintergrund zu [[project:wuerfelmond-demo]].",
     });
     // A fixed page: even a sourced agent change waits for the owner
     // (sourced changes to other pages are applied, see hirn.test.ts).
@@ -209,7 +209,7 @@ describe("the human click is the rule", () => {
         ).resolves.toBeTruthy(),
       "doc.playbook": () =>
         expect(
-          callOp(a, "doc.playbook", { slug, project: "morgenfeld" }),
+          callOp(a, "doc.playbook", { slug, project: "wuerfelmond-demo" }),
         ).rejects.toMatchObject({ code: "validation" }),
       ownership: () =>
         expect(
@@ -1026,7 +1026,7 @@ describe("rollout and upkeep", () => {
     ).toHaveLength(1);
   });
 
-  it("S1/S2/S9: auto-merges only deterministic same-project same-owner duplicates without a model, carries sources & links, reverts cleanly, and localizes stored text", async () => {
+  it("auto-merges only deterministic same-project same-owner duplicates without a model, carries sources & links, reverts cleanly, and localizes stored text", async () => {
     const projA = await callOp(ctx(owner, atDays(50)), "project.create", {
       name: "Nordlicht",
       tier: "firma",
@@ -1095,7 +1095,7 @@ describe("rollout and upkeep", () => {
       };
     };
 
-    // Set workspace language to "auto" (resolves to "en") to verify S9 stored text.
+    // Set workspace language to "auto" (resolves to "en") to verify the language of stored text.
     await callOp(ctx(owner, atDays(50, 7)), "language.set", {
       language: "auto",
       workspace: true,
@@ -1123,8 +1123,8 @@ describe("rollout and upkeep", () => {
       .from(schema.docLink)
       .where(eq(schema.docLink.fromDocId, referrer.id));
     expect(repointed?.targetDocId).toBe(cleanA.id);
-    // The Notiert note reads in its recipient's language (#110), the merge
-    // decision entry in the workspace's; both English here.
+    // The Notiert note uses the recipient's language. The merge decision
+    // uses the workspace language. Both are English here.
     const inbox = await callOp(ctx(owner, atDays(51, 1)), "inbox.list", {
       includeAllKinds: true,
     });
@@ -1228,7 +1228,7 @@ describe("rollout and upkeep", () => {
       .where(eq(schema.docSuggestion.docId, uniqueA.id));
   });
 
-  it("S3: requires archive permission on secondary and voids merge suggestion when duplicate changes", async () => {
+  it("requires archive permission on secondary and voids merge suggestion when duplicate changes", async () => {
     const primary = await callOp(ctx(member, atDays(55)), "doc.create", {
       slug: "member-handbuch",
       title: "Member Handbuch",
@@ -1325,7 +1325,7 @@ describe("rollout and upkeep", () => {
       .where(eq(schema.docSuggestion.id, crossSug.id));
   });
 
-  it("S1: never merges pages whose text differs only in spaces, tabs or indentation", async () => {
+  it("never merges pages whose text differs only in spaces, tabs or indentation", async () => {
     const proj = await callOp(ctx(owner, atDays(70)), "project.create", {
       name: "Einrückung",
       tier: "firma",
@@ -1350,7 +1350,7 @@ describe("rollout and upkeep", () => {
     expect((await pageRow("deploy-notiz")).archivedAt).toBeNull();
   });
 
-  it("S4: excludes pages on either side of an open merge proposal and caps automatic merges at 3 per day even on forced runs", async () => {
+  it("excludes pages on either side of an open merge proposal and caps automatic merges at 3 per day even on forced runs", async () => {
     const proj = await callOp(ctx(owner, atDays(60)), "project.create", {
       name: "Tageslimit",
       tier: "firma",

@@ -131,7 +131,11 @@ beforeAll(async () => {
     .returning();
   await database.db.insert(s.project).values([
     { slug: "belegbote", name: "Belegbote", tier: "produkt" },
-    { slug: "morgenfeld", name: "Kanzlei Morgenfeld", tier: "beratung" },
+    {
+      slug: "wuerfelmond-demo",
+      name: "Kanzlei Würfelmond-Demo",
+      tier: "beratung",
+    },
     { slug: "firma", name: "Firma", tier: "firma" },
   ]);
 }, 30_000);
@@ -201,7 +205,7 @@ describe("five German meetings", () => {
   it("2 customer call: an external guest means asking first", async () => {
     const { meeting, extractor } = await meet(
       2,
-      "Kanzlei Morgenfeld, Statustermin",
+      "Kanzlei Würfelmond-Demo, Statustermin",
       ["robin", "jonas", { name: "Dr. Engel", external: true }],
       [
         ["Dr. Engel", "Wir brauchen die Mandantenliste bis Freitag."],
@@ -213,14 +217,14 @@ describe("five German meetings", () => {
           {
             title: "Mandantenliste an Dr. Engel schicken",
             assignee: "robin",
-            project: "morgenfeld",
+            project: "wuerfelmond-demo",
             dueOn: "2026-12-11",
             evidence: "Ich schicke Ihnen die Liste bis Freitag.",
             confidence: 0.95,
           },
         ],
         timeline: [],
-        meeting: { project: "morgenfeld", decisions: [], open: [] },
+        meeting: { project: "wuerfelmond-demo", decisions: [], open: [] },
       },
     );
     expect(meeting.state).toBe("asking");
@@ -239,7 +243,7 @@ describe("five German meetings", () => {
     );
     while (jobs.length) await jobs.shift();
     sizes.push({
-      title: "Kanzlei Morgenfeld, Statustermin",
+      title: "Kanzlei Würfelmond-Demo, Statustermin",
       text: extractor.inputs[0]?.source.text?.length ?? 0,
       input: JSON.stringify(extractor.inputs[0]).length,
     });

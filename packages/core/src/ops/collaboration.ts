@@ -809,8 +809,8 @@ const inboxList = defineOp({
   // call that silently left out every request made agents conclude nothing
   // waited. One exception keeps the narrow list it can read: exactly the call
   // installed desktop builds from before 2026-12-08 make, `{limit: 500}` with
-  // a person's token over plain REST (api.rs from 3824c056 to cac27b42 sends
-  // no other field and no client header to match).
+  // a person's token over plain REST. Those clients send no other field and
+  // no client header to match.
   handler: (ctx, input) =>
     listInbox(ctx, {
       ...input,

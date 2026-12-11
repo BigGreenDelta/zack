@@ -835,7 +835,7 @@ it("treats lint and dormant-project digest lines as Notiert and keeps 60 pre-exi
   expect(noted.filter((row) => row.kind === "doc_change")).toHaveLength(3);
 });
 
-it("S7: never truncates old waiting approvals behind non-waiting rows, bundles before limit, paginates with cursor/hasMore, and lists all kinds by default", async () => {
+it("never truncates old waiting approvals behind non-waiting rows, bundles before limit, paginates with cursor/hasMore, and lists all kinds by default", async () => {
   const { db } = database;
   const oldAt = new Date("2026-05-01T08:00:00Z").toISOString();
   const midAt = new Date("2026-05-05T08:00:00Z").toISOString();
@@ -883,7 +883,7 @@ it("S7: never truncates old waiting approvals behind non-waiting rows, bundles b
     const [task] = await db
       .insert(schema.task)
       .values({
-        title: `S7 Burst Draft ${i}`,
+        title: `Review Draft ${i}`,
         status: "draft",
         creatorId: burstAgent.id,
         assigneeId: owner.id,
@@ -1157,7 +1157,7 @@ it("counts waiting cards past the limit, and reads a full sample of records on t
   expect(waitingCount(all)).toBe(3);
 });
 
-it("S8: settling the last waiting line of a mixed digest keeps unread hints and Wake in Notiert until dismissed", async () => {
+it("settling the last waiting line of a mixed digest keeps unread hints and Wake in Notiert until dismissed", async () => {
   const { db } = database;
   const doc = await callOp(context(owner), "doc.create", {
     slug: "s8-mixed-digest-page",
@@ -1191,7 +1191,7 @@ it("S8: settling the last waiting line of a mixed digest keeps unread hints and 
         {
           id: "dormant_project:s8-proj",
           kind: "dormant_project",
-          label: "„S8 Projekt“ ruht: 14 Tage ohne Aktivität.",
+          label: "„Kartenpflege“ ruht: 14 Tage ohne Aktivität.",
           ref: "s8-proj",
           actionId: "s8-proj",
         },
@@ -1203,7 +1203,7 @@ it("S8: settling the last waiting line of a mixed digest keeps unread hints and 
           actionId: "broken:s8",
         },
       ],
-      summaryText: "• Mixed Digest Page\n• S8 Projekt ruht\n• 1 Link",
+      summaryText: "• Mixed Digest Page\n• Kartenpflege ruht\n• 1 Link",
     })
     .returning();
   const [item] = await db

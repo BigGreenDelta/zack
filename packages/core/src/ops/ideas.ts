@@ -1165,7 +1165,7 @@ const ideaPromote = defineOp({
       ? (input.reason ?? null)
       : (input.reason ?? existing.decisionReason ?? null);
 
-    // S9: Recognise a completed promotion only via promotedProjectId and an exact target match;
+    // Recognise a completed promotion only via promotedProjectId and an exact target match;
     // refuse conflicting requests with a clear message naming the promoted project.
     if (!existing.promotedProjectId && existing.promotedSlug)
       conflict(

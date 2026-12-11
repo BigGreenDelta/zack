@@ -49,37 +49,37 @@ it("says per key and collection when its time starts in a mixed request", () => 
 });
 
 it("keeps the same name in two collections apart", () => {
-  // Two projects, each with its own DATABASE_URL; only praxis is ticked.
+  // Two projects, each with its own DATABASE_URL; only orchard is ticked.
   const two = card([
-    item(["DATABASE_URL", "STRIPE_KEY"], null, "praxis"),
-    item(["DATABASE_URL"], robin, "kanzlei"),
+    item(["DATABASE_URL", "STRIPE_KEY"], null, "orchard"),
+    item(["DATABASE_URL"], robin, "workshop"),
   ]);
   const offered = [
-    "praxis/DATABASE_URL",
-    "praxis/STRIPE_KEY",
-    "kanzlei/DATABASE_URL",
+    "orchard/DATABASE_URL",
+    "orchard/STRIPE_KEY",
+    "workshop/DATABASE_URL",
   ];
-  expect(keyTiming(two, "de", ["praxis/DATABASE_URL"])).toBe(
+  expect(keyTiming(two, "de", ["orchard/DATABASE_URL"])).toBe(
     "Gilt 15 Minuten ab deiner Freigabe.",
   );
-  expect(keyTiming(two, "de", ["kanzlei/DATABASE_URL"])).toBe(
+  expect(keyTiming(two, "de", ["workshop/DATABASE_URL"])).toBe(
     "Gilt 15 Minuten, sobald auch Robin freigibt, denn es ist die Sammlung von Robin.",
   );
   expect(keyGroups(two, offered, "de")).toEqual([
     {
-      heading: "Sammlung praxis",
+      heading: "Sammlung orchard",
       choices: [
-        { value: "praxis/DATABASE_URL", label: "DATABASE_URL" },
-        { value: "praxis/STRIPE_KEY", label: "STRIPE_KEY" },
+        { value: "orchard/DATABASE_URL", label: "DATABASE_URL" },
+        { value: "orchard/STRIPE_KEY", label: "STRIPE_KEY" },
       ],
     },
     {
-      heading: "Sammlung kanzlei",
-      choices: [{ value: "kanzlei/DATABASE_URL", label: "DATABASE_URL" }],
+      heading: "Sammlung workshop",
+      choices: [{ value: "workshop/DATABASE_URL", label: "DATABASE_URL" }],
     },
   ]);
   expect(keySentence(two, "person", "jonas", "de")).toBe(
-    "Dein Agent @funke möchte DATABASE_URL und STRIPE_KEY aus „praxis“ und DATABASE_URL aus „kanzlei“ 15 Minuten lang nutzen.",
+    "Dein Agent @funke möchte DATABASE_URL und STRIPE_KEY aus „orchard“ und DATABASE_URL aus „workshop“ 15 Minuten lang nutzen.",
   );
   expect(keySentence(two, "person", "jonas", "de", true)).toBe(
     "@funke möchte 3 Schlüssel nutzen.",

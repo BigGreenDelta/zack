@@ -59,13 +59,13 @@ afterAll(async () => {
 });
 
 const values = {
-  praxis: {
-    DATABASE_URL: "demo-praxis-db",
-    STRIPE_SECRET_KEY: "demo-praxis-pay",
+  orchard: {
+    DATABASE_URL: "demo-orchard-db",
+    STRIPE_SECRET_KEY: "demo-orchard-pay",
   },
-  kanzlei: {
-    DATABASE_URL: "demo-kanzlei-db",
-    RESEND_API_KEY: "demo-kanzlei-mail",
+  workshop: {
+    DATABASE_URL: "demo-workshop-db",
+    RESEND_API_KEY: "demo-workshop-mail",
   },
 };
 /** A program that prints its environment's two names, for runKey. */
@@ -85,15 +85,15 @@ it("keeps the same name apart in two collections, by request, grant and run", as
     b = client(bot);
   // Two projects of one person, both with DATABASE_URL; aliases repeat too.
   await d("key.create", {
-    bundle: "praxis",
-    purpose: "Praxis-Projekt",
-    variables: Object.keys(values.praxis),
+    bundle: "orchard",
+    purpose: "Projekt Orchard",
+    variables: Object.keys(values.orchard),
     aliases: { db: "DATABASE_URL" },
   });
   await d("key.create", {
-    bundle: "kanzlei",
-    purpose: "Kanzlei-Projekt",
-    variables: Object.keys(values.kanzlei),
+    bundle: "workshop",
+    purpose: "Projekt Workshop",
+    variables: Object.keys(values.workshop),
     aliases: { db: "DATABASE_URL" },
   });
   // Importing a project's .env into its collection never collides.
@@ -107,7 +107,7 @@ it("keeps the same name apart in two collections, by request, grant and run", as
     });
   // Without a collection a shared name is refused with both named.
   const both =
-    "DATABASE_URL is in praxis and kanzlei. Name one: praxis/DATABASE_URL or kanzlei/DATABASE_URL.";
+    "DATABASE_URL is in orchard and workshop. Name one: orchard/DATABASE_URL or workshop/DATABASE_URL.";
   await expect(
     d("key.set", { name: "DATABASE_URL", credential: "demo-where" }),
   ).rejects.toThrow(both);
@@ -117,7 +117,7 @@ it("keeps the same name apart in two collections, by request, grant and run", as
   for (const name of ["DATABASE_URL", "db"])
     await expect(
       b("key.request", { name, reason: "Projekt starten", minutes: 5 }),
-    ).rejects.toThrow(`${name} is in praxis and kanzlei.`);
+    ).rejects.toThrow(`${name} is in orchard and workshop.`);
   // Each collection has its own value.
   for (const [bundle, entries] of Object.entries(values))
     expect(
@@ -128,152 +128,159 @@ it("keeps the same name apart in two collections, by request, grant and run", as
         })
       ).value,
     ).toBe(entries.DATABASE_URL);
-  expect((await d("key.get", { name: "kanzlei/db" })).ref).toBe(
-    "kanzlei/DATABASE_URL",
+  expect((await d("key.get", { name: "workshop/db" })).ref).toBe(
+    "workshop/DATABASE_URL",
   );
 
   // Ask for a whole collection: the card offers each key as collection/NAME.
   const asked = await b("key.request", {
-    name: "praxis",
-    reason: "Praxis lokal starten",
+    name: "orchard",
+    reason: "Orchard lokal starten",
     minutes: 10,
   });
   const [card] = await cards(asked.id);
   expect(card.approval?.review?.keys).toEqual([
-    "praxis/DATABASE_URL",
-    "praxis/STRIPE_SECRET_KEY",
+    "orchard/DATABASE_URL",
+    "orchard/STRIPE_SECRET_KEY",
   ]);
   expect(card.approval?.review?.card?.items).toMatchObject([
-    { bundle: "praxis", keys: ["DATABASE_URL", "STRIPE_SECRET_KEY"] },
+    { bundle: "orchard", keys: ["DATABASE_URL", "STRIPE_SECRET_KEY"] },
   ]);
   await d("request.answer", { id: card.id, verdict: "yes" });
   const status = await b("key.status", { id: asked.id });
   expect(status.items).toMatchObject([
     {
-      collection: "praxis",
-      selected: ["praxis/DATABASE_URL", "praxis/STRIPE_SECRET_KEY"],
-      run: ["praxis"],
+      collection: "orchard",
+      selected: ["orchard/DATABASE_URL", "orchard/STRIPE_SECRET_KEY"],
+      run: ["orchard"],
     },
   ]);
   expect(status.summary).toContain(
-    "Next: zack keys run praxis -- your-program.",
+    "Next: zack keys run orchard -- your-program.",
   );
 
   // Run the project with its environment: every value under its real name.
   expect(
     await runKey(
       b,
-      ["praxis"],
+      ["orchard"],
       [
         ...printEnv(["DATABASE_URL", "STRIPE_SECRET_KEY", "RESEND_API_KEY"]),
-        "demo-praxis-db,demo-praxis-pay,-",
+        "demo-orchard-db,demo-orchard-pay,-",
       ],
     ),
   ).toBe(0);
-  // A grant for praxis never opens kanzlei, by any name.
+  // A grant for orchard never opens workshop, by any name.
   await expect(
-    b("key.fetch", { names: ["kanzlei/DATABASE_URL"] }),
-  ).rejects.toThrow("No grant for kanzlei/DATABASE_URL");
-  await expect(b("key.fetch", { names: ["kanzlei"] })).rejects.toThrow(
+    b("key.fetch", { names: ["workshop/DATABASE_URL"] }),
+  ).rejects.toThrow("No grant for workshop/DATABASE_URL");
+  await expect(b("key.fetch", { names: ["workshop"] })).rejects.toThrow(
     "No grant",
   );
   await expect(b("key.fetch", { names: ["RESEND_API_KEY"] })).rejects.toThrow(
     "No grant",
   );
-  // The bare name is unique among what was granted, so it means praxis.
+  // The bare name is unique among what was granted, so it means orchard.
   expect((await b("key.fetch", { names: ["DATABASE_URL"] })).values).toEqual({
-    DATABASE_URL: "demo-praxis-db",
+    DATABASE_URL: "demo-orchard-db",
   });
 
-  // Now kanzlei's DATABASE_URL too: each program gets its own.
+  // Now workshop's DATABASE_URL too: each program gets its own.
   const second = await b("key.request", {
-    name: "kanzlei/DATABASE_URL",
-    reason: "Kanzlei-Migration testen",
+    name: "workshop/DATABASE_URL",
+    reason: "Workshop-Migration testen",
     minutes: 10,
   });
-  const [kanzleiCard] = await cards(second.id);
-  expect(kanzleiCard.approval?.review?.keys).toEqual(["kanzlei/DATABASE_URL"]);
+  const [workshopCard] = await cards(second.id);
+  expect(workshopCard.approval?.review?.keys).toEqual([
+    "workshop/DATABASE_URL",
+  ]);
   await d("request.answer", {
-    id: kanzleiCard.id,
+    id: workshopCard.id,
     verdict: "yes",
-    approvedKeys: ["kanzlei/DATABASE_URL"],
+    approvedKeys: ["workshop/DATABASE_URL"],
   });
   expect(
     await runKey(
       b,
-      ["kanzlei/DATABASE_URL"],
-      [...printEnv(["DATABASE_URL", "STRIPE_SECRET_KEY"]), "demo-kanzlei-db,-"],
+      ["workshop/DATABASE_URL"],
+      [
+        ...printEnv(["DATABASE_URL", "STRIPE_SECRET_KEY"]),
+        "demo-workshop-db,-",
+      ],
     ),
   ).toBe(0);
   expect(
     await runKey(
       b,
-      ["praxis"],
-      [...printEnv(["DATABASE_URL"]), "demo-praxis-db"],
+      ["orchard"],
+      [...printEnv(["DATABASE_URL"]), "demo-orchard-db"],
     ),
   ).toBe(0);
   // Now the bare name is ambiguous, and one run never mixes two projects.
   await expect(b("key.fetch", { names: ["DATABASE_URL"] })).rejects.toThrow(
-    "DATABASE_URL is granted in kanzlei and praxis. Name one: kanzlei/DATABASE_URL or praxis/DATABASE_URL.",
+    "DATABASE_URL is granted in orchard and workshop. Name one: orchard/DATABASE_URL or workshop/DATABASE_URL.",
   );
   await expect(
-    b("key.fetch", { names: ["praxis", "kanzlei/DATABASE_URL"] }),
-  ).rejects.toThrow("DATABASE_URL would come from praxis and kanzlei.");
+    b("key.fetch", { names: ["orchard", "workshop/DATABASE_URL"] }),
+  ).rejects.toThrow("DATABASE_URL would come from orchard and workshop.");
 
   // key.leases shows each grant with its collection.
   const leases = await d("key.leases", {});
   expect(leases.map((l) => [l.collection, l.keys]).sort()).toEqual([
-    ["kanzlei", ["kanzlei/DATABASE_URL"]],
-    ["praxis", ["praxis/DATABASE_URL", "praxis/STRIPE_SECRET_KEY"]],
+    ["orchard", ["orchard/DATABASE_URL", "orchard/STRIPE_SECRET_KEY"]],
+    ["workshop", ["workshop/DATABASE_URL"]],
   ]);
   // Ending a grant names what to change at the provider, with its collection.
-  const praxisLease = leases.find((l) => l.collection === "praxis");
-  if (!praxisLease) throw new Error("Missing praxis grant");
-  expect((await d("key.end", { id: praxisLease.lease.id })).rotate).toEqual([
-    "praxis/DATABASE_URL",
-    "praxis/STRIPE_SECRET_KEY",
+  const orchardLease = leases.find((l) => l.collection === "orchard");
+  if (!orchardLease) throw new Error("Missing orchard grant");
+  expect((await d("key.end", { id: orchardLease.lease.id })).rotate).toEqual([
+    "orchard/DATABASE_URL",
+    "orchard/STRIPE_SECRET_KEY",
   ]);
-  // kanzlei's grant is untouched by the end of praxis's.
+  // workshop's grant is untouched by the end of orchard's.
   expect(
-    (await b("key.fetch", { names: ["kanzlei/DATABASE_URL"] })).values,
-  ).toEqual({ DATABASE_URL: "demo-kanzlei-db" });
+    (await b("key.fetch", { names: ["workshop/DATABASE_URL"] })).values,
+  ).toEqual({ DATABASE_URL: "demo-workshop-db" });
   // One request for both: key.status gives one run per collection, since
   // a single process cannot hold two DATABASE_URL.
   const both2 = await b("key.request", {
-    names: ["praxis", "kanzlei/DATABASE_URL"],
+    names: ["orchard", "workshop/DATABASE_URL"],
     reason: "Beide Projekte prüfen",
     minutes: 10,
   });
   for (const c of await cards(both2.id))
     await d("request.answer", { id: c.id, verdict: "yes" });
   const next = (await b("key.status", { id: both2.id })).summary;
-  expect(next).toContain("zack keys run praxis -- your-program");
-  expect(next).toContain("zack keys run kanzlei/DATABASE_URL -- your-program");
+  expect(next).toContain("zack keys run orchard -- your-program");
+  expect(next).toContain("zack keys run workshop/DATABASE_URL -- your-program");
   expect(next).toContain("One run per collection: they share a name.");
-  expect(next).not.toMatch(/run (praxis kanzlei|kanzlei\/DATABASE_URL praxis)/);
+  expect(next).not.toMatch(
+    /run (orchard workshop|workshop\/DATABASE_URL orchard)/,
+  );
 });
 
 it("refuses a move onto a name the collection has, and lets a personal collection share a name", async () => {
   const d = client(dev);
   await expect(
-    d("key.move", { name: "praxis/DATABASE_URL", to: "kanzlei" }),
+    d("key.move", { name: "orchard/DATABASE_URL", to: "workshop" }),
   ).rejects.toThrow(
-    "kanzlei already has DATABASE_URL; a name is unique within its collection. Erase kanzlei/DATABASE_URL first, or move it to another collection.",
+    "workshop already has DATABASE_URL; a name is unique within its collection. Erase workshop/DATABASE_URL first, or move it to another collection.",
   );
   // A name the target lacks moves, value and all.
   await d("key.move", {
     name: "STRIPE_SECRET_KEY",
-    bundle: "praxis",
-    to: "kanzlei",
+    bundle: "orchard",
+    to: "workshop",
   });
   expect(
     (
       await d("key.reveal", {
-        name: "kanzlei/STRIPE_SECRET_KEY",
+        name: "workshop/STRIPE_SECRET_KEY",
         intent: "reveal",
       })
     ).value,
-  ).toBe("demo-praxis-pay");
+  ).toBe("demo-orchard-pay");
   // A person's own collection can hold a name a shared one also has.
   await d("key.set", {
     name: "personal/DATABASE_URL",
@@ -284,7 +291,7 @@ it("refuses a move onto a name the collection has, and lets a personal collectio
       .value,
   ).toBe("demo-own-db");
   await expect(d("key.versions", { name: "DATABASE_URL" })).rejects.toThrow(
-    "DATABASE_URL is in praxis, kanzlei and personal. Name one: praxis/DATABASE_URL, kanzlei/DATABASE_URL or personal/DATABASE_URL.",
+    "DATABASE_URL is in orchard, workshop and personal. Name one: orchard/DATABASE_URL, workshop/DATABASE_URL or personal/DATABASE_URL.",
   );
   // Another person never sees that personal name, so for them it is not ambiguous.
   const l = client(lead);
@@ -298,10 +305,10 @@ it("refuses a move onto a name the collection has, and lets a personal collectio
     credential: "demo-lead-own",
   });
   expect((await d("key.list", {})).map((b) => b.collection).sort()).toEqual([
-    "kanzlei",
     "lead-tools",
+    "orchard",
     "personal",
-    "praxis",
+    "workshop",
   ]);
 });
 
@@ -310,7 +317,7 @@ it("still approves a card from before collections, which offered bare names", as
     b = client(bot);
   now = new Date(+now + 3600000);
   const asked = await b("key.request", {
-    name: "kanzlei/RESEND_API_KEY",
+    name: "workshop/RESEND_API_KEY",
     reason: "Mailversand testen",
     minutes: 5,
   });
@@ -333,10 +340,10 @@ it("still approves a card from before collections, which offered bare names", as
     approvedKeys: ["RESEND_API_KEY"],
   });
   expect((await b("key.status", { id: asked.id })).approved).toEqual([
-    "kanzlei/RESEND_API_KEY",
+    "workshop/RESEND_API_KEY",
   ]);
   expect((await b("key.fetch", { names: ["RESEND_API_KEY"] })).values).toEqual({
-    RESEND_API_KEY: "demo-kanzlei-mail",
+    RESEND_API_KEY: "demo-workshop-mail",
   });
 });
 
@@ -351,7 +358,7 @@ it("reserves personal for each person's own collection, and nothing else", async
         variables: ["SHARED_KEY"],
       }),
     ).rejects.toThrow(
-      `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like praxis.`,
+      `${bundle} is reserved for each person's own collection. Name a shared collection after its project, like orchard.`,
     );
   // Any other word after personal- is an ordinary project name.
   await d("key.create", {
@@ -622,38 +629,38 @@ it("filters key.list by query and returns only the fields an agent decides with"
   }
   // Collection name
   expect(
-    (await d("key.list", { query: "praxis" })).map((b) => b.collection),
-  ).toEqual(["praxis"]);
+    (await d("key.list", { query: "orchard" })).map((b) => b.collection),
+  ).toEqual(["orchard"]);
   // Purpose (case-insensitive)
   expect(
-    (await d("key.list", { query: "KANZLEI-PROJEKT" })).map(
+    (await d("key.list", { query: "PROJEKT WORKSHOP" })).map(
       (b) => b.collection,
     ),
-  ).toEqual(["kanzlei"]);
+  ).toEqual(["workshop"]);
   // Key name
   expect(
     (await d("key.list", { query: "STRIPE_SECRET_KEY" })).map(
       (b) => b.collection,
     ),
-  ).toEqual(["kanzlei"]);
+  ).toEqual(["workshop"]);
   // Service alias (and key names containing "db")
   expect(
     (await d("key.list", { query: "db" })).map((b) => b.collection).sort(),
-  ).toEqual(["atelier", "kanzlei", "kueche", "praxis"]);
+  ).toEqual(["atelier", "kueche", "orchard", "workshop"]);
   // Service alias that appears neither in collection name, purpose nor variable name
   expect(
     (await d("key.list", { query: "atelier" })).map((b) => b.collection).sort(),
   ).toEqual(["atelier", "werkstatt"]);
   // Multi-term AND across collection + key/alias
   expect(
-    (await d("key.list", { query: "praxis db" })).map((b) => b.collection),
-  ).toEqual(["praxis"]);
+    (await d("key.list", { query: "orchard db" })).map((b) => b.collection),
+  ).toEqual(["orchard"]);
   // Qualified collection/KEY
   expect(
-    (await d("key.list", { query: "kanzlei/RESEND_API_KEY" })).map(
+    (await d("key.list", { query: "workshop/RESEND_API_KEY" })).map(
       (b) => b.collection,
     ),
-  ).toEqual(["kanzlei"]);
+  ).toEqual(["workshop"]);
   // Archived collections stay hidden unless archived: true
   expect(await d("key.list", { query: "garten" })).toEqual([
     expect.objectContaining({ collection: "hof" }),
