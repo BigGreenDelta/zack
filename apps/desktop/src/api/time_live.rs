@@ -412,10 +412,9 @@ fn live_time_operations() {
     assert!(out.time_export.is_some_and(|f| f.mime == "application/pdf"));
     ok("time.invoice / invoices / uninvoice / rerate / export");
 
-    let clients = live.rest(&owner_token, "client.list", json!({}));
-    let hagen = clients.as_array().unwrap().iter().find(|c| c["name"] == json!("Praxis Dr. Hagen")).cloned().unwrap();
-    let hagen_id = hagen["id"].as_str().unwrap().to_string();
-    let TimeLoaded::InvoiceDraft(draft) = load(&mut owner, TimePage::InvoiceDraft(hagen_id.clone())) else {
+    let invoice_client_id = project["client"]["id"].as_str().expect("project client id").to_owned();
+    let invoice_client_name = project["client"]["name"].as_str().expect("project client name");
+    let TimeLoaded::InvoiceDraft(draft) = load(&mut owner, TimePage::InvoiceDraft(invoice_client_id.clone())) else {
         panic!("draft")
     };
     assert!(draft.entry_ids.contains(&bill_id), "the open entry is in the draft");
@@ -423,7 +422,7 @@ fn live_time_operations() {
     assert!(draft.missing.is_empty(), "seeded client has address and rates: {:?}", draft.missing);
     let out = write(
         &mut owner,
-        TimeEdit::InvoiceToAgent { client_id: hagen_id.clone(), agent_handle: agent.clone(), revision: draft.revision.clone() },
+        TimeEdit::InvoiceToAgent { client_id: invoice_client_id.clone(), agent_handle: agent.clone(), revision: draft.revision.clone() },
     );
     let num = out.created.expect("task number");
     let task = live.rest(&owner_token, "task.get", json!({ "id": num }));
@@ -431,10 +430,10 @@ fn live_time_operations() {
     eprintln!("    task body {} chars, {} comment(s)", task["body"].as_str().unwrap_or("").chars().count(), comments.as_array().map_or(0, Vec::len));
     assert_eq!(task["assignee"]["handle"].as_str().or(task["assignee"].as_str()), Some(agent.as_str()), "{task}");
     let body = task["body"].as_str().unwrap_or_default();
-    assert!(body.contains("time.invoice_draft") && body.contains("Praxis Dr. Hagen"), "{body}");
-    assert!(task["title"].as_str().unwrap().starts_with("Rechnung für Praxis Dr. Hagen"));
+    assert!(body.contains("time.invoice_draft") && body.contains(invoice_client_name), "{body}");
+    assert!(task["title"].as_str().unwrap().starts_with(&format!("Rechnung für {invoice_client_name}")));
     eprintln!("    Rechnung an Agent: Z-{num} → {agent}");
-    let TimeLoaded::InvoiceDraft(held) = load(&mut owner, TimePage::InvoiceDraft(hagen_id.clone())) else {
+    let TimeLoaded::InvoiceDraft(held) = load(&mut owner, TimePage::InvoiceDraft(invoice_client_id.clone())) else {
         panic!("draft")
     };
     let claim = held.claim.expect("the draft shows the hand-off");
@@ -454,13 +453,13 @@ fn live_time_operations() {
     ok("time.settings_update / time.preferences_update targetMinutes on and off");
 
     let name = format!("Live Kunde {}", Utc::now().timestamp());
-    write(&mut owner, TimeEdit::CreateClient { name: name.clone(), address: Some("Teststraße 1\n10115 Berlin".into()), rounding_minutes: Some(15) });
+    write(&mut owner, TimeEdit::CreateClient { name: name.clone(), address: Some("Faltbogenplatz A\nDEMO-03 Kulissendorf".into()), rounding_minutes: Some(15) });
     let client = live.rest(&owner_token, "client.list", json!({})).as_array().unwrap().iter().find(|c| c["name"] == json!(name)).cloned().unwrap();
     let client_id = client["id"].as_str().unwrap().to_string();
-    write(&mut owner, TimeEdit::UpdateClient { client: client_id.clone(), name: name.clone(), address: Some("Teststraße 2\n10115 Berlin".into()), rounding_minutes: None });
+    write(&mut owner, TimeEdit::UpdateClient { client: client_id.clone(), name: name.clone(), address: Some("Faltbogenplatz B\nDEMO-03 Kulissendorf".into()), rounding_minutes: None });
     write(&mut owner, TimeEdit::ArchiveClient { client: client_id.clone(), archived: true });
     let archived = live.rest(&owner_token, "client.list", json!({ "archived": true })).as_array().unwrap().iter().find(|c| c["id"] == json!(client_id)).cloned().unwrap();
-    assert!(archived["address"].as_str().unwrap().contains("Teststraße 2"));
+    assert!(archived["address"].as_str().unwrap().contains("Faltbogenplatz B"));
     assert!(!archived["archivedAt"].is_null());
     ok("client.create / update / archive");
 
@@ -530,7 +529,7 @@ fn live_time_operations() {
     load(&mut member, TimePage::Status);
     load(&mut member, TimePage::Week { actor: None, week: week.clone() });
     assert!(member.load(&Page::Time(TimePage::Overview { from: range.0.clone(), to: range.1.clone() })).is_err());
-    assert!(member.load(&Page::Time(TimePage::InvoiceDraft(hagen_id))).is_err());
+    assert!(member.load(&Page::Time(TimePage::InvoiceDraft(invoice_client_id))).is_err());
     assert!(member.edit(Edit::Time(TimeEdit::UpdateSettings(json!({ "roundingMinutes": 1 })))).is_err());
     let code = live.rest_err(&member_token, "client.create", json!({ "name": "Nicht erlaubt" }));
     eprintln!("    member client.create refused: {code}");
