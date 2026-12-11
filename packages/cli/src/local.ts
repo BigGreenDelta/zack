@@ -191,15 +191,7 @@ async function replaceRelease(
   if (data.version === embeddedVersion)
     return { version: data.version, updated: false };
   const pkg = await readJson(join(dirname(path), "package.json"));
-  // Earlier server tarballs used a scoped package named zack. Only include a
-  // validated npm name in the migration command.
-  const legacy =
-    typeof pkg?.name === "string" && /^@[a-z0-9._-]+\/zack$/.test(pkg.name);
-  if (
-    basename(path) === "zack.mjs" &&
-    (pkg?.name === "@zack/cli" || legacy) &&
-    pkg.bin?.zack === "./zack.mjs"
-  ) {
+  if (basename(path) === "zack.mjs" && pkg?.bin?.zack === "./zack.mjs") {
     if (data.tarball !== `/cli/zack-${data.version}.tgz`)
       throw new Error("Invalid CLI tarball path.");
     const publicOrigin = new URL(url).origin;
@@ -210,7 +202,7 @@ async function replaceRelease(
     return {
       version: data.version,
       updated: false,
-      command: `${legacy ? `npm uninstall -g '${pkg.name}' && ` : ""}npm install -g '${publicOrigin}${data.tarball}'`,
+      command: `npm install -g '${publicOrigin}${data.tarball}'`,
     };
   }
   if (from !== origin) return refused;
