@@ -232,17 +232,18 @@ export function Stack({
       : queue.filter((card) => !away.has(card.key)).slice(0, VISIBLE);
   const head = shown[0];
   const active = view === "list" && !opened ? selectedCard : head;
+  const readOnlyLink =
+    !!active && active.key === linked && !active.items.length && !inList;
   // An agent waits on a card that arrived behind the pile: one quiet line
   // names it; nothing moves until the person asks (click or F).
-  const behind =
-    active?.key === linked && !active?.items.length
-      ? undefined
-      : waitingBehind(
-          queue.filter((card) => !away.has(card.key)),
-          session?.late ?? [],
-          skipped.current,
-          active?.key,
-        );
+  const behind = readOnlyLink
+    ? undefined
+    : waitingBehind(
+        queue.filter((card) => !away.has(card.key)),
+        session?.late ?? [],
+        skipped.current,
+        active?.key,
+      );
   const forward = () => {
     if (!behind) return;
     keep([behind, ...queueRef.current.filter((c) => c.key !== behind.key)]);
@@ -415,10 +416,12 @@ export function Stack({
   };
 
   const directionOf = (card: Card, dir: Swipe, canSkip: boolean) =>
-    card.options.find((entry) => entry.swipe === dir && !entry.disabled) ??
-    (canSkip && dir === "left" && queueRef.current.length > 1
-      ? "skip"
-      : undefined);
+    readOnlyLink
+      ? undefined
+      : (card.options.find((entry) => entry.swipe === dir && !entry.disabled) ??
+        (canSkip && dir === "left" && queueRef.current.length > 1
+          ? "skip"
+          : undefined));
 
   /** A list swipe can answer a decision, including one with a follow-up step. */
   const canSwipeRow = (card: Card) =>
@@ -455,6 +458,7 @@ export function Stack({
     decide(card, { undo: entry.undo }, () => entry.run(value));
 
   const goBack = () => {
+    if (readOnlyLink) return;
     if (view === "list" && !opened) {
       const index = queueRef.current.findIndex(
         (c) => c.key === selectedCard?.key,
@@ -470,6 +474,7 @@ export function Stack({
     keep([last, ...queueRef.current.filter((c) => c.key !== last.key)]);
   };
   const goNext = () => {
+    if (readOnlyLink) return;
     if (view === "list" && !opened) {
       const index = queueRef.current.findIndex(
         (c) => c.key === selectedCard?.key,
@@ -483,6 +488,7 @@ export function Stack({
   };
 
   const undo = () => {
+    if (readOnlyLink) return;
     const step = history.current.pop();
     if (!step) {
       // Nothing decided in this sitting: the newest visible offer wins, as
@@ -790,10 +796,15 @@ export function Stack({
         <FooterButton
           label={opened ? t("webInbox.toList") : t("webInbox.back")}
           keys={opened ? ["Esc"] : ["↑"]}
-          disabled={!opened && queue.length < 2}
+          disabled={!opened && (readOnlyLink || queue.length < 2)}
           onClick={() => (opened ? setOpened(null) : goBack())}
         />
-        <FooterButton label={t("webInbox.undo")} keys={["Z"]} onClick={undo} />
+        <FooterButton
+          label={t("webInbox.undo")}
+          keys={["Z"]}
+          disabled={readOnlyLink}
+          onClick={undo}
+        />
         <FooterButton
           label={t("webInbox.open")}
           keys={active?.detail || inList ? ["D"] : ["O"]}
@@ -807,7 +818,7 @@ export function Stack({
         <FooterButton
           label={t("webInbox.next")}
           keys={["↓"]}
-          disabled={opened ? true : queue.length < 2}
+          disabled={!!opened || readOnlyLink || queue.length < 2}
           onClick={goNext}
         />
       </nav>

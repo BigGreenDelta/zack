@@ -290,7 +290,7 @@ export function CardFrame({
             reply={reply}
             disabled={!active}
             first={index === 0}
-            inputRef={replyRefs?.(index)}
+            inputRef={active ? replyRefs?.(index) : undefined}
             onSubmit={(value) => onReply(reply, value)}
           />
         ))}
@@ -442,6 +442,10 @@ function ReplyRow({
   const secret = !!reply.secret;
   const [closed, setClosed] = useState(false);
   const focusOnOpen = useRef(false);
+  const reopen = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (closed) reopen.current?.focus();
+  }, [closed]);
   // The card went behind another or away: nothing typed stays in the field.
   useEffect(() => {
     if (secret && disabled && field.current) {
@@ -462,7 +466,10 @@ function ReplyRow({
     return (
       <button
         type="button"
-        ref={inputRef}
+        ref={(button) => {
+          reopen.current = button;
+          inputRef?.(button);
+        }}
         disabled={disabled}
         className="well h-12 w-full rounded-[15px] px-4 text-left text-text"
         onClick={() => {
@@ -477,6 +484,14 @@ function ReplyRow({
     <div>
       <form
         className="flex h-12 items-center gap-2"
+        onKeyDownCapture={(event) => {
+          if (!secret || event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (field.current) field.current.value = "";
+          setFilled(false);
+          setClosed(true);
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (disabled) return;
@@ -522,11 +537,6 @@ function ReplyRow({
               // Esc gives the keyboard back to the stack; nothing else may leak out.
               if (event.key === "Escape") {
                 event.stopPropagation();
-                if (secret) {
-                  event.currentTarget.value = "";
-                  setFilled(false);
-                  setClosed(true);
-                }
                 event.currentTarget.blur();
               } else if (
                 event.key.length > 1 ||
