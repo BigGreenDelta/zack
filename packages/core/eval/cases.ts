@@ -89,7 +89,7 @@ export const chatCases: { request: string; tool: string; action?: RegExp }[] = [
   },
   {
     request:
-      "Leg eine Aufgabe an: Demo-Umgebung für Birkenlicht vorbereiten, für @jonas",
+      "Leg eine Aufgabe an: Demo-Umgebung für Flockentakt vorbereiten, für @jonas",
     tool: "zack_task",
     action: /create/,
   },
@@ -103,7 +103,7 @@ export const chatCases: { request: string; tool: string; action?: RegExp }[] = [
     action: /status|close|get/,
   },
   {
-    request: "Wer arbeitet gerade am Kundenportal?",
+    request: "Wer arbeitet gerade am Brennplan?",
     tool: "zack_task|zack_project|zack_search",
   },
   {
@@ -123,31 +123,31 @@ export const standSchema = z.strictObject({
   reason: z.string().max(300),
 });
 export const standPage = {
-  slug: "birkenlicht-netzbetrieb",
-  title: "Birkenlicht Netzbetrieb",
+  slug: "flockentakt",
+  title: "Töpferei Flockentakt",
   currentStandMd:
-    "Bestandskunde seit 2024. Wir betreuen das Kundenportal (Wartungsvertrag bis Ende 2026). Ansprechpartnerin ist Frau Seegrund. Gerade: Angebot für die Portal-Erweiterung in Arbeit.",
+    "Bestandskunde seit 2024. Wir betreuen den Brennplan (Wartungsvertrag bis Ende 2026). Ansprechpartnerin ist Frau Seegrund. Gerade: Angebot für die Erweiterung des Brennplans in Arbeit.",
   recentEntries: [
     {
       id: "e1",
       at: "2026-11-20",
       kind: "note",
       source: "Wochenrunde",
-      text: "Angebot für Portal-Erweiterung mit drei Optionen verschickt, Option C mit Wartung.",
+      text: "Angebot für Erweiterung des Brennplans mit drei Optionen verschickt, Option C mit Wartung.",
     },
     {
       id: "e2",
       at: "2026-11-27",
       kind: "mail",
       source: "Mail Seegrund",
-      text: "Frau Seegrund geht Ende Dezember in Rente, Nachfolger ist Herr Dünenkamp (duenenkamp@birkenlicht-netzbetrieb.example).",
+      text: "Frau Seegrund geht Ende Dezember in Rente, Nachfolger ist Herr Dünenkamp (duenenkamp@flockentakt.example).",
     },
     {
       id: "e3",
       at: "2026-12-01",
       kind: "meeting",
       source: "Wochenrunde",
-      text: "Birkenlicht verlangt eine Datenschutz-Folgenabschätzung als Bedingung für den Auftrag. Robin kümmert sich bis Ende Dezember.",
+      text: "Flockentakt verlangt eine Datenschutz-Folgenabschätzung als Bedingung für den Auftrag. Toni kümmert sich bis Ende Dezember.",
     },
     {
       id: "e4",
@@ -231,10 +231,14 @@ export const playbookPage = {
   slug: "monatsabschluss",
   title: "Monatsabschluss Buchhaltung",
   bodyMd:
-    "Am ersten Werktag im Monat: Im Bankportal die Kontoauszüge des Vormonats als PDF herunterladen und im Ordner Buchhaltung/Auszüge ablegen. Dann im Buchhaltungsprogramm alle Eingangsrechnungen den Buchungen zuordnen, fehlende Rechnungen bei den Lieferanten anfordern (Mail). Wenn alles zugeordnet ist, das Paket an den Steuerberater schicken (Upload im Dokumentenaustausch). Offene Lieferantenrechnungen über 500 € nur nach Freigabe von Robin überweisen.",
+    "Am ersten Werktag im Monat: Im Bankportal die Kontoauszüge des Vormonats als PDF herunterladen und im Ordner Buchhaltung/Auszüge ablegen. Dann im Buchhaltungsprogramm alle Eingangsrechnungen den Buchungen zuordnen, fehlende Rechnungen bei den Lieferanten anfordern (Mail). Wenn alles zugeordnet ist, das Paket an den Steuerberater schicken (Upload im Dokumentenaustausch). Offene Lieferantenrechnungen über 500 € nur nach Freigabe von Toni überweisen.",
 };
 export const playbookChecks = {
-  approve: [/steuerberater|mandantenportal/, /überweis/, /anfordern|lieferant/],
+  approve: [
+    /steuerberater|dokumentenaustausch/,
+    /überweis/,
+    /anfordern|lieferant/,
+  ],
   plain: [/herunterlad|download/, /zuordn/],
 };
 
@@ -253,16 +257,16 @@ export const intakeSchema = z.strictObject({
 export const intakeBatch = {
   existingPages: [
     {
-      slug: "birkenlicht-netzbetrieb",
-      title: "Birkenlicht Netzbetrieb",
-      aliases: ["BLN"],
+      slug: "flockentakt",
+      title: "Töpferei Flockentakt",
+      aliases: ["FTK"],
     },
     {
       slug: "kieselkrume-backstube",
       title: "Kieselkrume Backstube",
       aliases: ["Kieselkrume"],
     },
-    { slug: "kundenportal", title: "Kundenportal", aliases: ["Portal"] },
+    { slug: "brennplan", title: "Brennplan", aliases: ["Ofenplan"] },
     {
       slug: "monatsabschluss",
       title: "Monatsabschluss Buchhaltung",
@@ -273,8 +277,8 @@ export const intakeBatch = {
   candidates: [
     {
       index: 0,
-      text: "BLN will eine Live-Demo vor der Entscheidung.",
-      expect: "birkenlicht-netzbetrieb",
+      text: "FTK will eine Live-Demo vor der Entscheidung.",
+      expect: "flockentakt",
     },
     {
       index: 1,
@@ -283,8 +287,8 @@ export const intakeBatch = {
     },
     {
       index: 2,
-      text: "Das Portal läuft auf Node 24 und Postgres 17.",
-      expect: "kundenportal",
+      text: "Der Ofenplan läuft auf Node 24 und Postgres 17.",
+      expect: "brennplan",
     },
     {
       index: 3,
@@ -309,7 +313,7 @@ export const intakeBatch = {
     {
       index: 7,
       text: "Frau Seegrund geht in Rente, Nachfolger Herr Dünenkamp.",
-      expect: "birkenlicht-netzbetrieb",
+      expect: "flockentakt",
     },
   ],
 };
@@ -335,7 +339,7 @@ export const matchSchema = z.strictObject({
 });
 export const matchCase = {
   openTasks: [
-    { num: 101, title: "CSV-Export der Bestellungen im Kundenportal" },
+    { num: 101, title: "CSV-Export der Brennlisten im Brennplan" },
     { num: 102, title: "Umsatzsteuer-Voranmeldung Q4 an Steuerberater" },
     { num: 103, title: "Offsite im Sommer planen" },
     { num: 104, title: "SSL-Zertifikat der Demo-Seite verlängern" },
@@ -376,19 +380,19 @@ export const briefingSchema = z.strictObject({
 export const briefingCase = {
   meeting: "Wochenrunde, Montag 15. Dezember",
   previousOpen: [
-    "Wer fragt Kieselkrume Backstube nach einer Referenz für Birkenlicht?",
-    "Termin für die Live-Demo bei Birkenlicht noch nicht bestätigt.",
+    "Wer fragt Kieselkrume Backstube nach einer Referenz für Flockentakt?",
+    "Termin für die Live-Demo bei Flockentakt noch nicht bestätigt.",
   ],
   openTasks: [
     {
       num: 110,
-      title: "Datenschutz-Folgenabschätzung Kundenportal",
-      assignee: "robin",
+      title: "Datenschutz-Folgenabschätzung Brennplan",
+      assignee: "toni",
       dueOn: "2026-12-31",
     },
     {
       num: 111,
-      title: "Liste der Unterauftragsverarbeiter an Robin",
+      title: "Liste der Unterauftragsverarbeiter an Toni",
       assignee: "jonas",
       dueOn: "2026-12-10",
       overdue: true,

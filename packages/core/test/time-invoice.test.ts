@@ -58,37 +58,37 @@ afterAll(async () => {
 
 describe("the hand-off", () => {
   it("gives an owner's agent a task without figures and holds the entries once", async () => {
-    await client("Kanzlei", "kanzlei", 10000);
+    await client("Flockentakt", "flockentakt", 10000);
     await add(
-      "kanzlei",
+      "flockentakt",
       "2026-12-01T09:00:00+01:00",
       "2026-12-01T11:00:00+01:00",
     );
     const second = await add(
-      "kanzlei",
+      "flockentakt",
       "2026-12-02T09:00:00+01:00",
       "2026-12-02T10:00:00+01:00",
     );
-    const { revision, client: kanzlei } = await callOp(
+    const { revision, client: flockentakt } = await callOp(
       ctx(),
       "time.invoice_draft",
-      { client: "Kanzlei" },
+      { client: "Flockentakt" },
     );
     await expect(
       callOp(ctx(), "time.invoice_handoff", {
-        client: "Kanzlei",
+        client: "Flockentakt",
         agent: "mia-bot",
         revision,
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
     const first = await callOp(ctx(), "time.invoice_handoff", {
-      client: "Kanzlei",
+      client: "Flockentakt",
       agent: "chef-bot",
       revision,
     });
     expect(first).toMatchObject({ reused: false, entries: 2 });
     const again = await callOp(ctx(), "time.invoice_handoff", {
-      client: "Kanzlei",
+      client: "Flockentakt",
       agent: "chef-bot",
       revision,
     });
@@ -101,23 +101,25 @@ describe("the hand-off", () => {
     // The text names the client and the period, never an id: a random id
     // could look like a figure ("300" sits in about one UUID in 200).
     expect(`${task.title}\n${task.body}`).not.toMatch(/€|\d+,\d\d|300/);
-    expect(kanzlei?.id).toBeTruthy();
-    expect(task.body).not.toContain(kanzlei?.id);
+    expect(flockentakt?.id).toBeTruthy();
+    expect(task.body).not.toContain(flockentakt?.id);
     // The draft takes the name; below it returns what the hand-off holds.
-    expect(task.body).toContain('`time.invoice_draft` mit `client` "Kanzlei"');
+    expect(task.body).toContain(
+      '`time.invoice_draft` mit `client` "Flockentakt"',
+    );
 
     // Held: no edits, no new rate, no other invoice.
     await expect(
       callOp(ctx(), "time.update", { id: second.id, description: "anders" }),
     ).rejects.toMatchObject({ code: "conflict" });
     await callOp(ctx(), "project.update", {
-      slug: "kanzlei",
+      slug: "flockentakt",
       hourlyRateCents: 12000,
     });
     await callOp(ctx(), "time.rerate", {
       from: "2026-12-01",
       to: "2026-12-08",
-      project: "kanzlei",
+      project: "flockentakt",
     });
     const single = await callOp(ctx(), "time.invoice_draft", {
       ids: [second.id],
@@ -133,7 +135,7 @@ describe("the hand-off", () => {
     });
     await callOp(ctx(), "time.settings_update", { roundingMinutes: 15 });
     const held = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei",
+      client: "Flockentakt",
     });
     expect(held.totals.amountCents).toBe(30000);
     expect(held.afterwards.input).toEqual({
@@ -152,7 +154,7 @@ describe("the hand-off", () => {
     const [invoice] = await callOp(ctx(), "time.invoices", {});
     expect(invoice).toMatchObject({ ref: "RE-1", amountCents: 30000 });
     const after = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei",
+      client: "Flockentakt",
     });
     expect(after.entryIds).toEqual([]);
     await callOp(ctx(), "time.settings_update", { roundingMinutes: 0 });

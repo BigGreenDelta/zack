@@ -2199,31 +2199,31 @@ pub mod scenes {
     use super::*;
     use crate::api::ideas::{IdeasBundle, InboxIdea};
 
-    /// Every Ideen scene signs in as Robin Albrecht (`Mock::as_robin`).
-    fn as_robin(state: &mut State) {
+    /// Every Ideen scene signs in as Toni Hartwig (`Mock::as_toni`).
+    fn as_toni(state: &mut State) {
         if let Some(mock) = &mut state.mock {
-            mock.as_robin();
+            mock.as_toni();
             if let Ok(snapshot) = crate::api::Api::snapshot(mock) {
                 state.model.replace(snapshot);
             }
         }
     }
 
-    /// Heute, signed in as Robin: where the captures that reach Ideen by key start.
+    /// Heute, signed in as Toni: where the captures that reach Ideen by key start.
     pub fn start(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         state.show(Screen::Today, &mut Tx::default());
     }
 
     pub fn wand(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
     }
 
     /// The workspace has Ideen switched off: no rail entry, no G D, no I.
     pub fn off(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Today, &mut tx);
         if let Some(area) = state.model.data.as_mut().and_then(|d| d.areas.iter_mut().find(|a| a.id == "ideas")) {
@@ -2232,49 +2232,49 @@ pub mod scenes {
     }
 
     pub fn pipeline(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.set_idea_tab(IdeaTab::Pipeline, &mut tx);
     }
 
     pub fn matrix(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.set_idea_tab(IdeaTab::Matrix, &mut tx);
     }
 
     pub fn experiments(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.set_idea_tab(IdeaTab::Experimente, &mut tx);
     }
 
     pub fn archive(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.set_idea_tab(IdeaTab::Archiv, &mut tx);
     }
 
     pub fn playbooks(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.set_idea_tab(IdeaTab::Vorlagen, &mut tx);
     }
 
     pub fn detail(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.open_idea(1, &mut tx);
     }
 
     pub fn empty(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.ideas.overview = Some(Ok(IdeasBundle {
@@ -2286,7 +2286,7 @@ pub mod scenes {
     }
 
     pub fn error(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.ideas.overview = Some(Err(crate::api::ApiError::local(
@@ -2295,7 +2295,7 @@ pub mod scenes {
     }
 
     pub fn quick(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         let mut draft = crate::ideas::QuickIdeaDraft::default();
@@ -2304,7 +2304,7 @@ pub mod scenes {
     }
 
     pub fn decision(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.open_idea(1, &mut tx);
@@ -2317,7 +2317,7 @@ pub mod scenes {
 
     /// A 48-hour prototype draft on an idea without demand proof, after "Starten".
     pub fn prototype_start(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Ideen, &mut tx);
         state.open_idea(3, &mut tx);
@@ -2341,7 +2341,7 @@ pub mod scenes {
     }
 
     pub fn inbox(state: &mut State) {
-        as_robin(state);
+        as_toni(state);
         let mut tx = Tx::default();
         state.show(Screen::Inbox, &mut tx);
         if let Some(data) = &mut state.model.data {

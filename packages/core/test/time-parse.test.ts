@@ -37,20 +37,14 @@ describe("parseTimePhrase", () => {
     ["Dienstag 1h Mails", { day: "2026-12-08", text: "Mails" }],
     ["letzten Dienstag 1h Mails", { day: "2026-12-01" }],
     ["am Fr 2h Tests", { day: "2026-12-04", seconds: 7200, text: "Tests" }],
-    [
-      "3.12. 2h für Würfelmond-Demo",
-      { day: "2026-12-03", text: "Würfelmond-Demo" },
-    ],
+    ["3.12. 2h für Flockentakt", { day: "2026-12-03", text: "Flockentakt" }],
     ["vorgestern 4h Z-12", { day: "2026-12-06", task: 12, text: "" }],
     ["2h #lindenau-app Login", { project: "lindenau-app", text: "Login" }],
     [
       "2h Abstimmung nicht abrechenbar",
       { billable: false, text: "Abstimmung" },
     ],
-    [
-      "Angebot Würfelmond-Demo",
-      { text: "Angebot Würfelmond-Demo", dayNamed: false },
-    ],
+    ["Angebot Flockentakt", { text: "Angebot Flockentakt", dayNamed: false }],
   ])("%s", (input, expected) => {
     expect(parseTimePhrase(input, today)).toMatchObject(expected);
   });
@@ -125,23 +119,21 @@ describe("time.phrase", () => {
     database = await createTestDb();
     [person] = await database.db
       .insert(schema.actor)
-      .values([
-        { kind: "human", role: "owner", handle: "robin", name: "Robin" },
-      ])
+      .values([{ kind: "human", role: "owner", handle: "toni", name: "Toni" }])
       .returning();
     const client = await callOp(ctx(), "client.create", {
-      name: "Kanzlei Würfelmond-Demo",
+      name: "Töpferei Flockentakt",
     });
     await callOp(ctx(), "project.create", {
-      slug: "wuerfelmond-demo",
-      name: "Kanzlei Würfelmond-Demo",
+      slug: "flockentakt",
+      name: "Töpferei Flockentakt",
       tier: "beratung",
       client: client.id,
       billable: true,
     });
     await callOp(ctx(), "project.create", {
-      slug: "wuerfelmond-demo-portal",
-      name: "Mandantenportal",
+      slug: "flockentakt-brennplan",
+      name: "Brennplan",
       tier: "beratung",
       client: client.id,
     });
@@ -152,9 +144,9 @@ describe("time.phrase", () => {
     });
     offer = (
       await callOp(ctx(), "task.create", {
-        title: "Angebot Mandantenportal überarbeiten",
-        project: "wuerfelmond-demo",
-        assignee: "robin",
+        title: "Angebot Brennplan überarbeiten",
+        project: "flockentakt",
+        assignee: "toni",
       })
     ).num;
     await callOp(ctx(), "time.add", {
@@ -165,7 +157,7 @@ describe("time.phrase", () => {
     });
     await callOp(ctx(), "time.add", {
       task: offer,
-      description: "Angebot Mandantenportal überarbeiten",
+      description: "Angebot Brennplan überarbeiten",
       start: "2026-12-07T09:15:00+01:00",
       end: "2026-12-07T11:30:00+01:00",
     });
@@ -183,7 +175,7 @@ describe("time.phrase", () => {
 
   it("finds the task from a word of its title and keeps the client words out of the text", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "2h gestern Angebot Würfelmond-Demo",
+      text: "2h gestern Angebot Flockentakt",
     });
     expect(result.action).toBe("add");
     expect(result.task?.num).toBe(offer);
@@ -194,7 +186,7 @@ describe("time.phrase", () => {
       end: "2026-12-07T12:30:00.000Z",
     });
     expect(result.summary).toBe(
-      `2:00 · Gestern 11:30–13:30 · Kanzlei Würfelmond-Demo · Z-${offer} Angebot Mandantenportal überarbeiten · Beratung · abrechenbar`,
+      `2:00 · Gestern 11:30–13:30 · Töpferei Flockentakt · Z-${offer} Angebot Brennplan überarbeiten · Beratung · abrechenbar`,
     );
   });
 
@@ -215,10 +207,10 @@ describe("time.phrase", () => {
 
   it("adds an interval today with the words as the description", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "9 bis 11 Workshop Mandantenportal",
+      text: "9 bis 11 Workshop Brennplan",
     });
     expect(result.entry).toEqual({
-      project: "wuerfelmond-demo-portal",
+      project: "flockentakt-brennplan",
       description: "Workshop",
       start: "2026-12-08T08:00:00.000Z",
       end: "2026-12-08T10:00:00.000Z",
@@ -256,30 +248,30 @@ describe("time.phrase", () => {
 
   it("names client, area and billing in the preview and offers other matches as rows", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "Kundenprojekt Würfelmond-Demo",
+      text: "Kundenprojekt Flockentakt",
     });
     expect(result.action).toBe("start");
     expect(result.summary).toContain("Beratung");
     expect(result.project).toMatchObject({
       area: "Beratung",
-      client: { name: "Kanzlei Würfelmond-Demo" },
+      client: { name: "Töpferei Flockentakt" },
     });
     const portal = result.choices.find(
       (choice) =>
         choice.kind === "project" &&
-        choice.project?.slug === "wuerfelmond-demo-portal",
+        choice.project?.slug === "flockentakt-brennplan",
     );
     expect(portal).toMatchObject({
       kind: "project",
-      label: "Mandantenportal",
-      input: { project: "wuerfelmond-demo-portal" },
+      label: "Brennplan",
+      input: { project: "flockentakt-brennplan" },
     });
     expect(portal?.detail).toBe(
-      "Kanzlei Würfelmond-Demo · Mandantenportal · Beratung · intern",
+      "Töpferei Flockentakt · Brennplan · Beratung · intern",
     );
     expect(result.choices.length).toBeLessThanOrEqual(5);
     const started = await callOp(ctx(), "time.start", portal?.input ?? {});
-    expect(started.entry.project?.slug).toBe("wuerfelmond-demo-portal");
+    expect(started.entry.project?.slug).toBe("flockentakt-brennplan");
     await callOp(ctx(), "time.delete", { id: started.entry.id });
   });
 
@@ -294,14 +286,14 @@ describe("time.phrase", () => {
     ].entries())
       added.push(
         await callOp(ctx(), "time.add", {
-          project: "wuerfelmond-demo",
+          project: "flockentakt",
           description,
           start: `2026-12-04T${10 + i}:00:00+01:00`,
           end: `2026-12-04T${10 + i}:30:00+01:00`,
         }),
       );
     const result = await callOp(ctx(), "time.phrase", {
-      text: "Würfelmond-Demo",
+      text: "Flockentakt",
     });
     expect(result.choices.length).toBe(5);
     expect(
@@ -316,7 +308,7 @@ describe("time.phrase", () => {
 
   it("keeps the timing of the phrase in every row", async () => {
     const result = await callOp(ctx(), "time.phrase", {
-      text: "2h gestern Würfelmond-Demo",
+      text: "2h gestern Flockentakt",
     });
     expect(result.action).toBe("add");
     for (const choice of result.choices)

@@ -90,7 +90,7 @@ it("keeps the original full ISO day in German audit findings", () => {
   const finding: Finding = {
     kind: "missing_day",
     severity: "warning",
-    people: ["robin"],
+    people: ["toni"],
     entries: [],
     tasks: [],
     date: "2025-12-08",

@@ -29,7 +29,7 @@ beforeAll(async () => {
   const [first, second] = await database.db
     .insert(schema.user)
     .values([
-      { id: "ws-owner", name: "Robin Albrecht", email: "robin@example.test" },
+      { id: "ws-owner", name: "Toni Hartwig", email: "toni@example.test" },
       { id: "ws-member", name: "Alex Berger", email: "alex@example.test" },
     ])
     .returning();
@@ -95,7 +95,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
         startedAt: "2026-12-09T09:00:00Z",
         endedAt: "2026-12-09T09:30:00Z",
         participants: [
-          { name: "Robin Albrecht", email: "robin@example.test" },
+          { name: "Toni Hartwig", email: "toni@example.test" },
           { name: "Alex Berger", email: "alex@example.test" },
         ],
         documents: [
@@ -115,9 +115,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       .select()
       .from(schema.source)
       .where(eq(schema.source.id, meetingRow.sourceId ?? ""));
-    expect(sourceRow.text).toContain(
-      "Teilnehmende: Robin Albrecht, Alex Berger",
-    );
+    expect(sourceRow.text).toContain("Teilnehmende: Toni Hartwig, Alex Berger");
     expect(sourceRow.text).toContain("## Transkript\nHallo");
     expect(sourceRow.text).toContain("## Notizen\nPunkt 1");
   });
@@ -168,7 +166,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
         startedAt: "2026-12-09T09:00:00Z",
         endedAt: "2026-12-09T09:30:00Z",
         participants: [
-          { name: "Robin Albrecht", email: "robin@example.test" },
+          { name: "Toni Hartwig", email: "toni@example.test" },
           { name: "Alex Berger", email: "alex@example.test" },
         ],
         documents: [
@@ -188,9 +186,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       .select()
       .from(schema.source)
       .where(eq(schema.source.id, meetingRow.sourceId ?? ""));
-    expect(sourceRow.text).toContain(
-      "Participants: Robin Albrecht, Alex Berger",
-    );
+    expect(sourceRow.text).toContain("Participants: Toni Hartwig, Alex Berger");
     expect(sourceRow.text).toContain("## Transcript\nHello");
     expect(sourceRow.text).toContain("## Notes\nPoint 1");
   });

@@ -34,25 +34,25 @@ impl MockHandoffs {
         let rows = vec![
             (false, json!({
                 "id": "h-postgres", "createdAt": (Utc::now() - TimeDelta::minutes(58)).to_rfc3339(), "ownerId": me,
-                "requesterId": "claude-robin", "state": "answered", "status": "completed",
-                "from": "claude-robin", "to": "claude-mara", "decision": "preset",
+                "requesterId": "claude-toni", "state": "answered", "status": "completed",
+                "from": "claude-toni", "to": "claude-mara", "decision": "preset",
                 "question": question(messages::desktop_mock_handoffs_postgres_question()),
                 "handoff": { "form": "question", "evidenceNeeded": messages::desktop_mock_handoffs_postgres_evidence(), "thread": [
                     turn("claude-mara", "receiver", 56, messages::desktop_mock_handoffs_postgres_clarify()),
-                    turn("claude-robin", "asker", 54, "Staging."),
+                    turn("claude-toni", "asker", 54, "Staging."),
                     settled,
                 ] },
                 "answer": messages::desktop_mock_handoffs_postgres_answer(),
             })),
             (false, json!({
                 "id": "h-staging", "createdAt": ago(2), "ownerId": me, "requesterId": "codex-mara",
-                "state": "pending", "status": "input_required", "from": "codex-mara", "to": "claude-robin",
+                "state": "pending", "status": "input_required", "from": "codex-mara", "to": "claude-toni",
                 "question": question(messages::desktop_mock_handoffs_staging()),
                 "handoff": { "form": "credential", "slot": "lichtpunkt/staging-db", "evidenceNeeded": messages::desktop_mock_handoffs_migration() },
             })),
             (false, json!({
-                "id": "h-messplan", "createdAt": ago(26), "ownerId": me, "requesterId": "scout-robin",
-                "state": "answered", "status": "completed", "from": "scout-robin", "to": "codex-mara",
+                "id": "h-messplan", "createdAt": ago(26), "ownerId": me, "requesterId": "scout-toni",
+                "state": "answered", "status": "completed", "from": "scout-toni", "to": "codex-mara",
                 "autonomy": "safe", "secretRef": "demo", "decision": "approved",
                 "question": question(messages::desktop_mock_handoffs_measurement_plan()),
                 "handoff": { "form": "credential", "slot": "hafenblick/tabellen", "evidenceNeeded": messages::desktop_mock_handoffs_table_created() },
@@ -61,19 +61,19 @@ impl MockHandoffs {
             })),
             (false, json!({
                 "id": "h-export", "createdAt": ago(50), "ownerId": "jonas", "requesterId": "lotse-jonas",
-                "state": "answered", "status": "canceled", "from": "lotse-jonas", "to": "claude-robin",
+                "state": "answered", "status": "canceled", "from": "lotse-jonas", "to": "claude-toni",
                 "stoppedAt": ago(49),
                 "question": question(messages::desktop_mock_handoffs_export()),
                 "handoff": { "form": "task" },
             })),
             (true, json!({
-                "id": "q-vorlage", "createdAt": ago(3), "ownerId": "mara", "requesterId": "claude-robin",
-                "state": "pending", "from": "claude-robin",
+                "id": "q-vorlage", "createdAt": ago(3), "ownerId": "mara", "requesterId": "claude-toni",
+                "state": "pending", "from": "claude-toni",
                 "question": question(messages::desktop_mock_handoffs_invoice()),
             })),
             (true, json!({
-                "id": "q-raster", "createdAt": ago(20), "ownerId": "jonas", "requesterId": "claude-robin",
-                "state": "pending", "from": "claude-robin",
+                "id": "q-raster", "createdAt": ago(20), "ownerId": "jonas", "requesterId": "claude-toni",
+                "state": "pending", "from": "claude-toni",
                 "question": question(messages::desktop_mock_handoffs_grid()),
             })),
         ];

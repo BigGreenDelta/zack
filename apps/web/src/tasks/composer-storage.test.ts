@@ -43,11 +43,11 @@ describe("splitPastedText", () => {
 
   it("splits a single long paragraph at the first sentence when pasted into an empty title", () => {
     const pasted =
-      "Export für Kundenportal beschleunigen. Die PDF-Vorschau dauert aktuell über vier Sekunden und blockiert den Tab beim Scrollen durch größere Dokumente.";
+      "Export für Brennpläne beschleunigen. Die PDF-Vorschau dauert aktuell über vier Sekunden und blockiert den Tab beim Scrollen durch größere Dokumente.";
     expect(charCount(pasted)).toBeGreaterThan(LONG_TITLE);
     const result = splitPastedText(pasted, "", 0, 0, "");
     expect(result?.split).toBe(true);
-    expect(result?.title).toBe("Export für Kundenportal beschleunigen.");
+    expect(result?.title).toBe("Export für Brennpläne beschleunigen.");
     expect(result?.body).toContain("Die PDF-Vorschau dauert aktuell");
   });
 

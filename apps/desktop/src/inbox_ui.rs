@@ -920,7 +920,7 @@ mod tests {
         let (mut state, mut tx) = state();
         let row = |asks: bool| serde_json::json!({
             "id": "r-far", "state": if asks { "pending" } else { "answered" }, "asksYou": asks,
-            "from": "claude-robin", "createdAt": "2026-12-09T08:00:00Z", "deadline": "2099-01-01T00:00:00Z",
+            "from": "claude-toni", "createdAt": "2026-12-09T08:00:00Z", "deadline": "2099-01-01T00:00:00Z",
             "question": { "question": "Weit hinten?", "options": ["Ja", "Nein"] },
         });
         state.mock.as_mut().unwrap().handoffs.rows.push((false, row(true)));
@@ -1099,15 +1099,15 @@ mod tests {
 
     #[test]
     fn drafts_the_own_agent_took_from_one_source_are_one_line_under_notiert() {
-        // Robin's own agent proposes them, so they wait for nobody (`ownAgentDraft`): one
+        // Toni's own agent proposes them, so they wait for nobody (`ownAgentDraft`): one
         // harvest line under Notiert, no card and no count.
         let (state, _) = state();
         assert!(state.model.inbox().iter().all(|c| !c.row_ids().iter().any(|id| id == "in-81" || id == "in-82")));
         let harvests = state.model.harvests();
         let (_, rows) = harvests.iter().find(|(source, _)| source == "transkript-workshop").unwrap();
         assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["in-81", "in-82"]);
-        // Its single draft for Robin without a source is a line of its own (`drafts:<agent>`).
-        assert!(harvests.iter().any(|(source, rows)| source == "drafts:claude-robin" && rows.len() == 1));
+        // Its single draft for Toni without a source is a line of its own (`drafts:<agent>`).
+        assert!(harvests.iter().any(|(source, rows)| source == "drafts:claude-toni" && rows.len() == 1));
     }
 
     /// A two-step clarification on top of the pile, as `request.clarify` makes it.

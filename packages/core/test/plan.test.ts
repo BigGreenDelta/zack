@@ -30,7 +30,7 @@ beforeAll(async () => {
   const [first, second] = await database.db
     .insert(schema.user)
     .values([
-      { id: "plan-owner", name: "Robin", email: "plan-robin@example.test" },
+      { id: "plan-owner", name: "Toni", email: "toni@example.test" },
       { id: "plan-member", name: "Mara", email: "plan-mara@example.test" },
     ])
     .returning();
@@ -175,7 +175,7 @@ describe("history.list evidence snapshots", () => {
     await callOp(context(agent), "evidence.add", {
       idea: idea.num,
       kind: "gespraech",
-      text: "Praxis meldete 3 Ausfälle im November.",
+      text: "Bühne meldete 3 Ausfälle im November.",
       verdict: "stuetzt",
       strength: "meinung",
     });
@@ -187,7 +187,7 @@ describe("history.list evidence snapshots", () => {
 
     const events = await callOp(context(), "history.list", { limit: 20 });
     const ev = events.find((event) => event.op === "evidence.add");
-    expect(ev?.after?.text).toBe("Praxis meldete 3 Ausfälle im November.");
+    expect(ev?.after?.text).toBe("Bühne meldete 3 Ausfälle im November.");
     const src = events.find(
       (event) => event.op === "source.ingest" && event.entityId === source.id,
     );

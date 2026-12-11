@@ -5,13 +5,13 @@ describe("list filters", () => {
   it("maps who made it, blocked and the order to task.list", () => {
     expect(
       toTaskFilter({
-        wer: "robin",
+        wer: "toni",
         urheber: "agent",
         blockiert: true,
         ordnung: "faellig",
       }),
     ).toMatchObject({
-      assignee: "robin",
+      assignee: "toni",
       creatorKind: "agent",
       blocked: true,
       sort: "due",
@@ -27,8 +27,8 @@ describe("list filters", () => {
         urheber: "roboter",
         ordnung: "zufall",
         blockiert: "1",
-        wer: "robin",
+        wer: "toni",
       }),
-    ).toEqual({ blockiert: true, wer: "robin" });
+    ).toEqual({ blockiert: true, wer: "toni" });
   });
 });

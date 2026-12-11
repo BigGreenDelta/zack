@@ -56,7 +56,7 @@ graph TD
 <button onclick="alert(1)">*nicht* fett</button>
 \`\`\`
 
-> Fragen an Robin.`;
+> Fragen an Toni.`;
 
 describe("wiki markdown", () => {
   it("is stable after one normalisation", () => {

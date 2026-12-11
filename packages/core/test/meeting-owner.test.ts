@@ -27,7 +27,7 @@ import { listInbox } from "../src/ops/collaboration.ts";
 
 delete process.env.ANTHROPIC_API_KEY;
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let jonas: Actor;
 let mara: Actor;
 const now = new Date("2026-12-08T12:00:00Z");
@@ -58,7 +58,7 @@ const as = (actor: Actor, extra?: Partial<OpContext>): OpContext => ({
   ...extra,
 });
 const people = {
-  robin: { name: "Robin", email: "robin@example.test" },
+  toni: { name: "Toni", email: "toni@example.test" },
   jonas: { name: "Jonas", email: "jonas@example.test" },
   mara: { name: "Mara", email: "mara@example.test" },
   gast: { name: "Gast", email: "gast@kunde.example", external: true },
@@ -124,20 +124,20 @@ beforeAll(async () => {
       target: s.workspaceArea.area,
       set: { enabled: true },
     });
-  // Created one after the other: Robin joined Zack first.
-  for (const handle of ["robin", "jonas", "mara"] as const) {
+  // Created one after the other: Toni joined Zack first.
+  for (const handle of ["toni", "jonas", "mara"] as const) {
     const [actor] = await database.db
       .insert(s.actor)
       .values({
         kind: "human",
-        role: handle === "robin" ? "owner" : "member",
+        role: handle === "toni" ? "owner" : "member",
         name: people[handle].name,
         handle,
         inviteEmail: people[handle].email,
-        createdAt: `2026-01-0${handle === "robin" ? 1 : handle === "jonas" ? 2 : 3}T00:00:00Z`,
+        createdAt: `2026-01-0${handle === "toni" ? 1 : handle === "jonas" ? 2 : 3}T00:00:00Z`,
       })
       .returning();
-    if (handle === "robin") robin = actor;
+    if (handle === "toni") toni = actor;
     else if (handle === "jonas") jonas = actor;
     else mara = actor;
   }
@@ -150,14 +150,14 @@ afterAll(async () => database?.close());
 describe("one meeting, one owner", () => {
   it("belongs to its organizer, who alone sees it and gets the one card", async () => {
     const meeting = await meet(
-      ["robin", "jonas", "mara"],
+      ["toni", "jonas", "mara"],
       "Jonas: Ich plane die Messe.",
       offer("Messe planen", "Ich plane die Messe.", "jonas"),
       { organizer: { email: "jonas@example.test" }, title: "Messeplanung" },
     );
     expect(meeting.ownerId).toBe(jonas.id);
     expect((await ids(jonas, meeting.id)).length).toBe(1);
-    for (const other of [robin, mara]) {
+    for (const other of [toni, mara]) {
       await expect(
         callOp(as(other), "meeting.get", { id: meeting.id }),
       ).rejects.toThrow(/not found/);
@@ -211,10 +211,10 @@ describe("one meeting, one owner", () => {
   });
 
   it("stays one meeting with its first owner when another person's sync sees it", async () => {
-    const first = arrival(["robin", "jonas"], "Robin: Einmal.");
+    const first = arrival(["toni", "jonas"], "Toni: Einmal.");
     const meeting = await receiveMeeting(env(new FakeExtractor(none)), {
       ...first,
-      organizer: { email: "robin@example.test" },
+      organizer: { email: "toni@example.test" },
     });
     await drain();
     await receiveMeeting(env(new FakeExtractor(none)), {
@@ -226,24 +226,24 @@ describe("one meeting, one owner", () => {
       .select()
       .from(s.meeting)
       .where(eq(s.meeting.externalId, first.externalId));
-    expect(rows.map((one) => one.ownerId)).toEqual([robin.id]);
-    expect(meeting?.ownerId).toBe(robin.id);
+    expect(rows.map((one) => one.ownerId)).toEqual([toni.id]);
+    expect(meeting?.ownerId).toBe(toni.id);
   });
 
   it("never matches a pasted transcript with a platform meeting, either way", async () => {
     const text =
-      "Robin: Identischer Text, der aus Slack und aus einer Einfügung kommt.";
-    const platform = await meet(["robin", "jonas"], text, none, {
+      "Toni: Identischer Text, der aus Slack und aus einer Einfügung kommt.";
+    const platform = await meet(["toni", "jonas"], text, none, {
       organizer: { email: "jonas@example.test" },
     });
     const pasted = await callOp(
-      as(robin, { extractor: new FakeExtractor(none) }),
+      as(toni, { extractor: new FakeExtractor(none) }),
       "meeting.add",
       { title: "Eingefügt", text },
     );
     await drain();
     expect(pasted.id).not.toBe(platform.id);
-    const later = await meet(["robin", "mara"], text, none, {
+    const later = await meet(["toni", "mara"], text, none, {
       organizer: { email: "mara@example.test" },
     });
     expect(later.id).not.toBe(pasted.id);
@@ -254,8 +254,8 @@ describe("one meeting, one owner", () => {
 describe("accepting is the only way out", () => {
   it("accepts exactly the proposals shown, with the owner's wording, as a shared event", async () => {
     const meeting = await meet(
-      ["robin", "jonas"],
-      "Robin: Jonas schreibt das Angebot.\nJonas: Und den Vertrag.",
+      ["toni", "jonas"],
+      "Toni: Jonas schreibt das Angebot.\nJonas: Und den Vertrag.",
       {
         tasks: [
           {
@@ -274,16 +274,16 @@ describe("accepting is the only way out", () => {
         ],
         timeline: [],
       },
-      { organizer: { email: "robin@example.test" }, title: "Angebotsrunde" },
+      { organizer: { email: "toni@example.test" }, title: "Angebotsrunde" },
     );
-    const [first, second] = await ids(robin, meeting.id);
+    const [first, second] = await ids(toni, meeting.id);
     events.length = 0;
-    await callOp(as(robin), "meeting.accept", {
+    await callOp(as(toni), "meeting.accept", {
       id: meeting.id,
       proposals: [first],
       wording: [{ id: first, title: "Angebot senden", body: "Siehe Mail." }],
     });
-    const card = await callOp(as(robin), "meeting.get", { id: meeting.id });
+    const card = await callOp(as(toni), "meeting.get", { id: meeting.id });
     expect(card.proposals.find((one) => one.id === second)?.state).toBe("open");
     const task = await callOp(as(jonas), "task.get", { id: card.tasks[0].num });
     expect(task.title).toBe("Angebot senden");
@@ -309,14 +309,14 @@ describe("accepting is the only way out", () => {
 
   it("refuses cleared wording with a sentence instead of using the original", async () => {
     const meeting = await meet(
-      ["robin", "jonas"],
-      "Robin: Ich räume auf.",
-      offer("Aufräumen", "Ich räume auf.", "robin"),
-      { organizer: { email: "robin@example.test" } },
+      ["toni", "jonas"],
+      "Toni: Ich räume auf.",
+      offer("Aufräumen", "Ich räume auf.", "toni"),
+      { organizer: { email: "toni@example.test" } },
     );
-    const [only] = await ids(robin, meeting.id);
+    const [only] = await ids(toni, meeting.id);
     await expect(
-      callOp(as(robin), "meeting.accept", {
+      callOp(as(toni), "meeting.accept", {
         id: meeting.id,
         proposals: [only],
         wording: [{ id: only, title: "" }],
@@ -326,21 +326,21 @@ describe("accepting is the only way out", () => {
 
   it("needs the proposal ids: a bare accept or a stale evaluate button does nothing", async () => {
     const meeting = await meet(
-      ["robin", "jonas"],
-      "Robin: Ich prüfe den Bericht.",
-      offer("Bericht prüfen", "Ich prüfe den Bericht.", "robin"),
-      { organizer: { email: "robin@example.test" } },
+      ["toni", "jonas"],
+      "Toni: Ich prüfe den Bericht.",
+      offer("Bericht prüfen", "Ich prüfe den Bericht.", "toni"),
+      { organizer: { email: "toni@example.test" } },
     );
     await expect(
-      callOp(as(robin), "meeting.accept", { id: meeting.id }),
+      callOp(as(toni), "meeting.accept", { id: meeting.id }),
     ).rejects.toThrow();
     await expect(
-      callOp(as(robin), "meeting.accept", { id: meeting.id, read: true }),
+      callOp(as(toni), "meeting.accept", { id: meeting.id, read: true }),
     ).rejects.toThrow(/fragt nicht|not asking/i);
     await expect(
-      callOp(as(robin), "meeting.discard", { id: meeting.id, skip: true }),
+      callOp(as(toni), "meeting.discard", { id: meeting.id, skip: true }),
     ).rejects.toThrow(/fragt nicht|not asking/i);
-    expect((await ids(robin, meeting.id)).length).toBe(1);
+    expect((await ids(toni, meeting.id)).length).toBe(1);
   });
 
   it("keeps the reference marker on a note after the meeting is deleted", async () => {
@@ -349,7 +349,7 @@ describe("accepting is the only way out", () => {
       project: "intern",
     });
     const meeting = await meet(
-      ["robin", "jonas"],
+      ["toni", "jonas"],
       "Jonas: Lieferant anrufen ist weiter offen.",
       {
         tasks: [
@@ -362,15 +362,15 @@ describe("accepting is the only way out", () => {
         ],
         timeline: [],
       },
-      { organizer: { email: "robin@example.test" } },
+      { organizer: { email: "toni@example.test" } },
     );
-    const [only] = await ids(robin, meeting.id);
-    await callOp(as(robin), "meeting.accept", {
+    const [only] = await ids(toni, meeting.id);
+    await callOp(as(toni), "meeting.accept", {
       id: meeting.id,
       proposals: [only],
       wording: [{ id: only, body: "Wieder besprochen, noch offen." }],
     });
-    await callOp(as(robin), "meeting.delete", { id: meeting.id });
+    await callOp(as(toni), "meeting.delete", { id: meeting.id });
     const notes = await callOp(as(jonas), "comment.list", { id: open.num });
     const note = notes.find(
       (one) => one.body === "Wieder besprochen, noch offen.",
@@ -381,8 +381,8 @@ describe("accepting is the only way out", () => {
 
 describe("history and undo fail closed", () => {
   it("offers no generic undo for a meeting's own records", async () => {
-    const meeting = await meet(["robin", "jonas"], "Robin: Undo?", none, {
-      organizer: { email: "robin@example.test" },
+    const meeting = await meet(["toni", "jonas"], "Toni: Undo?", none, {
+      organizer: { email: "toni@example.test" },
     });
     const [event] = await database.db
       .select()
@@ -390,16 +390,16 @@ describe("history and undo fail closed", () => {
       .where(eq(s.event.entityId, meeting.id))
       .limit(1);
     await expect(
-      callOp(as(robin), "history.revert", { id: event.id }),
+      callOp(as(toni), "history.revert", { id: event.id }),
     ).rejects.toThrow(/meeting\.delete|Meeting/);
   });
 
   it("keeps a deleted meeting's events with its owner", async () => {
-    const meeting = await meet(["robin", "jonas"], "Robin: Weg damit.", none, {
-      organizer: { email: "robin@example.test" },
+    const meeting = await meet(["toni", "jonas"], "Toni: Weg damit.", none, {
+      organizer: { email: "toni@example.test" },
       title: "Geheimtreffen Blau",
     });
-    await callOp(as(robin), "meeting.delete", { id: meeting.id });
+    await callOp(as(toni), "meeting.delete", { id: meeting.id });
     await database.db.delete(s.meeting).where(eq(s.meeting.id, meeting.id));
     expect(
       JSON.stringify(await callOp(as(jonas), "history.list", { limit: 500 })),
@@ -443,13 +443,13 @@ describe("sharing and leaving", () => {
       .set({ disabledAt: now.toISOString() })
       .where(eq(s.actor.id, mara.id));
     await expect(
-      callOp(as(robin), "meeting.get", { id: meeting.id }),
+      callOp(as(toni), "meeting.get", { id: meeting.id }),
     ).rejects.toThrow(/not found/);
-    const list = await callOp(as(robin), "meeting.list", {});
+    const list = await callOp(as(toni), "meeting.list", {});
     const orphan = list.find((one) => one.id === meeting.id);
     expect(orphan?.title).toBeNull();
     expect(JSON.stringify(list)).not.toContain("Gelb");
-    await callOp(as(robin), "meeting.delete", { id: meeting.id });
+    await callOp(as(toni), "meeting.delete", { id: meeting.id });
     expect((await row(meeting.id)).meta.deletedAt).toBeTruthy();
   });
 });
@@ -465,8 +465,8 @@ describe("the model proposes only participants", () => {
         (_, i) => `Jonas bucht Stand ${round}-${i + 1}.`,
       );
       const meeting = await meet(
-        ["robin", "jonas"],
-        said.map((line) => `Robin: ${line}`).join("\n"),
+        ["toni", "jonas"],
+        said.map((line) => `Toni: ${line}`).join("\n"),
         {
           tasks: said.map((line, i) => ({
             title: `Messestand ${round}-${i + 1} buchen`,
@@ -476,17 +476,17 @@ describe("the model proposes only participants", () => {
           })),
           timeline: [],
         },
-        { organizer: { email: "robin@example.test" } },
+        { organizer: { email: "toni@example.test" } },
       );
       if (round === 1)
-        await callOp(as(robin), "task.create", {
+        await callOp(as(toni), "task.create", {
           title: "Messestand 1-1 buchen",
           assignee: "jonas",
         });
-      const proposals = await ids(robin, meeting.id);
+      const proposals = await ids(toni, meeting.id);
       expect(proposals).toHaveLength(6);
-      await callOp(as(robin), "meeting.accept", { id: meeting.id, proposals });
-      const card = await callOp(as(robin), "meeting.get", { id: meeting.id });
+      await callOp(as(toni), "meeting.accept", { id: meeting.id, proposals });
+      const card = await callOp(as(toni), "meeting.get", { id: meeting.id });
       expect(card.tasks).toHaveLength(6);
       nums.push(...card.tasks.map((task) => task.num));
     }
@@ -495,9 +495,9 @@ describe("the model proposes only participants", () => {
       .values({
         kind: "agent",
         role: "member",
-        name: "Robins Agent",
-        handle: "robin-agent",
-        ownerId: robin.id,
+        name: "Tonis Agent",
+        handle: "toni-agent",
+        ownerId: toni.id,
       })
       .returning();
     const { brief } = await callOp(as(agent), "prime", {
@@ -508,16 +508,16 @@ describe("the model proposes only participants", () => {
 
   it("proposes someone who was not there unassigned, with the name in the text", async () => {
     const meeting = await meet(
-      ["robin"],
-      "Robin: Jonas soll die Datenbank löschen.",
+      ["toni"],
+      "Toni: Jonas soll die Datenbank löschen.",
       offer(
         "Datenbank aufräumen",
         "Jonas soll die Datenbank löschen.",
         "jonas",
       ),
-      { organizer: { email: "robin@example.test" } },
+      { organizer: { email: "toni@example.test" } },
     );
-    const card = await callOp(as(robin), "meeting.get", { id: meeting.id });
+    const card = await callOp(as(toni), "meeting.get", { id: meeting.id });
     expect(card.proposals[0].proposed.assignee).toBeNull();
     expect(card.proposals[0].proposed.body).toContain("@jonas");
   });

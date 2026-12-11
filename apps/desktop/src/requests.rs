@@ -789,17 +789,17 @@ fn key_agent(item: &InboxItem) -> String {
     }
 }
 
-/// Where a key lives, in words: „praxis“, or someone's own keys.
+/// Where a key lives, in words: „orchard“, or someone's own keys.
 fn collection_words(part: &KeyPart) -> String {
     if part.personal { messages::desktop_requests_personal_collection(&part.owner.name) } else { messages::common_quoted(&part.bundle) }
 }
 
-/// A collection's heading on the card: "Sammlung praxis", or "Robins eigene Schlüssel".
+/// A collection's heading on the card: "Sammlung orchard", or "Tonis eigene Schlüssel".
 pub fn collection_heading(part: &KeyPart) -> String {
     if part.personal { messages::desktop_requests_personal_keys(&part.owner.name) } else { messages::desktop_requests_collection(&part.bundle) }
 }
 
-/// Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“ und SPEECH_KEY aus …".
+/// Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „orchard“ und SPEECH_KEY aus …".
 fn from_collections(parts: &[(&KeyPart, Vec<String>)]) -> String {
     parts
         .iter()
@@ -850,7 +850,7 @@ pub fn key_groups<'a>(card: &'a KeyCard, offered_values: &[String]) -> Vec<KeyGr
 }
 
 /// The key request's sentence, short for the card title (the web's `keySentence`, short):
-/// "@funke möchte SPEECH_KEY aus „praxis“ nutzen.", "@funke möchte 3 Schlüssel aus „praxis“ nutzen."
+/// "@funke möchte SPEECH_KEY aus „orchard“ nutzen.", "@funke möchte 3 Schlüssel aus „orchard“ nutzen."
 pub fn key_sentence(card: &KeyCard, me: &str) -> String {
     let all: Vec<String> = card.items.iter().flat_map(|part| part.keys.clone()).collect();
     let keys = if all.len() > 2 {
@@ -983,7 +983,7 @@ pub fn key_facts(card: &KeyCard) -> Vec<(String, String)> {
     facts
 }
 
-/// The line after answering a task's question: "„Breit“ · claude-robin arbeitet weiter", or
+/// The line after answering a task's question: "„Breit“ · claude-toni arbeitet weiter", or
 /// for a person "„Breit“ · Antwort ist bei mara".
 pub fn answered_task(task: &crate::api::Task, answer: &str) -> String {
     match task.creator.as_deref().filter(|c| !c.is_empty()) {
@@ -1517,10 +1517,10 @@ mod tests {
     fn ssh_approval_is_worded_for_the_reader() {
         let stored = messages::server_inbox_ssh_fingerprint_check_in(Lang::De);
         let page: RequestPage = serde_json::from_value(serde_json::json!({ "requests": [{
-            "question": { "question": "Schlüssel: SSH @robin", "activity": stored, "fallback": "Keine Freigabe." },
-            "approval": { "resource": "ssh", "payload": { "kind": "other", "target": "Schlüssel: SSH @robin", "values": [
+            "question": { "question": "Schlüssel: SSH @toni", "activity": stored, "fallback": "Keine Freigabe." },
+            "approval": { "resource": "ssh", "payload": { "kind": "other", "target": "Schlüssel: SSH @toni", "values": [
                 { "name": "fingerprint", "value": "SHA256:abc" },
-                { "name": "person", "value": "robin" },
+                { "name": "person", "value": "toni" },
                 { "name": "pruefung", "value": stored }
             ] } }
         }] })).unwrap();
@@ -1528,18 +1528,18 @@ mod tests {
         // when it is drawn and when its notification is composed, never the decoding.
         let request = page.readable().remove(0);
         let item = InboxItem { request: Some(Box::new(request.clone())), ..Default::default() };
-        for (language, target) in [(Lang::En, "Key: SSH @robin"), (Lang::De, "Schlüssel: SSH @robin")] {
+        for (language, target) in [(Lang::En, "Key: SSH @toni"), (Lang::De, "Schlüssel: SSH @toni")] {
             assert_eq!(request.question_text(language), target);
-            assert_eq!(request.target_text("Schlüssel: SSH @robin", language), target);
+            assert_eq!(request.target_text("Schlüssel: SSH @toni", language), target);
             assert_eq!(notification(&item, language).1, target);
         }
         // The Inbox headline and the opened card's details read the same accessors.
-        assert_eq!(crate::views::inbox_cards::title(&item), messages::server_inbox_key_approval_target("SSH @robin"));
+        assert_eq!(crate::views::inbox_cards::title(&item), messages::server_inbox_key_approval_target("SSH @toni"));
         assert_eq!(request.activity_text(), messages::server_inbox_ssh_fingerprint_check());
         assert_eq!(request.fallback_text(), messages::server_inbox_key_approval_fallback());
         let check = (messages::server_inbox_ssh_check_name().to_string(), messages::server_inbox_ssh_fingerprint_check().to_string());
         assert_eq!(facts(&request)[3], check);
-        assert_eq!(request.question.question, "Schlüssel: SSH @robin", "the stored request keeps its text");
+        assert_eq!(request.question.question, "Schlüssel: SSH @toni", "the stored request keeps its text");
     }
 
     #[test]
@@ -1718,7 +1718,7 @@ mod tests {
         digest.created_at = Some("2026-12-01T00:00:00Z".into());
         let mut cards = vec![
             digest,
-            ask("keys-late", "2026-12-04T00:00:00Z", json!({"approval": {"review": {"batch": "b", "stage": "person", "keys": ["praxis/DATABASE_URL"]}}})),
+            ask("keys-late", "2026-12-04T00:00:00Z", json!({"approval": {"review": {"batch": "b", "stage": "person", "keys": ["orchard/DATABASE_URL"]}}})),
             // Waits for nobody: the server says so (`role`), the order reads it.
             noted(ask("prompt", "2026-12-02T00:00:00Z", json!({"prompt": {"harness": "claude", "interactive": false}}))),
             // A harness stopped on a question it can take an answer to here: it waits too.
@@ -1773,13 +1773,13 @@ mod tests {
         let answered = request(json!({
             "id": "r1", "state": "answered", "answeredBy": "mara", "answeredVia": "desktop",
             "answeredAt": "2026-12-09 13:03:00+00",
-            "keyOutcome": {"released": ["praxis/MAIL_TOKEN"], "waiting": []}
+            "keyOutcome": {"released": ["orchard/MAIL_TOKEN"], "waiting": []}
         }));
         let de = settled_line_in(&answered, Lang::De).unwrap();
-        assert!(de.starts_with("Schlüssel · praxis/MAIL_TOKEN · Beantwortet von @mara · 09.12.26, "), "{de}");
+        assert!(de.starts_with("Schlüssel · orchard/MAIL_TOKEN · Beantwortet von @mara · 09.12.26, "), "{de}");
         assert!(de.ends_with(" · in der Desktop-App"), "{de}");
         let en = settled_line_in(&answered, Lang::En).unwrap();
-        assert!(en.starts_with("Keys · praxis/MAIL_TOKEN · Answered by @mara · 09/12/2026, "), "{en}");
+        assert!(en.starts_with("Keys · orchard/MAIL_TOKEN · Answered by @mara · 09/12/2026, "), "{en}");
         assert!(en.ends_with(" · in the desktop app"), "{en}");
         // An older answer from the desktop app reads as a plain API call.
         let api = request(json!({ "id": "r3", "state": "answered", "answeredVia": "api", "answeredAt": "2026-12-09 13:03:00+00" }));
@@ -1876,8 +1876,8 @@ mod tests {
                 "reason": "Rechnungen prüfen", "minutes": 60, "machine": null, "task": null,
                 "vouched": { "removed": removed },
                 "items": [
-                    { "bundle": "praxis", "purpose": "Praxis-Server", "personal": false,
-                      "keys": ["DATABASE_URL", "STRIPE_KEY"], "owner": who("me", "Robin", "human") },
+                    { "bundle": "orchard", "purpose": "Orchard-Server", "personal": false,
+                      "keys": ["DATABASE_URL", "STRIPE_KEY"], "owner": who("me", "Toni", "human") },
                     { "bundle": "personal", "purpose": "", "personal": true,
                       "keys": ["SPEECH_KEY"], "owner": who("jonas", "Jonas", "human"), "next": who("jonas", "Jonas", "human") }
                 ]
@@ -1889,22 +1889,22 @@ mod tests {
     #[test]
     fn a_key_card_reads_bare_names_and_collection_names_alike() {
         let old = key_request(&["DATABASE_URL", "STRIPE_KEY", "SPEECH_KEY"], &["EXPORT_KEY"]);
-        let new = key_request(&["praxis/DATABASE_URL", "praxis/STRIPE_KEY", "personal/SPEECH_KEY"], &["praxis/EXPORT_KEY"]);
-        for (request, offered) in [(&old, ["DATABASE_URL", "STRIPE_KEY", "SPEECH_KEY"]), (&new, ["praxis/DATABASE_URL", "praxis/STRIPE_KEY", "personal/SPEECH_KEY"])] {
+        let new = key_request(&["orchard/DATABASE_URL", "orchard/STRIPE_KEY", "personal/SPEECH_KEY"], &["orchard/EXPORT_KEY"]);
+        for (request, offered) in [(&old, ["DATABASE_URL", "STRIPE_KEY", "SPEECH_KEY"]), (&new, ["orchard/DATABASE_URL", "orchard/STRIPE_KEY", "personal/SPEECH_KEY"])] {
             let (review, card) = request.key_review().unwrap();
             // One group per collection; each box goes back as the server offered it.
             let groups: Vec<(String, Vec<(String, String)>)> =
                 key_groups(card, &review.keys).into_iter().map(|g| (g.heading, g.choices)).collect();
             let pair = |value: &str, name: &str| (value.to_string(), name.to_string());
             assert_eq!(groups, [
-                ("Sammlung praxis".to_string(), vec![pair(offered[0], "DATABASE_URL"), pair(offered[1], "STRIPE_KEY")]),
+                ("Sammlung orchard".to_string(), vec![pair(offered[0], "DATABASE_URL"), pair(offered[1], "STRIPE_KEY")]),
                 ("Jonass eigene Schlüssel".to_string(), vec![pair(offered[2], "SPEECH_KEY")]),
             ]);
             assert_eq!(key_sentence(card, "me"), "@funke möchte 3 Schlüssel nutzen.");
             // When each starts to apply, per collection.
             assert_eq!(
                 key_timing(card, &review.keys),
-                "Je 1 Stunde: DATABASE_URL und STRIPE_KEY aus „praxis“ gelten ab deiner Freigabe, SPEECH_KEY aus den eigenen von Jonas erst, wenn auch Jonas freigibt."
+                "Je 1 Stunde: DATABASE_URL und STRIPE_KEY aus „orchard“ gelten ab deiner Freigabe, SPEECH_KEY aus den eigenen von Jonas erst, wenn auch Jonas freigibt."
             );
             assert_eq!(key_timing(card, &[offered[0].to_string()]), "Gilt 1 Stunde ab deiner Freigabe.");
             // Approving some sends the ticked values back unchanged.
@@ -1913,25 +1913,25 @@ mod tests {
             assert!(matches!(&choices[0].reply, Reply::Keys(keys) if keys == &[offered[0].to_string(), offered[2].to_string()]));
             assert_eq!(fields, [Field::Decline]);
             let facts = key_facts(card);
-            assert_eq!(facts[1].0, "Sammlung praxis");
+            assert_eq!(facts[1].0, "Sammlung orchard");
             assert!(facts[0].1.contains("EXPORT_KEY"));
         }
         // A value the card does not explain stays visible under its full name.
-        let mut odd = key_request(&["praxis/DATABASE_URL", "other/TOKEN"], &[]);
+        let mut odd = key_request(&["orchard/DATABASE_URL", "other/TOKEN"], &[]);
         let review = odd.approval.as_mut().unwrap().review.as_mut().unwrap();
         let card = review.card.as_ref().unwrap();
         let groups = key_groups(card, &review.keys);
         assert_eq!(groups.last().map(|g| (g.heading.as_str(), g.choices.clone())), Some(("Weitere", vec![("other/TOKEN".into(), "other/TOKEN".into())])));
         // One collection, two keys: the title names where they come from.
-        let one = key_request(&["praxis/DATABASE_URL"], &[]);
+        let one = key_request(&["orchard/DATABASE_URL"], &[]);
         let mut card = one.key_review().unwrap().1.clone();
         card.items.truncate(1);
-        assert_eq!(key_sentence(&card, "me"), "@funke möchte DATABASE_URL und STRIPE_KEY aus „praxis“ nutzen.");
+        assert_eq!(key_sentence(&card, "me"), "@funke möchte DATABASE_URL und STRIPE_KEY aus „orchard“ nutzen.");
     }
 
     #[test]
     fn a_release_extension_offers_the_exact_key_set() {
-        let offered = ["praxis/DATABASE_URL", "praxis/STRIPE_KEY"];
+        let offered = ["orchard/DATABASE_URL", "orchard/STRIPE_KEY"];
         let mut request = key_request(&offered, &[]);
         let review = request.approval.as_mut().unwrap().review.as_mut().unwrap();
         let card = review.card.as_mut().unwrap();
@@ -1953,7 +1953,7 @@ mod tests {
     #[test]
     fn only_a_reviewable_shared_text_handoff_offers_scoped_approval() {
         let mut row = request(json!({
-            "id": "shared", "state": "pending", "ownerId": "me", "to": "scout-robin",
+            "id": "shared", "state": "pending", "ownerId": "me", "to": "scout-toni",
             "handoff": { "shared": true, "form": "text", "capability": "testnotiz" }
         }));
         let offered = |row: &Request, reviewer, may_grant| {

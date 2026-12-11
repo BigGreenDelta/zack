@@ -194,7 +194,7 @@ function refuse(field: string, what: string, match: string, hint: string) {
 }
 
 const secretHint =
-  'Leave the value out and say where it is kept, e.g. "Zugang im Passwort-Manager unter Kanzlei".';
+  'Leave the value out and say where it is kept, e.g. "Zugang im Passwort-Manager unter Atelier".';
 
 /**
  * Checks every text an agent (or a model job) stores in memory: Stand, notes,

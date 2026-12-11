@@ -21,7 +21,7 @@ async function everyMail() {
         await invitationMail({
           lang,
           origin,
-          inviter: "Robin Albrecht",
+          inviter: "Toni Hartwig",
           url: invitationLink,
         }),
       ],
@@ -101,7 +101,7 @@ describe("mails", async () => {
     for (const lang of languages) {
       const [, mail] =
         mails.find(([name]) => name === `invitation.${lang}`) ?? [];
-      expect(mail?.subject).toContain("Robin Albrecht");
+      expect(mail?.subject).toContain("Toni Hartwig");
       expect(mail?.html).toContain(invitationLink);
       expect(mail?.html).toContain(copy.invitation.action[lang]);
       expect(mail?.html).toContain(`${origin}/desktop-app`);

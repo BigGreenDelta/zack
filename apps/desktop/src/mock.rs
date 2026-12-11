@@ -67,21 +67,21 @@ impl Mock {
         self.asse.clear_all();
     }
 
-    /// The Asse screens' persona: Robin Albrecht (@robin) with the agent @claude-robin, the
+    /// The Asse screens' persona: Toni Hartwig (@toni) with the agent @claude-toni, the
     /// invented people the other desktop screens use too.
-    pub fn as_robin(&mut self) {
+    pub fn as_toni(&mut self) {
         let me = self.data.me.id.clone();
         for actor in &mut self.data.actors {
             if actor.id == me {
-                actor.handle = "robin".into();
-                actor.name = "Robin Albrecht".into(); // i18n-ignore: fictional names
+                actor.handle = "toni".into();
+                actor.name = "Toni Hartwig".into(); // i18n-ignore: fictional names
             } else if actor.kind == "agent" && actor.owner_id.as_deref() == Some(me.as_str()) {
-                actor.handle = "claude-robin".into();
-                actor.name = "Claude (Robin)".into(); // i18n-ignore: fictional names
+                actor.handle = "claude-toni".into();
+                actor.name = "Claude (Toni)".into(); // i18n-ignore: fictional names
             }
         }
-        self.data.me.handle = "robin".into();
-        self.data.me.name = "Robin Albrecht".into(); // i18n-ignore: fictional names
+        self.data.me.handle = "toni".into();
+        self.data.me.name = "Toni Hartwig".into(); // i18n-ignore: fictional names
     }
 
     pub fn new() -> Self {
@@ -92,22 +92,22 @@ impl Mock {
             kind: kind.into(),
             disabled_at: None,
             color: None,
-            role: if handle == "robin" { "owner".into() } else { "member".into() },
-            owner_id: (kind == "agent").then(|| "robin".into()),
+            role: if handle == "toni" { "owner".into() } else { "member".into() },
+            owner_id: (kind == "agent").then(|| "toni".into()),
             signed_in: true,
             hourly_rate_cents: None,
             cost_rate_cents: None,
             daily_capacity_minutes: None,
             ..Actor::default()
         };
-        let mut me = person("robin", "Robin Albrecht", "human"); // i18n-ignore: fictional names
+        let mut me = person("toni", "Toni Hartwig", "human"); // i18n-ignore: fictional names
         me.workspace_language = Some("de".into());
         let actors = vec![
             me.clone(),
             person("jonas", "Jonas Weber", "human"), // i18n-ignore: fictional names
             person("mara", "Mara Lindqvist", "human"), // i18n-ignore: fictional names
             person("lea", "Lea Sommer", "human"), // i18n-ignore: fictional names
-            person("claude-robin", "Claude (Robin)", "agent"), // i18n-ignore: fictional names
+            person("claude-toni", "Claude (Toni)", "agent"), // i18n-ignore: fictional names
         ];
         let project = |slug: &str, name: &str, tier: &str, parent: Option<&str>| Project {
             id: slug.into(),
@@ -118,17 +118,17 @@ impl Mock {
             color: None,
             status_text: (slug == "farnquadrat").then(|| messages::desktop_mock_asse_pilot_status().into()),
             status_at: (slug == "farnquadrat").then(|| Utc::now().to_rfc3339()),
-            status_by: (slug == "farnquadrat").then(|| "robin".into()),
+            status_by: (slug == "farnquadrat").then(|| "toni".into()),
             focus: (tier == "produkt").then(|| "produkt".into()),
             ..Project::default()
         };
         let mut projects = vec![
             project("firma", messages::labels_tier_company(), "firma", None),
             project("farnquadrat", "Farnquadrat", "produkt", None), // i18n-ignore: fictional names
-            project("moorfalter", "Moorfalter", "produkt", None), // i18n-ignore: fictional names
-            project("aktenfink", "Aktenfink", "produkt", None), // i18n-ignore: fictional names
-            project("wuerfelmond-demo", "Kanzlei Würfelmond-Demo", "beratung", None), // i18n-ignore: fictional names
-            project("wuerfelmond-demo-portal", messages::desktop_mock_base_client_portal(), "beratung", Some("wuerfelmond-demo")),
+            project("glutbogen", "Glutbogen", "produkt", None), // i18n-ignore: fictional names
+            project("tonregal", "Tonregal", "produkt", None), // i18n-ignore: fictional names
+            project("flockentakt", "Töpferei Flockentakt", "beratung", None), // i18n-ignore: fictional names
+            project("flockentakt-brennplan", messages::desktop_mock_base_kiln_schedule(), "beratung", Some("flockentakt")),
         ];
         for (index, project) in projects.iter_mut().enumerate() {
             project.sort = index as i32 * 10;
@@ -157,7 +157,7 @@ impl Mock {
             weight: Some("easy".into()),
             ..Task::default()
         };
-        let mine = Some("robin");
+        let mine = Some("toni");
         let mut urgent = task(
             48,
             messages::desktop_mock_base_pilot_access(),
@@ -183,9 +183,9 @@ impl Mock {
             messages::desktop_mock_base_handover(),
             messages::desktop_mock_base_handover_body(),
             Status::Todo,
-            "robin",
+            "toni",
             mine,
-            "wuerfelmond-demo",
+            "flockentakt",
         );
         // The runner's last try on Z-51 ended unclear: a person checks before the next one.
         ordinary.uncertain_run_id = Some("mock-run-51".into());
@@ -194,18 +194,18 @@ impl Mock {
             messages::desktop_mock_base_pilot_feedback(),
             messages::desktop_mock_base_pilot_feedback_body(),
             Status::Draft,
-            "claude-robin",
+            "claude-toni",
             mine,
-            "aktenfink",
+            "tonregal",
         );
         let mut backlog = task(
             37,
             messages::desktop_mock_base_clean_projects(),
             messages::desktop_mock_base_clean_projects_body(),
             Status::Backlog,
-            "robin",
+            "toni",
             mine,
-            "moorfalter",
+            "glutbogen",
         );
         backlog.expires_at = Some(Utc::now() + TimeDelta::hours(16));
         let mut backlog_two = task(
@@ -226,7 +226,7 @@ impl Mock {
             Status::Todo,
             "jonas",
             mine,
-            "wuerfelmond-demo",
+            "flockentakt",
         );
         let mut answer = task(
             58,
@@ -241,10 +241,10 @@ impl Mock {
         answer.options = Some(vec![messages::desktop_mock_base_tuesday_option().into(), messages::desktop_mock_base_thursday_option().into()]);
 
         let mut team = vec![
-            task(39, messages::desktop_mock_base_privacy(), messages::desktop_mock_base_privacy_body(), Status::Doing, "mara", Some("mara"), "wuerfelmond-demo-portal"),
+            task(39, messages::desktop_mock_base_privacy(), messages::desktop_mock_base_privacy_body(), Status::Doing, "mara", Some("mara"), "flockentakt-brennplan"),
             task(44, messages::desktop_mock_base_price_list(), messages::desktop_mock_base_price_list_body(), Status::Todo, "jonas", Some("jonas"), "firma"),
-            task(46, messages::desktop_mock_base_csv_import(), messages::desktop_mock_base_csv_import_body(), Status::Doing, "lea", Some("lea"), "moorfalter"),
-            task(47, messages::desktop_mock_base_test_templates(), messages::desktop_mock_base_test_templates_body(), Status::Doing, "robin", Some("claude-robin"), "aktenfink"),
+            task(46, messages::desktop_mock_base_csv_import(), messages::desktop_mock_base_csv_import_body(), Status::Doing, "lea", Some("lea"), "glutbogen"),
+            task(47, messages::desktop_mock_base_test_templates(), messages::desktop_mock_base_test_templates_body(), Status::Doing, "toni", Some("claude-toni"), "tonregal"),
             task(49, messages::desktop_mock_base_onboarding_video(), messages::desktop_mock_base_onboarding_video_body(), Status::Review, "lea", Some("lea"), "farnquadrat"),
         ];
         team[0].priority = Priority::High;
@@ -257,7 +257,7 @@ impl Mock {
         free[1].weight = Some("hard".into());
         free[1].expires_at = Some(Utc::now() + TimeDelta::days(10));
         let done = vec![
-            task(41, messages::desktop_mock_base_invoices_sent(), "", Status::Done, "robin", mine, "firma"),
+            task(41, messages::desktop_mock_base_invoices_sent(), "", Status::Done, "toni", mine, "firma"),
             task(43, messages::desktop_mock_base_appointment_confirmed(), "", Status::Done, "mara", mine, "farnquadrat"),
         ];
 
@@ -284,14 +284,14 @@ impl Mock {
             "title": messages::desktop_mock_base_pilot_access_today(),
             "base": { "title": urgent.title },
         });
-        let mut suggest = card(&urgent, InboxKind::Suggestion, "claude-robin");
+        let mut suggest = card(&urgent, InboxKind::Suggestion, "claude-toni");
         suggest.id = "inbox-48-suggestion".into();
         suggest.comment_id = Some("c-3".into());
         suggest.patch = Some(suggestion.clone());
         let inbox = vec![
             card(&assigned, InboxKind::Assigned, "jonas"),
-            card(&draft, InboxKind::Draft, "claude-robin"),
-            card(&backlog, InboxKind::Expiry, "robin"),
+            card(&draft, InboxKind::Draft, "claude-toni"),
+            card(&backlog, InboxKind::Expiry, "toni"),
             card(&answer, InboxKind::Answer, "mara"),
             suggest,
         ];
@@ -314,14 +314,14 @@ impl Mock {
             created_at: Some((Utc::now() - TimeDelta::hours(3)).to_rfc3339()),
             resolved_at: None,
         };
-        let mut proposal = comment("c-3", "claude-robin", messages::desktop_mock_base_sharpen_title());
+        let mut proposal = comment("c-3", "claude-toni", messages::desktop_mock_base_sharpen_title());
         proposal.kind = Some("suggestion".into());
         proposal.patch = Some(suggestion);
         let comments = HashMap::from([(
             "48".into(),
             vec![
                 comment("c-1", "mara", messages::desktop_mock_base_test_accounts()),
-                comment("c-2", "claude-robin", messages::desktop_mock_base_approval_checklist()),
+                comment("c-2", "claude-toni", messages::desktop_mock_base_approval_checklist()),
                 proposal,
             ],
         )]);
@@ -352,11 +352,11 @@ impl Mock {
             ..HistoryEvent::default()
         };
         let history = vec![
-            event("h-1", 4, "claude-robin", "task.create", json!({ "num": 53, "title": messages::desktop_mock_base_pilot_feedback(), "status": "draft" })),
+            event("h-1", 4, "claude-toni", "task.create", json!({ "num": 53, "title": messages::desktop_mock_base_pilot_feedback(), "status": "draft" })),
             event("h-2", 18, "mara", "task.status", json!({ "num": 43, "title": messages::desktop_mock_base_appointment_confirmed(), "status": "done" })),
             event("h-3", 52, "lea", "task.block", json!({ "num": 46, "title": messages::desktop_mock_base_csv_import() })),
-            event("h-4", 95, "jonas", "task.assign", json!({ "num": 55, "title": messages::desktop_mock_base_proof_proposal(), "assigneeId": "robin" })),
-            event("h-5", 170, "robin", "task.claim", json!({ "num": 47, "title": messages::desktop_mock_base_test_templates() })),
+            event("h-4", 95, "jonas", "task.assign", json!({ "num": 55, "title": messages::desktop_mock_base_proof_proposal(), "assigneeId": "toni" })),
+            event("h-5", 170, "toni", "task.claim", json!({ "num": 47, "title": messages::desktop_mock_base_test_templates() })),
         ];
         let mut data = Snapshot {
             area_review: None,
@@ -394,19 +394,19 @@ impl Mock {
             links: graph::seed_links(),
             runs: vec![crate::task_detail::Run {
                 id: "mock-run-48".into(), task: 48, title: messages::desktop_mock_base_check_pilot().into(),
-                handle: "claude-robin".into(), executor: "t3".into(), active: true,
+                handle: "claude-toni".into(), executor: "t3".into(), active: true,
                 state: "running".into(), started_at: Utc::now().to_rfc3339(),
                 machine: Some("testbox".into()), has_output: true,
                 ..Default::default()
             }, crate::task_detail::Run {
                 id: "mock-run-51".into(), task: 51, title: messages::desktop_mock_base_handover().into(),
-                handle: "claude-robin".into(), executor: "claude".into(), active: false,
+                handle: "claude-toni".into(), executor: "claude".into(), active: false,
                 state: "lost".into(), started_at: (Utc::now() - TimeDelta::hours(3)).to_rfc3339(),
                 machine: Some("testbox".into()), has_output: true,
                 ..Default::default()
             }, crate::task_detail::Run {
                 id: "mock-run-47".into(), task: 47, title: messages::desktop_mock_base_test_templates().into(),
-                handle: "claude-robin".into(), executor: "claude".into(), active: false,
+                handle: "claude-toni".into(), executor: "claude".into(), active: false,
                 state: "needs_input".into(), started_at: (Utc::now() - TimeDelta::minutes(20)).to_rfc3339(),
                 machine: Some("testbox".into()), has_output: true, awaiting_answer: true,
                 final_message: Some(messages::desktop_mock_base_choose_template().into()),
@@ -1058,7 +1058,7 @@ impl Api for Mock {
                         }
                     }
                     Write::Assign { task, selection } => {
-                        let agent = selection.as_ref().and_then(|s| s["agent"].as_str()).unwrap_or("claude-robin").to_owned();
+                        let agent = selection.as_ref().and_then(|s| s["agent"].as_str()).unwrap_or("claude-toni").to_owned();
                         let record = self.data.tasks.iter_mut().find(|t| t.num == task)
                             .ok_or_else(|| ApiError::local(messages::desktop_mock_base_no_task()))?;
                         record.run_preference = Some(crate::api::agents::RunPreference {

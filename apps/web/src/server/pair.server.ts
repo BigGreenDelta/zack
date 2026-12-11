@@ -77,7 +77,7 @@ const text = (value: unknown, max: number) =>
 /**
  * `POST /api/v1/pair`: a pairing code (from a copied prompt) for a
  * connection, in one call and without a browser. Fields: `code`,
- * `client_name` ("Codex auf robin-mbp"), optionally `client_id` of this
+ * `client_name` ("Codex auf toni-mbp"), optionally `client_id` of this
  * installation's earlier OAuth client. Answers like a token response plus
  * `client_id`; refresh it at `/api/auth/oauth2/token` like any other.
  */

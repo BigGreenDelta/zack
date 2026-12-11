@@ -1294,7 +1294,7 @@ mod tests {
                 == "aefy-und-oemer-gross"),
             "aefy-und-oemer-gross-2"
         );
-        assert!(valid_handle("claude-robin"));
+        assert!(valid_handle("claude-toni"));
         assert!(!valid_handle("-claude"));
         assert!(!valid_handle("ä"));
     }

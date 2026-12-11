@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(verdict(&data, task(&data, 57), &project, ""), Verdict::Inert);
         draft.status = Status::Trash;
         assert_eq!(verdict(&data, &draft, &project, ""), Verdict::Inert);
-        let agent = Target::Person("claude-robin".into());
+        let agent = Target::Person("claude-toni".into());
         let human = Target::Person("jonas".into());
         assert_eq!(verdict(&data, task(&data, 47), &agent, ""), Verdict::Inert);
         assert_eq!(verdict(&data, task(&data, 48), &human, ""), Verdict::Assign(Some("jonas".into())));
@@ -406,7 +406,7 @@ mod tests {
             Verdict::Refuse(crate::i18n::messages::task_drag_big_needs_person().into())
         );
         free.weight = Some("easy".into());
-        assert_eq!(verdict(&data, &free, &agent, ""), Verdict::Assign(Some("claude-robin".into())));
+        assert_eq!(verdict(&data, &free, &agent, ""), Verdict::Assign(Some("claude-toni".into())));
     }
 
     #[test]

@@ -93,7 +93,7 @@ const matches = (text: string, gold: { match: RegExp[] }) =>
   gold.match.every((pattern) => pattern.test(text));
 
 // --- extraction ---------------------------------------------------------------
-const uploader = "robin";
+const uploader = "toni";
 function input(name: string, text: string, kind: "transcript" | "voice") {
   return {
     source: {

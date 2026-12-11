@@ -1081,7 +1081,7 @@ pub fn linked(state: &State) -> Option<El> {
     Some(col().w_full().px(16.0).pb(12.0).child(card.child(row().w_full().justify_end().child(close))))
 }
 
-/// Where the last answer went, under the pile: "„Breit“ · claude-robin arbeitet weiter".
+/// Where the last answer went, under the pile: "„Breit“ · claude-toni arbeitet weiter".
 pub fn receipt(state: &State) -> Option<El> {
     let receipt = state.inbox_ui.receipt.as_ref()?;
     let (glyph, color, line) = if receipt.sending {
@@ -1415,7 +1415,7 @@ pub mod scenes {
         if let Some(request) = state.model.data.as_mut().and_then(|data| {
             data.inbox.iter_mut().find(|card| card.id == "in-r1")?.request.as_mut()
         }) {
-            request.to = Some("scout-robin".into());
+            request.to = Some("scout-toni".into());
             request.question.question = m::desktop_inbox_mock_share_question().into();
             request.question.fallback = m::desktop_inbox_mock_share_fallback().into();
             request.handoff = Some(crate::requests::Handoff {
@@ -1575,7 +1575,7 @@ pub mod scenes {
         follow(state, "zack://inbox/6b0c8f8e-3f2a-4a8e-9a39-2f3c1f0b7d21");
     }
 
-    /// The link of an approval Robin already declined: read by its id, it says what happened.
+    /// The link of an approval Toni already declined: read by its id, it says what happened.
     pub fn annahme_settled(state: &mut State) {
         annahme(state);
         follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000001");
@@ -1594,7 +1594,7 @@ pub mod scenes {
         follow(state, "zack://inbox/5d1e2f30-7a4b-4c5d-8e6f-000000000007");
     }
 
-    /// The link of a hand-over Robin only reads (Mara decides it): read-only, nothing to press
+    /// The link of a hand-over Toni only reads (Mara decides it): read-only, nothing to press
     /// but "Schließen", nothing counted.
     pub fn annahme_read_only(state: &mut State) {
         annahme(state);

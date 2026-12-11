@@ -61,7 +61,7 @@ beforeAll(async () => {
   const [first, second] = await database.db
     .insert(schema.user)
     .values([
-      { id: "mem-owner", name: "Robin", email: "robin@memory.test" },
+      { id: "mem-owner", name: "Toni", email: "toni@example.test" },
       { id: "mem-member", name: "Anna", email: "anna@memory.test" },
     ])
     .returning();
@@ -87,18 +87,18 @@ afterAll(async () => {
 describe("the human click is the rule", () => {
   it("routes every agent write into a fixed page to a suggestion, draft or refusal", async () => {
     await callOp(ctx(), "project.create", {
-      slug: "wuerfelmond-demo",
-      name: "Kanzlei Würfelmond-Demo",
+      slug: "flockentakt",
+      name: "Töpferei Flockentakt",
       tier: "beratung",
     });
     const published = await callOp(ctx(), "doc.create", {
-      slug: "kanzlei-wuerfelmond-demo",
-      title: "Kanzlei Würfelmond-Demo",
+      slug: "atelier-flockentakt",
+      title: "Töpferei Flockentakt",
       kind: "entity",
-      project: "wuerfelmond-demo",
-      standMd: "Mandantenportal in Pilotphase.",
+      project: "flockentakt",
+      standMd: "Brennplan in Pilotphase.",
       agentNotes: "tenant=km_prod_042",
-      bodyMd: "Hintergrund zu [[project:wuerfelmond-demo]].",
+      bodyMd: "Hintergrund zu [[project:flockentakt]].",
     });
     // A fixed page: even a sourced agent change waits for the owner
     // (sourced changes to other pages are applied, see hirn.test.ts).
@@ -209,7 +209,7 @@ describe("the human click is the rule", () => {
         ).resolves.toBeTruthy(),
       "doc.playbook": () =>
         expect(
-          callOp(a, "doc.playbook", { slug, project: "wuerfelmond-demo" }),
+          callOp(a, "doc.playbook", { slug, project: "flockentakt" }),
         ).rejects.toMatchObject({ code: "validation" }),
       ownership: () =>
         expect(
@@ -348,7 +348,7 @@ describe("the human click is the rule", () => {
       expect(error.hint).toBeTruthy();
     }
     for (const ordinary of [
-      "Passwort liegt im Passwort-Manager unter Kanzlei.",
+      "Passwort liegt im Passwort-Manager unter Atelier.",
       "Deploy: bun run build && docker compose up -d; token rotieren am 1.",
       "Rechnung 2026-0042 über 1.240,00 EUR an Bestellnummer 4711-0815.",
       "Bearer-Token kommt aus der Umgebungsvariable ZACK_TOKEN.",
@@ -361,7 +361,7 @@ describe("the human click is the rule", () => {
       callOp(ctx(owner, atDays(1)), "doc.remember", {
         doc: "runbook",
         text: "Konto DE89 3704 0044 0532 0130 00",
-        source: "Robin",
+        source: "Toni",
       }),
     ).resolves.toBeTruthy();
     // An old page that already holds something odd can still be edited elsewhere.
@@ -578,7 +578,7 @@ describe("playbooks", () => {
 describe("import batches", () => {
   it("reviews page by page and never publishes a page by a single fact", async () => {
     const batch = await callOp(ctx(agent, atDays(2)), "doc.import", {
-      label: "Ordner Kanzlei",
+      label: "Ordner Atelier",
       items: [
         {
           title: "Lieferant Gamma",

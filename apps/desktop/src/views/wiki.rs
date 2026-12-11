@@ -1057,19 +1057,21 @@ fn top_bar(state: &State, page: &Page, is_wide: bool, show_tree: bool, show_toc_
     };
     for parent in display_ancestors {
         let slug = parent.slug.clone();
-        let crumb = label(&parent.title, META_STRONG, text_2())
+        let crumb = row()
             .key(format!("wiki-crumb-{}", parent.slug))
             .role("link")
             .label(&parent.title)
             .focusable(true)
             .press_on_return()
-            .truncate()
+            .h(30.0)
+            .center_y()
             .shrink()
             .min_w(44.0)
             .max_w(180.0)
             .radius(5.0)
             .px(4.0)
             .hover_fill(fill_2())
+            .child(label(&parent.title, META_STRONG, text_2()).truncate().min_w(0.0))
             .on_press_tx(move |s: &mut State, tx| s.wiki_open(&slug, tx));
         trail = trail
             .child(label("›", META, text_3()))

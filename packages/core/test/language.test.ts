@@ -40,7 +40,7 @@ beforeAll(async () => {
     .insert(schema.user)
     .values([
       { id: "owner", name: "Workspace Owner", email: "owner@example.test" },
-      { id: "robin", name: "Robin Albrecht", email: "robin@example.test" },
+      { id: "toni", name: "Toni Hartwig", email: "toni@example.test" },
     ])
     .returning();
   owner = await provisionActor(database.db, accounts[0]);
@@ -70,22 +70,20 @@ it("lets a person choose their own language and clear it again", async () => {
   expect(set).toMatchObject({ own: "de", resolved: "de" });
   expect(await languageOfActor(database.db, await fresh(member))).toBe("de");
   expect(await languageOfActor(database.db, await fresh(owner))).toBe("en");
+  expect(await callOp(context(agent), "actor.list", { query: "toni" })).toEqual(
+    [expect.objectContaining({ handle: "toni", recipientLanguage: "de" })],
+  );
   expect(
-    await callOp(context(agent), "actor.list", { query: "robin" }),
-  ).toEqual([
-    expect.objectContaining({ handle: "robin", recipientLanguage: "de" }),
-  ]);
-  expect(
-    await callOp(context(agent), "search", { query: "@robin" }),
+    await callOp(context(agent), "search", { query: "@toni" }),
   ).toMatchObject({
-    actors: [{ handle: "robin", recipientLanguage: "de" }],
+    actors: [{ handle: "toni", recipientLanguage: "de" }],
   });
   const briefing = await callOp(context(agent), "prime", { names: true });
   expect(briefing).toMatchObject({
     recipientLanguage: "en",
     manual: expect.stringContaining("@owner: en"),
     names: expect.arrayContaining([
-      expect.objectContaining({ ref: "@robin", recipientLanguage: "de" }),
+      expect.objectContaining({ ref: "@toni", recipientLanguage: "de" }),
     ]),
   });
   await callOp(context(member), "language.set", { language: null });
@@ -181,7 +179,7 @@ it("uses the owner’s language for an agent in me and prime", async () => {
 
 it("words e-mails and push notifications in the recipient's language", async () => {
   await callOp(context(member), "language.set", { language: "de" });
-  expect(await languageOfEmail(database.db, "Robin@example.test")).toBe("de");
+  expect(await languageOfEmail(database.db, "Toni@example.test")).toBe("de");
   expect(await languageOfEmail(database.db, "owner@example.test")).toBe("en");
   await callOp(context(owner), "language.set", {
     language: "auto",
@@ -196,7 +194,7 @@ it("words e-mails and push notifications in the recipient's language", async () 
   });
 
   await callOp(context(member), "push.subscribe", {
-    endpoint: "https://fcm.googleapis.com/fcm/send/robin",
+    endpoint: "https://fcm.googleapis.com/fcm/send/toni",
     p256dh: "A".repeat(87),
     auth: "B".repeat(22),
     device: "phone",

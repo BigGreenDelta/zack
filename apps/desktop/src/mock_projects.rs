@@ -37,7 +37,7 @@ pub(super) fn seed_timeline() -> Vec<TimelineEntry> {
         level,
         title: title.into(),
         source_id: source.map(Into::into),
-        actor_id: Some("robin".into()),
+        actor_id: Some("toni".into()),
         ..TimelineEntry::default()
     })
     .collect()

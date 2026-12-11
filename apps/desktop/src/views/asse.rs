@@ -2932,10 +2932,10 @@ fn pick_overlay(state: &State, pick: &AssePick, look: Look) -> El {
 // Headless Scenes for smoke.py and visual verification
 // ============================================================================
 
-/// Every Asse scene signs in as Robin Albrecht (`Mock::as_robin`).
-fn as_robin(state: &mut State) {
+/// Every Asse scene signs in as Toni Hartwig (`Mock::as_toni`).
+fn as_toni(state: &mut State) {
     if let Some(mock) = &mut state.mock {
-        mock.as_robin();
+        mock.as_toni();
         if let Ok(snapshot) = crate::api::Api::snapshot(mock) {
             state.model.replace(snapshot);
         }
@@ -2943,33 +2943,33 @@ fn as_robin(state: &mut State) {
 }
 
 pub fn scene_overview(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     state.show(Screen::Asse, &mut Tx::default());
 }
 
 pub fn scene_produkte(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Produkte, tx);
 }
 
 pub fn scene_kontakte(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Kontakte, tx);
 }
 
 pub fn scene_hebel(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Hebel, tx);
 }
 
 pub fn scene_matrix(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Hebel, tx);
@@ -2977,19 +2977,19 @@ pub fn scene_matrix(state: &mut State) {
 }
 
 pub fn scene_erfolge(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Erfolge, tx);
 }
 
 pub fn scene_routinen(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     state.show_heute_routines(&mut Tx::default());
 }
 
 pub fn scene_detail(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.show_asse_tab(Tab::Produkte, tx);
@@ -2997,7 +2997,7 @@ pub fn scene_detail(state: &mut State) {
 }
 
 pub fn scene_empty(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     if let Some(mock) = &mut state.mock {
         mock.clear_asse();
     }
@@ -3005,7 +3005,7 @@ pub fn scene_empty(state: &mut State) {
 }
 
 pub fn scene_error(state: &mut State) {
-    as_robin(state);
+    as_toni(state);
     let tx = &mut Tx::default();
     state.show(Screen::Asse, tx);
     state.asse.overview = Some(Err(crate::api::ApiError::local(

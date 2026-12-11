@@ -1901,9 +1901,9 @@ mod tests {
 
     #[test]
     fn search_matches_collection_purpose_key_and_alias() {
-        let mut praxis = Bundle {
-            name: "praxis-dev".into(),
-            purpose: "Praxis lokal starten".into(),
+        let mut orchard = Bundle {
+            name: "orchard-dev".into(),
+            purpose: "Orchard lokal starten".into(),
             keys: vec![
                 keys::KeyRow { name: "DATABASE_URL".into(), services: vec!["db".into()], version: 1, changed_at: None },
                 keys::KeyRow { name: "STRIPE_SECRET_KEY".into(), services: Vec::new(), version: 1, changed_at: None },
@@ -1917,19 +1917,19 @@ mod tests {
             ..Bundle::default()
         };
         // Collection name keeps all keys
-        let (keys, header) = match_bundle(&praxis, "praxis").unwrap();
+        let (keys, header) = match_bundle(&orchard, "orchard").unwrap();
         assert!(header && keys.len() == 2);
         // Purpose keeps all keys
-        let (keys, header) = match_bundle(&praxis, "lokal").unwrap();
+        let (keys, header) = match_bundle(&orchard, "lokal").unwrap();
         assert!(header && keys.len() == 2);
         // Key name narrows to matching key
-        let (keys, header) = match_bundle(&praxis, "stripe").unwrap();
+        let (keys, header) = match_bundle(&orchard, "stripe").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "STRIPE_SECRET_KEY");
         // Service alias narrows to matching key
-        let (keys, header) = match_bundle(&praxis, "db").unwrap();
+        let (keys, header) = match_bundle(&orchard, "db").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
         // Multi-term AND narrows across collection + alias
-        let (keys, header) = match_bundle(&praxis, "praxis db").unwrap();
+        let (keys, header) = match_bundle(&orchard, "orchard db").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "DATABASE_URL");
         // Personal matches both "personal" and German label
         assert!(match_bundle(&personal, "personal").is_some());
@@ -1938,9 +1938,9 @@ mod tests {
         let (keys, header) = match_bundle(&personal, "karten").unwrap();
         assert!(!header && keys.len() == 1 && keys[0].name == "KARTEN_API_KEY");
         // No match
-        assert!(match_bundle(&praxis, "gibt-es-nicht").is_none());
-        praxis.purpose.clear();
-        assert!(match_bundle(&praxis, "lokal").is_none());
+        assert!(match_bundle(&orchard, "gibt-es-nicht").is_none());
+        orchard.purpose.clear();
+        assert!(match_bundle(&orchard, "lokal").is_none());
     }
 }
 

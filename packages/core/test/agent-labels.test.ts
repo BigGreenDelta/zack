@@ -10,8 +10,8 @@ it("words an action label in the language it is asked for", () => {
   const input = { id: 12, status: "doing" };
   expect(describeOp("task.status", input, "de")).toBe("Z-12 → in Arbeit");
   expect(describeOp("task.status", input, "en")).toBe("Z-12 → in progress");
-  expect(describeOp("task.list", { assignee: "robin" }, "de")).not.toBe(
-    describeOp("task.list", { assignee: "robin" }, "en"),
+  expect(describeOp("task.list", { assignee: "toni" }, "de")).not.toBe(
+    describeOp("task.list", { assignee: "toni" }, "en"),
   );
   // An operation without a label stays its name in both.
   expect(describeOp("unknown.op", {}, "en")).toBe("unknown.op");

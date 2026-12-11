@@ -535,8 +535,8 @@ mod tests {
 
     #[test]
     fn strips_subtitle_markup_and_repeated_cues() {
-        let text = "WEBVTT\r\nKind: captions\r\n\r\nNOTE internal\r\nDo not show\r\n\r\n1\r\n00:03.200 --> 00:05.200 align:start\r\n<v.a Robin><b>Hallo</b>\r\n<v.a Robin>Hallo\r\n\r\n2\r\n00:00:05,200 --> 00:00:06,000\r\nMara meldet sich.";
-        assert_eq!(plain_subtitles(text), "Robin: Hallo\nMara meldet sich.");
+        let text = "WEBVTT\r\nKind: captions\r\n\r\nNOTE internal\r\nDo not show\r\n\r\n1\r\n00:03.200 --> 00:05.200 align:start\r\n<v.a Toni><b>Hallo</b>\r\n<v.a Toni>Hallo\r\n\r\n2\r\n00:00:05,200 --> 00:00:06,000\r\nMara meldet sich.";
+        assert_eq!(plain_subtitles(text), "Toni: Hallo\nMara meldet sich.");
     }
 
     #[test]

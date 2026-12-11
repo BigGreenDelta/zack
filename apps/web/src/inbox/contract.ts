@@ -140,7 +140,7 @@ export type Card = {
      */
     groups?: { heading: string; choices: { value: string; label: string }[] }[];
   };
-  /** Line one of three: why you see this ("claude-robin wartet auf dich"). */
+  /** Line one of three: why you see this ("claude-toni wartet auf dich"). */
   why?: string;
   /** The headline: the one thing being decided, in one line. */
   title: string;

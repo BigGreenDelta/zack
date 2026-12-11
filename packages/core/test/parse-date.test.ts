@@ -28,9 +28,9 @@ describe("parseNaturalDate", () => {
     });
 
     expect(
-      parseNaturalDate("Demo mit Praxis morgen 14 Uhr", { now: NOW }),
+      parseNaturalDate("Demo mit Bühne morgen 14 Uhr", { now: NOW }),
     ).toMatchObject({
-      cleanText: "Demo mit Praxis",
+      cleanText: "Demo mit Bühne",
       match: {
         raw: "morgen 14 Uhr",
         kind: "date",
@@ -306,8 +306,8 @@ describe("time.parse, history.list date range, and search actor open tasks", () 
         {
           kind: "human",
           role: "owner",
-          handle: "robin",
-          name: "Robin Albrecht",
+          handle: "toni",
+          name: "Toni Hartwig",
         },
         {
           kind: "human",

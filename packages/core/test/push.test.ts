@@ -10,7 +10,7 @@ import {
 } from "../src/index.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let jonas: Actor;
 let agent: Actor;
 const send = vi.fn<NonNullable<OpContext["push"]>["send"]>();
@@ -50,14 +50,14 @@ beforeAll(async () => {
   const accounts = await database.db
     .insert(schema.user)
     .values([
-      { id: "robin", name: "Robin", email: "robin@example.test" },
+      { id: "toni", name: "Toni", email: "toni@example.test" },
       { id: "jonas", name: "Jonas", email: "jonas@example.test" },
     ])
     .returning();
-  robin = await provisionActor(database.db, accounts[0]);
+  toni = await provisionActor(database.db, accounts[0]);
   await enableTestAreas(database.db);
   jonas = await provisionActor(database.db, accounts[1]);
-  await callOp(context(robin), "agent.create", { handle: "helper" });
+  await callOp(context(toni), "agent.create", { handle: "helper" });
   [agent] = (await database.db.select().from(schema.actor)).filter(
     (row) => row.handle === "helper",
   );
@@ -71,7 +71,7 @@ afterAll(async () => {
 });
 
 it("scopes devices to humans, redacts subscription credentials, and removes expired registrations", async () => {
-  const local = context(robin);
+  const local = context(toni);
   const remote = context(jonas);
   const phone = subscription("phone");
   const saved = await callOp(local, "push.subscribe", phone);
@@ -145,10 +145,10 @@ it("scopes devices to humans, redacts subscription credentials, and removes expi
 });
 
 it("routes personal task events to the right recipients and suppresses self-notifications", async () => {
-  const author = context(robin);
+  const author = context(toni);
   const colleague = context(jonas);
   const helper = context(agent);
-  await callOp(author, "push.subscribe", subscription("Robin"));
+  await callOp(author, "push.subscribe", subscription("Toni"));
   await callOp(colleague, "push.subscribe", subscription("Jonas"));
   await callOp(colleague, "push.subscribe", subscription("Jonas phone"));
 
@@ -195,9 +195,9 @@ it("routes personal task events to the right recipients and suppresses self-noti
 
   await callOp(colleague, "comment.add", {
     id: task.num,
-    text: `@${jonas.handle} @${robin.handle}`,
+    text: `@${jonas.handle} @${toni.handle}`,
   });
-  await expectPush("You were mentioned", robin);
+  await expectPush("You were mentioned", toni);
   await callOp(helper, "task.update", {
     id: task.num,
     title: "Suggested edit",
@@ -213,20 +213,20 @@ it("routes personal task events to the right recipients and suppresses self-noti
   await callOp(author, "task.unblock", { id: task.num });
   expect(await notifications()).toEqual([]);
   await callOp(colleague, "task.answer", { id: task.num, answer: "Ja" });
-  await expectPush("Your question was answered", robin);
+  await expectPush("Your question was answered", toni);
   await callOp(colleague, "task.answer", { id: task.num, answer: "Ja" });
   expect(await notifications()).toEqual([]);
   await callOp(colleague, "task.decline", { id: task.num });
-  await expectPush("Task handed back", robin);
+  await expectPush("Task handed back", toni);
 
   // A record (the agent's own work) waits for nobody and is not pushed.
   await callOp(helper, "task.create", { title: "A record" });
   expect(await notifications()).toEqual([]);
-  // So is a draft Robin's own agent proposes to Robin (inbox-cards.ts
-  // ownAgentDraft): it waits for nobody until Robin looks.
+  // So is a draft Toni's own agent proposes to Toni (inbox-cards.ts
+  // ownAgentDraft): it waits for nobody until Toni looks.
   await callOp(helper, "task.create", {
     title: "A proposal",
-    assignee: "robin",
+    assignee: "toni",
   });
   expect(await notifications()).toEqual([]);
   const draft = await callOp(helper, "task.create", {
@@ -245,7 +245,7 @@ it("routes personal task events to the right recipients and suppresses self-noti
     id: review.num,
     status: "review",
   });
-  await expectPush("Task awaiting approval", robin, review.num);
+  await expectPush("Task awaiting approval", toni, review.num);
 });
 
 it("never waits for delivery to finish before committing the task", async () => {
@@ -253,13 +253,13 @@ it("never waits for delivery to finish before committing the task", async () => 
   send.mockImplementationOnce(() => promise);
   const result = await callOp(context(jonas), "task.create", {
     title: "The relay is down",
-    assignee: robin.handle,
+    assignee: toni.handle,
   });
   expect(jobs).toHaveLength(1);
   expect(
-    (
-      await callOp(context(robin), "inbox.list", { includeAllKinds: true })
-    ).some((item) => item.task === result.num),
+    (await callOp(context(toni), "inbox.list", { includeAllKinds: true })).some(
+      (item) => item.task === result.num,
+    ),
   ).toBe(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
   reject(new Error("relay unreachable"));
@@ -313,7 +313,7 @@ it("pushes an extracted draft to the uploader once the approval card commits", a
 });
 
 it("notifies the colleague who re-asked with identical options when the creator answers", async () => {
-  const creator = context(robin);
+  const creator = context(toni);
   const [questionAuthor] = await database.db
     .insert(schema.actor)
     .values({

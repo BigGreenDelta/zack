@@ -18,7 +18,7 @@ vi.mock("@tanstack/react-query", () => ({
     cancelQueries: vi.fn(),
   }),
 }));
-vi.mock("../shell/data", () => ({ useMe: () => ({ handle: "robin" }) }));
+vi.mock("../shell/data", () => ({ useMe: () => ({ handle: "toni" }) }));
 vi.mock("../i18n", () => ({
   useT: () => (key: string) => key,
   useLanguage: () => "en",

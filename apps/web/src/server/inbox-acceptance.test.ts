@@ -27,7 +27,7 @@ const origin = "https://zack.example.test";
 const now = new Date();
 const later = new Date(now.getTime() + 2 * 86_400_000).toISOString();
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let mara: Actor;
 let claude: Actor;
 let cursor: Actor;
@@ -54,7 +54,7 @@ const agent = async (handle: string, by: Actor) => {
 
 const instruction =
   "Bestätigungslink in der Mail des Zahlungsanbieters öffnen, dann im Dashboard bestätigen";
-const where = "Postfach robin@example.test, Mail „Bestätige dein Konto“";
+const where = "Postfach toni@example.test, Mail „Bestätige dein Konto“";
 let takeoverId: string;
 let personTask: number;
 let linkedTask: number;
@@ -69,26 +69,26 @@ beforeAll(async () => {
   const [first, second] = await db
     .insert(schema.user)
     .values([
-      { id: "robin", name: "Robin Albrecht", email: "robin@example.test" },
+      { id: "toni", name: "Toni Hartwig", email: "toni@example.test" },
       { id: "mara", name: "Mara Lindqvist", email: "mara@example.test" },
     ])
     .returning();
-  robin = await provisionActor(db, first);
+  toni = await provisionActor(db, first);
   mara = await provisionActor(db, second);
   await enableTestAreas(db);
-  claude = await agent("claude-robin", robin);
-  cursor = await agent("cursor-robin", robin);
-  notes = await agent("notes-robin", robin);
-  await callOp(context(robin), "project.create", {
+  claude = await agent("claude-toni", toni);
+  cursor = await agent("cursor-toni", toni);
+  notes = await agent("notes-toni", toni);
+  await callOp(context(toni), "project.create", {
     name: "Hafenblick",
     tier: "firma",
   });
 
-  // 1. A task a person gives Robin.
+  // 1. A task a person gives Toni.
   personTask = (
     await callOp(context(mara), "task.create", {
       title: "Angebot für den Hafenblick-Workshop gegenlesen",
-      assignee: robin.handle,
+      assignee: toni.handle,
     })
   ).num;
 
@@ -108,17 +108,17 @@ beforeAll(async () => {
   takeoverId = takeover.id;
   expect(takeover.url).toBe(`${origin}/inbox?r=${takeover.id}`);
 
-  // 3. Two key requests from another agent of Robin's on another machine.
-  await callOp(context(robin), "key.create", {
+  // 3. Two key requests from another agent of Toni's on another machine.
+  await callOp(context(toni), "key.create", {
     bundle: "zahlung",
     purpose: "Zahlungsanbieter",
     variables: ["LIVE_KEY", "WEBHOOK_SECRET"],
   });
-  await callOp(context(robin), "key.set", {
+  await callOp(context(toni), "key.set", {
     name: "LIVE_KEY",
     credential: "demo-live-value",
   });
-  await callOp(context(robin), "key.set", {
+  await callOp(context(toni), "key.set", {
     name: "WEBHOOK_SECRET",
     credential: "demo-webhook-value",
   });
@@ -143,7 +143,7 @@ beforeAll(async () => {
     );
   }
 
-  // 4. Two approvals Robin already answered.
+  // 4. Two approvals Toni already answered.
   for (const verdict of ["yes", "no"] as const) {
     const asked = await callOp(context(claude), "request.approval", {
       payload: {
@@ -153,14 +153,14 @@ beforeAll(async () => {
       },
       deadline: later,
     });
-    await callOp(context(robin, "ui"), "request.answer", {
+    await callOp(context(toni, "ui"), "request.answer", {
       id: asked.id,
       verdict,
     });
     answered.push({ id: asked.id, url: asked.url });
   }
 
-  // 5. Thirty drafts one of Robin's agents made from meeting notes (from
+  // 5. Thirty drafts one of Toni's agents made from meeting notes (from
   // a legacy burst larger than the current draft ceiling).
   const base = now.getTime() - 40 * 60_000;
   for (let i = 1; i <= 30; i++) {
@@ -171,12 +171,12 @@ beforeAll(async () => {
         title: `Aus den Meeting-Notizen ${i}`,
         status: "draft",
         creatorId: notes.id,
-        assigneeId: robin.id,
+        assigneeId: toni.id,
         updatedAt: at,
       })
       .returning();
     await db.insert(schema.inboxItem).values({
-      actorId: robin.id,
+      actorId: toni.id,
       kind: "draft",
       taskId: task.id,
       createdAt: at,
@@ -190,7 +190,7 @@ beforeAll(async () => {
       .insert(schema.request)
       .values({
         createdAt: new Date(now.getTime() - (2 + i) * 86_400_000).toISOString(),
-        ownerId: robin.id,
+        ownerId: toni.id,
         requesterId: claude.id,
         deadline: later,
         question: {
@@ -210,7 +210,7 @@ beforeAll(async () => {
       })
       .returning();
     await db.insert(schema.inboxItem).values({
-      actorId: robin.id,
+      actorId: toni.id,
       kind: "request",
       requestId: row.id,
       action: "withdrawn",
@@ -220,7 +220,7 @@ beforeAll(async () => {
   }
   await db.insert(schema.inboxItem).values(
     Array.from({ length: 4 }, (_, i) => ({
-      actorId: robin.id,
+      actorId: toni.id,
       kind: "agent_connected" as const,
       title: `@agent-${i + 1} ist verbunden`,
       createdAt: new Date(now.getTime() - i * 30_000).toISOString(),
@@ -234,12 +234,12 @@ afterAll(async () => {
   await database?.close();
 });
 
-it("puts exactly the four things that wait on Robin first, on every surface", async () => {
+it("puts exactly the four things that wait on Toni first, on every surface", async () => {
   // A plain call lists everything that waits, over every surface. Only the
   // exact call installed desktop builds from before 2026-12-08 make, a
   // person's token over plain REST with {limit: 500}, keeps the narrow list
   // they can read (desktop-startup.test.ts).
-  const legacy = await callOp(context(robin, "api"), "inbox.list", {
+  const legacy = await callOp(context(toni, "api"), "inbox.list", {
     limit: 500,
   });
   expect(legacy.some((row) => row.requestId)).toBe(false);
@@ -249,7 +249,7 @@ it("puts exactly the four things that wait on Robin first, on every surface", as
     ["api", {}],
     ["api", { includeAllKinds: true }],
   ] as const) {
-    const rows = await callOp(context(robin, via), "inbox.list", input);
+    const rows = await callOp(context(toni, via), "inbox.list", input);
     const pile = waitingCards(rows);
     expect(new Set(pile.map((card) => card.key))).toEqual(
       new Set([
@@ -269,7 +269,7 @@ it("puts exactly the four things that wait on Robin first, on every surface", as
   }
   // The web shell's query; the apps put a person's task first, then what
   // the agents are blocked on, then the drafts (order.test.ts, requests.rs).
-  const rows = await callOp(context(robin, "ui"), "inbox.list", {
+  const rows = await callOp(context(toni, "ui"), "inbox.list", {
     includeAllKinds: true,
   });
   // Titled by what is asked: the takeover by its instruction (the linked
@@ -285,7 +285,7 @@ it("puts exactly the four things that wait on Robin first, on every surface", as
       i === 0 ? "zahlung/LIVE_KEY" : "zahlung/WEBHOOK_SECRET",
     );
   }
-  const keyRequests = await callOp(context(robin, "ui"), "request.list", {
+  const keyRequests = await callOp(context(toni, "ui"), "request.list", {
     open: true,
   });
   for (const card of keyCards) {
@@ -317,26 +317,26 @@ it("puts exactly the four things that wait on Robin first, on every surface", as
     expect(rows.some((row) => row.requestId === id)).toBe(false);
 
   // Every number says four: push badge (Dock and app icon), prime, Slack.
-  const device = await callOp(context(robin), "push.subscribe", {
-    endpoint: "https://fcm.googleapis.com/fcm/send/robin",
+  const device = await callOp(context(toni), "push.subscribe", {
+    endpoint: "https://fcm.googleapis.com/fcm/send/toni",
     p256dh: "A".repeat(87),
     auth: "B".repeat(22),
-    device: "robin",
+    device: "toni",
   });
   await Promise.all(jobs.splice(0));
   send.mockClear();
-  await callOp(context(robin), "push.test", { id: device.id });
+  await callOp(context(toni), "push.test", { id: device.id });
   await Promise.all(jobs.splice(0));
   const [, payload] = send.mock.calls[0];
   expect(JSON.parse(payload).notification.app_badge).toBe("4");
-  const brief = await callOp(context(robin), "prime", {});
+  const brief = await callOp(context(toni), "prime", {});
   expect(
     Object.values((brief as { inbox: Record<string, number> }).inbox).reduce(
       (sum, count) => sum + count,
       0,
     ),
   ).toBe(4);
-  const data = await today({ db: database.db, bus: new EventBus() }, robin);
+  const data = await today({ db: database.db, bus: new EventBus() }, toni);
   const [, waiting] = todayBlocks(
     { appUrl: origin } as SlackConfig,
     data,
@@ -366,7 +366,7 @@ it("returns one link per request that opens exactly its card", async () => {
   expect(asked.url).toBe(`${origin}/inbox?r=${asked.id}`);
   for (const { id, url } of [...answered, { id: takeoverId, url: "" }]) {
     if (url) expect(url).toBe(`${origin}/inbox?r=${id}`);
-    const listed = await callOp(context(robin, "ui"), "request.list", { id });
+    const listed = await callOp(context(toni, "ui"), "request.list", { id });
     expect(listed.requests[0]?.id).toBe(id);
     expect(listed.requests[0]?.url).toBe(`${origin}/inbox?r=${id}`);
   }
@@ -385,7 +385,7 @@ it("releases the agent with one click on the takeover, done or not", async () =>
   });
   const cursorBefore = "cursor" in before ? before.cursor : 0;
   // "Done" is the card's primary button: request.answer reply Erledigt.
-  await callOp(context(robin, "ui"), "request.answer", {
+  await callOp(context(toni, "ui"), "request.answer", {
     id: takeoverId,
     reply: "Erledigt",
   });
@@ -414,7 +414,7 @@ it("releases the agent with one click on the takeover, done or not", async () =>
   );
   // The card left the pile; the other three (and the question the link
   // test added) still wait.
-  const rows = await callOp(context(robin, "mcp"), "inbox.list", {});
+  const rows = await callOp(context(toni, "mcp"), "inbox.list", {});
   const keys = waitingCards(rows).map((card) => card.key);
   expect(keys).not.toContain(`request:${takeoverId}`);
   expect(keys).toHaveLength(4);
@@ -427,12 +427,12 @@ it("releases the agent with one click on the takeover, done or not", async () =>
     deadline: later,
   });
   await expect(
-    callOp(context(robin, "ui"), "request.answer", {
+    callOp(context(toni, "ui"), "request.answer", {
       id: second.id,
       verdict: "no",
     }),
   ).rejects.toThrow(/reason/);
-  await callOp(context(robin, "ui"), "request.answer", {
+  await callOp(context(toni, "ui"), "request.answer", {
     id: second.id,
     verdict: "no",
     reply: "Telefon liegt im Büro",

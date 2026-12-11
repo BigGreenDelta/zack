@@ -71,9 +71,9 @@ const human = (handle: string, name: string): Actor => ({
   createdAt: "2026-01-01T00:00:00.000Z",
 });
 // i18n-ignore: fictional actor name
-const robin = human("robin", "Robin Albrecht");
+const toni = human("toni", "Toni Hartwig");
 const guest = human("guest", "R.");
-const agent: Actor = { ...human("robin-agent", "Robin"), kind: "agent" };
+const agent: Actor = { ...human("toni-agent", "Toni"), kind: "agent" };
 const project = (name: string, tier: Project["tier"]): Project => ({
   id: name,
   slug: name.toLowerCase(),
@@ -102,7 +102,7 @@ const project = (name: string, tier: Project["tier"]): Project => ({
 const demoProject = project("Demo", "produkt");
 function exampleRows(t: Translate) {
   const longProject = project(
-    t("styleguide.sampleProjectClientPortalAndMigration"),
+    t("styleguide.sampleProjectKilnScheduleAndMigration"),
     "beratung",
   );
 
@@ -118,9 +118,9 @@ function exampleRows(t: Translate) {
     status: "todo",
     weight: "easy",
     priority: "mid",
-    assignee: "robin",
+    assignee: "toni",
     assigneeKind: "human",
-    creator: "robin",
+    creator: "toni",
     creatorKind: "human",
     project: "demo",
     side: null,
@@ -169,7 +169,7 @@ function exampleRows(t: Translate) {
     },
     {
       label: t("styleguide.agentDraft"),
-      task: card({ status: "draft", creator: "robin-agent" }),
+      task: card({ status: "draft", creator: "toni-agent" }),
       props: { creator: agent },
     },
     {
@@ -195,7 +195,7 @@ function exampleRows(t: Translate) {
         weight: "big",
         side: "sales",
         dueOn: inDays(30).slice(0, 10),
-        creator: "robin-agent",
+        creator: "toni-agent",
       }),
       props: { project: longProject, creator: agent },
     },
@@ -304,8 +304,8 @@ function Styleguide() {
         <Row>
           <FieldChip
             label={t("labels.fieldAssignee")}
-            value={robin.name ?? robin.handle}
-            icon={<Avatar actor={robin} size="xs" />}
+            value={toni.name ?? toni.handle}
+            icon={<Avatar actor={toni} size="xs" />}
           />
           <FieldChip
             label={t("serverSlack.fieldProject")}
@@ -325,10 +325,10 @@ function Styleguide() {
 
       <Section title={t("styleguide.avatars")}>
         <Row>
-          <Avatar actor={robin} size="lg" me />
+          <Avatar actor={toni} size="lg" me />
           <Avatar actor={guest} size="lg" />
           <Avatar actor={agent} size="lg" />
-          <Avatar actor={robin} size="md" me />
+          <Avatar actor={toni} size="md" me />
           <Avatar actor={guest} size="sm" />
           <Avatar actor={agent} size="xs" />
         </Row>
@@ -508,10 +508,10 @@ function Styleguide() {
               </p>
               <TaskRow
                 task={task}
-                assignee={robin}
+                assignee={toni}
                 project={demoProject}
-                creator={robin}
-                meHandle="robin"
+                creator={toni}
+                meHandle="toni"
                 onOpen={() => {}}
                 onCheck={() => {}}
                 {...props}
