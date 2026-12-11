@@ -452,11 +452,12 @@ function ReplyRow({
   // The field leaves the page (list view, another route): wipe the node itself,
   // which the keyboard guard may still hold on to.
   useEffect(() => {
+    if (!secret || closed) return;
     const node = field.current;
     return () => {
-      if (secret && node) node.value = "";
+      if (node) node.value = "";
     };
-  }, [secret]);
+  }, [secret, closed]);
   if (secret && closed)
     return (
       <button
