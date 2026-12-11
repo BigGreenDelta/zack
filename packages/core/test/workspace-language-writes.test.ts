@@ -79,7 +79,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
     const fetched = await callOp(ctx(owner), "task.get", { id: created.num });
     expect(fetched.comments[0]?.body).toBe("Zurückgegeben: Needs context");
 
-    // Meeting source text stored in the shared workspace is byte-identical to origin/main in de.
+    // Meeting source text stored in the shared workspace stays byte for byte what arrived, in de.
     const jobs: Promise<void>[] = [];
     const arrived = await receiveMeeting(
       {

@@ -4,7 +4,7 @@
  * missed and invented items, latency and cost from the module's own ledger.
  * docs/ai.md explains how to read it and records the last run.
  *
- *   set -a; . ~/.config/zack-dev/anthropic.env; set +a
+ *   export ANTHROPIC_API_KEY=...
  *   bun packages/core/eval/ai-eval.ts [--jobs source.extract,agent.chat] [--models haiku,sonnet]
  *                          [--reps 1] [--budget-usd 2]
  *

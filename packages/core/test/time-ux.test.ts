@@ -188,7 +188,7 @@ describe("time.invoice_draft", () => {
   it("is complete once address and rate are set, and empties after invoicing", async () => {
     await callOp(ctx(), "client.update", {
       client: "Töpferei Flockentakt",
-      address: "Hauptstraße 1\n10115 Berlin",
+      address: "Musterstraße 1\n12345 Musterstadt",
     });
     await callOp(ctx(), "project.update", {
       slug: "workshop",
@@ -204,7 +204,7 @@ describe("time.invoice_draft", () => {
     });
     expect(draft.missing).toEqual([]);
     expect(draft.totals.amountCents).toBe(33250 + 12000);
-    expect(draft.client?.address).toBe("Hauptstraße 1\n10115 Berlin");
+    expect(draft.client?.address).toBe("Musterstraße 1\n12345 Musterstadt");
     await callOp(ctx(), "time.invoice", {
       ref: "RE-1",
       ids: draft.entryIds,

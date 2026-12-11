@@ -1,5 +1,5 @@
 /**
- * Fictional, messy German meeting transcripts for scripts/ai-eval.ts, as a
+ * Fictional, messy German meeting transcripts for eval/ai-eval.ts, as a
  * speech-to-text service would deliver them: speaker labels, filler words,
  * corrections, things said in passing. Every company, person and customer is
  * made up. The 30- and 90-minute transcripts mix hand-written core segments

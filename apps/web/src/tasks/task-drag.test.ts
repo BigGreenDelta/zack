@@ -69,8 +69,8 @@ describe("drop to operation", () => {
       op: { op: "assign", assignee: null },
     });
     expect(
-      verdict({}, { kind: "project", slug: "kompass", name: "Kompass" }),
-    ).toEqual({ op: { op: "project", slug: "kompass" } });
+      verdict({}, { kind: "project", slug: "tonregal", name: "Tonregal" }),
+    ).toEqual({ op: { op: "project", slug: "tonregal" } });
     expect(
       verdict(
         {},
@@ -143,8 +143,8 @@ describe("targets that stay dark: the drop would change nothing", () => {
     [{ status: "backlog" }, { kind: "backlog" }],
     [{ assignee: null }, { kind: "pinboard" }],
     [
-      { project: "kompass" },
-      { kind: "project", slug: "kompass", name: "Kompass" },
+      { project: "tonregal" },
+      { kind: "project", slug: "tonregal", name: "Tonregal" },
     ],
     [
       { assignee: "mara" },
@@ -406,11 +406,11 @@ describe("runDrop: each operation calls its action with these arguments", () => 
     [{ op: "assign", assignee: "mara" }, "assign", ["mara"]],
     [{ op: "assign", assignee: null }, "assign", [null]],
     [
-      { op: "project", slug: "kompass" },
+      { op: "project", slug: "tonregal" },
       "update",
       [
-        { project: "kompass" },
-        { undoLabel: 'taskDrag.movedToProject{"name":"Kompass"}' },
+        { project: "tonregal" },
+        { undoLabel: 'taskDrag.movedToProject{"name":"Tonregal"}' },
       ],
     ],
     [
@@ -421,7 +421,7 @@ describe("runDrop: each operation calls its action with these arguments", () => 
   ])("%o calls %s", async (op, name, args) => {
     const fake = actions();
     const card = task();
-    await runDrop(fake, card, op, { t, projectName: () => "Kompass" });
+    await runDrop(fake, card, op, { t, projectName: () => "Tonregal" });
     const calls = Object.entries(fake).filter(([, fn]) => fn.mock.calls.length);
     expect(calls.map(([key]) => key)).toEqual([name]);
     expect(fake[name as keyof typeof fake].mock.calls[0]).toEqual([

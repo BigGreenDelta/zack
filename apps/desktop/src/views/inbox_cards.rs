@@ -1484,7 +1484,7 @@ pub mod scenes {
         state.inbox_ui.notiert = true;
     }
 
-    /// Tonight's case (`mock::inbox::stapel`): eight cards for 54 rows.
+    /// The full pile (`mock::inbox::stapel`): eight cards for 54 rows.
     pub fn stapel(state: &mut State) {
         if let Some(mock) = &mut state.mock {
             crate::mock::inbox::stapel(mock);

@@ -39,7 +39,7 @@ describe("parseTimePhrase", () => {
     ["am Fr 2h Tests", { day: "2026-12-04", seconds: 7200, text: "Tests" }],
     ["3.12. 2h für Flockentakt", { day: "2026-12-03", text: "Flockentakt" }],
     ["vorgestern 4h Z-12", { day: "2026-12-06", task: 12, text: "" }],
-    ["2h #lindenau-app Login", { project: "lindenau-app", text: "Login" }],
+    ["2h #tonregal-app Login", { project: "tonregal-app", text: "Login" }],
     [
       "2h Abstimmung nicht abrechenbar",
       { billable: false, text: "Abstimmung" },

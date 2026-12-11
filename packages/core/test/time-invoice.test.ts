@@ -23,7 +23,7 @@ const add = (project: string, start: string, end: string) =>
 async function client(name: string, slug: string, rate: number | null) {
   const row = await callOp(ctx(), "client.create", {
     name,
-    address: "Hauptstraße 1\n10115 Berlin",
+    address: "Musterstraße 1\n12345 Musterstadt",
   });
   await callOp(ctx(), "project.create", {
     slug,
@@ -168,7 +168,7 @@ describe("the hand-off", () => {
       .where(eq(schema.actor.handle, "chef-bot"));
     // The longest name a client may have; the long text is the address.
     const longName = (suffix: string) =>
-      `${"Genossenschaft für nachhaltige Quartiersarbeit und Nachbarschaftshilfe am Lindenhof ".repeat(2).slice(0, 119)}${suffix}`;
+      `${"Genossenschaft für nachhaltige Quartiersarbeit und Nachbarschaftshilfe am Musterhof ".repeat(2).slice(0, 119)}${suffix}`;
     const address =
       `Zu Händen der Buchhaltung\n${"Gebäude C, dritter Stock, Eingang über den Hof. ".repeat(40)}`.slice(
         0,
@@ -182,15 +182,15 @@ describe("the hand-off", () => {
       expect(Array.from(name)).toHaveLength(120);
       const row = await callOp(ctx(), "client.create", { name, address });
       await callOp(ctx(), "project.create", {
-        slug: `lindenhof-${suffix.toLowerCase()}`,
-        name: `Lindenhof ${suffix}`,
+        slug: `musterhof-${suffix.toLowerCase()}`,
+        name: `Musterhof ${suffix}`,
         tier: "beratung",
         client: row.id,
         billable: true,
         hourlyRateCents: 9000,
       });
       await add(
-        `lindenhof-${suffix.toLowerCase()}`,
+        `musterhof-${suffix.toLowerCase()}`,
         "2026-12-04T09:00:00+01:00",
         "2026-12-04T10:00:00+01:00",
       );
