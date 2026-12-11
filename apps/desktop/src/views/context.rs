@@ -300,11 +300,9 @@ pub(super) fn view(state: &State, cx: &mut Cx<State>, scope: Option<&str>) -> Op
     }
     let (width, height) = cx.window_size();
     let width_menu = 240.0_f32.min((width - 16.0).max(0.0));
-    // Keep agent actions below the visible part of the heading and inside the scroll viewport.
+    // Keep agent actions inside the list below the fixed page heading.
     let top = if scope.is_none() && cx.layout_in_with("agents-list", &menu.anchor, |_| ()).is_some() {
-        let viewport = cx.window_layout("agents-list").map_or(0.0, |[_, y, _, _]| y);
-        let heading = cx.window_layout("agents-page-header").map_or(0.0, |[_, y, _, h]| y + h);
-        viewport.max(heading) + 8.0
+        cx.window_layout("agents-list").map_or(8.0, |[_, y, _, _]| y + 8.0)
     } else {
         8.0
     };

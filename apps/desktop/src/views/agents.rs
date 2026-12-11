@@ -1267,11 +1267,10 @@ pub fn view(state: &State, _look: Look) -> El {
     )));
     recent = recent.child(super::handoffs::view(state));
     col().key("agents").w_full().grow(1.0).min_h(0.0).px(28.0).items_center()
-        .child(col().key("agents-list").w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
-            .scroll(rune::ScrollSpec { stick_bottom: false })
-            .child(header(messages::labels_agents(), Some(messages::desktop_agents_agents_intro().into()), Some(browser_button()))
-                .key("agents-page-header"))
-            .child(col().w_full().gap(24.0).pb(24.0)
+        .child(col().w_full().max_w(COLUMN).grow(1.0).min_h(0.0)
+            .child(header(messages::labels_agents(), Some(messages::desktop_agents_agents_intro().into()), Some(browser_button())))
+            .child(col().key("agents-list").w_full().grow(1.0).min_h(0.0).gap(24.0).pb(24.0)
+                .scroll(rune::ScrollSpec { stick_bottom: false })
                 .child(hero)
                 .children(super::agents_connect::consent(state))
                 .child(agents)

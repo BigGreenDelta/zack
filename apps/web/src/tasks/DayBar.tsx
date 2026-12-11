@@ -14,7 +14,6 @@ const order: RingState[] = [
   "blocked",
   "open",
 ];
-const MAX_BLOCKS = 16;
 
 /**
  * The day as blocks: one per task of today, and a finished task turns to
@@ -38,21 +37,33 @@ export function DayBar({ open }: { open: TaskCard[] }) {
       setFlashFrom(seen.current);
     seen.current = count;
   }, [count, data]);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = strip.current;
+    if (!total || !element) return;
+    // Keep measuring the available slot even when the complete strip won't fit.
+    const measure = () => {
+      element.dataset.fits = String(element.scrollWidth <= element.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [total]);
   if (!total) return null;
   const states = [
     ...done.map((): RingState => "done"),
     ...open.map((task) => ringState(task)),
   ].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   return (
-    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 text-meta text-text-2 max-md:w-full max-md:text-[14.5px]">
+    <div className="flex min-w-0 max-w-full items-center gap-3 text-meta text-text-2 max-md:w-full max-md:text-[14.5px]">
       <div
+        ref={strip}
         className="day-blocks fit max-md:[--gap:2px]"
-        style={
-          { "--blocks": Math.min(states.length, MAX_BLOCKS) } as CSSProperties
-        }
+        style={{ "--blocks": total } as CSSProperties}
         aria-hidden="true"
       >
-        {states.slice(0, MAX_BLOCKS).map((state, index) => (
+        {states.map((state, index) => (
           <i
             // biome-ignore lint/suspicious/noArrayIndexKey: blocks have no identity, only an order
             key={index}
@@ -73,7 +84,7 @@ export function DayBar({ open }: { open: TaskCard[] }) {
           />
         ))}
       </div>
-      <span className="tabular whitespace-nowrap">
+      <span className="tabular shrink-0 whitespace-nowrap">
         {(() => {
           const [before, after] = t("webTasks.dayBarProgress", {
             done: slot,

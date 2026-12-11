@@ -1115,11 +1115,13 @@ pub fn browser_button() -> El {
 /// Anchor action feedback at the lower right, clear of page headings and their actions.
 fn activity_toast(state: &State, cx: &Cx<State>) -> Option<El> {
     let (caption, undo) = state.activity.notice.as_ref()?;
-    let mut bottom = 18.0;
-    if let Some([pill_right, pill_top]) = cx.layout_with("new-task", |[x, y, w, _]| [x + w, y]) {
-        let toast_left = cx.layout_with("activity-toast", |[x, _, _, _]| x);
-        if toast_left.is_none_or(|left| left < pill_right + 8.0) {
-            bottom = cx.window_size().1 - pill_top + 8.0;
+    let mut bottom = 18.0_f32;
+    let toast_left = cx.layout_with("activity-toast", |[x, _, _, _]| x);
+    for control in ["new-task", "selection-bar"] {
+        if let Some([right, top]) = cx.layout_with(control, |[x, y, w, _]| [x + w, y])
+            && toast_left.is_none_or(|left| left < right + 8.0)
+        {
+            bottom = bottom.max(cx.window_size().1 - top + 8.0);
         }
     }
     Some(

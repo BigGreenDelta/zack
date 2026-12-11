@@ -16,23 +16,25 @@ pub fn view(state: &State, look: Look) -> El {
         Screen::Today => {
             let done = data.map_or(0, |d| d.done.len());
             let total = done + tasks.iter().filter(|t| t.status != crate::api::Status::Draft).count();
-            let mut blocks = row().gap(4.0).center_y();
-            for _ in 0..done.min(16) {
-                blocks = blocks.child(day_block(None));
-            }
-            for task in tasks
-                .iter()
-                .filter(|t| t.status != crate::api::Status::Draft)
-                .take(16usize.saturating_sub(done))
-            {
-                blocks = blocks.child(super::context::task(day_block(Some(task)), task));
-            }
+            let blocks = (total <= 16).then(|| {
+                let mut blocks = row().gap(4.0).center_y();
+                for _ in 0..done {
+                    blocks = blocks.child(day_block(None));
+                }
+                for task in tasks
+                    .iter()
+                    .filter(|t| t.status != crate::api::Status::Draft)
+                {
+                    blocks = blocks.child(super::context::task(day_block(Some(task)), task));
+                }
+                blocks
+            });
             let progress = row()
                 .key("day-blocks")
                 .gap(12.0)
                 .center_y()
                 .pb(4.0)
-                .child(blocks)
+                .children(blocks)
                 .child(
                     row()
                         .gap(4.0)
