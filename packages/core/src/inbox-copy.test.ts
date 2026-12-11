@@ -65,18 +65,18 @@ describe("server inbox copy", () => {
       requesterKind: "agent" as const,
       requesterHandle: "coder",
       requesterName: "Coder",
-      personName: "Robin Albrecht",
-      ownerName: "Robin Albrecht",
+      personName: "Toni Hartwig",
+      ownerName: "Toni Hartwig",
     };
     expect(formatKeyEnded(data, "en")).toEqual({
       title:
-        "@coder (Robin Albrecht’s agent) access to API_KEY from “prod” ended",
+        "@coder (Toni Hartwig’s agent) access to API_KEY from “prod” ended",
       detail:
         "Rotate at the provider: API_KEY from “prod”. Fetched values keep working until you change them there.",
     });
     expect(formatKeyEnded(data, "de")).toEqual({
       title:
-        "Zugriff von @coder (Agent von Robin Albrecht) auf API_KEY aus „prod“ beendet",
+        "Zugriff von @coder (Agent von Toni Hartwig) auf API_KEY aus „prod“ beendet",
       detail:
         "Beim Anbieter wechseln: API_KEY aus „prod“. Abgerufene Werte funktionieren weiter, bis du sie dort änderst.",
     });
@@ -85,23 +85,23 @@ describe("server inbox copy", () => {
   it("renders agent connection and reused pairing notices in both languages", () => {
     const connected = {
       kind: "connected" as const,
-      actorName: "Robin Albrecht",
+      actorName: "Toni Hartwig",
       harness: "Claude Code",
-      agentHandle: "robin-agent",
+      agentHandle: "toni-agent",
       level: "work" as const,
     };
     expect(formatAgentConnected(connected, "en")).toBe(
-      "Robin Albrecht connected Claude Code as @robin-agent · Collaborate",
+      "Toni Hartwig connected Claude Code as @toni-agent · Collaborate",
     );
     expect(formatAgentConnected(connected, "de")).toBe(
-      "Robin Albrecht hat Claude Code als @robin-agent verbunden · Mitarbeiten",
+      "Toni Hartwig hat Claude Code als @toni-agent verbunden · Mitarbeiten",
     );
     expect(
       formatAgentConnected(
-        { kind: "reused_pairing", agentHandle: "robin-agent" },
+        { kind: "reused_pairing", agentHandle: "toni-agent" },
         "en",
       ),
-    ).toContain("@robin-agent has been disconnected");
+    ).toContain("@toni-agent has been disconnected");
   });
 
   it("renders time budgets and runaway timers in both languages", () => {
@@ -198,7 +198,7 @@ describe("renderSshApproval", () => {
   const stored = "Fingerabdruck über einen zweiten Kanal vergleichen.";
   const row = {
     question: {
-      question: "Schlüssel: SSH @robin",
+      question: "Schlüssel: SSH @toni",
       activity: stored,
       blocker: "",
       options: [],
@@ -210,10 +210,10 @@ describe("renderSshApproval", () => {
       resource: "ssh",
       payload: {
         kind: "other",
-        target: "Schlüssel: SSH @robin",
+        target: "Schlüssel: SSH @toni",
         values: [
           { name: "fingerprint", value: "SHA256:abc" },
-          { name: "person", value: "robin" },
+          { name: "person", value: "toni" },
           { name: "pruefung", value: stored },
         ],
       },
@@ -222,15 +222,15 @@ describe("renderSshApproval", () => {
 
   it("words a stored SSH approval for an English reader", () => {
     const en = renderSshApproval(row, "en");
-    expect(en.approval.payload.target).toBe("Key: SSH @robin");
+    expect(en.approval.payload.target).toBe("Key: SSH @toni");
     expect(en.question).toMatchObject({
-      question: "Key: SSH @robin",
+      question: "Key: SSH @toni",
       activity: "Compare the fingerprint over a second channel.",
       fallback: "Not approved.",
     });
     expect(en.approval.payload.values).toEqual([
       { name: "fingerprint", value: "SHA256:abc" },
-      { name: "person", value: "robin" },
+      { name: "person", value: "toni" },
       {
         name: "check",
         value: "Compare the fingerprint over a second channel.",

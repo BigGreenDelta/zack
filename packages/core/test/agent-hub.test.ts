@@ -23,16 +23,16 @@ vi.mock("../../../apps/web/src/server/auth.server", () => ({
   getAuth: vi.fn(),
 }));
 
-// Two people and three agents, as in the walk-through: Robin owns a laptop
+// Two people and three agents, as in the walk-through: Toni owns a laptop
 // and a server agent, Sasha owns one agent. All names are invented.
 const start = new Date("2026-12-09T10:00:00Z");
 const at = (minutes: number) => new Date(+start + minutes * 60_000);
 const bus = new EventBus();
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let sasha: Actor;
-let laptop: Actor; // robin's claude
-let server: Actor; // robin's codex
+let laptop: Actor; // toni's claude
+let server: Actor; // toni's codex
 let other: Actor; // sasha's claude
 let clock = 0;
 
@@ -108,15 +108,15 @@ beforeAll(async () => {
   await enableTestAreas(database.db);
   vi.stubEnv("ZACK_REQUEST_SECRET_KEY", randomBytes(32).toString("base64"));
   vi.stubEnv("ZACK_KEYS_SECRET", randomBytes(32).toString("base64"));
-  robin = await person("robin");
+  toni = await person("toni");
   sasha = await person("sasha");
   await database.db
     .update(schema.actor)
     .set({ role: "owner" })
-    .where(eq(schema.actor.id, robin.id));
-  robin = await actorRow(robin.id);
-  laptop = await agent("claude-robin", robin);
-  server = await agent("codex-robin", robin);
+    .where(eq(schema.actor.id, toni.id));
+  toni = await actorRow(toni.id);
+  laptop = await agent("claude-toni", toni);
+  server = await agent("codex-toni", toni);
   other = await agent("claude-sasha", sasha);
 }, 30_000);
 afterAll(async () => {
@@ -140,7 +140,7 @@ it("signals a mentioned agent and the assignee on another agent's comment, once 
   const otherSince = await cursorOf(other);
   await call(ctx(other, clock + 1), "comment.add", {
     id: task.num,
-    text: "@claude-robin welche Postgres-Version läuft auf Staging?",
+    text: "@claude-toni welche Postgres-Version läuft auf Staging?",
   });
   const [mention] = await signalsFor(laptop, laptopSince);
   expect(mention).toMatchObject({
@@ -183,12 +183,12 @@ it("signals each blocked task once when its blocker is done, without naming the 
     assignee: other.handle,
     confirmed: true,
   });
-  const first = await call(ctx(robin), "task.create", {
+  const first = await call(ctx(toni), "task.create", {
     title: "Checkout an Zahlung anbinden",
     assignee: server.handle,
     confirmed: true,
   });
-  const second = await call(ctx(robin), "task.create", {
+  const second = await call(ctx(toni), "task.create", {
     title: "Rechnungen an Zahlung anbinden",
     assignee: server.handle,
     confirmed: true,
@@ -289,8 +289,8 @@ it("names the audited transition that caused a task signal (sourceEventId)", asy
   await done(
     "Freigabe abwarten",
     "task.approve",
-    (num) => call(ctx(robin), "task.approve", { id: num }),
-    (num) => call(ctx(robin), "task.status", { id: num, status: "review" }),
+    (num) => call(ctx(toni), "task.approve", { id: num }),
+    (num) => call(ctx(toni), "task.status", { id: num, status: "review" }),
   );
   await done("Direkt erledigen", "task.status", (num) =>
     call(ctx(server), "task.status", {
@@ -350,22 +350,22 @@ it("stops a chain of agent-caused signals at eight hops with one line to the own
 // Item 3: keys.
 
 it("tells an agent asking for a key that it was stored elsewhere and who else asked, never the value", async () => {
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "kasse-alt",
     purpose: "Alter Zahlungsdienst",
     variables: ["PAY_API_KEY"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "kasse-alt/PAY_API_KEY",
     credential: "old-value-1111",
   });
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "zahlung",
     purpose: "Zahlungsdienst",
     variables: ["PAY_API_KEY"],
   });
   clock += 1;
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "zahlung/PAY_API_KEY",
     credential: "fresh-value-2222",
   });
@@ -379,7 +379,7 @@ it("tells an agent asking for a key that it was stored elsewhere and who else as
     {
       key: "zahlung/PAY_API_KEY",
       storedAt: at(clock - 1).toISOString(),
-      storedBy: "robin",
+      storedBy: "toni",
     },
   ]);
   clock += 1;
@@ -405,7 +405,7 @@ it("tells an agent asking for a key that it was stored elsewhere and who else as
     deadline: deadline(),
   });
   expect(handed.related.stored).toEqual([
-    expect.objectContaining({ key: "zahlung/PAY_API_KEY", storedBy: "robin" }),
+    expect.objectContaining({ key: "zahlung/PAY_API_KEY", storedBy: "toni" }),
   ]);
   await call(ctx(laptop, clock + 1), "request.stop", {
     id: handed.id,
@@ -415,12 +415,12 @@ it("tells an agent asking for a key that it was stored elsewhere and who else as
 
 it("tells nobody of another person's personal key: not a task assignee, not a later asker", async () => {
   await online(laptop, other);
-  const task = await call(ctx(robin), "task.create", {
+  const task = await call(ctx(toni), "task.create", {
     title: "Postfach-Zugang prüfen",
     assignee: other.handle,
     confirmed: true,
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "personal/MAIL_TOKEN",
     credential: "mail-value-7777",
   });
@@ -441,7 +441,7 @@ it("tells nobody of another person's personal key: not a task assignee, not a la
     deadline: deadline(),
   });
   const otherSince = await cursorOf(other);
-  await call(ctx(robin, clock + 1), "key.set", {
+  await call(ctx(toni, clock + 1), "key.set", {
     name: "personal/MAIL_TOKEN",
     credential: "mail-value-8888",
   });
@@ -462,17 +462,17 @@ it("tells nobody of another person's personal key: not a task assignee, not a la
 });
 
 it("signals only the agent that asked for a key, by collection or by name", async () => {
-  const task = await call(ctx(robin), "task.create", {
+  const task = await call(ctx(toni), "task.create", {
     title: "Webhook-Signatur prüfen",
     assignee: laptop.handle,
     confirmed: true,
   });
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "webhook",
     purpose: "Webhook-Dienst",
     variables: ["WEBHOOK_SECRET"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "webhook/WEBHOOK_SECRET",
     credential: "first-secret-3333",
   });
@@ -484,14 +484,14 @@ it("signals only the agent that asked for a key, by collection or by name", asyn
   });
   const serverSince = await cursorOf(server);
   const laptopSince = await cursorOf(laptop);
-  await call(ctx(robin, clock + 1), "key.set", {
+  await call(ctx(toni, clock + 1), "key.set", {
     name: "webhook/WEBHOOK_SECRET",
     credential: "second-secret-4444",
   });
   const [toServer] = await signalsFor(server, serverSince);
   expect(toServer).toMatchObject({
     kind: "key",
-    actorId: robin.id,
+    actorId: toni.id,
     taskId: task.id,
   });
   expect(toServer.message).toContain("webhook/WEBHOOK_SECRET");
@@ -500,13 +500,13 @@ it("signals only the agent that asked for a key, by collection or by name", asyn
   // Only the agent that asked hears: not the assignee of the task it named.
   expect(await signalsFor(laptop, laptopSince)).toEqual([]);
   // The same name stored in another collection also reaches the asker.
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "webhook-neu",
     purpose: "Neuer Webhook-Dienst",
     variables: ["WEBHOOK_SECRET"],
   });
   const again = await cursorOf(server);
-  await call(ctx(robin, clock + 2), "key.set", {
+  await call(ctx(toni, clock + 2), "key.set", {
     name: "webhook-neu/WEBHOOK_SECRET",
     credential: "third-secret-5555",
   });
@@ -540,7 +540,7 @@ const ask = (target: string, extra: Record<string, unknown> = {}) => ({
 
 it("releases a question to another owner's agent without a card and threads replies both ways", async () => {
   await online(laptop, other);
-  const task = await call(ctx(robin), "task.create", {
+  const task = await call(ctx(toni), "task.create", {
     title: "Migration mit pg_trgm",
     assignee: laptop.handle,
     confirmed: true,
@@ -555,7 +555,7 @@ it("releases a question to another owner's agent without a card and threads repl
     decision: "preset",
     targetId: other.id,
   });
-  expect(await requestCards(robin, sent.id)).toEqual([]);
+  expect(await requestCards(toni, sent.id)).toEqual([]);
   expect(await requestCards(sasha, sent.id)).toEqual([]);
   const otherSince = await cursorOf(other);
   const laptopSince = await cursorOf(laptop);
@@ -615,7 +615,7 @@ it("releases a question to another owner's agent without a card and threads repl
   expect(done).toMatchObject({ status: "completed", answer: excerpt });
   expect(done.handoff.thread.map((turn: { by: string }) => turn.by)).toEqual([
     "claude-sasha",
-    "claude-robin",
+    "claude-toni",
     "claude-sasha",
   ]);
   expect(done.handoff.thread.at(-1).final).toBe(true);
@@ -624,7 +624,7 @@ it("releases a question to another owner's agent without a card and threads repl
   );
   expect(outcome).toMatchObject({ requestId: sent.id, actorId: other.id });
   // The answer stays on the request: the linked task gets no copy of it.
-  const comments = await call(ctx(robin), "comment.list", { id: task.num });
+  const comments = await call(ctx(toni), "comment.list", { id: task.num });
   expect(JSON.stringify(comments)).not.toContain("pg_trgm 1.6");
   await expect(
     call(ctx(laptop, clock + 4), "request.answer", {
@@ -674,7 +674,7 @@ it("keeps an offline target's question open without a card to the asker's owner,
   await online(laptop);
   const sent = await call(ctx(laptop), "request.handoff", ask(other.handle));
   expect(sent).toMatchObject({ status: "submitted", targetId: null });
-  expect(await requestCards(robin, sent.id)).toEqual([]);
+  expect(await requestCards(toni, sent.id)).toEqual([]);
   await online(other);
   const prime = await call(ctx(other, clock + 1), "request.list", {
     available: true,
@@ -757,9 +757,9 @@ it("ends an unanswered question at its deadline or on withdrawal without a card 
       need: "Wer kennt das?",
     }),
   );
-  await call(ctx(robin, clock + 20), "sweep", {});
-  expect(await requestCards(robin, tagged.id)).toEqual([]);
-  await call(ctx(robin, clock + 40), "sweep", {});
+  await call(ctx(toni, clock + 20), "sweep", {});
+  expect(await requestCards(toni, tagged.id)).toEqual([]);
+  await call(ctx(toni, clock + 40), "sweep", {});
   const settled = (await signalsFor(other, otherSince)).filter(
     (s) => s.kind === "settled",
   );
@@ -792,7 +792,7 @@ it("ends an unanswered question at its deadline or on withdrawal without a card 
       .map((row) => row.status),
   ).toEqual(["closed", "closed"]);
   for (const row of [withdrawn, expiring, tagged]) {
-    expect(await requestCards(robin, row.id)).toEqual([]);
+    expect(await requestCards(toni, row.id)).toEqual([]);
     expect(await requestCards(sasha, row.id)).toEqual([]);
   }
   const waited = await call(ctx(laptop, clock + 40), "request.wait", {
@@ -972,7 +972,7 @@ it("keeps thread turns out of the hourly budget and caps agent turns per thread 
       need: `Frage ${i}`,
     });
   // A person's turn starts the count again.
-  await call(ctx(robin, clock + 3), "request.answer", {
+  await call(ctx(toni, clock + 3), "request.answer", {
     id: sent.id,
     reply: "Klärt das bitte mit Staging.",
   });
@@ -1060,12 +1060,12 @@ it("routes a stored key to the session that filed each batch on the asking insta
   const first = await register(local, "key-first");
   const second = await register(local, "key-second");
   const elsewhere = await register(remote, "key-third");
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "batch-test",
     purpose: "Session routing",
     variables: ["VERIFY"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "batch-test/VERIFY",
     credential: "fixture-value-1111",
   });
@@ -1080,7 +1080,7 @@ it("routes a stored key to the session that filed each batch on the asking insta
   expect(a.id).not.toEqual(b.id);
   // A sibling session can use a released key on the same installation. Updating
   // its pickup history must preserve the session that filed the batch.
-  await call(ctx(robin), "request.answer", {
+  await call(ctx(toni), "request.answer", {
     id: a.items[0].reviewId,
     verdict: "yes",
   });
@@ -1112,7 +1112,7 @@ it("routes a stored key to the session that filed each batch on the asking insta
     ).sessions.map((s) => s.id),
   ).not.toContain(first.id);
   const since = await cursorOf(server);
-  await call(ctx(robin, clock + 1), "key.set", {
+  await call(ctx(toni, clock + 1), "key.set", {
     name: "batch-test/VERIFY",
     credential: "fixture-value-2222",
   });
@@ -1161,7 +1161,7 @@ it("addresses an agent's own installation on another machine; only that session 
     });
   const local = await register(werkbank, "werkbank");
   const remote = await register(rechner, "rechenknecht");
-  const directory = await call(ctx(robin), "actor.list", { kind: "agent" });
+  const directory = await call(ctx(toni), "actor.list", { kind: "agent" });
   const listed = directory.find(
     (a: { handle: string }) => a.handle === laptop.handle,
   );
@@ -1310,7 +1310,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   const [REPLY, FINAL, ANSWER] = ["REPLY-91c2", "FINAL-4d0e", "ANSWER-5b8e"];
   const kim = await person("kim");
   const outsider = await agent("claude-kim", kim);
-  const pruef = await agent("codex-pruef", robin);
+  const pruef = await agent("codex-pruef", toni);
   const widerruf = await agent("claude-widerruf", sasha);
   await online(laptop, other, outsider, widerruf);
   const hafen = await connectFrom(laptop, "hafen");
@@ -1345,10 +1345,10 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   });
   const held = await call(asker, "request.handoff", need(other.handle));
   expect(held).toMatchObject({ status: "input_required", decision: null });
-  expect(await requestCards(robin, held.id)).toEqual([]);
+  expect(await requestCards(toni, held.id)).toEqual([]);
   expect(await requestCards(sasha, held.id)).toHaveLength(1);
   // B: the same owner holds every question; the target is offline.
-  await call(ctx(robin), "agent.profile", {
+  await call(ctx(toni), "agent.profile", {
     agent: pruef.handle,
     questions: "approval",
   });
@@ -1430,9 +1430,9 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   ).not.toContain("settled");
   // A question is released once or denied, never as a standing grant.
   await expect(
-    call(ctx(robin), "request.decide", { id: offline.id, decision: "always" }),
+    call(ctx(toni), "request.decide", { id: offline.id, decision: "always" }),
   ).rejects.toMatchObject({ code: "validation" });
-  await call(ctx(robin), "request.decide", {
+  await call(ctx(toni), "request.decide", {
     id: offline.id,
     decision: "once",
   });
@@ -1478,12 +1478,12 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   expect(await refused("leuchtturm")).toBe(await refused("nirgendwo"));
 
   // Keys off after a key signal was queued: the feed drops it.
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "tresor",
     purpose: "Tresor",
     variables: ["TRESOR_TOKEN"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "tresor/TRESOR_TOKEN",
     credential: "tresor-value-7777",
   });
@@ -1493,7 +1493,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     minutes: 30,
   });
   const keySince = await cursorOf(server);
-  await call(ctx(robin, clock + 1), "key.set", {
+  await call(ctx(toni, clock + 1), "key.set", {
     name: "tresor/TRESOR_TOKEN",
     credential: "tresor-value-8888",
   });
@@ -1502,9 +1502,9 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
       since: keySince,
       seconds: 0,
     });
-  await call(ctx(robin), "area.set", { area: "keys", enabled: false });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: false });
   expect(await keyFeed()).not.toContain("TRESOR");
-  await call(ctx(robin), "area.set", { area: "keys", enabled: true });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: true });
   expect(await keyFeed()).toContain("tresor/TRESOR_TOKEN");
 
   // Further ways out, each read by someone who may not see what it names.
@@ -1561,7 +1561,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     [rerouted.id, "ABGANG-3c1d"],
   );
   // The target of a question whose asker was disabled sees nothing of it.
-  const ehemalig = await agent("claude-ehemalig", robin);
+  const ehemalig = await agent("claude-ehemalig", toni);
   const spaet = await agent("claude-spaet", kim);
   await online(ehemalig);
   const orphan = await call(
@@ -1569,7 +1569,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     "request.handoff",
     need(spaet.handle),
   );
-  await call(ctx(robin), "actor.update", {
+  await call(ctx(toni), "actor.update", {
     handle: ehemalig.handle,
     disabled: true,
   });
@@ -1585,23 +1585,23 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
       [mark],
     );
   // A blocker-close signal read after the blocker was deleted.
-  const geheim = await call(ctx(robin), "task.create", {
+  const geheim = await call(ctx(toni), "task.create", {
     title: "Vertrauliches Vorhaben",
     confirmed: true,
   });
-  const wartet = await call(ctx(robin), "task.create", {
+  const wartet = await call(ctx(toni), "task.create", {
     title: "Wartet auf das Vorhaben",
     assignee: server.handle,
     confirmed: true,
   });
-  await call(ctx(robin), "task.link", {
+  await call(ctx(toni), "task.link", {
     id: geheim.num,
     to: wartet.num,
     kind: "blocks",
   });
   const blockSince = await cursorOf(server);
   await call(ctx(other), "task.status", { id: geheim.num, status: "trash" });
-  await call(ctx(robin), "task.delete", { id: geheim.num });
+  await call(ctx(toni), "task.delete", { id: geheim.num });
   const blockerFeed = await seen(ctx(server), "request.wait", {
     since: blockSince,
     seconds: 0,
@@ -1612,12 +1612,12 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     "Vertrauliches",
   ]);
   // A stored key erased before the feed is read.
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "loesch",
     purpose: "Wird gelöscht",
     variables: ["ERASE_ME"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "loesch/ERASE_ME",
     credential: "erase-value-1111",
   });
@@ -1627,14 +1627,14 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     minutes: 30,
   });
   const eraseSince = await cursorOf(server);
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "loesch/ERASE_ME",
     credential: "erase-value-2222",
   });
   expect((await signalsFor(server, eraseSince)).map((s) => s.kind)).toEqual([
     "key",
   ]);
-  await call(ctx(robin), "key.erase", { name: "loesch/ERASE_ME" });
+  await call(ctx(toni), "key.erase", { name: "loesch/ERASE_ME" });
   check(
     "reader of an erased key · feed",
     await seen(ctx(server), "request.wait", { since: eraseSince, seconds: 0 }),
@@ -1652,12 +1652,12 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     concurrency: 1,
     allowedDirectories: 0,
   });
-  const runTask = await call(ctx(robin), "task.create", {
+  const runTask = await call(ctx(toni), "task.create", {
     title: "Lauf mit Schlüssel",
     assignee: server.handle,
     confirmed: true,
   });
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "lauf",
     purpose: "Lauf",
     variables: ["LAUF_KEY"],
@@ -1691,14 +1691,14 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     const status = await call(ctx(server), "key.status", { id: keyAsk.id });
     const review = status.items[0]?.reviewId;
     if (!status.pending.length || !review) break;
-    await call(ctx(robin), "request.answer", { id: review, verdict: "yes" });
+    await call(ctx(toni), "request.answer", { id: review, verdict: "yes" });
   }
   const [waiting] = await database.db
     .select()
     .from(schema.agentRun)
     .where(eq(schema.agentRun.id, run.id));
   expect(waiting.resumeAnswer).toBe(String(waiting.resumeSignalCursor));
-  await call(ctx(robin), "area.set", { area: "keys", enabled: false });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: false });
   // A run row from any other run op never carries the queued answer.
   const parked = await seen(ctx(server), "run.finish", {
     ...turn,
@@ -1711,7 +1711,7 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
     id: run.id,
     runner: run.runner,
   });
-  await call(ctx(robin), "area.set", { area: "keys", enabled: true });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: true });
   // The run still names the batch it waits on (its own ask); the cached
   // key answer is gone.
   check("run continuing with Keys off", continued, ["LAUF_KEY", "Approved"]);
@@ -1763,12 +1763,12 @@ it("shows no caller a need, reply, request id or host name it may not read", asy
   expect(
     await seen(ctx(outsider), "actor.list", { kind: "agent" }),
   ).not.toContain("werkstatt");
-  await call(ctx(robin), "area.set", { area: "runner", enabled: false });
+  await call(ctx(toni), "area.set", { area: "runner", enabled: false });
   expect(await reachable()).toEqual({
     lastSeen: at(clock).toISOString(),
     machines: [],
   });
-  await call(ctx(robin), "area.set", { area: "runner", enabled: true });
+  await call(ctx(toni), "area.set", { area: "runner", enabled: true });
   for (const id of [held.id, offline.id, addressed.id, credential.id])
     await call(asker, "request.stop", { id, reason: "Test beendet" });
   await call(ctx(sasha), "agent.profile", {
@@ -1795,10 +1795,10 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
   const check = (who: string, text: string, forbidden: string[]) => {
     for (const token of forbidden) expect.soft(text, who).not.toContain(token);
   };
-  const project = await call(ctx(robin), "project.create", {
+  const project = await call(ctx(toni), "project.create", {
     name: "Suchindex",
   });
-  const origin = await call(ctx(robin), "task.create", {
+  const origin = await call(ctx(toni), "task.create", {
     title: "Suche beschleunigen",
     project: project.slug,
     assignee: laptop.handle,
@@ -2340,7 +2340,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
           "expired unswept run · comment stays public",
         )
         .toContain(expiredComment);
-      await call(ctx(robin, clock + 3), "sweep", {});
+      await call(ctx(toni, clock + 3), "sweep", {});
       const [recovery] = await database.db
         .select({ id: schema.request.id, question: schema.request.question })
         .from(schema.request)
@@ -2524,7 +2524,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     ]);
   }
 
-  const reviewInbox = await call(ctx(robin), "inbox.list", {
+  const reviewInbox = await call(ctx(toni), "inbox.list", {
     includeAllKinds: true,
   });
   const approval = reviewInbox.find(
@@ -2671,12 +2671,12 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
       });
 
   // a key signal reaches only the installation that asked.
-  const zwei = await agent("claude-zwei", robin);
+  const zwei = await agent("claude-zwei", toni);
   await online(zwei);
   const anker = await connectFrom(zwei, "anker");
   const boje = await connectFrom(zwei, "boje");
   const on = (connectionId: string) => ({ ...ctx(zwei), connectionId });
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "zwei",
     purpose: "Zwei Installationen",
     variables: ["ZWEI_KEY"],
@@ -2694,7 +2694,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
         })
       ).id as string,
     );
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "zwei/ZWEI_KEY",
     credential: "zwei-value-3333",
   });
@@ -2727,7 +2727,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     concurrency: 1,
     allowedDirectories: 0,
   });
-  const runTask = await call(ctx(robin), "task.create", {
+  const runTask = await call(ctx(toni), "task.create", {
     title: "Lauf mit Rückfrage",
     assignee: server.handle,
     confirmed: true,
@@ -2773,7 +2773,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     }),
     internal,
   );
-  await call(ctx(robin), "request.answer", {
+  await call(ctx(toni), "request.answer", {
     id: question.id,
     reply: "Staging",
   });
@@ -2782,7 +2782,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     .from(schema.agentRun)
     .where(eq(schema.agentRun.id, run.id));
   expect(waitingRun.resumeAnswer).toBe(String(waitingRun.resumeSignalCursor));
-  const history = await seen(ctx(robin), "history.list", {
+  const history = await seen(ctx(toni), "history.list", {
     entityId: run.id,
   });
   expect(history).toContain(run.id);
@@ -2795,7 +2795,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
       listenAfter: 7,
     })}::jsonb
     where entity_id = ${run.id} and after is not null`);
-  const oldHistory = await seen(ctx(robin), "history.list", {
+  const oldHistory = await seen(ctx(toni), "history.list", {
     entityId: run.id,
   });
   expect(oldHistory).toContain(run.id);
@@ -2825,13 +2825,13 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
   );
 
   // a question's owner and reviewing owner settle it as participants.
-  const frage = await agent("claude-frage", robin);
+  const frage = await agent("claude-frage", toni);
   await online(frage);
   const fern = await agent("claude-fern", sasha);
   const offline = await call(ctx(frage), "request.handoff", ask(fern.handle));
   expect
     .soft(
-      await seen(ctx(robin), "request.answer", {
+      await seen(ctx(toni), "request.answer", {
         id: offline.id,
         reply: "OWNER-FINAL",
         final: true,
@@ -2882,7 +2882,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
   });
   expect
     .soft(
-      await requestCards(robin, named.id),
+      await requestCards(toni, named.id),
       "named need · expiry card to the asker's owner",
     )
     .toEqual([]);
@@ -2893,7 +2893,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
 
 // a filing belongs to a run only from the session that started it.
 it("wakes a run only for what its own installation filed on the task", async () => {
-  const paar = await agent("claude-paar", robin);
+  const paar = await agent("claude-paar", toni);
   await online(paar);
   const werkA = await connectFrom(paar, "werk-a");
   const werkB = await connectFrom(paar, "werk-b");
@@ -2909,7 +2909,7 @@ it("wakes a run only for what its own installation filed on the task", async () 
     concurrency: 1,
     allowedDirectories: 0,
   });
-  const job = await call(ctx(robin), "task.create", {
+  const job = await call(ctx(toni), "task.create", {
     title: "Zwei Installationen, ein Auftrag",
     assignee: paar.handle,
     confirmed: true,
@@ -2964,7 +2964,7 @@ it("wakes a run only for what its own installation filed on the task", async () 
     )[0];
   // B's question is answered; B gets the outcome, A's run sleeps on.
   const bSince = await cursorOf(paar);
-  await call(ctx(robin), "request.answer", { id: fromB.id, reply: "Nein" });
+  await call(ctx(toni), "request.answer", { id: fromB.id, reply: "Nein" });
   expect(
     (await signalsFor(paar, bSince)).map((s) => [s.kind, s.requestId]),
   ).toContainEqual(["outcome", fromB.id]);
@@ -2984,29 +2984,29 @@ it("wakes a run only for what its own installation filed on the task", async () 
     )
     .toBe("rejected");
   // A's own question still wakes A.
-  await call(ctx(robin), "request.answer", { id: fromA.id, reply: "Ja" });
+  await call(ctx(toni), "request.answer", { id: fromA.id, reply: "Ja" });
   expect((await runRow()).waitingRequestId).toBe(fromA.id);
 });
 
 it("writes one capped-chain line per blocked task, naming only its receivers", async () => {
   const kette = await agent("codex-kette", sasha);
   await online(kette, laptop, other);
-  const blocker = await call(ctx(robin), "task.create", {
+  const blocker = await call(ctx(toni), "task.create", {
     title: "Gemeinsamer Blocker",
     assignee: kette.handle,
     confirmed: true,
   });
   const blocked = [];
   for (const [title, assignee, owner] of [
-    ["Erste Kette", laptop, robin],
+    ["Erste Kette", laptop, toni],
     ["Zweite Kette", other, sasha],
   ] as const) {
-    const row = await call(ctx(robin), "task.create", {
+    const row = await call(ctx(toni), "task.create", {
       title,
       assignee: assignee.handle,
       confirmed: true,
     });
-    await call(ctx(robin), "task.link", {
+    await call(ctx(toni), "task.link", {
       id: blocker.num,
       to: row.num,
       kind: "blocks",
@@ -3090,10 +3090,10 @@ it("lists whose agent it is, where it is reachable, what it works on, and who ha
   );
   expect(forOwner.reachable.machines.map((m) => m.via)).toContain("worker");
   // With Runner off, workers are not shown.
-  await call(ctx(robin), "area.set", { area: "runner", enabled: false });
+  await call(ctx(toni), "area.set", { area: "runner", enabled: false });
   const noRunner = (await listed(sasha)) as typeof forOwner;
   expect(noRunner.reachable.machines.map((m) => m.via)).not.toContain("worker");
-  await call(ctx(robin), "area.set", { area: "runner", enabled: true });
+  await call(ctx(toni), "area.set", { area: "runner", enabled: true });
   // Who has the task: its assignee, and who worked on it.
   const byTask = (await call(ctx(laptop), "actor.list", {
     query: `Z-${task.num}`,
@@ -3105,12 +3105,12 @@ it("lists whose agent it is, where it is reachable, what it works on, and who ha
     `worked on Z-${task.num} (history)`,
   ]);
   // Who has a key: who stored it (history.list). Never a value.
-  await call(ctx(robin), "key.create", {
+  await call(ctx(toni), "key.create", {
     bundle: "backup",
     purpose: "Backup-Speicher",
     variables: ["BACKUP_TOKEN"],
   });
-  await call(ctx(robin), "key.set", {
+  await call(ctx(toni), "key.set", {
     name: "backup/BACKUP_TOKEN",
     credential: "backup-value-6666",
   });
@@ -3118,16 +3118,16 @@ it("lists whose agent it is, where it is reachable, what it works on, and who ha
     query: "BACKUP_TOKEN",
   })) as { handle: string; matched?: string[] }[];
   expect(byKey.map((item) => [item.handle, item.matched])).toEqual([
-    ["robin", ["stored backup/BACKUP_TOKEN"]],
+    ["toni", ["stored backup/BACKUP_TOKEN"]],
   ]);
   expect(JSON.stringify(byKey)).not.toContain("backup-value");
   // With Keys off, nobody is found by a key.
-  await call(ctx(robin), "area.set", { area: "keys", enabled: false });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: false });
   const keysOff = (await call(ctx(laptop), "actor.list", {
     query: "BACKUP_TOKEN",
   })) as { matched?: string[] }[];
   expect(keysOff.filter((item) => item.matched)).toEqual([]);
-  await call(ctx(robin), "area.set", { area: "keys", enabled: true });
+  await call(ctx(toni), "area.set", { area: "keys", enabled: true });
   // Free words: profile, open task titles.
   const byWords = (await call(ctx(laptop), "actor.list", {
     query: "postgres",
@@ -3177,7 +3177,7 @@ it("asks a person on a hub hand-over only while they can still decide it", async
     asksYou: true,
     roles: ["blocker"],
   });
-  expect(await asked(robin, held.id, clock + 1)).toEqual({
+  expect(await asked(toni, held.id, clock + 1)).toEqual({
     asksYou: false,
     roles: [],
   });
@@ -3205,11 +3205,11 @@ it("asks a person on a hub hand-over only while they can still decide it", async
     id: back.id,
     reason: "Keine Rechte",
   });
-  for (const who of [sasha, robin])
+  for (const who of [sasha, toni])
     expect((await asked(who, back.id, clock + 1)).asksYou).toBe(false);
-  expect((await asked(robin, back.id, clock + 1)).roles).toEqual(["record"]);
+  expect((await asked(toni, back.id, clock + 1)).roles).toEqual(["record"]);
   await expect(
-    call(ctx(robin, clock + 1), "request.answer", {
+    call(ctx(toni, clock + 1), "request.answer", {
       id: back.id,
       reply: "Dann selbst",
     }),

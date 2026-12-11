@@ -45,12 +45,12 @@ beforeAll(async () => {
     ])
     .returning();
   const client = await callOp(ctx(owner), "client.create", {
-    name: "Kanzlei Würfelmond-Demo",
+    name: "Töpferei Flockentakt",
     address: "Hauptstraße 1\n10115 Berlin",
   });
   await callOp(ctx(owner), "project.create", {
     slug: "portal",
-    name: "Mandantenportal",
+    name: "Brennplan",
     tier: "beratung",
     client: client.id,
     billable: true,

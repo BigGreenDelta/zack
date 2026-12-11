@@ -69,7 +69,7 @@ impl MockMeetings {
             yours: true,
             project: Some(ProjectRef { slug: "lichtpunkt".into(), name: "Lichtpunkt".into() }), // i18n-ignore: fictional names
             filed: Some("series".into()),
-            people: vec![person("Robin Albrecht"), person("Mara Lindqvist"), person("Jonas Weber")], // i18n-ignore: fictional names
+            people: vec![person("Toni Hartwig"), person("Mara Lindqvist"), person("Jonas Weber")], // i18n-ignore: fictional names
             summary: Summary {
                 decisions: vec![messages::desktop_mock_meetings_pilot_starts().into()],
                 open: vec![messages::desktop_mock_meetings_equipment().into()],
@@ -110,7 +110,7 @@ impl MockMeetings {
             state: "asking".into(),
             yours: true,
             external: true,
-            people: vec![person("Robin Albrecht"), Person { name: "Kim Haas".into(), external: true }], // i18n-ignore: fictional names
+            people: vec![person("Toni Hartwig"), Person { name: "Kim Haas".into(), external: true }], // i18n-ignore: fictional names
             ..Meeting::default()
         };
         let waiting = Meeting {
@@ -120,7 +120,7 @@ impl MockMeetings {
             started_at: at(3, 15),
             state: "agent".into(),
             yours: true,
-            people: vec![person("Robin Albrecht")], // i18n-ignore: fictional names
+            people: vec![person("Toni Hartwig")], // i18n-ignore: fictional names
             agent: Some(AgentWait { reason: Some(json!(messages::desktop_mock_meetings_ai_unavailable())) }),
             ..Meeting::default()
         };
@@ -133,7 +133,7 @@ impl MockMeetings {
             shared: true,
             project: Some(ProjectRef { slug: "werkstatt".into(), name: messages::desktop_mock_meetings_workshop().into() }),
             filed: Some("person".into()),
-            people: vec![person("Mara Lindqvist"), person("Robin Albrecht"), person("Lea Sommer")], // i18n-ignore: fictional names
+            people: vec![person("Mara Lindqvist"), person("Toni Hartwig"), person("Lea Sommer")], // i18n-ignore: fictional names
             summary: Summary { decisions: vec![messages::desktop_mock_meetings_inventory_decision().into()], open: Vec::new() },
             proposals: vec![proposal(
                 "p-inventur",

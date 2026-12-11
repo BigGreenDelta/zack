@@ -233,8 +233,8 @@ it("runs at Berlin wall time across DST, skips open work and keeps agent dispatc
 it("takes a person's routine text at any length, as their tasks, and keeps an agent's short", async () => {
   const ctx = context();
   await callOp(ctx, "project.create", {
-    slug: "praxisbrief",
-    name: "Praxisbrief",
+    slug: "lichtbuch",
+    name: "Lichtbuch",
     tier: "firma",
   });
   const title = Array(25).fill("Rückruf").join(" ");
@@ -242,7 +242,7 @@ it("takes a person's routine text at any length, as their tasks, and keeps an ag
   const routine = (await invokeOp(ctx, "routine.create", {
     title,
     body,
-    project: "praxisbrief",
+    project: "lichtbuch",
     assignee: owner.handle,
     time: "09:00",
     weekdays: [1, 2, 3, 4, 5],
@@ -258,7 +258,7 @@ it("takes a person's routine text at any length, as their tasks, and keeps an ag
   await expect(
     invokeOp(context(agent), "routine.create", {
       title,
-      project: "praxisbrief",
+      project: "lichtbuch",
       assignee: agent.handle,
       time: "09:00",
       weekdays: [1],

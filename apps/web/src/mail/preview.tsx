@@ -23,7 +23,7 @@ for (const lang of languages) {
     invitation: await invitationMail({
       lang,
       origin,
-      inviter: "Robin Albrecht", // i18n-ignore: invented sample name for the preview script
+      inviter: "Toni Hartwig", // i18n-ignore: invented sample name for the preview script
       url: `${origin}/willkommen?token=preview`,
     }),
   };

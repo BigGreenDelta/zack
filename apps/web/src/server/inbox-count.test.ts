@@ -1059,7 +1059,7 @@ it("counts waiting cards past the limit, and reads a full sample of records on t
   const { db } = database;
   const [user] = await db
     .insert(schema.user)
-    .values({ id: "pile", name: "Robin Albrecht", email: "pile@example.test" })
+    .values({ id: "pile", name: "Toni Hartwig", email: "pile@example.test" })
     .returning();
   const person = await provisionActor(db, user);
   const base = Date.parse("2026-06-10T08:00:00Z");
@@ -1253,7 +1253,7 @@ it("slices the pile in its one order and reads a page's cards whole, however the
     .insert(schema.user)
     .values({
       id: "slice",
-      name: "Robin Albrecht",
+      name: "Toni Hartwig",
       email: "slice@example.test",
     })
     .returning();
@@ -1326,7 +1326,7 @@ it("shows a waiting card whole past 200 waiting cards, and badges the pile witho
     .insert(schema.user)
     .values({
       id: "whole",
-      name: "Robin Albrecht",
+      name: "Toni Hartwig",
       email: "whole@example.test",
     })
     .returning();

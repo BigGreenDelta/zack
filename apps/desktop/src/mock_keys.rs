@@ -37,7 +37,7 @@ impl MockKeys {
         let me = who(&me.id, &me.handle, &me.name, "human");
         let mara = who("mara", "mara", "Mara Lindqvist", "human"); // i18n-ignore: fictional names
         let jonas = who("jonas", "jonas", "Jonas Weber", "human"); // i18n-ignore: fictional names
-        let scout = who("scout-robin", "scout-robin", "scout-robin", "agent");
+        let scout = who("scout-toni", "scout-toni", "scout-toni", "agent");
         let mut lantern = Bundle {
             name: "lantern-test".into(),
             purpose: messages::desktop_mock_keys_lantern_environment().into(),
@@ -101,10 +101,10 @@ impl MockKeys {
         let mara = who("mara", "mara", "Mara Lindqvist", "human"); // i18n-ignore: fictional names
         let jonas = who("jonas", "jonas", "Jonas Weber", "human"); // i18n-ignore: fictional names
         let lea = who("lea", "lea", "Lea Sommer", "human"); // i18n-ignore: fictional names
-        let bot = who("claude-robin", "claude-robin", "claude-robin", "agent");
+        let bot = who("claude-toni", "claude-toni", "claude-toni", "agent");
         let projects: &[(&str, &str)] = &[
-            ("glasur", messages::desktop_mock_keys_glaze_catalogue()),
-            ("requisite", messages::desktop_mock_keys_prop_inventory()),
+            ("orchard", messages::desktop_mock_keys_glaze_catalogue()),
+            ("workshop", messages::desktop_mock_keys_prop_inventory()),
             ("werkstatt", messages::desktop_mock_keys_workshop_planning()),
             ("lichtpunkt", messages::desktop_mock_keys_lichtpunkt_website()),
             ("hafenblick", messages::desktop_mock_keys_hafenblick_purchasing()),
@@ -169,7 +169,7 @@ impl MockKeys {
                     .enumerate()
                     .map(|(ki, (kname, alias))| KeyRow {
                         name: (*kname).into(),
-                        services: alias.filter(|_| ki % 2 == 0 || *slug == "glasur").map(|a| vec![a.into()]).unwrap_or_default(),
+                        services: alias.filter(|_| ki % 2 == 0 || *slug == "orchard").map(|a| vec![a.into()]).unwrap_or_default(),
                         version: if ki == 0 { 2 } else { 1 },
                         changed_at: Some(ago(((idx * 7 + ki * 13) % 720 + 2) as i64)),
                     })
@@ -177,12 +177,12 @@ impl MockKeys {
                 if key_count > base_keys.len() {
                     keys.push(KeyRow {
                         name: "STRIPE_SECRET_KEY".into(),
-                        services: if *slug == "glasur" || *slug == "requisite" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
+                        services: if *slug == "orchard" || *slug == "workshop" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
                         version: 1,
                         changed_at: Some(ago(((idx * 5) % 400 + 4) as i64)),
                     });
                 }
-                let grants = if name == "glasur-dev" || name == "bergbahn-dev" {
+                let grants = if name == "orchard-dev" || name == "bergbahn-dev" {
                     vec![Grant {
                         id: format!("grant-many-{idx}"),
                         to: bot.clone(),
@@ -220,7 +220,7 @@ impl MockKeys {
                 }
             }
         }
-        // Plus one extra shared collection and Robin's personal collection -> 83 collections total.
+        // Plus one extra shared collection and Toni's personal collection -> 83 collections total.
         bundles.push(Bundle {
             name: "shared-analytics".into(),
             purpose: messages::desktop_mock_keys_analytics().into(),

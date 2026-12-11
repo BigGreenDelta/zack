@@ -73,7 +73,7 @@ it("gives a request card that does not wait one action, Gesehen, everywhere", ()
     at: "2026-12-09T08:00:00Z",
     eyebrow: "Verlorener Lauf",
     title: "Lauf verloren",
-    waiting: "@claude-robin",
+    waiting: "@claude-toni",
     question: true,
     options: [answer("Selbst übernehmen"), answer("Abbrechen")],
     replies: [{ label: "Antworten", run: async () => void 0 }],

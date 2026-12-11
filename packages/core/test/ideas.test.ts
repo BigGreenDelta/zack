@@ -42,7 +42,7 @@ beforeAll(async () => {
   const [first, second] = await database.db
     .insert(schema.user)
     .values([
-      { id: "owner", name: "Robin Albrecht", email: "robin@example.test" },
+      { id: "owner", name: "Toni Hartwig", email: "toni@example.test" },
       { id: "member", name: "Jonas Weber", email: "jonas@example.test" },
     ])
     .returning();
@@ -50,11 +50,11 @@ beforeAll(async () => {
   await enableTestAreas(database.db);
   member = await provisionActor(database.db, second);
   await callOp(ctx(), "language.set", { language: "de", workspace: true });
-  await callOp(ctx(), "agent.create", { handle: "claude-robin" });
+  await callOp(ctx(), "agent.create", { handle: "claude-toni" });
   [agent] = await database.db
     .select()
     .from(schema.actor)
-    .where(eq(schema.actor.handle, "claude-robin"));
+    .where(eq(schema.actor.handle, "claude-toni"));
 }, 30_000);
 
 afterAll(async () => {
@@ -91,23 +91,23 @@ describe("Ideenbörse core operations", () => {
 
     const copy = await callOp(ctx(), "playbook.copy", {
       slug: "bekannte-fragen",
-      newSlug: "kanzlei-interviews",
-      name: "Kanzlei-Interviews",
+      newSlug: "atelier-interviews",
+      name: "Atelier-Interviews",
     });
     expect(copy.builtIn).toBe(false);
     expect(copy.steps.length).toBeGreaterThan(0);
 
     const updated = await callOp(ctx(), "playbook.update", {
-      slug: "kanzlei-interviews",
+      slug: "atelier-interviews",
       typicalDurationDays: 14,
     });
     expect(updated.typicalDurationDays).toBe(14);
 
-    await callOp(ctx(), "playbook.archive", { slug: "kanzlei-interviews" });
+    await callOp(ctx(), "playbook.archive", { slug: "atelier-interviews" });
     const activeSlugs = (await callOp(ctx(), "playbook.list", {})).map(
       (p) => p.slug,
     );
-    expect(activeSlugs).not.toContain("kanzlei-interviews");
+    expect(activeSlugs).not.toContain("atelier-interviews");
 
     // Agents cannot create or edit playbooks
     await expect(
@@ -286,12 +286,12 @@ describe("Ideenbörse core operations", () => {
 
   it("runs the full experiment lifecycle: playbook -> tasks, threshold tracking, inbox due card, conclude", async () => {
     const idea = await callOp(ctx(), "idea.create", {
-      title: "Praxis-Rückruf-Assistent",
+      title: "Glasurregal",
     });
     const assump = await callOp(ctx(), "assumption.add", {
       idea: idea.num,
       statement:
-        "Zahnarztpraxen melden sich bei 149 €/Monat für die Warteliste an.",
+        "Keramikgruppen bringen beim offenen Brand beschriftete Fliesen mit.",
       kind: "wollen",
       importance: "hoch",
       uncertainty: "hoch",
@@ -301,11 +301,11 @@ describe("Ideenbörse core operations", () => {
     const started = await callOp(ctx(), "experiment.start", {
       id: `I-${idea.num}`,
       playbook: "landingpage-test",
-      threshold: "Mindestens 5 % bestätigte Anmeldungen",
+      threshold: "Mindestens 13 % bieten eine Fliese an",
     });
     expect(started.experiment.state).toBe("laeuft");
     expect(started.experiment.initialThreshold).toBe(
-      "Mindestens 5 % bestätigte Anmeldungen",
+      "Mindestens 13 % bieten eine Fliese an",
     );
     expect(started.experiment.dueOn).toBe("2026-12-18");
     expect(started.tasks.length).toBe(5);
@@ -331,13 +331,13 @@ describe("Ideenbörse core operations", () => {
     // Changing threshold after start records it while preserving initialThreshold
     const changed = await callOp(ctx(), "experiment.update", {
       id: started.experiment.id,
-      threshold: "Mindestens 3 % bestätigte Anmeldungen",
-      thresholdChangeReason: "Kalt-Traffic war breiter als geplant",
+      threshold: "Mindestens 9 % bieten eine Fliese an",
+      thresholdChangeReason: "Viele Gäste kamen nur zum Zuschauen",
     });
     expect(changed.initialThreshold).toBe(
-      "Mindestens 5 % bestätigte Anmeldungen",
+      "Mindestens 13 % bieten eine Fliese an",
     );
-    expect(changed.threshold).toBe("Mindestens 3 % bestätigte Anmeldungen");
+    expect(changed.threshold).toBe("Mindestens 9 % bieten eine Fliese an");
     expect(changed.thresholdChangedAt).toBeTruthy();
     expect(changed.thresholdChangedBy).toBe(owner.id);
 
@@ -360,10 +360,10 @@ describe("Ideenbörse core operations", () => {
       "experiment.conclude",
       {
         id: started.experiment.id,
-        result: "6,8 % (19 von 280), 6 Antworten",
+        result: "17 Fliesenangebote von 91 Gästen",
         outcome: "bestanden",
         learning:
-          "Preis von 149 €/Monat schreckte nicht ab, Rückruf-Schmerz ist akut.",
+          "Beim offenen Brand fehlten für sieben Glasuren die Brennzettel.",
       },
     );
     expect(concluded.state).toBe("beendet");
@@ -395,7 +395,7 @@ describe("Ideenbörse core operations", () => {
     await callOp(ctx(), "evidence.add", {
       idea: a.num,
       kind: "zusage",
-      text: "500 € Anzahlung für Pilot überwiesen.",
+      text: "Sieben Musterfliesen für den Versuch abgegeben.",
       verdict: "stuetzt",
       strength: "einsatz",
     });
@@ -530,13 +530,13 @@ describe("Ideenbörse core operations", () => {
 
   it("promotes ideas to projects (moving open tasks) and single tasks", async () => {
     const idea = await callOp(ctx(), "idea.create", {
-      title: "Kanzlei-Fristenwächter",
-      summary: "Automatische Fristenerkennung aus Gerichts-PDFs.",
+      title: "Lichtplan für Gastspiele",
+      summary: "Zeigt den Lichtkegel im maßstäblichen Bühnenplan.",
     });
     await callOp(ctx(), "evidence.add", {
       idea: idea.num,
       kind: "zusage",
-      text: "3 Kanzleien haben Pilotvertrag unterschrieben.",
+      text: "Sieben Spielgruppen haben ihre Saalpläne mitgebracht.",
       verdict: "stuetzt",
       strength: "einsatz",
     });
@@ -545,7 +545,7 @@ describe("Ideenbörse core operations", () => {
     const taskRes = await callOp(ctx(), "idea.promote", {
       id: idea.num,
       to: "task",
-      title: "Gerichts-PDF-Muster von Kanzlei holen",
+      title: "Saalplan bei der Spielleitung holen",
     });
     expect(taskRes.to).toBe("task");
     if (taskRes.to !== "task") throw new Error("expected task");
@@ -555,26 +555,26 @@ describe("Ideenbörse core operations", () => {
     const projRes = await callOp(ctx(), "idea.promote", {
       id: idea.num,
       to: "project",
-      slug: "fristenwaechter",
+      slug: "lichtplan",
       reason: "anderes",
-      learning: "3 Kanzleien haben Pilotvertrag unterschrieben.",
+      learning: "Sieben Spielgruppen haben ihre Saalpläne mitgebracht.",
     });
     expect(projRes.to).toBe("project");
     if (projRes.to !== "project") throw new Error("expected project");
-    expect(projRes.project.slug).toBe("fristenwaechter");
+    expect(projRes.project.slug).toBe("lichtplan");
     expect(projRes.movedTasks).toBe(1);
     expect(projRes.idea.stage).toBe("bauen");
     expect(projRes.idea.decisionReason).toBe("anderes");
     expect(projRes.idea.decisionLearning).toBe(
-      "3 Kanzleien haben Pilotvertrag unterschrieben.",
+      "Sieben Spielgruppen haben ihre Saalpläne mitgebracht.",
     );
 
     const movedTask = await callOp(ctx(), "task.get", { id: taskRes.task.num });
-    expect(movedTask.project).toBe("fristenwaechter");
+    expect(movedTask.project).toBe("lichtplan");
     expect(movedTask.idea).toBe(idea.num);
 
     const timeline = await callOp(ctx(), "timeline.list", {
-      project: "fristenwaechter",
+      project: "lichtplan",
     });
     expect(
       timeline.filter((t) => t.title.includes(`I-${idea.num}`)).length,
@@ -585,9 +585,9 @@ describe("Ideenbörse core operations", () => {
     const retryRes = await callOp(ctx(), "idea.promote", {
       id: idea.num,
       to: "project",
-      name: "Kanzlei-Fristenwächter",
+      name: "Lichtplan für Gastspiele",
       reason: "anderes",
-      learning: "3 Kanzleien haben Pilotvertrag unterschrieben.",
+      learning: "Sieben Spielgruppen haben ihre Saalpläne mitgebracht.",
     });
     expect(retryRes.to).toBe("project");
     if (retryRes.to !== "project") throw new Error("expected project");
@@ -597,7 +597,7 @@ describe("Ideenbörse core operations", () => {
       projectsBefore,
     );
     const timelineAfterRetry = await callOp(ctx(), "timeline.list", {
-      project: "fristenwaechter",
+      project: "lichtplan",
     });
     expect(
       timelineAfterRetry.filter((t) => t.title.includes(`I-${idea.num}`))
@@ -614,7 +614,7 @@ describe("Ideenbörse core operations", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: expect.stringContaining("fristenwaechter"),
+      message: expect.stringContaining("lichtplan"),
     });
     await expect(
       callOp(ctx(), "idea.promote", {
@@ -625,7 +625,7 @@ describe("Ideenbörse core operations", () => {
       }),
     ).rejects.toMatchObject({
       code: "conflict",
-      message: expect.stringContaining("fristenwaechter"),
+      message: expect.stringContaining("lichtplan"),
     });
 
     // Long colliding slug gets trimmed and validated before suffixing;
@@ -886,17 +886,17 @@ describe("Ideenbörse core operations", () => {
   it("extracts product ideas from meeting transcripts as Inbox suggestions (never direct writes)", async () => {
     const jobs: Promise<void>[] = [];
     const transcript =
-      "Robin: Mir ist aufgefallen, dass jede zweite Hausverwaltung noch manuell Nebenkostenabrechnungen prüft. Ein kleiner KI-Prüfer dafür wäre echt spannend. Jonas: Ja, und vielleicht noch etwas ganz anderes.";
+      "Toni: Mir ist aufgefallen, dass unsere Spielgruppe vor jeder Probe die Lampen von Hand zählt. Eine Packliste mit Bildern wäre dafür praktisch. Jonas: Ja, und vielleicht noch etwas ganz anderes.";
     const extractor = new FakeExtractor({
       tasks: [],
       timeline: [],
       ideas: [
         {
-          title: "KI-Prüfer für Nebenkostenabrechnungen",
+          title: "Packliste für Bühnenlampen",
           summary:
-            "Hausverwaltungen prüfen Nebenkostenabrechnungen noch manuell.",
+            "Spielgruppen zählen alle Bühnenlampen bei jeder Probe von Hand.",
           evidence:
-            "dass jede zweite Hausverwaltung noch manuell Nebenkostenabrechnungen prüft",
+            "dass unsere Spielgruppe vor jeder Probe die Lampen von Hand zählt",
           confidence: 0.9,
         },
         {
@@ -923,7 +923,7 @@ describe("Ideenbörse core operations", () => {
 
     // Proposed idea is NOT in normal idea.list yet
     const listed = await callOp(ctx(owner), "idea.list", {
-      query: "Nebenkostenabrechnungen",
+      query: "Bühnenlampen",
     });
     expect(listed.length).toBe(0);
 
@@ -933,8 +933,8 @@ describe("Ideenbörse core operations", () => {
     });
     const draftCards = inbox.filter((i) => i.kind === "idea_draft");
     expect(draftCards.length).toBe(1);
-    expect(draftCards[0].title).toBe("KI-Prüfer für Nebenkostenabrechnungen");
-    expect(draftCards[0].ideaQuote).toContain("Hausverwaltung");
+    expect(draftCards[0].title).toBe("Packliste für Bühnenlampen");
+    expect(draftCards[0].ideaQuote).toContain("Spielgruppe");
 
     // Approving moves it onto the Ideenbörse in stage funke and clears Inbox card
     const approved = await callOp(ctx(owner), "idea.approve", {
@@ -943,7 +943,7 @@ describe("Ideenbörse core operations", () => {
     expect(approved.draft).toBe(false);
     expect(approved.stage).toBe("funke");
     expect(
-      (await callOp(ctx(owner), "idea.list", { query: "Nebenkosten" })).length,
+      (await callOp(ctx(owner), "idea.list", { query: "Bühnenlampen" })).length,
     ).toBe(1);
     expect(
       (await callOp(ctx(owner), "inbox.list", { includeAllKinds: true })).some(
@@ -1387,18 +1387,18 @@ describe("Ideenbörse core operations", () => {
 
   it("lets a playbook step follow the task rule: a person writes any length, the task keeps it whole", async () => {
     const title =
-      "Mit fünf Praxen sprechen, die Rückrufe vergessen, und aufschreiben, wie sie heute nachfassen, wer anruft und was es sie kostet";
-    const body = "Wer ruft zurück, wann, und was geht verloren? "
+      "Mit sieben Bühnen sprechen, die ihr Lichtpult verleihen, und festhalten, wie sie Lampen zählen, Kisten packen und die Abholung planen";
+    const body = "Wer zählt die Lampen und wo lagern die Kabel? "
       .repeat(20)
       .trim();
     expect(Array.from(title).length).toBeGreaterThan(120);
     expect(Array.from(body).length).toBeGreaterThan(800);
     await callOp(ctx(), "playbook.create", {
-      slug: "praxis-gespraeche",
-      name: "Praxis-Gespräche",
-      whenToUse: "Wenn wir nicht wissen, wie Praxen heute nachfassen.",
-      hypothesisTemplate: "Praxen vergessen Rückrufe.",
-      metric: "Praxen, die das Problem bestätigen",
+      slug: "buehnen-gespraeche",
+      name: "Bühnen-Gespräche",
+      whenToUse: "Wenn wir nicht wissen, wie Bühnen heute Lichtwechsel proben.",
+      hypothesisTemplate: "Bühnen verlegen Lampenkabel.",
+      metric: "Bühnen, die das Problem bestätigen",
       defaultThreshold: "3 von 5",
       typicalDurationDays: 7,
       steps: [
@@ -1412,17 +1412,17 @@ describe("Ideenbörse core operations", () => {
       ],
     });
     const stored = await callOp(ctx(), "playbook.get", {
-      slug: "praxis-gespraeche",
+      slug: "buehnen-gespraeche",
     });
     expect(stored.steps[0]).toMatchObject({ title, body });
 
     // An agent starts the experiment: the task carries the person's whole step.
     const idea = await callOp(ctx(), "idea.create", {
-      title: "Rückruf-Notizbuch für Praxen",
+      title: "Lichtbuch für kleine Bühnen",
     });
     const started = await callOp(ctx(agent), "experiment.start", {
       id: `I-${idea.num}`,
-      playbook: "praxis-gespraeche",
+      playbook: "buehnen-gespraeche",
       threshold: "3 von 5",
     });
     expect(started.tasks[0]).toMatchObject({ title, body });

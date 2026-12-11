@@ -31,7 +31,7 @@ import {
 export const workerAudience = (ctx: Pick<OpContext, "actor">) =>
   ctx.actor.kind === "agent" ? eq(worker.agentId, ctx.actor.id) : undefined;
 
-/** "Claude Code auf robin-mbp" → "Claude Code". */
+/** "Claude Code auf toni-mbp" → "Claude Code". */
 export function harnessName(clientName: string | null) {
   const name = (clientName ?? "")
     .split(/\s+(?:auf|on|@)\s+/)[0]

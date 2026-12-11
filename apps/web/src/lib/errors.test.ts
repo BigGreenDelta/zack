@@ -8,12 +8,12 @@ describe("translateError", () => {
     expect(
       translateError(
         "conflict",
-        'Project slug "belegbote" belongs to the archived project "Belegbote".',
+        'Project slug "glutbogen" belongs to the archived project "Glutbogen".',
         undefined,
         "de",
       ),
     ).toBe(
-      "„Belegbote“ liegt im Archiv. Unter Projekte → Archiv holst du es zurück.",
+      "„Glutbogen“ liegt im Archiv. Unter Projekte → Archiv holst du es zurück.",
     );
   });
 

@@ -543,7 +543,7 @@ mod tests {
         assert!(state.model.inbox().iter().all(|c| c.id != "in-k1"));
         assert!(state.inbox_ui.decline.text.is_empty());
         let receipt = state.inbox_ui.receipt.as_ref().unwrap();
-        assert_eq!(receipt.text, "Anfrage von @scout-robin abgelehnt");
+        assert_eq!(receipt.text, "Anfrage von @scout-toni abgelehnt");
     }
 
     #[test]
@@ -620,7 +620,7 @@ mod tests {
         state.model.replace(mock.snapshot().unwrap());
         state.mock = Some(mock);
         state.model.show(Screen::Inbox);
-        // Mara's task and Jonas's mention wait; the 57 + 3 drafts of Robin's own agent are
+        // Mara's task and Jonas's mention wait; the 57 + 3 drafts of Toni's own agent are
         // one line each under Notiert (`ownAgentDraft`).
         assert_eq!(state.model.waiting(), 2);
         assert_eq!(state.model.inbox().len(), 2);

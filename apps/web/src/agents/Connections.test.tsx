@@ -6,8 +6,8 @@ import { opKey } from "../lib/api";
 import { Connections } from "./Connections";
 
 vi.mock("../shell/data", () => ({
-  useMe: () => ({ id: "robin", handle: "robin", role: "owner" }),
-  useActors: () => ({ agents: [{ handle: "demo-agent", ownerId: "robin" }] }),
+  useMe: () => ({ id: "toni", handle: "toni", role: "owner" }),
+  useActors: () => ({ agents: [{ handle: "demo-agent", ownerId: "toni" }] }),
 }));
 
 it.each([
@@ -44,7 +44,7 @@ it.each([
         id: "c1",
         agent: "demo-agent",
         agentName: "Demo Agent",
-        owner: "robin",
+        owner: "toni",
         client: "Claude Code",
         verifiedHost: null,
         access: "work",

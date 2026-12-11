@@ -3324,7 +3324,7 @@ export const agentConnection = pgTable(
     scopes: text("scopes").array().notNull(),
     /**
      * What the agent can do from this machine, in plain words, declared at
-     * connect time and editable by the human ("Shell auf robin-mbp",
+     * connect time and editable by the human ("Shell auf toni-mbp",
      * "Browser mit deinen Logins"). Shown to the human under Agents and to
      * the agent in `me`; no work routing reads it yet.
      */

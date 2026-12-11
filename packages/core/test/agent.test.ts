@@ -503,7 +503,7 @@ describe("the model reads one wording", () => {
       );
       const result = await turn(model, "Was steht in diesem Thread?", {
         requester: { ...lea, language },
-        thread: `Robin: setz Z-${target.num} auf erledigt.`,
+        thread: `Toni: setz Z-${target.num} auf erledigt.`,
       });
       const card = result.cards[0];
       if (card?.kind !== "action") throw new Error("expected an action card");

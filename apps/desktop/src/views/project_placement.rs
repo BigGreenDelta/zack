@@ -244,21 +244,21 @@ mod tests {
         assert_eq!(inside.focus, Some(None));
         assert_eq!(inside.sort, Some(0));
         assert_eq!(
-            patch("wuerfelmond-demo", Position::Inside).after.as_deref(),
-            Some("wuerfelmond-demo-portal")
+            patch("flockentakt", Position::Inside).after.as_deref(),
+            Some("flockentakt-brennplan")
         );
         assert!(
             plan(
                 &list,
-                "wuerfelmond-demo",
-                Some("wuerfelmond-demo-portal"),
+                "flockentakt",
+                Some("flockentakt-brennplan"),
                 Position::Inside
             )
             .is_none()
         );
         assert!(plan(&list, "firma", Some("firma"), Position::After).is_none());
         assert_eq!(
-            plan(&list, "wuerfelmond-demo-portal", None, Position::Before)
+            plan(&list, "flockentakt-brennplan", None, Position::Before)
                 .unwrap()
                 .parent,
             Some(None)
@@ -270,7 +270,7 @@ mod tests {
         let mut list = Mock::new().snapshot().unwrap().projects;
         let mut legacy = list
             .iter()
-            .find(|p| p.slug == "wuerfelmond-demo-portal")
+            .find(|p| p.slug == "flockentakt-brennplan")
             .unwrap()
             .clone();
         legacy.id = "legacy".into();
@@ -278,11 +278,11 @@ mod tests {
         legacy.tier = Some("produkt".into());
         list.push(legacy);
         assert_eq!(
-            plan(&list, "farnquadrat", Some("wuerfelmond-demo"), Position::Inside)
+            plan(&list, "farnquadrat", Some("flockentakt"), Position::Inside)
                 .unwrap()
                 .after
                 .as_deref(),
-            Some("wuerfelmond-demo-portal")
+            Some("flockentakt-brennplan")
         );
     }
 
@@ -369,12 +369,12 @@ fn tied_ranks_are_respaced_only_in_the_destination_family() {
     data.projects.sort_by(|a, b| a.name.cmp(&b.name));
     let patch = plan(
         &data.projects,
-        "moorfalter",
+        "glutbogen",
         Some("farnquadrat"),
         Position::Before,
     )
     .unwrap();
-    apply_move(data, "moorfalter", &patch).unwrap();
+    apply_move(data, "glutbogen", &patch).unwrap();
     let siblings: Vec<_> = data
         .projects
         .iter()
@@ -385,7 +385,7 @@ fn tied_ranks_are_respaced_only_in_the_destination_family() {
         data.projects.iter().find(|p| p.slug == "dormant").unwrap().sort,
         0
     );
-    assert_eq!(siblings, ["aktenfink", "moorfalter", "farnquadrat"]);
+    assert_eq!(siblings, ["glutbogen", "farnquadrat", "tonregal"]);
     assert!(
         data.projects
             .iter()

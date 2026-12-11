@@ -3371,8 +3371,8 @@ use super::*;
     fn zeit_line_parser_covers_design_examples() {
         let mut p = crate::api::Project::default();
         p.id = "p1".into();
-        p.slug = "wuerfelmond-demo".into();
-        p.name = "Kanzlei Würfelmond-Demo".into();
+        p.slug = "flockentakt".into();
+        p.name = "Töpferei Flockentakt".into();
         p.billable = true;
         p.budget_minutes = Some(1800);
         let projects = vec![p];
@@ -3381,10 +3381,10 @@ use super::*;
         t.id = "t1".into();
         t.num = 12;
         t.title = "Angebot senden".into();
-        t.project = Some("wuerfelmond-demo".into());
+        t.project = Some("flockentakt".into());
         let tasks = vec![t];
-        let p1 = parse_zeit_line("Angebot Würfelmond-Demo", &tasks, &projects, &[], "2026-12-08").unwrap();
-        assert_eq!(p1.project.as_deref(), Some("wuerfelmond-demo"));
+        let p1 = parse_zeit_line("Angebot Flockentakt", &tasks, &projects, &[], "2026-12-08").unwrap();
+        assert_eq!(p1.project.as_deref(), Some("flockentakt"));
         assert!(matches!(p1.action, ParsedAction::Start { at_hm: None, .. }));
 
         let p2 = parse_zeit_line("seit 9:30 Review", &tasks, &projects, &[], "2026-12-08").unwrap();
@@ -3420,9 +3420,9 @@ use super::*;
         );
         assert_eq!(p4.description, "Daily und Review");
 
-        let p5 = parse_zeit_line("Z-12 #wuerfelmond-demo Prüfung", &tasks, &projects, &[], "2026-12-08").unwrap();
+        let p5 = parse_zeit_line("Z-12 #flockentakt Prüfung", &tasks, &projects, &[], "2026-12-08").unwrap();
         assert_eq!(p5.task, Some(12));
-        assert_eq!(p5.project.as_deref(), Some("wuerfelmond-demo"));
+        assert_eq!(p5.project.as_deref(), Some("flockentakt"));
         assert_eq!(p5.description, "Prüfung");
     }
 

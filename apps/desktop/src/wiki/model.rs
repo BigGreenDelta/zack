@@ -534,9 +534,9 @@ mod tests {
 
     #[test]
     fn groups_by_project_and_nests_children_orphans_on_top() {
-        let docs = [doc("a", None, None, 0), doc("b", Some("a"), None, 0), doc("c", Some("gone"), None, 0), doc("d", None, Some("moorfalter"), 0)];
-        let sections = sections(&docs, &[("moorfalter".into(), "Moorfalter".into())]);
-        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Allgemein", "Moorfalter"]);
+        let docs = [doc("a", None, None, 0), doc("b", Some("a"), None, 0), doc("c", Some("gone"), None, 0), doc("d", None, Some("glutbogen"), 0)];
+        let sections = sections(&docs, &[("glutbogen".into(), "Glutbogen".into())]);
+        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Allgemein", "Glutbogen"]);
         assert_eq!(sections[0].nodes.iter().map(|n| n.doc.slug.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         let collapsed: HashSet<String> = ["a".to_string()].into();
         let rows = visible_rows(&sections, &collapsed);

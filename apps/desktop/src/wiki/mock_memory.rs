@@ -90,7 +90,7 @@ pub(super) struct Store {
     next: usize,
 }
 
-const AGENT: &str = "claude-robin";
+const AGENT: &str = "claude-toni";
 
 fn ago(days: i64) -> String {
     (chrono::Utc::now() - chrono::TimeDelta::days(days)).format("%Y-%m-%d %H:%M:%S%.3f+00").to_string()

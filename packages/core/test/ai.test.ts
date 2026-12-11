@@ -27,7 +27,7 @@ import { type Actor, callOp, type OpContext, schema } from "../src/index.ts";
 import { modelEntry, testModels } from "./ai-models.ts";
 
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let mara: Actor;
 const now = new Date("2026-12-08T10:00:00Z");
 const hours = (n: number) => new Date(now.getTime() + n * 3_600_000);
@@ -35,10 +35,10 @@ const hours = (n: number) => new Date(now.getTime() + n * 3_600_000);
 beforeAll(async () => {
   retryPause.ms = 0;
   database = await createTestDb();
-  [robin, mara] = await database.db
+  [toni, mara] = await database.db
     .insert(schema.actor)
     .values([
-      { kind: "human", role: "owner", name: "Robin", handle: "robin" },
+      { kind: "human", role: "owner", name: "Toni", handle: "toni" },
       { kind: "human", name: "Mara", handle: "mara" },
     ])
     .returning();
@@ -54,7 +54,7 @@ afterEach(async () => {
   await db.delete(schema.workspaceSetting);
 });
 
-const context = (actor = robin, extra: Partial<OpContext> = {}): OpContext => ({
+const context = (actor = toni, extra: Partial<OpContext> = {}): OpContext => ({
   db: database.db,
   actor,
   via: "api",
@@ -376,10 +376,10 @@ describe("budget", () => {
     await database.db
       .update(schema.actor)
       .set({ language: "de" })
-      .where(eq(schema.actor.id, robin.id));
+      .where(eq(schema.actor.id, toni.id));
     try {
       const germanInbox = await callOp(
-        context({ ...robin, language: "de" }),
+        context({ ...toni, language: "de" }),
         "inbox.list",
         { includeAllKinds: true },
       );
@@ -392,7 +392,7 @@ describe("budget", () => {
       await database.db
         .update(schema.actor)
         .set({ language: null })
-        .where(eq(schema.actor.id, robin.id));
+        .where(eq(schema.actor.id, toni.id));
     }
   });
 
@@ -416,7 +416,7 @@ describe("budget", () => {
 async function ingest(text: string, by?: Actor) {
   const jobs: Promise<void>[] = [];
   const source = await callOp(
-    context(by ?? robin, { background: (job) => jobs.push(job) }),
+    context(by ?? toni, { background: (job) => jobs.push(job) }),
     "source.ingest",
     { kind: "transcript", title: "Weekly", text },
   );
@@ -461,7 +461,7 @@ describe("degradation", () => {
       .where(eq(schema.task.id, task.id));
     const jobs: Promise<void>[] = [];
     await callOp(
-      context(robin, { background: (job) => jobs.push(job) }),
+      context(toni, { background: (job) => jobs.push(job) }),
       "source.retry",
       { id: source.id },
     );
@@ -478,7 +478,7 @@ describe("degradation", () => {
       language: "en",
       workspace: true,
     });
-    const source = await ingest("Robin will send the draft.").finally(() =>
+    const source = await ingest("Toni will send the draft.").finally(() =>
       callOp(context(), "language.set", { language: "de", workspace: true }),
     );
     const [task] = await agentTasks(source.id);
@@ -496,8 +496,8 @@ describe("degradation", () => {
       .values({
         kind: "agent",
         name: "Claude",
-        handle: "claude-robin",
-        ownerId: robin.id,
+        handle: "claude-toni",
+        ownerId: toni.id,
       })
       .returning();
     // A title an agent's task could not carry (emoji, length) changes nothing.
@@ -599,9 +599,9 @@ describe("owner only", () => {
       .insert(schema.actor)
       .values({
         kind: "agent",
-        name: "Robins Agent",
-        handle: "robin-agent",
-        ownerId: robin.id,
+        name: "Tonis Agent",
+        handle: "toni-agent",
+        ownerId: toni.id,
       })
       .returning();
     await callOp(context(), "ai.settings", {

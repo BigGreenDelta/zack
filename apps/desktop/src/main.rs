@@ -2860,7 +2860,7 @@ mod capture_draft_tests {
 
 #[cfg(test)]
 #[test]
-fn s2_create_reply_preserves_a_recording_started_during_the_write() {
+fn create_reply_preserves_a_recording_started_during_the_write() {
     let mut state = State::new();
     let mut mock = mock::Mock::new();
     state.model.data = mock.snapshot().ok();
@@ -2942,7 +2942,7 @@ fn mock_ui_sound_mapping_and_gates() {
     state.submit(Edit::Clear(item, "Gelesen".into()), Submitted::Inbox, &mut tx);
     assert_eq!(state.sound_engine.log.last(), Some(&Sound::Clear));
 
-    // S4a (desktop): dropping a task into Done on the board fires ONLY Complete (never Drop).
+    // dropping a task into Done on the board fires ONLY Complete (never Drop).
     let board_task = state
         .model
         .tasks()
@@ -2955,7 +2955,7 @@ fn mock_ui_sound_mapping_and_gates() {
     state.board_move(board_task.num, Status::Done, &mut tx);
     assert_eq!(state.sound_engine.log, vec![Sound::Complete]);
 
-    // S4c: a person finishing a Big task also gets Complete (only agents are sent to review).
+    // a person finishing a Big task also gets Complete (only agents are sent to review).
     let mut big_task = state
         .model
         .tasks()
@@ -2969,7 +2969,7 @@ fn mock_ui_sound_mapping_and_gates() {
     state.task_status(big_task, Status::Done, &mut tx);
     assert_eq!(state.sound_engine.log, vec![Sound::Complete]);
 
-    // S4b (desktop): a failed Done status write plays Error and never Complete.
+    // a failed Done status write plays Error and never Complete.
     state.sound_engine.log.clear();
     std::thread::sleep(preferences::ROLE_COOLDOWN);
     state.pending = Some(Pending {
@@ -2985,17 +2985,17 @@ fn mock_ui_sound_mapping_and_gates() {
     );
     assert_eq!(state.sound_engine.log, vec![Sound::Error]);
 
-    // S5a: wiki copy must wait for clipboard result via copy_then, never cue synchronously before result.
+    // wiki copy must wait for clipboard result via copy_then, never cue synchronously before result.
     state.sound_engine.log.clear();
     std::thread::sleep(preferences::ROLE_COOLDOWN);
     state.wiki_copy_link("probe-page", &mut tx);
     assert!(
         state.sound_engine.log.is_empty(),
-        "S5: wiki_copy_link cued before clipboard result: {:?}",
+        "wiki_copy_link cued before clipboard result: {:?}",
         state.sound_engine.log
     );
 
-    // S5b: key reveal+copy must NOT cue while SecretCopy is still Pending, and cues once on Holding.
+    // key reveal+copy must NOT cue while SecretCopy is still Pending, and cues once on Holding.
     state.sound_engine.log.clear();
     let mut reveal_out = Outcome::default();
     reveal_out.revealed = Some(crate::requests::Secret::new("demo-secret-value".into()));
@@ -3006,13 +3006,13 @@ fn mock_ui_sound_mapping_and_gates() {
     );
     assert!(
         state.sound_engine.log.is_empty(),
-        "S5: keys_edited cued while SecretCopy was still Pending: {:?}",
+        "keys_edited cued while SecretCopy was still Pending: {:?}",
         state.sound_engine.log
     );
     assert!(state.settle_key_copy(rune::SecretState::Holding, 1.0, &mut tx));
     assert_eq!(state.sound_engine.log, vec![Sound::Copy]);
 
-    // S5c: copying an already-revealed key also cues once on Holding (not silent).
+    // copying an already-revealed key also cues once on Holding (not silent).
     state.sound_engine.log.clear();
     std::thread::sleep(preferences::ROLE_COOLDOWN);
     let mut reveal_only = Outcome::default();
@@ -3027,7 +3027,7 @@ fn mock_ui_sound_mapping_and_gates() {
     assert!(state.settle_key_copy(rune::SecretState::Holding, 2.0, &mut tx));
     assert_eq!(state.sound_engine.log, vec![Sound::Copy]);
 
-    // #108 (desktop): dragging a project task between Sales and Product columns plays Drop only after confirmed save.
+    // dragging a project task between Sales and Product columns plays Drop only after confirmed save.
     state.show_project("farnquadrat", &mut tx);
     let proj_task = state
         .model
@@ -3042,7 +3042,7 @@ fn mock_ui_sound_mapping_and_gates() {
     state.move_project_task(proj_task.num, next_side, false, &mut tx);
     assert_eq!(state.sound_engine.log, vec![Sound::Drop]);
 
-    // #108 failure: a failed project-column drag plays Error and never Drop.
+    // a failed project-column drag plays Error and never Drop.
     state.sound_engine.log.clear();
     std::thread::sleep(preferences::ROLE_COOLDOWN);
     state.pending = Some(Pending {
@@ -3058,10 +3058,10 @@ fn mock_ui_sound_mapping_and_gates() {
     );
     assert_eq!(state.sound_engine.log, vec![Sound::Error]);
 
-    // S14: a rejected transcript file is judged by the importer (the drop cue follows that verdict).
+    // a rejected transcript file is judged by the importer (the drop cue follows that verdict).
     assert_eq!(state.source_file(std::path::Path::new("/nonexistent/zack-probe.txt"), &mut tx), Some(false));
 
-    // S7: views::primary styling must NOT add Sound::Press to arbitrary buttons (e.g. settings-save).
+    // views::primary styling must NOT add Sound::Press to arbitrary buttons (e.g. settings-save).
     state.sound_engine.log.clear();
     std::thread::sleep(preferences::ROLE_COOLDOWN);
     let mut rt = rune::Runtime::new(
@@ -3081,7 +3081,7 @@ fn mock_ui_sound_mapping_and_gates() {
     rt.click("settings-save");
     assert!(
         !rt.state.sound_engine.log.contains(&Sound::Press),
-        "S7: views::primary fired Sound::Press from styling: {:?}",
+        "views::primary fired Sound::Press from styling: {:?}",
         rt.state.sound_engine.log
     );
 }

@@ -763,11 +763,11 @@ mod tests {
                 "status": "aktiv", "summary": "Kurz", "tags": ["demo"],
                 "value": 5, "effort": 3, "confidence": 5, "project": "farnquadrat",
                 "agentWritten": false,
-                "latest": { "id": "m1", "assetId": "a1", "label": "Praxen", "value": 12.0, "at": "2026-12-08", "agentWritten": false },
+                "latest": { "id": "m1", "assetId": "a1", "label": "Bühnen", "value": 12.0, "at": "2026-12-08", "agentWritten": false },
                 "trend": 4.0
             }],
             "latestWins": [{
-                "id": "w1", "sentence": "12 Praxen zahlen.", "kind": "zahlender-kunde",
+                "id": "w1", "sentence": "Zwölf Bühnen proben.", "kind": "zahlender-kunde",
                 "at": "2026-12-07", "contactId": null, "contact": null, "of": "asset:a1",
                 "pinned": true, "agentWritten": false, "evidence": null, "sourceId": null
             }],
@@ -775,7 +775,7 @@ mod tests {
             "routines": [{
                 "id": "r1", "title": "Werkstatttipp", "body": "Text", "time": "09:15",
                 "weekdays": [1,2,3,4,5], "everyWeeks": 1, "pausedAt": null, "assetId": "a2",
-                "weight": "easy", "agentWritten": false, "assignee": "claude-robin",
+                "weight": "easy", "agentWritten": false, "assignee": "claude-toni",
                 "assigneeKind": "agent", "project": "farnquadrat", "total": 2, "completed": 1,
                 "since": "2026-12-01T08:00:00Z",
                 "recent": [{ "id": "rr1", "at": "2026-12-07T09:15:00Z", "scheduledOn": "2026-12-07", "skipped": null, "task": 48, "taskStatus": "done", "evidence": "Erledigt." }]
@@ -823,7 +823,7 @@ mod tests {
                     title: format!("Detail {id}"),
                     metrics: vec![AssetMetric {
                         id: "m-1".into(),
-                        label: "Praxen".into(),
+                        label: "Bühnen".into(),
                         value: 12.0,
                         at: "2026-12-08".into(),
                         ..Default::default()

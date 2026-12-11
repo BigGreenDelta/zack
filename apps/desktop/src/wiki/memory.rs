@@ -944,7 +944,7 @@ mod tests {
         let body = server(&mut state, slug).body_md;
         let first = &mem(&state).verlauf()[0];
         assert_eq!((first.text.as_str(), first.source.as_str()), ("Zugänge kommen jetzt per Ticket.", "Z-50"));
-        assert_eq!((first.actor.as_deref(), first.actor_kind.as_deref()), (Some("claude-robin"), Some("agent")));
+        assert_eq!((first.actor.as_deref(), first.actor_kind.as_deref()), (Some("claude-toni"), Some("agent")));
         assert!(mem(&state).suggestions().iter().any(|s| s.id == take));
         state.memory_resolve(&take, true, &mut tx());
         settle(&mut state);
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(notice(&state).as_deref(), Some("Im Verlauf festgehalten."));
         assert!(state.wiki.page.as_ref().unwrap().mem.entry.is_none());
         let first = &mem(&state).verlauf()[0];
-        assert_eq!((first.kind.as_str(), first.text.as_str(), first.actor.as_deref()), ("decision", "Neue Leute starten montags.", Some("robin")));
+        assert_eq!((first.kind.as_str(), first.text.as_str(), first.actor.as_deref()), ("decision", "Neue Leute starten montags.", Some("toni")));
     }
 
     #[test]
@@ -1053,12 +1053,12 @@ mod tests {
         open(&mut state, "release-prozess");
         assert_eq!(mem(&state).playbook.as_ref().map(|p| p.steps.len()), Some(3));
         assert!(state.memory_run_project().is_some());
-        state.wiki.page.as_mut().unwrap().mem.run_project = Some("moorfalter".into());
-        assert_eq!(state.memory_run_project(), Some(("moorfalter".into(), "Moorfalter".into())));
+        state.wiki.page.as_mut().unwrap().mem.run_project = Some("glutbogen".into());
+        assert_eq!(state.memory_run_project(), Some(("glutbogen".into(), "Glutbogen".into())));
         state.memory_run_playbook(&mut tx());
         settle(&mut state);
-        assert_eq!(calls(&mut state, "doc.playbook"), vec![json!({ "slug": "release-prozess", "project": "moorfalter" })]);
-        assert_eq!(notice(&state).as_deref(), Some("Playbook für moorfalter gestartet."));
+        assert_eq!(calls(&mut state, "doc.playbook"), vec![json!({ "slug": "release-prozess", "project": "glutbogen" })]);
+        assert_eq!(notice(&state).as_deref(), Some("Playbook für glutbogen gestartet."));
     }
 
     #[test]

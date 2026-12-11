@@ -22,12 +22,12 @@ vi.mock("../ui/Toast", () => ({
 }));
 
 const today = "2026-12-09";
-const who = { handle: "robin", today };
+const who = { handle: "toni", today };
 const task = (fields: Partial<DragTask> = {}): DragTask => ({
   num: 7,
   title: "Angebot schreiben",
   status: "todo",
-  assignee: "robin",
+  assignee: "toni",
   project: "produkt",
   plannedOn: null,
   side: null,
@@ -193,7 +193,7 @@ describe("targets that refuse and say why", () => {
     expect(verdict({ weight: "easy" }, bot)).toEqual({
       op: { op: "assign", assignee: "bot" },
     });
-    expect(verdict({ weight: "big", assignee: "robin" }, bot)).toEqual({
+    expect(verdict({ weight: "big", assignee: "toni" }, bot)).toEqual({
       op: { op: "assign", assignee: "bot" },
     });
   });
@@ -271,26 +271,26 @@ function board(
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("a drop, through the targets it was registered on", () => {
-  const robin = {
+  const toni = {
     kind: "person",
-    handle: "robin",
-    name: "Robin",
+    handle: "toni",
+    name: "Toni",
     agent: false,
   } as const;
   const bot = {
     kind: "person",
-    handle: "claude-robin",
-    name: "claude-robin",
+    handle: "claude-toni",
+    name: "claude-toni",
     agent: true,
   } as const;
 
   it("writes nothing when a task goes back on the agent that holds it, not to the owner around it", async () => {
     const { runs, target, drop } = board();
-    const owner = target(robin);
+    const owner = target(toni);
     const line = target(bot);
     // The agent line is innermost and stays in the drop, dark.
     expect(
-      drop(task({ assignee: "claude-robin", weight: "easy" }), [line, owner]),
+      drop(task({ assignee: "claude-toni", weight: "easy" }), [line, owner]),
     ).toBe(2);
     await flush();
     expect(runs).toEqual([]);
@@ -300,11 +300,11 @@ describe("a drop, through the targets it was registered on", () => {
     const { runs, target, drop } = board();
     drop(task({ assignee: "mara", weight: "easy" }), [
       target(bot),
-      target(robin),
+      target(toni),
     ]);
     await flush();
     expect(runs.map(([, op]) => op)).toEqual([
-      { op: "assign", assignee: "claude-robin" },
+      { op: "assign", assignee: "claude-toni" },
     ]);
   });
 

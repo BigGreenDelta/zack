@@ -27,13 +27,13 @@ describe("the catalogue", () => {
   it("answers in either language and falls back to English", () => {
     expect(t("en", "login.title")).toBe("Sign in to Zack");
     expect(t("de", "login.title")).toBe("Bei Zack anmelden");
-    expect(translator("de")("settings.signedInAs", { handle: "robin" })).toBe(
-      "Angemeldet als @robin",
+    expect(translator("de")("settings.signedInAs", { handle: "toni" })).toBe(
+      "Angemeldet als @toni",
     );
     // @ts-expect-error a misspelt key does not compile
     expect(() => t("en", "login.titel")).not.toThrow();
     // @ts-expect-error a variable that the message does not have does not compile
-    t("en", "settings.signedInAs", { nickname: "robin" });
+    t("en", "settings.signedInAs", { nickname: "toni" });
   });
 
   it("keeps built-in playbook copy out of the retired webIdeas template namespace", () => {

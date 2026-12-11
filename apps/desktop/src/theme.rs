@@ -804,8 +804,8 @@ mod tests {
         // The web screenshots show these beads for the seed projects.
         let pick = |slug: &str| BEADS[fnv(slug) as usize % BEADS.len()];
         assert_eq!(pick("farnquadrat"), "#6f9dff");
-        assert_eq!(pick("moorfalter"), "#6f9dff");
-        assert_eq!(pick("aktenfink"), "#6f9dff");
-        assert_eq!(pick("wuerfelmond-demo"), "#62e6b4");
+        assert_eq!(pick("glutbogen"), "#c8e870");
+        assert_eq!(pick("tonregal"), "#ff8fb1");
+        assert_eq!(pick("flockentakt"), "#c8e870");
     }
 }

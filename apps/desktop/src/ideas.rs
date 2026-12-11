@@ -2526,7 +2526,7 @@ mod tests {
 
     #[test]
     fn slugifies_german_umlauts() {
-        assert_eq!(slugify_german("Kanzlei-Check für Größe & Spaß"), "kanzlei-check-fuer-groesse-spass");
+        assert_eq!(slugify_german("Atelier-Check für Größe & Spaß"), "atelier-check-fuer-groesse-spass");
     }
 
     fn mock_state_on_ideen() -> (State, Tx) {
@@ -2598,7 +2598,7 @@ mod tests {
     }
 
     #[test]
-    fn s1_detail_reload_preserves_dirty_fields_and_updates_clean_ones() {
+    fn detail_reload_preserves_dirty_fields_and_updates_clean_ones() {
         let (mut state, mut tx) = mock_state_on_ideen();
         state.open_idea(1, &mut tx);
         let mut bundle = state.ideas.current_detail().unwrap().clone();
@@ -2672,7 +2672,7 @@ mod tests {
     }
 
     #[test]
-    fn s3_stale_write_completions_do_not_clobber_active_screen_or_newer_drafts() {
+    fn stale_write_completions_do_not_clobber_active_screen_or_newer_drafts() {
         let (mut state, mut tx) = mock_state_on_ideen();
         state.open_idea(1, &mut tx);
         let arch_draft = DraftId::default();
@@ -2727,7 +2727,7 @@ mod tests {
     }
 
     #[test]
-    fn s4_playbook_copy_opens_editor_directly_from_response_payload() {
+    fn playbook_copy_opens_editor_directly_from_response_payload() {
         let (mut state, mut tx) = mock_state_on_ideen();
         let copied = PlaybookItem {
             id: "pb-copy-99".into(),
@@ -2760,7 +2760,7 @@ mod tests {
     }
 
     #[test]
-    fn s2_experiment_update_sends_the_assumption_selection_even_when_cleared() {
+    fn experiment_update_sends_the_assumption_selection_even_when_cleared() {
         let (mut state, mut tx) = mock_state_on_ideen();
         state.open_idea(1, &mut tx);
         let exp = state.ideas.current_detail().unwrap().detail.experiments
@@ -2776,7 +2776,7 @@ mod tests {
     }
 
     #[test]
-    fn s5_prototype_draft_starts_only_through_the_warning_confirmation() {
+    fn prototype_draft_starts_only_through_the_warning_confirmation() {
         let (mut state, mut tx) = mock_state_on_ideen();
         state.open_idea(3, &mut tx);
         assert!(state.ideas.current_detail().unwrap().detail.prototype_warning);
@@ -2812,7 +2812,7 @@ mod tests {
     }
 
     #[test]
-    fn s7_idea_reads_coalesce_while_one_is_out() {
+    fn idea_reads_coalesce_while_one_is_out() {
         let mut loads = IdeaLoads::default();
         let overview = IdeasPage::Overview;
         // An edit's completion and the snapshot after it ask in the same frame: one read.

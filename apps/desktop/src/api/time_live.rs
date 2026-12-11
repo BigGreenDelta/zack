@@ -181,7 +181,7 @@ fn live_time_operations() {
         TimePage::Balance { from: range.0.clone(), to: range.1.clone(), actor: Some(me.clone()) },
         TimePage::Balance { from: range.0.clone(), to: range.1.clone(), actor: Some("*".into()) },
         TimePage::TaskEntries(task_num),
-        TimePage::ProjectReport("wuerfelmond-demo-portal".into(), today.clone()),
+        TimePage::ProjectReport("flockentakt-brennplan".into(), today.clone()),
         TimePage::TaskSearch("Portal".into()),
         TimePage::ReviewWeek { actor: member_handle.clone(), week: prev.clone() },
         TimePage::ReviewAudit { actor: member_handle.clone(), week: prev.clone() },
@@ -197,7 +197,7 @@ fn live_time_operations() {
     ok("every time page loads for the owner");
 
     // The line: the server reads it, the desktop acts on the reading.
-    let TimeLoaded::Parse(start) = load(&mut owner, TimePage::Parse { text: "Mandantenportal Review".into(), day: today.clone(), language: crate::i18n::Lang::De }) else {
+    let TimeLoaded::Parse(start) = load(&mut owner, TimePage::Parse { text: "Brennplan Review".into(), day: today.clone(), language: crate::i18n::Lang::De }) else {
         panic!("parse")
     };
     assert_eq!(start.action.as_deref(), Some("start"), "{}", start.summary);
@@ -223,7 +223,7 @@ fn live_time_operations() {
     // Timer: start, switch, stop, favourite, continue, runaway.
     write(&mut owner, TimeEdit::Start {
         task: None,
-        project: Some("wuerfelmond-demo-portal".into()),
+        project: Some("flockentakt-brennplan".into()),
         description: Some("Live: Timer".into()),
         billable: None,
         at: None,
@@ -234,7 +234,7 @@ fn live_time_operations() {
     });
     let status = live.rest(&owner_token, "time.status", json!({}));
     let first = status["entry"].clone();
-    assert_eq!(first["project"]["slug"], json!("wuerfelmond-demo-portal"));
+    assert_eq!(first["project"]["slug"], json!("flockentakt-brennplan"));
     assert_eq!(first["description"], json!("Live: Timer"));
     write(&mut owner, TimeEdit::Start {
         task: Some(task_num),
@@ -275,7 +275,7 @@ fn live_time_operations() {
         previous_id: Some(None),
         stop_description: None,
     });
-    assert_eq!(live.rest(&owner_token, "time.status", json!({}))["entry"]["project"]["slug"], json!("wuerfelmond-demo-portal"));
+    assert_eq!(live.rest(&owner_token, "time.status", json!({}))["entry"]["project"]["slug"], json!("flockentakt-brennplan"));
     write(&mut owner, TimeEdit::Stop { id: None, at: None, description: Some("Live: per Favorit".into()) });
     write(&mut owner, TimeEdit::DeleteFavourite(fav["id"].as_str().unwrap().into()));
     assert!(live.rest(&owner_token, "time.favourites", json!({}))["favourites"]
@@ -300,7 +300,7 @@ fn live_time_operations() {
     let long_ago = (Utc::now() - TimeDelta::hours(30)).to_rfc3339();
     write(&mut owner, TimeEdit::Start {
         task: None,
-        project: Some("wuerfelmond-demo".into()),
+        project: Some("flockentakt".into()),
         description: Some("Live: Langläufer".into()),
         billable: None,
         at: Some(long_ago),
@@ -508,7 +508,7 @@ fn live_time_operations() {
         .map(|k| plus_days(&week, -7 * k))
         .find(|w| live.rest(&member_token, "time.week", json!({ "week": w }))["state"] == json!("open"))
         .expect("an open past week for the member");
-    write(&mut member, TimeEdit::SetCell { actor: None, date: past.clone(), project: Some("wuerfelmond-demo".into()), task: None, duration: "2h".into() });
+    write(&mut member, TimeEdit::SetCell { actor: None, date: past.clone(), project: Some("flockentakt".into()), task: None, duration: "2h".into() });
     let member_week = live.rest(&member_token, "time.week", json!({ "week": monday(&past) }));
     assert!(member_week["totalSeconds"].as_i64().unwrap() >= 7200, "{member_week}");
     assert!(member_week["target"].is_null(), "no target by default for the member");

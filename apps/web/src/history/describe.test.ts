@@ -80,7 +80,7 @@ suite("history describe", () => {
         after: {
           ideaId: "idea-1",
           strength: "einsatz",
-          text: "Drei Praxen zahlen vorab für die Testphase.",
+          text: "Sieben Bühnen bringen ihre Lichtpläne mit.",
         },
       }),
       lookup,
@@ -95,7 +95,7 @@ suite("history describe", () => {
 
     expect(second.text).toBe("hat einen Beleg (Einsatz) zu I-4 festgehalten");
     expect(second.detail).toBe(
-      "„Drei Praxen zahlen vorab für die Testphase.“ · Onboarding vereinfachen",
+      "„Sieben Bühnen bringen ihre Lichtpläne mit.“ · Onboarding vereinfachen",
     );
     expect(first.detail).not.toBe(second.detail);
   });
@@ -179,12 +179,12 @@ suite("key history", () => {
     ...emptyLookup,
     me,
     actor: (id) =>
-      id === "robin"
+      id === "toni"
         ? ({
-            id: "robin",
+            id: "toni",
             kind: "human",
-            name: "Robin",
-            handle: "robin",
+            name: "Toni",
+            handle: "toni",
           } as never)
         : undefined,
   });
@@ -196,8 +196,8 @@ suite("key history", () => {
       describeHistory(created("personal-jonas"), lookup("jonas"), "de").text,
     ).toBe("hat die Sammlung deine eigenen Schlüssel angelegt");
     expect(
-      describeHistory(created("personal-robin"), lookup("jonas"), "de").text,
-    ).toBe("hat die Sammlung die eigenen Schlüssel von Robin angelegt");
+      describeHistory(created("personal-toni"), lookup("jonas"), "de").text,
+    ).toBe("hat die Sammlung die eigenen Schlüssel von Toni angelegt");
     // A project may be called personal-something; it is no one's own.
     expect(
       describeHistory(created("personal-abteilung"), lookup("jonas"), "de")
@@ -230,11 +230,11 @@ suite("key history", () => {
     );
     expect(
       describeHistory(
-        fetched(["personal/SPEECH_KEY"], "personal-robin"),
+        fetched(["personal/SPEECH_KEY"], "personal-toni"),
         lookup("jonas"),
         "de",
       ).text,
-    ).toBe("hat SPEECH_KEY aus den eigenen Schlüsseln von Robin abgerufen");
+    ).toBe("hat SPEECH_KEY aus den eigenen Schlüsseln von Toni abgerufen");
     // Events from before collections name the key alone.
     expect(
       describeHistory(fetched(["SPEECH_KEY"], "staging"), lookup("jonas"), "de")

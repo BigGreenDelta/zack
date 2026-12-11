@@ -641,7 +641,7 @@ mod tests {
         saved.save_to(dir.path()).unwrap();
         assert_eq!(Preferences::load_from(dir.path()), saved);
 
-        // S2: Legacy copy opt-out wins even when completion_sound was true, and persists migrated schema once
+        // Legacy copy opt-out wins even when completion_sound was true, and persists migrated schema once
         let path = dir.path().join("desktop-preferences.json");
         std::fs::write(
             &path,
@@ -709,7 +709,7 @@ mod tests {
         );
         assert_eq!(engine.log, vec![Sound::Press, Sound::Success, Sound::Press]);
 
-        // S3a: closing the gate while the audio device is opening prevents play() from starting
+        // closing the gate while the audio device is opening prevents play() from starting
         struct FakePlayer {
             dur: Duration,
             played: Arc<AtomicBool>,
@@ -754,11 +754,11 @@ mod tests {
             });
             assert!(
                 !played.load(Ordering::Acquire),
-                "S3a ({close_reason}): play() must not start when gate closed during device open"
+                "{close_reason}: play() must not start when gate closed during device open"
             );
         }
 
-        // S3b: closing the gate while a player is active stops it immediately
+        // closing the gate while a player is active stops it immediately
         for close_reason in ["mute", "blur", "reduced_motion"] {
             let gate = Arc::new(PlaybackGate::new(true, true));
             let ticket = gate.acquire_ticket().expect("gate open");
@@ -790,11 +790,11 @@ mod tests {
             assert!(played.load(Ordering::Acquire));
             assert!(
                 stopped.load(Ordering::Acquire),
-                "S3b ({close_reason}): active player must be stopped when gate closes"
+                "{close_reason}: active player must be stopped when gate closes"
             );
             assert!(
                 start.elapsed() < Duration::from_millis(500),
-                "S3b ({close_reason}): worker waited instead of stopping immediately"
+                "{close_reason}: worker waited instead of stopping immediately"
             );
         }
     }

@@ -9,7 +9,7 @@ const card = (num: number, fields: Partial<TaskCard> = {}) =>
     num,
     title: `Z-${num}`,
     status: "todo",
-    assignee: "robin",
+    assignee: "toni",
     project: null,
     priority: "normal",
     weight: "easy",
@@ -36,8 +36,8 @@ const board = () => {
 describe("patchTaskCache: a failed write takes back its change only while it is the latest", () => {
   it("keeps another card's change made while the first write was out", () => {
     const { client, all, doing, rows } = board();
-    const undoFirst = patchTaskCache(client, 1, { status: "doing" }, "robin");
-    patchTaskCache(client, 2, { status: "doing" }, "robin");
+    const undoFirst = patchTaskCache(client, 1, { status: "doing" }, "toni");
+    patchTaskCache(client, 2, { status: "doing" }, "toni");
     expect(rows(all)).toEqual(["1:doing", "2:doing", "3:todo"]);
     // The first write failed.
     undoFirst();
@@ -50,8 +50,8 @@ describe("patchTaskCache: a failed write takes back its change only while it is 
     const { client, all, rows } = board();
     const open = opKey("task.list", { statuses: ["todo"] });
     client.setQueryData(open, [card(1), card(2), card(3)]);
-    const undo = patchTaskCache(client, 2, { status: "backlog" }, "robin");
-    patchTaskCache(client, 3, { status: "backlog" }, "robin");
+    const undo = patchTaskCache(client, 2, { status: "backlog" }, "toni");
+    patchTaskCache(client, 3, { status: "backlog" }, "toni");
     expect(rows(open)).toEqual(["1:todo"]);
     undo();
     expect(rows(open)).toEqual(["1:todo", "2:todo"]);
@@ -60,8 +60,8 @@ describe("patchTaskCache: a failed write takes back its change only while it is 
 
   it("after a later title edit, leaves the cache alone and refetches the lists", () => {
     const { client, all } = board();
-    const undo = patchTaskCache(client, 1, { status: "doing" }, "robin");
-    patchTaskCache(client, 1, { title: "Renamed" }, "robin");
+    const undo = patchTaskCache(client, 1, { status: "doing" }, "toni");
+    patchTaskCache(client, 1, { title: "Renamed" }, "toni");
     undo();
     expect(client.getQueryData<TaskCard[]>(all)?.[0]).toMatchObject({
       status: "doing",
@@ -74,8 +74,8 @@ describe("patchTaskCache: a failed write takes back its change only while it is 
     const { client, rows } = board();
     const open = opKey("task.list", { statuses: ["todo", "doing"] });
     client.setQueryData(open, [card(1), card(2)]);
-    const undo = patchTaskCache(client, 1, { status: "doing" }, "robin");
-    patchTaskCache(client, 1, { status: "done" }, "robin");
+    const undo = patchTaskCache(client, 1, { status: "doing" }, "toni");
+    patchTaskCache(client, 1, { status: "done" }, "toni");
     undo();
     expect(rows(open)).toEqual(["2:todo"]);
   });
@@ -84,7 +84,7 @@ describe("patchTaskCache: a failed write takes back its change only while it is 
     const { client } = board();
     const key = opKey("task.get", { id: 1 });
     client.setQueryData(key, { ...card(1), body: "before" });
-    const undo = patchTaskCache(client, 1, { status: "doing" }, "robin");
+    const undo = patchTaskCache(client, 1, { status: "doing" }, "toni");
     client.setQueryData(key, (detail: object) => ({
       ...detail,
       body: "edited",

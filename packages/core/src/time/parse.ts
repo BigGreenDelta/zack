@@ -109,7 +109,7 @@ type Candidate = {
   description: string;
   words: string[];
 };
-// Prefix match on folded words: "angeb" finds "Angebot", "wuerfelmond-demo" finds "Würfelmond-Demo".
+// Prefix match on folded words: "angeb" finds "Angebot", "flockentakt" finds "Flockentakt".
 const hits = (word: string, words: string[]) =>
   words.some(
     (other) =>
@@ -302,7 +302,7 @@ async function resolve(ctx: OpContext, personId: string, text: string) {
     .filter(
       (word, i) =>
         !consumed.has(fold(word)) &&
-        // "Angebot Kunde Würfelmond-Demo": the pointer word goes with the client.
+        // "Angebot Kunde Flockentakt": the pointer word goes with the client.
         !(
           /^(kunde|kunden|kundin|projekt)$/i.test(word) &&
           consumed.has(fold(words[i + 1] ?? ""))
@@ -394,7 +394,7 @@ type Detail = {
   billable: boolean;
   client: { id: string; name: string } | null;
 };
-/** "Kanzlei Würfelmond-Demo · Mandantenportal · Z-4 Angebot · Beratung · abrechenbar" */
+/** "Töpferei Flockentakt · Brennplan · Z-4 Angebot · Beratung · abrechenbar" */
 function describe(
   project: Detail | undefined,
   task: { num: number; title: string } | null,
@@ -425,7 +425,7 @@ const parse = defineOp({
   mcp: "code-only",
   kind: "read",
   summary:
-    "Read a plain German or English phrase such as '2h gestern Angebot Würfelmond-Demo' or '9 to 11 Daily' into a ready time.start or time.add input, or say what is missing.",
+    "Read a plain German or English phrase such as '2h gestern Angebot Flockentakt' or '9 to 11 Daily' into a ready time.start or time.add input, or say what is missing.",
   positional: ["text"],
   input: z.strictObject({
     text: z

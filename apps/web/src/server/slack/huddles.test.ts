@@ -16,7 +16,7 @@ const token = "xoxb-test";
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let runtime: { db: typeof database.db; bus: EventBus };
 let slack: FakeSlack;
-let robin: Awaited<ReturnType<typeof provisionActor>>;
+let toni: Awaited<ReturnType<typeof provisionActor>>;
 let jonas: Awaited<ReturnType<typeof provisionActor>>;
 let counter = 0;
 const extractor = new FakeExtractor({
@@ -47,7 +47,7 @@ beforeAll(async () => {
   const users = await database.db
     .insert(schema.user)
     .values(
-      ["robin", "jonas", "mara"].map((id) => ({
+      ["toni", "jonas", "mara"].map((id) => ({
         id,
         name: id.toUpperCase(),
         email: `${id}@example.test`,
@@ -55,7 +55,7 @@ beforeAll(async () => {
       })),
     )
     .returning();
-  robin = await provisionActor(database.db, users[0]);
+  toni = await provisionActor(database.db, users[0]);
   jonas = await provisionActor(database.db, users[1]);
   await provisionActor(database.db, users[2]);
   // Meetings and Slack are areas; these tests run with both on
@@ -71,7 +71,7 @@ beforeAll(async () => {
   await database.db
     .update(schema.actor)
     .set({ role: "owner" })
-    .where(eq(schema.actor.id, robin.id));
+    .where(eq(schema.actor.id, toni.id));
   // These tests read Zack's German wording: the workspace speaks German.
   await database.db
     .insert(schema.workspaceSettings)
@@ -80,7 +80,7 @@ beforeAll(async () => {
     token,
     team: "T1",
     users: {
-      UROBIN: { name: "Robin", email: "robin@example.test" },
+      UTONI: { name: "Toni", email: "toni@example.test" },
       UJONAS: { name: "Jonas", email: "jonas@example.test" },
       UMARA: { name: "Mara", email: "mara@example.test" },
       UGAST: { name: "Gast", email: "gast@kunde.example", team: "T9" },
@@ -150,9 +150,9 @@ const room = (ended: boolean, extra: Record<string, unknown> = {}) => ({
   date_start: now() - 1800,
   date_end: ended ? now() - 60 : 0,
   has_ended: ended,
-  created_by: "UROBIN",
-  participants: ended ? [] : ["UROBIN"],
-  participant_history: ["UROBIN", "UJONAS", "UMARA"],
+  created_by: "UTONI",
+  participants: ended ? [] : ["UTONI"],
+  participant_history: ["UTONI", "UJONAS", "UMARA"],
   ...extra,
 });
 
@@ -168,7 +168,7 @@ it("ignores huddles until meetings are switched on for Slack", async () => {
   await database.db.insert(schema.meetingConnection).values({
     provider: "slack",
     config: {},
-    createdBy: robin.id,
+    createdBy: toni.id,
   });
 });
 
@@ -206,7 +206,7 @@ it("waits silently while the huddle runs, then reads the notes canvas when it en
     external: false,
   });
   expect(meeting.participants.map((person) => person.name)).toEqual([
-    "Robin",
+    "Toni",
     "Jonas",
     "Mara",
   ]);
@@ -221,14 +221,14 @@ it("waits silently while the huddle runs, then reads the notes canvas when it en
       ),
     );
   // One card, for whoever started the huddle.
-  expect(cards.map((card) => card.actorId)).toEqual([robin.id]);
+  expect(cards.map((card) => card.actorId)).toEqual([toni.id]);
 
   // The same notes posted again into the thread change nothing.
   await send({
     type: "message",
     subtype: "file_share",
     channel: "CSALES",
-    user: "UROBIN",
+    user: "UTONI",
     ts: "1700000001.000200",
     thread_ts: "1700000001.000100",
     files: [{ id: "FNOTES", filetype: "quip" }],
@@ -245,7 +245,7 @@ it("asks first when a guest from another workspace took part", async () => {
     ts: "1700000002.000100",
     room: room(true, {
       id: "R3",
-      participant_history: ["UROBIN", "UJONAS", "UGAST"],
+      participant_history: ["UTONI", "UJONAS", "UGAST"],
       attached_file_ids: ["FGUEST"],
     }),
   });
@@ -262,24 +262,24 @@ it("asks first when a guest from another workspace took part", async () => {
 it("takes the notes of a DM huddle when someone shares the canvas with Zack", async () => {
   slack.addCanvas(
     "FDM",
-    "# 1:1 Robin und Mara\n![](@UMARA) übernimmt die Einarbeitung.",
+    "# 1:1 Toni und Mara\n![](@UMARA) übernimmt die Einarbeitung.",
   );
   await send({
     type: "message",
-    channel: "DROBIN",
+    channel: "DTONI",
     channel_type: "im",
-    user: "UROBIN",
+    user: "UTONI",
     ts: "1700000003.000100",
     files: [{ id: "FDM", filetype: "quip" }],
   });
   const meeting = await settled("canvas:FDM");
   // The sharer's meeting: a name in the canvas text grants nothing.
   expect(meeting).toMatchObject({
-    title: "1:1 Robin und Mara",
-    ownerId: robin.id,
+    title: "1:1 Toni und Mara",
+    ownerId: toni.id,
   });
-  expect(meeting.participants.map((person) => person.name)).toEqual(["Robin"]);
-  expect(slack.replies("DROBIN").at(-1)?.text).toContain("Danke");
+  expect(meeting.participants.map((person) => person.name)).toEqual(["Toni"]);
+  expect(slack.replies("DTONI").at(-1)?.text).toContain("Danke");
 });
 
 it("names a canvas without a heading in the sharer's language", async () => {
@@ -290,7 +290,7 @@ it("names a canvas without a heading in the sharer's language", async () => {
     .where(eq(schema.actor.handle, "mara"));
   for (const [file, channel, user] of [
     ["FBAREEN", "DMARA", "UMARA"],
-    ["FBAREDE", "DROBIN", "UROBIN"],
+    ["FBAREDE", "DTONI", "UTONI"],
   ] as const) {
     slack.addCanvas(file, "Nur Text, keine Überschrift.");
     await send({
@@ -311,7 +311,7 @@ it("names a canvas without a heading in the sharer's language", async () => {
 });
 
 it("gives a channel huddle to whoever started it", async () => {
-  slack.addCanvas("FPART", "# Notizen\nRobin: Budget besprochen.");
+  slack.addCanvas("FPART", "# Notizen\nToni: Budget besprochen.");
   await send({
     type: "message",
     subtype: "huddle_thread",
@@ -320,7 +320,7 @@ it("gives a channel huddle to whoever started it", async () => {
     room: room(true, {
       id: "R6",
       created_by: "UJONAS",
-      participant_history: ["UROBIN", "UJONAS", "UMARA", "UGONE"],
+      participant_history: ["UTONI", "UJONAS", "UMARA", "UGONE"],
       attached_file_ids: ["FPART"],
     }),
   });
@@ -333,7 +333,7 @@ it("names a huddle in a private channel without the channel's name", async () =>
     name: "geschaeftsfuehrung",
     is_private: true,
   });
-  slack.addCanvas("FPRIV", "# Notizen\nRobin: Umbau besprochen.");
+  slack.addCanvas("FPRIV", "# Notizen\nToni: Umbau besprochen.");
   await send({
     type: "message",
     subtype: "huddle_thread",
@@ -342,7 +342,7 @@ it("names a huddle in a private channel without the channel's name", async () =>
     room: room(true, { id: "R7", attached_file_ids: ["FPRIV"] }),
   });
   const meeting = await settled("CPRIV:1700000007.000100");
-  expect(meeting).toMatchObject({ title: "Huddle", ownerId: robin.id });
+  expect(meeting).toMatchObject({ title: "Huddle", ownerId: toni.id });
 });
 
 it("does not import a channel huddle's canvas twice when someone else shares it in a DM", async () => {
@@ -365,7 +365,7 @@ it("does not import a channel huddle's canvas twice when someone else shares it 
 });
 
 it("reports a missing scope on the Meetings page instead of failing silently", async () => {
-  slack.addCanvas("FSCOPE", "# Notizen\nRobin: kurz.");
+  slack.addCanvas("FSCOPE", "# Notizen\nToni: kurz.");
   slack.errorOnce("canvases.getContent", "missing_scope");
   await send({
     type: "message",
@@ -388,7 +388,7 @@ it("reads no canvas and says nothing while the Meetings area is off", async () =
       .where(eq(schema.workspaceArea.area, "meetings"));
   await set(false);
   try {
-    slack.addCanvas("FOFF", "# Aus\nRobin: Nichts davon.");
+    slack.addCanvas("FOFF", "# Aus\nToni: Nichts davon.");
     const canvases = slack.called("canvases.getContent").length;
     const hints = slack.called("chat.postEphemeral").length;
     const messages = slack.called("chat.postMessage").length;
@@ -401,9 +401,9 @@ it("reads no canvas and says nothing while the Meetings area is off", async () =
     });
     await send({
       type: "message",
-      channel: "DROBIN",
+      channel: "DTONI",
       channel_type: "im",
-      user: "UROBIN",
+      user: "UTONI",
       ts: "1700000099.000200",
       files: [{ id: "FOFF", filetype: "quip" }],
     });

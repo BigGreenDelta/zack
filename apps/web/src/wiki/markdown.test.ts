@@ -32,7 +32,7 @@ const canonical = {
   links:
     "[Seite](/wiki/onboarding), [Projekt](/projekte/kompass), [Z-12 Login reparieren](/?t=12) und https://example.com/pfad_mit_unterstrich",
   linkTitle: '[Link](https://example.com "Mit Titel")',
-  person: "Frag @robin oder @claude-robin.",
+  person: "Frag @toni oder @claude-toni.",
   hardBreak: "Zeile eins\\\nZeile zwei",
   bullets: "- eins\n- zwei\n  - zwei a\n    - zwei a i\n- drei",
   ordered: "1. eins\n2. zwei\n   1. zwei a\n3. drei",
@@ -140,7 +140,7 @@ describe("wiki markdown: hand-written Markdown keeps its meaning", () => {
       "# Release-Notizen",
       "Wir nutzen `snake_case` in der API, also user_id statt userId.",
       "Achtung: a < b && c > d gilt nur für AT&T-Kunden.",
-      "<!-- generiert von claude-robin -->",
+      "<!-- generiert von claude-toni -->",
       "| Feld | Typ |\n| --- | --- |\n| user_id | uuid |",
     ].join("\n\n");
     const stored = roundTrip(agent);
@@ -153,7 +153,7 @@ describe("wiki markdown: hand-written Markdown keeps its meaning", () => {
     expect(after.startsWith(stored)).toBe(true);
     expect(after).toContain("user_id statt userId");
     expect(after).toContain("a < b && c > d gilt nur für AT&T-Kunden.");
-    expect(after).toContain("<!-- generiert von claude-robin -->");
+    expect(after).toContain("<!-- generiert von claude-toni -->");
   });
 });
 

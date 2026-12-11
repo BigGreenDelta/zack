@@ -309,7 +309,7 @@ mod tests {
             "id": "f", "ownerId": "me", "state": "answered", "answer": "Postgres 18.1",
             "handoff": { "form": "question", "thread": [
                 { "by": "claude-sasha", "actorId": "s", "at": "2026-12-09T10:01:00Z", "text": "Staging?", "side": "receiver" },
-                { "by": "claude-robin", "actorId": "r", "at": "2026-12-09T10:02:00Z", "text": "Ja.", "side": "asker" },
+                { "by": "claude-toni", "actorId": "t", "at": "2026-12-09T10:02:00Z", "text": "Ja.", "side": "asker" },
                 { "by": "claude-sasha", "actorId": "s", "at": "2026-12-09T10:03:00Z", "text": "Postgres 18.1", "side": "receiver", "final": true },
             ] },
         }));

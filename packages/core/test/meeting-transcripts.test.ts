@@ -22,13 +22,13 @@ import { type MeetingEnv, receiveMeeting } from "../src/meetings/arrive.ts";
 
 delete process.env.ANTHROPIC_API_KEY;
 let database: Awaited<ReturnType<typeof createTestDb>>;
-let robin: Actor;
+let toni: Actor;
 let jonas: Actor;
 const now = new Date("2026-12-08T12:00:00Z");
 const jobs: Promise<void>[] = [];
 const sizes: { title: string; text: number; input: number }[] = [];
 const people = {
-  robin: { name: "Robin Albrecht", email: "robin@example.test" },
+  toni: { name: "Toni Hartwig", email: "toni@example.test" },
   jonas: { name: "Jonas Weber", email: "jonas@example.test" },
   mara: { name: "Mara Lindqvist", email: "mara@example.test" },
   lea: { name: "Lea Sommer", email: "lea@example.test" },
@@ -83,7 +83,7 @@ async function meet(
 }
 async function tasksOf(meetingId: string) {
   const card = await callOp(
-    { db: database.db, actor: robin, via: "api", now },
+    { db: database.db, actor: toni, via: "api", now },
     "meeting.get",
     { id: meetingId },
   );
@@ -115,7 +115,7 @@ beforeAll(async () => {
       target: s.workspaceArea.area,
       set: { enabled: true },
     });
-  [robin, jonas] = await database.db
+  [toni, jonas] = await database.db
     .insert(s.actor)
     .values(
       (Object.keys(people) as Who[]).map((handle, i) => ({
@@ -124,16 +124,16 @@ beforeAll(async () => {
         name: people[handle].name,
         handle,
         inviteEmail: people[handle].email,
-        // In this order into Zack: Robin owns the meetings he took part in.
+        // In this order into Zack: Toni owns the meetings he took part in.
         createdAt: `2026-01-0${i + 1}T00:00:00Z`,
       })),
     )
     .returning();
   await database.db.insert(s.project).values([
-    { slug: "belegbote", name: "Belegbote", tier: "produkt" },
+    { slug: "glutbogen", name: "Glutbogen", tier: "produkt" },
     {
-      slug: "wuerfelmond-demo",
-      name: "Kanzlei Würfelmond-Demo",
+      slug: "flockentakt",
+      name: "Töpferei Flockentakt",
       tier: "beratung",
     },
     { slug: "firma", name: "Firma", tier: "firma" },
@@ -148,13 +148,13 @@ describe("five German meetings", () => {
   it("1 sprint planning: a promise and a request both wait for a tap", async () => {
     const { meeting } = await meet(
       1,
-      "Sprint-Planung Belegbote",
-      ["robin", "jonas", "mara"],
+      "Sprint-Planung Glutbogen",
+      ["toni", "jonas", "mara"],
       [
         ["Jonas Weber", "Okay, Sprint-Planung. Was liegt an?"],
         ["Mara Lindqvist", "Ich baue den PDF-Export bis Mittwoch fertig."],
-        ["Jonas Weber", "Robin, kannst du mit dem Kunden die Abnahme klären?"],
-        ["Robin Albrecht", "Ja, mache ich, wenn ich den Termin bekomme."],
+        ["Jonas Weber", "Toni, kannst du mit dem Kunden die Abnahme klären?"],
+        ["Toni Hartwig", "Ja, mache ich, wenn ich den Termin bekomme."],
         [
           "Jonas Weber",
           "Dann bleibt es bei der Abgabe am 18., das ist beschlossen.",
@@ -165,22 +165,22 @@ describe("five German meetings", () => {
           {
             title: "PDF-Export fertig bauen",
             assignee: "mara",
-            project: "belegbote",
+            project: "glutbogen",
             dueOn: "2026-12-09",
             evidence: "Ich baue den PDF-Export bis Mittwoch fertig.",
             confidence: 0.92,
           },
           {
             title: "Abnahme mit dem Kunden klären",
-            assignee: "robin",
-            project: "belegbote",
-            evidence: "Robin, kannst du mit dem Kunden die Abnahme klären?",
+            assignee: "toni",
+            project: "glutbogen",
+            evidence: "Toni, kannst du mit dem Kunden die Abnahme klären?",
             confidence: 0.8,
           },
         ],
         timeline: [],
         meeting: {
-          project: "belegbote",
+          project: "glutbogen",
           decisions: [
             {
               text: "Abgabe bleibt am 18. Dezember.",
@@ -195,36 +195,36 @@ describe("five German meetings", () => {
     expect(created).toEqual([]);
     expect(proposed).toEqual([
       "PDF-Export fertig bauen @mara",
-      "Abnahme mit dem Kunden klären @robin",
+      "Abnahme mit dem Kunden klären @toni",
     ]);
     expect(decisions).toEqual(["Abgabe bleibt am 18. Dezember."]);
     expect(card.summary.decisions).toEqual([]);
-    expect(card.project?.slug).toBe("belegbote");
+    expect(card.project?.slug).toBe("glutbogen");
   });
 
   it("2 customer call: an external guest means asking first", async () => {
     const { meeting, extractor } = await meet(
       2,
-      "Kanzlei Würfelmond-Demo, Statustermin",
-      ["robin", "jonas", { name: "Dr. Engel", external: true }],
+      "Töpferei Flockentakt, Statustermin",
+      ["toni", "jonas", { name: "Ofenteam", external: true }],
       [
-        ["Dr. Engel", "Wir brauchen die Mandantenliste bis Freitag."],
-        ["Robin Albrecht", "Ich schicke Ihnen die Liste bis Freitag."],
-        ["Dr. Engel", "Und die Rechnung bitte an die neue Adresse."],
+        ["Ofenteam", "Wir brauchen die Glasurliste bis Freitag."],
+        ["Toni Hartwig", "Ich schicke Ihnen die Liste bis Freitag."],
+        ["Ofenteam", "Und die Rechnung bitte an die neue Adresse."],
       ],
       {
         tasks: [
           {
-            title: "Mandantenliste an Dr. Engel schicken",
-            assignee: "robin",
-            project: "wuerfelmond-demo",
+            title: "Glasurliste an Ofenteam schicken",
+            assignee: "toni",
+            project: "flockentakt",
             dueOn: "2026-12-11",
             evidence: "Ich schicke Ihnen die Liste bis Freitag.",
             confidence: 0.95,
           },
         ],
         timeline: [],
-        meeting: { project: "wuerfelmond-demo", decisions: [], open: [] },
+        meeting: { project: "flockentakt", decisions: [], open: [] },
       },
     );
     expect(meeting.state).toBe("asking");
@@ -232,7 +232,7 @@ describe("five German meetings", () => {
     await callOp(
       {
         db: database.db,
-        actor: robin,
+        actor: toni,
         via: "api",
         now,
         extractor,
@@ -243,27 +243,27 @@ describe("five German meetings", () => {
     );
     while (jobs.length) await jobs.shift();
     sizes.push({
-      title: "Kanzlei Würfelmond-Demo, Statustermin",
+      title: "Töpferei Flockentakt, Statustermin",
       text: extractor.inputs[0]?.source.text?.length ?? 0,
       input: JSON.stringify(extractor.inputs[0]).length,
     });
     const { created, proposed } = await tasksOf(meeting.id);
     expect(created).toEqual([]);
-    expect(proposed).toEqual(["Mandantenliste an Dr. Engel schicken @robin"]);
+    expect(proposed).toEqual(["Glasurliste an Ofenteam schicken @toni"]);
   });
 
   it("3 one-to-one: tasks for the two, the meeting for its owner only", async () => {
     const { meeting } = await meet(
       3,
-      "1:1 Robin / Lea",
-      ["robin", "lea"],
+      "1:1 Toni / Lea",
+      ["toni", "lea"],
       [
-        ["Robin Albrecht", "Wie läuft die Einarbeitung?"],
+        ["Toni Hartwig", "Wie läuft die Einarbeitung?"],
         [
           "Lea Sommer",
           "Gut. Ich lese mich diese Woche in die Zeiterfassung ein.",
         ],
-        ["Robin Albrecht", "Ich gebe dir dafür Zugriff auf das Wiki."],
+        ["Toni Hartwig", "Ich gebe dir dafür Zugriff auf das Wiki."],
       ],
       {
         tasks: [
@@ -275,7 +275,7 @@ describe("five German meetings", () => {
           },
           {
             title: "Lea Zugriff aufs Wiki geben",
-            assignee: "robin",
+            assignee: "toni",
             evidence: "Ich gebe dir dafür Zugriff auf das Wiki.",
             confidence: 0.9,
           },
@@ -284,7 +284,7 @@ describe("five German meetings", () => {
         meeting: { decisions: [], open: [] },
       },
     );
-    expect(meeting.ownerId).toBe(robin.id);
+    expect(meeting.ownerId).toBe(toni.id);
     const { proposed } = await tasksOf(meeting.id);
     expect(proposed).toHaveLength(2);
     await expect(
@@ -302,7 +302,7 @@ describe("five German meetings", () => {
     const { meeting } = await meet(
       4,
       "Retro KW 49",
-      ["robin", "jonas", "mara"],
+      ["toni", "jonas", "mara"],
       [
         ["Mara Lindqvist", "Gut lief: Deployments sind schneller."],
         [
@@ -323,8 +323,8 @@ describe("five German meetings", () => {
           },
           {
             title: "Server neu starten",
-            assignee: "robin",
-            evidence: "Robin startet die Server neu.",
+            assignee: "toni",
+            evidence: "Toni startet die Server neu.",
             confidence: 0.9,
           },
           {
@@ -350,16 +350,16 @@ describe("five German meetings", () => {
 
   it("5 weekly: what is already open gets a comment, not a twin", async () => {
     const existing = await callOp(
-      { db: database.db, actor: robin, via: "api", now },
+      { db: database.db, actor: toni, via: "api", now },
       "task.create",
-      { title: "Rechnung Oktober prüfen", project: "firma", assignee: "robin" },
+      { title: "Rechnung Oktober prüfen", project: "firma", assignee: "toni" },
     );
     const { meeting } = await meet(
       5,
       "Wochenrunde",
-      ["robin", "jonas", "mara", "lea"],
+      ["toni", "jonas", "mara", "lea"],
       [
-        ["Robin Albrecht", "Die Rechnung Oktober prüfe ich noch."],
+        ["Toni Hartwig", "Die Rechnung Oktober prüfe ich noch."],
         ["Mara Lindqvist", "Lea, kannst du die Urlaubsliste pflegen?"],
         ["Lea Sommer", "Klar."],
         ["Jonas Weber", "Wann ziehen wir ins neue Büro?"],
@@ -368,7 +368,7 @@ describe("five German meetings", () => {
         tasks: [
           {
             title: "Rechnung Oktober prüfen",
-            assignee: "robin",
+            assignee: "toni",
             evidence: "Die Rechnung Oktober prüfe ich noch.",
             confidence: 0.9,
           },

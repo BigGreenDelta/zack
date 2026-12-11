@@ -32,7 +32,7 @@ beforeAll(async () => {
   [uploader, mara] = await database.db
     .insert(schema.actor)
     .values([
-      { kind: "human", role: "owner", name: "Robin", handle: "robin" },
+      { kind: "human", role: "owner", name: "Toni", handle: "toni" },
       { kind: "human", name: "Mara", handle: "mara" },
       { kind: "agent", name: "Test-Agent", handle: "test-agent" },
     ])
@@ -153,7 +153,7 @@ it("validates normalized quotes, references, confidence, and the uploader's inbo
   expect(source.status).toBe("ready");
   expect(extract).toHaveBeenCalledOnce();
   expect(extract.mock.calls[0][0]).toMatchObject({
-    uploader: "robin",
+    uploader: "toni",
     meetingDate: occurredAt,
     instruction: "Mach daraus eine Aufgabe für Mara",
     project: "produkt",
@@ -393,7 +393,7 @@ function sampleInput(): ExtractionInput {
       handedOffAt: null,
     },
     instruction: "Für Mara bitte",
-    uploader: "robin",
+    uploader: "toni",
     meetingDate: occurredAt,
     actors: [],
     projects: [],

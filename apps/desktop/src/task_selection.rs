@@ -130,7 +130,7 @@ mod tests {
         assert!(result.undo.is_none());
         let on = Some("2026-12-10".to_owned());
         let jobs = backlog.iter().map(|t| {
-            let planned = Task { status: Status::Todo, planned_on: on.clone(), assignee: Some("robin".into()), expires_at: None, ..(*t).clone() };
+            let planned = Task { status: Status::Todo, planned_on: on.clone(), assignee: Some("toni".into()), expires_at: None, ..(*t).clone() };
             (t.num, Ok(Some(Edit::Plan(planned, on.clone()))))
         }).collect();
         let result = selection_outcome(jobs, |_| panic!("already planned"));
@@ -157,7 +157,7 @@ mod tests {
         use crate::api::Api;
         let mut mock = crate::mock::Mock::new();
         let data = mock.snapshot().unwrap();
-        let agent = "claude-robin".to_owned();
+        let agent = "claude-toni".to_owned();
         let task = |num| data.tasks.iter().find(|t| t.num == num).unwrap().clone();
         let (hard, easy) = (task(48), task(51));
         let mut state = State::new();

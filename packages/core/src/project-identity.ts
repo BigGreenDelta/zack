@@ -44,7 +44,7 @@ export function pickProjectColor(
   return best;
 }
 
-/** A slug from a German name: "Kanzlei Müller & Söhne" → "kanzlei-mueller-soehne". */
+/** A slug from a German name: "Töpferei & Bühne" → "toepferei-buehne". */
 export function slugify(name: string) {
   return (
     name

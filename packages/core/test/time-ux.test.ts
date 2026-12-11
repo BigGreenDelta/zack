@@ -23,11 +23,11 @@ beforeAll(async () => {
     ])
     .returning();
   const client = await callOp(ctx(), "client.create", {
-    name: "Kanzlei Würfelmond-Demo",
+    name: "Töpferei Flockentakt",
   });
   await callOp(ctx(), "project.create", {
     slug: "portal",
-    name: "Mandantenportal",
+    name: "Brennplan",
     tier: "beratung",
     client: client.id,
     billable: true,
@@ -143,7 +143,7 @@ describe("time.favourites", () => {
     ]);
     expect(list.projects[1]).toMatchObject({
       tier: "beratung",
-      client: { name: "Kanzlei Würfelmond-Demo" },
+      client: { name: "Töpferei Flockentakt" },
     });
     expect(list.recents[0].project).toMatchObject({ tier: "firma" });
     const two = await callOp(ctx(member), "time.favourites", {
@@ -156,13 +156,13 @@ describe("time.favourites", () => {
 describe("time.invoice_draft", () => {
   it("gathers positions, totals, what is missing and the next call", async () => {
     const draft = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Würfelmond-Demo",
+      client: "Töpferei Flockentakt",
     });
     expect(draft.from).toBe("2026-12-01");
     expect(draft.to).toBe("2026-12-03");
     expect(draft.positions).toEqual([
       expect.objectContaining({
-        project: { slug: "portal", name: "Mandantenportal" },
+        project: { slug: "portal", name: "Brennplan" },
         rateCents: 9500,
         hours: 3.5,
         amountCents: 33250,
@@ -187,7 +187,7 @@ describe("time.invoice_draft", () => {
 
   it("is complete once address and rate are set, and empties after invoicing", async () => {
     await callOp(ctx(), "client.update", {
-      client: "Kanzlei Würfelmond-Demo",
+      client: "Töpferei Flockentakt",
       address: "Hauptstraße 1\n10115 Berlin",
     });
     await callOp(ctx(), "project.update", {
@@ -200,7 +200,7 @@ describe("time.invoice_draft", () => {
       project: "workshop",
     });
     const draft = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Würfelmond-Demo",
+      client: "Töpferei Flockentakt",
     });
     expect(draft.missing).toEqual([]);
     expect(draft.totals.amountCents).toBe(33250 + 12000);
@@ -211,7 +211,7 @@ describe("time.invoice_draft", () => {
       revision: draft.revision,
     });
     const after = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Würfelmond-Demo",
+      client: "Töpferei Flockentakt",
     });
     expect(after.positions).toEqual([]);
     expect(after.entryIds).toEqual([]);
@@ -220,7 +220,7 @@ describe("time.invoice_draft", () => {
   it("is for the owner only", async () => {
     await expect(
       callOp(ctx(member), "time.invoice_draft", {
-        client: "Kanzlei Würfelmond-Demo",
+        client: "Töpferei Flockentakt",
       }),
     ).rejects.toThrow();
   });
@@ -231,7 +231,7 @@ describe("a timer without a project", () => {
     await callOp(ctx(), "time.settings_update", { requireProject: true });
     const at = (time: string) => ctx(member, `2026-11-24T${time}:00+01:00`);
     const task = await callOp(at("08:55"), "task.create", {
-      title: "Rückruf vorbereiten",
+      title: "Lichtprobe vorbereiten",
       assignee: "mia",
     });
     const started = await callOp(at("09:00"), "time.start", {

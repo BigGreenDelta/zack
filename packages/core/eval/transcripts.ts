@@ -22,29 +22,29 @@ export type Transcript = {
   decisions: Gold[];
 };
 
-const five = `[00:00] Robin: So, guten Morgen, äh, ganz kurz heute, ich hab um zehn noch den Termin mit der Bank.
+const five = `[00:00] Toni: So, guten Morgen, äh, ganz kurz heute, ich hab um zehn noch den Termin mit der Bank.
 [00:06] Mara: Morgen. Ja passt.
 [00:09] Jonas: Morgen.
-[00:11] Robin: Okay, also, was liegt an. Mara, du zuerst?
-[00:14] Mara: Ja, also, Birkenlicht Netzbetrieb, die haben gestern nochmal angerufen, die wollen das Angebot für die Portal-Erweiterung jetzt doch schriftlich, mit den drei Optionen. Ich schick das bis Donnerstag raus, das krieg ich hin.
-[00:31] Robin: Super. Mit Wartungsvertrag drin?
+[00:11] Toni: Okay, also, was liegt an. Mara, du zuerst?
+[00:14] Mara: Ja, also, Töpferei Flockentakt, die haben gestern nochmal angerufen, die wollen das Angebot für die Erweiterung des Brennplans jetzt doch schriftlich, mit den drei Optionen. Ich schick das bis Donnerstag raus, das krieg ich hin.
+[00:31] Toni: Super. Mit Wartungsvertrag drin?
 [00:33] Mara: Ja, Wartung als Option C.
-[00:36] Robin: Gut. Jonas?
-[00:38] Jonas: Äh, ja, der Deploy gestern Abend ist durchgelaufen, Version 2.2 ist live, das war ja das große Ding. Ähm, was noch offen ist, dieser Login-Bug im Kundenportal mit Safari, wo man nach dem Passwort-Reset rausfliegt. Den guck ich mir heute an und fix den.
-[01:02] Robin: Ist das der, den Kieselkrume gemeldet hat?
-[01:04] Jonas: Genau, Kieselkrume Backstube.
-[01:06] Robin: Okay. Ähm, und wir hatten ja gesagt Release 2.3 am Zwölften.
+[00:36] Toni: Gut. Jonas?
+[00:38] Jonas: Äh, ja, der Deploy gestern Abend ist durchgelaufen, Version 2.2 ist live, das war ja das große Ding. Ähm, was noch offen ist, dieser Login-Bug im Brennplan mit Safari, wo man nach dem Passwort-Reset rausfliegt. Den guck ich mir heute an und fix den.
+[01:02] Toni: Ist das der, den Flockentakt gemeldet hat?
+[01:04] Jonas: Genau, die Töpferei.
+[01:06] Toni: Okay. Ähm, und wir hatten ja gesagt Release 2.3 am Zwölften.
 [01:12] Jonas: Das wird knapp, ehrlich gesagt.
-[01:14] Robin: Ja, dann, äh, schieben wir 2.3 auf den fünfzehnten Dezember. Lieber sauber.
+[01:14] Toni: Ja, dann, äh, schieben wir 2.3 auf den fünfzehnten Dezember. Lieber sauber.
 [01:20] Mara: Montag der Fünfzehnte, oder?
-[01:22] Robin: Genau, Montag, 15. Dezember. Das ist dann so.
-[01:26] Jonas: Man könnte ja eigentlich auch mal einen Dark Mode fürs Portal machen, fragen die Leute ab und zu.
-[01:31] Robin: Ja, irgendwann mal, nicht jetzt.
-[01:34] Robin: Ich wollte eigentlich noch die Domain zu dem anderen Anbieter umziehen, aber, nee, lassen wir, das bringt gerade nichts.
+[01:22] Toni: Genau, Montag, 15. Dezember. Das ist dann so.
+[01:26] Jonas: Man könnte ja eigentlich auch mal einen Dark Mode für den Brennplan machen, fragen die Leute ab und zu.
+[01:31] Toni: Ja, irgendwann mal, nicht jetzt.
+[01:34] Toni: Ich wollte eigentlich noch die Domain zu dem anderen Anbieter umziehen, aber, nee, lassen wir, das bringt gerade nichts.
 [01:41] Mara: Lea ist heute nicht da, oder?
-[01:43] Robin: Nee, Lea ist beim Arzt. Ach so, und die Oktober-Rechnungen müssen noch an den Steuerberater, das macht Lea, wenn sie wieder da ist, hat sie mir gestern gesagt.
+[01:43] Toni: Nee, Lea ist beim Arzt. Ach so, und die Oktober-Rechnungen müssen noch an den Steuerberater, das macht Lea, wenn sie wieder da ist, hat sie mir gestern gesagt.
 [01:52] Mara: Okay.
-[01:54] Robin: Gut, dann war's das, danke euch.
+[01:54] Toni: Gut, dann war's das, danke euch.
 [01:57] Jonas: Tschüss.`;
 
 const fiveGold: Transcript = {
@@ -53,8 +53,8 @@ const fiveGold: Transcript = {
   text: five,
   tasks: [
     {
-      id: "angebot-stadtwerke",
-      match: [/angebot/, /stadtwerke|m(?:ö|oe)wenquell|portal/],
+      id: "angebot-toepferei",
+      match: [/angebot/, /töpferei|flockentakt|brennplan/],
       assignee: "mara",
     },
     {
@@ -79,48 +79,48 @@ const fiveGold: Transcript = {
 };
 
 const coreThirty = [
-  `[00:00] Robin: So, sind alle drin? Lea, hörst du uns?
+  `[00:00] Toni: So, sind alle drin? Lea, hörst du uns?
 [00:04] Lea: Ja, ich hör euch, Bild kommt gleich.
-[00:07] Robin: Gut. Wochenrunde, ich hab mal so grob die Punkte: Kundenportal, Website-Relaunch, Birkenlicht, Buchhaltung, und dann noch so Kleinkram.`,
-  `[02:10] Robin: Okay, Kundenportal. Jonas, wie sieht's aus?
-[02:13] Jonas: Also, der Safari-Bug ist gefixt, das ist seit gestern draußen. Ähm, was jetzt noch ansteht ist die Export-Funktion, die Kieselkrume haben wollte, also CSV-Export der Bestellungen. Das mach ich diese Woche, Ziel ist Freitag.
-[02:30] Robin: Okay. Und die Ladezeiten auf der Übersichtsseite?
+[00:07] Toni: Gut. Wochenrunde, ich hab mal so grob die Punkte: Brennplan, Website-Relaunch, Flockentakt, Buchhaltung, und dann noch so Kleinkram.`,
+  `[02:10] Toni: Okay, Brennplan. Jonas, wie sieht's aus?
+[02:13] Jonas: Also, der Safari-Bug ist gefixt, das ist seit gestern draußen. Ähm, was jetzt noch ansteht ist die Export-Funktion, die sich Flockentakt gewünscht hat, also CSV-Export der Brennlisten. Das mach ich diese Woche, Ziel ist Freitag.
+[02:30] Toni: Okay. Und die Ladezeiten auf der Übersichtsseite?
 [02:33] Jonas: Ja, das ist so ein Ding, da müsste man eigentlich mal die Datenbankabfragen anschauen, aber das ist eher was fürs nächste Quartal.
-[02:41] Robin: Ja, passt, nicht jetzt.`,
-  `[05:02] Robin: Website-Relaunch. Mara, du hattest mit der Agentur gesprochen?
+[02:41] Toni: Ja, passt, nicht jetzt.`,
+  `[05:02] Toni: Website-Relaunch. Mara, du hattest mit der Agentur gesprochen?
 [05:06] Mara: Ja, also, die Agentur Kranich hat die Entwürfe geschickt, zwei Varianten. Ich find B besser. Wir müssten uns bis Mittwoch entscheiden, sonst rutscht deren Zeitplan.
-[05:18] Robin: Ich hab mir die angeschaut. B, ja. Nehmen wir B.
+[05:18] Toni: Ich hab mir die angeschaut. B, ja. Nehmen wir B.
 [05:21] Lea: Ich auch B.
-[05:22] Robin: Gut, dann ist das entschieden, Variante B. Mara, gibst du denen Bescheid?
+[05:22] Toni: Gut, dann ist das entschieden, Variante B. Mara, gibst du denen Bescheid?
 [05:26] Mara: Mach ich, heute noch.
-[05:28] Robin: Und die Texte für die Startseite, die schreib ich, äh, bis nächste Woche Dienstag.`,
-  `[09:40] Robin: Birkenlicht Netzbetrieb. Mara?
+[05:28] Toni: Und die Texte für die Startseite, die schreib ich, äh, bis nächste Woche Dienstag.`,
+  `[09:40] Toni: Töpferei Flockentakt. Mara?
 [09:42] Mara: Das Angebot ist raus, letzte Woche Donnerstag. Die haben sich noch nicht gemeldet. Ich würd am Montag mal nachhaken, telefonisch.
-[09:50] Robin: Ja, mach das.
+[09:50] Toni: Ja, mach das.
 [09:52] Mara: Und, ähm, die wollten noch eine Referenz, also einen anderen Kunden, mit dem sie mal telefonieren können.
-[09:58] Robin: Da könnte man Kieselkrume fragen, oder?
+[09:58] Toni: Da könnte man Kieselkrume fragen, oder?
 [10:01] Mara: Ja, wer fragt Kieselkrume?
-[10:03] Robin: Äh, das kann Jonas oder ich machen, wir haben beide Kontakt. Klären wir noch.`,
-  `[14:15] Lea: Buchhaltung, kurz: die Oktober-Rechnungen sind beim Steuerberater, das ist erledigt. November mach ich dann Anfang Januar. Was noch fehlt, ist die Rechnung von dem Hosting-Anbieter, die ist irgendwie nicht im Postfach gelandet. Die muss ich im Kundenportal von denen runterladen.
-[14:35] Robin: Kannst du das diese Woche?
+[10:03] Toni: Äh, das kann Jonas oder ich machen, wir haben beide Kontakt. Klären wir noch.`,
+  `[14:15] Lea: Buchhaltung, kurz: die Oktober-Rechnungen sind beim Steuerberater, das ist erledigt. November mach ich dann Anfang Januar. Was noch fehlt, ist die Rechnung von dem Hosting-Anbieter, die ist irgendwie nicht im Postfach gelandet. Die muss ich im Hostingkonto runterladen.
+[14:35] Toni: Kannst du das diese Woche?
 [14:37] Lea: Ja, bis Freitag.
 [14:39] Lea: Und, ach so, der Steuerberater hat gefragt, ob wir die Umsatzsteuer-Voranmeldung wieder quartalsweise machen wollen. Ich würd sagen ja.
-[14:47] Robin: Ja, quartalsweise, so wie bisher.`,
-  `[18:20] Robin: Dann Kleinkram. Die Kaffeemaschine, äh, nee, Spaß. Also, das SSL-Zertifikat von der alten Demo-Seite läuft am 20. ab. Jonas, kannst du das verlängern oder die Seite abschalten?
+[14:47] Toni: Ja, quartalsweise, so wie bisher.`,
+  `[18:20] Toni: Dann Kleinkram. Die Kaffeemaschine, äh, nee, Spaß. Also, das SSL-Zertifikat von der alten Demo-Seite läuft am 20. ab. Jonas, kannst du das verlängern oder die Seite abschalten?
 [18:31] Jonas: Abschalten. Die braucht keiner mehr.
-[18:33] Robin: Okay, dann schalt die ab, bis zum Zwanzigsten.
+[18:33] Toni: Okay, dann schalt die ab, bis zum Zwanzigsten.
 [18:36] Jonas: Ja.
 [18:38] Mara: Und wir wollten doch noch das Team-Event planen, also Weihnachtsessen.
-[18:41] Robin: Ach ja. Am, äh, am 18.?
+[18:41] Toni: Ach ja. Am, äh, am 18.?
 [18:43] Lea: 18. kann ich nicht. 19.?
-[18:45] Robin: Gut, 19. Dezember. Mara, reservierst du was?
+[18:45] Toni: Gut, 19. Dezember. Mara, reservierst du was?
 [18:48] Mara: Ja, ich reservier was, für vier.
-[18:50] Robin: Fünf, mein Bruder kommt vielleicht mit. Nee, Quatsch, vier.`,
-  `[24:30] Robin: Ach, und noch eins, das hab ich vergessen: Wir brauchen für das Kundenportal bis Ende des Monats eine Datenschutz-Folgenabschätzung, das hat Birkenlicht als Bedingung genannt. Das mach ich, ich setz mich mit dem Datenschutzberater zusammen.
+[18:50] Toni: Fünf, mein Bruder kommt vielleicht mit. Nee, Quatsch, vier.`,
+  `[24:30] Toni: Ach, und noch eins, das hab ich vergessen: Wir brauchen für den Brennplan bis Ende des Monats eine Datenschutz-Folgenabschätzung, das hat Flockentakt als Bedingung genannt. Das mach ich, ich setz mich mit dem Datenschutzberater zusammen.
 [24:44] Jonas: Brauchst du von mir was?
-[24:46] Robin: Ja, die Liste der Unterauftragsverarbeiter, also welche Dienste wir nutzen. Schick mir die bis Mittwoch.
+[24:46] Toni: Ja, die Liste der Unterauftragsverarbeiter, also welche Dienste wir nutzen. Schick mir die bis Mittwoch.
 [24:52] Jonas: Okay.`,
-  `[28:30] Robin: Gut, dann haben wir alles. Danke euch.
+  `[28:30] Toni: Gut, dann haben wir alles. Danke euch.
 [28:33] Mara: Danke, bis später.`,
 ];
 
@@ -134,11 +134,11 @@ const thirtyTasks: Gold[] = [
   {
     id: "startseite-texte",
     match: [/text/, /startseite|website/],
-    assignee: "robin",
+    assignee: "toni",
   },
   {
-    id: "stadtwerke-nachhaken",
-    match: [/stadtwerke|m(?:ö|oe)wenquell|nachhak|nachfass/],
+    id: "toepferei-nachhaken",
+    match: [/töpferei|flockentakt|nachhak|nachfass/],
     assignee: "mara",
   },
   { id: "hosting-rechnung", match: [/rechnung/, /hosting/], assignee: "lea" },
@@ -148,7 +148,7 @@ const thirtyTasks: Gold[] = [
     match: [/reservier|weihnacht|essen|team-?event/],
     assignee: "mara",
   },
-  { id: "dsfa", match: [/datenschutz|folgenabsch|dsfa/], assignee: "robin" },
+  { id: "dsfa", match: [/datenschutz|folgenabsch|dsfa/], assignee: "toni" },
   {
     id: "unterauftrag-liste",
     match: [/unterauftrag|dienste|subprocessor/],
@@ -169,33 +169,33 @@ const thirtyDecisions: Gold[] = [
 ];
 
 const extraNinety = [
-  `[31:00] Robin: Gut, zweiter Teil, Planung Q1. Ich hab mir gedacht, wir machen im ersten Quartal drei Sachen: Portal-App für Android, die Preiserhöhung bei den Wartungsverträgen und einen zweiten Entwickler einstellen.
+  `[31:00] Toni: Gut, zweiter Teil, Planung Q1. Ich hab mir gedacht, wir machen im ersten Quartal drei Sachen: Brennplan-App für Android, die Preiserhöhung bei den Wartungsverträgen und einen zweiten Entwickler einstellen.
 [31:20] Jonas: Android, äh, nativ oder als Web-App?
-[31:23] Robin: Erstmal als Web-App, PWA. Nativ lohnt sich noch nicht.
+[31:23] Toni: Erstmal als Web-App, PWA. Nativ lohnt sich noch nicht.
 [31:28] Jonas: Okay, dann schreib ich bis Mitte Januar ein kurzes Konzept, was da rein muss.`,
-  `[38:10] Robin: Preiserhöhung. Lea, du hattest die Zahlen?
+  `[38:10] Toni: Preiserhöhung. Lea, du hattest die Zahlen?
 [38:13] Lea: Ja, also wir sind seit drei Jahren nicht erhöht. Ich würd sagen acht Prozent. Die Kunden müssen drei Monate vorher informiert werden, also wenn wir zum ersten April erhöhen wollen, müssen die Briefe bis Ende Dezember raus.
-[38:30] Robin: Acht Prozent, erster April. Machen wir so. Lea, schreibst du den Brief-Entwurf?
+[38:30] Toni: Acht Prozent, erster April. Machen wir so. Lea, schreibst du den Brief-Entwurf?
 [38:35] Lea: Ja, bis nächsten Freitag.
 [38:37] Mara: Und ich geh dann die Kundenliste durch, wer überhaupt einen Wartungsvertrag hat. Da sind ein paar Altverträge dabei, wo ich nicht sicher bin.`,
-  `[47:50] Robin: Stellenausschreibung. Ich will, dass die im Januar online geht. Wer schreibt die?
+  `[47:50] Toni: Stellenausschreibung. Ich will, dass die im Januar online geht. Wer schreibt die?
 [47:55] Jonas: Ich kann die technischen Anforderungen zusammenschreiben.
-[47:58] Robin: Gut, Jonas die Anforderungen bis zum zehnten Januar, und ich mach den Rest und stell sie online.
+[47:58] Toni: Gut, Jonas die Anforderungen bis zum zehnten Januar, und ich mach den Rest und stell sie online.
 [48:05] Mara: Sollen wir da wieder über die Jobbörse gehen oder LinkedIn?
-[48:08] Robin: Beides, wie letztes Mal. Ach nee, warte, die Jobbörse hat letztes Mal gar nichts gebracht. Nur LinkedIn.`,
+[48:08] Toni: Beides, wie letztes Mal. Ach nee, warte, die Jobbörse hat letztes Mal gar nichts gebracht. Nur LinkedIn.`,
   `[58:40] Lea: Noch was zur Buchhaltung: Die Bank hat die Kontoauszüge-Schnittstelle umgestellt, unser Import ins Buchhaltungsprogramm geht seit letzter Woche nicht mehr. Ich hab da ein Ticket bei der Bank aufgemacht.
-[58:55] Robin: Und bis dahin?
+[58:55] Toni: Und bis dahin?
 [58:57] Lea: Bis dahin lad ich die Auszüge als PDF runter und tipp sie, naja, halt manuell. Das ist nervig, aber geht.
-[59:04] Robin: Kann da nicht ein Agent ran? Der hat doch Zugriff aufs Banking im Browser.
+[59:04] Toni: Kann da nicht ein Agent ran? Der hat doch Zugriff aufs Banking im Browser.
 [59:08] Lea: Ja, könnte man probieren. Leg mal eine Aufgabe an, dass ein Agent die Dezember-Auszüge aus dem Bankportal zieht und ablegt.
-[59:15] Robin: Mach ich nachher.`,
-  `[71:20] Mara: Kurz noch, Birkenlicht hat eben gemailt, während wir hier sitzen: die wollen einen Termin für eine Live-Demo, nächste Woche Dienstag oder Mittwoch.
-[71:30] Robin: Mittwoch passt mir. Jonas, kannst du die Demo machen?
+[59:15] Toni: Mach ich nachher.`,
+  `[71:20] Mara: Kurz noch, Flockentakt hat eben gemailt, während wir hier sitzen: die wollen einen Termin für eine Live-Demo, nächste Woche Dienstag oder Mittwoch.
+[71:30] Toni: Mittwoch passt mir. Jonas, kannst du die Demo machen?
 [71:33] Jonas: Mittwoch Vormittag ja.
-[71:35] Robin: Gut, Mara, sag denen Mittwoch zehn Uhr zu. Jonas macht die Demo, ich bin dabei.
+[71:35] Toni: Gut, Mara, sag denen Mittwoch zehn Uhr zu. Jonas macht die Demo, ich bin dabei.
 [71:41] Mara: Mach ich.
 [71:43] Jonas: Dann bereite ich bis Dienstag eine Demo-Umgebung mit Testdaten vor, nicht dass wir da echte Kundendaten zeigen.`,
-  `[84:00] Robin: Okay, ich glaub, wir sind durch. Wer schreibt das Protokoll? Ach, das macht ja jetzt Zack. Gut. Danke euch, schönes Wochenende schon mal.
+  `[84:00] Toni: Okay, ich glaub, wir sind durch. Wer schreibt das Protokoll? Ach, das macht ja jetzt Zack. Gut. Danke euch, schönes Wochenende schon mal.
 [84:10] Lea: Ciao.`,
 ];
 const ninetyTasks: Gold[] = [
@@ -215,12 +215,12 @@ const ninetyTasks: Gold[] = [
   {
     id: "stelle-online",
     match: [/stellen|ausschreib|linkedin/],
-    assignee: "robin",
+    assignee: "toni",
   },
   { id: "kontoauszuege-agent", match: [/kontoausz|bankportal|auszüge/] },
   {
     id: "demo-zusagen",
-    match: [/zusag|termin|mittwoch/, /stadtwerke|demo|m(?:ö|oe)wenquell/],
+    match: [/zusag|termin|mittwoch/, /töpferei|demo|flockentakt/],
     assignee: "mara",
   },
   {
@@ -248,7 +248,7 @@ function rng(seed: number) {
     return seed / 2_147_483_648;
   };
 }
-const speakers = ["Robin", "Mara", "Jonas", "Lea"];
+const speakers = ["Toni", "Mara", "Jonas", "Lea"];
 const filler = [
   "Ja, genau, also, das hatten wir ja letztes Mal auch schon so ein bisschen besprochen, ne.",
   "Ähm, Moment, ich hab gerade, warte, mein Ton war weg, jetzt geht's wieder.",
@@ -330,8 +330,8 @@ export const transcripts: Transcript[] = [
 export const catalog = {
   projects: [
     {
-      slug: "kundenportal",
-      name: "Kundenportal",
+      slug: "brennplan",
+      name: "Brennplan",
       tier: "produkt" as const,
       focus: "produkt" as const,
       statusText: "Version 2.2 live, 2.3 in Arbeit.",
@@ -344,8 +344,8 @@ export const catalog = {
       statusText: null,
     },
     {
-      slug: "birkenlicht-netzbetrieb",
-      name: "Birkenlicht Netzbetrieb",
+      slug: "flockentakt",
+      name: "Töpferei Flockentakt",
       tier: "beratung" as const,
       focus: null,
       statusText: "Angebot in Arbeit.",
@@ -359,7 +359,7 @@ export const catalog = {
     },
   ],
   actors: [
-    { handle: "robin", name: "Robin Albrecht", kind: "human" as const },
+    { handle: "toni", name: "Toni Hartwig", kind: "human" as const },
     { handle: "mara", name: "Mara Lindqvist", kind: "human" as const },
     { handle: "jonas", name: "Jonas Weber", kind: "human" as const },
     { handle: "lea", name: "Lea Sommer", kind: "human" as const },
@@ -374,7 +374,7 @@ export const catalog = {
     { num: 103, title: "Offsite im Sommer planen" },
   ],
   recentDoneTasks: [
-    { num: 95, title: "Release 2.1 des Kundenportals ausrollen" },
+    { num: 95, title: "Release 2.1 des Brennplans ausrollen" },
     { num: 96, title: "Datenschutzerklärung der Website aktualisieren" },
   ],
 };

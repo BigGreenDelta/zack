@@ -22,7 +22,7 @@ it("skips unchanged plans and records only successful changes, including assignm
   const current = {
     status: "todo" as const,
     plannedOn: day,
-    assignee: "robin",
+    assignee: "toni",
   };
   const rows = [
     current,
