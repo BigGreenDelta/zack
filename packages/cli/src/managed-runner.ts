@@ -154,7 +154,7 @@ async function workspace(
 }
 
 async function runnerContext(api: Api, project: string | null) {
-  // The memory branch can replace this bounded project status with a brief.
+  // A bounded project status; a full brief would be `prime` with a project.
   const prime = await api("prime", {});
   return (
     prime.projects.find((item) => item.slug === project)?.statusText ?? null

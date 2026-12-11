@@ -1025,9 +1025,9 @@ describe("resuming and stopping", () => {
     );
     expect(model.requests).toHaveLength(0);
     await startTurn(database.db, session.id, "C1:100.2", jonas.id, "zweite");
-    expect((await run("C1:100.1", lea)).answer).toContain(
-      "Inzwischen ging es im Thread weiter",
-    );
+    expect(
+      (await run("C1:100.1", { ...lea, language: "de" })).answer,
+    ).toContain("Inzwischen ging es im Thread weiter");
     expect(model.requests).toHaveLength(0);
   });
 

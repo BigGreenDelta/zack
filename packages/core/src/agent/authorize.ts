@@ -121,7 +121,7 @@ export const authorizationJsonSchema = {
   },
 };
 
-export const authorizerPrompt = `You read one chat message a person wrote to Zack, the task tool of a small German company. List only the changes this person explicitly instructs Zack to make now. You see nothing but this message.
+export const authorizerPrompt = `You read one chat message a person wrote to Zack, the task tool of a small team. List only the changes this person explicitly instructs Zack to make now. You see nothing but this message.
 
 No entry for: questions ("Was blockiert Z-12?"), wishes or plans ("Z-12 sollte bald fertig sein"), hypotheticals, quoted text, requests to look something up, and anything that refers to content you cannot see ("mach aus dem Thread Aufgaben", "die erste", "die von oben", "wie im Transkript"). When in doubt, leave it out; a missing entry only costs the person one click.
 

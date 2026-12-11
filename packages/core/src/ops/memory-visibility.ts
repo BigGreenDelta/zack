@@ -7,8 +7,8 @@ import type { Actor } from "./define.ts";
  *
  * Every read added by the memory programme (search, prime brief, doc.list,
  * doc.get links/backlinks, duplicate detection, upkeep lint/digest, and
- * batch intake matching) routes through this helper so the parallel `privat`
- * branch can plug in its private-area visibility rule in one place.
+ * batch intake matching) routes through this helper, so the private-area
+ * visibility rule lives in one place.
  */
 export type MemoryVisibility = {
   actorId: string;

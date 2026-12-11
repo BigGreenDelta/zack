@@ -107,7 +107,7 @@ it("redacts credential lines and reports locations without retaining values", ()
       "- Client Secret: demo",
       "**API\\_KEY**: abcdef",
       "Passwort: kurzeswort",
-      "value: Qb4zfK5t9Mv_D2W7XQ-S",
+      "value: Dummy0Wert1Kein2Geheimnis3",
       "Password:",
       "shortword",
       "-----BEGIN PRIVATE KEY-----",
