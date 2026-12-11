@@ -128,7 +128,7 @@ export function renderMermaid(
     let result: MermaidResult;
     try {
       const parsed = await mermaid.parse(source);
-      if (parsed && parsed.diagramType.startsWith("flowchart"))
+      if (parsed.diagramType.startsWith("flowchart"))
         configure(mermaid, look, true);
       const { svg } = await mermaid.render(
         `zack-mermaid-${++sequence}`,
