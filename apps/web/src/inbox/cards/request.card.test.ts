@@ -1,4 +1,5 @@
-import { translator } from "@zack/i18n";
+import { renderRequestCopy } from "@zack/core/inbox-copy";
+import { formatDate, translator } from "@zack/i18n";
 import { expect, it } from "vitest";
 import type { Card, CardOption } from "../contract";
 import type { InboxItem } from "../model";
@@ -6,10 +7,9 @@ import { keepOf } from "../Noted";
 import {
   asRecord,
   handoffPresentation,
+  linkedOutcome,
   linkedRow,
   rowCardKey,
-  settledLines,
-  settledStatus,
 } from "./request.card";
 
 type Row = NonNullable<Parameters<typeof linkedRow>[2]>;
@@ -18,6 +18,7 @@ const request = (extra: Partial<Row>) =>
     id: "k1",
     state: "pending",
     createdAt: "2026-12-09T08:00:00Z",
+    deadline: "2026-12-10T08:00:00Z",
     closedAt: null,
     stoppedAt: null,
     prompt: null,
@@ -121,53 +122,53 @@ it.each(["de", "en"] as const)(
       t("webInbox.handoffRouting"),
       t("webInbox.handoffEvidence"),
     ];
-    for (const asksYou of [true, false]) {
-      const routed = { ...handoff, asksYou };
-      expect(handoffPresentation(routed, t)).toMatchObject({
-        badge: t("webInbox.eyebrowHandoff"),
-        fields: labels.map((name, i) => [
-          name,
-          ["Check the cue", "@ops-mara", "Queued", "Cue sheet"][i],
-        ]),
-      });
-      for (const pending of [
-        { ...routed, to: null },
-        { ...routed, decision: "once" as const },
-        { ...routed, state: "fallback" as const },
-      ]) {
-        const shown = handoffPresentation(pending, t);
-        expect(shown?.badge).toBe(t("webInbox.handoffLabel"));
-        const status =
-          pending.decision && pending.to
+    expect(handoffPresentation(handoff, t)).toMatchObject({
+      badge: t("webInbox.eyebrowHandoff"),
+      fields: labels.map((name, i) => [
+        name,
+        ["Check the cue", "@ops-mara", "Queued", "Cue sheet"][i],
+      ]),
+    });
+    for (const pending of [
+      { ...handoff, to: null },
+      { ...handoff, decision: "once" as const },
+      { ...handoff, state: "fallback" as const },
+    ]) {
+      const shown = handoffPresentation(pending, t);
+      expect(shown?.badge).toBe(t("webInbox.handoffLabel"));
+      const status =
+        pending.state === "fallback"
+          ? t("webInbox.deadlinePassed")
+          : pending.decision && pending.to
             ? t("webInbox.allowedWaiting", { to: pending.to })
             : "Queued";
-        const expected = [
-          [labels[0], "Check the cue"],
-          ...(pending.to ? [[labels[1], "@ops-mara"]] : []),
-          [labels[2], status],
-          [labels[3], "Cue sheet"],
-        ];
-        expect(shown?.lines.slice(0, expected.length)).toEqual(
-          expected.map(([label, value]) => `${label} · ${value}`),
-        );
-      }
+      const expected = [
+        [labels[0], "Check the cue"],
+        ...(pending.to ? [[labels[1], "@ops-mara"]] : []),
+        [labels[2], status],
+        [labels[3], "Cue sheet"],
+      ];
+      expect(shown?.lines.slice(0, expected.length)).toEqual(
+        expected.map(([label, value]) => `${label} · ${value}`),
+      );
     }
     for (const form of ["question", "text", "credential"] as const) {
       for (const evidence of [null, "Cue 6"]) {
         const result = {
           ...handoff,
           handoff: { ...handoff.handoff, form },
+          answeredAt: "2026-12-01T10:00:00Z",
           answer: "Ready",
           evidence,
         };
-        const lines = settledLines(result, t, lang);
+        const { lines } = linkedOutcome(result, t, lang);
         expect(lines[0]).toBe(
           t(
             form === "question" ? "inbox.settledReply" : "inbox.handoverResult",
             { answer: "Ready" },
           ),
         );
-        expect(lines.slice(1)).toEqual(
+        expect(lines.slice(1, -1)).toEqual(
           evidence ? [t("webInbox.evidenceLine", { evidence })] : [],
         );
       }
@@ -180,9 +181,84 @@ it.each(["de", "en"] as const)(
       decision: "denied" as const,
       answer: "Handover denied.",
     };
-    expect(settledStatus(denied, t, lang)).toContain(
-      lang === "de" ? "Abgelehnt von @mara" : "Denied by @mara",
+    const at = denied.answeredAt;
+    const base = { ...handoff, answeredAt: at, answer: "Held" };
+    const generated = (
+      answer: NonNullable<
+        NonNullable<Row["question"]["generatedCopy"]>["answer"]
+      >,
+    ) => ({ ...base.question, generatedCopy: { answer } });
+    const check = (r: Row, status: string) =>
+      expect(linkedOutcome(r, t, lang)).toEqual({ status, lines: [] });
+    check(
+      denied,
+      t("inboxWaiting.deniedBy", {
+        who: "mara",
+        at: formatDate(lang, at, {
+          dateStyle: "short",
+          timeStyle: "short",
+          timeZone: "Europe/Berlin",
+        }),
+      }),
     );
-    expect(settledLines(denied, t, lang)).toEqual([]);
+    check(
+      { ...denied, question: generated("standingApprovalRemoved") },
+      t("serverInbox.standingApprovalRemoved"),
+    );
+    check(
+      { ...base, handoff: { ...base.handoff, returnedAt: at } },
+      t("serverInbox.handoffReturned", { reason: "Held" }),
+    );
+    check(
+      { ...base, stoppedAt: at, question: generated("handoffStopped") },
+      t("serverInbox.handoffStopped"),
+    );
+    check(
+      { ...base, closedAt: at, question: generated("requestTaskTrashed") },
+      t("inbox.settledClosed"),
+    );
+    for (const end of [{ stoppedAt: at }, { closedAt: at }]) {
+      const shown = linkedOutcome(
+        { ...base, ...end, evidence: "Cue sheet" },
+        t,
+        lang,
+      );
+      expect(shown.lines.slice(0, 2)).toEqual([
+        t("inbox.handoverResult", { answer: "Held" }),
+        t("webInbox.evidenceLine", { evidence: "Cue sheet" }),
+      ]);
+    }
+    const expired = {
+      ...handoff,
+      state: "fallback" as const,
+      deadline: at,
+      from: "codex-jonas",
+      question: { ...handoff.question, fallback: "Wait" },
+    };
+    check(expired, t("webInbox.deadlinePassed"));
+    check(
+      { ...expired, fallbackAt: at },
+      t("inbox.settledExpired", {
+        agent: expired.from,
+        at: formatDate(lang, at, {
+          dateStyle: "short",
+          timeStyle: "short",
+          timeZone: "Europe/Berlin",
+        }),
+        fallback: "Wait",
+      }),
+    );
+    const reopened = {
+      ...handoff,
+      question: {
+        ...handoff.question,
+        generatedCopy: { blocker: "handoffInstallationDisconnected" as const },
+      },
+    };
+    const localized = renderRequestCopy(reopened, lang);
+    expect(handoffPresentation(localized, t)?.fields[2][1]).toBe(
+      t("serverInbox.handoffInstallationDisconnected"),
+    );
+    check(localized, t("inbox.linkReadOnly"));
   },
 );

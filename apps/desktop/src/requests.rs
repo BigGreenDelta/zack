@@ -297,17 +297,16 @@ pub fn settled_line(request: &Request) -> Option<String> {
     settled_line_in(request, crate::i18n::lang())
 }
 
+fn request_date(at: &str, language: Lang) -> String {
+    let pattern = match language { Lang::En => "%d/%m/%Y, %H:%M", Lang::De => "%d.%m.%y, %H:%M" };
+    crate::api::parse_time(at).map(|t| t.with_timezone(&chrono::Local).format(pattern).to_string()).unwrap_or_else(|| at.into())
+}
+
 /// [`settled_line`] in a given language: the released keys, then who answered, when and through
 /// which door; a request nobody answered says what happened by its deadline.
 pub fn settled_line_in(request: &Request, l: crate::i18n::Lang) -> Option<String> {
-    use crate::i18n::{messages as m, Lang};
-    // The web's short date and time (en-GB, de-DE).
-    let pattern = match l { Lang::En => "%d/%m/%Y, %H:%M", Lang::De => "%d.%m.%y, %H:%M" };
-    let date = |at: &str| {
-        crate::api::parse_time(at)
-            .map(|t| t.with_timezone(&chrono::Local).format(pattern).to_string())
-            .unwrap_or_else(|| at.to_string())
-    };
+    use crate::i18n::messages as m;
+    let date = |at: &str| request_date(at, l);
     let mut parts = Vec::new();
     // What the answer released and sent on, as the server recorded it. Names only.
     if let Some(outcome) = &request.key_outcome {
@@ -427,6 +426,7 @@ impl Request {
                 let capability = self.handoff.as_ref().and_then(|handoff| handoff.capability.as_deref()).unwrap_or_default();
                 messages::server_inbox_handoff_no_agent(capability).into()
             }
+            Some("handoffInstallationDisconnected") => messages::server_inbox_handoff_installation_disconnected().into(),
             Some("handoffAgentOffline") => messages::server_inbox_handoff_agent_offline().into(),
             Some("handoffAgentCanTakeOver") => messages::server_inbox_handoff_agent_can_take_over().into(),
             Some("handoffWaitingAgent") => messages::server_inbox_handoff_waiting_agent().into(),
@@ -491,6 +491,7 @@ impl Request {
     pub fn handoff_fields(&self) -> Vec<(&'static str, String)> {
         let Some(h) = &self.handoff else { return Vec::new() };
         let routing = match (self.state, &self.decision, &self.to) {
+            (RequestState::Fallback, _, _) => messages::web_inbox_deadline_passed().into(),
             (RequestState::Pending, Some(_), Some(to)) => messages::web_inbox_allowed_waiting(to),
             _ => self.blocker_text().into_owned(),
         };
@@ -1471,6 +1472,70 @@ pub fn settled_status(request: &Request) -> Option<String> {
     (request.state == RequestState::Pending).then(|| m::inbox_link_read_only().into())
 }
 
+/// A handover can end with an administrative answer. Preserve a genuine delivery
+/// when it precedes the stop or closure, without presenting generated copy as work.
+pub fn linked_outcome(request: &Request) -> (Option<String>, Vec<String>) {
+    use crate::i18n::messages as m;
+    let Some(handoff) = &request.handoff else { return (settled_status(request), settled_lines(request)) };
+    let status_only = |status| (Some(status), Vec::new());
+    let copy = request.question.generated_copy.as_ref().and_then(|copy| copy.answer.as_deref());
+    if let Some(w) = &request.question.withdrawal {
+        return status_only(m::inbox_settled_withdrawn(&w.by, &w.reason));
+    }
+    if handoff.returned_at.is_some() {
+        return status_only(m::server_inbox_handoff_returned(request.answer_text().unwrap_or_default()));
+    }
+    if copy == Some("standingApprovalRemoved") {
+        return status_only(m::server_inbox_standing_approval_removed().into());
+    }
+    if request.decision.as_deref() == Some("denied") {
+        return status_only(settled_line(request).unwrap_or_else(|| m::web_inbox_declined().into()));
+    }
+    let closure = if request.closed_at.is_some() {
+        Some(m::inbox_settled_closed())
+    } else if request.stopped_at.is_some() {
+        Some(m::server_inbox_handoff_stopped())
+    } else {
+        None
+    };
+    if let Some(status) = closure
+        && (request.answered_at.is_none() || matches!(copy, Some("handoffStopped" | "requestTaskTrashed")))
+    {
+        return status_only(status.into());
+    }
+    if let Some(at) = &request.answered_at {
+        let mut lines = Vec::new();
+        if let Some(answer) = request.answer_text().filter(|a| !a.is_empty()) {
+            lines.push(if handoff.form == "question" {
+                m::inbox_settled_reply(answer)
+            } else {
+                m::inbox_handover_result(answer)
+            });
+        }
+        lines.extend(request.evidence.as_deref().filter(|s| !s.is_empty()).map(m::web_inbox_evidence_line));
+        lines.extend(settled_line(request));
+        return (
+            Some(
+                closure
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| m::inbox_settled_answered(request_date(at, crate::i18n::lang()))),
+            ),
+            lines,
+        );
+    }
+    if request.state == RequestState::Fallback {
+        return status_only(match request.fallback_at.as_ref().filter(|_| !request.fallback_text().is_empty()) {
+            Some(at) => m::inbox_settled_expired(
+                request.from.as_deref().unwrap_or_default(),
+                request_date(at, crate::i18n::lang()),
+                request.fallback_text(),
+            ),
+            None => m::web_inbox_deadline_passed().into(),
+        });
+    }
+    status_only(m::inbox_link_read_only().into())
+}
+
 /// What an answered request said, under its status on a link: the verdict, then the answer or
 /// the options picked, as the web's settled card lists them. A takeover's status says what was
 /// done; who answered, when and where follows, as for every answer.
@@ -1487,9 +1552,7 @@ pub fn settled_lines(request: &Request) -> Vec<String> {
         None => {
             if request.decision.as_deref() != Some("denied") {
                 if let Some(answer) = request.answer_text().filter(|a| !a.is_empty()) {
-                    lines.push(if request.handoff.as_ref().is_some_and(|h| h.form != "question") {
-                        m::inbox_handover_result(answer)
-                    } else { m::inbox_settled_reply(answer) });
+                    lines.push(m::inbox_settled_reply(answer));
                 }
                 lines.extend(request.evidence.as_deref().filter(|e| !e.is_empty()).map(m::web_inbox_evidence_line));
             }
@@ -1704,66 +1767,83 @@ mod tests {
 
 
     #[test]
-    fn handover_fields_and_results_follow_the_request_for_every_viewer() {
+    fn handover_fields_and_outcomes_follow_the_stored_request() {
         use crate::i18n::messages as m;
         let mut r = request(json!({
             "from":"codex-jonas","to":"ops-mara","question":{"activity":"Check the cue","blocker":"Queued"},
             "handoff":{"form":"text","evidenceNeeded":"Cue sheet"}
         }));
-        for asks_you in [true, false] {
-            r.asks_you = asks_you;
-            for (to, decision, state, review) in [
-                (Some("ops-mara"), None, RequestState::Pending, true),
-                (Some("ops-mara"), Some("once"), RequestState::Pending, false),
-                (None, None, RequestState::Pending, false),
-                (None, None, RequestState::Fallback, false),
-            ] {
-                r.to = to.map(str::to_string);
-                r.decision = decision.map(str::to_string);
-                r.state = state;
-                assert_eq!(r.form(), Form::Handoff);
-                assert_eq!(
-                    eyebrow(Some(&r)),
-                    if review { m::web_inbox_eyebrow_handoff() } else { m::web_inbox_handoff_label() }
-                );
-                let mut fields = vec![(m::web_inbox_handoff_reason(), "Check the cue".into())];
-                if let Some(to) = to {
-                    fields.push((m::web_inbox_handoff_recipient(), format!("@{to}")));
-                }
-                let routing = match (decision, to) {
-                    (Some(_), Some(to)) => m::web_inbox_allowed_waiting(to),
-                    _ => "Queued".into(),
-                };
-                fields.extend([
-                    (m::web_inbox_handoff_routing(), routing),
-                    (m::web_inbox_handoff_evidence(), "Cue sheet".into()),
-                ]);
-                assert_eq!(r.handoff_fields(), fields);
-                assert!(!why(&r).contains("Check the cue"));
+        for (to, decision, state, review) in [
+            (Some("ops-mara"), None, RequestState::Pending, true),
+            (Some("ops-mara"), Some("once"), RequestState::Pending, false),
+            (None, None, RequestState::Pending, false),
+            (None, None, RequestState::Fallback, false),
+        ] {
+            r.to = to.map(str::to_string);
+            r.decision = decision.map(str::to_string);
+            r.state = state;
+            assert_eq!(r.form(), Form::Handoff);
+            assert_eq!(
+                eyebrow(Some(&r)),
+                if review { m::web_inbox_eyebrow_handoff() } else { m::web_inbox_handoff_label() }
+            );
+            let mut fields = vec![(m::web_inbox_handoff_reason(), "Check the cue".into())];
+            if let Some(to) = to {
+                fields.push((m::web_inbox_handoff_recipient(), format!("@{to}")));
             }
+            let routing = match (state, decision, to) {
+                (RequestState::Fallback, _, _) => m::web_inbox_deadline_passed().into(),
+                (_, Some(_), Some(to)) => m::web_inbox_allowed_waiting(to),
+                _ => "Queued".into(),
+            };
+            fields.extend([
+                (m::web_inbox_handoff_routing(), routing),
+                (m::web_inbox_handoff_evidence(), "Cue sheet".into()),
+            ]);
+            assert_eq!(r.handoff_fields(), fields);
+            assert!(!why(&r).contains("Check the cue"));
         }
+        let at = "2026-12-01T10:00:00Z";
+        r.question.generated_copy = Some(RequestCopy { blocker: Some("handoffInstallationDisconnected".into()), ..Default::default() });
+        r.state = RequestState::Pending;
+        assert_eq!(r.handoff_fields()[1].1, m::server_inbox_handoff_installation_disconnected());
+        assert_eq!(linked_outcome(&r), (Some(m::inbox_link_read_only().into()), vec![]));
+        r.state = RequestState::Fallback;
+        r.question.fallback = "Wait".into();
+        assert_eq!(linked_outcome(&r), (Some(m::web_inbox_deadline_passed().into()), vec![]));
+        r.fallback_at = Some(at.into());
+        assert_eq!(linked_outcome(&r), (Some(m::inbox_settled_expired("codex-jonas", request_date(at, crate::i18n::lang()), "Wait")), vec![]));
         r.state = RequestState::Answered;
+        r.answered_at = Some(at.into());
         r.answer = Some("Ready".into());
         for form in ["text", "question", "credential"] {
             r.handoff.as_mut().unwrap().form = form.into();
             for evidence in [None, Some("Cue 6")] {
                 r.evidence = evidence.map(str::to_string);
-                let mut expected = vec![if form == "question" {
-                    m::inbox_settled_reply("Ready")
-                } else {
-                    m::inbox_handover_result("Ready")
-                }];
+                let mut expected = vec![if form == "question" { m::inbox_settled_reply("Ready") } else { m::inbox_handover_result("Ready") }];
                 expected.extend(evidence.map(m::web_inbox_evidence_line));
-                assert_eq!(settled_lines(&r), expected);
+                expected.extend(settled_line(&r));
+                assert_eq!(linked_outcome(&r).1, expected);
             }
         }
+        let delivered = linked_outcome(&r).1;
+        for (closed, code, status) in [
+            (true, "requestTaskTrashed", m::inbox_settled_closed()),
+            (false, "handoffStopped", m::server_inbox_handoff_stopped()),
+        ] {
+            let mut end = r.clone();
+            if closed { end.closed_at = Some(at.into()); } else { end.stopped_at = Some(at.into()); }
+            assert_eq!(linked_outcome(&end), (Some(status.into()), delivered.clone()));
+            end.question.generated_copy.as_mut().unwrap().answer = Some(code.into());
+            assert_eq!(linked_outcome(&end), (Some(status.into()), vec![]));
+        }
+        r.handoff.as_mut().unwrap().returned_at = Some(at.into());
+        assert_eq!(linked_outcome(&r), (Some(m::server_inbox_handoff_returned("Ready")), vec![]));
+        r.handoff.as_mut().unwrap().returned_at = None;
         r.decision = Some("denied".into());
-        r.answer = Some("Handover denied.".into());
-        r.answered_by = Some("mara".into());
-        r.answered_at = Some("2026-12-01T10:00:00Z".into());
-        assert!(settled_lines(&r).is_empty());
-        assert!(settled_line_in(&r, Lang::De).unwrap().starts_with("Abgelehnt von @mara"));
-        assert!(settled_line_in(&r, Lang::En).unwrap().starts_with("Denied by @mara"));
+        assert_eq!(linked_outcome(&r), (settled_line(&r), vec![]));
+        r.question.generated_copy.as_mut().unwrap().answer = Some("standingApprovalRemoved".into());
+        assert_eq!(linked_outcome(&r), (Some(m::server_inbox_standing_approval_removed().into()), vec![]));
     }
 
     #[test]

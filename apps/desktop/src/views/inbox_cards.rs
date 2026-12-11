@@ -938,6 +938,32 @@ fn handoff_summary(request: &requests::Request) -> El {
     text(lines)
 }
 
+fn request_sections(mut sections: El, request: &requests::Request) -> El {
+    let q = &request.question;
+    let blocker = request.blocker_text();
+    if request.handoff.is_some() {
+        for (name, value) in request.handoff_fields() {
+            sections = sections.child(section(name, text(value)));
+        }
+    } else {
+        for (name, value) in [
+            (m::web_inbox_detail_reason(), q.reason.as_str()),
+            (m::web_inbox_detail_blocker(), blocker.as_ref()),
+            (m::web_inbox_detail_activity(), request.activity_text()),
+        ] {
+            if !value.trim().is_empty() { sections = sections.child(section(name, text(value))); }
+        }
+    }
+    if !request.fallback_text().is_empty() {
+        sections = sections.child(section(m::web_inbox_detail_fallback(), text(request.fallback_text())));
+    }
+    if let Some(at) = requests::deadline_label(&request.deadline) {
+        sections = sections.child(section(m::web_inbox_detail_deadline(), text(at)));
+    }
+    for line in request.handoff_meta() { sections = sections.child(text(line)); }
+    sections
+}
+
 /// The card opened in place: the whole text, who asked and why, the task with its state and
 /// the latest comments. The pile stays where it was; Enter or Esc closes it.
 pub fn opened(state: &State, item: &InboxItem) -> El {
@@ -947,28 +973,7 @@ pub fn opened(state: &State, item: &InboxItem) -> El {
         sections = sections.child(section(m::web_inbox_why_you_see(), text(why)));
     }
     if let Some(request) = &item.request {
-        let q = &request.question;
-        let blocker = request.blocker_text();
-        if request.handoff.is_some() {
-            for (name, value) in request.handoff_fields() {
-                sections = sections.child(section(name, text(value)));
-            }
-        } else {
-            for (name, value) in [
-                (m::web_inbox_detail_reason(), q.reason.as_str()),
-                (m::web_inbox_detail_blocker(), blocker.as_ref()),
-                (m::web_inbox_detail_activity(), request.activity_text()),
-            ] {
-                if !value.trim().is_empty() { sections = sections.child(section(name, text(value))); }
-            }
-        }
-        if !request.fallback_text().is_empty() {
-            sections = sections.child(section(m::web_inbox_detail_fallback(), text(request.fallback_text())));
-        }
-        if let Some(at) = requests::deadline_label(&request.deadline) {
-            sections = sections.child(section(m::web_inbox_detail_deadline(), text(at)));
-        }
-        for line in request.handoff_meta() { sections = sections.child(text(line)); }
+        sections = request_sections(sections, request);
     }
     let task = state
         .inbox_ui
@@ -1070,18 +1075,28 @@ pub fn linked(state: &State) -> Option<El> {
         .role("group")
         .label(eyebrow)
         .child(label(eyebrow, EYEBROW, text_2()));
+    let mut buttons = row().w_full().justify_end().gap(6.0);
     match loaded {
         None => card = card.child(label(m::inbox_link_loading(), BODY, text_2())),
         Some(Err(error)) => card = card.child(label(error.one_line(), BODY, text_2()).wrap()),
         Some(Ok(request)) => {
             card = card.child(label(request.question_text(crate::i18n::lang()), TITLE, text_1()).wrap());
-            if let Some(status) = requests::settled_status(request) {
+            let (status, lines) = requests::linked_outcome(request);
+            if let Some(status) = status {
                 card = card.child(label(status, BODY, strom()).wrap());
             }
             if request.handoff.is_some() && matches!(request.state, requests::RequestState::Pending | requests::RequestState::Fallback) {
-                card = card.child(handoff_summary(request));
+                let details = if state.inbox_ui.linked_collapsed { handoff_summary(request) } else {
+                    request_sections(col().w_full().gap(12.0), request)
+                };
+                card = card.child(details.key("inbox-linked-fields"));
+                buttons = buttons.child(super::ghost("inbox-linked-details", if state.inbox_ui.linked_collapsed {
+                    m::web_inbox_details()
+                } else { m::web_inbox_less() }, None, |state, _| {
+                    state.inbox_ui.linked_collapsed = !state.inbox_ui.linked_collapsed;
+                }));
             }
-            for line in requests::settled_lines(request) {
+            for line in lines {
                 card = card.child(label(line, BODY, text_1()).wrap());
             }
             if let Some(num) = request.task {
@@ -1097,7 +1112,7 @@ pub fn linked(state: &State) -> Option<El> {
     let close = super::ghost("inbox-linked-close", m::inbox_link_close(), None, |state, _| {
         state.inbox_ui.linked = None;
     });
-    Some(col().w_full().px(16.0).pb(12.0).child(card.child(row().w_full().justify_end().child(close))))
+    Some(col().w_full().px(16.0).pb(12.0).child(card.child(buttons.child(close))))
 }
 
 /// Where the last answer went, under the pile: "„Breit“ · claude-toni arbeitet weiter".
