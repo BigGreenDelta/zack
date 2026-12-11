@@ -79,10 +79,10 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000001".into(),
                 kind: "produkt".into(),
-                title: "Sprechzimmer-Brücke".into(), // i18n-ignore: fictional names
+                title: "Glasurfächer".into(), // i18n-ignore: fictional names
                 summary: messages::desktop_mock_asse_inbox_summary().into(),
                 notes: messages::desktop_mock_asse_next_step().into(),
-                tags: vec!["pilot".into(), "praxis".into()],
+                tags: vec!["pilot".into(), "keramik".into()],
                 status: Some("aktiv".into()),
                 value: 5,
                 effort: 3,
@@ -98,9 +98,9 @@ impl AsseMock {
             MockAsset {
                 id: "11111111-1111-4111-8111-000000000002".into(),
                 kind: "produkt".into(),
-                title: "Briefablage".into(), // i18n-ignore: fictional names
-                summary: messages::desktop_mock_asse_mail_summary().into(),
-                notes: messages::desktop_mock_asse_mail_notes().into(),
+                title: "Taktfächer".into(), // i18n-ignore: fictional names
+                summary: messages::desktop_mock_asse_score_summary().into(),
+                notes: messages::desktop_mock_asse_score_notes().into(),
                 tags: vec!["baustein".into()],
                 status: Some("läuft von selbst".into()), // i18n-ignore: status wire values
                 value: 4,
@@ -270,9 +270,9 @@ impl AsseMock {
 
         let mut metrics = Vec::new();
         for (idx, (asset_id, label, vals)) in [
-            ("11111111-1111-4111-8111-000000000001", messages::desktop_mock_asse_paying_practices(), vec![12.0, 8.0, 5.0, 3.0]),
-            ("11111111-1111-4111-8111-000000000002", messages::desktop_mock_asse_monthly_revenue(), vec![480.0, 360.0, 290.0, 220.0]),
-            ("11111111-1111-4111-8111-000000000003", messages::desktop_mock_asse_testing_teams(), vec![4.0, 2.0, 1.0]),
+            ("11111111-1111-4111-8111-000000000001", messages::desktop_mock_asse_studios_with_sets(), vec![17.0, 13.0, 9.0, 6.0]),
+            ("11111111-1111-4111-8111-000000000002", messages::desktop_mock_asse_marked_passages(), vec![73.0, 61.0, 47.0, 32.0]),
+            ("11111111-1111-4111-8111-000000000003", messages::desktop_mock_asse_testing_teams(), vec![6.0, 4.0, 3.0]),
         ]
         .into_iter()
         .enumerate()
@@ -295,7 +295,7 @@ impl AsseMock {
                 from: "asset:11111111-1111-4111-8111-000000000005".into(),
                 to: "asset:11111111-1111-4111-8111-000000000001".into(),
                 label: messages::desktop_mock_asse_opens_doors().into(),
-                note: messages::desktop_mock_asse_practice_introductions().into(),
+                note: messages::desktop_mock_asse_kiln_introductions().into(),
                 agent_written: false,
             },
             PortfolioLink {
@@ -359,7 +359,7 @@ impl AsseMock {
         let wins = vec![
             Win {
                 id: "w-1".into(),
-                sentence: messages::desktop_mock_asse_practice_quote().into(),
+                sentence: messages::desktop_mock_asse_studio_quote().into(),
                 kind: "lob".into(),
                 at: day(-1),
                 contact_id: Some("11111111-1111-4111-8111-000000000005".into()),
@@ -398,7 +398,7 @@ impl AsseMock {
             },
             Win {
                 id: "w-4".into(),
-                sentence: messages::desktop_mock_asse_mail_win().into(),
+                sentence: messages::desktop_mock_asse_score_win().into(),
                 kind: "zahl".into(),
                 at: day(-6),
                 contact_id: None,
@@ -519,7 +519,7 @@ impl AsseMock {
             ],
             ideas: vec![(
                 "idea:22222222-2222-4222-8222-000000000001".into(),
-                messages::desktop_mock_asse_law_office_integration().into(),
+                messages::desktop_mock_asse_shared_glaze_index().into(),
             )],
             undo: Vec::new(),
             next_id: 100,

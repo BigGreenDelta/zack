@@ -45,7 +45,7 @@ beforeAll(async () => {
     ])
     .returning();
   const client = await callOp(ctx(owner), "client.create", {
-    name: "Kanzlei Morgenfeld",
+    name: "Kanzlei Würfelmond-Demo",
     address: "Hauptstraße 1\n10115 Berlin",
   });
   await callOp(ctx(owner), "project.create", {

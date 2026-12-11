@@ -1547,8 +1547,7 @@ pub mod scenes {
         state.inbox_ui.gallery = true;
     }
 
-    /// PR #113's case (`mock::inbox::annahme`): four cards wait, the drafts are one line
-    /// under Notiert, nothing else counts.
+    /// Show the four waiting cards and group agent drafts in the Notiert tab.
     pub fn annahme(state: &mut State) {
         if let Some(mock) = &mut state.mock {
             crate::mock::inbox::annahme(mock);

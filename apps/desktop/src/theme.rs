@@ -806,6 +806,6 @@ mod tests {
         assert_eq!(pick("farnquadrat"), "#6f9dff");
         assert_eq!(pick("moorfalter"), "#6f9dff");
         assert_eq!(pick("aktenfink"), "#6f9dff");
-        assert_eq!(pick("morgenfeld"), "#5fd4f5");
+        assert_eq!(pick("wuerfelmond-demo"), "#62e6b4");
     }
 }

@@ -2513,14 +2513,14 @@ mod tests {
             ..Default::default()
         };
         let list = vec![
-            item(1, "Praxis-Rückrufliste mit automatischer Triage", 4),
-            item(2, "Speditions-Belegprüfer für Frachtpapiere", 2),
-            item(3, "Praxis-Terminerinnerung per SMS", 1),
+            item(1, "Glasur-Katalog für gebrannte Probefliesen", 4),
+            item(2, "Probenkarte für den Chor", 2),
+            item(3, "Glasur-Farbfächer für die Werkstatt", 1),
         ];
-        assert_eq!(find_similar("Pra", &list).len(), 0); // 1 short word (<4 chars) -> none
-        let hits = find_similar("Praxis", &list);
+        assert_eq!(find_similar("Gla", &list).len(), 0); // 1 short word (<4 chars) -> none
+        let hits = find_similar("Glasur", &list);
         assert_eq!(hits.iter().map(|i| i.num).collect::<Vec<_>>(), vec![1, 3]);
-        let two = find_similar("Praxis Rückrufliste Triage", &list);
+        let two = find_similar("Glasur Katalog Probefliesen", &list);
         assert_eq!(two[0].num, 1);
     }
 

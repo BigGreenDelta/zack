@@ -95,8 +95,7 @@ impl MockKeys {
         }
     }
 
-    /// 83 invented collections with ~900 invented keys, mirroring production scale.
-    /// No real names and no values at all.
+    /// A large collection fixture for testing search, scrolling and key selection.
     pub fn seed_many(me: &crate::api::Actor) -> Self {
         let me = who(&me.id, &me.handle, &me.name, "human");
         let mara = who("mara", "mara", "Mara Lindqvist", "human"); // i18n-ignore: fictional names
@@ -104,8 +103,8 @@ impl MockKeys {
         let lea = who("lea", "lea", "Lea Sommer", "human"); // i18n-ignore: fictional names
         let bot = who("claude-robin", "claude-robin", "claude-robin", "agent");
         let projects: &[(&str, &str)] = &[
-            ("praxis", messages::desktop_mock_keys_practice_portal()),
-            ("kanzlei", messages::desktop_mock_keys_client_portal()),
+            ("glasur", messages::desktop_mock_keys_glaze_catalogue()),
+            ("requisite", messages::desktop_mock_keys_prop_inventory()),
             ("werkstatt", messages::desktop_mock_keys_workshop_planning()),
             ("lichtpunkt", messages::desktop_mock_keys_lichtpunkt_website()),
             ("hafenblick", messages::desktop_mock_keys_hafenblick_purchasing()),
@@ -115,7 +114,7 @@ impl MockKeys {
             ("ziegelei", messages::desktop_mock_keys_brickworks_warehouse()),
             ("feldweg", messages::desktop_mock_keys_route_planner()),
             ("seilbahn", messages::desktop_mock_keys_cable_car_tickets()),
-            ("morgenrot", messages::desktop_mock_keys_morgenrot_billing()),
+            ("zwirbelkiste", messages::desktop_mock_keys_zwirbelkiste_billing()),
             ("leuchtturm", messages::desktop_mock_keys_lighthouse_monitoring()),
             ("kornkammer", messages::desktop_mock_keys_granary_inventory()),
             ("wasserwerk", messages::desktop_mock_keys_water_sensors()),
