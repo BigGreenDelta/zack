@@ -74,7 +74,7 @@ impl MockMeetings {
                 decisions: vec![messages::desktop_mock_meetings_pilot_starts().into()],
                 open: vec![messages::desktop_mock_meetings_equipment().into()],
             },
-            tasks: vec![task(83, messages::desktop_mock_meetings_contact_practices(), Some("jonas"), "todo")],
+            tasks: vec![task(83, messages::desktop_mock_meetings_contact_kiln_crews(), Some("jonas"), "todo")],
             proposals: vec![
                 proposal(
                     "p-messplan",

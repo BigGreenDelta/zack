@@ -878,7 +878,7 @@ mod tests {
         settle(&mut state);
         assert_eq!(notice(&state).as_deref(), Some("Stand gespeichert."));
         state.memory_edit_notes();
-        type_into(state.wiki.page.as_mut().unwrap().mem.notes.as_mut(), "Gateway: svc/gateway");
+        type_into(state.wiki.page.as_mut().unwrap().mem.notes.as_mut(), "Glasurregal: Fach B");
         state.memory_save_notes(&mut tx());
         settle(&mut state);
         assert_eq!(notice(&state).as_deref(), Some("Agenten-Notizen gespeichert."));
@@ -886,7 +886,7 @@ mod tests {
             calls(&mut state, "doc.update"),
             vec![
                 json!({ "slug": slug, "standMd": "Läuft. Zertifikat ist erneuert." }),
-                json!({ "slug": slug, "agentNotes": "Gateway: svc/gateway" }),
+                json!({ "slug": slug, "agentNotes": "Glasurregal: Fach B" }),
             ],
             "no body, no title, no version check: only the field"
         );
@@ -895,7 +895,7 @@ mod tests {
         let page = state.wiki.page.as_ref().unwrap();
         assert!(page.mem.stand.is_none() && page.mem.notes.is_none());
         assert_eq!(page.mem.data.stand_md.as_deref(), Some("Läuft. Zertifikat ist erneuert."));
-        assert_eq!(page.mem.data.agent_notes.as_deref(), Some("Gateway: svc/gateway"));
+        assert_eq!(page.mem.data.agent_notes.as_deref(), Some("Glasurregal: Fach B"));
         assert!(!page.pending() && page.conflict.is_none() && page.saved_body == before);
         // Emptying the Stand clears it, as on the web.
         state.memory_edit_stand();

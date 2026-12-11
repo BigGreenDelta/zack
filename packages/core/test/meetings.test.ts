@@ -78,10 +78,13 @@ function as(actor: Actor, extra?: Partial<OpContext>): OpContext {
 
 const weekly = {
   lines: [
-    ["robin@example.test", "Hallo zusammen, kurz zum Angebot für Morgenfeld."],
     [
       "robin@example.test",
-      "Ich schicke das Angebot bis Freitag an Morgenfeld raus.",
+      "Hallo zusammen, kurz zum Angebot für Würfelmond-Demo.",
+    ],
+    [
+      "robin@example.test",
+      "Ich schicke das Angebot bis Freitag an Würfelmond-Demo raus.",
     ],
     [
       "jonas@example.test",
@@ -102,11 +105,11 @@ const weekly = {
 const result: ExtractionResult = {
   tasks: [
     {
-      title: "Angebot an Morgenfeld schicken",
+      title: "Angebot an Würfelmond-Demo schicken",
       assignee: "robin",
-      project: "morgenfeld",
+      project: "wuerfelmond-demo",
       dueOn: "2026-12-11",
-      evidence: "Ich schicke das Angebot bis Freitag an Morgenfeld raus.",
+      evidence: "Ich schicke das Angebot bis Freitag an Würfelmond-Demo raus.",
       confidence: 0.95,
     },
     {
@@ -132,7 +135,7 @@ const result: ExtractionResult = {
   ],
   timeline: [],
   meeting: {
-    project: "morgenfeld",
+    project: "wuerfelmond-demo",
     decisions: [
       {
         text: "Preis bleibt bei 490 Euro.",
@@ -202,13 +205,13 @@ beforeAll(async () => {
     .where(eq(s.actor.id, agent.id));
   agent = { ...agent, ownerId: robin.id };
   await database.db.insert(s.project).values([
-    { slug: "morgenfeld", name: "Morgenfeld", tier: "beratung" },
+    { slug: "wuerfelmond-demo", name: "Würfelmond-Demo", tier: "beratung" },
     { slug: "intern", name: "Intern", tier: "firma" },
   ]);
   // The project page whose Verlauf takes accepted decisions.
   await callOp(as(robin), "doc.remember", {
-    project: "morgenfeld",
-    title: "Morgenfeld",
+    project: "wuerfelmond-demo",
+    title: "Würfelmond-Demo",
     text: "Kunde seit 2026.",
     source: "Z-1",
   });
@@ -295,7 +298,7 @@ describe("a meeting of three", () => {
     });
     google.addEvent("jonas@example.test", {
       id: "evt-weekly-1",
-      summary: "Morgenfeld Weekly",
+      summary: "Würfelmond-Demo Weekly",
       start: { dateTime: "2026-12-08T09:00:00Z" },
       organizer: { email: "jonas@example.test", self: true },
       attendees: [
@@ -314,7 +317,7 @@ describe("a meeting of three", () => {
     expect(meetings[0]).toMatchObject({
       state: "waiting",
       pending: 1,
-      title: "Morgenfeld Weekly",
+      title: "Würfelmond-Demo Weekly",
     });
     expect(extractor.inputs).toHaveLength(0);
 
@@ -341,20 +344,20 @@ describe("a meeting of three", () => {
       callOp(as(mara), "meeting.get", { id: meeting.id }),
     ).rejects.toThrow(/not found/);
     const card = await callOp(as(jonas), "meeting.get", { id: meeting.id });
-    expect(card.project?.slug).toBe("morgenfeld");
+    expect(card.project?.slug).toBe("wuerfelmond-demo");
     // Nothing the model read is real yet: no task, no decision, no note.
     expect(card.summary.decisions).toEqual([]);
     expect(card.tasks).toEqual([]);
     const proposed = Object.fromEntries(
       card.proposals.map((row) => [row.proposed.title, row]),
     );
-    expect(proposed["Angebot an Morgenfeld schicken"]).toMatchObject({
+    expect(proposed["Angebot an Würfelmond-Demo schicken"]).toMatchObject({
       kind: "task",
       state: "open",
       yours: true,
       proposed: { assignee: "robin", dueOn: "2026-12-11" },
       evidence: {
-        quote: "Ich schicke das Angebot bis Freitag an Morgenfeld raus.",
+        quote: "Ich schicke das Angebot bis Freitag an Würfelmond-Demo raus.",
       },
     });
     expect(proposed["Demo für Dienstag vorbereiten"]).toMatchObject({
@@ -426,7 +429,7 @@ describe("a meeting of three", () => {
     await expect(
       callOp(as(mara), "meeting.accept", {
         id: first,
-        proposals: [proposal["Angebot an Morgenfeld schicken"]],
+        proposals: [proposal["Angebot an Würfelmond-Demo schicken"]],
       }),
     ).rejects.toThrow(/not found/);
     await callOp(as(jonas), "meeting.discard", {
@@ -436,7 +439,7 @@ describe("a meeting of three", () => {
     await callOp(as(jonas), "meeting.accept", {
       id: first,
       proposals: [
-        proposal["Angebot an Morgenfeld schicken"],
+        proposal["Angebot an Würfelmond-Demo schicken"],
         proposal["Rechnung Oktober prüfen"],
         proposal["Preis bleibt bei 490 Euro."],
       ],
@@ -444,7 +447,7 @@ describe("a meeting of three", () => {
     const card = await callOp(as(jonas), "meeting.get", { id: first });
     expect(card.summary.decisions).toEqual(["Preis bleibt bei 490 Euro."]);
     expect(card.tasks.map((task) => [task.title, task.status]).sort()).toEqual([
-      ["Angebot an Morgenfeld schicken", "backlog"],
+      ["Angebot an Würfelmond-Demo schicken", "backlog"],
       ["Demo für Dienstag vorbereiten", "backlog"],
     ]);
     expect(card.mentioned.map((task) => task.title)).toEqual([
@@ -542,7 +545,7 @@ describe("a meeting of three", () => {
     expect(series.projectId).toBe(project.id);
     await callOp(as(jonas), "meeting.file", {
       id: first,
-      project: "morgenfeld",
+      project: "wuerfelmond-demo",
     });
     // Shared with the team: from now on everyone reads it.
     await expect(
@@ -550,7 +553,7 @@ describe("a meeting of three", () => {
     ).rejects.toThrow(/not found/);
     expect(
       await callOp(as(jonas), "meeting.file", { id: first, team: true }),
-    ).toMatchObject({ shared: true, project: "morgenfeld" });
+    ).toMatchObject({ shared: true, project: "wuerfelmond-demo" });
     expect((await callOp(as(mara), "meeting.get", { id: first })).yours).toBe(
       false,
     );
@@ -567,7 +570,7 @@ describe("the next meeting of the series", () => {
     now = new Date("2026-12-15T08:52:00Z");
     google.addEvent("jonas@example.test", {
       id: "evt-weekly-2",
-      summary: "Morgenfeld Weekly",
+      summary: "Würfelmond-Demo Weekly",
       start: { dateTime: "2026-12-15T09:00:00Z" },
       organizer: { email: "jonas@example.test" },
       attendees: [
@@ -620,7 +623,7 @@ describe("the next meeting of the series", () => {
       .from(s.meeting)
       .where(eq(s.meeting.startedAt, "2026-12-15T09:00:00+00:00"));
     const card = await callOp(as(jonas), "meeting.get", { id: second.id });
-    expect(card.project?.slug).toBe("morgenfeld");
+    expect(card.project?.slug).toBe("wuerfelmond-demo");
     expect(card.filed).toBe("series");
     expect(card.followUps?.tasks).toEqual(
       expect.arrayContaining([
@@ -629,7 +632,7 @@ describe("the next meeting of the series", () => {
           done: true,
         }),
         expect.objectContaining({
-          title: "Angebot an Morgenfeld schicken",
+          title: "Angebot an Würfelmond-Demo schicken",
           done: false,
         }),
       ]),
@@ -986,7 +989,7 @@ describe("lifecycle", () => {
     // The accepted task stays as work; the proposals and notes are gone.
     const tasks = await database.db.select().from(s.task);
     expect(
-      tasks.find((task) => task.title === "Angebot an Morgenfeld schicken")
+      tasks.find((task) => task.title === "Angebot an Würfelmond-Demo schicken")
         ?.status,
     ).toBe("backlog");
     expect(

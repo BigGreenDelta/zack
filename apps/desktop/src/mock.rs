@@ -127,8 +127,8 @@ impl Mock {
             project("farnquadrat", "Farnquadrat", "produkt", None), // i18n-ignore: fictional names
             project("moorfalter", "Moorfalter", "produkt", None), // i18n-ignore: fictional names
             project("aktenfink", "Aktenfink", "produkt", None), // i18n-ignore: fictional names
-            project("morgenfeld", "Kanzlei Morgenfeld", "beratung", None), // i18n-ignore: fictional names
-            project("morgenfeld-portal", messages::desktop_mock_base_client_portal(), "beratung", Some("morgenfeld")),
+            project("wuerfelmond-demo", "Kanzlei Würfelmond-Demo", "beratung", None), // i18n-ignore: fictional names
+            project("wuerfelmond-demo-portal", messages::desktop_mock_base_client_portal(), "beratung", Some("wuerfelmond-demo")),
         ];
         for (index, project) in projects.iter_mut().enumerate() {
             project.sort = index as i32 * 10;
@@ -185,7 +185,7 @@ impl Mock {
             Status::Todo,
             "robin",
             mine,
-            "morgenfeld",
+            "wuerfelmond-demo",
         );
         // The runner's last try on Z-51 ended unclear: a person checks before the next one.
         ordinary.uncertain_run_id = Some("mock-run-51".into());
@@ -226,7 +226,7 @@ impl Mock {
             Status::Todo,
             "jonas",
             mine,
-            "morgenfeld",
+            "wuerfelmond-demo",
         );
         let mut answer = task(
             58,
@@ -241,7 +241,7 @@ impl Mock {
         answer.options = Some(vec![messages::desktop_mock_base_tuesday_option().into(), messages::desktop_mock_base_thursday_option().into()]);
 
         let mut team = vec![
-            task(39, messages::desktop_mock_base_privacy(), messages::desktop_mock_base_privacy_body(), Status::Doing, "mara", Some("mara"), "morgenfeld-portal"),
+            task(39, messages::desktop_mock_base_privacy(), messages::desktop_mock_base_privacy_body(), Status::Doing, "mara", Some("mara"), "wuerfelmond-demo-portal"),
             task(44, messages::desktop_mock_base_price_list(), messages::desktop_mock_base_price_list_body(), Status::Todo, "jonas", Some("jonas"), "firma"),
             task(46, messages::desktop_mock_base_csv_import(), messages::desktop_mock_base_csv_import_body(), Status::Doing, "lea", Some("lea"), "moorfalter"),
             task(47, messages::desktop_mock_base_test_templates(), messages::desktop_mock_base_test_templates_body(), Status::Doing, "robin", Some("claude-robin"), "aktenfink"),

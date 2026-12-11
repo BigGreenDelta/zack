@@ -23,7 +23,7 @@ beforeAll(async () => {
     ])
     .returning();
   const client = await callOp(ctx(), "client.create", {
-    name: "Kanzlei Morgenfeld",
+    name: "Kanzlei Würfelmond-Demo",
   });
   await callOp(ctx(), "project.create", {
     slug: "portal",
@@ -143,7 +143,7 @@ describe("time.favourites", () => {
     ]);
     expect(list.projects[1]).toMatchObject({
       tier: "beratung",
-      client: { name: "Kanzlei Morgenfeld" },
+      client: { name: "Kanzlei Würfelmond-Demo" },
     });
     expect(list.recents[0].project).toMatchObject({ tier: "firma" });
     const two = await callOp(ctx(member), "time.favourites", {
@@ -156,7 +156,7 @@ describe("time.favourites", () => {
 describe("time.invoice_draft", () => {
   it("gathers positions, totals, what is missing and the next call", async () => {
     const draft = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Morgenfeld",
+      client: "Kanzlei Würfelmond-Demo",
     });
     expect(draft.from).toBe("2026-12-01");
     expect(draft.to).toBe("2026-12-03");
@@ -187,7 +187,7 @@ describe("time.invoice_draft", () => {
 
   it("is complete once address and rate are set, and empties after invoicing", async () => {
     await callOp(ctx(), "client.update", {
-      client: "Kanzlei Morgenfeld",
+      client: "Kanzlei Würfelmond-Demo",
       address: "Hauptstraße 1\n10115 Berlin",
     });
     await callOp(ctx(), "project.update", {
@@ -200,7 +200,7 @@ describe("time.invoice_draft", () => {
       project: "workshop",
     });
     const draft = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Morgenfeld",
+      client: "Kanzlei Würfelmond-Demo",
     });
     expect(draft.missing).toEqual([]);
     expect(draft.totals.amountCents).toBe(33250 + 12000);
@@ -211,7 +211,7 @@ describe("time.invoice_draft", () => {
       revision: draft.revision,
     });
     const after = await callOp(ctx(), "time.invoice_draft", {
-      client: "Kanzlei Morgenfeld",
+      client: "Kanzlei Würfelmond-Demo",
     });
     expect(after.positions).toEqual([]);
     expect(after.entryIds).toEqual([]);
@@ -220,7 +220,7 @@ describe("time.invoice_draft", () => {
   it("is for the owner only", async () => {
     await expect(
       callOp(ctx(member), "time.invoice_draft", {
-        client: "Kanzlei Morgenfeld",
+        client: "Kanzlei Würfelmond-Demo",
       }),
     ).rejects.toThrow();
   });

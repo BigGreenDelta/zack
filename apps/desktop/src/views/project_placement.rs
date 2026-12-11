@@ -244,21 +244,21 @@ mod tests {
         assert_eq!(inside.focus, Some(None));
         assert_eq!(inside.sort, Some(0));
         assert_eq!(
-            patch("morgenfeld", Position::Inside).after.as_deref(),
-            Some("morgenfeld-portal")
+            patch("wuerfelmond-demo", Position::Inside).after.as_deref(),
+            Some("wuerfelmond-demo-portal")
         );
         assert!(
             plan(
                 &list,
-                "morgenfeld",
-                Some("morgenfeld-portal"),
+                "wuerfelmond-demo",
+                Some("wuerfelmond-demo-portal"),
                 Position::Inside
             )
             .is_none()
         );
         assert!(plan(&list, "firma", Some("firma"), Position::After).is_none());
         assert_eq!(
-            plan(&list, "morgenfeld-portal", None, Position::Before)
+            plan(&list, "wuerfelmond-demo-portal", None, Position::Before)
                 .unwrap()
                 .parent,
             Some(None)
@@ -270,7 +270,7 @@ mod tests {
         let mut list = Mock::new().snapshot().unwrap().projects;
         let mut legacy = list
             .iter()
-            .find(|p| p.slug == "morgenfeld-portal")
+            .find(|p| p.slug == "wuerfelmond-demo-portal")
             .unwrap()
             .clone();
         legacy.id = "legacy".into();
@@ -278,11 +278,11 @@ mod tests {
         legacy.tier = Some("produkt".into());
         list.push(legacy);
         assert_eq!(
-            plan(&list, "farnquadrat", Some("morgenfeld"), Position::Inside)
+            plan(&list, "farnquadrat", Some("wuerfelmond-demo"), Position::Inside)
                 .unwrap()
                 .after
                 .as_deref(),
-            Some("morgenfeld-portal")
+            Some("wuerfelmond-demo-portal")
         );
     }
 
