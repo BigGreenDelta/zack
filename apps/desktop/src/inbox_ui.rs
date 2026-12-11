@@ -71,6 +71,7 @@ pub struct InboxUi {
     /// Debug scenes only: three cards side by side.
     pub gallery: bool,
     pub linked_collapsed: bool,
+    pub linked_change: Option<String>,
     pub linked_detail: Option<(Task, Vec<Comment>)>,
     pub linked_history: Option<(u32, crate::api::Result<Vec<crate::api::HistoryEvent>>)>,
     /// A request a link opened that no longer waits in the pile: its id, then how it stands.
@@ -415,6 +416,7 @@ impl State {
     pub fn open_request(&mut self, id: &str, tx: &mut Tx) {
         self.inbox_ui.notiert = false;
         self.inbox_ui.linked_collapsed = false;
+        self.inbox_ui.linked_change = None;
         self.inbox_ui.linked_detail = None;
         self.inbox_ui.linked_history = None;
         self.inbox_ui.linked = None;
@@ -478,7 +480,7 @@ impl State {
         if let Some((_, slot)) = self.inbox_ui.linked.as_mut() {
             *slot = Some(result);
         }
-        if let Some(num) = self.inbox_ui.linked_handoff().and_then(|r| r.task)
+        if let Some(num) = self.inbox_ui.linked_handoff().filter(|r| r.has_link_details()).and_then(|r| r.task)
             && self.inbox_ui.linked_detail.as_ref().is_none_or(|(task, _)| task.num != num)
         {
             self.load_inbox_detail(Task { num, ..Default::default() });
@@ -706,7 +708,7 @@ impl State {
     /// The detail the worker loaded, when it belongs to the opened card.
     pub fn inbox_detail(&mut self, id: &str, result: &crate::api::Result<(Task, Vec<Comment>)>) {
         if let Ok(detail) = result
-            && self.inbox_ui.linked_handoff().and_then(|r| r.task) == Some(detail.0.num)
+            && self.inbox_ui.linked_handoff().filter(|r| r.has_link_details()).and_then(|r| r.task) == Some(detail.0.num)
         {
             self.inbox_ui.linked_detail = Some(detail.clone());
         }
@@ -1086,8 +1088,7 @@ mod tests {
         assert!(state.request_field(Some(Field::Credential), &mut tx));
         state.inbox_ui.credential.replace_text("s3cret-value");
         state.page_escape(&mut tx);
-        assert!(!state.inbox_ui.credential.text.is_empty());
-        assert!(state.inbox_ui.close_field());
+        assert!(state.inbox_ui.field.is_none());
         assert!(state.inbox_ui.credential.text.is_empty());
         assert!(state.request_field(Some(Field::Credential), &mut tx));
         state.inbox_ui.credential.replace_text("s3cret-value");
@@ -1253,12 +1254,10 @@ mod tests {
         state.model.show(crate::state::Screen::Wiki);
         state.inbox_check();
         assert!(wiped(&state));
-        // Esc leaves the credential in its open field. Explicit cancel wipes it.
+        // Escape cancels the credential field without closing the card.
         open(&mut state, &mut tx);
         state.toggle_card(&mut tx);
         state.page_escape(&mut tx);
-        assert!(!wiped(&state));
-        assert!(state.inbox_ui.close_field());
         assert!(wiped(&state));
         assert_eq!(state.inbox_ui.open.as_deref(), Some("in-r4"));
         // A refresh that comes back without the request's payload.

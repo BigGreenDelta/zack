@@ -45,7 +45,7 @@ pub fn view(state: &State, look: Look, window: (f32, f32)) -> El {
     // An agent waits on a card behind the pile: one quiet line beside the tabs (it takes no
     // height from the card), F or a click brings it forward.
     let mut switch = cards::switch(state);
-    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert) {
+    if let Some(waiting) = state.model.waiting_behind().filter(|_| !state.inbox_ui.notiert && state.inbox_ui.linked_handoff().is_none()) {
         let id = waiting.id.clone();
         let who = waiting.request.as_ref().map_or(crate::i18n::messages::inbox_waiting_an_agent().to_string(), |r| format!("@{}", r.who()));
         switch = switch.child(

@@ -1085,7 +1085,7 @@ pub fn linked(state: &State) -> Option<El> {
             if let Some(status) = status {
                 card = card.child(label(status, BODY, strom()).wrap());
             }
-            if request.handoff.is_some() && matches!(request.state, requests::RequestState::Pending | requests::RequestState::Fallback) {
+            if request.has_link_details() {
                 let details = if state.inbox_ui.linked_collapsed { handoff_summary(request) } else {
                     let mut sections = request_sections(col().w_full().gap(12.0), request);
                     if let Some(num) = request.task {

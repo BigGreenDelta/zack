@@ -368,6 +368,10 @@ pub enum Form {
 }
 
 impl Request {
+    pub fn has_link_details(&self) -> bool {
+        self.handoff.is_some() && matches!(self.state, RequestState::Pending | RequestState::Fallback)
+    }
+
     /// The person of an SSH key approval, whose wording is the reader's (as the web's
     /// `renderSshApproval`), applied when it is drawn. The stored request keeps its text; agents
     /// read that.
@@ -653,7 +657,7 @@ pub fn until(request: &Request) -> Option<String> {
             Some(messages::desktop_requests_expired().into())
         }
         Form::Action if request.expired() => settled_status(request),
-        Form::Handoff if request.expired() && (request.fallback_at.is_none() || fallback.is_empty()) => Some(messages::web_inbox_deadline_passed().into()),
+        Form::Ask | Form::Handoff if request.expired() && (request.fallback_at.is_none() || fallback.is_empty()) => Some(messages::web_inbox_deadline_passed().into()),
         Form::Handoff | Form::Clarify | Form::Action | Form::Approval if fallback.is_empty() => None,
         _ if request.terminal_only() => None,
         _ if request.expired() => Some(messages::desktop_requests_fallback_applied(fallback)),

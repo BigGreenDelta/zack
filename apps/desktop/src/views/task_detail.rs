@@ -667,7 +667,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
             }
         },
     ));
-    history_rows(state, group, panel.extra.history.as_ref())
+    history_rows(state, group, panel.extra.history.as_ref(), false)
 }
 
 pub fn linked_history(state: &State, num: u32) -> El {
@@ -677,10 +677,10 @@ pub fn linked_history(state: &State, num: u32) -> El {
             state.load(Page::TaskHistory(num));
         }
     }));
-    history_rows(state, group, state.inbox_ui.linked_history.as_ref().filter(|(n, _)| *n == num).map(|(_, rows)| rows))
+    history_rows(state, group, state.inbox_ui.linked_history.as_ref().filter(|(n, _)| *n == num).map(|(_, rows)| rows), true)
 }
 
-fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Result<Vec<crate::api::HistoryEvent>>>) -> El {
+fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Result<Vec<crate::api::HistoryEvent>>>, read_only: bool) -> El {
     match history {
         Some(Ok(events)) => {
             if events.is_empty() {
@@ -697,7 +697,7 @@ fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Resul
                 let actor = event.actor.as_deref().unwrap_or(messages::desktop_task_detail_system());
                 let when = ago(Some(&event.at)).unwrap_or_default();
                 let id = event.id.clone();
-                let cannot_revert = event.reverts_id.is_some()
+                let cannot_revert = read_only || event.reverts_id.is_some()
                     || events
                         .iter()
                         .any(|other| other.reverts_id.as_deref() == Some(&id))
@@ -708,6 +708,9 @@ fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Resul
                         .is_some_and(|data| data.me.agent())
                         && (event.actor_kind.as_deref() != Some("agent")
                             || event.for_owner_id.is_some()));
+                let diff = state.model.data.as_ref().filter(|_| read_only).and_then(|data| super::history::change(event, data));
+                let expanded = state.inbox_ui.linked_change.as_ref() == Some(&id);
+                let toggle_id = id.clone();
                 group = group.child(
                     row()
                         .w_full()
@@ -721,6 +724,13 @@ fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Resul
                                 .child(label(&caption, META_STRONG, text_1()).wrap())
                                 .child(label(format!("{actor} · {when}"), META, text_2()).wrap()),
                         )
+                        .children(diff.as_ref().map(|_| ghost(
+                            &format!("linked-change-{toggle_id}"),
+                            if expanded { messages::desktop_history_hide_change() } else { messages::desktop_history_show_change() },
+                            Some(&icons::CHEVRON), move |s, _| {
+                                s.inbox_ui.linked_change = (!expanded).then(|| toggle_id.clone());
+                            },
+                        )))
                         .children((!cannot_revert).then(|| {
                             ghost(
                                 &format!("revert-{id}"),
@@ -736,6 +746,10 @@ fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Resul
                             )
                         })),
                 );
+                if let Some((before, after, _)) = diff.filter(|_| expanded) {
+                    group = group.child(label(messages::desktop_history_before(before), META, text_2()).wrap())
+                        .child(label(messages::desktop_history_after(after), META, text_1()).wrap());
+                }
             }
         }
         Some(Err(error)) => group = group.child(label(error.one_line(), META, glut()).wrap()),

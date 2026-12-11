@@ -472,7 +472,7 @@ fn via(value: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn change(event: &HistoryEvent, data: &Snapshot) -> Option<(String, String, bool)> {
+pub(super) fn change(event: &HistoryEvent, data: &Snapshot) -> Option<(String, String, bool)> {
     if event.entity != "task" || !event.before.is_object() || !event.after.is_object() {
         return None;
     }

@@ -234,12 +234,15 @@ export function Stack({
   const active = view === "list" && !opened ? selectedCard : head;
   // An agent waits on a card that arrived behind the pile: one quiet line
   // names it; nothing moves until the person asks (click or F).
-  const behind = waitingBehind(
-    queue.filter((card) => !away.has(card.key)),
-    session?.late ?? [],
-    skipped.current,
-    active?.key,
-  );
+  const behind =
+    active?.key === linked && !active?.items.length
+      ? undefined
+      : waitingBehind(
+          queue.filter((card) => !away.has(card.key)),
+          session?.late ?? [],
+          skipped.current,
+          active?.key,
+        );
   const forward = () => {
     if (!behind) return;
     keep([behind, ...queueRef.current.filter((c) => c.key !== behind.key)]);
@@ -249,7 +252,9 @@ export function Stack({
 
   const detailOpen = !!head && detail === head.key;
   const root = useRef<HTMLDivElement>(null);
-  const replyEls = useRef(new Map<number, HTMLInputElement>());
+  const replyEls = useRef(
+    new Map<number, HTMLInputElement | HTMLButtonElement>(),
+  );
 
   // Armed: an option that is hard to take back was swiped or keyed once.
   const [armed, setArmed] = useState<Armed | null>(null);
@@ -538,7 +543,11 @@ export function Stack({
   useShortcut("inbox.card", (event) => {
     const card = current();
     if (event.key === "r") {
-      if (card?.replies?.length) replyEls.current.get(0)?.focus();
+      if (card?.replies?.length) {
+        const field = replyEls.current.get(0);
+        if (field instanceof HTMLButtonElement) field.click();
+        else field?.focus();
+      }
       return;
     }
     if (event.key === "o") {

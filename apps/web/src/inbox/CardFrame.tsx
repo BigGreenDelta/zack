@@ -36,7 +36,9 @@ export function CardFrame({
   onChoose: (option: CardOption) => void;
   onReply: (reply: CardReply, value: string) => void;
   onToggleDetail: () => void;
-  replyRefs?: (index: number) => (element: HTMLInputElement | null) => void;
+  replyRefs?: (
+    index: number,
+  ) => (element: HTMLInputElement | HTMLButtonElement | null) => void;
 }) {
   const t = useT();
   const actors = useActors();
@@ -428,7 +430,7 @@ function ReplyRow({
   reply: CardReply;
   disabled: boolean;
   first: boolean;
-  inputRef?: (element: HTMLInputElement | null) => void;
+  inputRef?: (element: HTMLInputElement | HTMLButtonElement | null) => void;
   onSubmit: (value: string) => void;
 }) {
   const t = useT();
@@ -438,6 +440,8 @@ function ReplyRow({
   const [filled, setFilled] = useState(false);
   const field = useRef<HTMLInputElement | null>(null);
   const secret = !!reply.secret;
+  const [closed, setClosed] = useState(false);
+  const focusOnOpen = useRef(false);
   // The card went behind another or away: nothing typed stays in the field.
   useEffect(() => {
     if (secret && disabled && field.current) {
@@ -453,6 +457,21 @@ function ReplyRow({
       if (secret && node) node.value = "";
     };
   }, [secret]);
+  if (secret && closed)
+    return (
+      <button
+        type="button"
+        ref={inputRef}
+        disabled={disabled}
+        className="well h-12 w-full rounded-[15px] px-4 text-left text-text"
+        onClick={() => {
+          focusOnOpen.current = true;
+          setClosed(false);
+        }}
+      >
+        {reply.label}
+      </button>
+    );
   return (
     <div>
       <form
@@ -480,6 +499,10 @@ function ReplyRow({
             ref={(element) => {
               field.current = element;
               inputRef?.(element);
+              if (element && focusOnOpen.current) {
+                focusOnOpen.current = false;
+                element.focus();
+              }
             }}
             type={secret ? "password" : "text"}
             autoComplete="off"
@@ -498,6 +521,11 @@ function ReplyRow({
               // Esc gives the keyboard back to the stack; nothing else may leak out.
               if (event.key === "Escape") {
                 event.stopPropagation();
+                if (secret) {
+                  event.currentTarget.value = "";
+                  setFilled(false);
+                  setClosed(true);
+                }
                 event.currentTarget.blur();
               } else if (
                 event.key.length > 1 ||
