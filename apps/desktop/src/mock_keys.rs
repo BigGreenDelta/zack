@@ -95,8 +95,7 @@ impl MockKeys {
         }
     }
 
-    /// 83 invented collections with ~900 invented keys, mirroring production scale.
-    /// No real names and no values at all.
+    /// A large collection fixture for testing search, scrolling and key selection.
     pub fn seed_many(me: &crate::api::Actor) -> Self {
         let me = who(&me.id, &me.handle, &me.name, "human");
         let mara = who("mara", "mara", "Mara Lindqvist", "human"); // i18n-ignore: fictional names
@@ -104,8 +103,8 @@ impl MockKeys {
         let lea = who("lea", "lea", "Lea Sommer", "human"); // i18n-ignore: fictional names
         let bot = who("claude-robin", "claude-robin", "claude-robin", "agent");
         let projects: &[(&str, &str)] = &[
-            ("praxis", messages::desktop_mock_keys_practice_portal()),
-            ("kanzlei", messages::desktop_mock_keys_client_portal()),
+            ("glasur", messages::desktop_mock_keys_glaze_catalogue()),
+            ("requisite", messages::desktop_mock_keys_prop_inventory()),
             ("werkstatt", messages::desktop_mock_keys_workshop_planning()),
             ("lichtpunkt", messages::desktop_mock_keys_lichtpunkt_website()),
             ("hafenblick", messages::desktop_mock_keys_hafenblick_purchasing()),
@@ -115,7 +114,7 @@ impl MockKeys {
             ("ziegelei", messages::desktop_mock_keys_brickworks_warehouse()),
             ("feldweg", messages::desktop_mock_keys_route_planner()),
             ("seilbahn", messages::desktop_mock_keys_cable_car_tickets()),
-            ("morgenrot", messages::desktop_mock_keys_morgenrot_billing()),
+            ("zwirbelkiste", messages::desktop_mock_keys_zwirbelkiste_billing()),
             ("leuchtturm", messages::desktop_mock_keys_lighthouse_monitoring()),
             ("kornkammer", messages::desktop_mock_keys_granary_inventory()),
             ("wasserwerk", messages::desktop_mock_keys_water_sensors()),
@@ -170,7 +169,7 @@ impl MockKeys {
                     .enumerate()
                     .map(|(ki, (kname, alias))| KeyRow {
                         name: (*kname).into(),
-                        services: alias.filter(|_| ki % 2 == 0 || *slug == "praxis").map(|a| vec![a.into()]).unwrap_or_default(),
+                        services: alias.filter(|_| ki % 2 == 0 || *slug == "glasur").map(|a| vec![a.into()]).unwrap_or_default(),
                         version: if ki == 0 { 2 } else { 1 },
                         changed_at: Some(ago(((idx * 7 + ki * 13) % 720 + 2) as i64)),
                     })
@@ -178,12 +177,12 @@ impl MockKeys {
                 if key_count > base_keys.len() {
                     keys.push(KeyRow {
                         name: "STRIPE_SECRET_KEY".into(),
-                        services: if *slug == "praxis" || *slug == "kanzlei" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
+                        services: if *slug == "glasur" || *slug == "requisite" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
                         version: 1,
                         changed_at: Some(ago(((idx * 5) % 400 + 4) as i64)),
                     });
                 }
-                let grants = if name == "praxis-dev" || name == "bergbahn-dev" {
+                let grants = if name == "glasur-dev" || name == "bergbahn-dev" {
                     vec![Grant {
                         id: format!("grant-many-{idx}"),
                         to: bot.clone(),

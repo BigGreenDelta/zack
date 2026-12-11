@@ -87,18 +87,18 @@ afterAll(async () => {
 describe("the human click is the rule", () => {
   it("routes every agent write into a fixed page to a suggestion, draft or refusal", async () => {
     await callOp(ctx(), "project.create", {
-      slug: "morgenfeld",
-      name: "Kanzlei Morgenfeld",
+      slug: "wuerfelmond-demo",
+      name: "Kanzlei Würfelmond-Demo",
       tier: "beratung",
     });
     const published = await callOp(ctx(), "doc.create", {
-      slug: "kanzlei-morgenfeld",
-      title: "Kanzlei Morgenfeld",
+      slug: "kanzlei-wuerfelmond-demo",
+      title: "Kanzlei Würfelmond-Demo",
       kind: "entity",
-      project: "morgenfeld",
+      project: "wuerfelmond-demo",
       standMd: "Mandantenportal in Pilotphase.",
       agentNotes: "tenant=km_prod_042",
-      bodyMd: "Hintergrund zu [[project:morgenfeld]].",
+      bodyMd: "Hintergrund zu [[project:wuerfelmond-demo]].",
     });
     // A fixed page: even a sourced agent change waits for the owner
     // (sourced changes to other pages are applied, see hirn.test.ts).
@@ -209,7 +209,7 @@ describe("the human click is the rule", () => {
         ).resolves.toBeTruthy(),
       "doc.playbook": () =>
         expect(
-          callOp(a, "doc.playbook", { slug, project: "morgenfeld" }),
+          callOp(a, "doc.playbook", { slug, project: "wuerfelmond-demo" }),
         ).rejects.toMatchObject({ code: "validation" }),
       ownership: () =>
         expect(

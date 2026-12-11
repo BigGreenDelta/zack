@@ -611,12 +611,9 @@ pub fn morgen(mock: &mut Mock) {
     }
 }
 
-/// The acceptance case of PR #113, as a person's Inbox had it (all invented, Robin Albrecht
-/// @robin), the same seed as `apps/web/src/server/inbox-acceptance.test.ts`: a task Mara gave,
-/// a takeover linked to the agent's task, two key requests from @cursor-robin on another
-/// machine, two approvals already answered (only behind their links), thirty drafts
-/// @notes-robin made from meeting notes, eleven withdrawn questions and four "connected"
-/// notes. Four cards wait; the drafts are one line under Notiert.
+/// Mirrors the web inbox acceptance fixture. An assigned task, a takeover and two key
+/// requests need a reply. Answered approvals stay accessible by link, and the thirty
+/// drafts from meeting notes appear together under Notiert.
 pub fn annahme(mock: &mut Mock) {
     fragen(mock);
     let me_id = mock.data.me.id.clone();

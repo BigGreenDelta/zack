@@ -58,23 +58,23 @@ impl MockTime {
         let this_week = monday(&today);
         let prev_week = plus_days(&this_week, -7);
 
-        let c_morgenfeld = ClientRecord {
-            id: "client-morgenfeld".into(),
-            name: "Kanzlei Morgenfeld Partnerschaft".into(), // i18n-ignore: fixture identifier, proper name, or wire value
+        let law_client = ClientRecord {
+            id: "client-wuerfelmond-demo".into(),
+            name: "Kanzlei Würfelmond-Demo Partnerschaft".into(), // i18n-ignore: fixture identifier, proper name, or wire value
             note: Some(messages::desktop_mock_time_client_services().into()),
-            address: Some("Friedrichstraße 88\n10117 Berlin".into()), // i18n-ignore: fixture identifier, proper name, or wire value
+            address: Some("Würfelmondpfad A\nDEMO-01 Demodorf".into()), // i18n-ignore: fixture identifier, proper name, or wire value
             rounding_minutes: Some(15),
             archived_at: None,
         };
-        let c_hagen = ClientRecord {
-            id: "client-hagen".into(),
-            name: "Praxis Dr. Hagen & Kollegen".into(), // i18n-ignore: fixture identifier, proper name, or wire value
+        let studio_client = ClientRecord {
+            id: "client-knisterton".into(),
+            name: "Werkstatt Knisterton".into(), // i18n-ignore: fixture identifier, proper name, or wire value
             note: Some(messages::desktop_mock_time_client_pilot().into()),
-            address: Some("Kastanienallee 14\n20359 Hamburg".into()), // i18n-ignore: fixture identifier, proper name, or wire value
+            address: Some("Probefliesenweg B\nDEMO-02 Mustertöpferei".into()), // i18n-ignore: fixture identifier, proper name, or wire value
             rounding_minutes: None,
             archived_at: None,
         };
-        let clients = vec![c_morgenfeld.clone(), c_hagen.clone()];
+        let clients = vec![law_client.clone(), studio_client.clone()];
 
         // Enrich mock projects and actors with realistic rates & budgets
         for actor in &mut data.actors {
@@ -93,16 +93,16 @@ impl MockTime {
         }
         for project in &mut data.projects {
             match project.slug.as_str() {
-                "morgenfeld" | "morgenfeld-portal" => {
+                "wuerfelmond-demo" | "wuerfelmond-demo-portal" => {
                     project.billable = true;
                     project.hourly_rate_cents = Some(14500);
                     project.budget_minutes = Some(2400);
                     project.budget_cents = None;
                     project.budget_monthly = false;
-                    project.client_id = Some(c_morgenfeld.id.clone());
+                    project.client_id = Some(law_client.id.clone());
                     project.client = Some(ProjectClient {
-                        id: c_morgenfeld.id.clone(),
-                        name: c_morgenfeld.name.clone(),
+                        id: law_client.id.clone(),
+                        name: law_client.name.clone(),
                     });
                 }
                 "farnquadrat" => {
@@ -111,10 +111,10 @@ impl MockTime {
                     project.budget_minutes = Some(3600);
                     project.budget_cents = Some(400_000);
                     project.budget_monthly = true;
-                    project.client_id = Some(c_hagen.id.clone());
+                    project.client_id = Some(studio_client.id.clone());
                     project.client = Some(ProjectClient {
-                        id: c_hagen.id.clone(),
-                        name: c_hagen.name.clone(),
+                        id: studio_client.id.clone(),
+                        name: studio_client.name.clone(),
                     });
                 }
                 _ => {
@@ -134,8 +134,8 @@ impl MockTime {
             require_project: false,
             require_description: false,
             locked_until: None,
-            company_name: Some("Lichtpunkt Software GmbH".into()), // i18n-ignore: fixture identifier, proper name, or wire value
-            company_address: Some("Torstraße 12\n10119 Berlin".into()), // i18n-ignore: fixture identifier, proper name, or wire value
+            company_name: Some("Papierrondell Demowerkstatt".into()), // i18n-ignore: fixture identifier, proper name, or wire value
+            company_address: Some("Faltbogenplatz C\nDEMO-03 Kulissendorf".into()), // i18n-ignore: fixture identifier, proper name, or wire value
             timezone: zone.into(),
             holiday_state: Some("BE".into()), // i18n-ignore: fixture identifier, proper name, or wire value
         };
@@ -213,7 +213,7 @@ impl MockTime {
             entry(
                 "te-2",
                 "robin",
-                Some("morgenfeld"),
+                Some("wuerfelmond-demo"),
                 Some(51),
                 messages::desktop_mock_time_handover_notes(),
                 make_iso(&d0, "10:30"),
@@ -235,7 +235,7 @@ impl MockTime {
             entry(
                 "te-4",
                 "robin",
-                Some("morgenfeld"),
+                Some("wuerfelmond-demo"),
                 Some(55),
                 messages::desktop_mock_time_portal_proposal(),
                 make_iso(&d1, "11:00"),
@@ -246,7 +246,7 @@ impl MockTime {
             entry(
                 "te-5",
                 "jonas",
-                Some("morgenfeld"),
+                Some("wuerfelmond-demo"),
                 Some(55),
                 messages::desktop_mock_time_scope_and_pricing(),
                 make_iso(&d2, "09:00"),
@@ -257,7 +257,7 @@ impl MockTime {
             entry(
                 "te-6",
                 "mara",
-                Some("morgenfeld-portal"),
+                Some("wuerfelmond-demo-portal"),
                 Some(39),
                 messages::desktop_mock_time_privacy_review(),
                 mara_start,
@@ -279,7 +279,7 @@ impl MockTime {
             entry(
                 "te-8",
                 "robin",
-                Some("morgenfeld"),
+                Some("wuerfelmond-demo"),
                 Some(51),
                 messages::desktop_mock_time_architecture_workshop(),
                 make_iso(&p_mon, "09:00"),
@@ -320,7 +320,7 @@ impl MockTime {
             billable: Some(true),
             tags: Vec::new(),
             sort: 0,
-            project: data.projects.iter().find(|p| p.slug == "morgenfeld").map(|p| FavProject {
+            project: data.projects.iter().find(|p| p.slug == "wuerfelmond-demo").map(|p| FavProject {
                 id: p.id.clone(),
                 slug: p.slug.clone(),
                 name: p.name.clone(),
