@@ -689,6 +689,8 @@ fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Resul
             for event in events {
                 let caption = if event.for_owner_id.is_some() || event.op.starts_with("task.") || event.op == "comment.add" {
                     super::history::event_text(event, state.model.data.as_ref(), &[])
+                } else if event.op.starts_with("request.") {
+                    event.op.clone()
                 } else {
                     task_history_caption(event, crate::i18n::lang()).to_owned()
                 };

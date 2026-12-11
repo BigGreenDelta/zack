@@ -511,7 +511,7 @@ impl Request {
             .into_iter().chain([messages::web_inbox_result_form(&h.form)]).collect()
     }
 
-    /// A handoff no agent took, delivered by the person: `Some(slot)` for a credential (the
+    /// A handoff delivered by a person, including after taking over: `Some(slot)` for a credential (the
     /// slot is the registered destination, if any), `None` when it is not such a delivery.
     pub fn credential_delivery(&self) -> Option<Option<&str>> {
         let handoff = self.handoff.as_ref().filter(|_| self.to.is_none() || self.taken_over())?;

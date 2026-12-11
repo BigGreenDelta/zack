@@ -1098,10 +1098,18 @@ mod tests {
     #[test]
     fn a_slot_delivery_takes_only_the_private_field_and_names_it() {
         let (state, _) = state();
-        let card = state.model.inbox().into_iter().find(|c| c.id == "in-r5").cloned().unwrap();
+        let mut card = state.model.inbox().into_iter().find(|c| c.id == "in-r5").cloned().unwrap();
         let (choices, fields) = state.request_choices(&card);
         assert!(choices.is_empty());
         assert_eq!(fields, vec![Field::Credential]);
+        let me = state.me_id();
+        let request = card.request.as_mut().unwrap();
+        request.to = Some("toni".into());
+        request.target_id = Some(me.clone());
+        request.reviewer_id = Some(me);
+        request.decision = Some("once".into());
+        request.handoff.as_mut().unwrap().recovered_run_id = Some("rehearsal".into());
+        assert_eq!(state.request_choices(&card).1, [Field::Credential, Field::Return]);
         let edit = RequestEdit { item: card, reply: Reply::Credential(Secret::new("x".into())) };
         assert!(edit.caption().contains("„lantern-test“"), "{}", edit.caption());
     }
