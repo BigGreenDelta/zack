@@ -169,7 +169,7 @@ impl MockKeys {
                     .enumerate()
                     .map(|(ki, (kname, alias))| KeyRow {
                         name: (*kname).into(),
-                        services: alias.filter(|_| ki % 2 == 0 || *slug == "praxis").map(|a| vec![a.into()]).unwrap_or_default(),
+                        services: alias.filter(|_| ki % 2 == 0 || *slug == "glasur").map(|a| vec![a.into()]).unwrap_or_default(),
                         version: if ki == 0 { 2 } else { 1 },
                         changed_at: Some(ago(((idx * 7 + ki * 13) % 720 + 2) as i64)),
                     })
@@ -177,12 +177,12 @@ impl MockKeys {
                 if key_count > base_keys.len() {
                     keys.push(KeyRow {
                         name: "STRIPE_SECRET_KEY".into(),
-                        services: if *slug == "praxis" || *slug == "kanzlei" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
+                        services: if *slug == "glasur" || *slug == "requisite" { vec![messages::desktop_mock_keys_payment().into()] } else { Vec::new() },
                         version: 1,
                         changed_at: Some(ago(((idx * 5) % 400 + 4) as i64)),
                     });
                 }
-                let grants = if name == "praxis-dev" || name == "bergbahn-dev" {
+                let grants = if name == "glasur-dev" || name == "bergbahn-dev" {
                     vec![Grant {
                         id: format!("grant-many-{idx}"),
                         to: bot.clone(),
