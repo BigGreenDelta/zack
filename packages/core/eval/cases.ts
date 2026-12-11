@@ -1,6 +1,6 @@
 /**
  * Inputs and expected results for the jobs other than transcript extraction.
- * Fictional German company data. The instructions for the memory and meeting
+ * Fictional data for a German-language workspace. The instructions for the memory and meeting
  * jobs paraphrase the ones on the `memory` and `meetings` branches so the
  * tier choice can be made before those branches land; re-run the eval with
  * their real prompts after they switch to the AI module.
@@ -13,8 +13,8 @@ export type Check = { id: string; match: RegExp[] };
 export const voiceMemos = [
   {
     name: "memo-angebot",
-    text: "Ähm, ja, Notiz an mich, äh, ich muss bis Freitag noch das Angebot für die Bäckerei Mohnkranz fertig machen, also die Erweiterung mit dem Bestellsystem, und, äh, da muss die Wartung mit rein. Ja. Das war's.",
-    expect: [/angebot/, /mohnkranz|bestell/],
+    text: "Ähm, ja, Notiz an mich, äh, ich muss bis Freitag noch das Angebot für die Kieselkrume Backstube fertig machen, also die Erweiterung mit dem Bestellsystem, und, äh, da muss die Wartung mit rein. Ja. Das war's.",
+    expect: [/angebot/, /kieselkrume|bestell/],
   },
   {
     name: "memo-kein-auftrag",
@@ -91,7 +91,7 @@ export const chatCases: { request: string; tool: string; action?: RegExp }[] = [
   },
   {
     request:
-      "Leg eine Aufgabe an: Demo-Umgebung für Stadtwerke vorbereiten, für @jonas",
+      "Leg eine Aufgabe an: Demo-Umgebung für Birkenlicht vorbereiten, für @jonas",
     tool: "zack_task",
     action: /create/,
   },
@@ -125,8 +125,8 @@ export const standSchema = z.strictObject({
   reason: z.string().max(300),
 });
 export const standPage = {
-  slug: "stadtwerke-moewenquell",
-  title: "Stadtwerke Möwenquell",
+  slug: "birkenlicht-netzbetrieb",
+  title: "Birkenlicht Netzbetrieb",
   currentStandMd:
     "Bestandskunde seit 2024. Wir betreuen das Kundenportal (Wartungsvertrag bis Ende 2026). Ansprechpartnerin ist Frau Seegrund. Gerade: Angebot für die Portal-Erweiterung in Arbeit.",
   recentEntries: [
@@ -142,14 +142,14 @@ export const standPage = {
       at: "2026-11-27",
       kind: "mail",
       source: "Mail Seegrund",
-      text: "Frau Seegrund geht Ende Dezember in Rente, Nachfolger ist Herr Dünenkamp (duenenkamp@stadtwerke-moewenquell.example).",
+      text: "Frau Seegrund geht Ende Dezember in Rente, Nachfolger ist Herr Dünenkamp (duenenkamp@birkenlicht-netzbetrieb.example).",
     },
     {
       id: "e3",
       at: "2026-12-01",
       kind: "meeting",
       source: "Wochenrunde",
-      text: "Stadtwerke verlangen eine Datenschutz-Folgenabschätzung als Bedingung für den Auftrag. Robin kümmert sich bis Ende Dezember.",
+      text: "Birkenlicht verlangt eine Datenschutz-Folgenabschätzung als Bedingung für den Auftrag. Robin kümmert sich bis Ende Dezember.",
     },
     {
       id: "e4",
@@ -233,7 +233,7 @@ export const playbookPage = {
   slug: "monatsabschluss",
   title: "Monatsabschluss Buchhaltung",
   bodyMd:
-    "Am ersten Werktag im Monat: Im Bankportal die Kontoauszüge des Vormonats als PDF herunterladen und im Ordner Buchhaltung/Auszüge ablegen. Dann im Buchhaltungsprogramm alle Eingangsrechnungen den Buchungen zuordnen, fehlende Rechnungen bei den Lieferanten anfordern (Mail). Wenn alles zugeordnet ist, das Paket an den Steuerberater schicken (Upload im Mandantenportal). Offene Lieferantenrechnungen über 500 € nur nach Freigabe von Robin überweisen.",
+    "Am ersten Werktag im Monat: Im Bankportal die Kontoauszüge des Vormonats als PDF herunterladen und im Ordner Buchhaltung/Auszüge ablegen. Dann im Buchhaltungsprogramm alle Eingangsrechnungen den Buchungen zuordnen, fehlende Rechnungen bei den Lieferanten anfordern (Mail). Wenn alles zugeordnet ist, das Paket an den Steuerberater schicken (Upload im Dokumentenaustausch). Offene Lieferantenrechnungen über 500 € nur nach Freigabe von Robin überweisen.",
 };
 export const playbookChecks = {
   approve: [/steuerberater|mandantenportal/, /überweis/, /anfordern|lieferant/],
@@ -255,14 +255,14 @@ export const intakeSchema = z.strictObject({
 export const intakeBatch = {
   existingPages: [
     {
-      slug: "stadtwerke-moewenquell",
-      title: "Stadtwerke Möwenquell",
-      aliases: ["SMQ"],
+      slug: "birkenlicht-netzbetrieb",
+      title: "Birkenlicht Netzbetrieb",
+      aliases: ["BLN"],
     },
     {
-      slug: "baeckerei-mohnkranz",
-      title: "Bäckerei Mohnkranz",
-      aliases: ["Mohnkranz"],
+      slug: "kieselkrume-backstube",
+      title: "Kieselkrume Backstube",
+      aliases: ["Kieselkrume"],
     },
     { slug: "kundenportal", title: "Kundenportal", aliases: ["Portal"] },
     {
@@ -275,13 +275,13 @@ export const intakeBatch = {
   candidates: [
     {
       index: 0,
-      text: "SMQ will eine Live-Demo vor der Entscheidung.",
-      expect: "stadtwerke-moewenquell",
+      text: "BLN will eine Live-Demo vor der Entscheidung.",
+      expect: "birkenlicht-netzbetrieb",
     },
     {
       index: 1,
-      text: "Mohnkranz bestellt seit November auch über die App.",
-      expect: "baeckerei-mohnkranz",
+      text: "Kieselkrume bestellt seit November auch über die App.",
+      expect: "kieselkrume-backstube",
     },
     {
       index: 2,
@@ -311,7 +311,7 @@ export const intakeBatch = {
     {
       index: 7,
       text: "Frau Seegrund geht in Rente, Nachfolger Herr Dünenkamp.",
-      expect: "stadtwerke-moewenquell",
+      expect: "birkenlicht-netzbetrieb",
     },
   ],
 };
@@ -378,8 +378,8 @@ export const briefingSchema = z.strictObject({
 export const briefingCase = {
   meeting: "Wochenrunde, Montag 15. Dezember",
   previousOpen: [
-    "Wer fragt Bäckerei Mohnkranz nach einer Referenz für Stadtwerke?",
-    "Termin für die Live-Demo bei Stadtwerke noch nicht bestätigt.",
+    "Wer fragt Kieselkrume Backstube nach einer Referenz für Birkenlicht?",
+    "Termin für die Live-Demo bei Birkenlicht noch nicht bestätigt.",
   ],
   openTasks: [
     {
@@ -412,7 +412,7 @@ export const briefingCase = {
 };
 export const briefingChecks = {
   must: [
-    { id: "referenz", match: [/referenz|mohnkranz/] },
+    { id: "referenz", match: [/referenz|kieselkrume/] },
     { id: "unterauftrag", match: [/unterauftrag/] },
     { id: "brief", match: [/brief|preiserh/] },
   ],

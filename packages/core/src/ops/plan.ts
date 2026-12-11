@@ -13,8 +13,7 @@ import {
 
 /**
  * Plans a task on a day (status todo, keeping doing) or clears the day
- * (backlog). Same name, field and rules as the to-do planning on the
- * private-list branch, so the two merge into one operation.
+ * (backlog). The task sheet and the to-do list share this operation.
  */
 const plan = defineOp({
   name: "todo.plan",

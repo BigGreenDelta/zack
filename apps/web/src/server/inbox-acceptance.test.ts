@@ -15,8 +15,7 @@ import type { SlackConfig } from "./slack/config";
 import { today, todayBlocks } from "./slack/notify";
 
 /**
- * The acceptance case of PR #113, in the shape a person's Inbox had in
- * production: one task a colleague gave, one takeover linked to a task, two
+ * The test seeds an Inbox with an assigned task, a takeover linked to a task, two
  * key requests from another agent of the same person on another machine, two
  * approvals already answered, thirty drafts one agent made from meeting
  * notes, eleven withdrawn requests and four "agent connected" notes. What
@@ -162,7 +161,7 @@ beforeAll(async () => {
   }
 
   // 5. Thirty drafts one of Robin's agents made from meeting notes (from
-  // before the draft ceiling; written directly, as production had them).
+  // a legacy burst larger than the current draft ceiling).
   const base = now.getTime() - 40 * 60_000;
   for (let i = 1; i <= 30; i++) {
     const at = new Date(base + i * 30_000).toISOString();

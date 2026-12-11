@@ -1017,7 +1017,7 @@ describe("reliability", () => {
       .where(eq(schema.comment.taskId, tasks[0].id));
     expect(comments.map((comment) => comment.body)).toEqual([
       expect.stringContaining(
-        "Aus Slack: https://example.slack.com/archives/C12/",
+        "Aus Slack: https://slack.example.test/archives/C12/",
       ),
     ]);
     const [job] = await database.db

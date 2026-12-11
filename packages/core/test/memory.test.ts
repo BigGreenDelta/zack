@@ -1123,8 +1123,8 @@ describe("rollout and upkeep", () => {
       .from(schema.docLink)
       .where(eq(schema.docLink.fromDocId, referrer.id));
     expect(repointed?.targetDocId).toBe(cleanA.id);
-    // The Notiert note reads in its recipient's language (#110), the merge
-    // decision entry in the workspace's; both English here.
+    // The Notiert note uses the recipient's language. The merge decision
+    // uses the workspace language. Both are English here.
     const inbox = await callOp(ctx(owner, atDays(51, 1)), "inbox.list", {
       includeAllKinds: true,
     });

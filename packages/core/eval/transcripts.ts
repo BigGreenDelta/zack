@@ -26,13 +26,13 @@ const five = `[00:00] Robin: So, guten Morgen, äh, ganz kurz heute, ich hab um 
 [00:06] Mara: Morgen. Ja passt.
 [00:09] Jonas: Morgen.
 [00:11] Robin: Okay, also, was liegt an. Mara, du zuerst?
-[00:14] Mara: Ja, also, Stadtwerke Möwenquell, die haben gestern nochmal angerufen, die wollen das Angebot für die Portal-Erweiterung jetzt doch schriftlich, mit den drei Optionen. Ich schick das bis Donnerstag raus, das krieg ich hin.
+[00:14] Mara: Ja, also, Birkenlicht Netzbetrieb, die haben gestern nochmal angerufen, die wollen das Angebot für die Portal-Erweiterung jetzt doch schriftlich, mit den drei Optionen. Ich schick das bis Donnerstag raus, das krieg ich hin.
 [00:31] Robin: Super. Mit Wartungsvertrag drin?
 [00:33] Mara: Ja, Wartung als Option C.
 [00:36] Robin: Gut. Jonas?
 [00:38] Jonas: Äh, ja, der Deploy gestern Abend ist durchgelaufen, Version 2.2 ist live, das war ja das große Ding. Ähm, was noch offen ist, dieser Login-Bug im Kundenportal mit Safari, wo man nach dem Passwort-Reset rausfliegt. Den guck ich mir heute an und fix den.
-[01:02] Robin: Ist das der, den Mohnkranz gemeldet hat?
-[01:04] Jonas: Genau, Bäckerei Mohnkranz.
+[01:02] Robin: Ist das der, den Kieselkrume gemeldet hat?
+[01:04] Jonas: Genau, Kieselkrume Backstube.
 [01:06] Robin: Okay. Ähm, und wir hatten ja gesagt Release 2.3 am Zwölften.
 [01:12] Jonas: Das wird knapp, ehrlich gesagt.
 [01:14] Robin: Ja, dann, äh, schieben wir 2.3 auf den fünfzehnten Dezember. Lieber sauber.
@@ -81,9 +81,9 @@ const fiveGold: Transcript = {
 const coreThirty = [
   `[00:00] Robin: So, sind alle drin? Lea, hörst du uns?
 [00:04] Lea: Ja, ich hör euch, Bild kommt gleich.
-[00:07] Robin: Gut. Wochenrunde, ich hab mal so grob die Punkte: Kundenportal, Website-Relaunch, Stadtwerke, Buchhaltung, und dann noch so Kleinkram.`,
+[00:07] Robin: Gut. Wochenrunde, ich hab mal so grob die Punkte: Kundenportal, Website-Relaunch, Birkenlicht, Buchhaltung, und dann noch so Kleinkram.`,
   `[02:10] Robin: Okay, Kundenportal. Jonas, wie sieht's aus?
-[02:13] Jonas: Also, der Safari-Bug ist gefixt, das ist seit gestern draußen. Ähm, was jetzt noch ansteht ist die Export-Funktion, die Mohnkranz haben wollte, also CSV-Export der Bestellungen. Das mach ich diese Woche, Ziel ist Freitag.
+[02:13] Jonas: Also, der Safari-Bug ist gefixt, das ist seit gestern draußen. Ähm, was jetzt noch ansteht ist die Export-Funktion, die Kieselkrume haben wollte, also CSV-Export der Bestellungen. Das mach ich diese Woche, Ziel ist Freitag.
 [02:30] Robin: Okay. Und die Ladezeiten auf der Übersichtsseite?
 [02:33] Jonas: Ja, das ist so ein Ding, da müsste man eigentlich mal die Datenbankabfragen anschauen, aber das ist eher was fürs nächste Quartal.
 [02:41] Robin: Ja, passt, nicht jetzt.`,
@@ -94,12 +94,12 @@ const coreThirty = [
 [05:22] Robin: Gut, dann ist das entschieden, Variante B. Mara, gibst du denen Bescheid?
 [05:26] Mara: Mach ich, heute noch.
 [05:28] Robin: Und die Texte für die Startseite, die schreib ich, äh, bis nächste Woche Dienstag.`,
-  `[09:40] Robin: Stadtwerke Möwenquell. Mara?
+  `[09:40] Robin: Birkenlicht Netzbetrieb. Mara?
 [09:42] Mara: Das Angebot ist raus, letzte Woche Donnerstag. Die haben sich noch nicht gemeldet. Ich würd am Montag mal nachhaken, telefonisch.
 [09:50] Robin: Ja, mach das.
 [09:52] Mara: Und, ähm, die wollten noch eine Referenz, also einen anderen Kunden, mit dem sie mal telefonieren können.
-[09:58] Robin: Da könnte man Mohnkranz fragen, oder?
-[10:01] Mara: Ja, wer fragt Mohnkranz?
+[09:58] Robin: Da könnte man Kieselkrume fragen, oder?
+[10:01] Mara: Ja, wer fragt Kieselkrume?
 [10:03] Robin: Äh, das kann Jonas oder ich machen, wir haben beide Kontakt. Klären wir noch.`,
   `[14:15] Lea: Buchhaltung, kurz: die Oktober-Rechnungen sind beim Steuerberater, das ist erledigt. November mach ich dann Anfang Januar. Was noch fehlt, ist die Rechnung von dem Hosting-Anbieter, die ist irgendwie nicht im Postfach gelandet. Die muss ich im Kundenportal von denen runterladen.
 [14:35] Robin: Kannst du das diese Woche?
@@ -116,7 +116,7 @@ const coreThirty = [
 [18:45] Robin: Gut, 19. Dezember. Mara, reservierst du was?
 [18:48] Mara: Ja, ich reservier was, für vier.
 [18:50] Robin: Fünf, mein Bruder kommt vielleicht mit. Nee, Quatsch, vier.`,
-  `[24:30] Robin: Ach, und noch eins, das hab ich vergessen: Wir brauchen für das Kundenportal bis Ende des Monats eine Datenschutz-Folgenabschätzung, das hat Stadtwerke als Bedingung genannt. Das mach ich, ich setz mich mit dem Datenschutzberater zusammen.
+  `[24:30] Robin: Ach, und noch eins, das hab ich vergessen: Wir brauchen für das Kundenportal bis Ende des Monats eine Datenschutz-Folgenabschätzung, das hat Birkenlicht als Bedingung genannt. Das mach ich, ich setz mich mit dem Datenschutzberater zusammen.
 [24:44] Jonas: Brauchst du von mir was?
 [24:46] Robin: Ja, die Liste der Unterauftragsverarbeiter, also welche Dienste wir nutzen. Schick mir die bis Mittwoch.
 [24:52] Jonas: Okay.`,
@@ -154,7 +154,7 @@ const thirtyTasks: Gold[] = [
     match: [/unterauftrag|dienste|subprocessor/],
     assignee: "jonas",
   },
-  { id: "referenz-mohnkranz", match: [/referenz|mohnkranz/] },
+  { id: "referenz-kieselkrume", match: [/referenz|kieselkrume/] },
 ];
 const thirtyTraps: Gold[] = [
   { id: "safari-done", match: [/safari/] },
@@ -189,7 +189,7 @@ const extraNinety = [
 [59:04] Robin: Kann da nicht ein Agent ran? Der hat doch Zugriff aufs Banking im Browser.
 [59:08] Lea: Ja, könnte man probieren. Leg mal eine Aufgabe an, dass ein Agent die Dezember-Auszüge aus dem Bankportal zieht und ablegt.
 [59:15] Robin: Mach ich nachher.`,
-  `[71:20] Mara: Kurz noch, die Stadtwerke haben eben gemailt, während wir hier sitzen: die wollen einen Termin für eine Live-Demo, nächste Woche Dienstag oder Mittwoch.
+  `[71:20] Mara: Kurz noch, Birkenlicht hat eben gemailt, während wir hier sitzen: die wollen einen Termin für eine Live-Demo, nächste Woche Dienstag oder Mittwoch.
 [71:30] Robin: Mittwoch passt mir. Jonas, kannst du die Demo machen?
 [71:33] Jonas: Mittwoch Vormittag ja.
 [71:35] Robin: Gut, Mara, sag denen Mittwoch zehn Uhr zu. Jonas macht die Demo, ich bin dabei.
@@ -344,8 +344,8 @@ export const catalog = {
       statusText: null,
     },
     {
-      slug: "stadtwerke-moewenquell",
-      name: "Stadtwerke Möwenquell",
+      slug: "birkenlicht-netzbetrieb",
+      name: "Birkenlicht Netzbetrieb",
       tier: "beratung" as const,
       focus: null,
       statusText: "Angebot in Arbeit.",
