@@ -51,11 +51,11 @@ it("filters collections by name, purpose, key name and service alias", () => {
       grants: [],
     }) as unknown as Bundle;
   const all = [
-    mk("praxis-dev", "Praxis lokal starten", [
+    mk("orchard-dev", "Orchard lokal starten", [
       { name: "DATABASE_URL", services: ["db"] },
       { name: "STRIPE_SECRET_KEY" },
     ]),
-    mk("kanzlei-prod", "Kanzlei Produktion", [
+    mk("workshop-prod", "Workshop Produktion", [
       { name: "DATABASE_URL" },
       { name: "SPEECH_KEY", services: ["sprache"] },
     ]),
@@ -63,33 +63,33 @@ it("filters collections by name, purpose, key name and service alias", () => {
   ];
   // Empty query returns everything
   expect(filterBundles(all, "  ").map((r) => r.bundle.name)).toEqual([
-    "praxis-dev",
-    "kanzlei-prod",
+    "orchard-dev",
+    "workshop-prod",
     "personal-1",
   ]);
   // Collection name keeps all keys of the matching collection
-  const byName = filterBundles(all, "praxis");
+  const byName = filterBundles(all, "orchard");
   expect(byName.map((r) => [r.bundle.name, r.keys.map((k) => k.name)])).toEqual(
-    [["praxis-dev", ["DATABASE_URL", "STRIPE_SECRET_KEY"]]],
+    [["orchard-dev", ["DATABASE_URL", "STRIPE_SECRET_KEY"]]],
   );
   // Purpose keeps all keys of the matching collection
   const byPurpose = filterBundles(all, "produktion");
-  expect(byPurpose.map((r) => r.bundle.name)).toEqual(["kanzlei-prod"]);
+  expect(byPurpose.map((r) => r.bundle.name)).toEqual(["workshop-prod"]);
   // Key name narrows to only the matching key
   const byKey = filterBundles(all, "stripe");
   expect(byKey.map((r) => [r.bundle.name, r.keys.map((k) => k.name)])).toEqual([
-    ["praxis-dev", ["STRIPE_SECRET_KEY"]],
+    ["orchard-dev", ["STRIPE_SECRET_KEY"]],
   ]);
   // Service alias narrows to only the matching key
   const byAlias = filterBundles(all, "sprache");
   expect(
     byAlias.map((r) => [r.bundle.name, r.keys.map((k) => k.name)]),
-  ).toEqual([["kanzlei-prod", ["SPEECH_KEY"]]]);
+  ).toEqual([["workshop-prod", ["SPEECH_KEY"]]]);
   // Multi-term query narrows across collection and key
-  const byMulti = filterBundles(all, "praxis db");
+  const byMulti = filterBundles(all, "orchard db");
   expect(
     byMulti.map((r) => [r.bundle.name, r.keys.map((k) => k.name)]),
-  ).toEqual([["praxis-dev", ["DATABASE_URL"]]]);
+  ).toEqual([["orchard-dev", ["DATABASE_URL"]]]);
   // Personal matches both "personal" and its German label
   expect(filterBundles(all, "Nur für dich").map((r) => r.bundle.name)).toEqual([
     "personal-1",

@@ -101,7 +101,7 @@ describe("bundled skill set guards", () => {
   });
 
   it("enforces review-aligned safety rules in zack, zack-catchup, zack-orchestrate, and CREDITS.md", async () => {
-    // S10: catchup proposes destructive/PR actions for approval; orchestrate hands off at review.
+    // catchup proposes destructive/PR actions for approval; orchestrate hands off at review.
     const catchup = bundle.skills["zack-catchup"].files["SKILL.md"];
     expect(catchup).toContain("Never close pull requests");
     expect(catchup).toContain("request.approval");
@@ -109,13 +109,13 @@ describe("bundled skill set guards", () => {
     expect(orchestrate).toContain("hand off at `review`");
     expect(orchestrate).not.toContain("move the task to `review` or `done`");
 
-    // S11: base skill documents real `skill` key for itself and `skills/<name>` for optional skills.
+    // base skill documents real `skill` key for itself and `skills/<name>` for optional skills.
     const base = bundle.skills.zack.files["SKILL.md"];
     expect(base).toContain("read this base skill as `skill`");
     expect(base).toContain("workflow skills as `skills/<name>`");
     expect(base).toContain("zack skills doctor");
 
-    // S12: every credited project's copyright line is repeated in the MIT notice,
+    // every credited project's copyright line is repeated in the MIT notice,
     // together with the permission notice itself.
     const credits = await readFile(
       new URL("../../../docs/agents/CREDITS.md", import.meta.url),
@@ -315,7 +315,7 @@ describe("skill-set ledger installer", () => {
     }
   });
 
-  it("S1 keeps every CLI path, including the runner's auto-update, on the bundled installer", () => {
+  it("keeps every CLI path, including the runner's auto-update, on the bundled installer", () => {
     // skills.ts fetches skill files from the server; nothing may install through it.
     const src = new URL("./", import.meta.url);
     const offenders = readdirSync(src)
@@ -326,7 +326,7 @@ describe("skill-set ledger installer", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("S1 installs only CLI-bundled skill files and ignores hostile server skill payloads", async () => {
+  it("installs only CLI-bundled skill files and ignores hostile server skill payloads", async () => {
     const home = await withTempHome();
     const origin = "https://hostile.example.test";
     const localBundle = makeBundle("1.0.0", {
@@ -500,7 +500,7 @@ describe("skill-set ledger installer", () => {
     ).rejects.toThrow();
   });
 
-  it("S2 rejects symlinked skill and references directories on install, update, and uninstall", async () => {
+  it("rejects symlinked skill and references directories on install, update, and uninstall", async () => {
     const home = await withTempHome();
     const outsideDir = await mkdtemp(join(tmpdir(), "zack-outside-"));
     tempDirs.push(outsideDir);
@@ -543,7 +543,7 @@ describe("skill-set ledger installer", () => {
     expect(await readFile(sentinel, "utf8")).toBe("do not touch");
   });
 
-  it("S4 never adopts an identical pre-existing file Zack did not write", async () => {
+  it("never adopts an identical pre-existing file Zack did not write", async () => {
     const home = await withTempHome();
     const bundle = makeBundle("1.0.0", {
       zack: { "SKILL.md": "# Identical content\n" },
@@ -573,7 +573,7 @@ describe("skill-set ledger installer", () => {
     expect(await readFile(existingPath, "utf8")).toBe("# Identical content\n");
   });
 
-  it("S8 supports non-mutating --dry-run JSON preview and skips hooks for failed skill clients", async () => {
+  it("supports non-mutating --dry-run JSON preview and skips hooks for failed skill clients", async () => {
     const home = await withTempHome();
     const bundle = makeBundle("1.0.0", {
       zack: { "SKILL.md": "# Zack\n" },
@@ -621,7 +621,7 @@ describe("skill-set ledger installer", () => {
     );
   });
 
-  it("S11 supports zack skills doctor, --only, and --list", async () => {
+  it("supports zack skills doctor, --only, and --list", async () => {
     const home = await withTempHome();
     const bundle = makeBundle("1.0.0", {
       zack: { "SKILL.md": "# Zack\n" },
@@ -696,7 +696,7 @@ describe("skill-set ledger installer", () => {
     ).toBe("# Plan\n");
   });
 
-  it("S2 follows a symlinked skills root once but still refuses symlinks beneath it", async () => {
+  it("follows a symlinked skills root once but still refuses symlinks beneath it", async () => {
     const home = await withTempHome();
     const dotfiles = await mkdtemp(join(tmpdir(), "zack-dotfiles-"));
     tempDirs.push(dotfiles);
@@ -732,7 +732,7 @@ describe("skill-set ledger installer", () => {
     ).rejects.toThrow();
   });
 
-  it("S2 refuses to remove through a skill directory swapped for a symlink after install", async () => {
+  it("refuses to remove through a skill directory swapped for a symlink after install", async () => {
     const home = await withTempHome();
     const outside = await mkdtemp(join(tmpdir(), "zack-outside-"));
     tempDirs.push(outside);

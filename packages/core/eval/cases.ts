@@ -1,9 +1,7 @@
 /**
  * Inputs and expected results for the jobs other than transcript extraction.
- * Fictional data for a German-language workspace. The instructions for the memory and meeting
- * jobs paraphrase the ones on the `memory` and `meetings` branches so the
- * tier choice can be made before those branches land; re-run the eval with
- * their real prompts after they switch to the AI module.
+ * Fictional data for a German-language workspace. The memory and meeting
+ * cases use paraphrased prompts to compare model tiers.
  */
 import { z } from "zod";
 

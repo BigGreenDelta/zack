@@ -25,14 +25,14 @@ export const minutesText = (minutes: number, language: Language) => {
 };
 
 type Item = Card["items"][number];
-/** Where a key lives, in words: „praxis“, or someone's own keys. */
+/** Where a key lives, in words: „orchard“, or someone's own keys. */
 const collection = (item: Item, t: Translate) =>
   item.personal
     ? t("webInbox.keyCollectionPersonal", { person: item.owner.name })
     : t("webInbox.keyCollectionQuoted", { name: item.bundle });
 /** The reference the server offers on the card: collection/NAME. */
 const ref = (item: Item, key: string) => `${item.bundle}/${key}`;
-/** Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „praxis“". */
+/** Keys with their collection: "DATABASE_URL und STRIPE_KEY aus „orchard“". */
 function fromCollections(
   items: { item: Item; keys: string[] }[],
   language: Language,
@@ -50,9 +50,9 @@ function fromCollections(
 }
 
 /**
- * Full: "Dein Agent @funke möchte DATABASE_URL und SPEECH_KEY aus „praxis“ 10 Minuten lang nutzen."
+ * Full: "Dein Agent @funke möchte DATABASE_URL und SPEECH_KEY aus „orchard“ 10 Minuten lang nutzen."
  * Short (card title, the chip already says whose agent and the line below says how long):
- * "@funke möchte 3 Schlüssel aus „praxis“ nutzen."
+ * "@funke möchte 3 Schlüssel aus „orchard“ nutzen."
  */
 export function keySentence(
   card: Card,
@@ -210,7 +210,7 @@ const machineLabel = (
       : t("keyExtensions.reportedMachine", { machine })
     : t("keyExtensions.anyMachine");
 
-/** The heading over a collection's keys: "Sammlung praxis", or someone's own keys. */
+/** The heading over a collection's keys: "Sammlung orchard", or someone's own keys. */
 const collectionHeading = (item: Item, t: Translate) =>
   item.personal
     ? t("webInbox.personalKeys", { person: item.owner.name })
@@ -243,7 +243,7 @@ export function keyFacts(card: Card, t: Translate, language: Language) {
 }
 
 /**
- * The checkboxes, one group per collection: "praxis" over DATABASE_URL and
+ * The checkboxes, one group per collection: "orchard" over DATABASE_URL and
  * STRIPE_KEY. The value is what the server offered (collection/NAME, or a
  * bare name on cards from before collections); the box shows the name.
  */

@@ -40,7 +40,7 @@ const refName = z
   .string()
   .regex(
     /^(?:[a-z0-9][a-z0-9-]{0,79}\/)?[A-Z][A-Z0-9_]{0,79}$/,
-    "Use NAME or collection/NAME, like praxis/DATABASE_URL.",
+    "Use NAME or collection/NAME, like orchard/DATABASE_URL.",
   );
 const ref = z.strictObject({ name: refName, bundle: slug.optional() });
 /** The key a reference names: the collection from `collection/NAME` or `bundle`. */

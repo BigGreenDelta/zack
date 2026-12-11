@@ -741,7 +741,7 @@ const ingest = defineOp({
       createdBy: ctx.actor.id,
     });
     // An agent that stores notes itself files them now; a task to do so would
-    // only be claimed and closed again (Codex, S13).
+    // only be claimed and closed again.
     if (agentMode && ctx.actor.kind === "agent")
       return {
         id: source.id,

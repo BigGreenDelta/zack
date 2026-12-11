@@ -1,6 +1,6 @@
 import type { Priority, Side } from "./model";
 
-/** Inline composer tokens: `@jonas`, `#praxisfunk`, `!hoch`, `/sales`. */
+/** Inline composer tokens: `@jonas`, `#planning`, `!hoch`, `/sales`. */
 export type TokenField = "assignee" | "project" | "priority" | "side";
 
 export const tokenField: Record<string, TokenField> = {

@@ -1276,7 +1276,7 @@ describe("google sync", () => {
   });
 });
 
-describe("google visibility and disconnects (review 2: S1, S13)", () => {
+describe("google visibility and disconnects", () => {
   it("keeps a private meeting private when a later lookup fails, and treats an unread one as private", async () => {
     now = new Date("2027-08-03T10:00:00Z");
     await callOp(as(robin), "meeting.settings", { privateRule: "process" });
@@ -1343,7 +1343,7 @@ describe("google visibility and disconnects (review 2: S1, S13)", () => {
     } finally {
       google.failing = [];
     }
-    // The calendar answers but has no event for it: still unknown (P13).
+    // The calendar answers but has no event for it: still unknown.
     google.addMeeting({
       organizer: "jonas@example.test",
       code: "ohn-eter-min",

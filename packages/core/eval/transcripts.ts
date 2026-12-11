@@ -42,7 +42,7 @@ const five = `[00:00] Robin: So, guten Morgen, äh, ganz kurz heute, ich hab um 
 [01:31] Robin: Ja, irgendwann mal, nicht jetzt.
 [01:34] Robin: Ich wollte eigentlich noch die Domain zu dem anderen Anbieter umziehen, aber, nee, lassen wir, das bringt gerade nichts.
 [01:41] Mara: Lea ist heute nicht da, oder?
-[01:43] Robin: Nee, Lea ist beim Arzt. Ach so, und die Oktober-Rechnungen müssen noch an den Steuerberater, das macht Lea, wenn er wieder da ist, hat er mir gestern gesagt.
+[01:43] Robin: Nee, Lea ist beim Arzt. Ach so, und die Oktober-Rechnungen müssen noch an den Steuerberater, das macht Lea, wenn sie wieder da ist, hat sie mir gestern gesagt.
 [01:52] Mara: Okay.
 [01:54] Robin: Gut, dann war's das, danke euch.
 [01:57] Jonas: Tschüss.`;

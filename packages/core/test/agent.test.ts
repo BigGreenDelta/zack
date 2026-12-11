@@ -1929,7 +1929,7 @@ describe("buttons decide on the task as shown", () => {
   });
 });
 
-describe("round 4", () => {
+describe("Task links, dictated text and stopped turns", () => {
   it("names a task only as Z-12 or by this instance's own task link", async () => {
     const foreign = await callOp(asLea(), "task.create", {
       title: "Fremdlink",
@@ -2032,7 +2032,7 @@ describe("round 4", () => {
   });
 });
 
-describe("round 5", () => {
+describe("Link and mention boundaries", () => {
   it("reads no task number out of a foreign link, and keeps its own link in brackets", async () => {
     const foreign = await callOp(asLea(), "task.create", {
       title: "Im Fremdlink",

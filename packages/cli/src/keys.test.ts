@@ -224,15 +224,15 @@ it("writes --file completely with mode 600 or not at all", async () => {
           asked.push(name);
           return (
             name === "key.list"
-              ? [{ collection: "praxis" }]
+              ? [{ collection: "orchard" }]
               : { values: { A: "1", B: "2" } }
           ) as never;
         },
-        ["praxis"],
+        ["orchard"],
         [],
-        join(dir, "praxis.txt"),
+        join(dir, "orchard.txt"),
       ),
-    ).rejects.toThrow("Name one as praxis/NAME");
+    ).rejects.toThrow("Name one as orchard/NAME");
     expect(asked).toEqual(["key.list"]);
     // The personal collection by its stored name is a collection too.
     asked.length = 0;

@@ -876,7 +876,7 @@ function describeKey(
       /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rest))
       ? rest
       : null;
-  // The server names keys with their collection (praxis/DATABASE_URL),
+  // The server names keys with their collection (orchard/DATABASE_URL),
   // since two projects may each have a DATABASE_URL.
   const from = (collection: string) =>
     collection !== "personal"
