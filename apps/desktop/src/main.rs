@@ -2502,24 +2502,16 @@ fn main() {
     // Links on Windows and Linux arrive as launch arguments; a running Zack takes them over.
     rune::url_schemes(["zack"]);
     let tooling = tooling();
-    // Builds before the identifier change claimed another name. The update helper starts this
+    // Builds of an earlier identifier claimed another name. The update helper starts this
     // build only after the old process has exited, so there is no old claim to wait for.
-    if !tooling && !rune::single_instance(APP_ID) {
-        return;
+    if !tooling {
+        if !rune::single_instance(APP_ID) {
+            return;
+        }
+        // The session is read later, in `State::setup`: only this process carries it over.
+        carry_over::CLAIMED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let _ = rune_notify::register(&rune_notify::Identity::new(APP_ID, "Zack"));
-    #[cfg(target_os = "linux")]
-    if !tooling {
-        let home = |variable: &str, fallback: &str| {
-            std::env::var_os(variable)
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(fallback))) // i18n-ignore: platform path
-        };
-        if let (Some(data), Some(config)) = (home("XDG_DATA_HOME", ".local/share"), home("XDG_CONFIG_HOME", ".config")) {
-            carry_over::launcher(&data, &config);
-        }
-    }
     if !cfg!(target_os = "macos") {
         // The macOS bundle carries its .icns; elsewhere the window and taskbar take this.
         let _ = rune::set_app_icon(theme::ICON_PNG);
