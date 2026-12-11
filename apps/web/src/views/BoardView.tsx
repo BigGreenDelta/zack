@@ -580,7 +580,7 @@ const BoardCard = memo(function BoardCard({
         {project && (
           <span className="inline-flex max-w-full items-center gap-[6px]">
             <Bead hue={projects.hue(project.slug)} />
-            <span className="break-words">{project.name}</span>
+            <span className="min-w-0 break-words">{project.name}</span>
           </span>
         )}
         {dateText && (

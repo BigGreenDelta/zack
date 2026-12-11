@@ -14,7 +14,7 @@ const order: RingState[] = [
   "blocked",
   "open",
 ];
-const MAX_BLOCKS = 28;
+const MAX_BLOCKS = 16;
 
 /**
  * The day as blocks: one per task of today, and a finished task turns to
@@ -44,9 +44,12 @@ export function DayBar({ open }: { open: TaskCard[] }) {
     ...open.map((task) => ringState(task)),
   ].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   return (
-    <div className="flex items-center gap-3 text-meta text-text-2 max-md:w-full max-md:text-[14.5px]">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 text-meta text-text-2 max-md:w-full max-md:text-[14.5px]">
       <div
-        className="day-blocks fit flex-1 max-md:gap-0.5 max-md:[--block:16px] md:flex-none"
+        className="day-blocks fit max-md:[--gap:2px]"
+        style={
+          { "--blocks": Math.min(states.length, MAX_BLOCKS) } as CSSProperties
+        }
         aria-hidden="true"
       >
         {states.slice(0, MAX_BLOCKS).map((state, index) => (

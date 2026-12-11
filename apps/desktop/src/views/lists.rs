@@ -208,9 +208,14 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
         meta = meta.child(label(messages::desktop_lists_working_on_it(), META, hex(SCHIMMER[0])).truncate());
     }
     if let Some(project) = data.and_then(|d| d.project(task)) {
-        meta = meta.child(row().gap(6.0).center_y().min_w(0.0)
-            .child(bead(project_hue(data, project), 6.0))
-            .child(label(&project.name, META, text_3()).wrap()));
+        let dot = bead(project_hue(data, project), 6.0);
+        let name = label(&project.name, META, text_3());
+        meta = if board {
+            meta.child(row().w_full().gap(6.0).center_y().child(dot)
+                .child(name.w(0.0).grow(1.0).min_w(0.0).wrap_anywhere()))
+        } else {
+            meta.child(dot).child(name)
+        };
     }
     meta = meta.children(super::time::task_row_meta(state, task));
     if task.side.as_deref() == Some("sales") {
@@ -569,7 +574,7 @@ fn board(state: &State, tasks: &[&Task], look: Look) -> El {
                     .gap(8.0)
                     .items_start()
                     .child(ring(task, 14.0, false).mt(2.0))
-                    .child(label(&task.title, META_STRONG, text_1()).wrap().grow(1.0).min_w(0.0)),
+                    .child(label(&task.title, META_STRONG, text_1()).wrap_anywhere().grow(1.0).min_w(0.0)),
             )
             .child(
                 row()
