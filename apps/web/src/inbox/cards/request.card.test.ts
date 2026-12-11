@@ -1,8 +1,16 @@
+import { translator } from "@zack/i18n";
 import { expect, it } from "vitest";
 import type { Card, CardOption } from "../contract";
 import type { InboxItem } from "../model";
 import { keepOf } from "../Noted";
-import { asRecord, linkedRow, rowCardKey } from "./request.card";
+import {
+  asRecord,
+  handoffPresentation,
+  linkedRow,
+  rowCardKey,
+  settledLines,
+  settledStatus,
+} from "./request.card";
 
 type Row = NonNullable<Parameters<typeof linkedRow>[2]>;
 const request = (extra: Partial<Row>) =>
@@ -88,3 +96,93 @@ it("gives a request card that does not wait one action, Gesehen, everywhere", ()
   expect(keepOf(record)).toBe(seen);
   expect(sent).toEqual([]);
 });
+
+it.each(["de", "en"] as const)(
+  "presents the handover from its data in %s, independently of who can act",
+  (lang) => {
+    const t = translator(lang);
+    const row = request({ approval: null, to: "ops-mara", decision: null });
+    const handoff = {
+      ...row,
+      question: {
+        ...row.question,
+        activity: "Check the cue",
+        blocker: "Queued",
+      },
+      handoff: {
+        ...(row.handoff as NonNullable<Row["handoff"]>),
+        form: "text" as const,
+        evidenceNeeded: "Cue sheet",
+      },
+    };
+    const labels = [
+      t("webInbox.handoffReason"),
+      t("webInbox.handoffRecipient"),
+      t("webInbox.handoffRouting"),
+      t("webInbox.handoffEvidence"),
+    ];
+    for (const asksYou of [true, false]) {
+      const routed = { ...handoff, asksYou };
+      expect(handoffPresentation(routed, t)).toMatchObject({
+        badge: t("webInbox.eyebrowHandoff"),
+        fields: labels.map((name, i) => [
+          name,
+          ["Check the cue", "@ops-mara", "Queued", "Cue sheet"][i],
+        ]),
+      });
+      for (const pending of [
+        { ...routed, to: null },
+        { ...routed, decision: "once" as const },
+        { ...routed, state: "fallback" as const },
+      ]) {
+        const shown = handoffPresentation(pending, t);
+        expect(shown?.badge).toBe(t("webInbox.handoffLabel"));
+        const status =
+          pending.decision && pending.to
+            ? t("webInbox.allowedWaiting", { to: pending.to })
+            : "Queued";
+        const expected = [
+          [labels[0], "Check the cue"],
+          ...(pending.to ? [[labels[1], "@ops-mara"]] : []),
+          [labels[2], status],
+          [labels[3], "Cue sheet"],
+        ];
+        expect(shown?.lines.slice(0, expected.length)).toEqual(
+          expected.map(([label, value]) => `${label} · ${value}`),
+        );
+      }
+    }
+    for (const form of ["question", "text", "credential"] as const) {
+      for (const evidence of [null, "Cue 6"]) {
+        const result = {
+          ...handoff,
+          handoff: { ...handoff.handoff, form },
+          answer: "Ready",
+          evidence,
+        };
+        const lines = settledLines(result, t, lang);
+        expect(lines[0]).toBe(
+          t(
+            form === "question" ? "inbox.settledReply" : "inbox.handoverResult",
+            { answer: "Ready" },
+          ),
+        );
+        expect(lines.slice(1)).toEqual(
+          evidence ? [t("webInbox.evidenceLine", { evidence })] : [],
+        );
+      }
+    }
+    const denied = {
+      ...handoff,
+      state: "answered" as const,
+      answeredBy: "mara",
+      answeredAt: "2026-12-01T10:00:00Z",
+      decision: "denied" as const,
+      answer: "Handover denied.",
+    };
+    expect(settledStatus(denied, t, lang)).toContain(
+      lang === "de" ? "Abgelehnt von @mara" : "Denied by @mara",
+    );
+    expect(settledLines(denied, t, lang)).toEqual([]);
+  },
+);

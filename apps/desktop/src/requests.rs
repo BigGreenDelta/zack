@@ -470,13 +470,42 @@ impl Request {
             Form::Action
         } else if self.clarify.as_ref().is_some_and(|c| !c.is_empty()) {
             Form::Clarify
-        } else if self.handoff.is_some() && !self.taken_over() && self.to.is_some() {
+        } else if self.handoff.is_some() {
             Form::Handoff
         } else if self.prompt.is_some() {
             Form::Prompt
         } else {
             Form::Ask
         }
+    }
+
+    pub fn handoff_badge(&self, language: Lang) -> &'static str {
+        if self.state == RequestState::Pending && self.to.is_some() && self.decision.is_none() {
+            messages::web_inbox_eyebrow_handoff_in(language)
+        } else {
+            messages::web_inbox_handoff_label_in(language)
+        }
+    }
+
+    /// The same fields on the face, in the expanded card and on a pending link.
+    pub fn handoff_fields(&self) -> Vec<(&'static str, String)> {
+        let Some(h) = &self.handoff else { return Vec::new() };
+        let routing = match (self.state, &self.decision, &self.to) {
+            (RequestState::Pending, Some(_), Some(to)) => messages::web_inbox_allowed_waiting(to),
+            _ => self.blocker_text().into_owned(),
+        };
+        [
+            (messages::web_inbox_handoff_reason(), self.activity_text().to_owned()),
+            (messages::web_inbox_handoff_recipient(), self.to.as_ref().map(|to| format!("@{to}")).unwrap_or_default()),
+            (messages::web_inbox_handoff_routing(), routing),
+            (messages::web_inbox_handoff_evidence(), h.evidence_needed.clone()),
+        ].into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    }
+
+    pub fn handoff_meta(&self) -> Vec<String> {
+        let Some(h) = &self.handoff else { return Vec::new() };
+        h.capability.as_ref().filter(|tag| !tag.is_empty()).map(messages::web_inbox_capability)
+            .into_iter().chain([messages::web_inbox_result_form(&h.form)]).collect()
     }
 
     /// A handoff no agent took, delivered by the person: `Some(slot)` for a credential (the
@@ -536,31 +565,22 @@ impl Request {
 
 /// The small label top right of the card.
 pub fn eyebrow(request: Option<&Request>) -> &'static str {
-    if let Some(request) = request {
-        if request.question.withdrawal.is_some() || request.state == RequestState::Withdrawn {
-            return messages::desktop_requests_withdrawn();
-        }
-        if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
-            return messages::desktop_requests_returned();
-        }
-        if request.key_review().is_some() {
-            return messages::desktop_requests_key_request();
-        }
-        if request.recovery_run_id.is_some() {
-            return messages::desktop_requests_lost_run();
-        }
-        if request.taken_over() {
-            return messages::desktop_requests_taken_over();
-        }
+    let Some(request) = request else { return messages::desktop_requests_request() };
+    if request.question.withdrawal.is_some() || request.state == RequestState::Withdrawn {
+        return messages::desktop_requests_withdrawn();
     }
-    match request.map(Request::form) {
-        None => messages::desktop_requests_request(),
-        Some(Form::Ask) => messages::desktop_requests_question_for_you(),
-        Some(Form::Approval) => messages::desktop_requests_approval(),
-        Some(Form::Action) => messages::desktop_requests_step_in(),
-        Some(Form::Clarify) => messages::desktop_requests_clarify_task(),
-        Some(Form::Handoff) => messages::desktop_requests_review_handoff(),
-        Some(Form::Prompt) => messages::desktop_requests_session_waiting(),
+    if request.handoff.as_ref().is_some_and(|h| h.returned_at.is_some()) {
+        return messages::desktop_requests_returned();
+    }
+    if request.key_review().is_some() { return messages::desktop_requests_key_request(); }
+    if request.recovery_run_id.is_some() { return messages::desktop_requests_lost_run(); }
+    match request.form() {
+        Form::Ask => messages::desktop_requests_question_for_you(),
+        Form::Approval => messages::desktop_requests_approval(),
+        Form::Action => messages::desktop_requests_step_in(),
+        Form::Clarify => messages::desktop_requests_clarify_task(),
+        Form::Handoff => request.handoff_badge(crate::i18n::lang()),
+        Form::Prompt => messages::desktop_requests_session_waiting(),
     }
 }
 
@@ -585,7 +605,7 @@ pub fn why(request: &Request) -> String {
         Form::Approval => messages::desktop_requests_irreversible(who),
         Form::Action => messages::desktop_requests_needs_hand(who),
         Form::Clarify => messages::desktop_requests_needs_decision(who),
-        Form::Handoff => messages::desktop_requests_hands_over(who),
+        Form::Handoff => messages::web_inbox_handoff_requested(who),
         Form::Prompt => messages::desktop_requests_session_running(who),
     }
 }
@@ -1189,7 +1209,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
                 .collect();
             (out, vec![])
         }
-        Form::Handoff => {
+        Form::Handoff if request.to.is_some() && !request.taken_over() => {
             let mine = request.reviewer_id.as_deref().unwrap_or(&request.owner_id) == me;
             if expired || request.decision.is_some() || !mine {
                 return (vec![seen()], vec![]);
@@ -1212,7 +1232,7 @@ pub fn choices(request: &Request, me: &str, picked: &[String], off: &[String], m
             }
             (options, vec![])
         }
-        Form::Ask | Form::Prompt => {
+        Form::Ask | Form::Prompt | Form::Handoff => {
             if request.terminal_only() {
                 let pending = request.prompt.as_ref().is_some_and(|p| !p.interactive)
                     && request.state == RequestState::Pending;
@@ -1437,6 +1457,9 @@ pub fn settled_status(request: &Request) -> Option<String> {
             m::inbox_settled_done(&agent, &at)
         });
     }
+    if request.decision.as_deref() == Some("denied") && request.answered_at.is_none() {
+        return Some(m::web_inbox_declined().into());
+    }
     // Who answered (or denied), when and through which door, as the web's settled card.
     if request.answered_at.is_some() || request.state == RequestState::Answered {
         return settled_line(request).or_else(|| Some(m::inbox_settled_answered(&at)));
@@ -1462,11 +1485,13 @@ pub fn settled_lines(request: &Request) -> Vec<String> {
         Some(clarify) => lines.extend(clarify.iter().zip(picked).map(|(c, p)| format!("{} · {p}", c.question))),
         None if request.question.multiple && !picked.is_empty() => lines.push(picked.join(" · ")),
         None => {
-            if let Some(evidence) = request.evidence.as_deref().filter(|_| request.handoff.is_some()) {
-                lines.extend(request.answer.as_deref().map(m::inbox_handover_result));
-                lines.push(m::web_inbox_evidence_line(evidence));
-            } else {
-                lines.extend(request.answer.as_deref().filter(|a| !a.is_empty()).map(m::inbox_settled_reply));
+            if request.decision.as_deref() != Some("denied") {
+                if let Some(answer) = request.answer_text().filter(|a| !a.is_empty()) {
+                    lines.push(if request.handoff.as_ref().is_some_and(|h| h.form != "question") {
+                        m::inbox_handover_result(answer)
+                    } else { m::inbox_settled_reply(answer) });
+                }
+                lines.extend(request.evidence.as_deref().filter(|e| !e.is_empty()).map(m::web_inbox_evidence_line));
             }
         }
     }
@@ -1480,7 +1505,7 @@ pub fn notification(item: &InboxItem, language: crate::i18n::Lang) -> (String, S
             Form::Approval => messages::desktop_requests_needs_approval_in(language),
             Form::Action => messages::desktop_requests_step_in_in(language),
             Form::Clarify => messages::desktop_requests_clarify_task_in(language),
-            Form::Handoff => messages::desktop_requests_review_handoff_in(language),
+            Form::Handoff => request.handoff_badge(language),
             Form::Prompt => messages::desktop_requests_session_waiting_for_you_in(language),
             Form::Ask => messages::desktop_requests_question_for_you_in(language),
         };
@@ -1677,6 +1702,69 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+
+    #[test]
+    fn handover_fields_and_results_follow_the_request_for_every_viewer() {
+        use crate::i18n::messages as m;
+        let mut r = request(json!({
+            "from":"codex-jonas","to":"ops-mara","question":{"activity":"Check the cue","blocker":"Queued"},
+            "handoff":{"form":"text","evidenceNeeded":"Cue sheet"}
+        }));
+        for asks_you in [true, false] {
+            r.asks_you = asks_you;
+            for (to, decision, state, review) in [
+                (Some("ops-mara"), None, RequestState::Pending, true),
+                (Some("ops-mara"), Some("once"), RequestState::Pending, false),
+                (None, None, RequestState::Pending, false),
+                (None, None, RequestState::Fallback, false),
+            ] {
+                r.to = to.map(str::to_string);
+                r.decision = decision.map(str::to_string);
+                r.state = state;
+                assert_eq!(r.form(), Form::Handoff);
+                assert_eq!(
+                    eyebrow(Some(&r)),
+                    if review { m::web_inbox_eyebrow_handoff() } else { m::web_inbox_handoff_label() }
+                );
+                let mut fields = vec![(m::web_inbox_handoff_reason(), "Check the cue".into())];
+                if let Some(to) = to {
+                    fields.push((m::web_inbox_handoff_recipient(), format!("@{to}")));
+                }
+                let routing = match (decision, to) {
+                    (Some(_), Some(to)) => m::web_inbox_allowed_waiting(to),
+                    _ => "Queued".into(),
+                };
+                fields.extend([
+                    (m::web_inbox_handoff_routing(), routing),
+                    (m::web_inbox_handoff_evidence(), "Cue sheet".into()),
+                ]);
+                assert_eq!(r.handoff_fields(), fields);
+                assert!(!why(&r).contains("Check the cue"));
+            }
+        }
+        r.state = RequestState::Answered;
+        r.answer = Some("Ready".into());
+        for form in ["text", "question", "credential"] {
+            r.handoff.as_mut().unwrap().form = form.into();
+            for evidence in [None, Some("Cue 6")] {
+                r.evidence = evidence.map(str::to_string);
+                let mut expected = vec![if form == "question" {
+                    m::inbox_settled_reply("Ready")
+                } else {
+                    m::inbox_handover_result("Ready")
+                }];
+                expected.extend(evidence.map(m::web_inbox_evidence_line));
+                assert_eq!(settled_lines(&r), expected);
+            }
+        }
+        r.decision = Some("denied".into());
+        r.answer = Some("Handover denied.".into());
+        r.answered_by = Some("mara".into());
+        r.answered_at = Some("2026-12-01T10:00:00Z".into());
+        assert!(settled_lines(&r).is_empty());
+        assert!(settled_line_in(&r, Lang::De).unwrap().starts_with("Abgelehnt von @mara"));
+        assert!(settled_line_in(&r, Lang::En).unwrap().starts_with("Denied by @mara"));
+    }
 
     #[test]
     fn a_denied_hand_over_says_it_was_denied_not_answered() {

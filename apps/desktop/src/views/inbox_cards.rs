@@ -330,8 +330,10 @@ fn choice_row(state: &State, item: &InboxItem, index: usize, choice: &requests::
 /// A free-text answer: a quiet row that opens into a field (R), Enter sends.
 fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -> El {
     let open = state.inbox_ui.field.as_ref().is_some_and(|(id, f)| *id == item.id && *f == field);
+    let delivery = field == Field::Reply && item.request.as_ref().and_then(|r| r.handoff.as_ref()).is_some_and(|h| h.form != "question");
     if !open || !interactive {
         let caption = match field {
+            Field::Reply if delivery => m::web_inbox_handover_result(),
             Field::Reply => m::web_inbox_something_else(),
             Field::Change => m::desktop_inbox_change_more(),
             Field::Credential => m::desktop_inbox_credential_more(),
@@ -378,7 +380,8 @@ fn field_row(state: &State, item: &InboxItem, field: Field, interactive: bool) -
         Field::Cannot => &state.inbox_ui.decline,
     };
     let id = item.id.clone();
-    let mut input = input(value, field.key(), field.caption(), field.hint())
+    let (caption,hint) = if delivery { (m::web_inbox_deliver(), m::web_inbox_handover_result()) } else { (field.caption(), field.hint()) };
+    let mut input = input(value, field.key(), caption, hint)
         .max_len(if field == Field::Credential { crate::text_limits::CREDENTIAL } else { crate::text_limits::REQUEST_REPLY })
         .on_submit(move |state: &mut State, tx| {
             if state.on_card(&id) {
@@ -475,10 +478,8 @@ pub fn request_content(state: &State, item: &InboxItem, interactive: bool) -> El
                 }
             }
             Form::Ask | Form::Prompt | Form::Handoff => {
-                // What blocks and why it was asked are in the opened card; the face keeps
-                // the answers in view.
-                if let Some(handoff) = &request.handoff && state.inbox_ui.open.as_ref() != Some(&item.id) {
-                    content = content.child(label(m::web_inbox_done_when(&handoff.evidence_needed), BODY, text_2()).wrap());
+                if !open && request.handoff.is_some() {
+                    content = content.child(handoff_summary(request));
                 }
                 // Where a credential goes, said before it is typed.
                 if let Some(slot) = request.credential_delivery() {
@@ -931,38 +932,43 @@ fn text(value: impl AsRef<str>) -> El {
     label(value, BODY, text_1()).w_full().wrap()
 }
 
+fn handoff_summary(request: &requests::Request) -> El {
+    let lines = request.handoff_fields().into_iter().map(|(name, value)| format!("{name} · {value}"))
+        .chain(request.handoff_meta()).collect::<Vec<_>>().join("\n");
+    text(lines)
+}
+
 /// The card opened in place: the whole text, who asked and why, the task with its state and
 /// the latest comments. The pile stays where it was; Enter or Esc closes it.
 pub fn opened(state: &State, item: &InboxItem) -> El {
     let data = state.model.data.as_ref();
     let mut sections = col().key("card-opened").w_full().gap(14.0);
-    if let Some(why) = why_line(item, data) {
+    if !item.request.as_ref().is_some_and(|r| r.handoff.is_some()) && let Some(why) = why_line(item, data) {
         sections = sections.child(section(m::web_inbox_why_you_see(), text(why)));
     }
     if let Some(request) = &item.request {
         let q = &request.question;
         let blocker = request.blocker_text();
-        let fields = if let Some(handoff) = &request.handoff {
-            [
-                (m::web_inbox_handoff_reason(), request.activity_text()),
-                (m::web_inbox_handoff_routing(), blocker.as_ref()),
-                (m::web_inbox_handoff_evidence(), handoff.evidence_needed.as_str()),
-            ]
+        if request.handoff.is_some() {
+            for (name, value) in request.handoff_fields() {
+                sections = sections.child(section(name, text(value)));
+            }
         } else {
-            [
+            for (name, value) in [
                 (m::web_inbox_detail_reason(), q.reason.as_str()),
                 (m::web_inbox_detail_blocker(), blocker.as_ref()),
                 (m::web_inbox_detail_activity(), request.activity_text()),
-            ]
-        };
-        for (name, value) in fields.into_iter().chain([(m::web_inbox_detail_fallback(), request.fallback_text())]) {
-            if !value.trim().is_empty() {
-                sections = sections.child(section(name, text(value)));
+            ] {
+                if !value.trim().is_empty() { sections = sections.child(section(name, text(value))); }
             }
+        }
+        if !request.fallback_text().is_empty() {
+            sections = sections.child(section(m::web_inbox_detail_fallback(), text(request.fallback_text())));
         }
         if let Some(at) = requests::deadline_label(&request.deadline) {
             sections = sections.child(section(m::web_inbox_detail_deadline(), text(at)));
         }
+        for line in request.handoff_meta() { sections = sections.child(text(line)); }
     }
     let task = state
         .inbox_ui
@@ -1059,7 +1065,7 @@ pub fn switch(state: &State) -> El {
 /// words, how it ended, its task, and the way back to the pile, above the pile as on the web.
 pub fn linked(state: &State) -> Option<El> {
     let (_, loaded) = state.inbox_ui.linked.as_ref()?;
-    let eyebrow = if matches!(loaded, Some(Ok(r)) if r.handoff.is_some()) { m::web_inbox_handoff_label() } else { m::inbox_link_eyebrow() };
+    let eyebrow = match loaded { Some(Ok(r)) if r.handoff.is_some() => r.handoff_badge(crate::i18n::lang()), _ => m::inbox_link_eyebrow() };
     let mut card = tile(col().key("inbox-linked").w_full().gap(8.0).px(16.0).py(14.0).radius(18.0))
         .role("group")
         .label(eyebrow)
@@ -1071,6 +1077,9 @@ pub fn linked(state: &State) -> Option<El> {
             card = card.child(label(request.question_text(crate::i18n::lang()), TITLE, text_1()).wrap());
             if let Some(status) = requests::settled_status(request) {
                 card = card.child(label(status, BODY, strom()).wrap());
+            }
+            if request.handoff.is_some() && matches!(request.state, requests::RequestState::Pending | requests::RequestState::Fallback) {
+                card = card.child(handoff_summary(request));
             }
             for line in requests::settled_lines(request) {
                 card = card.child(label(line, BODY, text_1()).wrap());
