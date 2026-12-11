@@ -743,7 +743,7 @@ const timelineAdd = defineOp({
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
     // An agent's decision belongs on its page, once; the timeline would hold
-    // a second copy of it (Codex, S12). A meeting's entry still names its
+    // a second copy of it. A meeting's entry still names its
     // decisions in the body. Without the wiki there is no page, and the
     // timeline is where a decision goes.
     if (

@@ -99,7 +99,7 @@ const project = (name: string, tier: Project["tier"]): Project => ({
   open: { total: 0, sales: 0, produkt: 0 },
   createdAt: "2026-01-01T00:00:00.000Z",
 });
-const praxis = project("Demo", "produkt");
+const demoProject = project("Demo", "produkt");
 function exampleRows(t: Translate) {
   const longProject = project(
     t("styleguide.sampleProjectClientPortalAndMigration"),
@@ -509,7 +509,7 @@ function Styleguide() {
               <TaskRow
                 task={task}
                 assignee={robin}
-                project={praxis}
+                project={demoProject}
                 creator={robin}
                 meHandle="robin"
                 onOpen={() => {}}

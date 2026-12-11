@@ -99,7 +99,7 @@ describe("text fields of one panel", () => {
     expect(sent).toEqual([]);
   });
 
-  it("S15: a failed write, then the same text confirmed from elsewhere, then typed back: written", async () => {
+  it("a failed write, then the same text confirmed from elsewhere, then typed back: written", async () => {
     const { fields, sent, answers } = panel();
     fields.type("title", "B");
     const staying = fields.leave(); // offline: fails at once
@@ -117,7 +117,7 @@ describe("text fields of one panel", () => {
     expect(await leaving).toBe(false);
   });
 
-  it("S20: a newer value received while a write is out survives its late answer", async () => {
+  it("a newer value received while a write is out survives its late answer", async () => {
     const { fields, sent, answers, draft } = panel();
     fields.type("title", "B");
     void fields.flush("title");
@@ -135,7 +135,7 @@ describe("text fields of one panel", () => {
     expect(await leaving).toBe(false);
   });
 
-  it("S19: a refetch while a write is out does not replace text typed meanwhile", async () => {
+  it("a refetch while a write is out does not replace text typed meanwhile", async () => {
     const { fields, sent, answers, draft } = panel();
     fields.type("title", "B");
     void fields.flush("title");

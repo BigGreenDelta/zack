@@ -214,19 +214,19 @@ suite("key history", () => {
       });
     expect(
       describeHistory(
-        fetched(["praxis/DATABASE_URL", "praxis/STRIPE_KEY"], "praxis"),
+        fetched(["orchard/DATABASE_URL", "orchard/STRIPE_KEY"], "orchard"),
         lookup("jonas"),
         "de",
       ).text,
-    ).toBe("hat DATABASE_URL und STRIPE_KEY aus „praxis“ abgerufen");
+    ).toBe("hat DATABASE_URL und STRIPE_KEY aus „orchard“ abgerufen");
     expect(
       describeHistory(
-        fetched(["praxis/DATABASE_URL", "kanzlei/DATABASE_URL"], "praxis"),
+        fetched(["orchard/DATABASE_URL", "workshop/DATABASE_URL"], "orchard"),
         lookup("jonas"),
         "de",
       ).text,
     ).toBe(
-      "hat DATABASE_URL aus „praxis“ und DATABASE_URL aus „kanzlei“ abgerufen",
+      "hat DATABASE_URL aus „orchard“ und DATABASE_URL aus „workshop“ abgerufen",
     );
     expect(
       describeHistory(

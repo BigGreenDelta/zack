@@ -61,7 +61,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       goal: "Verify language",
       done: "Started",
       next: "Hand back",
-      where: "PR #110",
+      where: "Language verification notes",
       open: "Missing detail",
     });
     await callOp(ctx(member), "task.decline", {
@@ -139,7 +139,7 @@ describe("shared workspace writes follow workspaceLanguage, not the actor's lang
       goal: "Verify language",
       done: "Started",
       next: "Hand back",
-      where: "PR #110",
+      where: "Language verification notes",
       open: "Missing detail",
     });
     await callOp(ctx(member), "task.decline", {

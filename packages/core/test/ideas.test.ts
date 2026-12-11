@@ -63,7 +63,7 @@ afterAll(async () => {
 
 describe("Ideenbörse core operations", () => {
   it("ships all 9 built-in playbooks and supports copy, create, update, archive", async () => {
-    // S8: On a fresh DB, read-only callers see all 9 built-ins immediately without any write
+    // On a fresh DB, read-only callers see all 9 built-ins immediately without any write
     const playbooks = await callOp(
       ctx(owner, start, { readonly: true }),
       "playbook.list",
@@ -497,7 +497,7 @@ describe("Ideenbörse core operations", () => {
       historyAfter.filter((e) => e.entity === "idea_round_vote").length,
     ).toBeGreaterThanOrEqual(2);
 
-    // S2: voting and retracting are rejected once endsAt has passed; manual reveal still works
+    // voting and retracting are rejected once endsAt has passed; manual reveal still works
     const timed = await callOp(ctx(owner), "idea.round.start", {
       minutes: 1,
       votesEach: 2,
@@ -580,7 +580,7 @@ describe("Ideenbörse core operations", () => {
       timeline.filter((t) => t.title.includes(`I-${idea.num}`)).length,
     ).toBe(1);
 
-    // S9: Retrying promotion (even with `name` like the web dialog sends) reuses the project and writes no duplicate timeline entry
+    // Retrying promotion (even with `name` like the web dialog sends) reuses the project and writes no duplicate timeline entry
     const projectsBefore = (await callOp(ctx(), "project.list", {})).length;
     const retryRes = await callOp(ctx(), "idea.promote", {
       id: idea.num,
@@ -604,7 +604,7 @@ describe("Ideenbörse core operations", () => {
         .length,
     ).toBe(1);
 
-    // S9 (round 2): Promoting an already-promoted idea to a different project/slug/name is refused, naming the linked project
+    // Promoting an already-promoted idea to a different project/slug/name is refused, naming the linked project
     await expect(
       callOp(ctx(), "idea.promote", {
         id: idea.num,
@@ -628,7 +628,7 @@ describe("Ideenbörse core operations", () => {
       message: expect.stringContaining("fristenwaechter"),
     });
 
-    // S9: Long colliding slug gets trimmed and validated before suffixing;
+    // Long colliding slug gets trimmed and validated before suffixing;
     // retrying the exact requested slug reuses it, while a different slug sharing the truncated prefix is refused.
     const sharedPrefix = "a".repeat(75);
     const longSlugA = `${sharedPrefix}1111`;
@@ -672,7 +672,7 @@ describe("Ideenbörse core operations", () => {
       message: expect.stringContaining(promotedLong.project.slug),
     });
 
-    // S9 (a): Idea linked to an existing project and decided `bauen` via idea.decide
+    // Idea linked to an existing project and decided `bauen` via idea.decide
     // succeeds on its FIRST promotion to a new project and reuses it on retry.
     const parentProj = await callOp(ctx(), "project.create", {
       slug: "stamm-produkt",
@@ -707,7 +707,7 @@ describe("Ideenbörse core operations", () => {
     if (retryPromote.to !== "project") throw new Error("expected project");
     expect(retryPromote.project.id).toBe(firstPromote.project.id);
 
-    // S4 (round 2): Promoting a parked idea does not carry over parking metadata
+    // Promoting a parked idea does not carry over parking metadata
     const parkedIdea = await callOp(ctx(), "idea.create", {
       title: "Geparkte Idee vor Beförderung",
     });
@@ -733,7 +733,7 @@ describe("Ideenbörse core operations", () => {
   });
 
   it("enforces agent guards, suggestion flow, search, prime and revert", async () => {
-    // S3: Agent capture creates a draft + Inbox card for a human (hidden from Wand & search)
+    // Agent capture creates a draft + Inbox card for a human (hidden from Wand & search)
     const agentIdea = await callOp(ctx(agent), "idea.create", {
       title: "Agent-Idee für Log-Analyse",
     });
@@ -952,7 +952,7 @@ describe("Ideenbörse core operations", () => {
     ).toBe(false);
   });
 
-  it("refuses parent-creation undo with dependents and restores evidence links when undoing assumption removal (S6)", async () => {
+  it("refuses parent-creation undo with dependents and restores evidence links when undoing assumption removal", async () => {
     const createRes = await invokeOpWithEvents(ctx(owner), "idea.create", {
       title: "Audit-geschützte Idee",
     });
@@ -1017,7 +1017,7 @@ describe("Ideenbörse core operations", () => {
       callOp(ctx(owner), "idea.get", { id: idea.num }),
     ).rejects.toMatchObject({ code: "not_found" });
 
-    // S6 (round 2): Undoing an assumption's creation is refused while an experiment references it in assumptionIds
+    // Undoing an assumption's creation is refused while an experiment references it in assumptionIds
     const idea2 = await callOp(ctx(owner), "idea.create", {
       title: "Annahme-Experiment-Guard",
     });
@@ -1053,7 +1053,7 @@ describe("Ideenbörse core operations", () => {
     ).toEqual([]);
   });
 
-  it("prevents undo from reopening revealed rounds or exceeding ballot budget (S7)", async () => {
+  it("prevents undo from reopening revealed rounds or exceeding ballot budget", async () => {
     const a = await callOp(ctx(owner), "idea.create", {
       title: "Runden-Idee A",
     });
@@ -1096,7 +1096,7 @@ describe("Ideenbörse core operations", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    // S1 (round 2): Undoing an open round's creation is refused even when all ballots were retracted,
+    // Undoing an open round's creation is refused even when all ballots were retracted,
     // and unrevealed ballot events stay hidden from history.list and prime.
     const t2 = new Date(start.getTime() + 10_000);
     const beforeR2 = new Date(t2.getTime() - 1_000).toISOString();
@@ -1145,7 +1145,7 @@ describe("Ideenbörse core operations", () => {
     await callOp(ctx(owner, t2), "idea.round.close", { id: round2.id });
   });
 
-  it("validates assumption ownership across experiment writes and requires state laeuft to conclude (S10)", async () => {
+  it("validates assumption ownership across experiment writes and requires state laeuft to conclude", async () => {
     const ideaA = await callOp(ctx(), "idea.create", { title: "Exp-Idee A" });
     const ideaB = await callOp(ctx(), "idea.create", { title: "Exp-Idee B" });
     const foreignAssumption = await callOp(ctx(), "assumption.add", {
@@ -1185,7 +1185,7 @@ describe("Ideenbörse core operations", () => {
       }),
     ).rejects.toMatchObject({ code: "validation" });
 
-    // S11: A task pre-linked to a draft experiment does not suppress playbook step generation at start
+    // A task pre-linked to a draft experiment does not suppress playbook step generation at start
     await callOp(ctx(), "task.create", {
       title: "Vorab-Notiz für Experiment",
       idea: ideaA.num,
@@ -1200,7 +1200,7 @@ describe("Ideenbörse core operations", () => {
     expect(secondStart.tasks.length).toBe(0);
   });
 
-  it("keeps cleared due and revisit cards acknowledged until rescheduled (S12)", async () => {
+  it("keeps cleared due and revisit cards acknowledged until rescheduled", async () => {
     // 1. experiment_due: clearing acknowledges current dueOn; rescheduling notifies again
     const expIdea = await callOp(ctx(owner), "idea.create", {
       title: "Sweep-Experiment-Idee",
@@ -1302,7 +1302,7 @@ describe("Ideenbörse core operations", () => {
     ).toBe(true);
   });
 
-  it("derives task.ideaId from linked experiment and rejects conflicting idea links (S13)", async () => {
+  it("derives task.ideaId from linked experiment and rejects conflicting idea links", async () => {
     const ideaA = await callOp(ctx(), "idea.create", { title: "Task-Link A" });
     const ideaB = await callOp(ctx(), "idea.create", { title: "Task-Link B" });
     const { experiment: expB } = await callOp(ctx(), "experiment.create", {
@@ -1347,7 +1347,7 @@ describe("Ideenbörse core operations", () => {
     ).rejects.toMatchObject({ code: "validation" });
   });
 
-  it("orders idea.list before applying limit when sorting by votes or wert (S14)", async () => {
+  it("orders idea.list before applying limit when sorting by votes or wert", async () => {
     const tag = "s14-rank-test";
     const popular = await callOp(ctx(owner), "idea.create", {
       title: "Ältere Top-Idee",

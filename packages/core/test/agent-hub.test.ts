@@ -1813,7 +1813,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     task: origin.num,
   });
 
-  // S15: a returned hand-over. Receiver and reviewing owner still read it
+  // a returned hand-over. Receiver and reviewing owner still read it
   // (read only), the release ended, an unrelated agent reads nothing.
   const back = await call(ctx(laptop), "request.handoff", order("Zurück?"));
   await call(ctx(sasha), "request.decide", { id: back.id, decision: "once" });
@@ -1847,7 +1847,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
       ["REASON-77aa", "Zurück?"],
     );
 
-  // S31: the task a ready worker makes from a released need, and receipts.
+  // the task a ready worker makes from a released need, and receipts.
   const pulse = {
     workerId: randomUUID(),
     machine: "sasha-werk",
@@ -1899,7 +1899,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
       "receipt names the request id",
     )
     .toContain(work.id);
-  // S41: the same through a run that works the hand-over (run.finish).
+  // the same through a run that works the hand-over (run.finish).
   const runWork = await call(
     ctx(laptop),
     "request.handoff",
@@ -2670,7 +2670,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
         hasOutput: allowed,
       });
 
-  // S32: a key signal reaches only the installation that asked.
+  // a key signal reaches only the installation that asked.
   const zwei = await agent("claude-zwei", robin);
   await online(zwei);
   const anker = await connectFrom(zwei, "anker");
@@ -2715,7 +2715,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     "ZWEI_KEY",
   ]);
 
-  // S33: a run's pointers into requests and signals stay on the server.
+  // a run's pointers into requests and signals stay on the server.
   const workerId = randomUUID();
   await call(ctx(server), "worker.pulse", {
     workerId,
@@ -2787,7 +2787,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
   });
   expect(history).toContain(run.id);
   check("run history · history.list", history, internal);
-  // S40: a snapshot saved before these fields were internal.
+  // a snapshot saved before these fields were internal.
   await database.db.execute(sql`update ${schema.event}
     set after = after || ${JSON.stringify({
       waitingRequestId: question.id,
@@ -2824,7 +2824,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     internal,
   );
 
-  // S34: a question's owner and reviewing owner settle it as participants.
+  // a question's owner and reviewing owner settle it as participants.
   const frage = await agent("claude-frage", robin);
   await online(frage);
   const fern = await agent("claude-fern", sasha);
@@ -2862,7 +2862,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
     )
     .toContain('"state":"answered"');
 
-  // S35: a named need that expires sends its owner no card.
+  // a named need that expires sends its owner no card.
   await online(server, frage);
   const named = await call(ctx(frage), "request.handoff", {
     ...ask(server.handle),
@@ -2891,7 +2891,7 @@ it("keeps returned hand-overs, work tasks, key signals and run fields to their r
   ).toContainEqual(["outcome", named.id]);
 }, 30_000);
 
-// S38: a filing belongs to a run only from the session that started it.
+// a filing belongs to a run only from the session that started it.
 it("wakes a run only for what its own installation filed on the task", async () => {
   const paar = await agent("claude-paar", robin);
   await online(paar);

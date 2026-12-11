@@ -487,7 +487,7 @@ export async function addressAgentChanges(
               )
               .limit(1);
             if (!sent) {
-              // The decision goes to the installation that asked (S32).
+              // The decision goes to the installation that asked.
               const [asked] = await db
                 .select({
                   from: sql<string | null>`${keyLease.context}->>'askedFrom'`,
@@ -633,7 +633,7 @@ export async function addressAgentChanges(
       // Only the agent that asked for the key hears, and it passes the key
       // check (mayLearn) first. Nobody else learns of its batch.
       const key = `${waiters.collection}/${row.name}`;
-      // Only the installation that asked reads it (as S2 for follow-ups).
+      // Only the installation that asked reads it, including follow-ups.
       for (const lease of waiters.leases)
         add(
           lease.requesterId,
