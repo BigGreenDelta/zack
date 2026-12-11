@@ -71,7 +71,7 @@ describe("start-up", () => {
     seed.run = () => Promise.reject(new Error("seed failed"));
     await expect(getRuntime()).resolves.toBeDefined();
     expect(error).toHaveBeenCalledWith(
-      "Could not create the page Für Agenten.",
+      "Could not create the page Für Agents.",
     );
     error.mockRestore();
   });
