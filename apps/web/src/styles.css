@@ -1066,20 +1066,11 @@
     --block: 13px;
     --gap: 4px;
     gap: var(--gap);
-    visibility: hidden;
-    overflow: hidden;
+    min-width: calc(var(--blocks) * (5px + var(--gap)) - var(--gap));
     width: calc(var(--blocks) * (var(--block) + var(--gap)) - var(--gap));
-  }
-  .day-blocks.fit[data-fits="true"] {
-    visibility: visible;
-    overflow: visible;
-  }
-  .day-blocks.fit[data-fits="false"] + span {
-    order: -1;
   }
   .day-blocks.fit i {
     flex-shrink: 1;
-    min-width: 5px;
   }
   .day-blocks i[data-state="done"] {
     background:

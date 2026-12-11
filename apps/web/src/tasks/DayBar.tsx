@@ -2,10 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { slot, useT } from "../i18n";
 import { opQuery } from "../lib/api";
+import { useAreaOn } from "../shell/areas";
+import { TodayTime } from "../time/Timer";
 import { type RingState, ringState } from "../ui/StateRing";
-import { isoDate, type TaskCard, type TaskFilter } from "./model";
+import { isoDate, type TaskCard } from "./model";
 
-const doneMine: TaskFilter = { mine: true, statuses: ["done"], limit: 100 };
+export const doneTodayQuery = opQuery("task.list", {
+  mine: true,
+  statuses: ["done"],
+  limit: 100,
+});
 const order: RingState[] = [
   "done",
   "doing",
@@ -21,7 +27,8 @@ const order: RingState[] = [
  */
 export function DayBar({ open }: { open: TaskCard[] }) {
   const t = useT();
-  const { data } = useQuery(opQuery("task.list", doneMine));
+  const time = useAreaOn("time") ? <TodayTime /> : null;
+  const { data } = useQuery(doneTodayQuery);
   const today = isoDate(new Date());
   const done = (data ?? []).filter(
     (task) => isoDate(new Date(task.updatedAt)) === today,
@@ -38,19 +45,31 @@ export function DayBar({ open }: { open: TaskCard[] }) {
     seen.current = count;
   }, [count, data]);
   const strip = useRef<HTMLDivElement>(null);
+  const summary = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const element = strip.current;
-    if (!total || !element) return;
-    // Keep measuring the available slot even when the complete strip won't fit.
+    const blocks = strip.current;
+    const controls = summary.current;
+    const header = blocks?.closest("header");
+    if (!total || !blocks || !controls || !header) return;
+    // The full header width is available when the date wraps onto its own line.
     const measure = () => {
-      element.dataset.fits = String(element.scrollWidth <= element.clientWidth);
+      const minStrip = Number.parseFloat(getComputedStyle(blocks).minWidth);
+      const gap = Number.parseFloat(getComputedStyle(controls).columnGap);
+      blocks.hidden =
+        minStrip + gap + controls.getBoundingClientRect().width >
+        header.clientWidth;
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    observer.observe(header);
+    observer.observe(controls);
     return () => observer.disconnect();
   }, [total]);
-  if (!total) return null;
+  if (!total) return time;
+  const [before, after] = t("webTasks.dayBarProgress", {
+    done: slot,
+    total,
+  }).split(slot);
   const states = [
     ...done.map((): RingState => "done"),
     ...open.map((task) => ringState(task)),
@@ -84,21 +103,14 @@ export function DayBar({ open }: { open: TaskCard[] }) {
           />
         ))}
       </div>
-      <span className="tabular shrink-0 whitespace-nowrap">
-        {(() => {
-          const [before, after] = t("webTasks.dayBarProgress", {
-            done: slot,
-            total,
-          }).split(slot);
-          return (
-            <>
-              {before}
-              <b className="font-semibold text-text">{done.length}</b>
-              {after}
-            </>
-          );
-        })()}
-      </span>
+      <div ref={summary} className="flex shrink-0 items-center gap-3">
+        <span className="tabular whitespace-nowrap">
+          {before}
+          <b className="font-semibold text-text">{count}</b>
+          {after}
+        </span>
+        {time}
+      </div>
     </div>
   );
 }
