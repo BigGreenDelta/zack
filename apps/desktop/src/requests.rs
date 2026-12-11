@@ -1461,7 +1461,14 @@ pub fn settled_lines(request: &Request) -> Vec<String> {
     match request.clarify.as_deref().filter(|c| !c.is_empty()) {
         Some(clarify) => lines.extend(clarify.iter().zip(picked).map(|(c, p)| format!("{} · {p}", c.question))),
         None if request.question.multiple && !picked.is_empty() => lines.push(picked.join(" · ")),
-        None => lines.extend(request.answer.as_deref().filter(|a| !a.is_empty()).map(m::inbox_settled_reply)),
+        None => {
+            if let Some(evidence) = request.evidence.as_deref().filter(|_| request.handoff.is_some()) {
+                lines.extend(request.answer.as_deref().map(m::inbox_handover_result));
+                lines.push(m::web_inbox_evidence_line(evidence));
+            } else {
+                lines.extend(request.answer.as_deref().filter(|a| !a.is_empty()).map(m::inbox_settled_reply));
+            }
+        }
     }
     lines
 }
