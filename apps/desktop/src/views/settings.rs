@@ -387,6 +387,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_edge_fade(18.0)
         .children(super::update::notice(state))
         .child(
             col()

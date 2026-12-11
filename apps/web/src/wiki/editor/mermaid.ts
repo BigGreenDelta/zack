@@ -82,6 +82,13 @@ function load() {
 function configure(mermaid: Mermaid, look: Look) {
   mermaid.initialize({
     startOnLoad: false,
+    htmlLabels: false,
+    flowchart: {
+      useMaxWidth: false,
+      nodeSpacing: 24,
+      rankSpacing: 25,
+      padding: 8,
+    },
     securityLevel: "strict",
     theme: "base",
     look: "classic",

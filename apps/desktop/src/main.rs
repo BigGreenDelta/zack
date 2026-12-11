@@ -766,6 +766,13 @@ impl State {
                 }
             }
             (Page::TaskHistory(num), result) => {
+                if let Some((_, rows)) = self.inbox_ui.linked_history.as_mut().filter(|(n, _)| *n == num) {
+                    match &result {
+                        Ok(Loaded::TaskHistory(data)) => *rows = Ok(data.clone()),
+                        Err(error) => *rows = Err(error.clone()),
+                        _ => {}
+                    }
+                }
                 if let Some(panel) = self.panel.as_mut().filter(|panel| panel.task.num == num && panel.extra.history.is_some()) {
                     panel.extra.history = match result {
                         Ok(Loaded::TaskHistory(data)) => Some(Ok(data)),

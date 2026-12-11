@@ -290,7 +290,9 @@
     border-radius: 0;
   }
   .wiki-diagram svg {
-    max-width: 100%;
+    flex: none;
+    margin-inline: auto;
+    max-width: none;
     height: auto;
   }
 

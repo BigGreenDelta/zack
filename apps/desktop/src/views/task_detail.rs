@@ -653,8 +653,7 @@ fn historical_source_handoff_uses_the_reader_language() {
 }
 
 pub fn history(state: &State, panel: &Panel) -> El {
-    let open = panel.extra.history.is_some();
-    let mut group = col().w_full().gap(8.0).child(ghost(
+    let group = col().w_full().gap(8.0).child(ghost(
         "task-history",
         messages::nav_history(),
         Some(&icons::HISTORY),
@@ -668,13 +667,27 @@ pub fn history(state: &State, panel: &Panel) -> El {
             }
         },
     ));
-    match &panel.extra.history {
+    history_rows(state, group, panel.extra.history.as_ref())
+}
+
+pub fn linked_history(state: &State, num: u32) -> El {
+    let group = col().w_full().gap(8.0).child(ghost("linked-task-history", messages::nav_history(), Some(&icons::HISTORY), move |state, _| {
+        if state.inbox_ui.linked_history.take().is_none() {
+            state.inbox_ui.linked_history = Some((num, Ok(Vec::new())));
+            state.load(Page::TaskHistory(num));
+        }
+    }));
+    history_rows(state, group, state.inbox_ui.linked_history.as_ref().filter(|(n, _)| *n == num).map(|(_, rows)| rows))
+}
+
+fn history_rows(state: &State, mut group: El, history: Option<&crate::api::Result<Vec<crate::api::HistoryEvent>>>) -> El {
+    match history {
         Some(Ok(events)) => {
             if events.is_empty() {
                 group = group.child(label(messages::desktop_task_detail_empty_history(), META, text_3()));
             }
             for event in events {
-                let caption = if event.for_owner_id.is_some() {
+                let caption = if event.for_owner_id.is_some() || event.op.starts_with("task.") || event.op == "comment.add" {
                     super::history::event_text(event, state.model.data.as_ref(), &[])
                 } else {
                     task_history_caption(event, crate::i18n::lang()).to_owned()
@@ -724,7 +737,7 @@ pub fn history(state: &State, panel: &Panel) -> El {
             }
         }
         Some(Err(error)) => group = group.child(label(error.one_line(), META, glut()).wrap()),
-        None => debug_assert!(!open),
+        None => {},
     }
     group
 }
