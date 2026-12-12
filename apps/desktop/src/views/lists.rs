@@ -231,6 +231,9 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
     if task.side.as_deref() == Some("sales") {
         meta = meta.child(label(messages::labels_side_sales(), EYEBROW, text_2()).pl(2.0));
     }
+    if let Some(decision) = &task.decision {
+        meta = meta.child(label(&decision.label(), META, bernstein()).min_w(0.0).truncate());
+    }
     if board { return meta; }
     let note = task
         .blocker

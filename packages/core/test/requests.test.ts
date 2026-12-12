@@ -2128,3 +2128,74 @@ it("gives the card's link when a handoff waits on a person, also on retry", asyn
   ).toMatchObject({ id: agents.id, url: `/inbox?r=${agents.id}` });
   await callOp(ctx(owner, hour), "agent.autonomy", { preset: "safe" });
 });
+
+it("tracks a team decision once, independently of a delivery blocker", async () => {
+  const hour = 6100;
+  const agent = ctx(requester, hour);
+  const { num: id } = await callOp(ctx(owner, hour), "task.create", {
+    title: "Angebot Bergmann vorbereiten",
+    assignee: requester.handle,
+    priority: "high",
+  });
+  const detail = () => callOp(agent, "task.get", { id });
+  const blocked = () =>
+    callOp(agent, "task.list", { mine: true, blocked: true, limit: 500 });
+  await callOp(agent, "task.stand", {
+    id,
+    goal: "Angebot",
+    done: "Entwurf",
+    where: "Anhang",
+    open: "Starttermin",
+    next: "Termin einfügen",
+  });
+  const input = { ...question(hour), task: id, to: outsider.handle };
+  const ask = await callOp(agent, "request.ask", input);
+  expect((await callOp(agent, "request.ask", input)).id).toBe(ask.id);
+  expect((await detail()).decision).toEqual({
+    stage: "waiting",
+    people: [outsider.handle],
+  });
+  expect(
+    (await callOp(ctx(receiver, hour), "task.get", { id })).decision?.people,
+  ).toEqual([]);
+  expect(await blocked()).toContainEqual(expect.objectContaining({ num: id }));
+  expect((await callOp(agent, "task.next", {}))?.num).not.toBe(id);
+  expect(
+    (
+      await callOp(ctx(owner, hour), "inbox.list", { includeAllKinds: true })
+    ).filter((r) => r.taskId === ask.taskId && r.kind === "mention"),
+  ).toHaveLength(0);
+  await expect(
+    callOp(agent, "task.block", { id, text: input.blocker }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  const second = await callOp(agent, "request.ask", {
+    ...input,
+    to: owner.handle,
+    question: "Wer liefert?",
+  });
+  await callOp(agent, "task.block", { id, text: "Die Lieferung fehlt." });
+  await callOp(ctx(outsider, hour), "request.answer", {
+    id: ask.id,
+    reply: input.options[1],
+  });
+  expect((await detail()).decision).toEqual({
+    stage: "waiting",
+    people: [owner.handle],
+  });
+  await callOp(agent, "request.stop", {
+    id: second.id,
+    reason: "Lieferant hat sich gemeldet.",
+  });
+  expect((await detail()).decision?.stage).toBe("answered");
+  await callOp(agent, "request.ack", { id: ask.id, outcome: "answered" });
+  expect((await detail()).decision).toBeUndefined();
+  expect((await detail()).blocker).toBe("Die Lieferung fehlt.");
+  await callOp(agent, "task.unblock", { id });
+  expect(await blocked()).not.toContainEqual(
+    expect.objectContaining({ num: id }),
+  );
+  await callOp(agent, "request.ask", { ...input, question: "Welche Farbe?" });
+  expect(
+    (await callOp(ctx(requester, hour + 1), "task.get", { id })).decision,
+  ).toBeUndefined();
+});

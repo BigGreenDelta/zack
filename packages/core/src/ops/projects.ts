@@ -59,6 +59,7 @@ import {
 import { insertMemoryDoc, runPlaybook } from "./memory.ts";
 import {
   agentMayApply,
+  buildPrimeBrief,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -78,6 +79,7 @@ import {
   syncDocLinks,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import { taskDecision } from "./task-decisions.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
@@ -222,14 +224,114 @@ const list = defineOp({
     );
   },
 });
+// Project views and agents read the same live facts. Keep planned days and
+// deadlines distinct. Work without a deadline follows dated milestones.
+async function roadmap(ctx: RunContext, projectId: string) {
+  const zone = timezone(ctx);
+  const today = dayAt(ctx.now, zone);
+  const limit = 8;
+  const [tasks, milestones] = await Promise.all([
+    ctx.db
+      .select({
+        task: s.task.num,
+        title: s.task.title,
+        date: s.task.dueOn,
+        assignee: s.actor.handle,
+        blocker: s.task.blocker,
+        decision: taskDecision(ctx),
+        next: sql<
+          string | null
+        >`case when ${s.task.stand}->>'current' = 'true' then ${s.task.stand}->>'next' end`,
+        dependency: sql<
+          number | null
+        >`(select dep.num from task_link l join task dep on dep.id=l.from_id
+        where l.to_id=${s.task.id} and l.kind='blocks' and dep.status not in ('done','trash') order by dep.num limit 1)`,
+      })
+      .from(s.task)
+      .leftJoin(s.actor, eq(s.actor.id, s.task.assigneeId))
+      .where(
+        and(
+          eq(s.task.projectId, projectId),
+          memoryVisibility(ctx.actor).canSeeTask(),
+          inArray(s.task.status, ["todo", "doing", "review"]),
+        ),
+      )
+      .orderBy(
+        sql`${s.task.dueOn} asc nulls last`,
+        desc(sql`${s.task.status} = 'doing'`),
+        desc(s.task.priority),
+        s.task.num,
+      )
+      .limit(limit + 1),
+    ctx.db
+      .select({
+        id: s.timelineEntry.id,
+        title: s.timelineEntry.title,
+        at: s.timelineEntry.at,
+      })
+      .from(s.timelineEntry)
+      .where(
+        and(
+          eq(s.timelineEntry.projectId, projectId),
+          eq(s.timelineEntry.kind, "milestone"),
+          gte(
+            s.timelineEntry.at,
+            new Date(range(zone, today).start ?? +ctx.now).toISOString(),
+          ),
+        ),
+      )
+      .orderBy(s.timelineEntry.at, s.timelineEntry.id)
+      .limit(limit + 1),
+  ]);
+  const items = [
+    ...milestones.map((m) => ({
+      milestone: m.id,
+      title: m.title,
+      date: dayAt(m.at, zone),
+      task: null,
+      assignee: null,
+      next: null,
+      blocker: null,
+      decision: null,
+      dependency: null,
+    })),
+    ...tasks,
+  ].sort((a, b) =>
+    a.date && b.date
+      ? a.date.localeCompare(b.date)
+      : Number(!a.date) - Number(!b.date),
+  );
+  return { roadmap: items.slice(0, limit), moreRoadmap: items.length > limit };
+}
+
 const get = defineOp({
   name: "project.get",
   summary: "Get a project by slug.",
   kind: "read",
   positional: ["slug"],
-  input: z.strictObject({ slug: projectRef }),
-  async handler(ctx, { slug }) {
-    return projectView(ctx, await getProject(ctx, slug));
+  input: z.strictObject({
+    slug: projectRef,
+    brief: z
+      .boolean()
+      .optional()
+      .describe(
+        "Show the next eight milestones or active tasks and your visible project knowledge.",
+      ),
+  }),
+  async handler(ctx, { slug, brief }) {
+    const project = await projectView(ctx, await getProject(ctx, slug));
+
+    const [outlook, knowledge] = await Promise.all([
+      brief ? roadmap(ctx, project.id) : undefined,
+      brief && (await isAreaOn(ctx.db, "wiki"))
+        ? buildPrimeBrief(ctx, { project: slug })
+        : undefined,
+    ]);
+    return {
+      ...project,
+      ...(outlook ?? {}),
+      ...(knowledge ? { brief: knowledge } : {}),
+    };
   },
 });
 

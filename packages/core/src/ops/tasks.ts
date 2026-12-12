@@ -84,6 +84,7 @@ import {
   type Who,
 } from "./records.ts";
 import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
+import { awaitingDecision, taskDecision } from "./task-decisions.ts";
 import {
   inheritedStand,
   ownerAssignee,
@@ -704,7 +705,7 @@ export async function listTasks(
     : undefined;
   const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
   const cards = await ctx.db
-    .select(taskCardFields)
+    .select({ ...taskCardFields, decision: taskDecision(ctx) })
     .from(s.task)
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -739,9 +740,9 @@ export async function listTasks(
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
         next || input.dispatchable || input.blocked === false
-          ? isNull(s.task.blocker)
+          ? and(isNull(s.task.blocker), sql`not ${awaitingDecision(ctx.now)}`)
           : input.blocked
-            ? isNotNull(s.task.blocker)
+            ? or(isNotNull(s.task.blocker), awaitingDecision(ctx.now))
             : undefined,
         input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
@@ -783,8 +784,9 @@ export async function listTasks(
     else total.timing.push(person.handle);
     time.set(entry.taskId, total);
   }
-  return cards.map((card) => ({
+  return cards.map(({ decision, ...card }) => ({
     ...card,
+    ...(decision ? { decision } : {}),
     ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
@@ -1221,6 +1223,7 @@ const get = defineOp({
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
+        decision: taskDecision(ctx),
         // The answer and the addressed cursor must come from the same SQL snapshot.
         ...(ctx.actor.kind === "agent" && {
           answer: s.task.answer,
@@ -1259,6 +1262,7 @@ const get = defineOp({
         .where(eq(s.agentSignal.cursor, card.answerCursor));
       if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
     }
+    const { decision, ...fields } = card;
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db
@@ -1320,7 +1324,8 @@ const get = defineOp({
       : undefined;
     return {
       ...task,
-      ...card,
+      ...fields,
+      ...(decision ? { decision } : {}),
       ...(reference ? { reference } : {}),
       ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
       ...(!areas.runner
@@ -1792,6 +1797,26 @@ const block = defineOp({
   async handler(ctx, { id, text }) {
     const task = await getTask(ctx, id);
     checkText(ctx, "comment", text);
+    if (ctx.actor.kind === "agent") {
+      const duplicate = await ctx.db.query.request.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(s.request.taskId, task.id),
+          eq(s.request.requesterId, ctx.actor.id),
+          isNull(s.request.answeredAt),
+          isNull(s.request.stoppedAt),
+          isNull(s.request.fallbackAt),
+          isNull(s.request.handoff),
+          isNull(s.request.action),
+          isNull(s.request.approval),
+          sql`${s.request.deadline} > ${ctx.now.toISOString()} and ${text} in (${s.request.question}->>'blocker',${s.request.question}->>'question')`,
+        ),
+      });
+      if (duplicate)
+        conflict(
+          `Already waiting on request ${duplicate.id}. Use request.wait. Only record an independent blocker here.`,
+        );
+    }
     // Your own task waits while blocked: the next one starts from its Stand.
     if (task.assigneeId === ctx.actor.id) requireStand(ctx, task);
     const { status, recordedPrivately } = await recordTaskRunText(

@@ -1,3 +1,20 @@
+import { decisionText } from "./manual.ts";
+
+function decisionLine(value: unknown) {
+  if (
+    !isRecord(value) ||
+    (value.stage !== "waiting" && value.stage !== "answered") ||
+    !Array.isArray(value.people)
+  )
+    return "";
+  return decisionText({
+    stage: value.stage,
+    people: value.people.filter(
+      (handle): handle is string => typeof handle === "string",
+    ),
+  });
+}
+
 type RecordValue = Record<string, unknown>;
 const isRecord = (value: unknown): value is RecordValue =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -12,7 +29,7 @@ function render(value: unknown, compact: boolean, depth = 0): string {
   }
   if (!isRecord(value)) return String(value);
   if (depth && typeof value.num === "number")
-    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
+    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}`;
   if (
     depth &&
     typeof value.id === "string" &&
@@ -80,6 +97,9 @@ function requestRow(row: RecordValue) {
     row.closedAt ? "closed with trashed task" : "",
     row.verdict,
     row.answer,
+    row.acknowledged === row.state && row.acknowledged
+      ? "receipt confirmed"
+      : "",
     row.evidence,
     row.credentialRef,
     Array.isArray(row.selections) ? row.selections.join(" / ") : "",
@@ -307,6 +327,30 @@ export function formatResult(
       typeof data.summary === "string"
     )
       return `Request ${data.id}. ${data.summary}`;
+    if (
+      name === "request.wait" &&
+      data.state === "answered" &&
+      data.answer &&
+      !data.followUp &&
+      !data.followUps &&
+      !data.handoff &&
+      !data.approval &&
+      !data.action &&
+      !data.prompt &&
+      !data.credentialRef &&
+      !data.selections &&
+      !data.stoppedAt &&
+      !data.closedAt
+    ) {
+      return [
+        requestRow(data),
+        data.acknowledged === "answered"
+          ? ""
+          : `After applying the answer: zack request ack ${data.id} answered`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
     const key = keyText(name, data);
     if (key !== undefined) return key;
     if (name === "request.list") {
@@ -442,6 +486,7 @@ export function formatResult(
         data.plannedOn && `Planned: ${data.plannedOn}`,
         data.dueOn && `Due: ${data.dueOn}`,
         data.project && `Project: ${data.project}`,
+        decisionLine(data.decision),
         data.blocker && `Blocker: ${data.blocker}`,
         standText(data.stand),
         ...recordRows(data.clarifications).map(

@@ -80,7 +80,7 @@
     },
     "packages/cli": {
       "name": "@zack/cli",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "dependencies": {
         "@modelcontextprotocol/server": "^2.3.1",
         "fflate": "^0.8.2",
@@ -98,7 +98,7 @@
     },
     "packages/client": {
       "name": "@zack/client",
-      "version": "0.5.1",
+      "version": "0.6.0",
     },
     "packages/core": {
       "name": "@zack/core",

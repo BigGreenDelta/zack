@@ -432,7 +432,7 @@ async function prepareDispatch(
     .select({ project: s.project.slug })
     .from(s.task)
     .leftJoin(s.project, eq(s.task.projectId, s.project.id))
-    .where(and(eq(s.task.id, task.id), readyTask(ctx.actor.id)));
+    .where(and(eq(s.task.id, task.id), readyTask(ctx.actor.id, ctx.now)));
   if (!eligible || (eligible.project ?? undefined) !== input.project)
     conflict(
       "Only assigned, ready easy tasks in the expected project can run.",

@@ -589,6 +589,19 @@ impl Api for Mock {
             Page::Timeline(slugs) => Loaded::Timeline(self.load_timeline(slugs)),
             Page::TimelineSource(_) => Loaded::TimelineSource(messages::desktop_mock_base_timeline_source().into()),
             Page::Graph(project) => Loaded::Graph(self.graph_links(project)),
+            Page::ProjectBrief(slug) => {
+                let mut roadmap: Vec<_> = self.project_tasks(slug).into_iter()
+                    .filter(|t| matches!(t.status, Status::Todo | Status::Doing | Status::Review))
+                    .map(|t| crate::api::projects::RoadmapItem {
+                        title: t.title, task: Some(t.num), assignee: t.assignee, date: t.due_on,
+                        next: t.stand.filter(|s| s.current).map(|s| s.next),
+                        blocker: t.blocker, decision: t.decision, dependency: None,
+                    }).collect();
+                roadmap.sort_by_key(|r| (r.date.is_none(), r.date.clone()));
+                let more_roadmap = roadmap.len() > 8;
+                roadmap.truncate(8);
+                Loaded::ProjectBrief(crate::api::projects::ProjectBrief { roadmap, more_roadmap, brief: None })
+            }
             Page::ProjectTasks(slug) => Loaded::ProjectTasks(self.project_tasks(slug)),
             Page::ArchivedProjects => Loaded::ArchivedProjects(
                 self.data.projects.iter().filter(|p| p.archived_at.is_some()).cloned().collect()

@@ -13,7 +13,7 @@ handoff history and the task shows its linked requests.
    concrete questions, two to four options each and a recommended option for each.
 2. Use `request.ask` for one decision after work begins. Write short lines in the recipient’s language for activity,
    blocker, question, recommendation reason and fallback. Set `recommended` to an exact option
-   and give a deadline within seven days. The fallback says exactly what you will do.
+   and give a deadline within seven days. Set `to` to the decision maker’s handle (default your own person). Link the existing task using `task`. A linked question by the assignee already marks it waiting until the reply, withdrawal or deadline. Use `task.block` only for an independent obstacle. The fallback says exactly what you will do.
 3. Save the UUID. The result carries `url`, the person's card (origin plus `/inbox?r=<id>`), and
    `next`. Send them that link as is; never ask them to type "done" and never open the card
    yourself to answer your own request. Background `zack request wait <id> --until-answered` until the answer or fallback.

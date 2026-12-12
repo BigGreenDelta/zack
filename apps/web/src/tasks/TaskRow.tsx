@@ -11,7 +11,7 @@ import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { useSwipe } from "../ui/useSwipe";
 import { TaskRunStatus } from "./AgentRuns";
-import { sideKey } from "./labels";
+import { decisionLabel, sideKey } from "./labels";
 import {
   type Actor,
   daysLeft,
@@ -144,6 +144,7 @@ export const TaskRow = memo(function TaskRow({
   const showDesktopSecond =
     showProject ||
     (draft && agentMade) ||
+    task.decision ||
     task.blocker ||
     working ||
     planned ||
@@ -401,13 +402,18 @@ export const TaskRow = memo(function TaskRow({
                     <Avatar actor={actor} size="xs" />
                   </span>
                 ))}
+              {task.decision && (
+                <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
+                  {decisionLabel(t, task.decision)}
+                </span>
+              )}
               {task.blocker && (
                 <span className="min-w-0 truncate text-bernstein max-sm:whitespace-normal">
                   <span className="sr-only">{t("webViews.blockedPrefix")}</span>
                   {task.blocker}
                 </span>
               )}
-              {working && !task.blocker && (
+              {working && !task.blocker && !task.decision && (
                 <span className="flex shrink-0 items-center gap-[7px] text-strom-ink">
                   <span className="font-mono text-[0.9em]">
                     {assignee.handle}

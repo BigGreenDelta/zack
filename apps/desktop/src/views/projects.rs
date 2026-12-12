@@ -74,8 +74,13 @@ enum Confirm {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BriefSection { Roadmap, Knowledge }
+
 #[derive(Default)]
 pub struct Projects {
+    section: Option<BriefSection>,
+    brief: Option<crate::api::Result<crate::api::projects::ProjectBrief>>,
     pub(crate) loading_tasks: bool,
     pub tab: Tab,
     pub(crate) side: Option<&'static str>,
@@ -130,6 +135,8 @@ impl State {
     pub fn reset_project_view(&mut self) {
         self.projects.tab = Tab::Tasks;
         self.projects.side = None;
+        self.projects.section = None;
+        self.projects.brief = None;
         self.timeline.reset_view();
     }
 
@@ -463,6 +470,22 @@ impl State {
 
     pub fn project_edit_failed(&mut self, error: String) {
         self.projects.error = Some(error);
+    }
+
+    pub fn refresh_project_brief(&mut self) {
+        if self.projects.section.is_some() && let Some(project) = self.model.current_project() {
+            self.load(crate::api::Page::ProjectBrief(project.slug.clone()));
+        }
+    }
+
+    pub fn project_brief_loaded(&mut self, result: crate::api::Result<crate::api::Loaded>) {
+        if self.projects.section.is_some() {
+            self.projects.brief = match result {
+                Ok(crate::api::Loaded::ProjectBrief(brief)) => Some(Ok(brief)),
+                Err(error) => Some(Err(error)),
+                _ => None,
+            };
+        }
     }
 
     pub fn load_project_tasks(&mut self) {
@@ -1260,6 +1283,7 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
             ), project))
             .children(product.then(|| focus_switch(state, project)))
             .child(stand(state, data, project))
+            .children((state.projects.tab == Tab::Tasks).then(|| project_brief(state)))
             .children(project_origin_ideas(state, &project.slug))
             .children(super::asse::project_assets_view(state, &project.slug))
             .children(super::time::project_time(state, project))
@@ -1597,4 +1621,88 @@ fn project_origin_ideas(state: &State, slug: &str) -> Option<El> {
         );
     }
     Some(lines)
+}
+
+fn project_brief(state: &State) -> El {
+    let wiki = state.area_on("wiki");
+    let active = state.projects.section.filter(|s| wiki || *s == BriefSection::Roadmap);
+    let mut bar = row().w_full().gap(6.0).flex_wrap();
+    for (section, id, heading) in [
+        (BriefSection::Roadmap, "project-roadmap", messages::common_roadmap()),
+        (BriefSection::Knowledge, "project-knowledge", messages::common_knowledge()),
+    ] {
+        if !wiki && section == BriefSection::Knowledge { continue; }
+        let selected = active == Some(section);
+        bar = bar.child(selected_button(ghost(id, heading, None, move |s, _| {
+            s.projects.section = (!selected).then_some(section);
+            s.projects.brief = None;
+            s.refresh_project_brief();
+        }), selected));
+    }
+    let mut view = col().w_full().gap(7.0).child(bar);
+    let Some(section) = active else { return view };
+    let brief = match &state.projects.brief {
+        None => return view.child(label(messages::web_tasks_loading(), META, text_3())),
+        Some(Err(error)) => return view.child(label(&error.message, META, bernstein()).wrap())
+            .child(ghost("project-brief-retry", messages::web_tasks_retry(), None, |s, _| {
+                s.projects.brief = None;
+                s.refresh_project_brief();
+            })),
+        Some(Ok(brief)) => brief,
+    };
+    if section == BriefSection::Roadmap {
+        if brief.roadmap.is_empty() {
+            return view.child(label(messages::common_roadmap_none(), META, text_3()).wrap());
+        }
+        for item in &brief.roadmap {
+            let caption = match (item.task, &item.date) {
+                (Some(n), Some(day)) => format!("Z-{n} · {} {day}", messages::common_deadline()),
+                (Some(n), None) => format!("Z-{n}"),
+                (None, day) => format!("{} · {}", messages::common_milestone(), day.as_deref().unwrap_or_default()),
+            };
+            let who = item.assignee.as_ref().map(|a| format!(" · @{a}")).unwrap_or_default();
+            let mut line = col().w_full().gap(3.0).padding(6.0)
+                .child(label(&format!("{caption}{who}"), META, text_3()).wrap_anywhere())
+                .child(label(&item.title, META_STRONG, text_1()).wrap_anywhere());
+            if let Some(num) = item.task {
+                line = line.key(format!("roadmap-{num}")).role("button").label(&item.title)
+                    .on_press_tx(move |s: &mut State, tx| s.open_task(num, tx));
+            }
+            for reason in [item.decision.as_ref().map(|d| d.label()), item.blocker.clone(),
+                item.dependency.map(messages::common_depends)].into_iter().flatten() {
+                line = line.child(label(&reason, META, bernstein()).wrap_anywhere());
+            }
+            if let Some(next) = &item.next {
+                line = line.child(label(&format!("{} · {next}", messages::common_next_step()), META, text_2()).wrap_anywhere());
+            }
+            view = view.child(line);
+        }
+        if brief.more_roadmap {
+            view = view.child(label(messages::common_roadmap_more(), META, text_3()).wrap());
+        }
+        return view;
+    }
+    let Some(info) = &brief.brief else { return view.child(label(messages::common_no_brief(), META, text_3()).wrap()) };
+    let empty = info.pages.is_empty() && info.recent_verlauf.is_empty();
+    view = view.child(label(if empty { messages::common_no_brief() } else { messages::common_brief_scope() }, META, text_3()).wrap());
+    for page in &info.pages {
+        let slug = page.slug.clone();
+        let mut line = col().key(format!("brief-page-{slug}")).w_full().padding(6.0).gap(4.0)
+            .role("button").label(&page.title).on_press_tx(move |s: &mut State, tx| s.open_doc(&slug, tx))
+            .child(label(&page.title, META_STRONG, text_1()).wrap_anywhere())
+            .child(label(&page.stand, META, text_2()).wrap_anywhere());
+        if page.stale { line = line.child(label(messages::common_decision_stale(), META, bernstein())); }
+        if let Some(notes) = &page.agent_notes {
+            line = line.child(label(&format!("{} · {notes}", messages::desktop_wiki_memory_agent_notes()), META, text_3()).wrap_anywhere());
+        }
+        view = view.child(line);
+    }
+    for (index, entry) in info.recent_verlauf.iter().enumerate() {
+        let slug = entry.doc.clone();
+        view = view.child(col().key(format!("brief-history-{index}")).w_full().padding(6.0).gap(3.0)
+            .role("button").label(&entry.text).on_press_tx(move |s: &mut State, tx| s.open_doc(&slug, tx))
+            .child(label(&entry.text, META, text_2()).wrap_anywhere())
+            .child(label(&format!("{} · {}", entry.at, entry.source), META, text_3()).wrap_anywhere()));
+    }
+    view
 }

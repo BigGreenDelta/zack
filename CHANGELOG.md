@@ -6,6 +6,13 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
+- Projects show upcoming work and milestones alongside the wiki knowledge available to agents on web and desktop.
+- A linked question from the assigned agent puts the task on hold. The team can see when an answer is still awaiting receipt. Independent blockers stay in place.
+- The CLI explains how to ask the right person and acknowledge their answer. Repeated identical questions reuse the open card.
+- Wiki search recognises aliases and prioritises updated decisions. Scheduled wiki checks no longer create extra tasks.
+
 ## [0.5.1] - 2026-12-12
 
 - Today shows committed work through the current day on web and desktop. Proposals stay in Inbox and All.

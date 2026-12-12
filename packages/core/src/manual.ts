@@ -20,6 +20,14 @@ import { textLimits } from "./text-limits.ts";
  * quoted or listed as data under its own heading, never written in the
  * manual's own voice, so it cannot pose as part 1.
  */
+export function decisionText(decision: NonNullable<ManualTask["decision"]>) {
+  return decision.stage === "answered"
+    ? "answered, awaiting agent receipt"
+    : decision.people.length
+      ? `waiting for ${decision.people.map((handle) => `@${handle}`).join(", ")}`
+      : "awaiting decision";
+}
+
 export const manualBytes = 6144;
 
 export type ManualTask = {
@@ -28,6 +36,7 @@ export type ManualTask = {
   status: string;
   project: string | null;
   blocker: string | null;
+  decision?: import("./ops/task-decisions.ts").TaskDecision;
   stand: { next?: string; open?: string } | null;
 };
 
@@ -107,7 +116,8 @@ function builtIn(input: ManualInput) {
     `- Tasks (Z-12): \`zack next\`, \`zack claim Z-12\`, \`zack task stand Z-12 --goal "…" --done "…" --next "…" --where "…" --open "…"\`, \`zack done Z-12 --note "<proof>"\`, \`zack task block Z-12 "<cause, next step> ${me}"\`, \`zack comment Z-12 "…"\`, \`task.assign\` after Stand (on your person's task, only for handoff).`,
   ];
   const asks = [
-    has("request.ask") && "a decision (`request.ask`, 2–4 options, your pick)",
+    has("request.ask") &&
+      "a decision (`request.ask`, CLI: zack request ask --help, 2–4 options, your pick, task, to = decision maker’s handle, default your person)",
     has("request.takeover") && "a step only they can do (`request.takeover`)",
   ].filter(Boolean);
   const requests = [
@@ -138,7 +148,7 @@ function builtIn(input: ManualInput) {
       '- On request, report a Zack problem to the team: `zack timeline add --kind feedback --title "<problem>" --body "<expected vs actual>"`. No logs or private data. Review: `zack timeline list --kind feedback`.',
     );
   holds.push(
-    `- \`zack search "<words or a question>"\`: passages first (one that answers ends the lookup), then tasks, projects${wiki ? ", pages" : ""}, people, timeline; \`zack search "@name"\`: who works on what.`,
+    `- \`zack search "<words or a question>"\`: check dates and sources, retry empty results with project terms, then tasks, projects${wiki ? ", pages" : ""}, people, timeline; \`zack search "@name"\`: who works on what.`,
   );
   const more = [
     areas.has("time") && has("time.start") && "Time: `zack time start Z-12`.",
@@ -172,7 +182,9 @@ function builtIn(input: ManualInput) {
     `  - notes, observations, your proposal → the meeting entry${wiki ? " or page" : ""}; never turn meeting bullets into drafts.`,
     `  - work agreed for someone else → their draft${has("request.handoff") ? ", or a handoff to an agent" : ""}.`,
     ...(has("request.ask")
-      ? ["  - what only a person can decide or do → a request on its task."]
+      ? [
+          "  - ask once on the task. Wait for the reply, apply it, then use `request.ack`. Reserve task.block for a separate obstacle.",
+        ]
       : []),
     "  - passing ideas → nowhere.",
     `- At most 10 of your drafts wait per person.${recorded ? ` Your person's recorded ${recorded} arrive by themselves for them to accept: file nothing from them.` : ""} ${recorded ? "Any other meeting gives" : "A meeting gives"} one timeline entry with decisions (≤${textLimits.timelineBody[1]} chars), facts on pages, no filing task; never send back what they said.${has("source.ingest") ? ' Long notes: `zack source ingest "<title>" --kind transcript --extract agent --text "…"`.' : ""}`,
@@ -292,7 +304,7 @@ function now(input: ManualInput, room: number) {
   const projects = input.projects.map(({ slug }) => slug);
   const more = input.moreTasks ? " (more: `zack ls`)" : "";
   const full = (t: ManualTask) =>
-    `- Z-${t.num} [${t.status}] ${flat(t.title, 100)}${t.project ? ` · ${t.project}` : ""}${t.blocker ? ` · blocked: ${flat(t.blocker, 80)}` : ""}${t.stand?.next ? ` · next: ${flat(t.stand.next, 80)}` : ""}${t.stand?.open ? ` · open: ${flat(t.stand.open, 80)}` : ""}`;
+    `- Z-${t.num} [${t.status}] ${flat(t.title, 100)}${t.project ? ` · ${t.project}` : ""}${t.decision ? ` · ${decisionText(t.decision)}` : ""}${t.blocker ? ` · blocked: ${flat(t.blocker, 80)}` : ""}${t.stand?.next ? ` · next: ${flat(t.stand.next, 80)}` : ""}${t.stand?.open ? ` · open: ${flat(t.stand.open, 80)}` : ""}`;
   // From the fullest form down to counts, the first that fits.
   const forms = [
     (shown: number) => [

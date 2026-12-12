@@ -327,11 +327,45 @@ pub fn capture_waiting_for_mic_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn capture_waiting_for_mic() -> &'static str { capture_waiting_for_mic_in(lang()) }
 pub fn capture_weight_changed_in(l: Lang) -> &'static str { match l { Lang::En => "Weight changed", Lang::De => "Gewicht geändert" } }
 pub fn capture_weight_changed() -> &'static str { capture_weight_changed_in(lang()) }
+pub fn common_brief_more_in(l: Lang) -> &'static str { match l { Lang::En => "Excerpt · see the wiki for more", Lang::De => "Auszug · mehr im Wiki" } }
+pub fn common_brief_more() -> &'static str { common_brief_more_in(lang()) }
+pub fn common_brief_scope_in(l: Lang) -> &'static str { match l { Lang::En => "Project knowledge visible to you", Lang::De => "Projektwissen, das du sehen kannst" } }
+pub fn common_brief_scope() -> &'static str { common_brief_scope_in(lang()) }
 pub fn common_close_in(l: Lang) -> &'static str { match l { Lang::En => "Close", Lang::De => "Schließen" } }
 pub fn common_close() -> &'static str { common_close_in(lang()) }
+pub fn common_deadline_in(l: Lang) -> &'static str { match l { Lang::En => "Deadline", Lang::De => "Frist" } }
+pub fn common_deadline() -> &'static str { common_deadline_in(lang()) }
+pub fn common_decision_answered_in(l: Lang) -> &'static str { match l { Lang::En => "Answered · awaiting receipt", Lang::De => "Beantwortet · Empfang noch offen" } }
+pub fn common_decision_answered() -> &'static str { common_decision_answered_in(lang()) }
+pub fn common_decision_open_in(l: Lang) -> &'static str { match l { Lang::En => "Awaiting decision", Lang::De => "Entscheidung offen" } }
+pub fn common_decision_open() -> &'static str { common_decision_open_in(lang()) }
+pub fn common_decision_receipt_in(l: Lang) -> &'static str { match l { Lang::En => "Agent confirmed receipt", Lang::De => "Empfang durch Agent bestätigt" } }
+pub fn common_decision_receipt() -> &'static str { common_decision_receipt_in(lang()) }
+pub fn common_decision_stale_in(l: Lang) -> &'static str { match l { Lang::En => "Check for updates", Lang::De => "Stand prüfen" } }
+pub fn common_decision_stale() -> &'static str { common_decision_stale_in(lang()) }
+#[allow(unused_variables)]
+pub fn common_decision_waiting_in<T0: std::fmt::Display>(l: Lang, v_people: T0) -> String { match l { Lang::En => ["Waiting for ".to_string(), v_people.to_string()].concat(), Lang::De => ["Wartet auf ".to_string(), v_people.to_string()].concat() } }
+pub fn common_decision_waiting<T0: std::fmt::Display>(v_people: T0) -> String { common_decision_waiting_in(lang(), v_people) }
+#[allow(unused_variables)]
+pub fn common_depends_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Waiting for Z-".to_string(), v_num.to_string()].concat(), Lang::De => ["Wartet auf Z-".to_string(), v_num.to_string()].concat() } }
+pub fn common_depends<T0: std::fmt::Display>(v_num: T0) -> String { common_depends_in(lang(), v_num) }
+pub fn common_knowledge_in(l: Lang) -> &'static str { match l { Lang::En => "Agent knowledge", Lang::De => "Agentenwissen" } }
+pub fn common_knowledge() -> &'static str { common_knowledge_in(lang()) }
+pub fn common_milestone_in(l: Lang) -> &'static str { match l { Lang::En => "Milestone", Lang::De => "Meilenstein" } }
+pub fn common_milestone() -> &'static str { common_milestone_in(lang()) }
+pub fn common_next_step_in(l: Lang) -> &'static str { match l { Lang::En => "Next step", Lang::De => "Nächster Schritt" } }
+pub fn common_next_step() -> &'static str { common_next_step_in(lang()) }
+pub fn common_no_brief_in(l: Lang) -> &'static str { match l { Lang::En => "No published project notes yet.", Lang::De => "Noch keine veröffentlichten Projektnotizen." } }
+pub fn common_no_brief() -> &'static str { common_no_brief_in(lang()) }
 #[allow(unused_variables)]
 pub fn common_quoted_in<T0: std::fmt::Display>(l: Lang, v_text: T0) -> String { match l { Lang::En => ["“".to_string(), v_text.to_string(), "”".to_string()].concat(), Lang::De => ["„".to_string(), v_text.to_string(), "“".to_string()].concat() } }
 pub fn common_quoted<T0: std::fmt::Display>(v_text: T0) -> String { common_quoted_in(lang(), v_text) }
+pub fn common_roadmap_in(l: Lang) -> &'static str { match l { Lang::En => "Roadmap", Lang::De => "Roadmap" } }
+pub fn common_roadmap() -> &'static str { common_roadmap_in(lang()) }
+pub fn common_roadmap_more_in(l: Lang) -> &'static str { match l { Lang::En => "More tasks in the list", Lang::De => "Weitere Aufgaben in der Liste" } }
+pub fn common_roadmap_more() -> &'static str { common_roadmap_more_in(lang()) }
+pub fn common_roadmap_none_in(l: Lang) -> &'static str { match l { Lang::En => "No upcoming milestones or active tasks.", Lang::De => "Keine anstehenden Meilensteine oder aktiven Aufgaben." } }
+pub fn common_roadmap_none() -> &'static str { common_roadmap_none_in(lang()) }
 pub fn connect_admin_in(l: Lang) -> &'static str { match l { Lang::En => "full access, including deletion", Lang::De => "alles, auch löschen" } }
 pub fn connect_admin() -> &'static str { connect_admin_in(lang()) }
 #[allow(unused_variables)]
@@ -10129,7 +10163,7 @@ pub fn server_inbox_digest_title(v_count: i64) -> String { server_inbox_digest_t
 pub fn server_inbox_doc_edited_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " edited “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat „".to_string(), v_title.to_string(), "“ geändert".to_string()].concat() } }
 pub fn server_inbox_doc_edited<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_edited_in(lang(), v_handle, v_title) }
 #[allow(unused_variables)]
-pub fn server_inbox_fact_checks_waiting_no_worker_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " page is waiting to be checked against its sources: no model is set up and no agent is connected. It remains due.".to_string()].concat() } else { [int(l, v_count), " pages are waiting to be checked against their sources: no model is set up and no agent is connected. They remain due.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Seite wartet auf die Prüfung gegen ihre Quellen: kein Modell eingerichtet und kein Agent verbunden. Sie bleiben fällig.".to_string()].concat() } else { [int(l, v_count), " Seiten warten auf die Prüfung gegen ihre Quellen: kein Modell eingerichtet und kein Agent verbunden. Sie bleiben fällig.".to_string()].concat() } }].concat() } }
+pub fn server_inbox_fact_checks_waiting_no_worker_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " page is waiting for a source check.".to_string()].concat() } else { [int(l, v_count), " pages are waiting for a source check.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Seite wartet auf die Quellenprüfung.".to_string()].concat() } else { [int(l, v_count), " Seiten warten auf die Quellenprüfung.".to_string()].concat() } }].concat() } }
 pub fn server_inbox_fact_checks_waiting_no_worker(v_count: i64) -> String { server_inbox_fact_checks_waiting_no_worker_in(lang(), v_count) }
 #[allow(unused_variables)]
 pub fn server_inbox_fact_checks_waiting_overflow_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " page is waiting to be checked against its sources: more than one night can handle. It remains due.".to_string()].concat() } else { [int(l, v_count), " pages are waiting to be checked against their sources: more than one night can handle. They remain due.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Seite wartet auf die Prüfung gegen ihre Quellen: mehr als eine Nacht schafft. Sie bleiben fällig.".to_string()].concat() } else { [int(l, v_count), " Seiten warten auf die Prüfung gegen ihre Quellen: mehr als eine Nacht schafft. Sie bleiben fällig.".to_string()].concat() } }].concat() } }
