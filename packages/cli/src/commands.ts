@@ -154,10 +154,10 @@ function exampleValue(key: string, field: Field, op?: string): string {
   const variant = field.anyOf?.find((value) => value.type !== "null") ?? field;
   if (variant.pattern?.includes("asset|project|idea"))
     return key === "to" ? "project:partner" : "project:team";
-  if (variant.pattern?.includes("[01]")) return "09:30";
   if (variant.format === "uuid") return "730c3964-72e8-47d7-af09-6d506f6e8dde";
   if (variant.format === "date-time") return "2026-12-07T10:00:00Z";
   if (variant.format === "date") return "2026-12-08";
+  if (variant.pattern?.includes("[01]")) return "09:30";
   const sample =
     variant.enum?.[0] ??
     (variant.type === "integer" ? "1" : example[key]) ??
@@ -166,6 +166,10 @@ function exampleValue(key: string, field: Field, op?: string): string {
 }
 
 export function commandExample(command: Command) {
+  if (command.op.name === "request.ask") {
+    const deadline = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    return `zack request ask --task Z-12 --to alex --activity "Preparing the report" --blocker "Format undecided" --question "Which format?" --options PDF --options CSV --recommended PDF --reason "Preserves the layout" --fallback "Keep the draft" --deadline ${deadline}`;
+  }
   const values = flags(command.op);
   const positionals = (command.op.cli.positional ?? []).filter(
     (key) => !Object.hasOwn(command.defaults ?? {}, key),
@@ -255,7 +259,7 @@ ${exact.op.summary}
 `);
     for (const { key, schema, flag } of fields) {
       console.log(
-        `  --${flag}${hasType(schema, "boolean") ? "" : " <value>"}  ${schema.description ?? ""}${exact.op.input.required?.includes(key) ? " (required)" : ""}`,
+        `  --${flag}${hasType(schema, "boolean") ? "" : schema.enum ? ` <${schema.enum.join("|")}>` : " <value>"}  ${schema.description ?? ""}${fieldType(schema).type === "array" ? " Repeat the flag for each item." : ""}${exact.op.input.required?.includes(key) ? " (required)" : ""}`,
       );
     }
     if (exact.op.name === "time.export")

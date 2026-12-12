@@ -173,10 +173,11 @@ pub fn ask_line(state: &State, item: &InboxItem) -> Option<String> {
             InboxKind::Assigned | InboxKind::Answer => m::web_inbox_ask_assigned().into(),
             InboxKind::Approval => m::web_inbox_ask_approval().into(),
             InboxKind::Expiry => {
-                let left = item.task.as_ref().and_then(|t| t.expires_at).map(|at| (at - chrono::Utc::now()).num_days().max(0));
+                let left = item.task.as_ref().and_then(|t| t.expires_at).map(|at| expiry_days(at, chrono::Local::now()));
                 match left {
                     None => m::web_inbox_still_relevant().into(),
-                    Some(0) => m::web_inbox_expired().into(),
+                    Some(..0) => m::web_inbox_expired().into(),
+                    Some(0) => expiry_label(0),
                     Some(n) => m::web_inbox_expires_in(n),
                 }
             }
@@ -1298,8 +1299,8 @@ fn record_row(state: &State, item: &InboxItem, look: Look) -> El {
         }
         facts.push(task.reference());
         if let Some(at) = task.expires_at {
-            let days = (at - chrono::Utc::now()).num_days().max(0);
-            facts.push(m::desktop_inbox_expires_in_days(days));
+            let days = expiry_days(at, chrono::Local::now());
+            facts.push(expiry_label(days));
         }
     }
     let kind = match item.kind {

@@ -6,5 +6,69 @@
   "common.quoted": {
     "de": "„{text}“",
     "en": "“{text}”"
+  },
+  "common.decisionWaiting": {
+    "de": "Wartet auf {people}",
+    "en": "Waiting for {people}"
+  },
+  "common.decisionOpen": {
+    "de": "Entscheidung offen",
+    "en": "Awaiting decision"
+  },
+  "common.decisionAnswered": {
+    "de": "Beantwortet · Empfang noch offen",
+    "en": "Answered · awaiting receipt"
+  },
+  "common.roadmap": {
+    "de": "Roadmap",
+    "en": "Roadmap"
+  },
+  "common.knowledge": {
+    "de": "Agentenwissen",
+    "en": "Agent knowledge"
+  },
+  "common.noBrief": {
+    "de": "Noch keine veröffentlichten Projektnotizen.",
+    "en": "No published project notes yet."
+  },
+  "common.briefScope": {
+    "de": "Projektwissen, das du sehen kannst",
+    "en": "Project knowledge visible to you"
+  },
+  "common.deadline": {
+    "de": "Frist",
+    "en": "Deadline"
+  },
+  "common.nextStep": {
+    "de": "Nächster Schritt",
+    "en": "Next step"
+  },
+  "common.decisionStale": {
+    "de": "Stand prüfen",
+    "en": "Check for updates"
+  },
+  "common.briefMore": {
+    "de": "Auszug · mehr im Wiki",
+    "en": "Excerpt · see the wiki for more"
+  },
+  "common.milestone": {
+    "de": "Meilenstein",
+    "en": "Milestone"
+  },
+  "common.depends": {
+    "de": "Wartet auf Z-{num}",
+    "en": "Waiting for Z-{num}"
+  },
+  "common.roadmapMore": {
+    "de": "Weitere Aufgaben in der Liste",
+    "en": "More tasks in the list"
+  },
+  "common.roadmapNone": {
+    "de": "Keine anstehenden Meilensteine oder aktiven Aufgaben.",
+    "en": "No upcoming milestones or active tasks."
+  },
+  "common.decisionReceipt": {
+    "de": "Empfang durch Agent bestätigt",
+    "en": "Agent confirmed receipt"
   }
 }

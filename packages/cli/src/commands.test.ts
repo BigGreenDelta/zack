@@ -63,3 +63,14 @@ it("tells a connecting agent that a working preference comes over, with the impo
   );
   expect(lines).toContain(docImportExample());
 });
+
+it("gives a working request example with two choices, a matching recommendation and a future deadline", async () => {
+  const ask = command("request ask");
+  const args = (commandExample(ask).match(/"[^"]*"|\S+/g) ?? [])
+    .slice(3)
+    .map((part) => part.replace(/^"|"$/g, ""));
+  const { input } = await parseInput(ask, args, async () => "");
+  expect(input.options).toHaveLength(2);
+  expect(input.options).toContain(input.recommended);
+  expect(Date.parse(String(input.deadline))).toBeGreaterThan(Date.now());
+});

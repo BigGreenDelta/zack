@@ -4,7 +4,6 @@ use crate::{
     Pick, Picker,
     api::{Edit, Priority, Status, Task},
 };
-use chrono::Utc;
 use rune::ScrollSpec;
 use std::f32::consts::PI;
 
@@ -15,16 +14,13 @@ pub fn view(state: &State, look: Look, window_width: f32) -> El {
     let header = match screen {
         Screen::Today => {
             let done = data.map_or(0, |d| d.done.len());
-            let total = done + tasks.iter().filter(|t| t.status != crate::api::Status::Draft).count();
+            let total = done + tasks.len();
             let blocks = (total <= 16).then(|| {
                 let mut blocks = row().gap(4.0).center_y();
                 for _ in 0..done {
                     blocks = blocks.child(day_block(None));
                 }
-                for task in tasks
-                    .iter()
-                    .filter(|t| t.status != crate::api::Status::Draft)
-                {
+                for task in &tasks {
                     blocks = blocks.child(super::context::task(day_block(Some(task)), task));
                 }
                 blocks
@@ -154,11 +150,19 @@ fn list(state: &State, tasks: &[&Task], look: Look) -> El {
         .scroll_fade(under_pill());
     if tasks.is_empty() {
         let caption = match screen {
+            Screen::Today => messages::web_routes_today_empty(),
             Screen::Pinnwand => messages::desktop_lists_empty_pinboard(),
             Screen::Alle if state.model.filter.active() => messages::desktop_lists_filtered_empty(),
             _ => messages::desktop_lists_all_done(),
         };
-        list = list.child(empty(caption, "list-empty"));
+        let mut message = empty(caption, "list-empty");
+        if screen == Screen::Today && state.model.waiting() > 0 {
+            message = message.child(ghost(
+                "today-inbox", &messages::inbox_waiting(state.model.waiting() as i64),
+                None, |s, tx| s.show(Screen::Inbox, tx),
+            ));
+        }
+        list = list.child(message);
         if screen == Screen::Backlog {
             list = list.child(super::list_tools::trash(state));
         }
@@ -226,6 +230,9 @@ fn meta_line(state: &State, task: &Task, board: bool) -> El {
     meta = meta.children(super::time::task_row_meta(state, task, board));
     if task.side.as_deref() == Some("sales") {
         meta = meta.child(label(messages::labels_side_sales(), EYEBROW, text_2()).pl(2.0));
+    }
+    if let Some(decision) = &task.decision {
+        meta = meta.child(label(&decision.label(), META, bernstein()).min_w(0.0).truncate());
     }
     if board { return meta; }
     let note = task
@@ -350,12 +357,8 @@ pub fn task_row(state: &State, task: &Task, index: usize, look: Look) -> El {
     }
     if screen == Screen::Backlog {
         if let Some(expiry) = task.expires_at {
-            let days = ((expiry - Utc::now()).num_seconds().max(0) + 86_399) / 86_400;
-            let caption = match days {
-                0 => messages::desktop_lists_expired().to_string(),
-                1 => messages::desktop_lists_expires_today().into(),
-                n => messages::desktop_lists_days_left(n as i64),
-            };
+            let days = expiry_days(expiry, chrono::Local::now());
+            let caption = expiry_label(days);
             right = right.child(label(caption, META, if days <= 1 { glut() } else { text_3() }));
         }
     }

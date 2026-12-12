@@ -197,3 +197,15 @@ it("keeps a card whose write is in flight in its place, not late when it comes b
   const failed = pile({ keys: both, late: [] }, [a, c]);
   expect(failed.queue.map((x) => x.key)).toEqual(["a", "c"]);
 });
+
+it("sorts undated cards by arrival however the missing deadline was encoded", () => {
+  const first = { key: "a", at: "2026-12-08", due: null };
+  const last = { key: "b", at: "2026-12-09" };
+  expect(compareCards(first, last)).toBe(-1);
+  expect(compareCards(last, first)).toBe(1);
+});
+
+it("restores a card only once when another row brought it back before undo", () => {
+  const visible = ["a", "b"];
+  expect(rearrange(visible, ["b", ...visible], new Set())).toEqual(["b", "a"]);
+});

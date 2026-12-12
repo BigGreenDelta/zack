@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -76,8 +76,6 @@ try {
           ZACK_TOKEN: agent.token,
           ZACK_URL: url,
           XDG_CONFIG_HOME: dir,
-          PATH: `${dir}:${process.env.PATH}`,
-          ZACK_FIXTURE_DIR: dir,
         },
       },
     );
@@ -138,33 +136,22 @@ try {
       (e) => e.cursor > batch.cursor && e.message.includes("Beide Formate"),
     ),
   );
-  if (process.platform !== "win32") {
-    const binary = join(dir, "t3");
-    await writeFile(
-      binary,
-      '#!/bin/sh\ncat > "$ZACK_FIXTURE_DIR/attempt"\nexit 1\n',
-      { mode: 0o700 },
-    );
-    await api("comment.add", {
-      id: task.num,
-      text: "Bitte im gleichen Thread weiterlesen.",
-    });
-    await assert.rejects(cli("wait", "--resume", "t3", "fixture-thread"));
-    await api("comment.add", {
-      id: task.num,
-      text: "Ein neuer Eintrag nach dem ersten Versuch.",
-    });
-    await writeFile(
-      binary,
-      '#!/bin/sh\n[ "$1" = thread ] && [ "$2" = send ] && [ "$3" = fixture-thread ] && [ "$4" = - ] || exit 1\ncat > "$ZACK_FIXTURE_DIR/delivered"\n',
-    );
-    await cli("wait", "--resume", "t3", "fixture-thread");
-    const delivered = await readFile(join(dir, "delivered"), "utf8");
-    assert.equal(delivered, await readFile(join(dir, "attempt"), "utf8"));
-    assert.match(delivered, /"batchId":"[a-f0-9]{64}"/);
-    assert.match(delivered, /im gleichen Thread/);
-  }
-  const taskAnswer = cli<{ answer: string[] }>(
+  // This token can listen, but it has no registered agent connection.
+  // A failed attempt to resume must leave the event available to the listener.
+  await api("comment.add", {
+    id: task.num,
+    text: "Bitte im gleichen Thread weiterlesen.",
+  });
+  await assert.rejects(
+    cli("wait", "--resume", "t3", "fixture-thread"),
+    (error: Error & { stdout?: string }) =>
+      !!error.stdout?.includes("Cannot resume"),
+  );
+  const retry = await cli<typeof batch>("wait");
+  assert.ok(
+    retry.events.some((event) => event.message.includes("im gleichen Thread")),
+  );
+  const taskAnswer = cli<OpOutput<"task.get">>(
     "task",
     "wait",
     `Z-${task.num}`,
@@ -176,7 +163,7 @@ try {
     { id: task.num, selections: ["PDF", "Text"] },
     agent.token,
   );
-  assert.deepEqual((await taskAnswer).answer, ["Text", "PDF"]);
+  assert.deepEqual((await taskAnswer).selections, ["Text", "PDF"]);
   const q = {
     activity: "Ich prüfe die Vorlage.",
     blocker: "Die Auswahl fehlt.",
@@ -189,31 +176,24 @@ try {
     deadline: new Date(Date.now() + 60_000).toISOString(),
   };
   const ask = await api("request.ask", q, agent.token);
-  const wait = cli<{ answer: string[] }>(
-    "request",
-    "wait",
-    ask.id,
-    "--until-answered",
-  );
+  type Answer = Extract<OpOutput<"request.wait">, { question: unknown }>;
+  const wait = cli<Answer>("request", "wait", ask.id, "--until-answered");
   await sleep(600);
   await api("request.answer", { id: ask.id, selections: ["PDF", "Text"] });
-  assert.deepEqual((await wait).answer, ["Text", "PDF"]);
+  assert.deepEqual((await wait).selections, ["Text", "PDF"]);
   const late = await api(
     "request.ask",
     { ...q, deadline: new Date(Date.now() + 2500).toISOString() },
     agent.token,
   );
-  assert.equal(
-    (
-      await cli<{ answer: string }>(
-        "request",
-        "wait",
-        late.id,
-        "--until-answered",
-      )
-    ).answer,
-    q.fallback,
+  const expired = await cli<Answer>(
+    "request",
+    "wait",
+    late.id,
+    "--until-answered",
   );
+  assert.equal(expired.state, "fallback");
+  assert.equal(expired.question.fallback, q.fallback);
   console.log(
     "CLI/HTTP passed: assignment, saved cursor, human comment, task selections, request selections and deadline fallback.",
   );

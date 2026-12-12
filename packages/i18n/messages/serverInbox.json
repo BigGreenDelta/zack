@@ -160,8 +160,8 @@
     "de": "{count, plural, one {# Seite wartet auf die Prüfung gegen ihre Quellen: mehr als eine Nacht schafft. Sie bleiben fällig.} other {# Seiten warten auf die Prüfung gegen ihre Quellen: mehr als eine Nacht schafft. Sie bleiben fällig.}}"
   },
   "serverInbox.factChecksWaitingNoWorker": {
-    "en": "{count, plural, one {# page is waiting to be checked against its sources: no model is set up and no agent is connected. It remains due.} other {# pages are waiting to be checked against their sources: no model is set up and no agent is connected. They remain due.}}",
-    "de": "{count, plural, one {# Seite wartet auf die Prüfung gegen ihre Quellen: kein Modell eingerichtet und kein Agent verbunden. Sie bleiben fällig.} other {# Seiten warten auf die Prüfung gegen ihre Quellen: kein Modell eingerichtet und kein Agent verbunden. Sie bleiben fällig.}}"
+    "de": "{count, plural, one {# Seite wartet auf die Quellenprüfung.} other {# Seiten warten auf die Quellenprüfung.}}",
+    "en": "{count, plural, one {# page is waiting for a source check.} other {# pages are waiting for a source check.}}"
   },
   "serverInbox.aiBudgetHard": {
     "en": "The AI budget for this month is used up ({spent} of {limit}). The owner can raise it on the Agents page.",

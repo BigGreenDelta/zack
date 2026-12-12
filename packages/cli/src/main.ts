@@ -893,7 +893,7 @@ Example: ${builtin.example}`);
       `${mode}. ${signalReference}`,
       [],
       json,
-      `${mode}\n${signalReference}\n${JSON.stringify(result)}`,
+      `${mode}\n${signalReference}\n${focused?.family === "request" ? formatResult("request.wait", result) : JSON.stringify(result)}`,
     );
   if (focused) {
     await untilStopped((signal) =>

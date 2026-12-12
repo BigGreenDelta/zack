@@ -1,5 +1,8 @@
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
 import { describe, expect, it } from "vitest";
 import {
+  daysLeft,
   expiryPhrase,
   humanDuration,
   nextPlanDay,
@@ -24,15 +27,16 @@ describe("task model helpers", () => {
   });
 
   it("explains backlog expiry in plain German", () => {
-    expect(expiryPhrase(0, "de")).toBe("Heute in den Papierkorb");
-    expect(expiryPhrase(1, "de")).toBe("Morgen in den Papierkorb");
-    expect(expiryPhrase(4, "de")).toBe("In 4 Tagen in den Papierkorb");
+    expect(expiryPhrase(-1, "de")).toBe("Abgelaufen");
+    expect(expiryPhrase(0, "de")).toBe("Läuft heute ab");
+    expect(expiryPhrase(1, "de")).toBe("Läuft morgen ab");
+    expect(expiryPhrase(4, "de")).toBe("Läuft in 4 Tagen ab");
   });
 
   it("explains backlog expiry in plain English", () => {
-    expect(expiryPhrase(0, "en")).toBe("Moves to trash today");
-    expect(expiryPhrase(1, "en")).toBe("Moves to trash tomorrow");
-    expect(expiryPhrase(4, "en")).toBe("Moves to trash in 4 days");
+    expect(expiryPhrase(0, "en")).toBe("Expires today");
+    expect(expiryPhrase(1, "en")).toBe("Expires tomorrow");
+    expect(expiryPhrase(4, "en")).toBe("Expires in 4 days");
   });
 
   it("picks Friday on Mon–Thu and Monday on Fri–Sun", () => {
@@ -71,3 +75,21 @@ describe("task model helpers", () => {
     });
   });
 });
+
+propTest(
+  "counts local dates until expiry regardless of the hour",
+  { seed: 42, maxRuns: 1000 },
+  property(
+    gen.int({ min: 0, max: 365 }),
+    gen.int({ min: -1, max: 8 }),
+    gen.int({ min: 0, max: 23 }),
+    gen.int({ min: 0, max: 23 }),
+    (day, offset, startHour, endHour) => {
+      const now = new Date(2026, 0, 1 + day, startHour);
+      const end = new Date(2026, 0, 1 + day + offset, endHour);
+      expect(daysLeft(end.toISOString(), now)).toBe(end < now ? -1 : offset);
+    },
+  )
+    .example([0, 0, 0, 1])
+    .example([0, 1, 23, 0]),
+);

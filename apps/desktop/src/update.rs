@@ -165,6 +165,8 @@ pub struct Updater {
 pub enum Status {
     #[default]
     Idle,
+    Checking,
+    Current,
     Preparing,
     Ready,
     Manual,
@@ -194,6 +196,9 @@ impl Updater {
             .then(|| self.version.clone())
             .flatten();
         let (sender, receiver) = mpsc::channel();
+        if self.status == Status::Current {
+            self.status = Status::Idle;
+        }
         self.job = Some(receiver);
         self.last_check = Some(clock);
         std::thread::spawn(move || {
@@ -246,8 +251,17 @@ impl Updater {
         if let Some(last) = self.last_check {
             tx.wake_at_key(CHECK_WAKE, last + CHECK_INTERVAL);
         }
+        self.receive()
+    }
+
+    fn receive(&mut self) -> bool {
         let mut changed = false;
-        while let Some(Ok(reply)) = self.job.as_ref().map(Receiver::try_recv) {
+        while let Some(job) = &self.job {
+            let reply = match job.try_recv() {
+                Ok(reply) => reply,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => Reply::Failed(Error::Feed),
+            };
             match reply {
                 Reply::Available(version) => {
                     self.version = Some(version);
@@ -266,14 +280,22 @@ impl Updater {
                     self.job = None;
                     changed = true;
                 }
-                Reply::Current => self.job = None,
+                Reply::Current => {
+                    self.job = None;
+                    if self.status == Status::Checking {
+                        self.status = Status::Current;
+                        self.error = None;
+                        changed = true;
+                    }
+                }
                 Reply::Failed(error) => {
                     self.job = None;
-                    if matches!(error, Error::Offline) && self.status != Status::Preparing {
+                    if matches!(error, Error::Offline) && !matches!(self.status, Status::Checking | Status::Preparing) {
                         continue;
                     }
                     self.error = Some(error.message());
-                    if self.status == Status::Preparing {
+                    if matches!(self.status, Status::Checking | Status::Preparing) {
+                        self.version = None;
                         self.status = Status::Idle;
                     }
                     changed = true;
@@ -285,6 +307,27 @@ impl Updater {
 }
 
 impl State {
+    pub fn check_for_updates(&mut self, tx: &mut Tx) {
+        if !matches!(self.update.status, Status::Idle | Status::Current) {
+            return;
+        }
+        if self.mock.is_some() {
+            self.update.status = Status::Current;
+            return;
+        }
+        if let Some(waker) = &self.waker {
+            self.update.check(tx.clock(), waker.clone());
+        }
+        // Join an automatic check already in flight. Builds without a feed
+        // can only be updated from the download page.
+        if self.update.job.is_some() {
+            self.update.error = None;
+            self.update.status = Status::Checking;
+        } else {
+            self.download_page(tx);
+        }
+    }
+
     pub fn download_page(&mut self, tx: &mut Tx) {
         if let Some(origin) = self.origin() {
             self.open_url(&format!("{origin}/desktop-app"), tx);
@@ -325,6 +368,9 @@ impl State {
             return false;
         }
         let mut changed = self.update.poll(clock, self.waker.as_ref(), tx);
+        if changed && self.update.status == Status::Current && self.settings.is_none() {
+            self.notice(messages::desktop_update_current(), false);
+        }
         if self.update.status == Status::Ready && integration_marker().is_some() {
             self.restart_for_update(tx);
             changed = true;
@@ -354,10 +400,46 @@ impl State {
                 tx.quit();
             } else {
                 self.update.status = Status::Idle;
+                self.update.version = None;
                 self.update.error = Some(Error::Install.message());
             }
             changed = true;
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_manual_check_reports_current_or_offline() {
+        for manual in [false, true] {
+            for offline in [false, true] {
+                let (sender, receiver) = mpsc::channel();
+                let mut updater = Updater {
+                    status: if manual { Status::Checking } else { Status::Idle },
+                    job: Some(receiver),
+                    ..Default::default()
+                };
+                sender.send(if offline { Reply::Failed(Error::Offline) } else { Reply::Current }).unwrap();
+                assert_eq!(updater.receive(), manual);
+                assert!(updater.job.is_none());
+                assert_eq!(updater.error.is_some(), manual && offline);
+                assert_eq!(updater.status == Status::Current, manual && !offline);
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_download_never_looks_ready_and_a_new_check_can_start() {
+        let (sender, receiver) = mpsc::channel();
+        let mut updater = Updater { job: Some(receiver), ..Default::default() };
+        sender.send(Reply::Available("2".into())).unwrap();
+        assert!(updater.receive() && updater.status == Status::Preparing);
+        drop(sender);
+        assert!(updater.receive() && updater.status == Status::Idle);
+        assert!(updater.error.is_some() && updater.job.is_none() && updater.version.is_none());
     }
 }

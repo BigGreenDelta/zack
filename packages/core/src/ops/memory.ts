@@ -668,10 +668,10 @@ type ModelWork = {
  * Runs a model job after the pass has committed, outside the write lock, then
  * writes its result in a short transaction as "Zack KI": a suggestion or a
  * digest line, never a change to a published page. Whatever it writes is
- * rolled back together on failure, before the agent task takes over. Every
+ * rolled back together on failure. Only manual runs can create a fallback task. Every
  * queued source check ends in exactly one counted outcome.
  */
-function queueModelWork(ctx: RunContext, work: ModelWork) {
+function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
   const day = workspaceDay(ctx);
   ctx.afterCommit.push(async (db: Db) => {
     // A provider or schema failure is a result too: "failed".
@@ -706,7 +706,7 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
           return "discarded";
         if (await hasOpenSuggestion(base, doc.id)) return "discarded";
         if (!result) {
-          await upkeepTask(base, doc, ...work.fallback);
+          if (manual) await upkeepTask(base, doc, ...work.fallback);
           return "failed";
         }
         const ai = await ensureAiActor(tx, audit);
@@ -751,8 +751,8 @@ function queueModelWork(ctx: RunContext, work: ModelWork) {
             return "proposed";
           });
         } catch {
-          // A refused or over-limit proposal falls back to the agent task.
-          await upkeepTask(base, doc, ...work.fallback);
+          // Scheduled work stays due for a later pass.
+          if (manual) await upkeepTask(base, doc, ...work.fallback);
           return "failed";
         }
       })();
@@ -1297,7 +1297,7 @@ export async function runMemoryUpkeep(
     options.force ||
     (!prior && (!options.scheduled || hour >= settings.upkeepHourBerlin));
   const summary = runPass
-    ? await upkeepPass(ctx, settings)
+    ? await upkeepPass(ctx, settings, !options.scheduled)
     : ((prior?.summary as UpkeepSummary | undefined) ?? null);
   if (runPass && summary) {
     if (prior)
@@ -1327,7 +1327,11 @@ function factChecksPending(summary: Record<string, unknown>) {
   return done < check.queued;
 }
 
-async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
+async function upkeepPass(
+  ctx: RunContext,
+  settings: MemoryConfig,
+  manual: boolean,
+) {
   const now = ctx.now.getTime();
   const nowIso = stamp(ctx);
   const rollout = Date.parse(settings.rolloutAt);
@@ -1550,7 +1554,8 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
       order by similarity desc limit 10`),
   );
 
-  // 6. Reading and writing work: a model proposal after commit, or a task for an agent.
+  // Scheduled maintenance must never manufacture commitments for the team.
+  // Only an explicit upkeep run can hand work to the task queue.
   const byId = new Map(pages.map((doc) => [doc.id, doc]));
   const model = memoryModelAvailable(memoryModel(ctx));
   let modelJobs = 0;
@@ -1559,8 +1564,9 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     if (await hasOpenSuggestion(ctx, item.doc.id)) return;
     if (model && modelJobs < upkeepCaps.modelJobs) {
       modelJobs++;
-      queueModelWork(ctx, item);
-    } else if (await upkeepTask(ctx, item.doc, ...item.fallback)) upkeepTasks++;
+      queueModelWork(ctx, item, manual);
+    } else if (manual && (await upkeepTask(ctx, item.doc, ...item.fallback)))
+      upkeepTasks++;
   };
   for (const { doc } of drifting.slice(0, 5)) {
     const entries = await ctx.db
@@ -1666,7 +1672,7 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
   // flagged and not checked since, stays due until a check finishes, however
   // long ago it changed. Pages waiting on a person or without sources are
   // counted, not capped.
-  const agentsConnected = await hasConnectedAgent(ctx);
+  const agentsConnected = manual && (await hasConnectedAgent(ctx));
   const checkDue = (doc: Doc) =>
     doc.standMd &&
     (!doc.factCheckedAt ||
@@ -1711,8 +1717,8 @@ async function upkeepPass(ctx: RunContext, settings: MemoryConfig) {
     };
     if (model) {
       factChecksQueued++;
-      queueModelWork(ctx, item);
-    } else if (agentsConnected) {
+      queueModelWork(ctx, item, manual);
+    } else if (manual && agentsConnected) {
       if (await upkeepTask(ctx, doc, ...item.fallback)) factChecksHandedOff++;
     } else factChecksUnchecked++;
   }

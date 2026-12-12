@@ -7,10 +7,6 @@
     "en": "From yesterday",
     "de": "Von gestern"
   },
-  "webRoutes.todayDrafts": {
-    "en": "Drafts waiting for you",
-    "de": "Entwürfe, warten auf dich"
-  },
   "webRoutes.todayRoutines": {
     "en": "Routines",
     "de": "Routinen"
@@ -18,10 +14,6 @@
   "webRoutes.todayEmpty": {
     "en": "Nothing open for today.",
     "de": "Nichts offen für heute."
-  },
-  "webRoutes.todayEmptyHint": {
-    "en": "New tasks for you land here. Whatever is left over moves to Backlog after a day.",
-    "de": "Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog."
   },
   "webRoutes.allPageTitle": {
     "en": "All · Zack",

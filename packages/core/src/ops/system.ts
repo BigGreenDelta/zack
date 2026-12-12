@@ -837,6 +837,7 @@ const search = defineOp({
 const cursor = alias(s.event, "cursor");
 /** The snapshot fields the history feed prints, so search finds what it shows. */
 const historyTextKeys = [
+  "kind",
   "title",
   "name",
   "statusText",

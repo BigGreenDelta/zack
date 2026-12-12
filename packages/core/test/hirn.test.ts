@@ -568,7 +568,7 @@ describe("upkeep checks facts against their sources", () => {
     );
     expect(run.factCheck?.unchecked).toBeGreaterThan(0);
     expect(run.factCheck?.note).toMatch(
-      /^\d+ pages? (?:is|are) waiting.* no model is set up and no agent is connected/,
+      /^\d+ pages? (?:is|are) waiting for a source check/,
     );
   });
 
@@ -603,4 +603,32 @@ describe("upkeep checks facts against their sources", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0].label).toMatch(/^Sehen gleich aus: Z-\d+ und Z-\d+/);
   });
+});
+
+it("keeps background wiki maintenance out of the team task list, even with a connected agent", async () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+  const person = ctx(owner, now);
+  await callOp(person, "token.create", {
+    actor: agent.handle,
+    name: "Test agent",
+  });
+  await callOp(person, "doc.create", {
+    slug: "atelier-angebot",
+    title: "Atelier Angebot",
+    standMd: "Lieferung im März.",
+  });
+  await callOp(person, "doc.remember", {
+    doc: "atelier-angebot",
+    source: "Besprechung",
+    text: "Lea entscheidet sich für April.",
+  });
+  const tasks = () =>
+    database.db.select({ id: schema.task.id }).from(schema.task);
+  const before = await tasks();
+  await callOp(person, "sweep", {});
+  await settle();
+  const run = await callOp(person, "doc.upkeep", {});
+  expect(run.factCheck?.unchecked).toBeGreaterThan(0);
+  expect(run.factCheck?.handedToAgents).toBe(0);
+  expect(await tasks()).toHaveLength(before.length);
 });

@@ -59,6 +59,7 @@ import {
 import { insertMemoryDoc, runPlaybook } from "./memory.ts";
 import {
   agentMayApply,
+  buildPrimeBrief,
   checkAgentDailyLimit,
   checkDocPatch,
   createDocSuggestion,
@@ -78,6 +79,7 @@ import {
   syncDocLinks,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import { taskDecision } from "./task-decisions.ts";
 
 type Project = typeof s.project.$inferSelect;
 function publicProject<T extends Project>(project: T, money: boolean) {
@@ -222,14 +224,114 @@ const list = defineOp({
     );
   },
 });
+// Project views and agents read the same live facts. Keep planned days and
+// deadlines distinct. Work without a deadline follows dated milestones.
+async function roadmap(ctx: RunContext, projectId: string) {
+  const zone = timezone(ctx);
+  const today = dayAt(ctx.now, zone);
+  const limit = 8;
+  const [tasks, milestones] = await Promise.all([
+    ctx.db
+      .select({
+        task: s.task.num,
+        title: s.task.title,
+        date: s.task.dueOn,
+        assignee: s.actor.handle,
+        blocker: s.task.blocker,
+        decision: taskDecision(ctx),
+        next: sql<
+          string | null
+        >`case when ${s.task.stand}->>'current' = 'true' then ${s.task.stand}->>'next' end`,
+        dependency: sql<
+          number | null
+        >`(select dep.num from task_link l join task dep on dep.id=l.from_id
+        where l.to_id=${s.task.id} and l.kind='blocks' and dep.status not in ('done','trash') order by dep.num limit 1)`,
+      })
+      .from(s.task)
+      .leftJoin(s.actor, eq(s.actor.id, s.task.assigneeId))
+      .where(
+        and(
+          eq(s.task.projectId, projectId),
+          memoryVisibility(ctx.actor).canSeeTask(),
+          inArray(s.task.status, ["todo", "doing", "review"]),
+        ),
+      )
+      .orderBy(
+        sql`${s.task.dueOn} asc nulls last`,
+        desc(sql`${s.task.status} = 'doing'`),
+        desc(s.task.priority),
+        s.task.num,
+      )
+      .limit(limit + 1),
+    ctx.db
+      .select({
+        id: s.timelineEntry.id,
+        title: s.timelineEntry.title,
+        at: s.timelineEntry.at,
+      })
+      .from(s.timelineEntry)
+      .where(
+        and(
+          eq(s.timelineEntry.projectId, projectId),
+          eq(s.timelineEntry.kind, "milestone"),
+          gte(
+            s.timelineEntry.at,
+            new Date(range(zone, today).start ?? +ctx.now).toISOString(),
+          ),
+        ),
+      )
+      .orderBy(s.timelineEntry.at, s.timelineEntry.id)
+      .limit(limit + 1),
+  ]);
+  const items = [
+    ...milestones.map((m) => ({
+      milestone: m.id,
+      title: m.title,
+      date: dayAt(m.at, zone),
+      task: null,
+      assignee: null,
+      next: null,
+      blocker: null,
+      decision: null,
+      dependency: null,
+    })),
+    ...tasks,
+  ].sort((a, b) =>
+    a.date && b.date
+      ? a.date.localeCompare(b.date)
+      : Number(!a.date) - Number(!b.date),
+  );
+  return { roadmap: items.slice(0, limit), moreRoadmap: items.length > limit };
+}
+
 const get = defineOp({
   name: "project.get",
   summary: "Get a project by slug.",
   kind: "read",
   positional: ["slug"],
-  input: z.strictObject({ slug: projectRef }),
-  async handler(ctx, { slug }) {
-    return projectView(ctx, await getProject(ctx, slug));
+  input: z.strictObject({
+    slug: projectRef,
+    brief: z
+      .boolean()
+      .optional()
+      .describe(
+        "Show the next eight milestones or active tasks and your visible project knowledge.",
+      ),
+  }),
+  async handler(ctx, { slug, brief }) {
+    const project = await projectView(ctx, await getProject(ctx, slug));
+
+    const [outlook, knowledge] = await Promise.all([
+      brief ? roadmap(ctx, project.id) : undefined,
+      brief && (await isAreaOn(ctx.db, "wiki"))
+        ? buildPrimeBrief(ctx, { project: slug })
+        : undefined,
+    ]);
+    return {
+      ...project,
+      ...(outlook ?? {}),
+      ...(knowledge ? { brief: knowledge } : {}),
+    };
   },
 });
 
@@ -650,7 +752,8 @@ export async function addTimeline(
   const projectId = input.project
     ? (await getProject(ctx, input.project)).id
     : (task?.projectId ?? source?.projectId);
-  if (!projectId) validation("A timeline entry needs a project.");
+  if (!projectId && input.kind !== "feedback")
+    validation("A timeline entry needs a project.");
   if (task?.projectId && task.projectId !== projectId)
     conflict("The task belongs to another project.");
   const inserted = await ctx.audit.insert("timeline", {
@@ -658,7 +761,7 @@ export async function addTimeline(
     title: input.title,
     body: input.body,
     at: input.at ?? source?.occurredAt ?? stamp(ctx),
-    level: input.level,
+    level: input.level ?? (input.kind === "feedback" ? 3 : undefined),
     kind: input.kind,
     actorId: ctx.actor.id,
     taskId: task?.id,
@@ -677,12 +780,12 @@ async function similarEntries(
   input: TimelineInput,
   checked: ReadonlySet<string>,
 ) {
+  const task = input.task === undefined ? null : await getTask(ctx, input.task);
   const projectId = input.project
     ? (await getProject(ctx, input.project)).id
-    : input.task !== undefined
-      ? (await getTask(ctx, input.task)).projectId
-      : null;
-  if (!projectId) return [];
+    : task?.projectId;
+  const feedback = input.kind === "feedback";
+  if (!projectId && !feedback) return [];
   const zone = timezone(ctx);
   const day = dayAt(input.at ?? ctx.now, zone);
   const { start, end } = range(zone, day, day);
@@ -701,21 +804,36 @@ async function similarEntries(
       actor: s.actor.handle,
     })
     .from(s.timelineEntry)
-    .innerJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
+    .leftJoin(s.project, eq(s.project.id, s.timelineEntry.projectId))
     .innerJoin(s.actor, eq(s.actor.id, s.timelineEntry.actorId))
     .where(
       and(
-        eq(s.timelineEntry.projectId, projectId),
-        // Completion entries are written by Zack when a task closes; they
-        // are no event anyone could record twice.
-        ne(s.timelineEntry.kind, "done"),
+        projectId
+          ? eq(s.timelineEntry.projectId, projectId)
+          : isNull(s.timelineEntry.projectId),
+        // Two people can report the same problem independently. Only an
+        // exact repeat by the same reporter on the same task is redundant.
+        feedback
+          ? and(
+              eq(s.timelineEntry.kind, "feedback"),
+              eq(s.timelineEntry.actorId, ctx.actor.id),
+              task
+                ? eq(s.timelineEntry.taskId, task.id)
+                : isNull(s.timelineEntry.taskId),
+              eq(s.timelineEntry.title, input.title),
+              sql`${s.timelineEntry.body} is not distinct from ${input.body ?? null}`,
+            )
+          : and(
+              ne(s.timelineEntry.kind, "done"),
+              ne(s.timelineEntry.kind, "feedback"),
+              near.match,
+            ),
         gte(s.timelineEntry.at, new Date(start ?? 0).toISOString()),
         lt(s.timelineEntry.at, new Date(end ?? 0).toISOString()),
         checked.size ? notInArray(s.timelineEntry.id, [...checked]) : undefined,
-        near.match,
       ),
     )
-    .orderBy(desc(near.score))
+    .orderBy(feedback ? desc(s.timelineEntry.at) : desc(near.score))
     .limit(20);
   return rows
     .filter((row) => !differentLabels(input.title, row.title))
@@ -725,8 +843,7 @@ async function similarEntries(
 
 const timelineAdd = defineOp({
   name: "timeline.add",
-  mcp: "code-only",
-  summary: "Add a meeting, call or other event to a project timeline.",
+  summary: "Record an event on the team timeline.",
   kind: "write",
   positional: ["project", "title"],
   input: z.strictObject({
@@ -739,7 +856,11 @@ const timelineAdd = defineOp({
       .describe(
         "Entries you checked that look similar but are different events.",
       ),
-    kind: timelineFields.kind.default("note").describe("Default note."),
+    kind: timelineFields.kind
+      .default("note")
+      .describe(
+        "Use feedback for requested Zack reports (project optional). Default note.",
+      ),
   }),
   async handler(ctx, { notDuplicateOf, ...input }) {
     // An agent's decision belongs on its page, once; the timeline would hold
@@ -761,7 +882,7 @@ const timelineAdd = defineOp({
     if (ctx.actor.kind === "agent" && similar[0]) {
       const [match] = similar;
       conflict(
-        `"${match.title}" (${match.kind}, @${match.actor}) is already on the ${match.project} timeline for ${match.day}. Nothing added.`,
+        `"${match.title}" (${match.kind}, @${match.actor}) is already on the ${match.project ?? "team"} timeline for ${match.day}. Nothing added.`,
         `Put what is new into the task or page it concerns. If yours is a different event, add it again with notDuplicateOf: ["${match.id}"].`,
       );
     }
@@ -771,16 +892,16 @@ const timelineAdd = defineOp({
 });
 const timelineList = defineOp({
   name: "timeline.list",
-  mcp: "code-only",
-  summary: "List timeline entries by project or zoom level.",
+  summary: "List timeline entries by kind, project or zoom level.",
   kind: "read",
   positional: ["project"],
   input: z.strictObject({
     project: projectRef.optional(),
     level: timelineFields.level,
+    kind: timelineFields.kind.optional(),
     limit,
   }),
-  async handler(ctx, { project, level, limit }) {
+  async handler(ctx, { project, level, kind, limit }) {
     const parent = project ? await getProject(ctx, project) : undefined;
     return ctx.db
       .select({
@@ -803,6 +924,7 @@ const timelineList = defineOp({
         and(
           parent ? eq(s.timelineEntry.projectId, parent.id) : undefined,
           level ? lte(s.timelineEntry.level, level) : undefined,
+          kind ? eq(s.timelineEntry.kind, kind) : undefined,
         ),
       )
       .orderBy(desc(s.timelineEntry.at))

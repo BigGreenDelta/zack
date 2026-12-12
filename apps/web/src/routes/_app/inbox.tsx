@@ -35,6 +35,7 @@ function Inbox() {
   return (
     <PageColumn className="flex min-h-full flex-col overflow-x-clip pb-10">
       <PageHeader
+        className="max-md:portrait:[@media(max-height:640px)]:sr-only"
         title={t("inbox.title")}
         meta={count > 0 ? t("inbox.waiting", { count }) : t("inbox.none")}
       />

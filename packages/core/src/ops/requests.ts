@@ -677,11 +677,16 @@ export async function limitRequests(ctx: OpContext) {
 const ask = defineOp({
   name: "request.ask",
   kind: "write",
-  summary: "Ask one Inbox question in the recipient’s language.",
+  summary:
+    "Ask the decision maker once. Link the existing task. The assignee’s open question already marks it waiting.",
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...questionFields,
-    to: actorRef.optional(),
+    to: actorRef
+      .optional()
+      .describe(
+        "Handle of the person who decides. Defaults to your own person.",
+      ),
     multiple: z.boolean().optional().describe("Allow several listed answers."),
     deadline: datetime,
     riskyFallback: z
@@ -704,6 +709,25 @@ const ask = defineOp({
       if (typeof value === "string") requestText(value);
     const taskId = task === undefined ? null : (await getTask(ctx, task)).id;
     await assertRequestTaskVisible(ctx, taskId);
+    if (taskId) {
+      // A repeated delivery of the same question belongs to its original card.
+      const prior = await ctx.db.query.request.findFirst({
+        where: and(
+          eq(request.taskId, taskId),
+          eq(request.requesterId, ctx.actor.id),
+          eq(request.ownerId, recipient.id),
+          unanswered,
+          isNull(request.fallbackAt),
+          isNull(request.handoff),
+          isNull(request.action),
+          isNull(request.approval),
+          eq(request.deadline, due),
+          eq(request.riskyFallback, riskyFallback ?? false),
+          eq(request.question, question),
+        ),
+      });
+      if (prior) return asked(ctx, prior);
+    }
     await limitRequests(ctx);
     const row = await insertRequest(ctx, {
       ownerId: recipient.id,

@@ -22,7 +22,7 @@ paths, sizes and dates. The CLI does not open or upload the memory files.
 | --- | --- |
 | Session start, including Claude Code and Codex after compaction | Up to 6 KB of context. Up to 3 seconds for Zack. Uses a dated cache offline. |
 | Human prompt | Local name lookup only, with a target under 50 ms. Up to 300 bytes when new names match. |
-| End of turn | One history check bounded to 1.5 seconds when work warrants it. The checkpoint asks once. |
+| End of turn | Only an explicit lasting instruction triggers a recent-write check (up to 1.5 seconds) and at most one reminder. |
 | Claude Code pre-compaction | About 50 tokens to keep open work and unrecorded findings in the summary. |
 | Claude Code and Codex subagent start | Under 500 bytes. The parent records findings by default. |
 

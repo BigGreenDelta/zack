@@ -16,8 +16,8 @@ grouped by tier, **Projekte**, **Alle Aufgaben** with list, sortable table, boar
 scrolls, so the navigation is never cut off.
 
 - **Bereiche.** Owners can switch workspace areas in settings. Navigation follows the workspace snapshot.
-- **Heute** groups your work, then "Wartet auf Freigabe", then "Entwürfe, warten auf dich". Clicking
-  the ring completes with a short chrome moment; the keyboard completes instantly.
+- **Heute** shows your work through today, including reviews. Later plans appear on their day.
+  Drafts stay in **Inbox** and **Alle**. Click the ring or use the keyboard to finish a task.
 - **Neue Aufgabe** accepts multiline details, inline token suggestions, field pickers and answer options.
   The project and assignee start from the current screen.
 - **Transkript / Audio** on Heute (T) opens a native picker or a pasted-text form. Drop a transcript or
@@ -314,8 +314,8 @@ swap atomically on writable supported filesystems. Windows waits for the old exe
 keeps it beside the installation until the replacement starts.
 
 Zack checks on launch, periodically in the background and when returning after an absence. When the
-download is ready, **Update verfügbar** installs and restarts into the same signed-in window and
-screen. An install outside a supported writable location opens **Desktop-App** instead. A failed
+download is ready, **Installieren und neu starten** installs and restarts into the same signed-in window and
+screen. To check now, use **Nach Updates suchen** in Settings or the Mac **Ablage** menu. An install outside a supported writable location opens **Desktop-App** instead. A failed
 verification or restart shows the download page as a fallback. The macOS 0.1.0 download predates the updater and
 requires one install from **Desktop-App**.
 
@@ -324,12 +324,14 @@ Distributors migrating an existing installation can set `ZACK_CARRY_OVER_APP_ID`
 to the previous reverse-DNS identifier. On first launch, Zack copies an existing sign-in to the
 new keyring entry and verifies the copy before removing the old entry.
 
-The universal Mac archive contains an ad-hoc-signed `Zack.app`. On the
-download page, the recommended macOS installer verifies the SHA-256 before extraction and opens
-the app from `/Applications` or `~/Applications`. It replaces an earlier Zack there and refuses
-any other app at that path. For the ZIP, move Zack to Applications and
-try opening it. Then open **System Settings → Privacy & Security**, scroll to **Open Anyway**,
-and confirm with **Open**. [Apple Support](https://support.apple.com/en-us/102445)
+The Mac command fetches the latest installer from `/install-app.sh` each time.
+It verifies the archive checksum, bundle signature, identifier and version before asking Zack to quit.
+It waits for the old process to exit and checks that the new process runs from the installed path.
+If launch fails and Zack is no longer running, the installer restores the previous app.
+It stops if both `/Applications` and `~/Applications` contain Zack.
+
+The universal Mac archive is ad-hoc signed. Apple has not notarized this build.
+Stop if macOS reports a damaged or harmful app. [Apple Support](https://support.apple.com/en-us/102445)
 
 The Windows page offers a ZIP with `Zack.exe` and a PowerShell command that fetches
 `/install-app.ps1`. The installer verifies the SHA-256, installs Zack under

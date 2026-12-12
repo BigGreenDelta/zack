@@ -16,9 +16,8 @@ const groups = {
   task: "Tasks",
   comment: "Comments",
   inbox: "Inbox cards",
-  project: "Projects",
+  project: "Projects, timelines and Zack feedback",
   doc: "Wiki",
-  timeline: "Timeline",
   source: "Sources",
   file: "Attachments",
   tag: "Tags",
@@ -45,6 +44,7 @@ const groups = {
 
 export function groupedAddress(name: string) {
   const [namespace, ...parts] = name.split(".");
+  if (namespace === "timeline") return ["project", name];
   if (namespace === "secret") return ["request", name];
   if (namespace === "suggestion") return ["comment", name];
   if (
@@ -238,6 +238,14 @@ function withoutDescriptions(value: unknown): unknown {
   );
 }
 const sharedFieldHelp = [
+  "Task number, e.g. Z-12.",
+  "Project slug.",
+  "Record UUID.",
+  "Actor handle.",
+  "Timestamp with timezone (ISO 8601).",
+  "Calendar date (YYYY-MM-DD).",
+  "Preview counts and examples. No writes or history.",
+
   "Maximum items to return (default 100).",
   "Nullable fields to reset.",
   "Short, actionable title. Agents: at most 100 characters and no emoji.",
@@ -246,7 +254,7 @@ const sharedFieldHelp = [
 ] as const;
 const sharedDescriptions = new Set<string>(sharedFieldHelp);
 
-export const mcpFieldInstructions = `Common fields: limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
+export const mcpFieldInstructions = `Common fields: tasks use Z-12 or a number, projects use slugs, actors use handles, record IDs are UUIDs, dates YYYY-MM-DD, timestamps ISO 8601 with timezone. dryRun previews without writing. limit caps results (normally 100); clear lists nullable fields to reset without sending them. Agent task titles are actionable, up to 100 characters, and emoji-free. ${agentBodyRule} ${agentCommentRule} Creating actions take an optional idempotencyKey: one random key per intended write; a retry with the same key within a day returns the first result.`;
 
 function advertisedFields(fields: Fields) {
   return Object.fromEntries(

@@ -18,7 +18,7 @@ fn level_names() -> [&'static str; 3] {
     [messages::desktop_timeline_milestone(), messages::desktop_timeline_important(), messages::desktop_timeline_atomic()]
 }
 
-fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 9] {
+fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 10] {
     [
     ("meeting", messages::desktop_timeline_meeting(), 2, &icons::TEAM),
     ("call", messages::desktop_timeline_call(), 2, &icons::FORWARD),
@@ -29,6 +29,7 @@ fn timeline_kinds() -> [(&'static str, &'static str, u8, &'static Icon); 9] {
     ("decision", messages::desktop_timeline_decision(), 1, &icons::SPARK),
     ("note", messages::desktop_timeline_note(), 2, &icons::WIKI),
     ("done", messages::labels_status_done(), 3, &icons::CHECK),
+    ("feedback", messages::labels_feedback(), 3, &icons::FLAG),
     ]
 }
 

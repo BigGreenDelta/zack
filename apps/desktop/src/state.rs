@@ -159,6 +159,7 @@ impl Model {
             return Vec::new();
         };
         let project_ids = self.project_family(data);
+        let today = (self.screen == Screen::Today).then(crate::api::today);
         let mut tasks: Vec<_> = data
             .tasks
             .iter()
@@ -167,10 +168,8 @@ impl Model {
             .filter(|task| match self.screen {
                 Screen::Today => {
                     data.mine(task)
-                        && matches!(
-                            task.status,
-                            Status::Todo | Status::Doing | Status::Draft | Status::Review
-                        )
+                        && matches!(task.status, Status::Todo | Status::Doing | Status::Review)
+                        && task.planned_on.as_deref() <= today.as_deref()
                 }
                 // Like the web Backlog: the whole team's, unassigned work included.
                 Screen::Backlog => task.status == Status::Backlog,
@@ -200,13 +199,12 @@ impl Model {
         tasks
     }
 
-    /// Heute lists work first, then what waits for approval, then drafts. The Backlog lists
+    /// Heute lists work first, then what waits for approval. The Backlog lists
     /// expiring tasks first, then those with a deadline.
     pub fn group(&self, task: &Task) -> u8 {
         match (self.screen, task.status) {
             (Screen::Backlog, _) if task.due_on.is_some() => 1,
             (Screen::Today, Status::Review) => 1,
-            (Screen::Today, Status::Draft) => 2,
             _ => 0,
         }
     }
@@ -215,8 +213,7 @@ impl Model {
     pub fn group_title(&self, group: u8) -> &'static str {
         match (self.screen, group) {
             (Screen::Backlog, _) => messages::desktop_app_due_group(),
-            (_, 1) => messages::labels_status_review(),
-            _ => messages::desktop_app_draft_group(),
+            _ => messages::labels_status_review(),
         }
     }
 
@@ -630,6 +627,21 @@ mod tests {
             tasks,
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn today_only_lists_committed_work_through_today() {
+        let mut model = Model::default();
+        model.replace(snapshot(vec![
+            task(1, Status::Draft, Priority::High),
+            Task { planned_on: Some("2999-01-01".into()), ..task(2, Status::Todo, Priority::High) },
+            Task { planned_on: Some(crate::api::today()), ..task(3, Status::Todo, Priority::Mid) },
+            Task { planned_on: Some("2020-01-01".into()), ..task(4, Status::Doing, Priority::Mid) },
+            task(5, Status::Review, Priority::Mid),
+        ]));
+        assert_eq!(model.tasks().iter().map(|t| t.num).collect::<Vec<_>>(), vec![3, 4, 5]);
+        model.show(Screen::Alle);
+        assert_eq!(model.tasks().len(), 5);
     }
 
     #[test]

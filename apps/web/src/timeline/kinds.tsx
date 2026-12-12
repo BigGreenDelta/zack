@@ -16,6 +16,7 @@ export const kinds: Kind[] = [
   "decision",
   "note",
   "done",
+  "feedback",
 ];
 
 export const kindLabel: Record<Kind, PlainKey> = {
@@ -28,6 +29,7 @@ export const kindLabel: Record<Kind, PlainKey> = {
   decision: "webTimeline.decision",
   note: "webTimeline.note",
   done: "labels.statusDone",
+  feedback: "labels.feedback",
 };
 
 /** The level a new entry of this kind usually has. */
@@ -41,6 +43,7 @@ export const defaultLevel: Record<Kind, Level> = {
   decision: 1,
   note: 2,
   done: 3,
+  feedback: 3,
 };
 
 export const levelLabel: Record<Level, PlainKey> = {
@@ -92,6 +95,7 @@ const paths: Record<Kind, ReactNode> = {
       <path d="M5.6 5.6h4.8M5.6 8h4.8M5.6 10.4h2.8" />
     </>
   ),
+  feedback: <path d="M2 3h12v8H7l-4 3v-3H2zM5 6h6M5 8h4" />,
   done: <path d="m3.2 8.4 3 3 6.6-6.8" />,
 };
 

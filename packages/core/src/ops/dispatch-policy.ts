@@ -14,6 +14,7 @@ import { languageOfActor } from "../language.ts";
 import type { OpContext } from "./define.ts";
 import type { Task } from "./fields.ts";
 import { releasedHandoff, workRequestFor } from "./handoff-work.ts";
+import { awaitingDecision } from "./task-decisions.ts";
 
 type Field =
   | "uncertainRunId"
@@ -338,13 +339,13 @@ export async function runInstructions(ctx: Pick<OpContext, "db">, task: Task) {
   };
 }
 
-export function readyTask(agentId: string | SQLWrapper) {
+export function readyTask(agentId: string | SQLWrapper, now: Date) {
   return and(
     sql`${s.task.assigneeId} = (${agentId})::uuid`,
     eq(s.task.weight, "easy"),
     isNull(s.task.uncertainRunId),
     sql`${s.task.status} in ('todo', 'doing')`,
-    sql`${s.task.blocker} is null`,
+    sql`${s.task.blocker} is null and not ${awaitingDecision(now)}`,
     sql`(coalesce(cardinality(${s.task.options}), 0) = 0 or ${s.task.answer} is not null)`,
     sql`${s.project.archivedAt} is null`,
   );
@@ -352,7 +353,7 @@ export function readyTask(agentId: string | SQLWrapper) {
 
 export function dispatchableTask(agentId: string | SQLWrapper, now: Date) {
   return and(
-    readyTask(agentId),
+    readyTask(agentId, now),
     or(
       and(humanAssignment(s.task.id), ownerAllows(s.task.id, agentId)),
       originalHandoff(now),

@@ -263,6 +263,7 @@ pub struct Request {
     /// The linked task's title: the secondary line under the asking agent's words.
     pub task_title: Option<String>,
     pub answered_at: Option<String>,
+    pub acknowledged: Option<String>,
     pub fallback_at: Option<String>,
     /// A Freigabe's or a takeover's verdict: `yes`, `change` or `no` (a takeover that can't be done).
     pub verdict: Option<String>,
@@ -330,6 +331,9 @@ pub fn settled_line_in(request: &Request, l: crate::i18n::Lang) -> Option<String
         });
         if let Some(door) = request.answered_via.as_deref() {
             parts.push(m::inbox_waiting_door_in(l, door));
+        }
+        if request.acknowledged.as_deref() == Some("answered") {
+            parts.push(m::common_decision_receipt_in(l).into());
         }
     } else if request.state == RequestState::Fallback {
         let fallback = if request.ssh_person().is_some() { m::server_inbox_key_approval_fallback_in(l) } else { &request.question.fallback };

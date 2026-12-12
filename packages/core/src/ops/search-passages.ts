@@ -47,6 +47,8 @@ export type Passage = {
 
 type Text = Omit<Passage, "passage" | "date"> & {
   text: string | null;
+  aliases?: string[];
+  decision?: boolean;
   /** When it was said or last changed; ties go to the newer statement. */
   at: string | Date;
 };
@@ -79,16 +81,19 @@ export function bestParagraph(text: string, terms: string[], title = "") {
     if (!paragraph) continue;
     const lower = paragraph.toLowerCase();
     let score = 0;
+    let titleHit = false;
     let at = -1;
     for (const part of stems) {
       const found = lower.indexOf(part);
       if (found < 0) {
-        if (named.includes(part)) score++;
+        if (named.includes(part)) titleHit = true;
         continue;
       }
       score++;
       if (at < 0 || found < at) at = found;
     }
+    // The title can locate a page, but cannot outweigh a newer fact in its body.
+    if (!score && titleHit) score = 0.5;
     if (score > best.score) best = { passage: paragraph, score, at };
   }
   if (!best.score) return best;
@@ -141,6 +146,7 @@ export async function searchPassages(
     ? and(vis.canSeeDoc(), eq(s.doc.draft, false))
     : discoverableDoc(vis);
   const docText = s.docSearchText(s.doc);
+  const aliasMatch = sql`${input.query.trim().toLowerCase()} = any(${s.doc.aliases})`;
   const entryText = s.docEntry.text;
   const timelineText = sql`(${s.timelineEntry.title} || ' ' || coalesce(${s.timelineEntry.body}, ''))`;
   const sourceText = sql`(${s.source.title} || ' ' || ${s.source.text})`;
@@ -150,6 +156,7 @@ export async function searchPassages(
       ? ctx.db
           .select({
             slug: s.doc.slug,
+            aliases: s.doc.aliases,
             title: s.doc.title,
             project: s.project.slug,
             standMd: s.doc.standMd,
@@ -162,14 +169,21 @@ export async function searchPassages(
           })
           .from(s.doc)
           .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
-          .where(and(pageScope, inProject, matches(docText)))
-          .orderBy(desc(rank(docText)), desc(s.doc.updatedAt))
+          .where(
+            and(
+              pageScope,
+              inProject,
+              sql`(${matches(docText)} or ${aliasMatch})`,
+            ),
+          )
+          .orderBy(desc(aliasMatch), desc(rank(docText)), desc(s.doc.updatedAt))
           .limit(candidates)
       : [],
     input.wiki
       ? ctx.db
           .select({
             id: s.docEntry.id,
+            kind: s.docEntry.kind,
             at: s.docEntry.at,
             text: s.docEntry.text,
             source: s.docEntry.source,
@@ -247,6 +261,7 @@ export async function searchPassages(
       const base = {
         type: "page" as const,
         title: page.title,
+        aliases: page.aliases,
         project: page.project,
         ref: `wiki:${page.slug}`,
         open: `doc.get ${page.slug}`,
@@ -275,6 +290,7 @@ export async function searchPassages(
     ...entries.map(
       (entry): Text => ({
         type: "entry",
+        decision: entry.kind === "decision" || entry.kind === "correction",
         title: entry.title,
         project: entry.project,
         text: entry.text,
@@ -315,31 +331,47 @@ export async function searchPassages(
       }),
     ),
   ];
-  const found = texts.flatMap(({ text, at, ...rest }, order) => {
-    if (!text?.trim()) return [];
-    const best = bestParagraph(text, terms, rest.title);
-    const time = new Date(at).getTime();
-    return best.score
-      ? [
-          {
-            ...rest,
-            passage: best.passage,
-            date: day(at),
-            score: best.score,
-            time,
-            order,
-          },
-        ]
-      : [];
-  });
-  // Most terms first; a tie goes to the newer statement, then to the
-  // candidate order the database ranked.
+  const found = texts.flatMap(
+    ({ text, at, aliases, decision, ...rest }, order) => {
+      if (!text?.trim()) return [];
+      const best = bestParagraph(
+        text,
+        terms,
+        [rest.title, ...(aliases ?? [])].join(" "),
+      );
+      const time = new Date(at).getTime();
+      return best.score
+        ? [
+            {
+              ...rest,
+              passage: best.passage,
+              date: day(at),
+              score: best.score,
+              decision: Number(!!decision),
+              time,
+              order,
+            },
+          ]
+        : [];
+    },
+  );
+  // For equal coverage prefer accepted decisions and corrections, then recency.
   found.sort(
-    (a, b) => b.score - a.score || b.time - a.time || a.order - b.order,
+    (a, b) =>
+      b.score - a.score ||
+      b.decision - a.decision ||
+      b.time - a.time ||
+      a.order - b.order,
   );
   const seen = new Set<string>();
   const result: Passage[] = [];
-  for (const { score: _score, time: _time, order: _order, ...hit } of found) {
+  for (const {
+    score: _score,
+    decision: _decision,
+    time: _time,
+    order: _order,
+    ...hit
+  } of found) {
     const key = hit.passage.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

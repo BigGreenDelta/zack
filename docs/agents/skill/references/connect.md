@@ -24,11 +24,7 @@ ends with the manual. Read relevant local notes yourself and use the wiki
 operations listed in the connect output to bring over what a teammate would need.
 
 The session hook loads up to 6 KB in a 3-second budget. The prompt hook does a
-local lookup and adds up to 300 bytes. Edits trigger a checkpoint when Zack
-knows the work. The hook remembers folders where the agent used Zack, so a
-later edit there can trigger a checkpoint. It checks recent writes before
-prompting; in `claude -p` and `codex exec`,
-whose last message is the output, it asks for the answer again as that message. Compaction and subagent
+local lookup and adds up to 300 bytes. At the end of a turn, an explicit lasting instruction such as “from now on” can prompt one reminder if the agent has made no recent write. File edits, lookups and helper results alone do not trigger it. Compaction and subagent
 guidance are each under 500 bytes where supported. `ZACK_HOOKS=off` silences
 hooks in one shell. `zack doctor` checks setup and hook trust.
 `zack connect --remove` removes the installed harness entries.

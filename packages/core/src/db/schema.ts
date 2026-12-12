@@ -242,6 +242,7 @@ export const timelineKind = pgEnum("timeline_kind", [
   "decision",
   "note",
   "done",
+  "feedback",
 ]);
 export const sourceKind = pgEnum("source_kind", [
   "transcript",
