@@ -45,7 +45,7 @@ after each video finishes.
 | `ask` | Point 2: blocker question card (`request.ask`), one-click answer, agent wakes via `request.wait`. | 20.3 s / 20.0 s |
 | `brain` | Point 3: meetings turned into proposals, instant wiki search & architecture runbook, shared 3D brain. | 22.4 s / 21.0 s |
 | `connect` | Point 4: one pasted prompt on `/agents`, browser-approved connect with zero token copying. | 18.1 s / 17.5 s |
-| `keys` | Key store: encrypted `/schluessel` collections, one-tap Inbox release, the value goes into the process environment (never in chat). | 23.9 s / 22.5 s |
+| `keys` | An Inbox approval lets the demo process read a key from an encrypted collection as an environment variable. The person never needs to paste it into chat. | 23.9 s / 22.5 s |
 
 Lengths are the renders of 2026-12-10, all voiced in both languages. A scene stretches to fit
 its narration, so a narrated cut runs longer than its script.
