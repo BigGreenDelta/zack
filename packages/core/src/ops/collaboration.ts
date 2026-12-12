@@ -387,6 +387,11 @@ async function inboxReader(
     or(isNull(s.meeting.id), meetingVisible(ctx.actor.ownerId ?? viewerId)),
     includeAllKinds ? undefined : inArray(s.inboxItem.kind, defaultInboxKinds),
     cleared ? undefined : isNull(s.inboxItem.clearedAt),
+    // A withdrawn question explains a disappearing card for a day. Keep
+    // the reason in history and in the full listing without another click.
+    cleared
+      ? undefined
+      : sql`(${s.inboxItem.action} is distinct from 'withdrawn' or ${s.inboxItem.createdAt} > ${nowIso}::timestamptz - interval '24 hours')`,
   );
   const queryRows = (
     roleFilter: ReturnType<typeof sql<boolean>>,

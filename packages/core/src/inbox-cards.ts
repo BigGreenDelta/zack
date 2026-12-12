@@ -459,7 +459,7 @@ export function compareCards(a: CardOrder, b: CardOrder) {
   const proposal = (card: CardOrder) =>
     card.draft || card.type === "burst" ? 1 : 0;
   if (proposal(a) !== proposal(b)) return proposal(a) - proposal(b);
-  if (a.due !== b.due) {
+  if ((a.due ?? null) !== (b.due ?? null)) {
     if (!a.due) return 1;
     if (!b.due) return -1;
     return a.due < b.due ? -1 : 1;

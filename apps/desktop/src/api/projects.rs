@@ -1,6 +1,56 @@
 use super::*;
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBrief {
+    pub brief: Option<Knowledge>,
+    #[serde(default)]
+    pub roadmap: Vec<RoadmapItem>,
+    #[serde(default)]
+    pub more_roadmap: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RoadmapItem {
+    pub title: String,
+    pub date: Option<String>,
+    pub task: Option<u32>,
+    pub assignee: Option<String>,
+    pub next: Option<String>,
+    pub blocker: Option<String>,
+    pub decision: Option<TaskDecision>,
+    pub dependency: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Knowledge {
+    #[serde(default)]
+    pub pages: Vec<BriefPage>,
+    #[serde(default)]
+    pub recent_verlauf: Vec<BriefEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefPage {
+    pub slug: String,
+    pub title: String,
+    pub stand: String,
+    pub agent_notes: Option<String>,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct BriefEntry {
+    pub doc: String,
+    pub at: String,
+    pub text: String,
+    pub source: String,
+}
+
+
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct ProjectCounts {
     pub total: usize,
     pub sales: usize,

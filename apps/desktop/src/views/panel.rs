@@ -56,6 +56,9 @@ pub fn view(state: &State, panel: &Panel, look: Look, insets: rune::ChromeInsets
         body = body.child(super::task_detail::stand(state, panel));
     }
     body = body.children(super::memo::detail(state, task));
+    if let Some(decision) = &task.decision {
+        body = body.child(label(&decision.label(), META_STRONG, bernstein()).w_full().wrap_anywhere());
+    }
     if let Some(blocker) = &task.blocker {
         let unblock = task.clone();
         body = body.child(
@@ -154,7 +157,7 @@ pub(super) fn discard_dialog(panel: &Panel, look: Look) -> Option<El> {
 }
 
 fn status_capsule(task: &Task, finishing: bool) -> El {
-    let caption = if task.blocker.is_some() { messages::desktop_task_detail_blocked() } else { task.status.label() };
+    let caption = if task.blocked() { messages::desktop_task_detail_blocked() } else { task.status.label() };
     row()
         .h(32.0)
         .pl(7.0)

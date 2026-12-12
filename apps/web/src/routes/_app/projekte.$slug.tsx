@@ -5,6 +5,7 @@ import { ProjectAssets } from "../../asse/Overview";
 import { TaskGraph } from "../../graph/TaskGraph";
 import { type PlainKey, useT } from "../../i18n";
 import { useShortcut } from "../../keyboard/registry";
+import { ProjectBrief } from "../../projects/ProjectBrief";
 import { ProjectBudget, ProjectOrigin } from "../../projects/ProjectGlance";
 import { ProjectHeader, StandCard } from "../../projects/ProjectHeader";
 import { ProjectTasks, projectTasksQuery } from "../../projects/ProjectTasks";
@@ -136,6 +137,7 @@ function ProjectPage() {
       {tab === "aufgaben" && (
         <div className="mb-6">
           <StandCard project={project} hue={hue(project.slug)} />
+          <ProjectBrief key={slug} slug={slug} />
           {time && <ProjectBudget project={project} />}
           {ideas && <ProjectOrigin slug={slug} />}
         </div>

@@ -1035,7 +1035,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
             if run.state == "needs_input" { messages::desktop_task_detail_needs_reply() } else { messages::desktop_task_detail_running_now() },
             run.machine.as_ref().map_or(String::new(), |machine| messages::desktop_task_detail_on_machine(machine))
         )),
-        (None, Some(name)) => Some(if task.blocker.is_some() {
+        (None, Some(name)) => Some(if task.blocked() {
             messages::desktop_task_detail_blocked().into()
         } else if let Some(channel) = &task.agent_delivery {
             messages::desktop_task_detail_notified_via(if channel == "slack" { messages::desktop_task_detail_slack() } else { messages::desktop_task_detail_webhook() }, name)
@@ -1059,7 +1059,7 @@ pub fn dispatch(state: &State, task: &Task) -> Option<El> {
     };
     let picking = state.panel.as_ref().is_some_and(|panel| panel.extra.picking);
     let num = task.num;
-    if active.is_none() && task.blocker.is_none() && open {
+    if active.is_none() && !task.blocked() && open {
         let mut buttons = row().gap(8.0).child(
             ghost("dispatch-agent", messages::desktop_task_detail_should_agent_do_this(), None, move |s, tx| {
                 if default {

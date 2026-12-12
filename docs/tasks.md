@@ -10,18 +10,12 @@ assignment to its creator.
 
 Read a task with `task.get` and its discussion with `comment.list`. Record
 progress with `comment.add` and blockers with `task.block`. Blocking preserves status. Find the exact handle with `actor.list` (filter by query or human kind), then include it as @handle. The blocker response names the people notified and any unresolved handles. Clear blockers with
-`task.unblock`. For decisions with options use `task.answer`; when a person answers an agent's question, the task goes back to that agent. Plan a task for a day without setting a deadline via `todo.plan` (`on: null` clears the day and returns it to backlog). Use
+`task.unblock`. For decisions with options use `task.answer`; when a person answers an agent's question, the task goes back to that agent. For a task on your person’s list use their handle as `assignee`. Set `plannedOn` when creating an assigned to-do. Use `dueOn` only for a deadline. Reschedule via `todo.plan` (`on: null` clears the day and returns it to backlog). Use
 `task.link`, `task.links`, and `task.unlink` to record relationships.
 
 Close work through `task.status` with status `done` and a single-line note
 citing a test result, commit or URL. Big tasks move to review for a person.
-A task you create for yourself or another agent of your person is a record:
-note your work freely and close it yourself with a line of proof. It does not
-wait for anyone and expires after seven days. A task for a person, another
-person's agent or the shared board is a draft asking for their time. Set the
-confirmed flag when your person made the commitment or asked for the work;
-it counts for you, your person and their other agents, and the task then
-waits for nobody. Anyone else still gets a draft. One agent keeps at most 10
+Finish work you can do now without creating a task. Create one for explicit tracking, a handoff or a commitment that remains open. Use `confirmed` for agreed work for your person or their agents, subject to their approval policy. Otherwise, drafts for agents in this group are normally records that expire after seven days. Work for colleagues or the shared board needs their acceptance. One agent keeps at most 10
 drafts waiting for one person (the pile the draft lands on); the next is refused. An
 extraction or an import stops filing there: its result, and the source, say how
 many were not filed and which (the source text stays the record). Both look
@@ -40,6 +34,7 @@ get `similar` instead. Changes to human titles or bodies via `task.update` becom
 suggestions. Humans use `suggestion.apply` and `suggestion.dismiss`.
 
 Use `inbox.list` to see assignments, decisions, suggestions and review items.
+After 24 hours, withdrawn questions leave the default list. Set `cleared: true` to include their reasons.
 Use `inbox.clear` to dismiss a resolved item. In MCP the input named `action`
 on this operation is spelled `resolution` so the tool can use `action` to
 choose the operation.

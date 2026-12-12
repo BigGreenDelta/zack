@@ -146,6 +146,13 @@ def build_env(_args):
         file.write(f"ZACK_DESKTOP_COMMIT={commit}\n")
 
 
+def archive_name(product_version, platform, run_id, attempt):
+    # People see the same version as in the app. The updater separately
+    # compares signed build numbers, including rebuilds of the same version.
+    suffix = "tar.gz" if platform == "linux-x64" else "zip"
+    return f"Zack-{product_version}-{run_id}-{attempt}-{platform}.{suffix}"
+
+
 def package(args):
     version, commit = metadata()
     update_version = os.environ.get("ZACK_DESKTOP_VERSION", version)
@@ -154,8 +161,7 @@ def package(args):
     run_id = os.environ.get("GITHUB_RUN_ID", "local")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     args.output.mkdir(parents=True, exist_ok=True)
-    extension = "tar.gz" if args.platform == "linux-x64" else "zip"
-    archive = args.output.resolve() / f"Zack-{update_version}-{run_id}-{attempt}-{args.platform}.{extension}"
+    archive = args.output.resolve() / archive_name(version, args.platform, run_id, attempt)
     if args.platform == "macos-universal":
         identity = mac_bundle_identity(version, commit, update_version)
         with tempfile.TemporaryDirectory() as work:
@@ -261,8 +267,7 @@ def publish(args):
             or manifest["version"] != version or len(manifest["platforms"]) != 1):
         raise SystemExit("Expected one desktop archive from this checkout and run.")
     platform, entry = next(iter(manifest["platforms"].items()))
-    suffix = "tar.gz" if platform == "linux-x64" else "zip"
-    name = f"Zack-{version}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{platform}.{suffix}"
+    name = archive_name(product_version, platform, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
     if platform not in PLATFORMS or entry["file"] != name:
         raise SystemExit("Unexpected desktop release archive name.")
     sign(args.output)

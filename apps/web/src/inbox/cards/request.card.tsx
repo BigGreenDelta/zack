@@ -214,9 +214,13 @@ function answeredLine(row: Request, t: Translate, language: Language) {
             : "inboxWaiting.answered",
           { at: at(row.answeredAt) },
         );
-    return row.answeredVia
-      ? `${when} · ${t("inboxWaiting.door", { door: row.answeredVia })}`
-      : when;
+    return [
+      when,
+      row.answeredVia && t("inboxWaiting.door", { door: row.answeredVia }),
+      row.acknowledged === "answered" && t("common.decisionReceipt"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   }
   return row.state === "fallback"
     ? t("inboxWaiting.noAnswer", {

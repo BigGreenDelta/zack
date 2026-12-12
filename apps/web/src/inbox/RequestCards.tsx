@@ -28,6 +28,7 @@ const handoffStatus: Record<string, PlainKey> = {
 };
 
 export function RequestLog({ task }: { task?: number }) {
+  const actors = useActors();
   const { data } = useQuery(
     opQuery(
       "request.list",
@@ -61,8 +62,16 @@ export function RequestLog({ task }: { task?: number }) {
               {row.question.question}
             </Link>
             <p className="text-meta text-text-2">
-              @{row.from} · {row.to ? `@${row.to}` : t("webInbox.toYou")} ·{" "}
+              @{row.from}
+              {row.to
+                ? ` → @${row.to}`
+                : !row.handoff && actors.byId.get(row.ownerId)
+                  ? ` → @${actors.byId.get(row.ownerId)?.handle}`
+                  : ""}
+              {" · "}
               {fullDate(row.createdAt)}
+              {row.acknowledged === "answered" &&
+                ` · ${t("common.decisionReceipt")}`}
               {row.state === "fallback"
                 ? ` · ${t("webInbox.deadlinePassed")}`
                 : row.state === "pending" && !row.decision

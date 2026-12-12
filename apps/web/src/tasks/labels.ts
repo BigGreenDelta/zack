@@ -1,5 +1,5 @@
-import type { PlainKey } from "../i18n";
-import type { Priority, Side, Status, Tier, Weight } from "./model";
+import type { PlainKey, Translate } from "../i18n";
+import type { Priority, Side, Status, TaskCard, Tier, Weight } from "./model";
 import type { FieldKind } from "./pickers";
 
 /**
@@ -7,6 +7,18 @@ import type { FieldKind } from "./pickers";
  * `model.ts` still has the same words in German as plain strings for the
  * areas that are not converted yet; those move here when their area does.
  */
+export function decisionLabel(
+  t: Translate,
+  decision: NonNullable<TaskCard["decision"]>,
+) {
+  if (decision.stage === "answered") return t("common.decisionAnswered");
+  return decision.people.length
+    ? t("common.decisionWaiting", {
+        people: decision.people.map((handle) => `@${handle}`).join(", "),
+      })
+    : t("common.decisionOpen");
+}
+
 export const statusKey: Record<Status, PlainKey> = {
   draft: "labels.statusDraft",
   backlog: "labels.statusBacklog",

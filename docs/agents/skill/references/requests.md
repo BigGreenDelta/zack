@@ -47,7 +47,7 @@ you will execute. If it changes, ask again. Stop when the policy says never. Zac
 consumes the payload you submit. It cannot observe or prevent external actions you perform
 independently.
 
-In waker mode the machine runner delivers addressed changes. Read the named object before acting. In listener mode use `zack task wait Z-12 --until-answered --json` for task options, or `zack wait --since last --json` for addressed updates and rearm after each batch. Run the listener in the session’s workspace. Where shell completion cannot start a turn, add `--resume <harness> "$session"`. A managed Zack worker resumes its recorded session with the decision.
+In waker mode the machine runner delivers addressed changes. Read the named object before acting. In listener mode use `zack task wait Z-12 --until-answered --json` for task options, or `zack wait --since last --json` for addressed updates and rearm after each batch. Run the listener in the session’s workspace. Only a Work connection with a registered local session can use `--resume <harness> "$session"`. Listener-only connections print updates here. A managed Zack worker resumes its recorded session with the decision.
 
 Set multiple on an ask or a task to accept several choices. Submit selections as a list.
 Link the task: it gets a receipt naming the request; the result and evidence stay in the request. Use request.return with a reason when you

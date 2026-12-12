@@ -659,6 +659,7 @@ impl State {
                 if self.graph_active() { self.load_graph(); }
                 if self.model.screen == Screen::Project && self.projects.tab == views::projects::Tab::Tasks {
                     self.load_project_tasks();
+                    self.refresh_project_brief();
                 }
                 self.sync_error = None;
                 if self.model.screen == Screen::Agents { self.load_agent_tokens(false); }
@@ -734,6 +735,11 @@ impl State {
             (Page::TimelineSource(id), result) => self.timeline_source_loaded(id, result),
             (Page::Graph(project), result) => self.graph_loaded(project, result),
             (Page::ArchivedProjects, result) => self.archived_projects_loaded(result),
+            (Page::ProjectBrief(slug), result) => {
+                if self.model.screen == Screen::Project && self.model.project.as_ref() == Some(&slug) {
+                    self.project_brief_loaded(result);
+                }
+            }
             (Page::ProjectTasks(slug), result) => {
                 if self.model.screen == Screen::Project && self.model.project.as_ref() == Some(&slug) {
                     if let Ok(Loaded::ProjectTasks(tasks)) = result {
@@ -746,7 +752,7 @@ impl State {
                     }
                 }
             }
-            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
+            (_, Ok(Loaded::Agents(_) | Loaded::Keys(_) | Loaded::Meetings(_) | Loaded::Requests(..) | Loaded::DateWords(_) | Loaded::History(_) | Loaded::Timeline(_) | Loaded::TimelineSource(_) | Loaded::Graph(_) | Loaded::ProjectBrief(_) | Loaded::ProjectTasks(_) | Loaded::ArchivedProjects(_))) => {},
             (Page::Sources(false), Ok(Loaded::Sources(sources))) => self.capture.recent = Some(Ok(sources)),
             (Page::Sources(false), Err(error)) => self.capture.recent = Some(Err(error)),
             (Page::Sources(true), Ok(Loaded::Sources(sources))) => self.checked_processing(sources),

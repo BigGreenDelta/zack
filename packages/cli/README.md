@@ -97,14 +97,10 @@ in the task comments.
 
 ### Persistent harness setup
 
-A standing block adds at most 1,536 bytes per session. The session-start hook
-loads up to 6 KB in a 3-second budget and can use a dated cache offline. The
-human-prompt hook matches cached names locally and adds at most 300 bytes.
-At the end of a turn, a work signal can trigger one 1.5-second history check
-and a one-shot checkpoint. Where supported, pre-compaction and subagent-start
-guidance each add under 500 bytes. Claude Code and Codex reload the manual
-after compaction. See [Persistent harness setup](../../docs/setup/more.md#persistent-harness-setup)
-for the harness differences.
+Zack reminds an agent once about an explicit decision worth keeping. Routine
+edits and project mentions do not trigger a reminder at the end of a turn.
+See [Persistent harness setup](../../docs/setup/more.md#persistent-harness-setup)
+for the hooks each client runs and the context they add.
 
 `zack doctor` checks the block, hooks, Codex trust, skill and MCP entry.
 Use `ZACK_HOOKS=off` in one shell, `zack hook remove` for local hooks,

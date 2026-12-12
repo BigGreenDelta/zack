@@ -29,6 +29,11 @@ import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { checkText, getProject, getTask, stamp, title } from "./fields.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import {
+  awaitingDecision,
+  type TaskDecision,
+  taskDecision,
+} from "./task-decisions.ts";
 
 type Doc = typeof s.doc.$inferSelect;
 
@@ -1651,6 +1656,7 @@ export async function buildPrimeBrief(
       docIds.length
         ? ctx.db
             .select({
+              id: s.docEntry.id,
               doc: s.doc.slug,
               at: s.docEntry.at,
               kind: s.docEntry.kind,
@@ -1690,6 +1696,7 @@ export async function buildPrimeBrief(
           options: s.task.options,
           answer: s.task.answer,
           blocker: s.task.blocker,
+          decision: taskDecision(ctx),
         })
         .from(s.task)
         .where(
@@ -1700,6 +1707,7 @@ export async function buildPrimeBrief(
             or(
               and(isNotNull(s.task.options), isNull(s.task.answer)),
               isNotNull(s.task.blocker),
+              awaitingDecision(ctx.now),
               eq(s.task.status, "review"),
             ),
           ),
@@ -1781,8 +1789,10 @@ export async function buildPrimeBrief(
       status: string;
       options?: string[];
       blocker?: string;
+      decision?: TaskDecision;
     }>,
     recentVerlauf: [] as Array<{
+      id: string;
       doc: string;
       at: string;
       kind: string;
@@ -1855,6 +1865,7 @@ export async function buildPrimeBrief(
         ...(t.options && !t.answer
           ? { options: t.options.slice(0, 4).map((o) => clip(o, 60) ?? "") }
           : {}),
+        ...(t.decision ? { decision: t.decision } : {}),
         ...(t.blocker ? { blocker: clip(t.blocker, 160) ?? "" } : {}),
       },
       `task.get Z-${t.num}`,
@@ -1863,6 +1874,7 @@ export async function buildPrimeBrief(
     tryAdd(
       brief.recentVerlauf,
       {
+        id: e.id,
         doc: e.doc,
         at: e.at.slice(0, 10),
         kind: e.kind,

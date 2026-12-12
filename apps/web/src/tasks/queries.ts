@@ -50,7 +50,10 @@ function matches(
   if (filter.priority && row.priority !== filter.priority) return false;
   if (filter.weight && row.weight !== filter.weight) return false;
   if (filter.tag && !row.tags.includes(filter.tag)) return false;
-  if (filter.blocked !== undefined && Boolean(row.blocker) !== filter.blocked)
+  if (
+    filter.blocked !== undefined &&
+    Boolean(row.blocker || row.decision?.stage === "waiting") !== filter.blocked
+  )
     return false;
   if (filter.creatorKind && row.creatorKind !== filter.creatorKind)
     return false;

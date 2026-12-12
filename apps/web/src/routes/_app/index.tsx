@@ -5,7 +5,7 @@ import { RoutinesPage } from "../../asse/Routines";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { areasQuery } from "../../shell/areas";
-import { shellQueries } from "../../shell/data";
+import { shellQueries, useInboxCount } from "../../shell/data";
 import { FirstSteps } from "../../shell/FirstSteps";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
@@ -23,7 +23,7 @@ import { localDate, monday } from "../../time/model";
 
 const heute: TaskFilter = {
   mine: true,
-  statuses: ["draft", "todo", "doing", "review"],
+  statuses: ["todo", "doing", "review"],
   limit: 500,
 };
 
@@ -62,19 +62,14 @@ export const Route = createFileRoute("/_app/")({
 const started = (a: TaskCard, b: TaskCard) =>
   Number(b.status === "doing") - Number(a.status === "doing");
 
-/**
- * My list: high priority on top, then today, then yesterday's carry-over,
- * then drafts waiting for me (dashed).
- */
+/** Only committed work, with high priority and ongoing tasks first. */
 function heuteSections(
   tasks: TaskCard[],
   today: string,
   t: Translate,
 ): TaskSection[] {
-  const drafts = tasks.filter((item) => item.status === "draft");
-  const real = tasks.filter((item) => item.status !== "draft");
-  const high = real.filter((item) => item.priority === "high");
-  const rest = real.filter((item) => item.priority !== "high");
+  const high = tasks.filter((item) => item.priority === "high");
+  const rest = tasks.filter((item) => item.priority !== "high");
   const carry = rest.filter((item) => item.plannedOn && item.plannedOn < today);
   const now = rest.filter((item) => !carry.includes(item));
   return [
@@ -85,7 +80,6 @@ function heuteSections(
       label: t("webRoutes.todayCarryOver"),
       tasks: [...carry].sort(started),
     },
-    { id: "drafts", label: t("webRoutes.todayDrafts"), tasks: drafts },
   ];
 }
 
@@ -106,10 +100,7 @@ function Heute() {
     () => heuteSections(tasks, today, t),
     [tasks, today, t],
   );
-  const open = useMemo(
-    () => tasks.filter((task) => task.status !== "draft"),
-    [tasks],
-  );
+  const waiting = useInboxCount();
   return (
     <PageColumn>
       <PageHeader
@@ -136,7 +127,7 @@ function Heute() {
             })}
           </time>
         }
-        aside={<DayBar open={open} />}
+        aside={<DayBar open={tasks} />}
       />
       {routinen ? (
         <div className="asse">
@@ -149,7 +140,16 @@ function Heute() {
             sections={sections}
             hideAssignee
             empty={t("webRoutes.todayEmpty")}
-            emptyHint={t("webRoutes.todayEmptyHint")}
+            emptyHint={
+              waiting > 0 ? (
+                <Link
+                  to="/inbox"
+                  className="text-text underline underline-offset-4"
+                >
+                  {t("inbox.waiting", { count: waiting })}
+                </Link>
+              ) : undefined
+            }
           />
         </>
       )}

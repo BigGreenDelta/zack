@@ -207,3 +207,73 @@ describe("duplicate check for agents", () => {
     expect("duplicate" in person).toBe(false);
   });
 });
+
+it("keeps a requested report available to the team without creating work or an inbox item", async () => {
+  const inbox = () => callOp(context(), "inbox.list", {});
+  const tasks = () => database.db.select().from(schema.task);
+  const before = await Promise.all([inbox(), tasks()]);
+  const report = () =>
+    callOp(context(agent), "timeline.add", {
+      kind: "feedback",
+      title: "Closing a task opens a second task",
+      body: "I expected the list to shrink. It grew instead.",
+      idempotencyKey: "report-1",
+    });
+  const first = await report();
+  expect(await report()).toEqual(first);
+  await callOp(context(), "timeline.add", {
+    project: "retry",
+    title: "Newer note",
+    at: hours(1).toISOString(),
+  });
+  const reports = () =>
+    callOp(context(), "timeline.list", { kind: "feedback" });
+  expect(await reports()).toMatchObject([
+    { id: first.id, project: null, actorId: agent.id, body: first.body },
+  ]);
+  expect(
+    await callOp(context(), "timeline.list", { kind: "feedback", limit: 1 }),
+  ).toEqual(await reports());
+  expect(
+    await callOp(context(), "history.list", { query: "feedback" }),
+  ).toMatchObject([{ op: "timeline.add", entityId: first.id }]);
+  expect(await Promise.all([inbox(), tasks()])).toEqual(before);
+  await expect(
+    callOp(context(agent), "timeline.add", { kind: "feedback", title: " " }),
+  ).rejects.toThrow();
+  await expect(
+    callOp(context(agent), "timeline.add", {
+      kind: "note",
+      title: "Orphan note",
+    }),
+  ).rejects.toThrow();
+});
+
+it("keeps a single copy of simultaneous agent feedback even without a retry key", async () => {
+  const input = {
+    kind: "feedback" as const,
+    title: "Focus jumps",
+    body: "After save",
+  };
+  const report = () => callOp(context(agent), "timeline.add", input);
+  const pair = await Promise.allSettled([report(), report()]);
+  expect(pair.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(pair.find((r) => r.status === "rejected")?.reason).toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining("team timeline"),
+  });
+  const distinct = await callOp(context(agent), "timeline.add", {
+    ...input,
+    body: "After reload",
+  });
+  const tomorrow = await callOp(
+    context(agent, hours(24)),
+    "timeline.add",
+    input,
+  );
+  expect(tomorrow.id).not.toBe(distinct.id);
+  const reports = await callOp(context(), "timeline.list", {
+    kind: "feedback",
+  });
+  expect(reports.filter((r) => r.title === input.title)).toHaveLength(3);
+});

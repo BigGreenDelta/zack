@@ -37,11 +37,12 @@ export function pile(
   first?: string,
   held: ReadonlySet<string> = new Set(),
 ) {
-  const lead = first && cards.some((card) => card.key === first) ? [first] : [];
-  const keys = session?.keys.filter((key) => key !== first) ?? [];
-  const ordered = [...lead, ...keys];
-  const queue = reconcile(ordered, cards);
   const present = new Set(cards.map((card) => card.key));
+  const lead =
+    first && present.has(first) && !held.has(first) ? first : undefined;
+  const keys = session?.keys ?? [];
+  const ordered = lead ? [lead, ...keys.filter((key) => key !== lead)] : keys;
+  const queue = reconcile(ordered, cards);
   const now = [
     ...ordered.filter((key) => present.has(key) || held.has(key)),
     ...queue.map((card) => card.key).filter((key) => !ordered.includes(key)),
@@ -49,8 +50,8 @@ export function pile(
   const late = session
     ? now.filter(
         (key) =>
-          session.late.includes(key) ||
-          (!session.keys.includes(key) && key !== first),
+          key !== lead &&
+          (session.late.includes(key) || !session.keys.includes(key)),
       )
     : [];
   const same =
@@ -59,7 +60,7 @@ export function pile(
     late.join() === session.late.join();
   const next =
     (session || now.length) && !same ? { keys: now, late } : undefined;
-  return { queue, next, placed: lead.length > 0 };
+  return { queue, next, placed: !!lead };
 }
 
 /**
@@ -72,7 +73,8 @@ export function rearrange(
   keys: readonly string[],
   held: ReadonlySet<string>,
 ) {
-  const rest = [...keys];
+  // An undo can bring back a card already restored by a refetch.
+  const rest = [...new Set(keys)];
   const kept = order.flatMap((key) =>
     held.has(key) && !keys.includes(key)
       ? [key]

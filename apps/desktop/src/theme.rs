@@ -664,7 +664,7 @@ pub fn ring(task: &Task, size: f32, finishing: bool) -> El {
             .shadow(0.0, 10.0, hex("#9fc0ff").alpha(0.7))
             .child(label("✓", TextStyle::new(size * 0.62, 700.0), on_chrome()));
     }
-    if task.blocker.is_some() {
+    if task.blocked() {
         let bar = || el().size(2.0, size * 0.36).radius(1.0).fill(bernstein());
         return base
             .border(1.6, bernstein())
@@ -708,7 +708,7 @@ pub fn day_block(task: Option<&Task>) -> El {
             .gradient(hex("#ffffff"), hex("#b7c1d4"))
             .shadow(0.0, 6.0, hex("#9fc0ff").alpha(0.5));
     };
-    if task.blocker.is_some() {
+    if task.blocked() {
         return block.fill(bernstein().alpha(0.45));
     }
     match task.status {

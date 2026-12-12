@@ -138,9 +138,36 @@ pub struct Link {
     pub kind: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionStage { Waiting, Answered }
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TaskDecision {
+    pub stage: DecisionStage,
+    pub people: Vec<String>,
+}
+
+impl TaskDecision {
+    pub fn label(&self) -> String {
+        match self.stage {
+            DecisionStage::Answered => messages::common_decision_answered().into(),
+            DecisionStage::Waiting if self.people.is_empty() => messages::common_decision_open().into(),
+            DecisionStage::Waiting => messages::common_decision_waiting(format!("@{}", self.people.join(", @"))),
+        }
+    }
+}
+
+impl Task {
+    pub fn blocked(&self) -> bool {
+        self.blocker.is_some() || matches!(self.decision.as_ref().map(|d| &d.stage), Some(DecisionStage::Waiting))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    pub decision: Option<TaskDecision>,
     pub id: String,
     pub num: u32,
     pub title: String,
@@ -1124,6 +1151,7 @@ pub enum Page {
     TimelineSource(String),
     Graph(Option<String>),
     ProjectTasks(String),
+    ProjectBrief(String),
     ArchivedProjects,
     Sources(bool),
     Source(String, bool),
@@ -1156,6 +1184,7 @@ pub enum Loaded {
     TimelineSource(String),
     Graph(Vec<Link>),
     ProjectTasks(Vec<Task>),
+    ProjectBrief(projects::ProjectBrief),
     ArchivedProjects(Vec<Project>),
     Sources(Vec<crate::transcripts::Source>),
     Source(crate::transcripts::Source),
@@ -1595,6 +1624,7 @@ impl Api for Http {
             Page::Timeline(projects) => Loaded::Timeline(self.load_timeline(projects)?),
             Page::TimelineSource(id) => Loaded::TimelineSource(self.load_source_title(id)?),
             Page::Graph(project) => Loaded::Graph(self.load_links(project)?),
+            Page::ProjectBrief(slug) => Loaded::ProjectBrief(self.call("project.get", json!({"slug":slug, "brief":true}))?),
             Page::ProjectTasks(slug) => Loaded::ProjectTasks(self.load_project_tasks(slug)?),
             Page::ArchivedProjects => Loaded::ArchivedProjects(self.archived_projects()?),
             Page::Sources(processing) => Loaded::Sources(self.call("source.list", if *processing {

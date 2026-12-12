@@ -86,7 +86,7 @@ export function CardFrame({
 
   return (
     <div
-      className="relative flex h-full flex-col gap-3 px-[22px] pt-4 pb-[18px]"
+      className="relative flex h-full flex-col gap-3 overflow-y-auto px-[22px] pt-4 pb-[18px] max-md:gap-2 max-md:px-4"
       data-form={card.question ? "question" : undefined}
     >
       <span
@@ -183,7 +183,7 @@ export function CardFrame({
         className={cx(
           "relative min-h-0 flex-1 overscroll-contain rounded-[10px] outline-none focus-visible:outline-2 focus-visible:outline-strom",
           detailOpen || card.facts
-            ? "touch-pan-y overflow-y-auto"
+            ? "min-h-24 touch-pan-y overflow-y-auto"
             : "overflow-hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]",
         )}
       >
@@ -306,7 +306,7 @@ function Sub({ card }: { card: Card }) {
   const t = useT();
   const language = useLanguage();
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-meta text-text-2">
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-text-2">
       {card.from?.viaAgent && (
         <span className="truncate">
           {t("taskHandover.viaAgent", { agent: card.from.viaAgent })} ·
@@ -317,8 +317,7 @@ function Sub({ card }: { card: Card }) {
         <span
           key={piece}
           className={cx(
-            // A long piece (a linked task's title) gives way, never the time or a ref.
-            piece.length > 24 ? "min-w-0 truncate" : "shrink-0",
+            "min-w-0 truncate",
             index === (card.meta?.length ?? 0) - 1 &&
               /^[A-Z]+-\d+$/.test(piece) &&
               "font-mono text-[12.5px]",

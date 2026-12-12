@@ -84,6 +84,7 @@ import {
   type Who,
 } from "./records.ts";
 import { closeTaskRequests, recordTaskRunText } from "./requests.ts";
+import { awaitingDecision, taskDecision } from "./task-decisions.ts";
 import {
   inheritedStand,
   ownerAssignee,
@@ -138,7 +139,9 @@ export const taskAssignment = {
   assignee: actorRef
     .nullable()
     .optional()
-    .describe("Assignee handle; null leaves it unassigned."),
+    .describe(
+      "Assignee handle. On create, omission assigns the caller. Null means unassigned.",
+    ),
 };
 const listInput = z.strictObject({
   ...taskAssignment,
@@ -250,6 +253,7 @@ export async function createTask(
     z.output<z.ZodObject<typeof taskAssignment>> & {
       status?: "draft" | "todo" | "backlog";
       confirmed?: boolean;
+      plannedOn?: string;
       ideaId?: string | null;
       experimentId?: string | null;
       playbookDocId?: string | null;
@@ -267,26 +271,6 @@ export async function createTask(
     ctx.actor.kind === "agent" && ctx.actor.ownerId
       ? (await ownerAutonomy(ctx, ctx.actor.ownerId)) === "approval"
       : false;
-  // Look before creating, for task.create and always for a draft from a
-  // source (extraction, import): an agent's or a source's near-duplicate is
-  // refused with the task it repeats; a person sees what looks similar.
-  if (look || source?.draft) {
-    const checked = look?.checked ?? new Set<number>();
-    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
-    const twin = refuse
-      ? await openTwin(ctx, input, source, ownerStrict)
-      : undefined;
-    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
-    const similar = await similarOpenTasks(
-      ctx,
-      input,
-      checked,
-      source,
-      ownerStrict,
-    );
-    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
-    if (look) look.similar = similar;
-  }
   const project = input.project ? await getProject(ctx, input.project) : null;
   const { ideaId, experimentId } = await resolveTaskIdeaLinks(
     ctx,
@@ -309,6 +293,31 @@ export async function createTask(
     input.status,
     ownerStrict,
   );
+  const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
+  if (input.plannedOn && (initial !== "todo" || !assignee))
+    validation(
+      "plannedOn requires an assigned, accepted task. For drafts, use todo.plan after approval.",
+    );
+  // Look before creating, for task.create and always for a draft from a
+  // source (extraction, import): an agent's or a source's near-duplicate is
+  // refused with the task it repeats; a person sees what looks similar.
+  if (look || source?.draft) {
+    const checked = look?.checked ?? new Set<number>();
+    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
+    const twin = refuse
+      ? await openTwin(ctx, input.title, project?.id, assignee?.id, arrives)
+      : undefined;
+    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
+    const similar = await similarOpenTasks(
+      ctx,
+      input,
+      checked,
+      project?.id,
+      arrives === "record",
+    );
+    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
+    if (look) look.similar = similar;
+  }
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on.
   if (arrives === "blocker")
@@ -320,7 +329,6 @@ export async function createTask(
         source,
       ),
     );
-  const initial = arrives === "open" ? (input.status ?? "todo") : "draft";
   // An agent's note for its own work (or its owner's other agents) is a
   // record: nobody waits for it and it expires when abandoned.
   const record = arrives === "record";
@@ -347,7 +355,8 @@ export async function createTask(
     assigneeId: assignee?.id,
     creatorId: ctx.actor.id,
     updatedAt: stamp(ctx),
-    plannedOn: initial === "todo" && assignee ? today(ctx) : null,
+    plannedOn:
+      initial === "todo" && assignee ? (input.plannedOn ?? today(ctx)) : null,
     expiresAt: record
       ? daysAfter(ctx.now, recordDays).toISOString()
       : initial === "backlog"
@@ -696,7 +705,7 @@ export async function listTasks(
     : undefined;
   const ideaRow = input.idea ? await getIdea(ctx, input.idea) : undefined;
   const cards = await ctx.db
-    .select(taskCardFields)
+    .select({ ...taskCardFields, decision: taskDecision(ctx) })
     .from(s.task)
     .leftJoin(assignee, eq(assignee.id, s.task.assigneeId))
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -731,9 +740,9 @@ export async function listTasks(
         input.priority ? eq(s.task.priority, input.priority) : undefined,
         input.tag ? sql`${input.tag} = any(${s.task.tags})` : undefined,
         next || input.dispatchable || input.blocked === false
-          ? isNull(s.task.blocker)
+          ? and(isNull(s.task.blocker), sql`not ${awaitingDecision(ctx.now)}`)
           : input.blocked
-            ? isNotNull(s.task.blocker)
+            ? or(isNotNull(s.task.blocker), awaitingDecision(ctx.now))
             : undefined,
         input.creatorKind ? eq(creator.kind, input.creatorKind) : undefined,
         input.dispatchable
@@ -775,8 +784,9 @@ export async function listTasks(
     else total.timing.push(person.handle);
     time.set(entry.taskId, total);
   }
-  return cards.map((card) => ({
+  return cards.map(({ decision, ...card }) => ({
     ...card,
+    ...(decision ? { decision } : {}),
     ...(!areas.ideas ? { idea: null, experimentId: null } : {}),
     ...(time.get(card.id) ?? { trackedSeconds: 0, timing: [] }),
   }));
@@ -859,6 +869,16 @@ export async function transition(
     });
     if (former) assigneeId = null;
   }
+  const holder = assigneeId === null ? null : recipient;
+  // Pausing preserves a future booking. Past work and handoffs go on today's list.
+  let plannedOn = next === "doing" && holder ? task.plannedOn : null;
+  if (next === "todo" && holder) {
+    const day = today(ctx);
+    plannedOn =
+      holder === task.assigneeId && task.plannedOn && task.plannedOn > day
+        ? task.plannedOn
+        : day;
+  }
   if (next === "done" && (await isAreaOn(ctx.db, "time")))
     await stopTaskTimer(ctx, task);
   const changed = await ctx.audit.update("task", task, {
@@ -873,13 +893,7 @@ export async function transition(
         : undefined,
     status: next,
     updatedAt: stamp(ctx),
-    plannedOn:
-      next === "todo" &&
-      (assigneeId === undefined ? task.assigneeId : assigneeId)
-        ? today(ctx)
-        : next === "doing"
-          ? task.plannedOn
-          : null,
+    plannedOn,
     expiresAt: next === "backlog" ? expiry(ctx, task.dueOn) : null,
     doneAt: next === "done" ? stamp(ctx) : null,
     trashedAt: next === "trash" ? stamp(ctx) : null,
@@ -948,18 +962,24 @@ async function transferExpiryCards(ctx: RunContext, task: Task) {
 
 const create = defineOp({
   name: "task.create",
-  summary: "Create a task for ordered or lasting work.",
+  summary:
+    "Track an explicit task, future commitment or handoff. Skip work you can finish now.",
   kind: "write",
   positional: ["title"],
   input: z.strictObject({
     idempotencyKey: idempotencyKey.optional(),
     ...details,
     ...taskAssignment,
+    plannedOn: date
+      .optional()
+      .describe(
+        "Day to work on an assigned to-do (YYYY-MM-DD). Use dueOn only for a deadline.",
+      ),
     confirmed: z
       .boolean()
       .optional()
       .describe(
-        "Person ordered or promised this; skips draft for your circle unless autonomy is approval.",
+        "Person requested tracking or committed to this work. Skips draft within your circle unless autonomy is approval.",
       ),
     status: z
       .enum(["draft", "todo", "backlog"])
@@ -1061,30 +1081,11 @@ export function onlyAChoice(title: string, body?: string | null) {
  */
 async function similarOpenTasks(
   ctx: RunContext,
-  input: {
-    title: string;
-    body?: string | null;
-    project?: string | null;
-    assignee?: string | null;
-    confirmed?: boolean;
-    status?: string;
-  },
+  input: { title: string; body?: string | null },
   checked: ReadonlySet<number>,
-  source?: { id?: string; draft: boolean },
-  ownerStrict = false,
+  projectId: string | undefined,
+  record: boolean,
 ) {
-  const project = input.project ? await getProject(ctx, input.project) : null;
-  const who =
-    input.assignee === undefined
-      ? ctx.actor
-      : input.assignee === null
-        ? null
-        : await getActor(ctx, input.assignee);
-  // As for exact twins (openTwin): an agent's own record matches only
-  // another record, and open work or a draft for a person only its kind.
-  const record =
-    arrival(ctx, source, input.confirmed, who, input.status, ownerStrict) ===
-    "record";
   const creator = alias(s.actor, "similar_creator");
   const open = ["draft", "backlog", "todo", "doing", "review"] as const;
   // Title and body are both trigram-indexed, workspace-wide (0025).
@@ -1112,7 +1113,7 @@ async function similarOpenTasks(
     .where(
       and(
         inArray(s.task.status, [...open]),
-        project ? eq(s.task.projectId, project.id) : undefined,
+        projectId ? eq(s.task.projectId, projectId) : undefined,
         checked.size ? notInArray(s.task.num, [...checked]) : undefined,
         record
           ? recordSql(s.task, creator, assignee)
@@ -1181,31 +1182,11 @@ export function sameTitle(title: string) {
  */
 async function openTwin(
   ctx: RunContext,
-  input: {
-    title: string;
-    project?: string | null;
-    assignee?: string | null;
-    confirmed?: boolean;
-    status?: string;
-  },
-  source?: { id?: string; draft: boolean },
-  ownerStrict = false,
+  title: string,
+  projectId: string | undefined,
+  assigneeId: string | undefined,
+  arrives: ReturnType<typeof arrival>,
 ) {
-  const project = input.project ? await getProject(ctx, input.project) : null;
-  const assignee =
-    input.assignee === undefined
-      ? ctx.actor
-      : input.assignee === null
-        ? null
-        : await getActor(ctx, input.assignee);
-  const arrives = arrival(
-    ctx,
-    source,
-    input.confirmed,
-    assignee,
-    input.status,
-    ownerStrict,
-  );
   const draft = arrives !== "open";
   const candidates = await ctx.db
     .select()
@@ -1215,14 +1196,14 @@ async function openTwin(
         draft
           ? eq(s.task.status, "draft")
           : inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
-        project ? eq(s.task.projectId, project.id) : isNull(s.task.projectId),
-        assignee
-          ? eq(s.task.assigneeId, assignee.id)
+        projectId ? eq(s.task.projectId, projectId) : isNull(s.task.projectId),
+        assigneeId
+          ? eq(s.task.assigneeId, assigneeId)
           : isNull(s.task.assigneeId),
       ),
     )
     .orderBy(s.task.num);
-  const wanted = sameTitle(input.title);
+  const wanted = sameTitle(title);
   for (const task of candidates) {
     if (sameTitle(task.title) !== wanted) continue;
     if (!draft || (await taskIsRecord(ctx.db, task)) === (arrives === "record"))
@@ -1242,6 +1223,7 @@ const get = defineOp({
     const [card] = await ctx.db
       .select({
         ...taskCardFields,
+        decision: taskDecision(ctx),
         // The answer and the addressed cursor must come from the same SQL snapshot.
         ...(ctx.actor.kind === "agent" && {
           answer: s.task.answer,
@@ -1280,6 +1262,7 @@ const get = defineOp({
         .where(eq(s.agentSignal.cursor, card.answerCursor));
       if (!(await readableSignals(ctx, match)).length) card.answerCursor = null;
     }
+    const { decision, ...fields } = card;
     const from = alias(s.task, "link_from");
     const to = alias(s.task, "link_to");
     const links = await ctx.db
@@ -1341,7 +1324,8 @@ const get = defineOp({
       : undefined;
     return {
       ...task,
-      ...card,
+      ...fields,
+      ...(decision ? { decision } : {}),
       ...(reference ? { reference } : {}),
       ...(!areas.ideas ? { idea: null, ideaId: null, experimentId: null } : {}),
       ...(!areas.runner
@@ -1697,14 +1681,11 @@ export const assignTask = defineOp({
       expiresAt: role.expiresAt,
       runPreference: null,
       stand: inheritedStand(task),
-      plannedOn:
-        task.status !== "todo"
-          ? undefined
-          : assigneeId
-            ? task.assigneeId
-              ? task.plannedOn
-              : today(ctx)
-            : null,
+      plannedOn: !assigneeId
+        ? null
+        : task.status === "todo" && !task.assigneeId
+          ? today(ctx)
+          : undefined,
       updatedAt: stamp(ctx),
     });
     const draftReviewer =
@@ -1816,6 +1797,26 @@ const block = defineOp({
   async handler(ctx, { id, text }) {
     const task = await getTask(ctx, id);
     checkText(ctx, "comment", text);
+    if (ctx.actor.kind === "agent") {
+      const duplicate = await ctx.db.query.request.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(s.request.taskId, task.id),
+          eq(s.request.requesterId, ctx.actor.id),
+          isNull(s.request.answeredAt),
+          isNull(s.request.stoppedAt),
+          isNull(s.request.fallbackAt),
+          isNull(s.request.handoff),
+          isNull(s.request.action),
+          isNull(s.request.approval),
+          sql`${s.request.deadline} > ${ctx.now.toISOString()} and ${text} in (${s.request.question}->>'blocker',${s.request.question}->>'question')`,
+        ),
+      });
+      if (duplicate)
+        conflict(
+          `Already waiting on request ${duplicate.id}. Use request.wait. Only record an independent blocker here.`,
+        );
+    }
     // Your own task waits while blocked: the next one starts from its Stand.
     if (task.assigneeId === ctx.actor.id) requireStand(ctx, task);
     const { status, recordedPrivately } = await recordTaskRunText(

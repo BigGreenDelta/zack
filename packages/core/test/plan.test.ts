@@ -1,3 +1,5 @@
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
@@ -9,6 +11,9 @@ import {
   schema,
 } from "../src/index.ts";
 
+import { getTask } from "../src/ops/fields.ts";
+import { formatResult } from "../src/output.ts";
+
 const start = new Date("2026-12-08T09:00:00Z");
 let database: Awaited<ReturnType<typeof createTestDb>>;
 let owner: Actor;
@@ -18,6 +23,7 @@ let agent: Actor;
 function context(actor = owner, now = start): OpContext {
   return {
     db: database.db,
+    background: database.background,
     actor,
     via: "api",
     now,
@@ -237,4 +243,108 @@ describe("task.list of closed work", () => {
     });
     expect(newest.num).toBe(nums[2]);
   });
+});
+
+it("puts a requested task directly on the person's day without inventing a deadline", async () => {
+  const request = {
+    assignee: owner.handle,
+    confirmed: true,
+    plannedOn: "2026-12-15",
+    title: "Beim Hotel die Zimmeranzahl erfragen",
+  };
+  const task = await callOp(context(agent), "task.create", request);
+  expect(task).toMatchObject({
+    plannedOn: request.plannedOn,
+    assigneeId: owner.id,
+    dueOn: null,
+    status: "todo",
+  });
+  const shown = formatResult(
+    "task.get",
+    await callOp(context(), "task.get", { id: task.num }),
+  );
+  expect(shown).toContain("Planned: 2026-12-15");
+  expect(shown).not.toContain("Due:");
+  for (const change of [
+    { status: "backlog" as const },
+    { assignee: null },
+    { assignee: member.handle },
+  ]) {
+    await expect(
+      callOp(context(agent), "task.create", {
+        ...request,
+        ...change,
+        title: "Stromanschluss am Stand bestellen",
+      }),
+    ).rejects.toThrow(/plannedOn/);
+  }
+});
+
+propTest(
+  "keeps the chosen day and deadline independent of work in progress",
+  { seed: 42, maxRuns: 48, timeout: 60000 },
+  property(
+    gen.array(gen.constantFrom("todo", "doing", "plan", "due", "clearDue"), {
+      minLength: 1,
+      maxLength: 8,
+    }),
+    async (actions) => {
+      const ctx = context();
+      let plannedOn = "2026-12-15";
+      let dueOn: string | null = null;
+      const task = await callOp(ctx, "task.create", {
+        title: "Check hotel booking",
+        assignee: owner.handle,
+        plannedOn,
+      });
+      const id = task.num;
+      for (const action of actions) {
+        if (action === "plan") {
+          plannedOn = "2026-12-11";
+          await callOp(ctx, "todo.plan", { id, on: plannedOn });
+        } else if (action === "doing" || action === "todo") {
+          await callOp(ctx, "task.status", { id, status: action });
+        } else {
+          dueOn = action === "due" ? "2026-12-18" : null;
+          await callOp(ctx, "task.update", { id, dueOn });
+        }
+        expect(await getTask(ctx, id)).toMatchObject({
+          plannedOn,
+          dueOn,
+        });
+      }
+    },
+  ).example([["doing", "todo"]]),
+);
+
+it("removes the previous person's plan when ongoing work goes back to the board", async () => {
+  const ctx = context();
+  const task = await callOp(ctx, "task.create", {
+    title: "Confirm venue",
+    assignee: member.handle,
+    plannedOn: "2026-12-15",
+  });
+  const id = task.num;
+  await callOp(context(member), "task.status", { id, status: "doing" });
+  await callOp(ctx, "task.assign", { id, assignee: null });
+  expect(await callOp(ctx, "task.get", { id })).toMatchObject({
+    assignee: null,
+    plannedOn: null,
+  });
+});
+
+it("validates the requested day even when a matching task already exists", async () => {
+  const request = {
+    title: "Order coffee beans",
+    assignee: owner.handle,
+    confirmed: true,
+  };
+  await callOp(context(agent), "task.create", request);
+  await expect(
+    callOp(context(agent), "task.create", {
+      ...request,
+      status: "backlog",
+      plannedOn: "2026-12-15",
+    }),
+  ).rejects.toThrow(/plannedOn/);
 });

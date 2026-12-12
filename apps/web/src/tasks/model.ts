@@ -63,17 +63,16 @@ export function dueLabel(due: string, now = new Date(), language: Language) {
   if (due === isoDate(addDays(now, 1))) return t(language, "dates.tomorrow");
   if (due === isoDate(addDays(now, -1))) return t(language, "dates.yesterday");
   const date = new Date(`${due}T12:00:00`);
-  const days = Math.round((date.getTime() - now.getTime()) / 86_400_000);
+  const days = (Date.parse(due) - Date.parse(today)) / 86_400_000;
   if (days > 0 && days < 7) return formatWeekday(language, date);
   return formatDayMonth(language, date);
 }
 
-/** Whole days until a timestamp, rounded up; 0 means today or past. */
+/** Local calendar days until expiry. A negative value means it already expired. */
 export function daysLeft(at: string, now = new Date()) {
-  return Math.max(
-    0,
-    Math.ceil((new Date(at).getTime() - now.getTime()) / 86_400_000),
-  );
+  const end = new Date(at);
+  if (end < now) return -1;
+  return (Date.parse(isoDate(end)) - Date.parse(isoDate(now))) / 86_400_000;
 }
 
 /** Planned for a later day: not part of today's list until that day. */
@@ -83,7 +82,8 @@ export function plannedLater(task: Pick<TaskCard, "plannedOn">, today: string) {
 
 /** Explicit consequence for a backlog task's expiry countdown. */
 export function expiryPhrase(days: number, language: Language) {
-  if (days <= 0) return t(language, "webTasks.expiryToday");
+  if (days < 0) return t(language, "desktopLists.expired");
+  if (days === 0) return t(language, "webTasks.expiryToday");
   if (days === 1) return t(language, "webTasks.expiryTomorrow");
   return t(language, "webTasks.expiryDays", { days });
 }

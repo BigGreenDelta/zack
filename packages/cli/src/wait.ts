@@ -116,6 +116,10 @@ async function waitLogin(
     identity.connection?.id,
     identity.connection?.scopes,
   );
+  if (mode && resume)
+    throw new Usage(
+      `Cannot resume a session. ${mode}. Use zack connect with Work access or omit --resume to print updates here.`,
+    );
   return {
     actor: identity.id,
     mode,
@@ -250,6 +254,10 @@ export async function waitForFocusedAnswer(
     focused.since,
   );
   if (!observed) return;
+  if (focused.resume && !observed.cursors.length)
+    throw new Usage(
+      "Cannot resume a session without an addressed event. Omit --resume to read the result here.",
+    );
   if (mode || !observed.cursors.length)
     return printListener(observed.result, mode ?? "Focused wait result");
   while (!signal.aborted) {

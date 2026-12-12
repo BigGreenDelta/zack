@@ -294,6 +294,32 @@ pub fn today_date() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
+/// Count local calendar days. A negative value means the deadline has passed.
+fn expiry_days(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Local>) -> i64 {
+    if at < now { return -1; }
+    (at.with_timezone(&chrono::Local).date_naive() - now.date_naive()).num_days()
+}
+
+fn expiry_label(days: i64) -> String {
+    use crate::i18n::messages as m;
+    match days {
+        ..0 => m::desktop_lists_expired().into(),
+        0 => m::web_tasks_expiry_today().into(),
+        1 => m::web_tasks_expiry_tomorrow().into(),
+        n => m::web_tasks_expiry_days(n),
+    }
+}
+
+#[test]
+fn expiry_follows_local_dates_and_the_exact_expiration_time() {
+    use chrono::{Local, TimeZone, Utc};
+    let now = Local.with_ymd_and_hms(2026, 12, 12, 22, 0, 0).unwrap();
+    let at = now.with_timezone(&Utc);
+    assert_eq!(expiry_days(at - chrono::TimeDelta::seconds(1), now), -1);
+    assert_eq!(expiry_days(at + chrono::TimeDelta::hours(1), now), 0);
+    assert_eq!(expiry_days(at + chrono::TimeDelta::hours(3), now), 1);
+}
+
 /// "Heute", "Morgen", a weekday within the week, otherwise the date.
 pub fn due_label(due: &str) -> Option<(String, bool)> {
     let date = NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()?;

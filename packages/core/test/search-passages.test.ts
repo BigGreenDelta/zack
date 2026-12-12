@@ -308,3 +308,76 @@ describe("passages in search", () => {
     expect(best.passage.startsWith("…")).toBe(true);
   });
 });
+
+it("ranks the newer decision over a title-only bonus and finds a page by its team's vocabulary", async () => {
+  const search = async (query: string) =>
+    (await callOp(ctx(agent), "search", { query })).passages;
+  expect((await search("Moosbach Lieferung"))[0]?.passage).toContain("ab Juli");
+  await database.db
+    .update(schema.doc)
+    .set({ aliases: ["kiln schedule"] })
+    .where(eq(schema.doc.slug, "brennplan"));
+  expect((await search("kiln schedule"))[0]).toMatchObject({
+    ref: "wiki:brennplan",
+    passage: "Ofen 2 brennt dienstags.",
+  });
+  expect(await search("unrelated astronaut")).toEqual([]);
+});
+
+it("builds the project outlook from open work, actual deadlines, milestones and visible knowledge", async () => {
+  const person = ctx(owner);
+  const view = () =>
+    callOp(person, "project.get", { slug: "tonwerk", brief: true });
+  const project = await callOp(person, "project.get", { slug: "tonwerk" });
+  expect(project).not.toHaveProperty("brief");
+  const [scheduled, due] = await database.db
+    .insert(schema.task)
+    .values([
+      {
+        title: "Messestand aufbauen",
+        projectId: project.id,
+        creatorId: owner.id,
+        assigneeId: owner.id,
+        plannedOn: "2026-06-11",
+        status: "doing",
+      },
+      {
+        title: "Auftrag ausliefern",
+        projectId: project.id,
+        creatorId: owner.id,
+        assigneeId: agent.id,
+        dueOn: "2026-06-13",
+        status: "todo",
+      },
+      {
+        title: "Unbestätigt",
+        projectId: project.id,
+        creatorId: owner.id,
+        status: "draft",
+        dueOn: "2026-06-10",
+      },
+    ])
+    .returning();
+  await database.db.insert(schema.timelineEntry).values({
+    projectId: project.id,
+    at: daysAgo(-2),
+    kind: "milestone",
+    title: "Messe",
+    actorId: owner.id,
+  });
+  const overview = await view();
+  expect(overview.brief?.pages?.map((p) => p.slug)).toContain("brennplan");
+  expect(overview.roadmap?.map((r) => [r.title, r.date])).toEqual([
+    ["Messe", "2026-06-12"],
+    [due.title, due.dueOn],
+    [scheduled.title, null],
+  ]);
+  await database.db
+    .update(schema.task)
+    .set({ status: "done" })
+    .where(eq(schema.task.id, due.id));
+  expect((await view()).roadmap?.map((r) => r.title)).toEqual([
+    "Messe",
+    scheduled.title,
+  ]);
+});

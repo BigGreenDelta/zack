@@ -55,6 +55,7 @@ import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import { DictateButton } from "./Dictate";
 import {
+  decisionLabel,
   fieldKey,
   priorityKey,
   sideKey,
@@ -510,7 +511,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
   const statusText =
-    task.blocker && !closed
+    (task.blocker || task.decision?.stage === "waiting") && !closed
       ? t("webViews.blocked")
       : t(statusShortKey[task.status]);
 
@@ -819,6 +820,11 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <TaskDispatch task={task} />
         <RunAcknowledgement task={task.num} uncertain={task.uncertainRunId} />
         <TaskRunHistory task={task.num} />
+        {task.decision && !closed && (
+          <p className="text-meta font-medium text-bernstein break-words">
+            {decisionLabel(t, task.decision)}
+          </p>
+        )}
         <RequestLog task={task.num} />
 
         {task.blocker && !blocking && (

@@ -14,6 +14,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopDownloadLabel } from "../lib/desktop-release";
 import {
@@ -65,6 +66,82 @@ describe("desktop downloads", () => {
       `'https://downloads.example/releases/${mac.file}'`,
     );
     expect(script).toContain(`'${mac.sha256}' | /usr/bin/shasum`);
+  });
+
+  it("a saved Mac installer downloads the current instructions each time and stops on network errors", async () => {
+    vi.stubEnv("BETTER_AUTH_URL", "https://zack.example");
+    const result = await desktopInstaller(
+      new Request("https://zack.example/install-app.sh?lang=de"),
+    );
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    const launcher = await result.text();
+    expect(launcher).toContain(
+      "https://zack.example/install-app.sh?lang=de&run=1",
+    );
+    const run = (version: string) =>
+      spawnSync(
+        "sh",
+        [
+          "-c",
+          `
+      curl() { echo 'echo "${version}"'; [ -n "${version}" ]; }
+      ${launcher}`,
+        ],
+        { encoding: "utf8" },
+      );
+    for (const version of ["first", "second"]) {
+      const current = run(version);
+      expect(current.status).toBe(0);
+      expect(current.stdout.trim()).toBe(version);
+    }
+    expect(run("").status).not.toBe(0);
+  });
+
+  it("only recognises a single current Mac process at the destination and asks both generations to quit", async () => {
+    vi.stubEnv("ZACK_DOWNLOADS_URL", "https://downloads.example/");
+    vi.stubEnv("ZACK_CARRY_OVER_APP_ID", "de.example.zack");
+    vi.stubGlobal("fetch", async () => Response.json(manifest));
+    const script = await (await desktopInstaller()).text();
+    const bridge = script.split("<<'JXA'\n")[1].split("\nJXA")[0];
+    const target = "/Applications/Zack.app";
+    const url = (path: string) => ({ URLByResolvingSymlinksInPath: { path } });
+    const quit = vi.fn();
+    const app = (path: string) => ({
+      bundleURL: url(path),
+      processIdentifier: 732,
+      get terminate() {
+        return quit();
+      },
+    });
+    const active = new Map<string, ReturnType<typeof app>[]>();
+    const run = (action: string) =>
+      runInNewContext(`${bridge}\nrun(args)`, {
+        args: [action, target],
+        ObjC: { import: () => {}, unwrap: (value: string) => value },
+        $: {
+          NSURL: { fileURLWithPath: url },
+          NSRunningApplication: {
+            runningApplicationsWithBundleIdentifier(id: string) {
+              const apps = active.get(id) ?? [];
+              return {
+                count: apps.length,
+                objectAtIndex: (i: number) => apps[i],
+              };
+            },
+          },
+        },
+      });
+    const id = "io.github.duozokker.zack";
+    expect(run("status")).toBe("stopped");
+    active.set(id, [app("/Downloads/Zack.app")]);
+    expect(run("status")).toBe("other");
+    active.set(id, [app(target)]);
+    expect(run("status")).toBe("732");
+    active.set("de.example.zack", [app(target)]);
+    expect(run("status")).toBe("other");
+    expect(quit).not.toHaveBeenCalled();
+    run("quit");
+    expect(quit).toHaveBeenCalledTimes(2);
   });
 
   it("shows the product version separately from the updater version", async () => {
@@ -127,7 +204,7 @@ describe("desktop downloads", () => {
     expect(
       await (
         await desktopInstaller(
-          new Request("https://zack.example/install-app.sh?lang=de"),
+          new Request("https://zack.example/install-app.sh?lang=de&run=1"),
         )
       ).text(),
     ).toContain("Dieser Installer ist für macOS.");
@@ -375,7 +452,11 @@ describe("desktop installers with an existing installation", () => {
     writeFileSync(join(at, "Contents/MacOS/zack-desktop"), build);
   }
 
-  async function installMac(existing?: string) {
+  async function installMac(
+    existing?: string,
+    personal?: string,
+    scenario = "",
+  ) {
     const root = home();
     const bin = join(root, "bin");
     mkdirSync(bin);
@@ -383,28 +464,61 @@ describe("desktop installers with an existing installation", () => {
     stub(bin, "curl", 'cp "$ZACK_TEST_ARCHIVE" "$5"');
     stub(bin, "shasum", 'shift 2; exec sha256sum "$@"');
     stub(bin, "ditto", 'mkdir -p "$4" && tar -xf "$3" -C "$4"');
-    stub(bin, "codesign", "exit 0");
-    stub(bin, "plistbuddy", 'cat "$3"');
-    stub(bin, "open", 'echo "$1" >> "$HOME/opened"');
+    stub(bin, "codesign", '[ "$SCENARIO" != invalid ]');
+    stub(
+      bin,
+      "plistbuddy",
+      'case "$2" in *ShortVersionString) echo 0.1.0 ;; *) cat "$3" ;; esac',
+    );
+    stub(bin, "sleep", "exit 0");
+    stub(
+      bin,
+      "osascript",
+      `cat >/dev/null
+if [ "$4" = quit ] && [ -f "$HOME/running" ]; then
+  cat "$5/Contents/MacOS/zack-desktop" > "$HOME/quit"
+  if [ "$SCENARIO" != busy ]; then rm "$HOME/running"; fi
+  echo 122; exit 0
+fi
+if [ -f "$HOME/running" ]; then echo 123; else echo stopped; fi`,
+    );
+    stub(
+      bin,
+      "open",
+      `echo "$1" >> "$HOME/opened"
+# As with macOS open, an existing instance keeps running.
+if [ -f "$HOME/running" ]; then exit 0; fi
+if [ "$(cat "$1/Contents/MacOS/zack-desktop")" = new ]; then
+  case "$SCENARIO" in fail) exit 1 ;; vanish) exit 0 ;; esac
+fi
+cat "$1/Contents/MacOS/zack-desktop" > "$HOME/running"`,
+    );
     const release = join(root, "release");
     bundle(join(release, "Zack.app"), newId, "new");
     const archive = join(root, "Zack.tar");
     execFileSync("tar", ["-cf", archive, "-C", release, "Zack.app"]);
-    const app = join(root, "Applications/Zack.app");
+    const system = join(root, "System Applications");
+    mkdirSync(system);
+    const app = join(system, "Zack.app");
+    const userApp = join(root, "Applications/Zack.app");
     if (existing) bundle(app, existing, "installed");
+    if (existing && scenario) writeFileSync(join(root, "running"), "installed");
+    if (personal) bundle(userApp, personal, "personal");
     await serve(archive, "macos-universal", mac.file);
     const script = (await (await desktopInstaller()).text())
       .replace(
         "applications=/Applications",
-        'applications="$HOME/Applications"',
+        'applications="$HOME/System Applications"',
       )
-      .replace("/usr/libexec/PlistBuddy", "plistbuddy")
+      .replaceAll("/usr/libexec/PlistBuddy", "plistbuddy")
+      .replaceAll("/usr/bin/osascript", "osascript")
       .replace("/usr/bin/shasum", "shasum");
     const run = spawnSync("sh", ["-c", script], {
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
         HOME: root,
         ZACK_TEST_ARCHIVE: archive,
+        SCENARIO: scenario,
       },
       encoding: "utf8",
     });
@@ -416,7 +530,16 @@ describe("desktop installers with an existing installation", () => {
       id: read("Contents/Info.plist"),
       build: read("Contents/MacOS/zack-desktop"),
       opened: existsSync(join(root, "opened")),
-      left: readdirSync(join(root, "Applications")),
+      running: existsSync(join(root, "running"))
+        ? readFileSync(join(root, "running"), "utf8")
+        : null,
+      quit: existsSync(join(root, "quit"))
+        ? readFileSync(join(root, "quit"), "utf8")
+        : null,
+      left: readdirSync(system),
+      personal: existsSync(userApp)
+        ? readFileSync(join(userApp, "Contents/MacOS/zack-desktop"), "utf8")
+        : undefined,
     };
   }
 
@@ -430,6 +553,66 @@ describe("desktop installers with an existing installation", () => {
     expect(result).toMatchObject({ status: 0, id: newId, build: "new" });
     expect(result.opened).toBe(true);
     expect(result.left).toEqual(["Zack.app"]);
+  });
+
+  it("restarts a running Mac app even if open would focus the old process", async () => {
+    carryOver();
+    expect(await installMac(before.id, undefined, "running")).toMatchObject({
+      status: 0,
+      build: "new",
+      quit: "installed",
+      running: "new",
+      left: ["Zack.app"],
+    });
+  });
+
+  it.each(["invalid", "busy"])(
+    "does not replace a Mac app on %s",
+    async (scenario) => {
+      expect(await installMac(newId, undefined, scenario)).toMatchObject({
+        status: 1,
+        build: "installed",
+        running: "installed",
+        opened: false,
+        quit: scenario === "busy" ? "installed" : null,
+        left: ["Zack.app"],
+      });
+    },
+  );
+
+  it.each(["fail", "vanish"])(
+    "restores the Mac app if launch fails (%s)",
+    async (scenario) => {
+      expect(await installMac(newId, undefined, scenario)).toMatchObject({
+        status: 1,
+        build: "installed",
+        running: "installed",
+        left: ["Zack.app"],
+      });
+    },
+  );
+
+  it("updates the existing personal Mac installation even when the shared folder is writable", async () => {
+    carryOver();
+    expect(await installMac(undefined, before.id)).toMatchObject({
+      status: 0,
+      opened: true,
+      personal: "new",
+      left: [],
+    });
+  });
+
+  it("leaves both Mac copies intact if the installation is ambiguous", async () => {
+    carryOver();
+    const result = await installMac(newId, before.id);
+    expect(result).toMatchObject({
+      status: 1,
+      opened: false,
+      build: "installed",
+      personal: "personal",
+    });
+    expect(result.stderr).toContain("System Applications/Zack.app");
+    expect(result.stderr).toContain("/Applications/Zack.app");
   });
 
   it("leaves another app at the Mac destination alone", async () => {

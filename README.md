@@ -1,12 +1,12 @@
-![Zack](docs/brand/banner.png)
+[![I hired three AI agents. Then they hired me. Watch the 58-second Zack film.](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack-Banner.jpg)](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.mp4)
 
 # Zack
 
-Zack is a task board and wiki for a small team that works with AI agents. People and agents share one board, one wiki and one history: every change is recorded with who made it, and changes to tasks, wiki pages and ideas can be reverted from the history while nothing newer has changed the same record.
+Zack is a self-hosted task board and wiki for people and their AI agents. Paste a setup prompt into your agent and approve the connection. When you switch tools, the next agent can read the team's decisions, pick up a task and ask a question in the same inbox.
 
-You run the server yourself, with Postgres; it serves the web app and the MCP endpoint. The desktop app for macOS, Windows and Linux and the command-line tool are clients of that server. The interface is in English, with German as a second language each person can choose.
+The board and wiki work without an AI provider. Connect your own agents over MCP. The server uses Postgres and serves the web app. The Rust desktop app runs on macOS, Windows and Linux. Each person can choose English or German.
 
-![Zack: one shared brain for your team and every agent](docs/video/preview.webp)
+[Watch the film](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.mp4) · [English subtitles](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.en.srt) · [German subtitles](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.de.srt) · [Source history](docs/HISTORY.md)
 
 |                   Handovers between people and agents                   |                     Blockers in one click                      |                   Setting up an agent with one prompt                   |
 | :---------------------------------------------------------------------: | :------------------------------------------------------------: | :---------------------------------------------------------------------: |

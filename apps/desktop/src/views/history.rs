@@ -273,6 +273,11 @@ fn describe(
                 _ => plain(messages::desktop_history_updated_project(name)),
             }
         }
+        "timeline.add" if get("kind").as_deref() == Some("feedback") => Described {
+            text: format!("{} · {quoted}", messages::labels_feedback()),
+            detail: get("body"),
+            num: None,
+        },
         "timeline.add" | "timeline.remove" => {
             let of = project_name(get("projectId"))
                 .map(|n| messages::desktop_history_timeline_scope(n))

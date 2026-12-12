@@ -58,19 +58,16 @@ export function HelpOverlay() {
       onOpenChange={setHelpOpen}
       title={t("shell.shortcuts")}
       animated={false}
-      className="max-h-[min(80vh,calc(100dvh-var(--safe-top)-24px))] w-[min(760px,calc(100vw-32px))] pb-6"
+      className="max-h-[min(80vh,calc(100dvh-var(--safe-top)-24px))] w-[min(520px,calc(100vw-32px))] pb-4"
     >
-      <div className="grid gap-x-10 gap-y-6 px-6 pt-5 sm:grid-cols-2">
+      <div className="divide-y divide-line px-6">
         {groups
           .filter((group) => wiki || group !== "wiki")
           .map((group) => (
-            <section key={group} aria-labelledby={`help-${group}`}>
-              <h3
-                id={`help-${group}`}
-                className="pb-1 text-eyebrow font-semibold text-text-3"
-              >
+            <details key={group} open={group === "general"}>
+              <summary className="cursor-pointer select-none py-3 text-title font-medium text-text">
                 {t(groupKey[group])}
-              </h3>
+              </summary>
               <dl className="flex flex-col">
                 {keys
                   .filter((id) => shortcuts[id].group === group)
@@ -88,21 +85,23 @@ export function HelpOverlay() {
                     </div>
                   ))}
               </dl>
-            </section>
+              {group === "task" && (
+                <p className="py-3 text-meta text-text-2">
+                  {footerParts.map((part, index) =>
+                    part === "approve" ? (
+                      <Kbd key="approve" keys={["A"]} />
+                    ) : part === "discard" ? (
+                      <Kbd key="discard" keys={["X"]} />
+                    ) : (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: static template fragments
+                      <span key={index}>{part}</span>
+                    ),
+                  )}
+                </p>
+              )}
+            </details>
           ))}
       </div>
-      <p className="px-6 pt-5 text-meta text-text-2">
-        {footerParts.map((part, index) =>
-          part === "approve" ? (
-            <Kbd key="approve" keys={["A"]} />
-          ) : part === "discard" ? (
-            <Kbd key="discard" keys={["X"]} />
-          ) : (
-            // biome-ignore lint/suspicious/noArrayIndexKey: static template fragments
-            <span key={index}>{part}</span>
-          ),
-        )}
-      </p>
     </Dialog>
   );
 }

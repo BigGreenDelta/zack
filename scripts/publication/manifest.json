@@ -139,12 +139,6 @@
         "why": "The database service of the same Compose file."
       },
       {
-        "path": "apps/desktop/README.md",
-        "checks": ["hosts"],
-        "match": "zack.app",
-        "why": "The macOS app bundle's name, not a host."
-      },
-      {
         "path": "apps/web/src/inbox/cards/request.card.tsx",
         "checks": ["hosts"],
         "match": "webinbox.no",
@@ -245,6 +239,12 @@
       "png-js@1.1.0": "Its package.json has no licence field; the bundled LICENSE file is MIT."
     },
     "platformPackages": {
+      "@anomaly/tear-cli-darwin-arm64@0.3.1": "MIT OR Apache-2.0",
+      "@anomaly/tear-cli-darwin-x64@0.3.1": "MIT OR Apache-2.0",
+      "@anomaly/tear-cli-linux-arm64@0.3.1": "MIT OR Apache-2.0",
+      "@anomaly/tear-cli-linux-x64@0.3.1": "MIT OR Apache-2.0",
+      "@anomaly/tear-cli-win32-arm64@0.3.1": "MIT",
+      "@anomaly/tear-cli-win32-x64@0.3.1": "MIT",
       "@ast-grep/napi-darwin-arm64@0.51.3": "MIT",
       "@ast-grep/napi-darwin-x64@0.51.3": "MIT",
       "@ast-grep/napi-linux-arm64-gnu@0.51.3": "MIT",
