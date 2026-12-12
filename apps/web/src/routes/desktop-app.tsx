@@ -97,7 +97,9 @@ function InstallerCommand({
   return (
     <>
       <p className="mt-1.5 text-body text-text-2">
-        {t("webAccess.desktopInstallSteps", { shell })}
+        {prompt === "$"
+          ? t("webAccess.desktopMacSteps")
+          : t("webAccess.desktopInstallSteps", { shell })}
       </p>
       <div className="mt-5">
         <Command prompt={prompt}>{command}</Command>
@@ -197,6 +199,14 @@ function Downloads() {
       return file ? [{ platform, ...file }] : [];
     });
   const { name, detail } = platforms[preferred];
+  const installCommand = installer && origin && (
+    <InstallerCommand
+      shell={t(installer.shell)}
+      prompt={installer.prompt}
+      command={installer.command(origin, language)}
+    />
+  );
+  const isMac = preferred === "macos-universal";
   const macHelp = mac && (
     <MacDownloadHelp
       preferred={preferred === "macos-universal"}
@@ -286,14 +296,17 @@ function Downloads() {
                     date: formatReleaseDate(primary.date),
                   })}
                 </p>
+                {isMac && installCommand}
                 <ButtonLink
                   href={primary.url}
                   size="lg"
-                  variant="primary"
+                  variant={isMac && installCommand ? "secondary" : "primary"}
                   className="mt-5"
                 >
                   <IconDownload size={18} />
-                  {t("webAccess.desktopDownloadFor", { name })}
+                  {isMac
+                    ? t("webAccess.desktopMacZip")
+                    : t("webAccess.desktopDownloadFor", { name })}
                   <span className="tabular font-medium opacity-70">
                     {megabytes(primary.size)}
                   </span>
@@ -305,18 +318,14 @@ function Downloads() {
                     <ArchiveHelp platform={preferred} />
                   )}
                 </div>
-                {installer && origin && (
+                {!isMac && installer && installCommand && (
                   <details className="mt-2 text-meta text-text-2">
                     <summary className="w-fit cursor-pointer py-1 hover-fine:text-text">
                       {t("webAccess.desktopAlternative", {
                         shell: t(installer.shell),
                       })}
                     </summary>
-                    <InstallerCommand
-                      shell={t(installer.shell)}
-                      prompt={installer.prompt}
-                      command={installer.command(origin, language)}
-                    />
+                    {installCommand}
                   </details>
                 )}
               </section>

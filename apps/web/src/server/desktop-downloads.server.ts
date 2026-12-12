@@ -219,6 +219,24 @@ function carryOver() {
 
 export async function desktopInstaller(request?: Request) {
   const language = installerLanguage(request);
+  // A saved copy of the public script must pick up installer fixes too.
+  // Download the whole program before starting it, including for curl | sh.
+  const site = URL.parse(process.env.BETTER_AUTH_URL ?? "");
+  if (
+    request &&
+    site?.protocol === "https:" &&
+    new URL(request.url).searchParams.get("run") !== "1"
+  ) {
+    return new Response(
+      `#!/bin/sh
+set -eu
+installer="$(curl -fsS --retry 2 -H 'Cache-Control: no-cache' '${site.origin}/install-app.sh?lang=${language}&run=1')"
+[ -n "$installer" ]
+exec /bin/sh -c "$installer"
+`,
+      { headers: scriptHeaders },
+    );
+  }
   const release = await desktopRelease();
   const mac = release?.platforms["macos-universal"];
   if (!mac)
@@ -228,7 +246,7 @@ export async function desktopInstaller(request?: Request) {
     });
   // Escape every single quote before embedding a URL in the shell program.
   const quotedUrl = `'${mac.url.replaceAll("'", "'\\''")}'`;
-  const ids = [appId, carryOver().appId].filter(Boolean).join("|");
+  const ids = [appId, carryOver().appId].filter(Boolean);
   return new Response(
     `#!/bin/sh
 set -eu
@@ -261,12 +279,44 @@ install_zack() {
     echo "${t(language, "webAccess.installerPreviousApp", { path: "$destination" })}" >&2
     exit 1
   fi
+  # Use AppKit rather than the app name. A normal quit lets Zack finish
+  # saving. Each poll takes a fresh snapshot, including menu-bar instances.
+  zack_process() {
+    /usr/bin/osascript -l JavaScript - "$1" "$destination" <<'JXA'
+ObjC.import('AppKit')
+function run(args) {
+  const ids = ${JSON.stringify(ids)}
+  const target = ObjC.unwrap($.NSURL.fileURLWithPath(args[1]).URLByResolvingSymlinksInPath.path)
+  let state = 'stopped'
+  for (let i = 0; i < ids.length; i++) {
+    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(ids[i])
+    for (let j = 0; j < apps.count; j++) {
+      const app = apps.objectAtIndex(j)
+      const path = ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path)
+      if (args[0] === 'quit') app.terminate
+      state = state === 'stopped' && path === target && i === 0 ? String(app.processIdentifier) : 'other'
+    }
+  }
+  return state
+}
+JXA
+  }
+
   work="$(mktemp -d "$applications/.zack-install.XXXXXX")"
+  previous=stopped
+  installed=no
+  verified=no
   cleanup() {
-    if [ -e "$work/previous.app" ] && [ ! -e "$destination" ]; then
-      if ! mv "$work/previous.app" "$destination"; then
-        echo "${t(language, "webAccess.installerPreviousApp", { path: "$work/previous.app" })}" >&2
-        return
+    if [ "$verified" = no ]; then
+      if [ "$installed" = yes ] && [ "$(zack_process status || echo unknown)" = stopped ]; then
+        mv "$destination" "$work/failed.app" || return
+      fi
+      if [ -e "$work/previous.app" ]; then
+        if [ -e "$destination" ] || ! mv "$work/previous.app" "$destination"; then
+          echo "${t(language, "webAccess.installerPreviousApp", { path: "$work/previous.app" })}" >&2
+          return
+        fi
+        if [ "$previous" != stopped ]; then open "$destination" || true; fi
       fi
     fi
     rm -rf "$work"
@@ -274,25 +324,64 @@ install_zack() {
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
 
+  echo "${t(language, "webAccess.installerLoading", { version: mac.version })}"
   curl -fsSL --retry 2 -o "$work/Zack.zip" ${quotedUrl}
   cd "$work"
   printf '%s  Zack.zip\\n' '${mac.sha256}' | /usr/bin/shasum -a 256 -c -
   ditto -x -k Zack.zip unpacked
   app="$work/unpacked/Zack.app"
   codesign --verify --strict "$app"
+  plist="$app/Contents/Info.plist"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" = "${appId}" ]
+  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "${mac.version}" ]
   if [ -e "$destination" ]; then
     id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$destination/Contents/Info.plist")"
     case "$id" in
-      ${ids}) ;;
+      ${ids.join("|")}) ;;
       *)
         echo "${t(language, "webAccess.installerOtherApp", { path: "$destination" })}" >&2
         exit 1
         ;;
     esac
-    mv "$destination" "$work/previous.app"
   fi
+
+  previous="$(zack_process quit)"
+  current="$previous"
+  tries=0
+  while [ "$current" != stopped ]; do
+    if [ "$tries" -ge 30 ]; then
+      echo "${t(language, "webAccess.installerBusy")}" >&2
+      exit 1
+    fi
+    sleep 1
+    current="$(zack_process status)"
+    tries=$((tries+1))
+  done
+
+  if [ -e "$destination" ]; then mv "$destination" "$work/previous.app"; fi
   mv "$app" "$destination"
-  open "$destination"
+  installed=yes
+  if open "$destination"; then
+    tries=0
+    while [ "$tries" -lt 15 ]; do
+      sleep 1
+      pid="$(zack_process status)"
+      case "$pid" in
+        ''|*[!0-9]*) ;;
+        *)
+          sleep 1
+          if [ "$(zack_process status)" = "$pid" ]; then
+            verified=yes
+            echo "${t(language, "webAccess.installerRunning", { version: mac.version, path: "$destination" })}"
+            return 0
+          fi
+          ;;
+      esac
+      tries=$((tries+1))
+    done
+  fi
+  echo "${t(language, "webAccess.installerLaunchFailed")}" >&2
+  exit 1
 }
 
 install_zack

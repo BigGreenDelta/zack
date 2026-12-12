@@ -352,12 +352,20 @@
     "de": "Befehl kopiert."
   },
   "webAccess.desktopMacHelpSummary": {
-    "en": "Allow the Mac download once",
-    "de": "Mac-Download einmalig freigeben"
+    "en": "Why macOS may show a warning",
+    "de": "Warum macOS eine Warnung anzeigen kann"
   },
   "webAccess.desktopMacHelpBody": {
-    "en": "Unzip the file, drag Zack into Applications and try to open it. Open System Settings → Privacy & Security, scroll down and click “Open Anyway”. Confirm with “Open”.",
-    "de": "Entpacke die ZIP-Datei, ziehe Zack in „Programme“ und versuche, die App zu öffnen. Gehe zu „Systemeinstellungen“ → „Datenschutz und Sicherheit“, scrolle nach unten und klicke auf „Dennoch öffnen“ („Open Anyway“). Bestätige im Dialog mit „Öffnen“."
+    "en": "Apple has not notarized this build. If macOS warns that the app is damaged or harmful, stop the installation.",
+    "de": "Diese Version ist nicht von Apple beglaubigt. Wenn macOS die App als beschädigt oder schädlich meldet, brich die Installation ab."
+  },
+  "webAccess.desktopMacSteps": {
+    "en": "Save your work, paste the command into Terminal and press Enter. It downloads the latest Mac release, verifies it and restarts Zack.",
+    "de": "Speichere deine Arbeit, füge den Befehl im Terminal ein und drücke die Eingabetaste. Der Installer lädt und prüft die neueste Mac-Version und startet Zack neu."
+  },
+  "webAccess.desktopMacZip": {
+    "en": "Download ZIP",
+    "de": "ZIP herunterladen"
   },
   "webAccess.desktopArchiveHelpPrefix": {
     "en": "Unpack the archive and run",
@@ -402,6 +410,22 @@
   "webAccess.desktopNoRelease": {
     "en": "No desktop version has been released yet.",
     "de": "Es wurde noch keine Desktop-Version veröffentlicht."
+  },
+  "webAccess.installerLoading": {
+    "en": "Downloading and verifying Zack {version}…",
+    "de": "Zack {version} wird geladen und geprüft …"
+  },
+  "webAccess.installerBusy": {
+    "en": "Zack is still running. Save your changes, quit Zack with ⌘Q and try again.",
+    "de": "Zack läuft noch. Speichere deine Änderungen, beende Zack mit ⌘Q und versuche es erneut."
+  },
+  "webAccess.installerRunning": {
+    "en": "Zack {version} is running from {path}.",
+    "de": "Zack {version} wurde aus {path} gestartet."
+  },
+  "webAccess.installerLaunchFailed": {
+    "en": "Could not confirm that Zack started. Check the message on your Mac.",
+    "de": "Der Start von Zack konnte nicht bestätigt werden. Prüfe den Hinweis auf deinem Mac."
   },
   "webAccess.installerNoMac": {
     "en": "No Mac version is available yet.",

@@ -324,12 +324,14 @@ Distributors migrating an existing installation can set `ZACK_CARRY_OVER_APP_ID`
 to the previous reverse-DNS identifier. On first launch, Zack copies an existing sign-in to the
 new keyring entry and verifies the copy before removing the old entry.
 
-The universal Mac archive contains an ad-hoc-signed `Zack.app`. On the
-download page, the recommended macOS installer verifies the SHA-256 before extraction and opens
-the app from `/Applications` or `~/Applications`. It replaces an earlier Zack there and refuses
-any other app at that path. For the ZIP, move Zack to Applications and
-try opening it. Then open **System Settings → Privacy & Security**, scroll to **Open Anyway**,
-and confirm with **Open**. [Apple Support](https://support.apple.com/en-us/102445)
+The Mac command fetches the latest installer from `/install-app.sh` each time.
+It verifies the archive checksum, bundle signature, identifier and version before asking Zack to quit.
+It waits for the old process to exit and checks that the new process runs from the installed path.
+If launch fails and Zack is no longer running, the installer restores the previous app.
+It stops if both `/Applications` and `~/Applications` contain Zack.
+
+The universal Mac archive is ad-hoc signed. Apple has not notarized this build.
+Stop if macOS reports a damaged or harmful app. [Apple Support](https://support.apple.com/en-us/102445)
 
 The Windows page offers a ZIP with `Zack.exe` and a PowerShell command that fetches
 `/install-app.ps1`. The installer verifies the SHA-256, installs Zack under

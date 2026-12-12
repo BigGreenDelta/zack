@@ -6,6 +6,10 @@ All notable changes to Zack are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
+- The Mac installer refreshes itself, waits for Zack to quit and checks the new process before reporting success. It can restore the previous app if the new one fails to start.
+
 ## [0.6.0] - 2026-12-12
 
 - Projects show upcoming work and milestones alongside the wiki knowledge available to agents on web and desktop.

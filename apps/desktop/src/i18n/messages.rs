@@ -11540,10 +11540,14 @@ pub fn web_access_desktop_install_win_title_in(l: Lang) -> &'static str { match 
 pub fn web_access_desktop_install_win_title() -> &'static str { web_access_desktop_install_win_title_in(lang()) }
 pub fn web_access_desktop_mac_detail_in(l: Lang) -> &'static str { match l { Lang::En => "Apple silicon and Intel", Lang::De => "Apple-Chip und Intel" } }
 pub fn web_access_desktop_mac_detail() -> &'static str { web_access_desktop_mac_detail_in(lang()) }
-pub fn web_access_desktop_mac_help_body_in(l: Lang) -> &'static str { match l { Lang::En => "Unzip the file, drag Zack into Applications and try to open it. Open System Settings → Privacy & Security, scroll down and click “Open Anyway”. Confirm with “Open”.", Lang::De => "Entpacke die ZIP-Datei, ziehe Zack in „Programme“ und versuche, die App zu öffnen. Gehe zu „Systemeinstellungen“ → „Datenschutz und Sicherheit“, scrolle nach unten und klicke auf „Dennoch öffnen“ („Open Anyway“). Bestätige im Dialog mit „Öffnen“." } }
+pub fn web_access_desktop_mac_help_body_in(l: Lang) -> &'static str { match l { Lang::En => "Apple has not notarized this build. If macOS warns that the app is damaged or harmful, stop the installation.", Lang::De => "Diese Version ist nicht von Apple beglaubigt. Wenn macOS die App als beschädigt oder schädlich meldet, brich die Installation ab." } }
 pub fn web_access_desktop_mac_help_body() -> &'static str { web_access_desktop_mac_help_body_in(lang()) }
-pub fn web_access_desktop_mac_help_summary_in(l: Lang) -> &'static str { match l { Lang::En => "Allow the Mac download once", Lang::De => "Mac-Download einmalig freigeben" } }
+pub fn web_access_desktop_mac_help_summary_in(l: Lang) -> &'static str { match l { Lang::En => "Why macOS may show a warning", Lang::De => "Warum macOS eine Warnung anzeigen kann" } }
 pub fn web_access_desktop_mac_help_summary() -> &'static str { web_access_desktop_mac_help_summary_in(lang()) }
+pub fn web_access_desktop_mac_steps_in(l: Lang) -> &'static str { match l { Lang::En => "Save your work, paste the command into Terminal and press Enter. It downloads the latest Mac release, verifies it and restarts Zack.", Lang::De => "Speichere deine Arbeit, füge den Befehl im Terminal ein und drücke die Eingabetaste. Der Installer lädt und prüft die neueste Mac-Version und startet Zack neu." } }
+pub fn web_access_desktop_mac_steps() -> &'static str { web_access_desktop_mac_steps_in(lang()) }
+pub fn web_access_desktop_mac_zip_in(l: Lang) -> &'static str { match l { Lang::En => "Download ZIP", Lang::De => "ZIP herunterladen" } }
+pub fn web_access_desktop_mac_zip() -> &'static str { web_access_desktop_mac_zip_in(lang()) }
 pub fn web_access_desktop_mobile_hint_in(l: Lang) -> &'static str { match l { Lang::En => "For Mac, Windows and Linux. Open this page on your computer.", Lang::De => "Für Mac, Windows und Linux. Öffne diese Seite an deinem Rechner." } }
 pub fn web_access_desktop_mobile_hint() -> &'static str { web_access_desktop_mobile_hint_in(lang()) }
 pub fn web_access_desktop_no_release_in(l: Lang) -> &'static str { match l { Lang::En => "No desktop version has been released yet.", Lang::De => "Es wurde noch keine Desktop-Version veröffentlicht." } }
@@ -11559,8 +11563,15 @@ pub fn web_access_desktop_version_date_in<T0: std::fmt::Display, T1: std::fmt::D
 pub fn web_access_desktop_version_date<T0: std::fmt::Display, T1: std::fmt::Display>(v_date: T0, v_version: T1) -> String { web_access_desktop_version_date_in(lang(), v_date, v_version) }
 pub fn web_access_desktop_your_system_in(l: Lang) -> &'static str { match l { Lang::En => "Your system · ", Lang::De => "Dein System · " } }
 pub fn web_access_desktop_your_system() -> &'static str { web_access_desktop_your_system_in(lang()) }
+pub fn web_access_installer_busy_in(l: Lang) -> &'static str { match l { Lang::En => "Zack is still running. Save your changes, quit Zack with ⌘Q and try again.", Lang::De => "Zack läuft noch. Speichere deine Änderungen, beende Zack mit ⌘Q und versuche es erneut." } }
+pub fn web_access_installer_busy() -> &'static str { web_access_installer_busy_in(lang()) }
 pub fn web_access_installer_checksum_mismatch_in(l: Lang) -> &'static str { match l { Lang::En => "The SHA-256 checksum does not match.", Lang::De => "Die SHA-256-Pruefsumme stimmt nicht." } }
 pub fn web_access_installer_checksum_mismatch() -> &'static str { web_access_installer_checksum_mismatch_in(lang()) }
+pub fn web_access_installer_launch_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not confirm that Zack started. Check the message on your Mac.", Lang::De => "Der Start von Zack konnte nicht bestätigt werden. Prüfe den Hinweis auf deinem Mac." } }
+pub fn web_access_installer_launch_failed() -> &'static str { web_access_installer_launch_failed_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_access_installer_loading_in<T0: std::fmt::Display>(l: Lang, v_version: T0) -> String { match l { Lang::En => ["Downloading and verifying Zack ".to_string(), v_version.to_string(), "…".to_string()].concat(), Lang::De => ["Zack ".to_string(), v_version.to_string(), " wird geladen und geprüft …".to_string()].concat() } }
+pub fn web_access_installer_loading<T0: std::fmt::Display>(v_version: T0) -> String { web_access_installer_loading_in(lang(), v_version) }
 pub fn web_access_installer_mac_only_in(l: Lang) -> &'static str { match l { Lang::En => "This installer is for macOS.", Lang::De => "Dieser Installer ist für macOS." } }
 pub fn web_access_installer_mac_only() -> &'static str { web_access_installer_mac_only_in(lang()) }
 pub fn web_access_installer_missing_exe_in(l: Lang) -> &'static str { match l { Lang::En => "The archive does not contain Zack.exe.", Lang::De => "Das Archiv enthaelt keine Zack.exe." } }
@@ -11575,6 +11586,9 @@ pub fn web_access_installer_other_app<T0: std::fmt::Display>(v_path: T0) -> Stri
 #[allow(unused_variables)]
 pub fn web_access_installer_previous_app_in<T0: std::fmt::Display>(l: Lang, v_path: T0) -> String { match l { Lang::En => ["The previous app is at ".to_string(), v_path.to_string(), ".".to_string()].concat(), Lang::De => ["Die bisherige App liegt in ".to_string(), v_path.to_string(), ".".to_string()].concat() } }
 pub fn web_access_installer_previous_app<T0: std::fmt::Display>(v_path: T0) -> String { web_access_installer_previous_app_in(lang(), v_path) }
+#[allow(unused_variables)]
+pub fn web_access_installer_running_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_path: T0, v_version: T1) -> String { match l { Lang::En => ["Zack ".to_string(), v_version.to_string(), " is running from ".to_string(), v_path.to_string(), ".".to_string()].concat(), Lang::De => ["Zack ".to_string(), v_version.to_string(), " wurde aus ".to_string(), v_path.to_string(), " gestartet.".to_string()].concat() } }
+pub fn web_access_installer_running<T0: std::fmt::Display, T1: std::fmt::Display>(v_path: T0, v_version: T1) -> String { web_access_installer_running_in(lang(), v_path, v_version) }
 pub fn web_access_installer_unsupported_arch_in(l: Lang) -> &'static str { match l { Lang::En => "This Mac architecture is not supported.", Lang::De => "Diese Mac-Architektur wird nicht unterstützt." } }
 pub fn web_access_installer_unsupported_arch() -> &'static str { web_access_installer_unsupported_arch_in(lang()) }
 pub fn web_access_installer_win_only_in(l: Lang) -> &'static str { match l { Lang::En => "This installer is for 64-bit Windows.", Lang::De => "Dieser Installer ist fuer 64-Bit-Windows." } }
