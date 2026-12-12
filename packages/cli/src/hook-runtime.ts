@@ -30,7 +30,7 @@ import { manualText } from "./standing-block.ts";
 
 const hour = 3_600_000;
 const durable =
-  /(?:^|\s)(?:ab jetzt|merk dir|bitte immer|immer so|nie wieder|wir haben entschieden|from now on|please remember|remember that|we decided)(?=$|\s|[.!?])/iu;
+  /(?:^|\s)(?:ab jetzt|merk dir|bitte immer|immer so|nie wieder|wir haben entschieden|from now on|please remember|remember that|we decided)(?=$|[\s.,:;!?])/iu;
 const automated =
   /^\s*(?:<task-notification\b|<teammate-message\b|Another Claude session sent a message:|Zack checkpoint:)/u;
 const firstPrompt = "Zack: check relevant team context before guessing.";

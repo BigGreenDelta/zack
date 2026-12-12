@@ -304,6 +304,20 @@ it("does not interrupt completed edits, lookups, helper replies or project menti
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+it("recognizes explicit memory requests before punctuation, once per instruction", async () => {
+  for (const prompt of [
+    "Merk dir, dass wir dienstags liefern.",
+    "Wir haben entschieden: Die Freigabe bleibt bei Toni.",
+    "Please remember: use the team calendar.",
+  ]) {
+    await run("prompt", "codex", { ...session, prompt });
+    expect(await run("stop", "codex", session)).toMatchObject({
+      decision: "block",
+    });
+    expect(await run("stop", "codex", session)).toBeUndefined();
+  }
+});
+
 it("checks explicit decisions once, skips recorded ones and fails open offline", async () => {
   const prompt = "We decided to use PDF.";
   await run("session-start", "codex", session);
