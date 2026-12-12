@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
   rm,
   stat,
@@ -12,7 +11,6 @@ import {
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { taskRule } from "@zack/core/rules";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Harness, HookEvent } from "./hook-events.ts";
 
@@ -284,188 +282,46 @@ it("lets an unrelated Claude edit stop after pairing and the automatic brief", a
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it.each([
-  searchTool,
-  {
-    name: "Bash",
-    input: { command: 'zack --profile sample search "CSV export"' },
-  },
-])(
-  "remembers a folder after a chosen Zack lookup via $name",
-  async (lookup) => {
-    const cwd = join(home, "export-work");
-    const child = join(cwd, "src");
-    const sibling = join(home, "export-work-other");
-    await Promise.all([mkdir(child, { recursive: true }), mkdir(sibling)]);
-    await run("session-start", "claude-code", {
-      ...session,
-      cwd,
-      session_id: "first",
-    });
-    expect(await stopWithTools(cwd, "first", lookup, editTool)).toMatchObject({
-      decision: "block",
-    });
-    expect(await stopWithTools(cwd, "later", editTool)).toMatchObject({
-      decision: "block",
-    });
-    expect(await stopWithTools(child, "child", editTool)).toMatchObject({
-      decision: "block",
-    });
-    fetcher.mockClear();
-    expect(await stopWithTools(sibling, "sibling", editTool)).toBeUndefined();
-    expect(fetcher).not.toHaveBeenCalled();
-  },
-);
-
-it("remembers the Git top level after a read-only session in a subfolder", async () => {
-  const root = join(home, "repository");
-  const cwd = join(root, "first");
-  const sibling = join(root, "second");
-  await Promise.all([
-    mkdir(cwd, { recursive: true }),
-    mkdir(sibling, { recursive: true }),
-  ]);
-  const init = spawnSync("git", ["init", "--quiet"], { cwd: root });
-  expect(init.status).toBe(0);
-  expect(await stopWithTools(cwd, "first", searchTool)).toBeUndefined();
-  expect(await stopWithTools(root, "root", editTool)).toMatchObject({
-    decision: "block",
-  });
-  expect(await stopWithTools(sibling, "sibling", editTool)).toMatchObject({
-    decision: "block",
-  });
-});
-
-it("expires a remembered folder after 90 days without a Zack call there", async () => {
-  const cwd = join(home, "export-work");
-  await mkdir(cwd);
-  await stopWithTools(cwd, "first", searchTool);
-  const dir = join(home, ".cache", "zack", "default", "workspaces");
-  const [file] = await readdir(dir);
-  const marker = join(dir, file);
-  const day = 24 * 60 * 60_000;
-  const beforeExpiry = new Date(Date.now() - 89 * day);
-  await utimes(marker, beforeExpiry, beforeExpiry);
-  expect(await stopWithTools(cwd, "first", searchTool)).toBeUndefined();
-  expect(await stopWithTools(cwd, "before-expiry", editTool)).toMatchObject({
-    decision: "block",
-  });
-  expect((await stat(marker)).mtimeMs).toBe(beforeExpiry.getTime());
-  const expired = new Date(Date.now() - 91 * day);
-  await utimes(marker, expired, expired);
-  expect(await stopWithTools(cwd, "after-expiry", editTool)).toBeUndefined();
-});
-
-it("keeps at most 200 recent folders and prunes expired markers", async () => {
-  const dir = join(home, ".cache", "zack", "default", "workspaces");
-  const cwd = join(home, "new-work");
-  await Promise.all([mkdir(dir, { recursive: true }), mkdir(cwd)]);
-  const day = 24 * 60 * 60_000;
-  const recent = new Date(Date.now() - day);
-  const expired = new Date(Date.now() - 91 * day);
-  const markers = Array.from({ length: 201 }, (_, i) =>
-    i.toString(16).padStart(64, "0"),
-  );
-  await Promise.all(
-    markers.map(async (name, i) => {
-      const path = join(dir, name);
-      await writeFile(path, "null");
-      const at = i === 0 ? expired : recent;
-      await utimes(path, at, at);
-    }),
-  );
-  await stopWithTools(cwd, "new-work", searchTool);
-  const kept = await readdir(dir);
-  expect(kept).toHaveLength(200);
-  expect(kept).not.toContain(markers[0]);
-  expect(await stopWithTools(cwd, "later", editTool)).toMatchObject({
-    decision: "block",
-  });
-});
-
-it("never learns the home directory or the filesystem root", async () => {
-  const cwd = join(home, "unrelated");
-  await mkdir(cwd);
-  await stopWithTools(home, "home", searchTool);
-  await stopWithTools("/", "root", searchTool);
-  expect(await stopWithTools(cwd, "unrelated", editTool)).toBeUndefined();
-});
-
-it("checks an edit below the path in the current task's Stand", async () => {
-  standWhere = "/workspace/export";
+it("does not interrupt completed edits, lookups, helper replies or project mentions", async () => {
+  standWhere = session.cwd;
   await run("session-start", "claude-code", session);
-  expect(
-    await stopWithTools("/workspace/export-notes", "sibling", editTool),
-  ).toBeUndefined();
-  expect(
-    await stopWithTools("/workspace/export/subfolder", "child", editTool),
-  ).toMatchObject({
-    decision: "block",
-  });
-});
-
-it("blocks once after a Claude edit and honors the edits-only folder opt-out", async () => {
-  const transcript_path = join(home, "claude.jsonl");
-  await writeFile(
-    transcript_path,
-    `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Edit" }] } })}\n`,
-  );
-  await run("session-start", "claude-code", session);
-  const blocked = (await run("stop", "claude-code", {
+  await run("prompt", "claude-code", {
     ...session,
-    transcript_path,
-    stop_hook_active: false,
-  })) as { reason?: string };
-  expect(blocked).toMatchObject({
-    decision: "block",
-    reason: expect.stringMatching(
-      /^Zack checkpoint:.*needs no task of its own\. If you record something, say so in one line; if nothing belongs there, stop without a reply\.$/,
-    ),
+    prompt: "Fix the typo for Flockenwinkel",
   });
-  // The same words as the manual and the standing block.
-  expect(blocked.reason).toContain(taskRule);
-  const calls = fetcher.mock.calls.length;
-  expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/history/);
-  expect(JSON.parse(fetcher.mock.calls.at(-1)?.[1].body)).toMatchObject({
-    actor: "takt",
-    limit: 1,
-  });
+  fetcher.mockClear();
   expect(
-    await run("stop", "claude-code", {
-      ...session,
-      transcript_path,
-      stop_hook_active: true,
-      last_assistant_message: "",
+    await stopWithTools(session.cwd, session.session_id, searchTool, editTool, {
+      name: "Agent",
     }),
   ).toBeUndefined();
   expect(
-    await run("stop", "claude-code", {
-      ...session,
-      session_id: "new-session",
-      transcript_path,
-    }),
+    await stopWithTools(session.cwd, "edit-only", editTool),
   ).toBeUndefined();
-  expect(fetcher).toHaveBeenCalledTimes(calls);
+  expect(
+    await run("stop", "codex", { ...session, modified_files: ["sample.txt"] }),
+  ).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
-it("checks Codex apply_patch events, skips if history shows a write and fails open offline", async () => {
-  const transcript_path = join(home, "codex.jsonl");
-  await writeFile(
-    transcript_path,
-    '{"type":"event_msg","payload":{"type":"patch_apply_end","status":"completed"}}\n',
-  );
+it("checks explicit decisions once, skips recorded ones and fails open offline", async () => {
+  const prompt = "We decided to use PDF.";
   await run("session-start", "codex", session);
-  writes = [{ op: "task.stand" }];
-  expect(
-    await run("stop", "codex", { ...session, transcript_path }),
-  ).toBeUndefined();
+  await run("prompt", "codex", { ...session, prompt });
+  writes = [{ op: "doc.remember" }];
+  expect(await run("stop", "codex", session)).toBeUndefined();
   expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/history/);
+  writes = [];
+  await run("prompt", "codex", {
+    ...session,
+    session_id: "new-session",
+    prompt,
+  });
   offline = true;
   expect(
     await run("stop", "codex", {
       ...session,
       session_id: "new-session",
-      transcript_path,
     }),
   ).toBeUndefined();
   expect(
@@ -508,7 +364,7 @@ it("injects subagent and compaction guidance, and silences opted-out or paused c
   ).toBeUndefined();
 });
 
-it("continues Antigravity and Gemini checkpoints and observes Cursor edits without a transcript", async () => {
+it("continues Antigravity and Gemini checkpoints and ignores legacy Cursor edit events", async () => {
   const agy = {
     conversationId: "agy-edit",
     cwd: "/workspace",
@@ -549,9 +405,7 @@ it("continues Antigravity and Gemini checkpoints and observes Cursor edits witho
       status: "completed",
       loop_count: 0,
     }),
-  ).toMatchObject({
-    followup_message: expect.stringContaining("edited files"),
-  });
+  ).toBeUndefined();
   expect(
     await run("stop", "cursor", {
       ...cursor,
@@ -638,78 +492,26 @@ it("ignores Codex injected transcript rows and ordinary German turns as checkpoi
   ).toMatchObject({ decision: "block" });
 });
 
-it("keeps the answer last in claude -p and codex exec, and goes quiet only when nothing was written", async () => {
-  const edit = `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Edit" }] } })}\n`;
-  const claude = join(home, "claude.jsonl");
-  await writeFile(claude, edit);
-  const headless =
-    /This run's output is your last message: end with your answer to the person again, complete and unchanged, at most one line on what you recorded before it\.$/;
+it("protects the final answer when reminding a headless agent about a decision", async () => {
   vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli");
-  await run("session-start", "claude-code", session);
-  expect(
-    await run("stop", "claude-code", { ...session, transcript_path: claude }),
-  ).toMatchObject({
-    decision: "block",
-    reason: expect.stringMatching(headless),
-  });
-  // The repeated answer is no "nothing": the history decides.
-  writes = [{ op: "doc.remember" }];
-  fetcher.mockClear();
-  await run("stop", "claude-code", {
-    ...session,
-    transcript_path: claude,
-    stop_hook_active: true,
-    last_assistant_message: "Betreff: Musterkarten als PDF …",
-  });
-  expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/history/);
-  writes = [];
-  expect(
-    await run("stop", "claude-code", {
+  for (const harness of ["claude-code", "codex"] as const) {
+    const transcript_path = join(home, "exec.jsonl");
+    await writeFile(
+      transcript_path,
+      '{"type":"session_meta","payload":{"source":"exec"}}\n',
+    );
+    await run("prompt", harness, {
       ...session,
-      session_id: "after-a-write",
-      transcript_path: claude,
-    }),
-  ).toMatchObject({ decision: "block" });
-
-  // An interactive Claude Code session keeps the short reply.
-  vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
-  expect(
-    await run("stop", "claude-code", {
-      ...session,
-      session_id: "at-the-keyboard",
-      transcript_path: claude,
-    }),
-  ).toMatchObject({
-    reason: expect.stringMatching(/stop without a reply\.$/),
-  });
-
-  const rollout = (source: string) =>
-    `${[
-      { type: "session_meta", payload: { id: "fixture", source } },
-      { type: "event_msg", payload: { type: "patch_apply_end" } },
-    ]
-      .map((row) => JSON.stringify(row))
-      .join("\n")}\n`;
-  const exec = join(home, "exec.jsonl");
-  const tui = join(home, "tui.jsonl");
-  await writeFile(exec, rollout("exec"));
-  await writeFile(tui, rollout("cli"));
-  expect(
-    await run("stop", "codex", {
-      ...session,
-      session_id: "codex-exec",
-      transcript_path: exec,
-    }),
-  ).toMatchObject({ reason: expect.stringMatching(headless) });
-  expect(
-    await run("stop", "codex", {
-      ...session,
-      session_id: "codex-tui",
-      transcript_path: tui,
-    }),
-  ).toMatchObject({
-    reason: expect.stringMatching(/stop without a reply\.$/),
-  });
+      prompt: "From now on use PDF.",
+    });
+    expect(
+      await run("stop", harness, { ...session, transcript_path }),
+    ).toMatchObject({
+      decision: "block",
+      reason: expect.stringContaining("complete and unchanged"),
+    });
+    expect(await run("stop", harness, session)).toBeUndefined();
+  }
 });
 
 it("uses both documented Cursor markers to silence Claude hooks and recovers after cache deletion", async () => {

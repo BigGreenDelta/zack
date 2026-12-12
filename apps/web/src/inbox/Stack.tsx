@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { waitingCount } from "@zack/core/inbox-cards";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { pass, useShortcut } from "../keyboard/registry";
@@ -22,7 +23,7 @@ import { List } from "./List";
 import type { InboxItem } from "./model";
 import { keepOf, Noted } from "./Noted";
 import { pile, rearrange, type Session, waitingBehind } from "./order";
-import { useAllCards, usePileCount } from "./registry";
+import { useAllCards } from "./registry";
 import { useInboxCache } from "./resolve";
 import { type Leave, StackCard, type StampLabel } from "./StackCard";
 import type { Swipe, Velocity } from "./useInboxSwipe";
@@ -597,7 +598,7 @@ export function Stack({
 
   const push = usePushDevices(true);
   // The badge counts the pile from the rows, as the rail, push and Slack do.
-  const count = usePileCount(items);
+  const count = waitingCount(items);
   useEffect(() => {
     if (
       !push.current ||
@@ -734,7 +735,7 @@ export function Stack({
         />
       ) : (
         // One size for every card, so nothing moves between kinds.
-        <div className="relative h-[clamp(540px,calc(100dvh-300px),660px)] w-full">
+        <div className="relative h-[clamp(360px,calc(100dvh-180px-var(--safe-top)-var(--dock)),660px)] max-md:portrait:[@media(max-height:640px)]:h-[max(360px,calc(100dvh-70px-var(--safe-top)-var(--dock)))] md:h-[clamp(440px,calc(100dvh-230px),660px)] w-full">
           {[
             ...leaving.map((entry) => ({
               card: entry.card,

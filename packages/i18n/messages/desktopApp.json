@@ -39,10 +39,6 @@
     "en": "Dismissed · {task}",
     "de": "Weg damit · {task}"
   },
-  "desktopApp.draftGroup": {
-    "en": "Drafts awaiting you",
-    "de": "Entwürfe, warten auf dich"
-  },
   "desktopApp.dueGroup": {
     "en": "Scheduled",
     "de": "Mit Termin"

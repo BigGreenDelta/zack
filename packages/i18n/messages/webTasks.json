@@ -8,16 +8,16 @@
     "de": "Mensch schließt ab"
   },
   "webTasks.expiryToday": {
-    "en": "Moves to trash today",
-    "de": "Heute in den Papierkorb"
+    "en": "Expires today",
+    "de": "Läuft heute ab"
   },
   "webTasks.expiryTomorrow": {
-    "en": "Moves to trash tomorrow",
-    "de": "Morgen in den Papierkorb"
+    "en": "Expires tomorrow",
+    "de": "Läuft morgen ab"
   },
   "webTasks.expiryDays": {
-    "en": "Moves to trash in {days} days",
-    "de": "In {days} Tagen in den Papierkorb"
+    "en": "Expires in {days} days",
+    "de": "Läuft in {days} Tagen ab"
   },
   "webTasks.planFriday": {
     "en": "Schedule for Friday",

@@ -473,8 +473,7 @@ impl Mock {
             if actor.as_ref().is_some_and(Actor::agent) && let Some(reason) = task.agent_refusal() {
                 return Err(ApiError::local(reason));
             }
-            // As the server: a Todo that loses its holder loses its day.
-            if actor.is_none() && task.status == Status::Todo {
+            if actor.is_none() {
                 task.planned_on = None;
             }
             task.assignee_id = actor.as_ref().map(|a| a.id.clone());

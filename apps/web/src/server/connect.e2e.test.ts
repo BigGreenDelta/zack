@@ -2073,6 +2073,13 @@ it("a metadata-free CLI listener only prints the second cursor when the runner h
       const result = await zack([...args, "--json"], env);
       expect(result.code).toBe(0);
       expect(JSON.parse(result.out).data).toEqual(direct);
+      const resume = await zack(
+        [...args, "--resume", "t3", "fixture-thread", "--json"],
+        env,
+      );
+      expect(resume.code).not.toBe(0);
+      expect(resume.out).toContain("Cannot resume");
+      expect(resume.out).toContain("no agent connection");
     }
     expect((await zack(["session", "list"], env)).out).toContain(
       "Listener mode · no agent connection",

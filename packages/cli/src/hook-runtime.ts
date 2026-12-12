@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { operationPath } from "@zack/client/source";
 import type { OpOutput } from "@zack/core";
 import { formatResult } from "@zack/core/output";
-import { taskRule } from "@zack/core/rules";
 import type { Language } from "@zack/i18n";
 import {
   directory as configDirectory,
@@ -26,23 +25,17 @@ import {
   shouldSilence,
 } from "./hook-events.ts";
 import { transcript, transcriptSource } from "./hook-transcript.ts";
-import { rememberedWorkspace, rememberWorkspace } from "./hook-workspaces.ts";
 import { rememberSession, wakeMessage } from "./session-wake.ts";
 import { manualText } from "./standing-block.ts";
 
 const hour = 3_600_000;
-const day = 24 * hour;
-const editsCooldown = 30 * 60_000;
 const durable =
   /(?:^|\s)(?:ab jetzt|merk dir|bitte immer|immer so|nie wieder|wir haben entschieden|from now on|please remember|remember that|we decided)(?=$|\s|[.!?])/iu;
 const automated =
   /^\s*(?:<task-notification\b|<teammate-message\b|Another Claude session sent a message:|Zack checkpoint:)/u;
-const firstPrompt =
-  "Zack: check the team's brain for anything this touches and write back what you learn before you stop.";
+const firstPrompt = "Zack: check relevant team context before guessing.";
 const compact =
   'This session was just compacted. If the summary lists anything "not yet in Zack", write it now.';
-// What agents replied to the checkpoint before it asked for no reply.
-const nothing = "Nothing for Zack.";
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 export const hookCache = () => join(homedir(), ".cache", "zack", profile());
@@ -75,21 +68,13 @@ type Cache = {
   at?: number;
   inactive?: boolean;
   task?: string;
-  locations?: string[];
 };
 type Session = {
-  from: number;
   shown?: string[];
   offset?: number;
   promptAt?: number;
   promptHash?: string;
-  matched?: boolean;
-  knownName?: boolean;
-  usedZack?: boolean;
   durable?: boolean;
-  edited?: boolean;
-  checkedAt?: number;
-  awaiting?: number;
   listenerNotice?: string;
 };
 type HookInput = {
@@ -111,8 +96,6 @@ type HookInput = {
   fullyIdle?: boolean;
   terminationReason?: string;
   loop_count?: number;
-  last_assistant_message?: string;
-  modified_files?: unknown[];
   hook_event_name?: string;
   status?: string;
 };
@@ -272,9 +255,6 @@ async function sessionStart(
       manual: text,
       recipientLanguage: data.recipientLanguage,
       task: task?.length === 1 ? `Z-${task[0].num}` : undefined,
-      locations: task?.flatMap(({ stand }) =>
-        stand?.current && stand.where ? [stand.where] : [],
-      ),
     } satisfies Cache);
   } catch (error) {
     if (isInactive(error)) {
@@ -316,34 +296,15 @@ function hookOutput(harness: Harness, event: HookEvent, text: string) {
   };
 }
 
-function inWorkspace(cwd: string, root: string) {
-  if (!isAbsolute(root) || !relative(sep, root)) return false;
-  const path = relative(root, cwd);
-  return !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
-}
-
-function knownWorkspace(cwd: string | undefined, names: Name[], cache: Cache) {
-  if (!cwd || !isAbsolute(cwd)) return false;
-  const parts = cwd.toLowerCase().split(sep);
-  return (
-    cache.locations?.some((where) => inWorkspace(cwd, where)) ||
-    names.some(
-      ({ kind, ref }) =>
-        kind === "project" && parts.includes(ref.toLowerCase()),
-    )
-  );
-}
-
+// Only an explicit lasting instruction merits another turn. Already delivered
+// answers and live assignments come through session.touch independently.
 async function checkpoint(
   input: HookInput,
   harness: Harness,
-  priorSession: Session,
+  session: Session,
   sessionFile: string,
-  names: Name[],
-  cache: Cache,
   cacheFile: string,
   handle: string,
-  fresh: boolean,
 ) {
   if (
     input.agent_id ||
@@ -352,94 +313,26 @@ async function checkpoint(
     ["ERROR", "USER_CANCELED"].includes(input.terminationReason ?? "")
   )
     return;
-  const now = Date.now();
-  const cwd = input.cwd ?? input.workspace_roots?.[0];
-  const quietFile = cwd && join(hookCache(), `quiet-${digest(cwd)}.json`);
   const path = input.transcript_path ?? input.transcriptPath;
-  const scan = await transcript(path, harness, priorSession.offset ?? 0);
-  const recent = scan.events;
-  let named = priorSession.matched ?? false;
-  let decision = priorSession.durable ?? false;
-  const calledZack = recent.some((row) => row.usedZack);
-  const usedZack = priorSession.usedZack || calledZack;
-  let edited = priorSession.edited || !!input.modified_files?.length;
-  for (const row of recent) {
-    edited ||= !!row.edit;
-    if (
-      eventName(harness, "prompt") ||
-      !row.prompt ||
-      automated.test(row.prompt)
-    )
-      continue;
-    named ||= matchNames(row.prompt, names).length > 0;
-    decision ||= durable.test(row.prompt);
-  }
-  const workspaces = join(hookCache(), "workspaces");
-  // Learn from read-only turns and from turns the checkpoint later suppresses.
-  // Advancing the offset here prevents the same call from renewing the folder.
-  const session: Session = calledZack
-    ? {
-        ...priorSession,
-        offset: scan.offset,
-        usedZack,
-        matched: named,
-        durable: decision,
-        edited,
-      }
-    : priorSession;
-  if (calledZack) {
-    await rememberWorkspace(workspaces, cwd).catch(() => undefined);
-    await saveJson(sessionFile, session);
-  }
-  const answer =
-    input.last_assistant_message ??
-    recent.findLast(({ answer }) => answer)?.answer;
-  const continuation =
-    input.stop_hook_active ||
-    input.continuationActive ||
-    (input.loop_count ?? 0) > 0;
-  if (continuation || session.awaiting) {
-    if (
-      quietFile &&
-      session.awaiting &&
-      (await wroteNothing(answer, session.awaiting, handle))
-    )
-      await saveJson(quietFile, { at: now });
-    if (
-      continuation ||
-      !session.promptAt ||
-      session.promptAt <= (session.checkedAt ?? 0)
-    ) {
-      await saveJson(sessionFile, {
-        ...session,
-        awaiting: undefined,
-        offset: scan.offset,
-      });
-      return;
-    }
-  }
-  if (!named && !decision && !edited) return;
-  if (!decision && now - (session.checkedAt ?? 0) < editsCooldown) return;
-  const editsOnly = !named && !decision;
-  if (editsOnly && quietFile) {
-    const quiet = await readJson(quietFile);
-    if (quiet?.at > now - day) return;
-    if (quiet) await rm(quietFile, { force: true });
+  let decision = session.durable;
+  // Cursor has no prompt hook. Only it needs the new user messages at Stop.
+  if (!eventName(harness, "prompt")) {
+    const scan = await transcript(path, session.offset ?? 0);
+    if (scan.offset !== session.offset)
+      await saveJson(sessionFile, { ...session, offset: scan.offset });
+    decision = scan.prompts.some(
+      (prompt) => !automated.test(prompt) && durable.test(prompt),
+    );
+  } else if (decision) {
+    await saveJson(sessionFile, { ...session, durable: false });
   }
   if (
-    editsOnly &&
-    !usedZack &&
-    !session.knownName &&
-    !knownWorkspace(cwd, names, cache) &&
-    !(await rememberedWorkspace(workspaces, cwd))
-  ) {
-    await saveJson(sessionFile, {
-      ...session,
-      edited: false,
-      offset: scan.offset,
-    });
+    !decision ||
+    input.stop_hook_active ||
+    input.continuationActive ||
+    (input.loop_count ?? 0) > 0
+  )
     return;
-  }
   let rows: unknown;
   try {
     rows = await call(
@@ -447,7 +340,7 @@ async function checkpoint(
       {
         actor: handle,
         from: new Date(
-          fresh ? now - editsCooldown : session.from,
+          session.promptAt ?? Date.now() - 30 * 60_000,
         ).toISOString(),
         limit: 1,
       },
@@ -457,29 +350,11 @@ async function checkpoint(
     if (isInactive(error)) await saveJson(cacheFile, { inactive: true });
     return;
   }
-  if (!Array.isArray(rows)) return;
-  await saveJson(sessionFile, {
-    from: now,
-    checkedAt: now,
-    offset: scan.offset,
-    shown: session.shown,
-    promptHash: session.promptHash,
-    usedZack,
-    knownName: named || session.knownName,
-    awaiting: !rows.length && editsOnly ? now : undefined,
-  } satisfies Session);
-  if (rows.length) return;
-  const reason = decision
-    ? "heard a durable decision or correction"
-    : named
-      ? "discussed something Zack knows about"
-      : "edited files or received a helper's results";
-  // Without a screen the run's last message is all anyone gets, so the
-  // reply to this must not replace the answer to the person.
+  if (!Array.isArray(rows) || rows.length) return;
   const close = (await headless(harness, path))
-    ? "This run's output is your last message: end with your answer to the person again, complete and unchanged, at most one line on what you recorded before it."
-    : "If you record something, say so in one line; if nothing belongs there, stop without a reply.";
-  return `Zack checkpoint: during this turn you ${reason}. ${taskRule} If something matters after this session, put a fact or decision on its existing wiki page (what your person told you counts; name them), or use request.ask for a person’s decision. Record each thing once; recording needs no task of its own. ${close}`;
+    ? "End with your answer to the person again, complete and unchanged."
+    : "If nothing belongs there, stop without a reply.";
+  return `Zack checkpoint: if the person's decision or correction matters later, record it once on its existing page with the source. No task or follow-up question is needed. ${close}`;
 }
 
 /**
@@ -493,26 +368,6 @@ async function headless(harness: Harness, path: string | undefined) {
     return process.env.CLAUDE_CODE_ENTRYPOINT === "sdk-cli";
   if (harness === "codex") return (await transcriptSource(path)) === "exec";
   return false;
-}
-
-/** After a checkpoint for edits: did the agent leave Zack as it was? */
-async function wroteNothing(
-  answer: string | undefined,
-  since: number,
-  handle: string,
-) {
-  const text = answer?.trim() ?? "";
-  if (!text || text === nothing) return true;
-  try {
-    const rows = await call(
-      "history.list",
-      { actor: handle, from: new Date(since).toISOString(), limit: 1 },
-      AbortSignal.timeout(1500),
-    );
-    return Array.isArray(rows) && !rows.length;
-  } catch {
-    return false;
-  }
 }
 
 export async function runHook(
@@ -549,7 +404,7 @@ export async function runHook(
       `session-${digest(`${harness}:${id}`)}.json`,
     );
     const stored: Session | null = await readJson(sessionFile);
-    const session: Session = stored ?? { from: Date.now() };
+    const session: Session = stored ?? {};
     let emittedBatch: string | null = null;
     let startedDispatch: string | null = null;
     let text: string | undefined;
@@ -595,27 +450,18 @@ export async function runHook(
         promptAt: Date.now(),
         promptHash,
         shown: [...shown],
-        matched: !!names.length || session.matched,
         durable: durable.test(prompt) || session.durable,
       } satisfies Session);
     } else if (event === "stop") {
-      if (harness === "cursor" && input.hook_event_name === "afterFileEdit") {
-        await saveJson(sessionFile, {
-          ...session,
-          edited: true,
-        } satisfies Session);
-        return;
-      }
+      // Older Cursor installations also send afterFileEdit to this handler.
+      if (input.hook_event_name === "afterFileEdit") return;
       text = await checkpoint(
         input,
         harness,
         session,
         sessionFile,
-        (await readJson(namesFile)) ?? [],
-        cache,
         cacheFile,
         identity.handle,
-        !stored,
       );
     } else if (event === "pre-compact") {
       text =

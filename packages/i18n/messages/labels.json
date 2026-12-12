@@ -1,4 +1,8 @@
 {
+  "labels.feedback": {
+    "en": "Feedback",
+    "de": "Feedback"
+  },
   "labels.statusDraft": {
     "en": "Draft",
     "de": "Entwurf"

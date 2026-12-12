@@ -388,6 +388,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
             stick_bottom: false,
         })
         .scroll_edge_fade(32.0)
+        .child(super::update::version_line(state))
         .children(super::update::notice(state))
         .child(
             col()
@@ -559,8 +560,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                     )
                     .disabled(state.auth_busy()),
                 ),
-        )
-        .child(super::update::version_line(state));
+        );
 
     let (title, content) = if settings.choose_areas {
         let data = state.model.data.as_ref().unwrap();

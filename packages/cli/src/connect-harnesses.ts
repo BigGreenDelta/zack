@@ -257,13 +257,6 @@ export function hookEntries(harness: Harness): HookEntry[] {
         ? { ...model, ...(event === "stop" ? { loop_limit: 1 } : {}) }
         : { ...(matcher ? { matcher } : {}), hooks: [handler] };
     entries.push({ event: name, id: event, group, command });
-    if (harness === "cursor" && event === "stop")
-      entries.push({
-        event: "afterFileEdit",
-        id: "observe edit",
-        group: model,
-        command,
-      });
   }
   if (harness === "claude-code") {
     const command = process.execPath;

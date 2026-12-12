@@ -1,7 +1,7 @@
 {
   "name": "zack",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -37,6 +37,7 @@
     "publish:strip-images": "bun scripts/publication/strip-images.ts"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.3.1",
     "@ast-grep/lang-rust": "^0.0.7",
     "@ast-grep/napi": "^0.51.3",
     "@biomejs/biome": "^2.3.0",

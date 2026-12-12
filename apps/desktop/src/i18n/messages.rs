@@ -866,8 +866,6 @@ pub fn desktop_app_dictate() -> &'static str { desktop_app_dictate_in(lang()) }
 #[allow(unused_variables)]
 pub fn desktop_app_dismissed_task_in<T0: std::fmt::Display>(l: Lang, v_task: T0) -> String { match l { Lang::En => ["Dismissed · ".to_string(), v_task.to_string()].concat(), Lang::De => ["Weg damit · ".to_string(), v_task.to_string()].concat() } }
 pub fn desktop_app_dismissed_task<T0: std::fmt::Display>(v_task: T0) -> String { desktop_app_dismissed_task_in(lang(), v_task) }
-pub fn desktop_app_draft_group_in(l: Lang) -> &'static str { match l { Lang::En => "Drafts awaiting you", Lang::De => "Entwürfe, warten auf dich" } }
-pub fn desktop_app_draft_group() -> &'static str { desktop_app_draft_group_in(lang()) }
 pub fn desktop_app_due_group_in(l: Lang) -> &'static str { match l { Lang::En => "Scheduled", Lang::De => "Mit Termin" } }
 pub fn desktop_app_due_group() -> &'static str { desktop_app_due_group_in(lang()) }
 pub fn desktop_app_handoff_in(l: Lang) -> &'static str { match l { Lang::En => "Handover", Lang::De => "Übergabe" } }
@@ -7605,16 +7603,20 @@ pub fn desktop_timeline_zoom_in_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn desktop_timeline_zoom_in() -> &'static str { desktop_timeline_zoom_in_in(lang()) }
 pub fn desktop_timeline_zoom_out_in(l: Lang) -> &'static str { match l { Lang::En => "Zoom out on timeline", Lang::De => "Timeline gröber" } }
 pub fn desktop_timeline_zoom_out() -> &'static str { desktop_timeline_zoom_out_in(lang()) }
-pub fn desktop_update_available_in(l: Lang) -> &'static str { match l { Lang::En => "Update available", Lang::De => "Update verfügbar" } }
-pub fn desktop_update_available() -> &'static str { desktop_update_available_in(lang()) }
+pub fn desktop_update_check_in(l: Lang) -> &'static str { match l { Lang::En => "Check for updates", Lang::De => "Nach Updates suchen" } }
+pub fn desktop_update_check() -> &'static str { desktop_update_check_in(lang()) }
+pub fn desktop_update_checking_in(l: Lang) -> &'static str { match l { Lang::En => "Checking for updates…", Lang::De => "Suche nach Updates …" } }
+pub fn desktop_update_checking() -> &'static str { desktop_update_checking_in(lang()) }
+pub fn desktop_update_current_in(l: Lang) -> &'static str { match l { Lang::En => "Zack is up to date.", Lang::De => "Zack ist aktuell." } }
+pub fn desktop_update_current() -> &'static str { desktop_update_current_in(lang()) }
 #[allow(unused_variables)]
-pub fn desktop_update_desktop_version_suffix_in<T0: std::fmt::Display>(l: Lang, v_release: T0) -> String { match l { Lang::En => [" (Desktop ".to_string(), v_release.to_string(), ")".to_string()].concat(), Lang::De => [" (Desktop ".to_string(), v_release.to_string(), ")".to_string()].concat() } }
+pub fn desktop_update_desktop_version_suffix_in<T0: std::fmt::Display>(l: Lang, v_release: T0) -> String { match l { Lang::En => [" (Build ".to_string(), v_release.to_string(), ")".to_string()].concat(), Lang::De => [" (Build ".to_string(), v_release.to_string(), ")".to_string()].concat() } }
 pub fn desktop_update_desktop_version_suffix<T0: std::fmt::Display>(v_release: T0) -> String { desktop_update_desktop_version_suffix_in(lang(), v_release) }
 pub fn desktop_update_download_page_in(l: Lang) -> &'static str { match l { Lang::En => "Open download page", Lang::De => "Download-Seite öffnen" } }
 pub fn desktop_update_download_page() -> &'static str { desktop_update_download_page_in(lang()) }
 pub fn desktop_update_downloading_in(l: Lang) -> &'static str { match l { Lang::En => "Downloading in the background …", Lang::De => "Wird im Hintergrund geladen …" } }
 pub fn desktop_update_downloading() -> &'static str { desktop_update_downloading_in(lang()) }
-pub fn desktop_update_install_and_restart_in(l: Lang) -> &'static str { match l { Lang::En => "Install update and restart Zack", Lang::De => "Update installieren und Zack neu starten" } }
+pub fn desktop_update_install_and_restart_in(l: Lang) -> &'static str { match l { Lang::En => "Install and restart", Lang::De => "Installieren und neu starten" } }
 pub fn desktop_update_install_and_restart() -> &'static str { desktop_update_install_and_restart_in(lang()) }
 pub fn desktop_update_installation_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn't install the update.", Lang::De => "Das Update konnte nicht installiert werden." } }
 pub fn desktop_update_installation_failed() -> &'static str { desktop_update_installation_failed_in(lang()) }
@@ -7632,9 +7634,6 @@ pub fn desktop_update_rollback_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn desktop_update_rollback() -> &'static str { desktop_update_rollback_in(lang()) }
 pub fn desktop_update_save_before_restart_in(l: Lang) -> &'static str { match l { Lang::En => "Save your changes before restarting Zack.", Lang::De => "Speichere zuerst deine Änderungen, dann kannst du Zack neu starten." } }
 pub fn desktop_update_save_before_restart() -> &'static str { desktop_update_save_before_restart_in(lang()) }
-#[allow(unused_variables)]
-pub fn desktop_update_update_waiting_suffix_in<T0: std::fmt::Display>(l: Lang, v_version: T0) -> String { match l { Lang::En => [" · Update ".to_string(), v_version.to_string(), " ready".to_string()].concat(), Lang::De => [" · Update ".to_string(), v_version.to_string(), " wartet".to_string()].concat() } }
-pub fn desktop_update_update_waiting_suffix<T0: std::fmt::Display>(v_version: T0) -> String { desktop_update_update_waiting_suffix_in(lang(), v_version) }
 pub fn desktop_update_updating_in(l: Lang) -> &'static str { match l { Lang::En => "Updating Zack …", Lang::De => "Zack wird aktualisiert …" } }
 pub fn desktop_update_updating() -> &'static str { desktop_update_updating_in(lang()) }
 pub fn desktop_voice_cannot_load_transcript_in(l: Lang) -> &'static str { match l { Lang::En => "Couldn’t load the transcript.", Lang::De => "Transkript konnte nicht geladen werden." } }
@@ -9101,6 +9100,8 @@ pub fn key_extensions_verified_installation_in<T0: std::fmt::Display>(l: Lang, v
 pub fn key_extensions_verified_installation<T0: std::fmt::Display>(v_machine: T0) -> String { key_extensions_verified_installation_in(lang(), v_machine) }
 pub fn labels_agents_in(l: Lang) -> &'static str { match l { Lang::En => "Agents", Lang::De => "Agents" } }
 pub fn labels_agents() -> &'static str { labels_agents_in(lang()) }
+pub fn labels_feedback_in(l: Lang) -> &'static str { match l { Lang::En => "Feedback", Lang::De => "Feedback" } }
+pub fn labels_feedback() -> &'static str { labels_feedback_in(lang()) }
 pub fn labels_field_assignee_in(l: Lang) -> &'static str { match l { Lang::En => "Who", Lang::De => "Wer" } }
 pub fn labels_field_assignee() -> &'static str { labels_field_assignee_in(lang()) }
 pub fn labels_field_due_in(l: Lang) -> &'static str { match l { Lang::En => "Due", Lang::De => "Fällig" } }
@@ -11469,6 +11470,9 @@ pub fn web_access_connect_who_is_it_in(l: Lang) -> &'static str { match l { Lang
 pub fn web_access_connect_who_is_it() -> &'static str { web_access_connect_who_is_it_in(lang()) }
 pub fn web_access_desktop64_bit_in(l: Lang) -> &'static str { match l { Lang::En => "64-bit", Lang::De => "64 Bit" } }
 pub fn web_access_desktop64_bit() -> &'static str { web_access_desktop64_bit_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_access_desktop_alternative_in<T0: std::fmt::Display>(l: Lang, v_shell: T0) -> String { match l { Lang::En => ["Install ".to_string(), v_shell.to_string(), " instead".to_string()].concat(), Lang::De => ["Alternativ ".to_string(), v_shell.to_string(), " installieren".to_string()].concat() } }
+pub fn web_access_desktop_alternative<T0: std::fmt::Display>(v_shell: T0) -> String { web_access_desktop_alternative_in(lang(), v_shell) }
 pub fn web_access_desktop_archive_help_prefix_in(l: Lang) -> &'static str { match l { Lang::En => "Unpack the archive and run", Lang::De => "Entpacke das Archiv und starte" } }
 pub fn web_access_desktop_archive_help_prefix() -> &'static str { web_access_desktop_archive_help_prefix_in(lang()) }
 pub fn web_access_desktop_back_to_zack_in(l: Lang) -> &'static str { match l { Lang::En => "← Back to Zack", Lang::De => "← Zurück zu Zack" } }
@@ -11481,9 +11485,6 @@ pub fn web_access_desktop_copy_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_access_desktop_copy() -> &'static str { web_access_desktop_copy_in(lang()) }
 pub fn web_access_desktop_copy_fallback_in(l: Lang) -> &'static str { match l { Lang::En => "Select the command and copy it.", Lang::De => "Markiere den Befehl und kopiere ihn." } }
 pub fn web_access_desktop_copy_fallback() -> &'static str { web_access_desktop_copy_fallback_in(lang()) }
-#[allow(unused_variables)]
-pub fn web_access_desktop_download_archive_in<T0: std::fmt::Display>(l: Lang, v_archive: T0) -> String { match l { Lang::En => ["Download ".to_string(), v_archive.to_string()].concat(), Lang::De => [v_archive.to_string(), " herunterladen".to_string()].concat() } }
-pub fn web_access_desktop_download_archive<T0: std::fmt::Display>(v_archive: T0) -> String { web_access_desktop_download_archive_in(lang(), v_archive) }
 #[allow(unused_variables)]
 pub fn web_access_desktop_download_for_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Download for ".to_string(), v_name.to_string()].concat(), Lang::De => ["Für ".to_string(), v_name.to_string(), " herunterladen".to_string()].concat() } }
 pub fn web_access_desktop_download_for<T0: std::fmt::Display>(v_name: T0) -> String { web_access_desktop_download_for_in(lang(), v_name) }
@@ -11513,13 +11514,11 @@ pub fn web_access_desktop_mobile_hint_in(l: Lang) -> &'static str { match l { La
 pub fn web_access_desktop_mobile_hint() -> &'static str { web_access_desktop_mobile_hint_in(lang()) }
 pub fn web_access_desktop_no_release_in(l: Lang) -> &'static str { match l { Lang::En => "No desktop version has been released yet.", Lang::De => "Es wurde noch keine Desktop-Version veröffentlicht." } }
 pub fn web_access_desktop_no_release() -> &'static str { web_access_desktop_no_release_in(lang()) }
-pub fn web_access_desktop_or_archive_in(l: Lang) -> &'static str { match l { Lang::En => "or as archive", Lang::De => "oder als Archiv" } }
-pub fn web_access_desktop_or_archive() -> &'static str { web_access_desktop_or_archive_in(lang()) }
 pub fn web_access_desktop_other_systems_in(l: Lang) -> &'static str { match l { Lang::En => "Other systems", Lang::De => "Andere Systeme" } }
 pub fn web_access_desktop_other_systems() -> &'static str { web_access_desktop_other_systems_in(lang()) }
 pub fn web_access_desktop_page_title_in(l: Lang) -> &'static str { match l { Lang::En => "Desktop app · Zack", Lang::De => "Desktop-App · Zack" } }
 pub fn web_access_desktop_page_title() -> &'static str { web_access_desktop_page_title_in(lang()) }
-pub fn web_access_desktop_upgrade_note_in(l: Lang) -> &'static str { match l { Lang::En => "If Zack can’t update itself, download the latest desktop app here.", Lang::De => "Wenn Zack sich nicht selbst aktualisieren kann, lade hier die neueste Desktop-App herunter." } }
+pub fn web_access_desktop_upgrade_note_in(l: Lang) -> &'static str { match l { Lang::En => "Already using Zack? Check for updates in Settings. If the button is missing, install the download below.", Lang::De => "Zack schon installiert? Suche in den Einstellungen nach Updates. Fehlt der Knopf, installiere die App hier einmal neu." } }
 pub fn web_access_desktop_upgrade_note() -> &'static str { web_access_desktop_upgrade_note_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_access_desktop_version_date_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_date: T0, v_version: T1) -> String { match l { Lang::En => ["Version ".to_string(), v_version.to_string(), " · ".to_string(), v_date.to_string()].concat(), Lang::De => ["Version ".to_string(), v_version.to_string(), " · ".to_string(), v_date.to_string()].concat() } }
@@ -15952,12 +15951,8 @@ pub fn web_routes_team_waiting_for_work_in(l: Lang) -> &'static str { match l { 
 pub fn web_routes_team_waiting_for_work() -> &'static str { web_routes_team_waiting_for_work_in(lang()) }
 pub fn web_routes_today_carry_over_in(l: Lang) -> &'static str { match l { Lang::En => "From yesterday", Lang::De => "Von gestern" } }
 pub fn web_routes_today_carry_over() -> &'static str { web_routes_today_carry_over_in(lang()) }
-pub fn web_routes_today_drafts_in(l: Lang) -> &'static str { match l { Lang::En => "Drafts waiting for you", Lang::De => "Entwürfe, warten auf dich" } }
-pub fn web_routes_today_drafts() -> &'static str { web_routes_today_drafts_in(lang()) }
 pub fn web_routes_today_empty_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing open for today.", Lang::De => "Nichts offen für heute." } }
 pub fn web_routes_today_empty() -> &'static str { web_routes_today_empty_in(lang()) }
-pub fn web_routes_today_empty_hint_in(l: Lang) -> &'static str { match l { Lang::En => "New tasks for you land here. Whatever is left over moves to Backlog after a day.", Lang::De => "Neue Aufgaben für dich landen hier. Was liegen bleibt, wandert nach einem Tag in den Backlog." } }
-pub fn web_routes_today_empty_hint() -> &'static str { web_routes_today_empty_hint_in(lang()) }
 pub fn web_routes_today_page_title_in(l: Lang) -> &'static str { match l { Lang::En => "Today · Zack", Lang::De => "Heute · Zack" } }
 pub fn web_routes_today_page_title() -> &'static str { web_routes_today_page_title_in(lang()) }
 pub fn web_routes_today_routines_in(l: Lang) -> &'static str { match l { Lang::En => "Routines", Lang::De => "Routinen" } }
@@ -16275,11 +16270,11 @@ pub fn web_tasks_edit_blocker_ellipsis() -> &'static str { web_tasks_edit_blocke
 pub fn web_tasks_edit_title_body_hint_in(l: Lang) -> &'static str { match l { Lang::En => "You can edit the title and description directly.", Lang::De => "Titel und Beschreibung kannst du direkt bearbeiten." } }
 pub fn web_tasks_edit_title_body_hint() -> &'static str { web_tasks_edit_title_body_hint_in(lang()) }
 #[allow(unused_variables)]
-pub fn web_tasks_expiry_days_in<T0: std::fmt::Display>(l: Lang, v_days: T0) -> String { match l { Lang::En => ["Moves to trash in ".to_string(), v_days.to_string(), " days".to_string()].concat(), Lang::De => ["In ".to_string(), v_days.to_string(), " Tagen in den Papierkorb".to_string()].concat() } }
+pub fn web_tasks_expiry_days_in<T0: std::fmt::Display>(l: Lang, v_days: T0) -> String { match l { Lang::En => ["Expires in ".to_string(), v_days.to_string(), " days".to_string()].concat(), Lang::De => ["Läuft in ".to_string(), v_days.to_string(), " Tagen ab".to_string()].concat() } }
 pub fn web_tasks_expiry_days<T0: std::fmt::Display>(v_days: T0) -> String { web_tasks_expiry_days_in(lang(), v_days) }
-pub fn web_tasks_expiry_today_in(l: Lang) -> &'static str { match l { Lang::En => "Moves to trash today", Lang::De => "Heute in den Papierkorb" } }
+pub fn web_tasks_expiry_today_in(l: Lang) -> &'static str { match l { Lang::En => "Expires today", Lang::De => "Läuft heute ab" } }
 pub fn web_tasks_expiry_today() -> &'static str { web_tasks_expiry_today_in(lang()) }
-pub fn web_tasks_expiry_tomorrow_in(l: Lang) -> &'static str { match l { Lang::En => "Moves to trash tomorrow", Lang::De => "Morgen in den Papierkorb" } }
+pub fn web_tasks_expiry_tomorrow_in(l: Lang) -> &'static str { match l { Lang::En => "Expires tomorrow", Lang::De => "Läuft morgen ab" } }
 pub fn web_tasks_expiry_tomorrow() -> &'static str { web_tasks_expiry_tomorrow_in(lang()) }
 pub fn web_tasks_filter_by_person_in(l: Lang) -> &'static str { match l { Lang::En => "Filter by person", Lang::De => "Nach Person filtern" } }
 pub fn web_tasks_filter_by_person() -> &'static str { web_tasks_filter_by_person_in(lang()) }

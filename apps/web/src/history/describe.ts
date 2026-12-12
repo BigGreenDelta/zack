@@ -526,6 +526,11 @@ export function describe(
     case "timeline.remove": {
       const project = lookup.project(row.projectId);
       const title = quote(row.title);
+      if (row.kind === "feedback" && event.op === "timeline.add")
+        return {
+          text: `${t("labels.feedback")} · ${title}`,
+          detail: str(row.body) || undefined,
+        };
       return {
         text:
           event.op === "timeline.add"

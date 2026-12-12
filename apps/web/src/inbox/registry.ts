@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
 
-import { waitingCount } from "@zack/core/inbox-cards";
 import { useT } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
@@ -84,13 +83,4 @@ export function useAllCards(items: InboxItem[], env: CardEnv): Card[] {
             : "pile"
           : (card.group ?? "pile"),
   }));
-}
-
-/**
- * How many cards wait for a person: what the header, the rail and the app
- * badge show. Counted by the shared module from the rows, as push and Slack
- * count them.
- */
-export function usePileCount(items: InboxItem[]) {
-  return waitingCount(items);
 }

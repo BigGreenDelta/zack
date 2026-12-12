@@ -160,7 +160,8 @@ def task_drag_scenes(capture, keys, texts):
         ]))
         assert source in restored and "activity-undo" not in restored
 
-    draft = keys(capture("task-drop-draft-backlog", scene="today", events=[
+    assert "task-53" not in home
+    draft = keys(capture("task-drop-draft-backlog", scene="alle", events=[
         *drag("task-53", "nav-backlog"), tap(0.95, "nav-backlog"),
     ]))
     assert "task-53" in draft and "activity-undo" in draft
@@ -774,7 +775,7 @@ def main():
             "asse": {"Record a win", "Paying client"},
             "schluessel": {"Keys", "Just for you"},
             "meetings": {"Add transcript", "Fetch now"},
-            "update-ready": {"Update available"},
+            "update-ready": {"Install and restart"},
             "zeit-day": {"My time", "Team", "Billing", "Report", "Submit week"},
             "zeit-billing": {"Unbilled"},
             "zeit-empty": {"No time logged."},
@@ -964,7 +965,7 @@ def main():
         if scene == "timeline":
             assert {"timeline-new", "timeline-entry-demo-timeline-0", "timeline-zoom-1"} <= keys(tree).keys()
         if scene == "settings":
-            assert {"settings-name", "settings-handle", "notification-test", "ui-sounds", "settings-version"} <= keys(tree).keys()
+            assert {"settings-name", "settings-handle", "notification-test", "ui-sounds", "settings-version", "update-check"} <= keys(tree).keys()
             assert keys(tree)["settings-version"]["label"] == "Zack 1.4.0", keys(tree)["settings-version"]
         if scene == "settings":
             assert {"workspace-areas", "area-time", "area-wiki", "area-slack"} <= keys(tree).keys()

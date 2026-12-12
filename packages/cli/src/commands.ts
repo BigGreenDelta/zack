@@ -154,10 +154,10 @@ function exampleValue(key: string, field: Field, op?: string): string {
   const variant = field.anyOf?.find((value) => value.type !== "null") ?? field;
   if (variant.pattern?.includes("asset|project|idea"))
     return key === "to" ? "project:partner" : "project:team";
-  if (variant.pattern?.includes("[01]")) return "09:30";
   if (variant.format === "uuid") return "730c3964-72e8-47d7-af09-6d506f6e8dde";
   if (variant.format === "date-time") return "2026-12-07T10:00:00Z";
   if (variant.format === "date") return "2026-12-08";
+  if (variant.pattern?.includes("[01]")) return "09:30";
   const sample =
     variant.enum?.[0] ??
     (variant.type === "integer" ? "1" : example[key]) ??

@@ -347,6 +347,7 @@ fn menu_items(visible: impl Fn(Screen) -> bool) -> Vec<MenuItem<State>> {
     items.extend([
         item(messages::desktop_native_search(), messages::desktop_native_file(), "mod+k", |s, tx| s.open_palette(tx)),
         item(messages::desktop_native_open_browser(), messages::desktop_native_file(), "mod+shift+o", |s, tx| s.open_in_browser(tx)),
+        item(messages::desktop_update_check(), messages::desktop_native_file(), "", State::check_for_updates),
         MenuItem::separator().menu(messages::desktop_native_file()),
         item(messages::settings_sign_out(), messages::desktop_native_file(), "", |s, tx| s.sign_out(tx)),
     ]);

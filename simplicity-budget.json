@@ -538,9 +538,9 @@
     }
   },
   "Operations / project": {
-    "limit": 8,
-    "target": 8,
-    "why": "Make growth in this operation group an explicit decision.",
+    "limit": 11,
+    "target": 11,
+    "why": "One project tool includes the existing eight project and three timeline operations.",
     "baseline": {
       "project.list": 1,
       "project.get": 1,
@@ -549,14 +549,7 @@
       "project.status": 1,
       "project.archive": 1,
       "project.restore": 1,
-      "project.delete": 1
-    }
-  },
-  "Operations / timeline": {
-    "limit": 3,
-    "target": 3,
-    "why": "Make growth in this operation group an explicit decision.",
-    "baseline": {
+      "project.delete": 1,
       "timeline.add": 1,
       "timeline.list": 1,
       "timeline.remove": 1

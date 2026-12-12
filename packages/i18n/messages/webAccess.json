@@ -372,8 +372,8 @@
     "de": "Für Mac, Windows und Linux. Öffne diese Seite an deinem Rechner."
   },
   "webAccess.desktopUpgradeNote": {
-    "en": "If Zack can’t update itself, download the latest desktop app here.",
-    "de": "Wenn Zack sich nicht selbst aktualisieren kann, lade hier die neueste Desktop-App herunter."
+    "en": "Already using Zack? Check for updates in Settings. If the button is missing, install the download below.",
+    "de": "Zack schon installiert? Suche in den Einstellungen nach Updates. Fehlt der Knopf, installiere die App hier einmal neu."
   },
   "webAccess.desktopYourSystem": {
     "en": "Your system · ",
@@ -386,14 +386,6 @@
   "webAccess.desktopVersionDate": {
     "en": "Version {version} · {date}",
     "de": "Version {version} · {date}"
-  },
-  "webAccess.desktopOrArchive": {
-    "en": "or as archive",
-    "de": "oder als Archiv"
-  },
-  "webAccess.desktopDownloadArchive": {
-    "en": "Download {archive}",
-    "de": "{archive} herunterladen"
   },
   "webAccess.desktopDownloadFor": {
     "en": "Download for {name}",
@@ -450,5 +442,9 @@
   "webAccess.pageTitle": {
     "en": "{title} · Zack",
     "de": "{title} · Zack"
+  },
+  "webAccess.desktopAlternative": {
+    "en": "Install {shell} instead",
+    "de": "Alternativ {shell} installieren"
   }
 }

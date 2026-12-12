@@ -28,7 +28,14 @@ let requester: Actor;
 let receiver: Actor;
 
 function ctx(actor: Actor, hour = 0): OpContext {
-  return { db: database.db, bus, via: "api", actor, now: at(hour) };
+  return {
+    db: database.db,
+    background: database.background,
+    bus,
+    via: "api",
+    actor,
+    now: at(hour),
+  };
 }
 
 const question = (hour: number) => ({
@@ -1856,6 +1863,16 @@ it("withdraws an addressed question for its asker or their owner and wakes both 
         title: expect.stringContaining(`@${by.handle}: ${reason}`),
       },
     ]);
+    const seesWithdrawal = async (after: number, cleared = false) =>
+      (
+        await callOp(ctx(outsider, hour + after), "inbox.list", {
+          includeAllKinds: true,
+          cleared,
+        })
+      ).some((item) => item.requestId === row.id);
+    expect(await seesWithdrawal(23.99)).toBe(true);
+    expect(await seesWithdrawal(24)).toBe(false);
+    expect(await seesWithdrawal(24, true)).toBe(true);
     await expect(
       callOp(ctx(outsider, hour), "request.answer", {
         id: row.id,

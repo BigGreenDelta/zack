@@ -438,7 +438,11 @@ export function formatResult(
       }
       return [
         heading,
-        `Assignee: ${data.assignee ?? "unassigned"}\nProject: ${data.project ?? "none"}\nBlocker: ${data.blocker ?? "none"}`,
+        `Assignee: ${data.assignee ?? "unassigned"}`,
+        data.plannedOn && `Planned: ${data.plannedOn}`,
+        data.dueOn && `Due: ${data.dueOn}`,
+        data.project && `Project: ${data.project}`,
+        data.blocker && `Blocker: ${data.blocker}`,
         standText(data.stand),
         ...recordRows(data.clarifications).map(
           (entry) => `Human choice: ${entry.question} → ${entry.answer}`,

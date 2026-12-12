@@ -78,9 +78,11 @@ const texts = (t: Translate) => ({
   expiry: (left: number | null) =>
     left === null
       ? t("webInbox.stillRelevant")
-      : left === 0
+      : left < 0
         ? t("webInbox.expired")
-        : t("webInbox.expiresIn", { days: left }),
+        : left === 0
+          ? t("webTasks.expiryToday")
+          : t("webInbox.expiresIn", { days: left }),
   option: {
     accept: [t("webInbox.optionAccept"), t("dates.today")],
     seen: [t("webInbox.seen"), t("webInbox.optionStays")],

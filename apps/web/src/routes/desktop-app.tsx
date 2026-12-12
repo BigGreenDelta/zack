@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { formatDate, type Language, t as translate } from "@zack/i18n";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { getDesktopRelease, useDesktopPlatform } from "../lib/desktop-release";
 import { copyTick, playSound } from "../settings/sound";
@@ -23,17 +23,14 @@ const platforms = {
   "macos-universal": {
     name: "macOS",
     detail: "webAccess.desktopMacDetail" as PlainKey,
-    archive: "ZIP",
   },
   "windows-x64": {
     name: "Windows",
     detail: "webAccess.desktop64Bit" as PlainKey,
-    archive: "ZIP",
   },
   "linux-x64": {
     name: "Linux",
     detail: "webAccess.desktop64Bit" as PlainKey,
-    archive: "tar.gz",
   },
 };
 type Platform = keyof typeof platforms;
@@ -86,7 +83,6 @@ function Command({ prompt, children }: { prompt: string; children: string }) {
   );
 }
 
-/** The install command with its copy button: the primary action where one exists. */
 function InstallerCommand({
   shell,
   prompt,
@@ -179,16 +175,6 @@ function ArchiveHelp({ platform }: { platform: Platform }) {
   );
 }
 
-function Divider({ children }: { children: ReactNode }) {
-  return (
-    <div className="my-5 flex items-center gap-3 text-meta text-text-3">
-      <span className="h-px flex-1 bg-line" />
-      {children}
-      <span className="h-px flex-1 bg-line" />
-    </div>
-  );
-}
-
 function Downloads() {
   const t = useT();
   const language = useLanguage();
@@ -210,7 +196,7 @@ function Downloads() {
       const file = release?.platforms[platform];
       return file ? [{ platform, ...file }] : [];
     });
-  const { name, detail, archive } = platforms[preferred];
+  const { name, detail } = platforms[preferred];
   const macHelp = mac && (
     <MacDownloadHelp
       preferred={preferred === "macos-universal"}
@@ -300,36 +286,18 @@ function Downloads() {
                     date: formatReleaseDate(primary.date),
                   })}
                 </p>
-                {installer && origin ? (
-                  <>
-                    <InstallerCommand
-                      shell={t(installer.shell)}
-                      prompt={installer.prompt}
-                      command={installer.command(origin, language)}
-                    />
-                    <Divider>{t("webAccess.desktopOrArchive")}</Divider>
-                    <ButtonLink href={primary.url} size="lg">
-                      <IconDownload size={18} />
-                      {t("webAccess.desktopDownloadArchive", { archive })}
-                      <span className="tabular font-medium text-text-2">
-                        {megabytes(primary.size)}
-                      </span>
-                    </ButtonLink>
-                  </>
-                ) : (
-                  <ButtonLink
-                    href={primary.url}
-                    size="lg"
-                    variant="primary"
-                    className="mt-5"
-                  >
-                    <IconDownload size={18} />
-                    {t("webAccess.desktopDownloadFor", { name })}
-                    <span className="tabular font-medium opacity-70">
-                      {megabytes(primary.size)}
-                    </span>
-                  </ButtonLink>
-                )}
+                <ButtonLink
+                  href={primary.url}
+                  size="lg"
+                  variant="primary"
+                  className="mt-5"
+                >
+                  <IconDownload size={18} />
+                  {t("webAccess.desktopDownloadFor", { name })}
+                  <span className="tabular font-medium opacity-70">
+                    {megabytes(primary.size)}
+                  </span>
+                </ButtonLink>
                 <div className="mt-4 empty:hidden">
                   {preferred === "macos-universal" ? (
                     macHelp
@@ -337,6 +305,20 @@ function Downloads() {
                     <ArchiveHelp platform={preferred} />
                   )}
                 </div>
+                {installer && origin && (
+                  <details className="mt-2 text-meta text-text-2">
+                    <summary className="w-fit cursor-pointer py-1 hover-fine:text-text">
+                      {t("webAccess.desktopAlternative", {
+                        shell: t(installer.shell),
+                      })}
+                    </summary>
+                    <InstallerCommand
+                      shell={t(installer.shell)}
+                      prompt={installer.prompt}
+                      command={installer.command(origin, language)}
+                    />
+                  </details>
+                )}
               </section>
             )}
 
