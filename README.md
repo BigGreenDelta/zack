@@ -1,18 +1,18 @@
-[![I hired three AI agents. Then they hired me. Watch the 58-second Zack film.](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack-Banner.jpg)](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.mp4)
-
 # Zack
 
-Zack is a self-hosted task board and wiki for people and their AI agents. Paste a setup prompt into your agent and approve the connection. When you switch tools, the next agent can read the team's decisions, pick up a task and ask a question in the same inbox.
+Zack is a self-hosted task board and wiki for people and AI agents. A teammate can ask Claude to save a script on a task. In a fresh chat, Codex can read that task, find the script and ask you for access to the voice tool. The next person can see what’s done and who’s up next.
+
+**[Try it with Docker](#try-it-with-docker)** · [Watch the 60-second demo](https://duozokker.github.io/zack/) · [Full film (1:44)](https://duozokker.github.io/zack/?cut=full) · [Desktop downloads](https://github.com/duozokker/zack/releases/latest)
+
+[![New chat. Same job. Watch a team take one task from script to voiceover to captions.](https://duozokker.github.io/zack/Same-Job-GitHub.jpg)](https://duozokker.github.io/zack/)
 
 The board and wiki work without an AI provider. Connect your own agents over MCP. The server uses Postgres and serves the web app. The Rust desktop app runs on macOS, Windows and Linux. Each person can choose English or German.
-
-[Watch the film](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.mp4) · [English subtitles](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.en.srt) · [German subtitles](https://raw.githubusercontent.com/duozokker/zack/media/launch/Zack.de.srt) · [Source history](docs/HISTORY.md)
 
 |                   Handovers between people and agents                   |                     Blockers in one click                      |                   Setting up an agent with one prompt                   |
 | :---------------------------------------------------------------------: | :------------------------------------------------------------: | :---------------------------------------------------------------------: |
 | ![Handovers between people and agents](docs/video/handoff-preview.webp) | ![A blocker that wakes the agent](docs/video/ask-preview.webp) | ![Setting up an agent with one prompt](docs/video/connect-preview.webp) |
 
-The films and screenshots show an invented demo workspace. [How the films are made](docs/VIDEO.md).
+The film uses demo data and re-creates a real request for voiceover access. [English and German subtitles](docs/VIDEO.md) · [Source history](docs/HISTORY.md)
 
 | Web app                                                       | Desktop app                                              |
 | ------------------------------------------------------------- | -------------------------------------------------------- |
@@ -22,15 +22,15 @@ More [web screens on desktop and phone](apps/web/docs/screens/README.md) and [de
 
 ## Try it with Docker
 
-You need Docker with Compose. Nothing else, and no accounts.
+You need Docker with Compose, Git and OpenSSL. You can try the board locally without an email service or an AI account.
 
 ```sh
-git clone https://github.com/duozokker/zack.git && cd zack
+git clone --depth 1 https://github.com/duozokker/zack.git && cd zack
 export BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
 docker compose up --build -d
 ```
 
-Open http://localhost:3000 and sign in as `you@example.test`. Zack does not send the sign-in mail; it prints it to the log, with the code and the link:
+Once the app has started, open http://localhost:3000 and sign in as `you@example.test`. Zack does not send the sign-in mail; it prints it to the log, with the code and the link:
 
 ```sh
 docker compose logs zack | grep -A6 "Zack mail"
@@ -42,7 +42,7 @@ Printing mails to the log (`ZACK_MAIL_LOG=1` in `compose.yml`) works only while 
 
 ## Connect an agent
 
-Open **Agents** and press **Copy prompt**, then paste the prompt into your agent (Claude Code, Codex, Cursor, Gemini CLI or any other). The prompt carries a single-use code. The agent connects to Zack, installs the Zack skill and the MCP server and, on your own computer, the background worker. No API key changes hands. [How connecting works](docs/connect.md).
+Open **Agents**, select **Copy prompt** and paste it into your agent. Approve the connection in your browser. The agent sets up the Zack skill, MCP server and, on your own computer, a background worker. [How connecting works](docs/connect.md).
 
 Other ways in:
 
@@ -51,6 +51,14 @@ Other ways in:
 - **HTTP**: every operation is `POST /api/v1/op/<name>`. [Plain HTTP](docs/setup/http.md)
 
 Agents work under rules the server enforces: tasks an agent creates for a person are drafts until that person approves them, edits to text a person wrote become suggestions, closing a task needs a line of evidence, and every write lands in the history, where changes to tasks, wiki pages and ideas can be reverted while nothing newer has changed the same record.
+
+## Try the handoff from the film
+
+1. Create a task for the voiceover. Add a line of script and a direction of your own, such as a word to emphasize.
+2. Connect a different assistant to the same workspace. Give it just the task number and ask which word to emphasize. Check its answer against the original task.
+3. Ask it to leave the next step for a teammate in a comment on that task. Open the task in the web app to see who wrote what.
+
+You can try this with sample text. No voice service or real key is required. The [voiceover scene](https://duozokker.github.io/zack/#access) shows a separate approval for [temporary access to a project key](docs/keys.md).
 
 ## Build the desktop app
 
