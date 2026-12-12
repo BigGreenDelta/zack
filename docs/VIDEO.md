@@ -1,6 +1,23 @@
 # Videos
 
-Every Zack video is rendered from one script file in `scripts/video/videos/`. One script
+## New chat. Same job.
+
+Follow one assignment from a teammate writing a script in Claude to a fresh Codex chat recording the voiceover. An editor gets the caption check. [Try the handoff yourself](../README.md#try-the-handoff-from-the-film).
+
+| Film | English audio | Download subtitles |
+| --- | --- | --- |
+| [Short film · 1:00](https://duozokker.github.io/zack/) | [MP4](https://duozokker.github.io/zack/Zack-Same-Job-60.mp4) | [English](https://duozokker.github.io/zack/Zack-Same-Job-60.en.srt) · [Deutsch](https://duozokker.github.io/zack/Zack-Same-Job-60.de.srt) |
+| [Full film · 1:44](https://duozokker.github.io/zack/?cut=full) | [MP4](https://duozokker.github.io/zack/Zack-Same-Job.mp4) | [English](https://duozokker.github.io/zack/Zack-Same-Job.en.srt) · [Deutsch](https://duozokker.github.io/zack/Zack-Same-Job.de.srt) |
+
+Both cuts have selectable English and German subtitles. Jump to [connecting Codex](https://duozokker.github.io/zack/#connect), [granting access](https://duozokker.github.io/zack/#access) or [the editor’s correction](https://duozokker.github.io/zack/?cut=full#editor).
+
+The film illustrates a handoff with fictional workspace data. The voiceover scene re-creates a real request for 30 minutes of access. That limit controls retrieval from Zack. It does not revoke a key at the provider or erase a copy a process has already received. See [how keys work](keys.md).
+
+The [media branch](https://github.com/duozokker/zack/tree/media/launch) also keeps the [original launch film](https://duozokker.github.io/zack/Zack.mp4) and its [English](https://duozokker.github.io/zack/Zack.en.srt) and [German](https://duozokker.github.io/zack/Zack.de.srt) subtitles.
+
+## Recording the app walkthroughs
+
+Each walkthrough is rendered from one script file in `scripts/video/videos/`. One script
 produces both a 16:9 desktop cut and a 9:16 mobile cut, in German (`--lang de`) or English
 (`--lang en`), recorded directly from the real web app against Toni Hartwig's fictional
 demo workspace (`scripts/seed-demo.ts`).
@@ -28,7 +45,7 @@ after each video finishes.
 | `ask` | Point 2: blocker question card (`request.ask`), one-click answer, agent wakes via `request.wait`. | 20.3 s / 20.0 s |
 | `brain` | Point 3: meetings turned into proposals, instant wiki search & architecture runbook, shared 3D brain. | 22.4 s / 21.0 s |
 | `connect` | Point 4: one pasted prompt on `/agents`, browser-approved connect with zero token copying. | 18.1 s / 17.5 s |
-| `keys` | Key store: encrypted `/schluessel` collections, one-tap Inbox release, the value goes into the process environment (never in chat). | 23.9 s / 22.5 s |
+| `keys` | An Inbox approval lets the demo process read a key from an encrypted collection as an environment variable. The person never needs to paste it into chat. | 23.9 s / 22.5 s |
 
 Lengths are the renders of 2026-12-10, all voiced in both languages. A scene stretches to fit
 its narration, so a narrated cut runs longer than its script.
