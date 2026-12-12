@@ -244,11 +244,23 @@ install_zack() {
   esac
 
   applications=/Applications
-  if [ ! -w "$applications" ] || { [ -e "$applications/Zack.app" ] && [ ! -w "$applications/Zack.app" ]; }; then
-    applications="$HOME/Applications"
+  personal="$HOME/Applications"
+  if [ -e "$personal/Zack.app" ]; then
+    if [ -e "$applications/Zack.app" ]; then
+      echo "${t(language, "webAccess.installerPreviousApp", { path: "$applications/Zack.app" })}" >&2
+      echo "${t(language, "webAccess.installerOtherApp", { path: "$personal/Zack.app" })}" >&2
+      exit 1
+    fi
+    applications="$personal"
+  elif [ ! -e "$applications/Zack.app" ] && [ ! -w "$applications" ]; then
+    applications="$personal"
     mkdir -p "$applications"
   fi
   destination="$applications/Zack.app"
+  if [ -e "$destination" ] && { [ ! -w "$applications" ] || [ ! -w "$destination" ]; }; then
+    echo "${t(language, "webAccess.installerPreviousApp", { path: "$destination" })}" >&2
+    exit 1
+  fi
   work="$(mktemp -d "$applications/.zack-install.XXXXXX")"
   cleanup() {
     if [ -e "$work/previous.app" ] && [ ! -e "$destination" ]; then

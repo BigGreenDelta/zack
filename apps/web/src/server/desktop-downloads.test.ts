@@ -375,7 +375,7 @@ describe("desktop installers with an existing installation", () => {
     writeFileSync(join(at, "Contents/MacOS/zack-desktop"), build);
   }
 
-  async function installMac(existing?: string) {
+  async function installMac(existing?: string, personal?: string) {
     const root = home();
     const bin = join(root, "bin");
     mkdirSync(bin);
@@ -390,13 +390,17 @@ describe("desktop installers with an existing installation", () => {
     bundle(join(release, "Zack.app"), newId, "new");
     const archive = join(root, "Zack.tar");
     execFileSync("tar", ["-cf", archive, "-C", release, "Zack.app"]);
-    const app = join(root, "Applications/Zack.app");
+    const system = join(root, "System Applications");
+    mkdirSync(system);
+    const app = join(system, "Zack.app");
+    const userApp = join(root, "Applications/Zack.app");
     if (existing) bundle(app, existing, "installed");
+    if (personal) bundle(userApp, personal, "personal");
     await serve(archive, "macos-universal", mac.file);
     const script = (await (await desktopInstaller()).text())
       .replace(
         "applications=/Applications",
-        'applications="$HOME/Applications"',
+        'applications="$HOME/System Applications"',
       )
       .replace("/usr/libexec/PlistBuddy", "plistbuddy")
       .replace("/usr/bin/shasum", "shasum");
@@ -416,7 +420,10 @@ describe("desktop installers with an existing installation", () => {
       id: read("Contents/Info.plist"),
       build: read("Contents/MacOS/zack-desktop"),
       opened: existsSync(join(root, "opened")),
-      left: readdirSync(join(root, "Applications")),
+      left: readdirSync(system),
+      personal: existsSync(userApp)
+        ? readFileSync(join(userApp, "Contents/MacOS/zack-desktop"), "utf8")
+        : undefined,
     };
   }
 
@@ -430,6 +437,29 @@ describe("desktop installers with an existing installation", () => {
     expect(result).toMatchObject({ status: 0, id: newId, build: "new" });
     expect(result.opened).toBe(true);
     expect(result.left).toEqual(["Zack.app"]);
+  });
+
+  it("updates the existing personal Mac installation even when the shared folder is writable", async () => {
+    carryOver();
+    expect(await installMac(undefined, before.id)).toMatchObject({
+      status: 0,
+      opened: true,
+      personal: "new",
+      left: [],
+    });
+  });
+
+  it("leaves both Mac copies intact if the installation is ambiguous", async () => {
+    carryOver();
+    const result = await installMac(newId, before.id);
+    expect(result).toMatchObject({
+      status: 1,
+      opened: false,
+      build: "installed",
+      personal: "personal",
+    });
+    expect(result.stderr).toContain("System Applications/Zack.app");
+    expect(result.stderr).toContain("/Applications/Zack.app");
   });
 
   it("leaves another app at the Mac destination alone", async () => {
