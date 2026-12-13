@@ -133,7 +133,7 @@ Actions are off, so the push starts nothing.
 
 ### 5. Make it public, then the settings that need a public repository
 
-- [ ] Upload the social preview (`docs/brand/banner.png`) under **Settings → General → Social preview**.
+- [ ] Upload the social preview (`docs/brand/social-preview.png`) under **Settings → General → Social preview**.
 - [ ] Look through the repository on github.com once more: README, films, screenshots.
 
 Which settings a private repository can have depends on the plan. On GitHub Free, environments with their secrets and tag policies, rulesets, secret scanning and private vulnerability reporting exist only for public repositories; Pro and Team add environments and rulesets on private repositories, and required reviewers on a private repository need Enterprise. This step sets all of them after the switch, with Actions still off, so it works on every plan:

@@ -3,6 +3,20 @@
 The mark is the word ZACK set in blocks on a 7 by 7 grid, in chrome. The app icon is the Z alone
 on the product's light: cobalt from the top left, ember in the bottom right corner.
 
+[![Zack demo](banner.png)](https://duozokker.github.io/zack/)
+
+## From the film
+
+| Claude | Task Z-20 | Codex |
+| :---: | :---: | :---: |
+| [![Orange robot](claude.webp)](claude.webp) | [![Voiceover task](task.webp)](task.webp) | [![Blue robot](codex.webp)](codex.webp) |
+
+The two robots and the task chip are original Blender renders from *The Last Line*. The transparent WebP files work on dark backgrounds. The names on the robots identify the two assistants in the demo.
+
+[README banner](banner.png) · [Social preview](social-preview.png) · [English demo board](board.webp) · [Mobile task](voiceover.webp)
+
+## Marks
+
 | File                  | What                                                                        |
 | --------------------- | --------------------------------------------------------------------------- |
 | `wordmark.svg`        | Wordmark, flat silver. Use this wherever a vector is possible.              |
@@ -10,8 +24,8 @@ on the product's light: cobalt from the top left, ember in the bottom right corn
 | `wordmark-chrome-small.png` | The same for 40 to 70 px height: one wide reflection, no fine texture. |
 | `app-icon.svg`        | App icon, vector, flat silver blocks.                                       |
 | `app-icon-1024.png`   | App icon with chrome blocks. Source for the desktop app's icon set.         |
-| `banner.png`          | README banner, 1600 x 480.                                                  |
-| `render.html`         | The sheet the rasters are captured from; `render.cjs` captures them.        |
+| `banner.png`          | README banner, 1800 × 600.                                                  |
+| `render.html`         | Source sheet for the icons and wordmarks.        |
 
 In the web app: `apps/web/public/favicon.svg` and `favicon.ico` (the 5 by 5 Z, drawn for 16 to
 48 px), `icons/icon-192.png`, `icons/icon-512.png`, `icons/icon-maskable-512.png` (full bleed,
@@ -44,3 +58,14 @@ PW=/path/to/node_modules/playwright node docs/brand/render.cjs
 ```sh
 PW=/path/to/node_modules/playwright node docs/brand/favicon.cjs
 ```
+
+
+## Rebuild the robot posters
+
+The two posters in [robots.html](robots.html) use the same rendered robots and chrome wordmark. The board is a screenshot of the English demo workspace at `/alle?ansicht=board`.
+
+```sh
+PW=/path/to/node_modules/playwright node docs/brand/render.cjs --robots
+```
+
+Set `PW_CHANNEL=chrome` to use an installed Chrome. The full render command also rebuilds both posters. Use `social-preview.png` (1280 × 640) for repository link previews.

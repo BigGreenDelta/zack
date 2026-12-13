@@ -1,4 +1,4 @@
-// Captures the raster brand assets from render.html.
+// Captures the raster brand assets from render.html and robots.html.
 // Usage: PW=/path/to/node_modules/playwright node docs/brand/render.cjs
 const { chromium } = require(process.env.PW);
 const path = require('path');
@@ -12,11 +12,10 @@ const jobs = [
   ['#maskable-512', 'apps/web/public/icons/icon-maskable-512.png', 1, false],
   ['#apple-180', 'apps/web/public/icons/apple-touch-icon.png', 1, false],
   ['#og', 'apps/web/public/og.png', 1, false],
-  ['#banner', 'docs/brand/banner.png', 1, true],
 ];
 (async () => {
-  const browser = await chromium.launch();
-  for (const scale of [1, 2]) {
+  const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+  for (const scale of process.argv.includes('--robots') ? [] : [1, 2]) {
     const ctx = await browser.newContext({ viewport: { width: 1800, height: 1400 }, deviceScaleFactor: scale });
     const page = await ctx.newPage();
     await page.goto('file://' + path.join(R, 'docs/brand/render.html'));
@@ -28,6 +27,12 @@ const jobs = [
       console.log('✓', out);
     }
     await ctx.close();
+  }
+  const art = await browser.newPage({ viewport: { width: 1800, height: 1300 } });
+  await art.goto('file://' + path.join(__dirname, 'robots.html'));
+  await art.waitForFunction(() => document.title === 'Ready');
+  for (const [id, file] of [['banner', 'banner.png'], ['share', 'social-preview.png']]) {
+    await art.locator('#' + id).screenshot({ path: path.join(__dirname, file), omitBackground: true });
   }
   await browser.close();
 })();

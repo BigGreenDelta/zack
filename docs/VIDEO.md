@@ -1,15 +1,23 @@
 # Videos
 
+## The Last Line · 0:25
+
+[![Two chrome robots flank the Zack wordmark. Play The Last Line.](brand/banner.png)](https://duozokker.github.io/zack/)
+
+[Watch](https://duozokker.github.io/zack/) · [Download MP4](https://duozokker.github.io/zack/Zack-Last-Line.mp4) · [English captions](https://duozokker.github.io/zack/Zack-Last-Line.en.srt) · [Deutsche Untertitel](https://duozokker.github.io/zack/Zack-Last-Line.de.srt)
+
+Two agent accounts in a local demo workspace shared a task. One saved a line and a direction. The other retrieved both using the task number. The board and task screens are real. The robots, chat and approval transitions illustrate the workflow. A separate service generated the voiceover. [Try the handoff yourself](../README.md#try-the-handoff-from-the-film).
+
 ## New chat. Same job.
 
 Follow one assignment from a teammate writing a script in Claude to a fresh Codex chat recording the voiceover. An editor gets the caption check. [Try the handoff yourself](../README.md#try-the-handoff-from-the-film).
 
 | Film | English audio | Download subtitles |
 | --- | --- | --- |
-| [Short film · 1:00](https://duozokker.github.io/zack/) | [MP4](https://duozokker.github.io/zack/Zack-Same-Job-60.mp4) | [English](https://duozokker.github.io/zack/Zack-Same-Job-60.en.srt) · [Deutsch](https://duozokker.github.io/zack/Zack-Same-Job-60.de.srt) |
+| [Short film · 1:00](https://duozokker.github.io/zack/?cut=short) | [MP4](https://duozokker.github.io/zack/Zack-Same-Job-60.mp4) | [English](https://duozokker.github.io/zack/Zack-Same-Job-60.en.srt) · [Deutsch](https://duozokker.github.io/zack/Zack-Same-Job-60.de.srt) |
 | [Full film · 1:44](https://duozokker.github.io/zack/?cut=full) | [MP4](https://duozokker.github.io/zack/Zack-Same-Job.mp4) | [English](https://duozokker.github.io/zack/Zack-Same-Job.en.srt) · [Deutsch](https://duozokker.github.io/zack/Zack-Same-Job.de.srt) |
 
-Both cuts have selectable English and German subtitles. Jump to [connecting Codex](https://duozokker.github.io/zack/#connect), [granting access](https://duozokker.github.io/zack/#access) or [the editor’s correction](https://duozokker.github.io/zack/?cut=full#editor).
+Both cuts have selectable English and German subtitles. Jump to [connecting Codex](https://duozokker.github.io/zack/?cut=short#connect), [granting access](https://duozokker.github.io/zack/?cut=short#access) or [the editor’s correction](https://duozokker.github.io/zack/?cut=full#editor).
 
 The film illustrates a handoff with fictional workspace data. The voiceover scene re-creates a real request for 30 minutes of access. That limit controls retrieval from Zack. It does not revoke a key at the provider or erase a copy a process has already received. See [how keys work](keys.md).
 
