@@ -29,8 +29,8 @@ The board and wiki work without an AI provider. Connect your own assistants over
 <details>
 <summary>Explore the web and desktop apps</summary>
 
-| Web app | Desktop app |
-| --- | --- |
+| Web app                                                                                      | Desktop app                                                                               |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [![Today on the web](apps/web/docs/screens/heute-1440.jpg)](apps/web/docs/screens/README.md) | [![Today on desktop](apps/desktop/docs/today.png)](apps/desktop/README.md#what-is-native) |
 
 [Web and mobile gallery](apps/web/docs/screens/README.md) · [Desktop gallery](apps/desktop/README.md#what-is-native) · [Films and subtitles](docs/VIDEO.md)
@@ -71,7 +71,7 @@ Agents work under rules the server enforces: tasks an agent creates for a person
 
 ## Try the handoff from the film
 
-1. Ask one assistant to save a line of dialogue and a direction on a task. In the demo, the direction is *Whisper it.* Try a phrase of your own.
+1. Ask one assistant to save a line of dialogue and a direction on a task. In the demo, the direction is _Whisper it._ Try a phrase of your own.
 2. Start a fresh chat with another assistant connected to the same Zack workspace. Give it only the task number and ask for the exact line and direction.
 3. Check both against the task. Ask the assistant to leave a comment for the next person.
 
