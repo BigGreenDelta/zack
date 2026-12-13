@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Zack · Robot artwork</title>
+<style>
+  body { margin: 0; background: transparent }
+  canvas { display: block }
+</style>
+<canvas id="banner" width="1800" height="600"></canvas>
+<canvas id="share" width="1280" height="640"></canvas>
+<script type="module">
+  const [left, right, mark] = await Promise.all(
+    ['claude.webp', 'codex.webp', 'wordmark-chrome.png'].map(async src => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      return image;
+    })
+  );
+
+  function poster(canvas, social) {
+    const ctx = canvas.getContext("2d");
+    const { width, height } = canvas;
+    const center = width / 2;
+    const horizon = height * (social ? .72 : .82);
+    const size = social ? 444 : 596;
+    const inset = social ? 212 : 297;
+    const y = social ? 307 : 302;
+    const logoWidth = social ? 515 : 736;
+    const logoY = social ? 282 : 246;
+    ctx.imageSmoothingQuality = 'high';
+    if (!social) {
+      ctx.beginPath();
+      ctx.roundRect(0, 0, width, height, 40);
+      ctx.clip();
+    }
+    ctx.fillStyle = '#030615';
+    ctx.fillRect(0, 0, width, height);
+
+    function glow(x, y, w, h, color) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(w, h);
+      const light = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      light.addColorStop(0, color);
+      light.addColorStop(1, color.slice(0,7) + '00');
+      ctx.fillStyle = light;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    }
+
+    function glint(x, y, radius, angle = .18) {
+      glow(x, y, radius, radius, '#d7eaff70');
+      glow(x, y, 2 * radius, 2, '#c6eaff66');
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.fillStyle = 'white';
+      ctx.beginPath();
+      ctx.moveTo(0, -radius);
+      for (let i=0; i<4; i++) {
+        ctx.quadraticCurveTo(0, 0, radius, 0);
+        ctx.rotate(Math.PI / 2);
+      }
+      ctx.fill();
+      ctx.restore();
+    }
+
+    glow(center, horizon - 90, width, 460, '#102c80');
+    for (const [k, color, edge] of [[1,'#ff5429','#ffc487'],[-1,'#1752ff','#80efff']]) {
+      const x = center * (1-k);
+      glow(x, horizon-120, width*.41, 435, color + 'd4');
+      glow(x + k*inset, horizon-170, 335, 275, color);
+      glow(x, horizon, width*.49, 80, edge + '90');
+      glow(x + k*inset, horizon + 40, 350, 50, color + '5c');
+      for (let i=0; i<8; i++) {
+        const path = new Path2D();
+        path.moveTo(x, 58 + i*16);
+        path.bezierCurveTo(x + k*width*.15, horizon+82-i*5, center+k*100, horizon - 15, width-x, horizon-70-i*9);
+        ctx.strokeStyle = edge + (i === 3 ? '80' : '21');
+        ctx.lineWidth = i === 3 ? 2 : 1;
+        ctx.stroke(path);
+      }
+    }
+    glow(center, horizon - 40, width*.37, 300, '#020419ef');
+    glow(center, horizon, width*.62, 2, '#a7c7ff60');
+    glow(center, height+20, width*.85, height-horizon+24, '#01020ce6');
+    let seed = 12;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    for (let i=0; i<760; i++) {
+      const x = random()*width, y = random()*horizon, r = random()**5;
+      if (Math.abs(x-center)<logoWidth*.52 && y>logoY-115 && y<logoY+123) continue;
+      ctx.fillStyle = 'rgba(230,241,255,'+(.22+.63*r)+')';
+      ctx.beginPath();
+      ctx.arc(x, y, .45+1.23*r, 0, Math.PI*2);
+      ctx.fill();
+      if (r>.94) glint(x,y,3+r*5);
+    }
+    for (const [bot,x,sign] of [[left,inset,1],[right,width-inset,-1]]) {
+      glow(x,horizon+42,size*.39,28,'#010210ca');
+      ctx.drawImage(bot, x-size/2,y-size/2,size,size);
+      glint(x - sign*size*.218,y-size*.22,32);
+      glint(x + sign*size*.28,y+size*.12,14);
+    }
+    const ratio = mark.height / mark.width;
+    ctx.drawImage(mark, center-logoWidth/2, logoY-logoWidth*ratio/2, logoWidth, logoWidth*ratio);
+    glint(center-logoWidth*.356, logoY-logoWidth*.096, 35);
+    glint(center+logoWidth*.292, logoY+logoWidth*.071, 24);
+    glint(center+logoWidth*.405, 81, 13);
+    glint(center-logoWidth*.534, height*.69, 13);
+    if (social) {
+      ctx.fillStyle='#f9fbff';
+      ctx.font='600 43px system-ui';
+      ctx.textAlign='center';
+      ctx.fillText('A shared task board for people and AI', center, 558);
+    } else {
+      const silver=ctx.createLinearGradient(0,394,0,478);
+      ['#fafdff','#c4d2ec','#fff','#acbfdf'].forEach((c,i)=>silver.addColorStop(i/3,c));
+      ctx.fillStyle=silver;
+      ctx.beginPath();
+      ctx.roundRect(center-164,391,328,84,42);
+      ctx.fill();
+      ctx.fillStyle='#0c1527';
+      ctx.beginPath();
+      ctx.moveTo(center-121,416);
+      ctx.lineTo(center-121,450);
+      ctx.lineTo(center-94,433);
+      ctx.fill();
+      ctx.font="bold 32px system-ui";
+      ctx.fillText('Watch demo',center-76,444);
+    }
+  }
+  poster(document.querySelector('#banner'), false);
+  poster(document.querySelector('#share'), true);
+  document.title = 'Ready';
+</script>
+</html>

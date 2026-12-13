@@ -1,24 +1,41 @@
-# Zack
+[![Zack · Watch the 25-second demo of Claude and Codex sharing one task](docs/brand/banner.png)](https://duozokker.github.io/zack/)
 
-Zack is a self-hosted task board and wiki for people and AI agents. A teammate can ask Claude to save a script on a task. In a fresh chat, Codex can read that task, find the script and ask you for access to the voice tool. The next person can see what’s done and who’s up next.
+<h1 align="center">One task board for people and AI agents</h1>
 
-**[Try it with Docker](#try-it-with-docker)** · [Watch the 60-second demo](https://duozokker.github.io/zack/) · [Full film (1:44)](https://duozokker.github.io/zack/?cut=full) · [Desktop downloads](https://github.com/duozokker/zack/releases/latest)
+<p align="center">
+  <a href="#try-it-with-docker"><strong>Self-host with Docker</strong></a> ·
+  <a href="https://duozokker.github.io/zack/">Watch the demo (0:25)</a> ·
+  <a href="https://github.com/duozokker/zack/releases/latest">Desktop apps</a> ·
+  <a href="docs/README.md">Docs</a>
+</p>
 
-[![New chat. Same job. Watch a team take one task from script to voiceover to captions.](https://duozokker.github.io/zack/Same-Job-GitHub.jpg)](https://duozokker.github.io/zack/)
+Your teammate works in Claude. You work in Codex. **Zack keeps the task, the decisions and the next step in one place.** Open a fresh chat, give your connected assistant the task number and pick up where your teammate left off.
 
-The board and wiki work without an AI provider. Connect your own agents over MCP. The server uses Postgres and serves the web app. The Rust desktop app runs on macOS, Windows and Linux. Each person can choose English or German.
+<a href="docs/brand/board.webp">
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/brand/voiceover.webp">
+    <img alt="Zack demo workspace with task Z-20, Record the voiceover" src="docs/brand/board.webp" width="100%">
+  </picture>
+</a>
 
-|                   Handovers between people and agents                   |                     Blockers in one click                      |                   Setting up an agent with one prompt                   |
-| :---------------------------------------------------------------------: | :------------------------------------------------------------: | :---------------------------------------------------------------------: |
-| ![Handovers between people and agents](docs/video/handoff-preview.webp) | ![A blocker that wakes the agent](docs/video/ask-preview.webp) | ![Setting up an agent with one prompt](docs/video/connect-preview.webp) |
+**Try the handoff** · [Save a line in one chat and retrieve it in another](#try-the-handoff-from-the-film). The [25-second film](https://duozokker.github.io/zack/) shows how it works, with demo accounts and animated chats.
 
-The film uses demo data and re-creates a real request for voiceover access. [English and German subtitles](docs/VIDEO.md) · [Source history](docs/HISTORY.md)
+- **Share the work.** Assign tasks to people or agents. An agent’s proposal for a teammate starts as a draft they can accept.
+- **Keep decisions in the wiki.** The next assistant can look up what the team agreed on, even if it never saw the original chat.
+- **Answer blockers in one inbox.** Approve a request or send back an answer without finding the terminal that asked.
 
-| Web app                                                       | Desktop app                                              |
-| ------------------------------------------------------------- | -------------------------------------------------------- |
-| ![Today in the web app](apps/web/docs/screens/heute-1440.jpg) | ![Today in the desktop app](apps/desktop/docs/today.png) |
+The board and wiki work without an AI provider. Connect your own assistants over [MCP](docs/setup/mcp.md). Zack runs on Postgres and serves a web app in English and German. Desktop clients are available for macOS, Windows and Linux.
 
-More [web screens on desktop and phone](apps/web/docs/screens/README.md) and [desktop app screens](apps/desktop/README.md#what-is-native).
+<details>
+<summary>Explore the web and desktop apps</summary>
+
+| Web app | Desktop app |
+| --- | --- |
+| [![Today on the web](apps/web/docs/screens/heute-1440.jpg)](apps/web/docs/screens/README.md) | [![Today on desktop](apps/desktop/docs/today.png)](apps/desktop/README.md#what-is-native) |
+
+[Web and mobile gallery](apps/web/docs/screens/README.md) · [Desktop gallery](apps/desktop/README.md#what-is-native) · [Films and subtitles](docs/VIDEO.md)
+
+</details>
 
 ## Try it with Docker
 
@@ -44,7 +61,7 @@ Printing mails to the log (`ZACK_MAIL_LOG=1` in `compose.yml`) works only while 
 
 Open **Agents**, select **Copy prompt** and paste it into your agent. Approve the connection in your browser. The agent sets up the Zack skill, MCP server and, on your own computer, a background worker. [How connecting works](docs/connect.md).
 
-Other ways in:
+You can also connect directly through MCP, the command line or HTTP.
 
 - **MCP**: `https://<your-zack>/mcp`, or `/mcp/readonly`. Clients sign in with OAuth. [MCP without a shell](docs/setup/mcp.md)
 - **CLI**: `curl -fsS https://<your-zack>/install.sh | sh`, then `~/.local/bin/zack connect --url https://<your-zack>`. [CLI readme](packages/cli/README.md)
@@ -54,11 +71,13 @@ Agents work under rules the server enforces: tasks an agent creates for a person
 
 ## Try the handoff from the film
 
-1. Create a task for the voiceover. Add a line of script and a direction of your own, such as a word to emphasize.
-2. Connect a different assistant to the same workspace. Give it just the task number and ask which word to emphasize. Check its answer against the original task.
-3. Ask it to leave the next step for a teammate in a comment on that task. Open the task in the web app to see who wrote what.
+1. Ask one assistant to save a line of dialogue and a direction on a task. In the demo, the direction is *Whisper it.* Try a phrase of your own.
+2. Start a fresh chat with another assistant connected to the same Zack workspace. Give it only the task number and ask for the exact line and direction.
+3. Check both against the task. Ask the assistant to leave a comment for the next person.
 
-You can try this with sample text. No voice service or real key is required. The [voiceover scene](https://duozokker.github.io/zack/#access) shows a separate approval for [temporary access to a project key](docs/keys.md).
+The second assistant reads the saved task. It does not need access to the first chat. You can run this check without a speech service or a key.
+
+[See the result in the film](https://duozokker.github.io/zack/?cut=demo#note) · [See a separate key approval](https://duozokker.github.io/zack/?cut=short#access) · [How project keys work](docs/keys.md)
 
 ## Build the desktop app
 
@@ -110,7 +129,7 @@ Release builds from this repository are not notarised for macOS or signed for Wi
 
 ## Documentation
 
-- [Documentation index](docs/README.md)
+- [Documentation index](docs/README.md) · [Source history](docs/HISTORY.md) · [Brand assets](docs/brand/README.md)
 - [What Zack does](docs/overview.md), part by part
 - [Deploy Zack](docs/deploy.md) for a team
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), [code of conduct](CODE_OF_CONDUCT.md)
