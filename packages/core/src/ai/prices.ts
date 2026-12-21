@@ -1,11 +1,17 @@
 /**
- * Anthropic list prices in USD per million tokens. The Models API does not
- * report prices, so they live here, in one place.
+ * List prices in USD per million tokens. A model without a price is never
+ * used: without one the budget cannot bound a call.
  *
- * Source: https://platform.claude.com/docs/en/about-claude/pricing, read
- * 2026-12-08. A model that is not in this table is never used: without a
- * price the budget cannot bound a call. Requests may only use the 5-minute
- * cache; the 1-hour cache costs more and is refused before the call.
+ * Where a price comes from, first match wins:
+ * 1. `ZACK_AI_PRICE_<MODEL>=input,output[,cacheRead,cacheWrite]` in the
+ *    environment (the model id upper-cased, every other character `_`).
+ * 2. A price the provider reported itself (OpenRouter's `/models`), set with
+ *    `registerModelPrice`.
+ * 3. The tables below.
+ *
+ * Anthropic: https://platform.claude.com/docs/en/about-claude/pricing, read
+ * 2026-12-08. Requests may only use the 5-minute cache; the 1-hour cache
+ * costs more and is refused before the call.
  */
 export type Price = {
   input: number;
@@ -39,8 +45,142 @@ export const prices: Record<string, Price> = {
   "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
 };
 
-export function priceOf(model: string): Price | undefined {
-  return prices[model] ?? prices[model.replace(/-\d{8}$/u, "")];
+/**
+ * Fallbacks for popular models behind OpenAI-compatible APIs, so a fresh setup
+ * never stops on a missing price. Where a provider changed its price, the
+ * higher one is kept: an estimate that is too high only reserves more budget.
+ * OpenRouter's live `/models` prices replace these. Each entry is also known
+ * by its bare id (`gpt-4.1-mini`), as the vendor's own API names it.
+ */
+const compatiblePrices: Record<string, Price> = {
+  "openai/gpt-5": {
+    input: 1.25,
+    output: 10,
+    cacheRead: 0.125,
+    cacheWrite: 1.25,
+  },
+  "openai/gpt-5-mini": {
+    input: 0.25,
+    output: 2,
+    cacheRead: 0.025,
+    cacheWrite: 0.25,
+  },
+  "openai/gpt-4.1": { input: 2, output: 8, cacheRead: 0.5, cacheWrite: 2 },
+  "openai/gpt-4.1-mini": {
+    input: 0.4,
+    output: 1.6,
+    cacheRead: 0.1,
+    cacheWrite: 0.4,
+  },
+  "openai/gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25, cacheWrite: 2.5 },
+  "openai/gpt-4o-mini": {
+    input: 0.15,
+    output: 0.6,
+    cacheRead: 0.075,
+    cacheWrite: 0.15,
+  },
+  "deepseek/deepseek-chat": {
+    input: 0.56,
+    output: 2.19,
+    cacheRead: 0.07,
+    cacheWrite: 0.56,
+  },
+  "deepseek/deepseek-reasoner": {
+    input: 0.56,
+    output: 2.19,
+    cacheRead: 0.14,
+    cacheWrite: 0.56,
+  },
+  "google/gemini-2.5-flash": {
+    input: 0.3,
+    output: 2.5,
+    cacheRead: 0.075,
+    cacheWrite: 0.3,
+  },
+  "google/gemini-2.5-flash-lite": {
+    input: 0.1,
+    output: 0.4,
+    cacheRead: 0.025,
+    cacheWrite: 0.1,
+  },
+  "google/gemini-2.5-pro": {
+    input: 1.25,
+    output: 10,
+    cacheRead: 0.31,
+    cacheWrite: 1.25,
+    longAbove: 200_000,
+    long: { input: 2.5, output: 15, cacheRead: 0.625, cacheWrite: 2.5 },
+  },
+};
+for (const [id, price] of Object.entries(compatiblePrices))
+  prices[id] = prices[id.slice(id.indexOf("/") + 1)] = price;
+
+/** Prices providers reported at runtime (OpenRouter's `/models`). */
+const reported = new Map<string, Price>();
+
+/**
+ * Records a provider's own price for a model, in USD per million tokens.
+ * Cache reads and writes default to the input price: never cheaper than the
+ * provider might bill.
+ */
+export function registerModelPrice(
+  model: string,
+  price: Pick<Price, "input" | "output"> & Partial<Price>,
+) {
+  const valid = (value: number | undefined) =>
+    value === undefined || (Number.isFinite(value) && value >= 0);
+  if (
+    !Number.isFinite(price.input) ||
+    !Number.isFinite(price.output) ||
+    price.input < 0 ||
+    price.output < 0 ||
+    !valid(price.cacheRead) ||
+    !valid(price.cacheWrite)
+  )
+    return false;
+  reported.set(model, {
+    input: price.input,
+    output: price.output,
+    cacheRead: price.cacheRead ?? price.input,
+    cacheWrite: price.cacheWrite ?? price.input,
+  });
+  return true;
+}
+
+/** Forgets every reported price (tests). */
+export function clearModelPrices() {
+  reported.clear();
+}
+
+/** `ZACK_AI_PRICE_<MODEL>=input,output[,cacheRead,cacheWrite]`. */
+function configuredPrice(
+  model: string,
+  env: NodeJS.ProcessEnv,
+): Price | undefined {
+  const name = `ZACK_AI_PRICE_${model.toUpperCase().replace(/[^A-Z0-9]/gu, "_")}`;
+  const raw = env[name]?.trim();
+  if (!raw) return undefined;
+  const parts = raw.split(",").map((part) => Number(part.trim()));
+  if (
+    parts.length < 2 ||
+    parts.length > 4 ||
+    parts.some((part) => !Number.isFinite(part) || part < 0)
+  )
+    return undefined;
+  const [input, output, cacheRead = input, cacheWrite = input] = parts;
+  return { input, output, cacheRead, cacheWrite };
+}
+
+export function priceOf(
+  model: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Price | undefined {
+  return (
+    configuredPrice(model, env) ??
+    reported.get(model) ??
+    prices[model] ??
+    prices[model.replace(/-\d{8}$/u, "")]
+  );
 }
 
 export type TokenUsage = {

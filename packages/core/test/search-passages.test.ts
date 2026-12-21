@@ -2,7 +2,6 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../src/db/testing.ts";
 import { type Actor, callOp, provisionActor, schema } from "../src/index.ts";
-import { bestParagraph, passageTerms } from "../src/ops/search-passages.ts";
 import { formatResult } from "../src/output.ts";
 
 // Invented workspace: a ceramics studio and its fictional customers.
@@ -292,18 +291,23 @@ describe("passages in search", () => {
   });
 
   it("returns none for a query of only question words", async () => {
-    expect(passageTerms("Wann ist das?")).toEqual([]);
     const result = await callOp(ctx(agent), "search", {
       query: "Wann ist das",
     });
     expect(result.passages).toEqual([]);
   });
 
-  it("clips a long paragraph around the match", () => {
-    const long = `${"Vorrede ".repeat(80)}Die Glasurproben gehen an Moosbach. ${"Nachrede ".repeat(80)}`;
-    const best = bestParagraph(long, passageTerms("Glasurproben Moosbach"));
-    expect(best.score).toBe(2);
-    expect(best.passage).toContain("Glasurproben gehen an Moosbach");
+  it("clips around inflected matches and ranks coverage over an earlier single hit", async () => {
+    const bodyMd = `Die Häuser.\n\n${"Vorrede ".repeat(80)}Die Häuser haben Gärten. ${"Nachrede ".repeat(80)}`;
+    await callOp(ctx(owner), "doc.create", {
+      slug: "landschaft",
+      title: "Landschaft",
+      bodyMd,
+    });
+    const {
+      passages: [best],
+    } = await callOp(ctx(agent), "search", { query: "Haus Garten" });
+    expect(best.passage).toContain("Häuser haben Gärten");
     expect(best.passage.length).toBeLessThanOrEqual(420);
     expect(best.passage.startsWith("…")).toBe(true);
   });

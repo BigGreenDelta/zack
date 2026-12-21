@@ -258,33 +258,31 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
             throw error;
           }
         };
-        const drafts = [...result.tasks]
-          .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
-          .filter((draft) => {
-            const key = normalizeEvidence(draft.title);
-            if (!hasEvidence(normalizedSource, draft.evidence) || seen.has(key))
-              return false;
-            if (
-              !validText(() => {
-                checkText(run, "title", draft.title, true);
-                checkText(run, "body", draft.body, true);
-              })
-            )
-              return false;
-            seen.add(key);
-            return true;
-          });
+        const drafts = result.tasks.filter((draft) => {
+          const key = normalizeEvidence(draft.title);
+          if (!hasEvidence(normalizedSource, draft.evidence) || seen.has(key))
+            return false;
+          if (
+            !validText(() => {
+              checkText(run, "title", draft.title, true);
+              checkText(run, "body", draft.body, true);
+            })
+          )
+            return false;
+          seen.add(key);
+          return true;
+        });
 
         const areas = await readAreas(db);
-        const ideaDrafts = (areas.ideas ? [...(result.ideas ?? [])] : [])
-          .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
-          .filter((draft) => {
+        const ideaDrafts = (areas.ideas ? (result.ideas ?? []) : []).filter(
+          (draft) => {
             if (!hasEvidence(normalizedSource, draft.evidence)) return false;
             return validText(() => {
               checkText(run, "ideaTitle", draft.title, true);
               checkText(run, "ideaShort", draft.summary, true);
             });
-          });
+          },
+        );
 
         const linkedProjects = new Set<string>();
         const duplicates: Record<string, number> = {};

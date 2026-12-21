@@ -4,7 +4,10 @@ import { type ReactNode, useEffect, useState } from "react";
 import { slot, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { Areas } from "../settings/Areas";
+import { openTranscript } from "../sources/TranscriptDrop";
 import { Dialog } from "../ui/Dialog";
+import { Fold } from "../ui/Fold";
+import { IconTranscript } from "../ui/icons";
 import { StateRing } from "../ui/StateRing";
 import { useAreaOn } from "./areas";
 import { useActors, useMe, useProjects } from "./data";
@@ -71,9 +74,40 @@ const linkClass =
   "rounded-[4px] font-medium text-text underline decoration-text-3 underline-offset-4 outline-none hover-fine:decoration-text focus-visible:outline-solid";
 
 /**
- * What a new person sees first on Heute: what Zack is for and the few
- * things to do once. Each step ticks itself off from the workspace's real
- * state; the card is gone when all are done or it is put away.
+ * The first thing a new person can do with real data: drop notes, a meeting
+ * transcript or a voice note on Heute (the page takes it, see
+ * `useTranscriptPage`); text becomes drafts in the Inbox, a voice note a
+ * task. Clicking opens the same dialog, where text can be pasted.
+ */
+function Dropzone() {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      onClick={openTranscript}
+      className="group mt-3 flex w-full flex-col items-center gap-1.5 rounded-[18px] border border-dashed border-line-strong bg-fill-1 px-5 py-7 text-center outline-none transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] select-none hover-fine:border-strom/60 hover-fine:bg-fill-2 focus-visible:outline-solid active:scale-[0.985] active:bg-fill-2 max-sm:py-6"
+    >
+      <span className="mb-1.5 grid size-11 place-items-center rounded-full bg-fill-2 text-strom transition-transform duration-150 ease-[var(--ease-out)] hover-fine:group-hover:-translate-y-0.5">
+        <IconTranscript size={22} />
+      </span>
+      <span className="text-lede font-semibold text-text">
+        {t("webShell.dropTitle")}
+      </span>
+      <span className="max-w-[46ch] text-meta text-text-2">
+        {t("webShell.dropBody")}
+      </span>
+      <span className="mt-1.5 text-meta font-medium text-strom-ink underline decoration-strom/40 underline-offset-4">
+        {t("webShell.dropAction")}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * What a new person sees first on Heute: a place to drop what they already
+ * have, then the few things to set up once, folded. Each step ticks itself
+ * off from the workspace's real state; the card is gone when all are done
+ * or it is put away.
  */
 export function FirstSteps() {
   const t = useT();
@@ -146,14 +180,12 @@ export function FirstSteps() {
         <button
           type="button"
           onClick={hide}
-          className="press -mr-2 h-8 rounded-full px-3 text-meta text-text-2 outline-none hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
+          className="press -mr-2 h-8 rounded-full px-3 text-meta text-text-2 outline-none transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover-fine:bg-fill-2 hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
         >
           {t("webShell.dismiss")}
         </button>
       </div>
-      <p className="mt-1 max-w-[62ch] text-body text-text-2">
-        {t("webShell.intro")}
-      </p>
+      <Dropzone />
       {chooseAreas && (
         <>
           <button
@@ -181,41 +213,52 @@ export function FirstSteps() {
           </Dialog>
         </>
       )}
-      <ol className="mt-2 flex flex-col">
-        <Step done={steps.project} title={t("webShell.stepProjectTitle")}>
-          {splitSlot(
-            t("webShell.stepProjectBody", { link: slot }),
-            <Link to="/projekte" search={{ neu: true }} className={linkClass}>
-              {t("nav.projects")}
-            </Link>,
-          )}
-        </Step>
-        <Step done={steps.task} title={t("webShell.stepTaskTitle")}>
-          {splitSlot(
-            t("webShell.stepTaskBody", { action: slot }),
-            <button type="button" onClick={newTask} className={linkClass}>
-              {t("shell.newTask")}
-            </button>,
-          )}
-        </Step>
-        <Step done={steps.team} title={t("webShell.stepTeamTitle")}>
-          {splitSlot(
-            t("webShell.stepTeamBody", { link: slot }),
-            <Link to="/team" className={linkClass}>
-              {t("nav.team")}
-            </Link>,
-          )}
-        </Step>
-        <Step done={steps.agent} title={t("webShell.stepAgentTitle")}>
-          {splitSlot(
-            t("webShell.stepAgentBody", { link: slot }),
-            <Link to="/agents" className={linkClass}>
-              {t("nav.agents")}
-            </Link>,
-          )}
-        </Step>
-      </ol>
-      <p className="mt-1 border-t border-line pt-3 text-meta text-text-2">
+      <Fold
+        className="mt-3"
+        summary={t("webShell.setupProgress", {
+          done: Object.values(steps).filter(Boolean).length,
+          total: Object.values(steps).length,
+        })}
+      >
+        <p className="mt-1 max-w-[62ch] text-meta text-text-2">
+          {t("webShell.intro")}
+        </p>
+        <ol className="mt-1 flex flex-col">
+          <Step done={steps.project} title={t("webShell.stepProjectTitle")}>
+            {splitSlot(
+              t("webShell.stepProjectBody", { link: slot }),
+              <Link to="/projekte" search={{ neu: true }} className={linkClass}>
+                {t("nav.projects")}
+              </Link>,
+            )}
+          </Step>
+          <Step done={steps.task} title={t("webShell.stepTaskTitle")}>
+            {splitSlot(
+              t("webShell.stepTaskBody", { action: slot }),
+              <button type="button" onClick={newTask} className={linkClass}>
+                {t("shell.newTask")}
+              </button>,
+            )}
+          </Step>
+          <Step done={steps.team} title={t("webShell.stepTeamTitle")}>
+            {splitSlot(
+              t("webShell.stepTeamBody", { link: slot }),
+              <Link to="/team" className={linkClass}>
+                {t("nav.team")}
+              </Link>,
+            )}
+          </Step>
+          <Step done={steps.agent} title={t("webShell.stepAgentTitle")}>
+            {splitSlot(
+              t("webShell.stepAgentBody", { link: slot }),
+              <Link to="/agents" className={linkClass}>
+                {t("nav.agents")}
+              </Link>,
+            )}
+          </Step>
+        </ol>
+      </Fold>
+      <p className="mt-2 border-t border-line pt-3 text-meta text-text-2">
         {showWiki
           ? (() => {
               const parts = t("webShell.footerDesktopAndWiki", {

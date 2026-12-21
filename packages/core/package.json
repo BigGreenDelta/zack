@@ -17,6 +17,7 @@
     "./audio": "./src/audio.ts",
     "./access": "./src/access.ts",
     "./start": "./src/start.ts",
+    "./skills/team": "./src/skills/team.ts",
     "./pairing": "./src/pairing.ts",
     "./rules": "./src/rules.ts",
     "./text-limits": "./src/text-limits.ts",

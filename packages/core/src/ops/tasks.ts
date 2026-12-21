@@ -6,7 +6,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -14,20 +13,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "../access.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
-import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { resolvedWorkspaceLanguage } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
-import {
-  bodySample,
-  differentLabels,
-  nearDuplicateSql,
-  trigramFloor,
-  withoutSharedSource,
-  workThresholds,
-} from "../similar.ts";
+import { nearDuplicateSql, trigramFloor, workThresholds } from "../similar.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
@@ -65,7 +56,6 @@ import {
   selectionList,
   stamp,
   type Task,
-  taskNo,
   taskRef,
   title,
   today,
@@ -261,7 +251,7 @@ export async function createTask(
       fromPlaybook?: boolean;
     },
   source?: { id: string; draft: boolean; extractorId?: string },
-  look?: { checked?: ReadonlySet<number>; similar?: SimilarTask[] },
+  look?: { similar?: SimilarTask[] },
 ) {
   if (!input.fromPlaybook) {
     checkText(ctx, "title", input.title, !!source?.draft);
@@ -298,26 +288,24 @@ export async function createTask(
     validation(
       "plannedOn requires an assigned, accepted task. For drafts, use todo.plan after approval.",
     );
-  // Look before creating, for task.create and always for a draft from a
-  // source (extraction, import): an agent's or a source's near-duplicate is
-  // refused with the task it repeats; a person sees what looks similar.
-  if (look || source?.draft) {
-    const checked = look?.checked ?? new Set<number>();
-    const refuse = ctx.actor.kind === "agent" || !!source?.draft;
-    const twin = refuse
-      ? await openTwin(ctx, input.title, project?.id, assignee?.id, arrives)
-      : undefined;
-    if (twin && !checked.has(twin.num)) throw new AlreadyThere(twin, twin);
-    const similar = await similarOpenTasks(
+  if ((look && ctx.actor.kind === "agent") || source?.draft) {
+    const twin = await openTwin(
+      ctx,
+      input.title,
+      project?.id,
+      assignee?.id,
+      arrives,
+      source?.id,
+    );
+    if (twin) throw new AlreadyThere(twin);
+  }
+  if (look && !source?.draft)
+    look.similar = await similarOpenTasks(
       ctx,
       input,
-      checked,
       project?.id,
       arrives === "record",
     );
-    if (refuse && similar[0]) throw new AlreadyThere(similar[0]);
-    if (look) look.similar = similar;
-  }
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on.
   if (arrives === "blocker")
@@ -415,7 +403,7 @@ export function notFiledNote(items: readonly { title: string; for: string }[]) {
 
 /** What an import or extraction says for an item whose work is already open. */
 export const alreadyThereNote = (title: string, error: AlreadyThere) =>
-  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.match.num}`;
+  `${title.replace(/\s+/gu, " ")}: already there: Z-${error.twin.num}`;
 
 /**
  * One agent may keep at most `draftLimit` drafts waiting in one person's
@@ -459,29 +447,14 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   );
 }
 
-/**
- * The refusal when an agent's drafts for one person reach draftLimit. Bulk
- * paths (extraction, import, a run's follow-ups) catch it and keep the
- * remaining items where they came from instead of failing half-way.
- */
 export type SimilarTask = Awaited<ReturnType<typeof similarOpenTasks>>[number];
 
-/**
- * What createTask throws when the work is already there: an exact twin
- * (task.create answers with it) or a near-duplicate (refused, named).
- */
 export class AlreadyThere extends OpError {
-  constructor(
-    public match: Pick<SimilarTask, "num" | "title"> &
-      Partial<Pick<SimilarTask, "status" | "assignee">>,
-    public twin?: Task,
-  ) {
+  constructor(public twin: Task) {
     super(
       "conflict",
-      twin
-        ? `Nothing created: Z-${match.num} is open with the same title. Work on it, or pass notDuplicateOf: [${match.num}] to create another.`
-        : `Z-${match.num} "${match.title}" (${match.status}${match.assignee ? `, @${match.assignee}` : ""}) looks like the same work. Nothing created.`,
-      `Comment on Z-${match.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${match.num}].`,
+      `Nothing created: Z-${twin.num} is open with the same title.`,
+      `Comment on Z-${twin.num} or update its Stand instead.`,
     );
   }
 }
@@ -989,45 +962,35 @@ const create = defineOp({
       .array(taskRef)
       .max(20)
       .optional()
-      .describe("Checked similar tasks that are different work."),
+      .describe("Legacy acknowledgement. Does not change duplicate detection."),
   }),
-  async handler(ctx, { notDuplicateOf, ...input }) {
-    const checked = new Set((notDuplicateOf ?? []).map(taskNo));
+  async handler(ctx, { notDuplicateOf: _notDuplicateOf, ...input }) {
     const agent = ctx.actor.kind === "agent";
     const ownerStrict =
       agent && ctx.actor.ownerId
         ? (await ownerAutonomy(ctx, ctx.actor.ownerId)) === "approval"
         : false;
-    const hints = (task: Task) =>
-      agent
-        ? [
-            task.status === "draft" && ownerStrict
-              ? "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list."
-              : input.confirmed && task.status === "draft"
-                ? "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents."
-                : undefined,
-            onlyAChoice(input.title, input.body)
-              ? "If you need a person to choose, use request.ask linked to this task."
-              : undefined,
-          ].filter((note) => note !== undefined)
-        : [];
-    const hint = (task: Task) => {
-      const notes = hints(task);
-      return {
-        ...(agent && ownerStrict && task.status === "draft"
-          ? { code: "approval_required" as const }
-          : {}),
-        ...(notes.length ? { hint: notes.join(" ") } : {}),
-      };
+    const hint = (
+      task: Task,
+    ): { code?: "approval_required"; hint?: string } => {
+      if (!agent || task.status !== "draft") return {};
+      if (ownerStrict)
+        return {
+          code: "approval_required",
+          hint: "Arrives as a draft: your person's autonomy setting requires approval before tasks go onto their list.",
+        };
+      return input.confirmed
+        ? {
+            hint: "Arrives as a draft the receiver accepts: confirmed counts only for you, your person and their agents.",
+          }
+        : {};
     };
-    // createTask looks first: an agent's exact twin comes back as it is,
-    // its near-duplicate is refused; a person sees what looks similar.
-    const look: { checked: Set<number>; similar?: SimilarTask[] } = { checked };
+    const look: { similar?: SimilarTask[] } = {};
     let task: Task;
     try {
       task = await createTask(ctx, input, undefined, look);
     } catch (error) {
-      if (!(error instanceof AlreadyThere) || !error.twin) throw error;
+      if (!(error instanceof AlreadyThere)) throw error;
       const twin = error.twin;
       return {
         ...twin,
@@ -1046,43 +1009,10 @@ const create = defineOp({
   },
 });
 
-const choiceLine =
-  /^\s*(?:[-*•]\s*)?(?:(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\b|[A-D]\s*[:)])/i;
-// "Choose option A or B" asks as plainly as a question mark does.
-const choiceVerb =
-  /^\s*(?:choose|pick|decide|select|wähle|wählen|entscheide|entscheiden|auswählen)\b/i;
-const choiceTitle =
-  /\b(?:weg|option|variante|möglichkeit|way)\s*[1-9a-d]\s*(?:\/|,|oder|or)\s*(?:(?:weg|option|variante|möglichkeit|way)\s*)?[1-9a-d]\b/i;
-
-/**
- * The text reads like a choice between ways and little else: at least two
- * option lines (or a question like "Weg 1/2/3?") and at most one sentence
- * around them. A guess from wording, so it only adds a hint to the result.
- */
-export function onlyAChoice(title: string, body?: string | null) {
-  const lines = (body ?? "").split(/\r?\n/).filter((line) => line.trim());
-  const choices = lines.filter((line) => choiceLine.test(line)).length;
-  // A title alone counts only when it asks: "Option A or B under load" is work.
-  const asks = title.includes("?") || choiceVerb.test(title);
-  if (choices < 2 && !(choiceTitle.test(title) && asks)) return false;
-  const rest = lines
-    .filter((line) => !choiceLine.test(line))
-    .join(" ")
-    .split(/[.!?]+(?:\s+|$)/)
-    .filter((part) => part.trim()).length;
-  return rest <= 1;
-}
-
-/**
- * Open work (a draft, backlog, todo, doing or review task) that reads like
- * the new task: in its project, or in every project when none is given.
- * The closest first, at most three; tasks the caller named as checked are
- * left out. Trigram similarity on title and body (similar.ts).
- */
+/** Up to three open matches, across projects when none was given. */
 async function similarOpenTasks(
   ctx: RunContext,
   input: { title: string; body?: string | null },
-  checked: ReadonlySet<number>,
   projectId: string | undefined,
   record: boolean,
 ) {
@@ -1095,7 +1025,7 @@ async function similarOpenTasks(
     input,
     workThresholds,
   );
-  const rows = await ctx.db
+  return ctx.db
     .select({
       num: s.task.num,
       title: s.task.title,
@@ -1103,8 +1033,6 @@ async function similarOpenTasks(
       assignee: assignee.handle,
       project: s.project.slug,
       score: sql<number>`round((${near.score})::numeric, 2)::float8`,
-      titleScore: near.titleScore,
-      body: s.task.body,
     })
     .from(s.task)
     .innerJoin(creator, eq(creator.id, s.task.creatorId))
@@ -1114,7 +1042,6 @@ async function similarOpenTasks(
       and(
         inArray(s.task.status, [...open]),
         projectId ? eq(s.task.projectId, projectId) : undefined,
-        checked.size ? notInArray(s.task.num, [...checked]) : undefined,
         record
           ? recordSql(s.task, creator, assignee)
           : sql`not ${recordSql(s.task, creator, assignee)}`,
@@ -1126,43 +1053,7 @@ async function similarOpenTasks(
       desc(near.score),
       desc(s.task.num),
     )
-    .limit(20);
-  const alike: SimilarRow[] = [];
-  for (const { titleScore, body, ...row } of rows) {
-    if (differentLabels(input.title, row.title)) continue;
-    if (
-      titleScore >= workThresholds.title ||
-      (await sameBody(ctx, input.body ?? "", body ?? ""))
-    )
-      alike.push(row);
-    if (alike.length === 3) break;
-  }
-  return alike;
-}
-type SimilarRow = {
-  num: number;
-  title: string;
-  status: Task["status"];
-  assignee: string | null;
-  project: string | null;
-  score: number;
-};
-
-/**
- * A body that matched says the same once the source both tasks cite is left
- * out (withoutSharedSource): different work from one meeting is not a twin.
- */
-async function sameBody(ctx: RunContext, mine: string, theirs: string) {
-  const stripped = withoutSharedSource(mine, theirs);
-  if (!stripped) return true; // The indexed body score already matched.
-  const [left, right] = stripped;
-  if (left.length < workThresholds.minBody) return false;
-  const [row] = resultRows<{ score: number }>(
-    await ctx.db.execute(
-      sql`select similarity(lower(${right}), lower(${left.slice(0, bodySample)})) as score`,
-    ),
-  );
-  return Number(row?.score ?? 0) >= workThresholds.body;
+    .limit(3);
 }
 
 /** Case, accents' composition, punctuation and spacing do not make a new title. */
@@ -1186,16 +1077,29 @@ async function openTwin(
   projectId: string | undefined,
   assigneeId: string | undefined,
   arrives: ReturnType<typeof arrival>,
+  sourceId?: string,
 ) {
   const draft = arrives !== "open";
+  const accepted = inArray(s.task.status, [
+    "backlog",
+    "todo",
+    "doing",
+    "review",
+  ]);
   const candidates = await ctx.db
     .select()
     .from(s.task)
     .where(
       and(
         draft
-          ? eq(s.task.status, "draft")
-          : inArray(s.task.status, ["backlog", "todo", "doing", "review"]),
+          ? // A replay of the same source also sees its already approved drafts.
+            or(
+              eq(s.task.status, "draft"),
+              sourceId
+                ? and(eq(s.task.sourceId, sourceId), accepted)
+                : undefined,
+            )
+          : accepted,
         projectId ? eq(s.task.projectId, projectId) : isNull(s.task.projectId),
         assigneeId
           ? eq(s.task.assigneeId, assigneeId)

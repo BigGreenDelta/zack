@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { useSignOut } from "../lib/auth-client";
@@ -41,7 +41,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { Wordmark } from "../ui/Wordmark";
 import { usePlaceVisible } from "./areas";
 import { shellQueries, useInboxCount, useMe, useProjects } from "./data";
-import { type NavItem, navGroups } from "./nav";
+import { inRail, type NavItem, navGroups, railPlace } from "./nav";
 import { useNewTask } from "./new-task";
 import { tiersScript, useClosedTiers } from "./rail-tiers";
 import { useShell } from "./shell-state";
@@ -73,12 +73,23 @@ function NavLink({ item, count }: { item: NavItem; count?: number }) {
   const t = useT();
   const Icon = item.icon;
   const drop = useTaskDrop<HTMLAnchorElement>(taskDrops[item.to] ?? null);
+  // Backlog lives under Heute, Agents and Verlauf under Team: there the
+  // place they belong to stays lit.
+  const lit = useLocation({
+    select: (location) =>
+      location.pathname !== item.to && railPlace(location.pathname) === item.to,
+  });
   const link = (
     <Link
       ref={drop.ref}
       to={item.to}
       activeOptions={{ exact: item.to === "/" }}
-      className={cx(itemClass, dropClass[drop.phase])}
+      aria-current={lit ? "page" : undefined}
+      className={cx(
+        itemClass,
+        lit && "glass-lit text-contrast",
+        dropClass[drop.phase],
+      )}
     >
       <Icon
         size={17}
@@ -356,6 +367,49 @@ function RailNewTask() {
   );
 }
 
+/**
+ * The collapsed rail keeps five icons (`compact` in `nav.ts`); every other
+ * place the full rail shows is one tap away here.
+ */
+function CompactMore() {
+  const t = useT();
+  const visible = usePlaceVisible();
+  const navigate = useNavigate();
+  const path = useLocation({ select: (location) => location.pathname });
+  const rest = navGroups
+    .flatMap((group) => group.items)
+    .filter((item) => inRail(item) && !item.compact && visible(item.to));
+  if (!rest.length) return null;
+  const current = rest.some((item) => railPlace(path) === item.to);
+  return (
+    <div className="mt-3 hidden shrink-0 border-t border-line pt-3 rail-collapsed:flex">
+      <Menu
+        align="start"
+        label={t("shell.more")}
+        items={rest.map((item) => ({
+          id: item.to,
+          label: t(item.label),
+          icon: <item.icon size={15} />,
+          shortcut: item.shortcut,
+          onSelect: () => void navigate({ to: item.to }),
+        }))}
+        trigger={
+          <button
+            type="button"
+            className={cx(
+              itemClass,
+              "text-text-2 data-[popup-open]:bg-fill-2",
+              current && "glass-lit text-contrast",
+            )}
+          >
+            <IconMore size={17} className="shrink-0" />
+          </button>
+        }
+      />
+    </div>
+  );
+}
+
 /** Room for about six projects: the tree's group never shrinks below it. */
 const TREE_ROOM = 236;
 function keepRoom(tree: HTMLElement) {
@@ -387,7 +441,7 @@ function keepRoom(tree: HTMLElement) {
 
 /**
  * Whether a scroll area hides content below its bottom edge. The rail hides
- * its scrollbar, so a fade says that Verlauf and Agents are further down
+ * its scrollbar, so a fade says that Wiki and Team are further down
  * when the project tree pushes them out of view.
  */
 function useMoreBelow(onMeasure?: (element: HTMLElement) => void) {
@@ -495,6 +549,9 @@ export function Rail({
         {navGroups.map((group, index) => (
           <section
             key={group.label ?? group.items[0]?.to}
+            hidden={
+              !group.items.some((item) => inRail(item) && visible(item.to))
+            }
             aria-label={group.label && t(group.label)}
             className={cx(
               "flex flex-col",
@@ -512,13 +569,15 @@ export function Rail({
             )}
             <ul className="flex min-h-0 flex-col rail-collapsed:items-center">
               {group.items
-                .filter((item) => visible(item.to))
+                .filter((item) => inRail(item) && visible(item.to))
                 .map((item) => (
                   <li
                     key={item.to}
                     className={cx(
                       "relative",
                       item.tree ? "flex min-h-0 flex-col" : "shrink-0",
+                      // Collapsed, the rail keeps the five daily places; the rest is under "Mehr".
+                      !item.compact && "rail-collapsed:hidden",
                     )}
                   >
                     <NavLink
@@ -531,6 +590,7 @@ export function Rail({
             </ul>
           </section>
         ))}
+        {!inDrawer && <CompactMore />}
       </div>
 
       <div className="mt-2 rail-collapsed:hidden">

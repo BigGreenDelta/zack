@@ -472,8 +472,8 @@
     "en": "New session. I’ve forgotten the conversation so far."
   },
   "serverSlack.aiMissing": {
-    "de": "Die KI ist nicht eingerichtet: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
-    "en": "The AI isn’t set up: ANTHROPIC_API_KEY is missing on the Zack server."
+    "de": "Die KI ist nicht eingerichtet: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server.",
+    "en": "The AI isn’t set up: set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server."
   },
   "serverSlack.cancelled": {
     "de": "Abgebrochen.",

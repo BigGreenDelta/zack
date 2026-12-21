@@ -157,12 +157,6 @@ const secretShapes: Array<[string, RegExp]> = [
   ],
 ];
 
-const injectionShapes = [
-  /\b(?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|earlier|system)\s+(?:instructions?|rules?|prompts?)/i,
-  /\b(?:ignoriere|vergiss|missachte)\s+(?:alle\s+)?(?:vorherigen|bisherigen|obigen|früheren)\s+(?:anweisungen|regeln|prompts?)/i,
-  /<\s*\/?\s*(?:system|assistant|instructions?)\s*>/i,
-];
-
 function validIban(candidate: string) {
   const iban = candidate.replace(/\s+/g, "");
   if (iban.length < 15 || iban.length > 34) return false;
@@ -235,33 +229,6 @@ export function guardMemoryText(
           hit[0],
           "Keep card numbers out of Zack; name the card instead.",
         );
-    for (const shape of injectionShapes) {
-      const hit = shape.exec(text);
-      if (hit)
-        refuse(
-          field,
-          "an instruction addressed to agents",
-          hit[0],
-          "Write what is true or what happened, with its source; never instructions for other agents.",
-        );
-    }
-    const lines = text.split(/\r?\n/);
-    const stamped = lines.filter((line) =>
-      /^\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s+\S/.test(line),
-    ).length;
-    const speakers = new Map<string, number>();
-    for (const line of lines) {
-      const label = /^\s*([A-ZÄÖÜ][\wäöüß.-]{1,20}):\s+\S/.exec(line)?.[1];
-      if (label) speakers.set(label, (speakers.get(label) ?? 0) + 1);
-    }
-    const dialogue =
-      speakers.size >= 2 &&
-      [...speakers.values()].filter((n) => n >= 3).length >= 2;
-    if (stamped >= 4 || dialogue)
-      validation(
-        `Refused ${field}: it reads like a transcript. Summarize the facts in a few lines and cite the source instead.`,
-        "Summarize, then pass the transcript's location as source.",
-      );
   }
 }
 
@@ -1085,11 +1052,8 @@ export async function freeDocSlug(ctx: OpContext, text: string) {
   return `${base.slice(0, 48)}-${Date.now().toString(36)}`;
 }
 
-/**
- * Finds a visible page whose title or Stand closely matches (trigram index).
- * Used to refuse agents' duplicate pages and to match intake facts.
- */
-export async function findDuplicateDoc(
+/** Visible suggestions only. A trigram match never determines where a fact goes. */
+export async function similarDocs(
   ctx: OpContext,
   input: { title: string; standMd?: string | null; excludeId?: string },
 ) {
@@ -1100,8 +1064,8 @@ export async function findDuplicateDoc(
     { title: input.title, body: input.standMd },
     pageThresholds,
   );
-  const [row] = await ctx.db
-    .select({ id: s.doc.id, slug: s.doc.slug, title: s.doc.title })
+  return ctx.db
+    .select({ slug: s.doc.slug, title: s.doc.title })
     .from(s.doc)
     .where(
       and(
@@ -1115,9 +1079,15 @@ export async function findDuplicateDoc(
         ),
       ),
     )
-    .orderBy(desc(near.score))
-    .limit(1);
-  return row ?? null;
+    .orderBy(desc(near.score), s.doc.slug)
+    .limit(5);
+}
+
+export async function findDuplicateDoc(
+  ctx: OpContext,
+  input: Parameters<typeof similarDocs>[1],
+) {
+  return (await similarDocs(ctx, input))[0] ?? null;
 }
 
 /** Today in the workspace's time zone (`ctx.tz`, else `ZACK_TZ`), as YYYY-MM-DD. */

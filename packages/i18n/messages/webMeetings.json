@@ -496,24 +496,24 @@
     "en": "The AI budget for this month is spent. The owner can raise it on the Agents page."
   },
   "webMeetings.aiNoKey": {
-    "de": "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
-    "en": "No AI key configured. Set ANTHROPIC_API_KEY on the Zack server."
+    "de": "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY) auf dem Zack-Server.",
+    "en": "No AI key configured. Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the Zack server."
   },
   "webMeetings.aiInvalidKey": {
-    "de": "Der KI-Schlüssel wird von Anthropic abgelehnt. Hinterlege einen gültigen ANTHROPIC_API_KEY.",
-    "en": "Anthropic rejected the AI key. Set a valid ANTHROPIC_API_KEY."
+    "de": "Der KI-Anbieter lehnt den Schlüssel ab. Hinterlege einen gültigen ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY).",
+    "en": "The AI provider rejected the key. Set a valid ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY)."
   },
   "webMeetings.aiNoCredit": {
-    "de": "Das Anthropic-Guthaben ist aufgebraucht. Lade es in der Anthropic Console auf.",
-    "en": "Anthropic credits ran out. Add credit in the Anthropic Console."
+    "de": "Das Guthaben beim KI-Anbieter ist aufgebraucht. Lade es in dessen Konsole auf.",
+    "en": "AI provider credit ran out. Add credit in the provider’s console."
   },
   "webMeetings.aiOutage": {
-    "de": "Anthropic ist gerade nicht erreichbar. Versuch es später noch einmal.",
-    "en": "Anthropic is unavailable. Try again later."
+    "de": "Der KI-Anbieter ist gerade nicht erreichbar. Versuch es später noch einmal.",
+    "en": "The AI provider is unavailable. Try again later."
   },
   "webMeetings.aiNoModel": {
-    "de": "Anthropic bietet gerade kein Modell an, das Zack sicher nutzen kann. Ein Update von Zack behebt das.",
-    "en": "Anthropic has no compatible model. Update Zack."
+    "de": "Der KI-Anbieter bietet gerade kein Modell mit bekanntem Preis an, das Zack sicher nutzen kann. Setze ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED und ZACK_AI_MODEL_DEEP oder aktualisiere Zack.",
+    "en": "The AI provider has no compatible model. Set ZACK_AI_MODEL_FAST, ZACK_AI_MODEL_BALANCED and ZACK_AI_MODEL_DEEP, or update Zack."
   },
   "webMeetings.aiRefused": {
     "de": "Die KI hat diese Auswertung abgelehnt.",

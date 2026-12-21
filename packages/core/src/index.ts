@@ -26,7 +26,11 @@ export type { MemoryModel } from "./ai/memory.ts";
 export type { AiProvider, ModelInfo } from "./ai/provider.ts";
 export {
   AnthropicProvider,
+  aiProvider,
   FakeAiProvider,
+  OpenAiCompatibleProvider,
+  ProviderError,
+  providerConfig,
   registerAiProvider,
   textReply,
 } from "./ai/provider.ts";

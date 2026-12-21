@@ -106,7 +106,7 @@ describe("trigram similarity", () => {
 });
 
 describe("an agent looks before it creates a task", () => {
-  it("reads the same date written with and without a leading zero as the same work", async () => {
+  it("reports a similar date without merging the tasks", async () => {
     const first = await as(nela)("task.create", {
       title: "Abnahmeprotokoll für Termin am 09.12.2026",
       project: "papierstern",
@@ -118,9 +118,8 @@ describe("an agent looks before it creates a task", () => {
         assignee: "nela",
         confirmed: true,
       }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining(`Z-${first.num} `),
+    ).resolves.toMatchObject({
+      similar: [expect.objectContaining({ num: first.num })],
     });
     expect(differentLabels("Protokoll 03", "Protokoll 3")).toBe(false);
     expect(differentLabels("Protokoll 3", "Protokoll 4")).toBe(true);
@@ -151,47 +150,58 @@ describe("an agent looks before it creates a task", () => {
     });
     expect(own).toMatchObject({ status: "draft" });
     expect(own.num).not.toBe(work.num);
-    // A second record that reads like the first is still refused.
+    // Similarity evidence stays within records.
     await expect(
       as(takt)("task.create", {
         title: "Farbproben fürs Papierstern bestellen",
         project: "papierstern",
       }),
-    ).rejects.toMatchObject({ code: "conflict" });
+    ).resolves.toMatchObject({
+      similar: [expect.objectContaining({ num: own.num })],
+    });
   });
 
-  it("is refused a reworded twin, with the existing task, its status and owner named", async () => {
+  it("returns similar work with status and owner, and only reuses an exact twin", async () => {
     const existing = await as(nela)("task.create", {
       title: "Musterkarten-Fotos in Papierstern ablegen",
       project: "papierstern",
       assignee: "jonas",
     });
-    const attempt = as(takt)("task.create", {
+    const input = {
       title: "Fotos der Musterkarten im Papierstern ablegen",
       project: "papierstern",
       assignee: "nela",
       confirmed: true,
-    });
-    await expect(attempt).rejects.toMatchObject({
-      code: "conflict",
-      message: `Z-${existing.num} "Musterkarten-Fotos in Papierstern ablegen" (todo, @jonas) looks like the same work. Nothing created.`,
-      hint: `Comment on Z-${existing.num} or update its Stand instead. If yours is different work, create it again with notDuplicateOf: [${existing.num}].`,
-    });
-    // Without a project, every project's open work is compared.
+    };
+    const created = await as(takt)("task.create", input);
+    expect(created.num).not.toBe(existing.num);
+    expect(created.similar).toContainEqual(
+      expect.objectContaining({
+        num: existing.num,
+        title: existing.title,
+        status: "todo",
+        assignee: "jonas",
+      }),
+    );
     await expect(
       as(takt)("task.create", {
-        title: "Fotos der Musterkarten im Papierstern ablegen",
-        assignee: "nela",
-        confirmed: true,
+        ...input,
+        title: `${input.title}!`,
+        notDuplicateOf: [created.num],
       }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    // Named as checked, it goes through.
-    const different = await as(takt)("task.create", {
-      title: "Fotos der Musterkarten im Papierstern ablegen",
-      project: "papierstern",
+    ).resolves.toMatchObject({
+      duplicate: true,
+      num: created.num,
+    });
+    const elsewhere = await as(takt)("task.create", {
+      ...input,
+      project: undefined,
       notDuplicateOf: [`Z-${existing.num}`],
     });
-    expect(different.num).not.toBe(existing.num);
+    expect(elsewhere.num).not.toBe(created.num);
+    expect(elsewhere.similar).toContainEqual(
+      expect.objectContaining({ num: existing.num }),
+    );
   });
 
   it("files distinct commitments with the same meeting citation", async () => {
@@ -212,10 +222,10 @@ describe("an agent looks before it creates a task", () => {
     await expect(create("CSV-Export bauen", "takt")).resolves.toHaveProperty(
       "num",
     );
-    await expect(create("Nordlicht nochmal anrufen")).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining(`Z-${call.num}`),
-    });
+    const followUp = await create("Nordlicht nochmal anrufen");
+    expect(followUp.similar).toContainEqual(
+      expect.objectContaining({ num: call.num }),
+    );
   });
 
   it("separates commitments that cite the same meeting in different sentences", async () => {
@@ -265,7 +275,7 @@ describe("an agent looks before it creates a task", () => {
     ).resolves.toHaveProperty("num");
   });
 
-  it("is refused a twin whose body says the same in other words", async () => {
+  it("returns evidence for a similar body", async () => {
     const existing = await as(nela)("task.create", {
       title: "PDF-Musterkarten",
       body: "Warum: Flockenwinkel will ab Januar nur noch PDF-Musterkarten.\nWas fehlt: Export der Karten als PDF.\nNächster Schritt: PDF-Vorlage bauen.\n> Quelle: Jour fixe vom 9. Dezember.",
@@ -279,9 +289,10 @@ describe("an agent looks before it creates a task", () => {
         assignee: "nela",
         confirmed: true,
       }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining(`Z-${existing.num}`),
+    ).resolves.toMatchObject({
+      similar: expect.arrayContaining([
+        expect.objectContaining({ num: existing.num }),
+      ]),
     });
   });
 
@@ -672,7 +683,6 @@ describe("a workspace with many open tasks", () => {
       )
       .returning({ id: schema.task.id });
     try {
-      // An identical body under a reworded title is the same work.
       await expect(
         as(takt)("task.create", {
           title: "Ausstattung für die Gäste besorgen",
@@ -680,9 +690,10 @@ describe("a workspace with many open tasks", () => {
           assignee: "nela",
           confirmed: true,
         }),
-      ).rejects.toMatchObject({
-        code: "conflict",
-        message: expect.stringContaining(`Z-${old.num} `),
+      ).resolves.toMatchObject({
+        similar: expect.arrayContaining([
+          expect.objectContaining({ num: old.num }),
+        ]),
       });
     } finally {
       await database.db.delete(schema.task).where(

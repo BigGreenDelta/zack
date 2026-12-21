@@ -297,6 +297,7 @@ describe("skill-set ledger installer", () => {
   );
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     process.env.HOME = origHome;
     if (origClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
@@ -313,6 +314,109 @@ describe("skill-set ledger installer", () => {
       const dir = tempDirs.pop();
       if (dir) await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  function teamServer() {
+    vi.stubEnv("ZACK_URL", "https://team.example.test");
+    vi.stubEnv("ZACK_TOKEN", "test-token");
+    vi.stubEnv("ZACK_TOKEN_FILE", "");
+    const files: Record<string, string> = {
+      "SKILL.md":
+        '---\nname: "billing"\ndescription: "Invoices"\n---\nRead references/2026.md',
+      "references/2026.md": "Current rates",
+    };
+    const entry = {
+      slug: "billing",
+      title: "Billing",
+      description: "Invoices",
+      files: Object.keys(files),
+      hash: skillSetDigest({ billing: { files } }),
+    };
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("authorization")).toBe(
+        "Bearer test-token",
+      );
+      expect(init.redirect).toBe("error");
+      const path = new URL(url).pathname;
+      if (path === "/skills/team/manifest.json")
+        return Response.json({ version: "a".repeat(64), skills: [entry] });
+      expect(path).toMatch(/^\/skills\/team\/billing\//);
+      return new Response(files[path.slice("/skills/team/billing/".length)]);
+    });
+    vi.stubGlobal("fetch", fetch);
+    return { entry, files, fetch };
+  }
+
+  const command = (...args: string[]) =>
+    runSkillsCommand([...args, "--client", "codex"], {
+      json: true,
+      checkServer: false,
+    });
+
+  it("lists authenticated team skills, installs separately and detects local and server drift", async () => {
+    const home = await withTempHome();
+    const { entry, files, fetch } = teamServer();
+    const root = join(home, ".codex", "skills");
+    const team = join(root, "zack-team");
+    const file = join(team, "billing", "references", "n-2026.md");
+    expect((await command("--list", "--team")).text).toContain("billing");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await command("install");
+    expect((await command("install", "--team", "--dry-run")).ok).toBe(true);
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await command("install", "--team")).ok).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("Current rates");
+    expect(
+      await readFile(join(team, ".zack-skills-ledger.json"), "utf8"),
+    ).toContain("billing");
+    expect(
+      await readFile(join(root, ".zack-skills-ledger.json"), "utf8"),
+    ).not.toContain("billing");
+    expect((await command("doctor")).text).toContain("team: current");
+    files["references/2026.md"] = "New rates";
+    entry.hash = skillSetDigest({ billing: { files } });
+    expect((await command("doctor")).ok).toBe(false);
+    expect((await command("install", "--team")).ok).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("New rates");
+    await writeFile(file, "My edits");
+    expect((await command("doctor")).text).toContain("team: outdated");
+    expect((await command("install", "--team")).text).toContain(
+      "modified (kept)",
+    );
+    expect(await readFile(file, "utf8")).toBe("My edits");
+    await command("uninstall", "--team");
+    expect(await readFile(file, "utf8")).toBe("My edits");
+    expect(await readFile(join(root, "zack", "SKILL.md"), "utf8")).toBeTruthy();
+  });
+
+  it("rejects unsafe team paths and inconsistent downloads before writing anything", async () => {
+    const home = await withTempHome();
+    const { entry, fetch } = teamServer();
+    entry.files.push("references/../../escape.md");
+    await expect(command("install", "--team")).rejects.toThrow("Invalid team");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    entry.files.pop();
+    entry.hash = "0".repeat(64);
+    await expect(command("install", "--team")).rejects.toThrow(
+      "changed during download",
+    );
+    await expect(
+      readFile(
+        join(home, ".codex", "skills", "zack-team", ".zack-skills-ledger.json"),
+      ),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses a symlinked team directory", async () => {
+    const home = await withTempHome();
+    teamServer();
+    const root = join(home, ".codex", "skills");
+    await mkdir(root, { recursive: true });
+    await symlink(home, join(root, "zack-team"), "dir");
+    await expect(command("install", "--team")).rejects.toThrow("symlinked");
+    await expect(
+      readFile(join(home, "billing", "SKILL.md")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps every CLI path, including the runner's auto-update, on the bundled installer", () => {

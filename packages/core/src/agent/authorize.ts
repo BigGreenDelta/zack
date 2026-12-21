@@ -7,8 +7,8 @@ import type { Db } from "../db/index.ts";
 /**
  * What the requester explicitly told Zack to change in this turn. It is read
  * from the requester's own message and nothing else: no thread, no files, no
- * task or wiki text, no tool results. Code verifies every entry against that
- * message and builds the operation input from it (policy.ts `verifyEntry`).
+ * task or wiki text, no tool results. The authorizer interprets enums and dates.
+ * Code checks targets, references and dictated spans (policy.ts `verifyEntry`).
  *
  * The closed list of operations a request can run directly. Everything else is
  * inferred or confirmed, whatever an entry says.
@@ -43,10 +43,7 @@ const authorizedWrite = z.strictObject({
     .nullable(),
   priority: z.enum(["low", "mid", "high"]).nullable(),
   weight: z.enum(["big", "hard", "easy"]).nullable(),
-  dueOn: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .nullable(),
+  dueOn: z.iso.date().nullable(),
   project: text,
   to: z.number().int().positive().nullable(),
   kind: z.enum(["blocks", "relates"]).nullable(),

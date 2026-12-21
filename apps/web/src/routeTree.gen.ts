@@ -70,6 +70,7 @@ import { Route as ApiV1OpsRouteImport } from './routes/api/v1/ops'
 import { Route as ApiV1PairRouteImport } from './routes/api/v1/pair'
 import { Route as ApiV1StreamRouteImport } from './routes/api/v1/stream'
 import { Route as ApiV1TypesDotdDottsRouteImport } from './routes/api/v1/types[.]d[.]ts'
+import { Route as SkillsTeamSplatRouteImport } from './routes/skills.team.$'
 import { Route as SkillsZackSplatRouteImport } from './routes/skills.zack.$'
 import { Route as ApiV1FilesIdRouteImport } from './routes/api/v1/files/$id'
 import { Route as ApiV1OpNameRouteImport } from './routes/api/v1/op/$name'
@@ -383,6 +384,11 @@ const ApiV1TypesDotdDottsRoute = ApiV1TypesDotdDottsRouteImport.update({
   path: '/api/v1/types.d.ts',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SkillsTeamSplatRoute = SkillsTeamSplatRouteImport.update({
+  id: '/skills/team/$',
+  path: '/skills/team/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SkillsZackSplatRoute = SkillsZackSplatRouteImport.update({
   id: '/skills/zack/$',
   path: '/skills/zack/$',
@@ -456,6 +462,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
+  '/skills/team/$': typeof SkillsTeamSplatRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen/': typeof AppIdeenIndexRoute
   '/meetings/': typeof AppMeetingsIndexRoute
@@ -521,6 +528,7 @@ export interface FileRoutesByTo {
   '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
+  '/skills/team/$': typeof SkillsTeamSplatRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/ideen': typeof AppIdeenIndexRoute
   '/meetings': typeof AppMeetingsIndexRoute
@@ -588,6 +596,7 @@ export interface FileRoutesById {
   '/api/v1/pair': typeof ApiV1PairRoute
   '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/types.d.ts': typeof ApiV1TypesDotdDottsRoute
+  '/skills/team/$': typeof SkillsTeamSplatRoute
   '/skills/zack/$': typeof SkillsZackSplatRoute
   '/_app/ideen/': typeof AppIdeenIndexRoute
   '/_app/meetings/': typeof AppMeetingsIndexRoute
@@ -655,6 +664,7 @@ export interface FileRouteTypes {
     | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
+    | '/skills/team/$'
     | '/skills/zack/$'
     | '/ideen/'
     | '/meetings/'
@@ -720,6 +730,7 @@ export interface FileRouteTypes {
     | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
+    | '/skills/team/$'
     | '/skills/zack/$'
     | '/ideen'
     | '/meetings'
@@ -786,6 +797,7 @@ export interface FileRouteTypes {
     | '/api/v1/pair'
     | '/api/v1/stream'
     | '/api/v1/types.d.ts'
+    | '/skills/team/$'
     | '/skills/zack/$'
     | '/_app/ideen/'
     | '/_app/meetings/'
@@ -831,6 +843,7 @@ export interface RootRouteChildren {
   ApiV1PairRoute: typeof ApiV1PairRoute
   ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1TypesDotdDottsRoute: typeof ApiV1TypesDotdDottsRoute
+  SkillsTeamSplatRoute: typeof SkillsTeamSplatRoute
   SkillsZackSplatRoute: typeof SkillsZackSplatRoute
   ApiV1OpNameRoute: typeof ApiV1OpNameRoute
 }
@@ -1264,6 +1277,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1TypesDotdDottsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/skills/team/$': {
+      id: '/skills/team/$'
+      path: '/skills/team/$'
+      fullPath: '/skills/team/$'
+      preLoaderRoute: typeof SkillsTeamSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/skills/zack/$': {
       id: '/skills/zack/$'
       path: '/skills/zack/$'
@@ -1440,6 +1460,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiV1PairRoute: ApiV1PairRoute,
   ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1TypesDotdDottsRoute: ApiV1TypesDotdDottsRoute,
+  SkillsTeamSplatRoute: SkillsTeamSplatRoute,
   SkillsZackSplatRoute: SkillsZackSplatRoute,
   ApiV1OpNameRoute: ApiV1OpNameRoute,
 }

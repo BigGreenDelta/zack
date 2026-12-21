@@ -104,8 +104,8 @@
     "en": "Analysis failed."
   },
   "webSources.kiIstNochNicht": {
-    "de": "KI ist noch nicht eingerichtet: auf dem Server fehlt ANTHROPIC_API_KEY.",
-    "en": "Set ANTHROPIC_API_KEY on the server to enable AI."
+    "de": "KI ist noch nicht eingerichtet: auf dem Server fehlt ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY bzw. OPENROUTER_API_KEY).",
+    "en": "Set ZACK_AI_API_KEY (or ANTHROPIC_API_KEY or OPENROUTER_API_KEY) on the server to enable AI."
   },
   "webSources.kiIstNochNicht2": {
     "de": "KI ist noch nicht eingerichtet.",

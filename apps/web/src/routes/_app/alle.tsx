@@ -132,7 +132,7 @@ function Alle() {
   const content = (
     <>
       <PageHeader
-        title={t("nav.all")}
+        title={t("nav.tasks")}
         meta={
           <>
             <span className="tabular">

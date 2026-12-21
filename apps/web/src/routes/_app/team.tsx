@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { compareText, t as translate } from "@zack/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Invitations } from "../../access/Invitations";
+import { TeamTabs } from "../../agents/TeamTabs";
 import { useLanguage, useT } from "../../i18n";
 import { opQuery } from "../../lib/api";
 import { useAreaOn } from "../../shell/areas";
@@ -111,6 +112,7 @@ function Team() {
     <PageColumn wide>
       <PageHeader
         title={t("nav.team")}
+        tabs={<TeamTabs value="leute" />}
         meta={
           <span className="tabular">
             {t("webRoutes.teamDoingCount", { count: doingCount })}

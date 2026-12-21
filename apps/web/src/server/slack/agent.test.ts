@@ -404,6 +404,10 @@ describe("conversations", () => {
       recipient_team_id: "T1",
     });
     expect(model.requests.length).toBe(2);
+    const [first, second] = model.requests;
+    expect(first.system).not.toContain("request.ask");
+    expect(first.tools.map((tool) => tool.name)).not.toContain("zack_people");
+    expect(second.tools).toEqual(first.tools);
   });
 
   it("gives short questions a plain reply and continues the thread without a new mention", async () => {

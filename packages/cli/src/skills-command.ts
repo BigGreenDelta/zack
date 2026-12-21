@@ -1,5 +1,14 @@
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { renderTeamManifest } from "@zack/core/skills/team";
 import { builtins } from "./builtins.ts";
-import { getConfig, normalizeUrl } from "./client.ts";
+import {
+  type Credentials,
+  fetchApi,
+  getConfig,
+  getCredentials,
+  normalizeUrl,
+} from "./client.ts";
 import { Usage } from "./commands.ts";
 import {
   assertHookPlatformSupported,
@@ -13,13 +22,16 @@ import {
 } from "./session-hooks.ts";
 import {
   type BundledSkillSet,
+  bundledSkillSet,
   changeSkillSet,
+  computeSkillSetDigest,
   inspectSkillSet,
   listSkillSet,
   planSkillSet,
   type SkillSetClient,
   type SkillSetClientResult,
   skillSetClients,
+  skillsRootFor,
 } from "./skill-set.ts";
 
 export type SkillsCommandOutput = {
@@ -34,6 +46,7 @@ type ParsedSkillsArgs = {
   action: "install" | "update" | "uninstall" | "remove" | "list" | "doctor";
   clients: SkillSetClient[];
   all: boolean;
+  team: boolean;
   only?: string[];
   hooks: boolean;
   dryRun: boolean;
@@ -45,6 +58,7 @@ export function parseSkillsArgs(rawArgs: readonly string[]): ParsedSkillsArgs {
   const clients: SkillSetClient[] = [];
   const only: string[] = [];
   let all = false;
+  let team = false;
   let hooks = false;
   let dryRun = false;
   let listFlag = false;
@@ -65,6 +79,10 @@ export function parseSkillsArgs(rawArgs: readonly string[]): ParsedSkillsArgs {
     }
     if (arg === "--list") {
       listFlag = true;
+      continue;
+    }
+    if (arg === "--team") {
+      team = true;
       continue;
     }
     if (arg === "--all") {
@@ -108,6 +126,8 @@ export function parseSkillsArgs(rawArgs: readonly string[]): ParsedSkillsArgs {
     action = "list";
   }
   if (!action) throw new Usage(`Use zack ${builtins.skills.usage}.`);
+  if (team && (all || only.length || hooks))
+    throw new Usage("Use --team separately from --all, --only and --hooks.");
   if (all && only.length > 0)
     throw new Usage("Use either --all or --only, not both.");
   if (
@@ -122,6 +142,7 @@ export function parseSkillsArgs(rawArgs: readonly string[]): ParsedSkillsArgs {
     action,
     clients: clients.length > 0 ? clients : [...skillSetClients],
     all,
+    team,
     only: only.length > 0 ? only : undefined,
     hooks,
     dryRun,
@@ -168,6 +189,18 @@ export async function runSkillsCommand(
   },
 ): Promise<SkillsCommandOutput> {
   const parsed = parseSkillsArgs(rawArgs);
+  if (parsed.team && parsed.action !== "doctor") {
+    if (parsed.action !== "list" && !rawArgs.includes("--client")) {
+      const { detectHarnesses } = await import("./connect.ts");
+      const detected = await detectHarnesses();
+      parsed.clients = skillSetClients.filter((client) =>
+        detected.includes(client),
+      );
+      if (!parsed.clients.length)
+        throw new Usage("No agent detected. Choose a --client.");
+    }
+    return runTeamCommand(parsed);
+  }
   const { url } = await getConfig();
   const origin = url ? normalizeUrl(url) : undefined;
   const platform = options.platform ?? process.platform;
@@ -211,6 +244,8 @@ export async function runSkillsCommand(
       bundle: options.bundle,
       checkServer: options.checkServer,
     });
+    const team = await inspectTeam(parsed.clients);
+    const drift = team.some((row) => row.state !== "current");
     const advisory = states.find((row) => row.advisory)?.advisory;
     const issues = states.filter(
       ({ state }) => state === "outdated" || state === "unmanaged",
@@ -220,17 +255,28 @@ export async function runSkillsCommand(
     );
     const lines = [
       ...states.map(({ client, state }) => `${client}: ${state}`),
+      ...team.map(({ client, state }) => `${client} team: ${state}`),
       ...(advisory ? [`Note: ${advisory}`] : []),
     ];
     return {
-      data: { clients: states, ...(advisory ? { advisory } : {}) },
+      data: {
+        clients: states,
+        ...(team.length ? { team } : {}),
+        ...(advisory ? { advisory } : {}),
+      },
       summary:
-        installed && !issues.length
+        (installed || team.length) && !issues.length && !drift
           ? "Zack skills are current."
           : "Zack skills need attention.",
-      next: [issues.length ? "zack skills update" : "zack skills install"],
+      next: [
+        drift
+          ? "zack skills install --team"
+          : issues.length
+            ? "zack skills update"
+            : "zack skills install",
+      ],
       text: lines.join("\n"),
-      ok: issues.length === 0,
+      ok: issues.length === 0 && !drift,
     };
   }
 
@@ -384,4 +430,202 @@ export async function runSkillsCommand(
     text: textLines.join("\n"),
     ok: !failed,
   };
+}
+
+type TeamManifest = ReturnType<typeof renderTeamManifest>;
+const slugPattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const pathPattern = /^(?:SKILL\.md|references\/[a-z0-9][a-z0-9-]{0,79}\.md)$/;
+
+async function teamFetch(auth: Credentials, path: string) {
+  const response = await fetchApi(
+    auth.url,
+    `/skills/team/${path}`,
+    { headers: { "x-zack-via": "cli" } },
+    auth,
+  );
+  if (!response.ok)
+    throw new Error(
+      `Cannot read team skills (HTTP ${response.status}). Run zack connect to check access.`,
+    );
+  return response;
+}
+
+async function teamManifest() {
+  const auth = await getCredentials();
+  if (!auth) throw new Usage("Run zack connect to access team skills.");
+  const manifest: TeamManifest = await (
+    await teamFetch(auth, "manifest.json")
+  ).json();
+  const seen = new Set<string>();
+  if (!manifest || !Array.isArray(manifest.skills))
+    throw new Error("Invalid team manifest.");
+  for (const skill of manifest.skills) {
+    if (
+      !skill ||
+      typeof skill.slug !== "string" ||
+      !slugPattern.test(skill.slug) ||
+      seen.has(skill.slug) ||
+      typeof skill.description !== "string" ||
+      !/^[a-f0-9]{64}$/.test(skill.hash) ||
+      !Array.isArray(skill.files) ||
+      !skill.files.includes("SKILL.md") ||
+      new Set(skill.files).size !== skill.files.length ||
+      skill.files.some(
+        (file) => typeof file !== "string" || !pathPattern.test(file),
+      )
+    )
+      throw new Error("Invalid team skill or file path.");
+    seen.add(skill.slug);
+  }
+  return { auth, manifest };
+}
+
+// The bundled ledger requires names starting with a letter. Escape digit-leading
+// slugs and the escape prefix itself, including paths in Markdown pointers.
+const localName = (name: string) => name.replace(/^(?=\d|n-)/, "n-");
+const localRefs = (text: string) =>
+  text.replaceAll(/references\/(?=\d|n-)/g, "references/n-");
+const remoteRefs = (text: string) =>
+  text.replaceAll(/references\/n-(?=\d|n-)/g, "references/");
+
+async function checkedPath(parent: string, part: string) {
+  const path = join(parent, part);
+  const info = await lstat(path).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (info?.isSymbolicLink())
+    throw new Error(`Refusing symlinked team skill path ${path}.`);
+  return path;
+}
+
+async function teamRoot(client: SkillSetClient) {
+  return checkedPath(await skillsRootFor(client), "zack-team");
+}
+
+async function runTeamCommand(
+  parsed: ParsedSkillsArgs,
+): Promise<SkillsCommandOutput> {
+  const { action, clients, dryRun } = parsed;
+  const removing = action === "remove" || action === "uninstall";
+  const source = removing ? null : await teamManifest();
+  const skills = source?.manifest.skills ?? [];
+  if (action === "list" || dryRun) {
+    const lines = skills.map((skill) => `${skill.slug} — ${skill.description}`);
+    const summary = dryRun
+      ? `Dry run: ${action} team skills for ${clients.join(", ")}.`
+      : `${skills.length} team skills.`;
+    return {
+      data: dryRun ? { dryRun, action, clients, skills } : source?.manifest,
+      summary,
+      text: [summary, ...lines].join("\n"),
+      next: ["zack skills install --team"],
+      ok: true,
+    };
+  }
+
+  // Isolate team ownership from the bundled installer and its automatic updates.
+  // Its validator requires a base entry, which is excluded from the selection.
+  const entries: BundledSkillSet["skills"] = {
+    zack: bundledSkillSet().skills.zack,
+  };
+  const only = skills.map((skill) => localName(skill.slug));
+  if (source)
+    for (const { slug, description, files, hash } of skills) {
+      const downloaded: Record<string, string> = {};
+      for (const file of files)
+        downloaded[file] = await (
+          await teamFetch(source.auth, `${slug}/${file}`)
+        ).text();
+      if (computeSkillSetDigest({ [slug]: { files: downloaded } }) !== hash)
+        throw new Error(
+          `Team skill ${slug} changed during download. Retry the install.`,
+        );
+      const name = localName(slug);
+      entries[name] = {
+        name,
+        description,
+        files: Object.fromEntries(
+          Object.entries(downloaded).map(([file, text]) => [
+            localRefs(file),
+            localRefs(text),
+          ]),
+        ),
+      };
+    }
+  const bundle = {
+    version: `team.${computeSkillSetDigest(entries)}`,
+    skills: entries,
+    prompts: {},
+  };
+  const results: SkillSetClientResult[] = [];
+  for (const client of clients) {
+    const root = await teamRoot(client);
+    const [result] = await changeSkillSet(
+      only.length ? "install" : "uninstall",
+      source?.auth.url,
+      [client],
+      { root, bundle, only, checkServer: false },
+    );
+    results.push(result);
+  }
+  return {
+    data: results,
+    summary: "Team skill status.",
+    text: results.map(formatClientResult).join("\n"),
+    next: ["zack skills doctor"],
+    ok: results.every((row) => row.state !== "failed"),
+  };
+}
+
+async function inspectTeam(clients: SkillSetClient[]) {
+  const results: { client: SkillSetClient; state: string }[] = [];
+  let server: Awaited<ReturnType<typeof teamManifest>> | undefined;
+  for (const client of clients) {
+    try {
+      const root = await teamRoot(client);
+      const path = await checkedPath(root, ".zack-skills-ledger.json");
+      const ledger = await readFile(path, "utf8").catch((error) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (ledger === null) continue;
+      server ??= await teamManifest();
+      const tracked = JSON.parse(ledger);
+      const skills = server.manifest.skills;
+      let outdated =
+        tracked.origin !== server.auth.url ||
+        Object.keys(tracked.skills).length !== skills.length;
+      for (const { slug, files, hash } of skills) {
+        const name = localName(slug);
+        if (
+          !Object.hasOwn(tracked.skills, name) ||
+          Object.keys(tracked.skills[name]).length !== files.length
+        ) {
+          outdated = true;
+          break;
+        }
+        const dir = await checkedPath(root, name);
+        const contents: Record<string, string> = {};
+        for (const file of files) {
+          let path = dir;
+          for (const part of localRefs(file).split("/"))
+            path = await checkedPath(path, part);
+          contents[file] = remoteRefs(await readFile(path, "utf8"));
+        }
+        if (computeSkillSetDigest({ [slug]: { files: contents } }) !== hash)
+          outdated = true;
+      }
+      results.push({ client, state: outdated ? "outdated" : "current" });
+    } catch (error) {
+      results.push({
+        client,
+        state:
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+            ? "outdated"
+            : "unverified",
+      });
+    }
+  }
+  return results;
 }

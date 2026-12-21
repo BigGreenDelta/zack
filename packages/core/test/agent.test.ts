@@ -182,19 +182,28 @@ async function eventsFor(entityId: string) {
 }
 
 describe("agent tools", () => {
-  it("reuses the grouped MCP tools without identity or token management", () => {
-    const names = agentTools.map((tool) => tool.name);
-    expect(names).toContain("zack_task");
-    expect(names).toContain("zack_doc");
-    expect(names).toContain("zack_extract");
-    const people = agentTools.find((tool) => tool.name === "zack_people");
-    const properties = people?.input_schema.properties as
-      | { action: { enum: string[] } }
-      | undefined;
-    const actions = properties?.action.enum;
-    expect(actions).toEqual(expect.arrayContaining(["me", "actor.list"]));
-    expect(actions).not.toContain("token.create");
-    expect(actions).not.toContain("agent.create");
+  it("offers only chat tools and read-only history", () => {
+    expect(agentTools.map((tool) => tool.name)).toEqual([
+      "zack_prime",
+      "zack_search",
+      "zack_task",
+      "zack_comment",
+      "zack_inbox",
+      "zack_project",
+      "zack_doc",
+      "zack_history",
+      "zack_extract",
+    ]);
+    const actions = (name: string) => {
+      const tool = agentTools.find((tool) => tool.name === name);
+      if (!tool) throw new Error(`Missing ${name}`);
+      return (tool.input_schema.properties as { action: { enum: string[] } })
+        .action.enum;
+    };
+    expect(actions("zack_history")).toEqual(["list"]);
+    expect(actions("zack_doc")).not.toContain("playbook");
+    expect(actions("zack_task")).not.toContain("delete");
+    expect(actions("zack_project")).not.toContain("archive");
   });
 });
 
@@ -1169,28 +1178,19 @@ describe("exact authority", () => {
   });
 
   it("uses each authorisation entry for one write only", async () => {
+    const task = await callOp(asLea(), "task.create", {
+      title: "Beamer reservieren",
+    });
+    const input = { action: "status", id: task.num, status: "doing" };
     const result = await turn(
-      scripted(
-        call("zack_task", { action: "create", title: "Beamer reservieren" }),
-        call("zack_task", {
-          action: "create",
-          title: "Beamer reservieren",
-          assignee: null,
-        }),
-      ),
-      "Leg an: Beamer reservieren",
-      { authorized: [write("task.create", { title: "Beamer reservieren" })] },
+      scripted(call("zack_task", input), call("zack_task", input)),
+      `Starte Z-${task.num}`,
+      {
+        authorized: [write("task.status", { task: task.num, status: "doing" })],
+      },
     );
-    // The second write does not ride on the used entry; it is the same
-    // work as the first, so it is refused as a near-duplicate and nothing
-    // waits for Lea.
-    expect(modes(result.cards)).toEqual(["undo"]);
-    expect(
-      await database.db
-        .select()
-        .from(schema.task)
-        .where(eq(schema.task.title, "Beamer reservieren")),
-    ).toHaveLength(1);
+    expect(modes(result.cards)).toEqual(["undo", "propose"]);
+    expect((await taskByTitle(task.title)).status).toBe("doing");
   });
 
   it("rejects an authorisation with unknown fields, from any authoriser", async () => {
@@ -1585,7 +1585,7 @@ describe("the authorisation entry is the write", () => {
     expect(still.status).toBe("review");
   });
 
-  it("verifies every entry against the message: target, exact span, words for values", async () => {
+  it("checks literal targets and dictated spans while the authorizer interprets enums", async () => {
     const target = await callOp(asLea(), "task.create", { title: "Prüfliste" });
     const result = await turn(
       scripted(
@@ -1594,7 +1594,11 @@ describe("the authorisation entry is the write", () => {
           id: target.num + 1,
           status: "done",
         }),
-        call("zack_task", { action: "create", title: "Das ist schon" }),
+        call("zack_task", {
+          action: "create",
+          title: "Das ist schon",
+          assignee: "lea",
+        }),
         call("zack_task", {
           action: "create",
           title: "Das ist schön",
@@ -1606,26 +1610,25 @@ describe("the authorisation entry is the write", () => {
           status: "doing",
         }),
       ),
-      `Setz Z-${target.num} auf erledigt. Leg an: Das ist schön`,
+      `Nimm Z-${target.num} in Angriff. Leg mit höchster Priorität an: Das ist schön`,
       {
         authorized: [
           // A task the message never names.
           write("task.status", { task: target.num + 1, status: "done" }),
           // No accent folding: "schon" is not "schön".
           write("task.create", { title: "Das ist schon" }),
-          // A priority no word of the message gives.
           write("task.create", { title: "Das ist schön", priority: "high" }),
-          // A status no word of the message gives.
           write("task.status", { task: target.num, status: "doing" }),
         ],
       },
     );
-    expect(modes(result.cards)).not.toContain("undo");
-    const [still] = await draftsOf("Prüfliste");
-    expect(still.status).toBe("todo");
-    for (const title of ["Das ist schon", "Das ist schön"])
-      for (const task of await draftsOf(title))
-        expect(task.status).toBe("draft");
+    expect(modes(result.cards)).toEqual(["propose", "draft", "undo", "undo"]);
+    expect((await taskByTitle("Prüfliste")).status).toBe("doing");
+    expect((await taskByTitle("Das ist schon")).status).toBe("draft");
+    expect(await taskByTitle("Das ist schön")).toMatchObject({
+      status: "todo",
+      priority: "high",
+    });
   });
 
   it("resolves people and projects once, to active humans and open projects only", async () => {

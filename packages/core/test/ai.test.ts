@@ -1,20 +1,39 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { z } from "zod";
 import { hasEvidence, normalizeEvidence } from "../src/ai/batches.ts";
 import { reserve, settleStale } from "../src/ai/budget.ts";
 import { resolveTier } from "../src/ai/models.ts";
-import { costMicros, maxCostMicros } from "../src/ai/prices.ts";
+import {
+  type ChatRequest,
+  OpenAiCompatibleProvider,
+} from "../src/ai/openai-compatible.ts";
+import {
+  clearModelPrices,
+  costMicros,
+  maxCostMicros,
+} from "../src/ai/prices.ts";
 import {
   type AiProvider,
   FakeAiProvider,
   type ModelInfo,
+  openRouterUrl,
+  ProviderError,
   registerAiProvider,
   textReply,
 } from "../src/ai/provider.ts";
 import {
   AiUnavailable,
+  aiProblemText,
   callModel,
   dataRule,
   problemText,
@@ -442,13 +461,12 @@ describe("degradation", () => {
     const source = await ingest("Mara schickt das Angebot bis Freitag.");
     expect(source).toMatchObject({
       status: "failed",
-      error:
-        "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
+      error: aiProblemText("no_key", "de"),
     });
     const [task] = await agentTasks(source.id);
     expect(task).toMatchObject({
       title: "Quelle ohne KI auswerten",
-      body: `Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server. Lies den Text mit zack source get ${source.id} --text und lege belegte Entwürfe an.`,
+      body: `${aiProblemText("no_key", "de")} Lies den Text mit zack source get ${source.id} --text und lege belegte Entwürfe an.`,
       status: "todo",
       weight: "easy",
       assigneeId: null,
@@ -484,7 +502,7 @@ describe("degradation", () => {
     const [task] = await agentTasks(source.id);
     expect(task.title).toBe("Review the source without AI");
     expect(task.body).toBe(
-      `No AI key configured: ANTHROPIC_API_KEY is missing on the Zack server. Read the text with zack source get ${source.id} --text and create drafts supported by the source.`,
+      `${aiProblemText("no_key", "en")} Read the text with zack source get ${source.id} --text and create drafts supported by the source.`,
     );
   });
 
@@ -561,7 +579,7 @@ describe("degradation", () => {
     });
     expect(await callOp(context(), "ai.settings", {})).toMatchObject({
       problemCode: "invalid_key",
-      problem: expect.stringMatching(/rejected by Anthropic/u),
+      problem: aiProblemText("invalid_key", "en"),
     });
     error = new Anthropic.InternalServerError(
       529,
@@ -755,7 +773,14 @@ describe("unknown outcomes", () => {
           max_tokens: 10,
           messages: [{ role: "user", content: "x" }],
         }),
-      ).rejects.toBeInstanceOf(Anthropic.InternalServerError);
+      ).rejects.toSatisfy(
+        (error) =>
+          error instanceof ProviderError &&
+          error.kind === "unknown" &&
+          error.status === 500 &&
+          error.unreachable &&
+          !error.retryable,
+      );
       expect(fetched).toBe(1);
     }
   });
@@ -1012,6 +1037,182 @@ describe("text is data", () => {
       // 1000 × $2 + 100 × $10 + 5000 × $0.10 per million.
       costMicros: 3_500,
     });
+  });
+});
+
+describe("OpenAI-compatible providers", () => {
+  const job = { instructions: "Antworte.", data: "x", schema: okSchema };
+  const rows = () => database.db.select().from(schema.aiUsage);
+  const catalogue = [
+    {
+      id: "google/gemini-2.5-flash",
+      name: "Google: Gemini 2.5 Flash",
+      created: 1_750_000_000,
+      pricing: { prompt: "0.000001", completion: "0.000002" },
+    },
+    {
+      id: "qwen/qwen3-max",
+      name: "Qwen: Qwen3 Max",
+      created: 1_760_000_000,
+      pricing: { prompt: "0.000002", completion: "0.000004" },
+    },
+  ];
+  /** An OpenRouter that lists `models` and answers each chat call from `chat`. */
+  function openRouter(
+    chat: (body: ChatRequest, call: number) => Response,
+    models: unknown[] = catalogue,
+  ) {
+    const posts: ChatRequest[] = [];
+    let listed = 0;
+    const fetch = (async (url: string, init: RequestInit) => {
+      if (String(url).endsWith("/models")) {
+        listed++;
+        return Response.json({ data: models });
+      }
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      return chat(body, posts.length - 1);
+    }) as unknown as typeof globalThis.fetch;
+    const provider = new OpenAiCompatibleProvider({
+      apiKey: "sk-or-test",
+      baseUrl: openRouterUrl,
+      fetch,
+    });
+    return { provider, posts, listed: () => listed };
+  }
+  const answer = (content: string) =>
+    Response.json({
+      id: "gen-1",
+      choices: [{ finish_reason: "stop", message: { content } }],
+      usage: {
+        prompt_tokens: 1_000,
+        completion_tokens: 100,
+        prompt_tokens_details: { cached_tokens: 400 },
+      },
+    });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearModelPrices();
+  });
+
+  it("uses the tier's default model and books OpenRouter's own price", async () => {
+    const { provider, posts, listed } = openRouter(() => answer('{"ok":true}'));
+    const ai = { db: database.db, provider, now: () => now };
+    const { value, model } = await runJob(ai, "source.voice", job);
+    expect(value).toEqual({ ok: true });
+    expect(model).toBe("google/gemini-2.5-flash");
+    expect(posts[0]).toMatchObject({
+      model: "google/gemini-2.5-flash",
+      messages: [
+        { role: "system", content: `Antworte.\n\n${dataRule}` },
+        { role: "user", content: wrap("x") },
+      ],
+      response_format: { type: "json_schema", json_schema: { strict: true } },
+    });
+    expect(JSON.stringify(posts[0])).not.toMatch(/cache_control/u);
+    const [row] = await rows();
+    expect(row).toMatchObject({
+      model: "google/gemini-2.5-flash",
+      status: "done",
+      cacheReadTokens: 400,
+      // 600 × $1 + 400 × $1 (reads cost the input price when none is
+      // reported) + 100 × $2 per million.
+      costMicros: 1_200,
+    });
+    // The catalogue is read once a day, not per call.
+    await runJob(ai, "source.voice", job);
+    expect(listed()).toBe(1);
+    // No line, no Models API row, no notice.
+    expect(await database.db.select().from(schema.aiTier)).toEqual([]);
+  });
+
+  it("follows the model the environment sets, after the owner's pin", async () => {
+    vi.stubEnv("ZACK_AI_MODEL_FAST", "qwen/qwen3-max");
+    const { provider, posts } = openRouter(() => answer('{"ok":true}'));
+    const ai = { db: database.db, provider, now: () => now };
+    expect((await runJob(ai, "source.voice", job)).model).toBe(
+      "qwen/qwen3-max",
+    );
+    expect(posts.at(-1)?.model).toBe("qwen/qwen3-max");
+    await callOp(context(), "ai.settings", {});
+    await database.db
+      .update(schema.workspaceSetting)
+      .set({ aiTierModels: { fast: "deepseek-chat" } });
+    expect((await runJob(ai, "source.voice", job)).model).toBe("deepseek-chat");
+  });
+
+  it("sets an Anthropic tier from the environment without asking the Models API", async () => {
+    vi.stubEnv("ZACK_AI_MODEL_BALANCED", "claude-opus-5-5");
+    const provider = new FakeAiProvider(async () => {
+      throw new Error("not asked");
+    }, reply());
+    expect(
+      (await resolveTier(database.db, provider, "balanced", now)).model,
+    ).toBe("claude-opus-5-5");
+    // Other tiers still follow their line.
+    expect(
+      (
+        await resolveTier(
+          database.db,
+          new FakeAiProvider(testModels, reply()),
+          "fast",
+          now,
+        )
+      ).model,
+    ).toBe("claude-haiku-5-5");
+  });
+
+  it("refuses a default the catalogue does not offer, and a model without a price", async () => {
+    const empty = openRouter(() => answer('{"ok":true}'), []);
+    const ai = { db: database.db, provider: empty.provider, now: () => now };
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "no_model",
+    });
+    vi.stubEnv("ZACK_AI_MODEL_FAST", "acme/unpriced");
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "no_model",
+    });
+    expect(empty.posts).toEqual([]);
+    expect(await rows()).toEqual([]);
+    // A price from the environment makes it usable.
+    vi.stubEnv("ZACK_AI_PRICE_ACME_UNPRICED", "1,2");
+    expect((await runJob(ai, "source.voice", job)).model).toBe("acme/unpriced");
+  });
+
+  it("releases what the API refused, retries a rate limit once and keeps the bound when it may have run", async () => {
+    let status = 401;
+    const { provider, posts } = openRouter(() =>
+      Response.json({ error: { code: status, message: "no" } }, { status }),
+    );
+    const ai = { db: database.db, provider, now: () => now };
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "invalid_key",
+    });
+    status = 402;
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "no_credit",
+    });
+    status = 429;
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "outage",
+    });
+    expect(posts).toHaveLength(4);
+    expect((await rows()).map((row) => row.status)).toEqual([
+      "released",
+      "released",
+      "released",
+      "released",
+    ]);
+    await database.db.delete(schema.aiUsage);
+    status = 502;
+    await expect(runJob(ai, "source.voice", job)).rejects.toMatchObject({
+      problem: "outage",
+    });
+    expect(posts).toHaveLength(5);
+    const [row] = await rows();
+    expect(row.status).toBe("estimated");
+    expect(row.costMicros).toBeGreaterThan(0);
   });
 });
 

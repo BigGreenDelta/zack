@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import { formatDayMonth, type Language, t as translate } from "@zack/i18n";
 import { useCallback, useEffect } from "react";
+import { TeamTabs } from "../../agents/TeamTabs";
 import { HistoryFeed, HistoryFilter } from "../../history/HistoryFeed";
 import { historyQuery } from "../../history/queries";
 import { useLanguage, useT } from "../../i18n";
@@ -172,7 +173,11 @@ function Verlauf() {
     "press flex h-[34px] items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-colors duration-150 focus-visible:outline-solid pointer-coarse:h-11";
   return (
     <PageColumn>
-      <PageHeader title={t("nav.history")} meta={t("webRoutes.historyMeta")} />
+      <PageHeader
+        title={t("nav.history")}
+        meta={t("webRoutes.historyMeta")}
+        tabs={<TeamTabs value="verlauf" />}
+      />
       <div className="mb-6 flex flex-wrap items-center gap-2">
         <SearchField value={suche} onChange={setSearch} />
         <select

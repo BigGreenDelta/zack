@@ -3,6 +3,7 @@ import type {
   ExtractionResult,
   Extractor,
 } from "../ai/index.ts";
+import { aiProvider } from "../ai/provider.ts";
 
 /**
  * A scripted stand-in for the model in local rehearsals (never in
@@ -115,7 +116,7 @@ function sentence(text: string) {
 export function devExtractor(env: NodeJS.ProcessEnv = process.env) {
   return env.ZACK_MEETING_REHEARSAL === "1" &&
     env.NODE_ENV !== "production" &&
-    !env.ANTHROPIC_API_KEY
+    !aiProvider(env)
     ? rehearsalExtractor()
     : undefined;
 }

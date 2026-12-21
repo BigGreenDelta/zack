@@ -19,7 +19,11 @@ export type ErrorCode =
   | "internal";
 export type NextCall = { op: string; input: Record<string, unknown> };
 export type Blocker = { kind: string; count: number; examples: string[] };
-export type ErrorDetails = { blockers?: Blocker[]; next?: NextCall[] };
+export type ErrorDetails = {
+  blockers?: Blocker[];
+  next?: NextCall[];
+  candidates?: { slug: string; title: string }[];
+};
 export type Envelope<T> =
   | { ok: true; data: T; events?: string[] }
   | {

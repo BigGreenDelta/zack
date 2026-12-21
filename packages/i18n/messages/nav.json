@@ -118,5 +118,25 @@
   "nav.meetings": {
     "de": "Meetings",
     "en": "Meetings"
+  },
+  "nav.tasks": {
+    "en": "Tasks",
+    "de": "Aufgaben"
+  },
+  "nav.people": {
+    "en": "People",
+    "de": "Leute"
+  },
+  "nav.later": {
+    "en": "Later",
+    "de": "Später"
+  },
+  "nav.laterHide": {
+    "en": "Hide later",
+    "de": "Später ausblenden"
+  },
+  "nav.laterOpenBacklog": {
+    "en": "Open backlog",
+    "de": "Backlog öffnen"
   }
 }

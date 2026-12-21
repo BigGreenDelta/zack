@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { extractBatches } from "../src/ai/batches.ts";
 import { AiExtractor } from "../src/ai/index.ts";
 import { assemblePrompt, systemPrompt } from "../src/ai/prompt.ts";
 import { FakeAiProvider, textReply } from "../src/ai/provider.ts";
@@ -76,7 +77,7 @@ async function ingest(
   return callOp(context(), "source.get", { id: source.id, text: true });
 }
 
-it("validates normalized quotes, references, confidence, and the uploader's inbox", async () => {
+it("keeps model order while validating normalized quotes, references and the uploader's inbox", async () => {
   const open = await callOp(context(), "task.create", {
     title: "Budget beschließen",
   });
@@ -86,15 +87,10 @@ it("validates normalized quotes, references, confidence, and the uploader's inbo
   await callOp(context(), "task.status", { id: done.num, status: "done" });
   const extractor = new FakeExtractor({
     tasks: [
-      ...Array.from({ length: 9 }, (_, index) => ({
-        title: draftTitle(index),
-        evidence,
-        confidence: index / 10,
-      })),
       {
         title: draftTitle(8),
         evidence,
-        confidence: 1,
+        confidence: 0,
         assignee: "mara",
         project: "produkt",
         duplicateOf: open.num,
@@ -130,6 +126,11 @@ it("validates normalized quotes, references, confidence, and the uploader's inbo
       },
       { title: "Kunde anrufen", evidence, confidence: 1 },
       { title: "Budget beschließen", evidence, confidence: 1 },
+      ...Array.from({ length: 9 }, (_, index) => ({
+        title: draftTitle(8 - index),
+        evidence,
+        confidence: 1,
+      })),
     ],
     timeline: [
       {
@@ -262,6 +263,30 @@ it("adds an unlinked timeline entry when extraction finds no tasks or projects",
       }),
     ]),
   );
+});
+
+it("keeps the first task and idea across batches regardless of legacy scores", async () => {
+  const input = sampleInput();
+  input.source.text = `${evidence}${" ".repeat(61_000)}${evidence}`;
+  const result = await extractBatches(
+    {
+      async extract({ source }) {
+        const first = source.text.startsWith(evidence);
+        const item = {
+          title: first ? "Erster" : "Zweiter",
+          evidence,
+          confidence: first ? 0 : 1,
+        };
+        return { tasks: [item], ideas: [item], timeline: [] };
+      },
+    },
+    input,
+  );
+  expect(result.tasks.map((item) => item.title)).toEqual(["Erster", "Zweiter"]);
+  expect(result.ideas?.map((item) => item.title)).toEqual([
+    "Erster",
+    "Zweiter",
+  ]);
 });
 
 it("overlaps long transcripts and merges repeated drafts", async () => {
@@ -443,6 +468,7 @@ it("extracts on the balanced tier with the output schema and retries a validatio
   });
   const system = JSON.stringify(first.system);
   expect(system).toContain(dataRule.slice(0, 60));
+  expect(system).not.toContain("Score confidence");
   expect(String(first.messages[0].content)).toMatch(/^<data>\n\{/u);
   expect(String(second.messages[0].content)).toContain("failed validation");
 });

@@ -27,7 +27,7 @@ import {
 } from "../ai/memory.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
-import { conflict, forbidden, found, validation } from "../errors.ts";
+import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit } from "../events.ts";
 import {
   formatDigestLineData,
@@ -66,7 +66,6 @@ import {
   docEffectiveOwnerId,
   docFreshnessAnchor,
   docReviewDays,
-  findDuplicateDoc,
   freeDocSlug,
   getMemorySettings,
   guardMemoryText,
@@ -81,6 +80,7 @@ import {
   resolveDocSuggestion,
   resolvePendingLinks,
   sharedWorkspaceLanguage,
+  similarDocs,
   syncDocLinks,
   workspaceDay,
   workspaceDayStartUtc,
@@ -205,6 +205,12 @@ const docRemember = defineOp({
     doc: slug.optional(),
     project: projectRef.optional(),
     title: title.max(140).optional(),
+    newPage: z
+      .boolean()
+      .optional()
+      .describe(
+        "Create a separate page with title, even when similar pages exist.",
+      ),
     ...verlaufFields,
     kind: z.enum(["note", "decision", "learning", "correction"]).optional(),
     at: datetime.optional(),
@@ -242,18 +248,27 @@ const docRemember = defineOp({
 
     const project = input.project ? await getProject(ctx, input.project) : null;
     let target: Doc | null = null;
+    if (input.newPage && (!input.title || input.doc))
+      validation("Use newPage with title and omit doc.");
     if (input.doc) {
       target = found(await resolveDocBySlugOrAlias(ctx, input.doc), "Document");
     } else if (input.title) {
-      const dup = await findDuplicateDoc(ctx, {
-        title: input.title,
-        standMd: input.standMd,
-      });
-      if (dup)
-        [target] = await ctx.db
-          .select()
-          .from(s.doc)
-          .where(eq(s.doc.id, dup.id));
+      if (!input.newPage) {
+        target = await resolveDocBySlugOrAlias(ctx, input.title);
+        if (!target) {
+          const candidates = await similarDocs(ctx, {
+            title: input.title,
+            standMd: input.standMd,
+          });
+          if (candidates.length)
+            throw new OpError(
+              "conflict",
+              `No fact saved. Similar pages: ${candidates.map((page) => `${page.slug} ("${page.title}")`).join(", ")}.`,
+              `Pass doc: "${candidates[0].slug}" or another listed slug to use an existing page, or newPage: true to create a separate page.`,
+              { candidates },
+            );
+        }
+      }
     } else if (project) {
       [target] = await ctx.db
         .select()
@@ -2153,7 +2168,7 @@ const importFactSchema = z.strictObject({
   kind: z.enum(["note", "decision", "learning", "correction"]).optional(),
   ...verlaufFields,
   at: z.string().trim().max(64).optional(),
-  confidence: z.number().min(0).max(1),
+  confidence: z.number().min(0).max(1).optional(),
   standMd: z.string().optional(),
 });
 
@@ -2208,9 +2223,11 @@ async function noSubjectTwin(ctx: RunContext, slug: string) {
     .orderBy(s.doc.slug)
     .limit(5);
   if (pages.length)
-    conflict(
+    throw new OpError(
+      "conflict",
       `doc "${slug}" names no page, but pages on that subject exist: ${pages.map((p) => `${p.slug} ("${p.title}")`).join(", ")}. Nothing imported.`,
-      "Use the fitting slug as doc; a new page only with title and no doc.",
+      "Use the fitting slug as doc, or pass only title for a new page.",
+      { candidates: pages },
     );
 }
 
@@ -2223,7 +2240,7 @@ class ImportPreview extends Error {
 type ImportInput = {
   label: string;
   sourceId?: string;
-  minConfidence: number;
+  dryRun?: boolean;
   items: z.output<typeof importFactSchema>[];
   standSuggestions: z.output<typeof importStandSchema>[];
   tasks: z.output<typeof importTaskSchema>[];
@@ -2242,19 +2259,23 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     standSuggestions: 0,
     draftTasks: 0,
   };
-  const sidecar: s.MemoryImportSidecarItem[] = [];
   const batch = await ctx.audit.insert("memory_import", {
     actorId: ctx.actor.id,
     label: input.label,
     sourceId: input.sourceId ?? null,
     stats,
-    sidecar,
   });
   const byKey = new Map<string, Doc>();
   const matched = new Set<string>();
   const pages = new Map<
     string,
-    { slug: string; title: string; draft: boolean; entries: number }
+    {
+      slug: string;
+      title: string;
+      draft: boolean;
+      entries: number;
+      candidates?: Awaited<ReturnType<typeof similarDocs>>;
+    }
   >();
   const seenFacts = new Set<string>();
 
@@ -2267,23 +2288,18 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   }) => {
     const name = spec.title ?? spec.doc;
     if (!name) validation("Each item needs doc or title.");
-    const key = spec.doc ? `slug:${spec.doc}` : `title:${matchKey(name)}`;
+    const key = spec.doc ? `slug:${spec.doc}` : `title:${name.toLowerCase()}`;
     const cached = byKey.get(key);
     if (cached) return cached;
-    let doc = spec.doc ? await resolveDocBySlugOrAlias(ctx, spec.doc) : null;
-    if (!doc) {
-      const dup = await findDuplicateDoc(ctx, {
-        title: name,
-        standMd: spec.standMd,
-      });
-      if (dup)
-        [doc] = await ctx.db.select().from(s.doc).where(eq(s.doc.id, dup.id));
-    }
+    let doc: Doc | null = await resolveDocBySlugOrAlias(ctx, spec.doc ?? name);
     if (doc?.archivedAt) doc = null;
     if (!doc && spec.doc) await noSubjectTwin(ctx, spec.doc);
     if (doc) {
       if (doc.importId !== batch.id) matched.add(doc.id);
     } else {
+      const candidates = input.dryRun
+        ? await similarDocs(ctx, { title: name, standMd: spec.standMd })
+        : [];
       const project = spec.project ? await getProject(ctx, spec.project) : null;
       checkDocPatch(ctx, { title: name, standMd: spec.standMd }, settings);
       doc = await insertMemoryDoc(
@@ -2302,6 +2318,14 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
         { draft: true },
       );
       stats.draftPages++;
+      if (candidates.length)
+        pages.set(doc.slug, {
+          slug: doc.slug,
+          title: doc.title,
+          draft: true,
+          entries: 0,
+          candidates,
+        });
     }
     byKey.set(key, doc);
     return doc;
@@ -2315,24 +2339,8 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       quote: item.quote,
       saidBy: item.saidBy,
     });
-    if (item.confidence < input.minConfidence) {
-      stats.lowConfidence++;
-      sidecar.push({
-        doc: item.doc,
-        title: item.title,
-        text: item.text,
-        source: item.source,
-        at: item.at,
-        confidence: item.confidence,
-        reason: `confidence ${item.confidence} < ${input.minConfidence}`,
-      });
-      continue;
-    }
     const doc = await target(item);
     const fact = `${doc.id}:${matchKey(item.text)}`;
-    if (!seenFacts.size) {
-      // Facts already on the touched pages; loaded lazily per page below.
-    }
     if (seenFacts.has(fact)) {
       stats.droppedDuplicates++;
       continue;
@@ -2368,13 +2376,14 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       actorId: ctx.actor.id,
     });
     stats.filed++;
-    const page = pages.get(doc.slug);
-    pages.set(doc.slug, {
+    const page = pages.get(doc.slug) ?? {
       slug: doc.slug,
       title: doc.title,
       draft: doc.draft,
-      entries: (page?.entries ?? 0) + 1,
-    });
+      entries: 0,
+    };
+    page.entries++;
+    pages.set(doc.slug, page);
   }
 
   for (const proposal of input.standSuggestions) {
@@ -2437,13 +2446,13 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
     }
   }
   stats.matchedPages = matched.size;
-  await ctx.audit.update("memory_import", batch, { stats, sidecar });
+  await ctx.audit.update("memory_import", batch, { stats });
   for (const doc of byKey.values()) await syncDocLinks(ctx, doc.id);
   return {
     importId: batch.id,
     label: input.label,
     stats,
-    sidecarCount: sidecar.length,
+    sidecarCount: 0,
     pages: [...pages.values()],
     tasks: taskNums,
     ...(held ? { heldBack: held } : {}),
@@ -2460,7 +2469,12 @@ const docImport = defineOp({
     label: z.string().trim().min(1).max(120),
     sourceId: recordId.optional(),
     dryRun: z.boolean().optional(),
-    minConfidence: z.number().min(0).max(1).optional().describe("Default 0.7."),
+    minConfidence: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe("Accepted for compatibility. All facts go to review."),
     items: z.array(importFactSchema).max(1000).default([]),
     standSuggestions: z.array(importStandSchema).max(50).optional(),
     tasks: z.array(importTaskSchema).max(50).optional(),
@@ -2469,7 +2483,7 @@ const docImport = defineOp({
     const batch: ImportInput = {
       label: input.label,
       sourceId: input.sourceId,
-      minConfidence: input.minConfidence ?? 0.7,
+      dryRun: input.dryRun,
       items: input.items,
       standSuggestions: input.standSuggestions ?? [],
       tasks: input.tasks ?? [],

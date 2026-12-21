@@ -1,7 +1,10 @@
 import type { ManifestEntry } from "../contract.ts";
 import { taskNumsIn } from "../ops/fields.ts";
-import { datesInText } from "../time/parse-date.ts";
+import { groupedAddress } from "../tools.ts";
 import type { AuthorizedWrite, DirectOp } from "./authorize.ts";
+
+// Kept for the public agent API. Authorization does not parse dates again.
+export { datesInText as datesIn } from "../time/parse-date.ts";
 
 /**
  * How the agent may carry out one operation for the person it works for.
@@ -46,40 +49,28 @@ export type TurnFacts = {
 
 export const maxWritesPerTurn = 3;
 
-// Operations the agent never gets: identity, tokens, maintenance, raw ingest,
-// a browser's push devices, a runner's leases.
-const refused = new Set([
-  "area.set",
-  "area.list",
-  "actor.update",
-  "person.remove",
-  "agent.delete",
-  "project.delete",
-  "client.delete",
-  "time.import_revert",
-  "agent.create",
-  "token.create",
-  "token.list",
-  "token.revoke",
-  "invite.create",
-  "invite.list",
-  "invite.resend",
-  "invite.withdraw",
-  "sweep",
-  "source.ingest",
-  "source.retry",
-  "source.voice",
-  "source.transcribe",
-  "push.list",
-  "push.subscribe",
-  "push.unsubscribe",
-  "push.test",
-  "run.start",
-  "run.heartbeat",
-  "run.finish",
+const chatGroups = new Set([
+  "prime",
+  "search",
+  "task",
+  "comment",
+  "inbox",
+  "project",
+  "doc",
+  "history",
 ]);
-// Far-reaching even when asked for explicitly: one click to confirm. Operations
-// the registry marks destructive are confirmed anyway.
+
+export function agentMayUse(op: ManifestEntry) {
+  const [group] = groupedAddress(op.name);
+  return (
+    op.mcp !== "code-only" &&
+    op.kind !== "destructive" &&
+    chatGroups.has(group) &&
+    (group !== "history" || op.kind === "read")
+  );
+}
+
+// Far-reaching even when asked for explicitly: one click to confirm.
 const alwaysConfirm = new Set([
   "task.restore",
   "task.reject",
@@ -93,15 +84,6 @@ const alwaysConfirm = new Set([
   "doc.move",
   "doc.restore",
 ]);
-
-export function agentMayUse(op: ManifestEntry) {
-  return (
-    !refused.has(op.name) &&
-    !/^(?:key\.|request\.|secret\.|agent\.(?:profile|action-policy)$)/.test(
-      op.name,
-    )
-  );
-}
 
 /** What a mention of someone outside Zack becomes; it never resolves to anyone. */
 export const unresolvedMention = "@(unbekannt)";
@@ -204,75 +186,6 @@ export function resolveProject(request: string, given: string, refs: Refs) {
   return found.length === 1 ? found[0].slug : undefined;
 }
 
-// Enumerated values derive from words in the message through these tables.
-const statusWords: Record<string, string[]> = {
-  done: [
-    "erledigt",
-    "fertig",
-    "abgeschlossen",
-    "abschließen",
-    "schließ",
-    "schließe",
-    "schließen",
-    "done",
-  ],
-  doing: ["in arbeit", "anfangen", "angefangen", "fange", "starte", "doing"],
-  todo: ["to-do", "todo", "zu erledigen"],
-  backlog: ["backlog"],
-  review: ["zur freigabe", "in review", "review"],
-  trash: [
-    "papierkorb",
-    "löschen",
-    "lösch",
-    "lösche",
-    "wegwerfen",
-    "wirf",
-    "weg",
-  ],
-};
-const priorityWords: Record<string, string[]> = {
-  high: [
-    "hoch",
-    "hohe",
-    "hoher",
-    "dringend",
-    "dringende",
-    "dringenden",
-    "wichtig",
-    "wichtige",
-    "high",
-  ],
-  mid: ["mittel", "mittlere", "normal", "normale", "mid"],
-  low: ["niedrig", "niedrige", "unwichtig", "low"],
-};
-const weightWords: Record<string, string[]> = {
-  big: ["groß", "große", "gross", "grosse", "big"],
-  hard: ["schwer", "schwere", "schwierig", "schwierige", "hard"],
-  easy: ["leicht", "leichte", "klein", "kleine", "einfach", "einfache", "easy"],
-};
-const kindWords: Record<string, string[]> = {
-  blocks: ["blockiert", "blockt", "blockieren", "blocks"],
-  relates: [
-    "verknüpf",
-    "verknüpfe",
-    "verknüpfen",
-    "hängt zusammen",
-    "bezieht sich",
-    "verwandt",
-    "relates",
-  ],
-};
-const fromTable = (
-  table: Record<string, string[]>,
-  value: string,
-  request: string,
-) => !!table[value]?.some((phrase) => word(request, phrase));
-
-/** Every date the message's own words can mean, relative to `today`. */
-export function datesIn(request: string, today: string) {
-  return datesInText(request, today);
-}
-
 // Per operation: the entry fields it needs and the ones it may carry.
 const shapes: Record<
   DirectOp,
@@ -348,7 +261,6 @@ export function verifyEntry(
   context: {
     request: string;
     requester: PersonFacts;
-    today: string;
     refs: Refs;
     /** This Zack instance's public URL: only its task links name a task. */
     appUrl?: string;
@@ -371,13 +283,11 @@ export function verifyEntry(
   if (entry.op === "task.create") {
     if (entry.task !== null) return null;
   } else if (entry.task === null || !numbers.has(entry.task)) return null;
-  const text = (value: string | null) =>
-    value === null ? undefined : span(written, value);
   const input: Record<string, unknown> =
     entry.op === "task.create" ? {} : { id: entry.task };
-  for (const field of ["title", "body", "text", "reason"] as const) {
+  for (const field of ["title", "body", "text", "reason", "note"] as const) {
     if (entry[field] === null) continue;
-    const value = text(entry[field]);
+    const value = span(written, entry[field]);
     if (!value) return null;
     input[field] = value;
   }
@@ -391,26 +301,15 @@ export function verifyEntry(
     if (!slug) return null;
     input.project = slug;
   }
-  if (entry.status !== null) {
-    if (!fromTable(statusWords, entry.status, request)) return null;
-    input.status = entry.status;
-  }
-  if (entry.priority !== null) {
-    if (!fromTable(priorityWords, entry.priority, request)) return null;
-    input.priority = entry.priority;
-  }
-  if (entry.weight !== null) {
-    if (!fromTable(weightWords, entry.weight, request)) return null;
-    input.weight = entry.weight;
-  }
-  if (entry.kind !== null) {
-    if (!fromTable(kindWords, entry.kind, request)) return null;
-    input.kind = entry.kind;
-  }
-  if (entry.dueOn !== null) {
-    if (!datesIn(request, context.today).has(entry.dueOn)) return null;
-    input.dueOn = entry.dueOn;
-  }
+  // The request-only authorizer interprets these schema-checked values.
+  for (const field of [
+    "status",
+    "priority",
+    "weight",
+    "kind",
+    "dueOn",
+  ] as const)
+    if (entry[field] !== null) input[field] = entry[field];
   if (entry.to !== null) {
     if (!numbers.has(entry.to) || entry.to === entry.task) return null;
     input.to = entry.to;
@@ -418,14 +317,8 @@ export function verifyEntry(
   if (entry.op === "task.update" && Object.keys(input).length < 2) return null;
   if (entry.op === "task.status") {
     if (entry.note !== null && entry.status !== "done") return null;
-    if (entry.status === "done") {
-      // The evidence line is set by code: the person's own words, or a plain record.
-      const note = text(entry.note);
-      if (entry.note !== null && !note) return null;
-      input.note = note
-        ? note.replace(/\s+/g, " ").trim()
-        : `In Slack von @${context.requester.handle} als erledigt gemeldet.`;
-    }
+    if (entry.status === "done" && entry.note === null)
+      input.note = `In Slack von @${context.requester.handle} als erledigt gemeldet.`;
   }
   if (entry.op === "task.create")
     // Nothing is left to the operation's defaults. Nobody named: it is the
@@ -495,10 +388,10 @@ export function decide(
   facts: TurnFacts,
   task?: TaskFacts,
 ): Decision {
-  if (refused.has(op.name))
+  if (!agentMayUse(op))
     return { mode: "refuse", reason: "Das geht über Slack nicht." };
   if (op.kind === "read") return { mode: "read" };
-  if (op.kind === "destructive" || alwaysConfirm.has(op.name))
+  if (alwaysConfirm.has(op.name))
     return { mode: "confirm", reason: "Weitreichende Änderung." };
   const found = select(op.name, input, facts);
   const entry = found >= 0 ? found : undefined;

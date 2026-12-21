@@ -38,11 +38,11 @@ it("shows the year of an older meeting and its task while omitting the current y
 it("localizes English meeting.status protocol problems into German and English", () => {
   expect(
     meetingReason(
-      "No AI key configured: ANTHROPIC_API_KEY is missing on the Zack server.",
+      "No AI key configured: set ZACK_AI_API_KEY, ANTHROPIC_API_KEY or OPENROUTER_API_KEY on the Zack server.",
       "de",
     ),
   ).toBe(
-    "Kein KI-Schlüssel hinterlegt: ANTHROPIC_API_KEY fehlt auf dem Zack-Server.",
+    "Kein KI-Schlüssel hinterlegt: ZACK_AI_API_KEY, ANTHROPIC_API_KEY oder OPENROUTER_API_KEY fehlt auf dem Zack-Server.",
   );
 });
 

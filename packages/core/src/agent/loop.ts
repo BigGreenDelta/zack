@@ -3,7 +3,11 @@ import { type Language, t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
-import type { AreaState } from "../area-definitions.ts";
+import {
+  type AreaState,
+  defaultAreaIds,
+  namespaceArea,
+} from "../area-definitions.ts";
 import {
   areaDisabled,
   isAreaOn,
@@ -23,7 +27,12 @@ import {
   normalizeOpError,
 } from "../ops/index.ts";
 import { taskIsRecord } from "../ops/records.ts";
-import { errorText, groupedTools, resultText } from "../tools.ts";
+import {
+  errorText,
+  type GroupedTool,
+  groupedTools,
+  resultText,
+} from "../tools.ts";
 import {
   type Authorization,
   type Authorizer,
@@ -102,7 +111,7 @@ type Deferred = NonNullable<OpContext["deferred"]>;
 export const extractTool: AgentToolSpec = {
   name: "zack_extract",
   description:
-    "Turn an attachment listed in <attachments> (the current thread, an uploaded transcript, a voice message) into draft tasks and timeline entries. Required: attachment.",
+    "Extract draft tasks and timeline entries from a thread, transcript or voice message in <attachments>.",
   input_schema: {
     type: "object",
     properties: {
@@ -117,32 +126,39 @@ export const extractTool: AgentToolSpec = {
   },
 };
 
-const tools = groupedTools(manifest, agentMayUse);
-const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
-/** Frozen tool list (with the system prompt, the cached prefix). */
-export const agentTools: AgentToolSpec[] = [
-  ...tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: tool.inputSchema as Record<string, unknown>,
-  })),
-  extractTool,
-];
-
-function availableAgentTools(areas: AreaState): AgentToolSpec[] {
+function toolSpecs(tools: GroupedTool[]): AgentToolSpec[] {
   return [
-    ...groupedTools(visibleManifest(manifest, areas), agentMayUse).map(
-      (tool) => ({
-        name: tool.name,
-        description: tool.description,
-        input_schema: tool.inputSchema as Record<string, unknown>,
-      }),
-    ),
+    ...tools.map(({ name, description, inputSchema }) => {
+      // The loop owns receipts and confirmation. Task duplicate acknowledgements
+      // are a legacy client field with no effect on creation.
+      const properties = { ...inputSchema.properties };
+      delete properties.idempotencyKey;
+      if (name === "zack_task") {
+        delete properties.confirmed;
+        delete properties.notDuplicateOf;
+      }
+      return {
+        name,
+        description,
+        input_schema: { ...inputSchema, properties },
+      };
+    }),
     extractTool,
   ];
 }
 
-const maxResult = 5_000;
+/** The default workspace catalog for callers without a session (e.g. evals). */
+export const agentTools = toolSpecs(
+  groupedTools(manifest, (op) => {
+    const area = namespaceArea(op.name);
+    return (
+      agentMayUse(op) &&
+      (area === "core" || defaultAreaIds.some((id) => id === area))
+    );
+  }),
+);
+
+const maxResult = 6_000;
 function compact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(compact);
   if (value && typeof value === "object")
@@ -158,11 +174,56 @@ function compact(value: unknown): unknown {
     );
   return value;
 }
+function firstItems(items: unknown[], budget: number) {
+  const preview = [];
+  for (const item of items) {
+    budget -= JSON.stringify(item).length + (preview.length ? 1 : 0);
+    if (budget < 0) break;
+    preview.push(item);
+  }
+  return preview;
+}
+
 function serialize(data: unknown) {
-  const text = JSON.stringify(compact(data) ?? null);
-  return text.length > maxResult
-    ? `${text.slice(0, maxResult)}… (gekürzt, filtere genauer)`
-    : text;
+  const value = compact(data) ?? null;
+  const text = JSON.stringify(value);
+  if (value === null || text.length <= maxResult) return text;
+  const summary = {
+    truncated: true,
+    totalBytes: Buffer.byteLength(text),
+    count: Array.isArray(value)
+      ? value.length
+      : typeof value === "string"
+        ? 1
+        : Object.keys(value).length,
+    hint: "Filter more narrowly or open one item by id/slug.",
+  };
+  if (Array.isArray(value)) {
+    const budget =
+      maxResult - JSON.stringify({ ...summary, preview: [] }).length;
+    return JSON.stringify({ ...summary, preview: firstItems(value, budget) });
+  }
+  if (typeof value === "string")
+    return JSON.stringify({
+      ...summary,
+      preview: value.slice(0, 900),
+    });
+  const keys = firstItems(Object.keys(value), 512);
+  const preview: Record<string, unknown> = {};
+  let budget = maxResult - JSON.stringify({ ...summary, keys, preview }).length;
+  for (const [key, item] of Object.entries(value)) {
+    const sample =
+      typeof item === "string" && item.length > 2000
+        ? `${item.slice(0, 2000)}…`
+        : Array.isArray(item)
+          ? firstItems(item, budget - JSON.stringify(key).length - 4)
+          : item;
+    const cost = JSON.stringify({ [key]: sample }).length - 1;
+    if (cost > budget) continue;
+    preview[key] = sample;
+    budget -= cost;
+  }
+  return JSON.stringify({ ...summary, keys, preview });
 }
 
 const tagPattern =
@@ -329,19 +390,50 @@ function finalText(message: Message | undefined) {
     .trim();
 }
 
+// jsonb reorders object keys on reload. Send the same bytes for new and
+// reloaded blocks, including nested tool inputs, without reordering arrays.
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, ordered((value as Record<string, unknown>)[key])]),
+  );
+}
+
 function windowed(session: Session) {
   const messages = session.messages as Message[];
   const starts = Object.values(session.journal.turns)
     .map((turn) => turn.start)
     .sort((a, b) => a - b);
-  // Keep the last six turns; every turn starts with a plain user message.
-  const from = starts.length > 6 ? starts[starts.length - 6] : 0;
-  if (!from) return messages;
-  // Dropping turns changes the prefix the kept thinking blocks were produced
-  // under, so they would no longer be valid: send the window without them.
-  return messages.slice(from).map((message) => {
-    if (message.role !== "assistant" || !Array.isArray(message.content))
+  // Turns 1–9 append. At turn 10 keep six, then grow to nine again.
+  if (starts.length <= 9) return messages;
+  const dropped = 4 * Math.floor((starts.length - 6) / 4);
+  const from = starts[dropped];
+  // Compact only at a block boundary. Keep recent tool results and every
+  // tool id, and omit thinking produced under the previous prefix.
+  const recent = starts[dropped + 4];
+  const boundary = starts[dropped + 5];
+  return messages.slice(from).map((message, index) => {
+    if (from + index >= boundary || !Array.isArray(message.content))
       return message;
+    if (message.role === "user") {
+      if (from + index >= recent) return message;
+      return {
+        ...message,
+        content: message.content.map((block) =>
+          block.type === "tool_result" &&
+          typeof block.content === "string" &&
+          block.content.length > 1_000
+            ? {
+                ...block,
+                content: "Earlier result omitted. Read again if needed.",
+              }
+            : block,
+        ),
+      };
+    }
     const content = message.content.filter(
       (block) =>
         block.type !== "thinking" && block.type !== "redacted_thinking",
@@ -571,7 +663,6 @@ export async function runAgentTurn(options: {
       verifyEntry(entry, {
         request: options.request,
         requester: facts.requester,
-        today,
         refs,
         appUrl: options.appUrl,
       }),
@@ -611,6 +702,21 @@ export async function runAgentTurn(options: {
   };
 
   if (overtaken) return finish(t(language, "slackThread.movedOn"), false);
+
+  // Snapshot before the first model call, including across retries and workers.
+  const journal = session.journal as Session["journal"] & {
+    toolAreas?: AreaState;
+  };
+  if (!journal.toolAreas) {
+    journal.toolAreas = await readAreas(db);
+    await save();
+  }
+  const tools = groupedTools(
+    visibleManifest(manifest, journal.toolAreas),
+    agentMayUse,
+  );
+  const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
+  const catalog = toolSpecs(tools);
 
   const addCards = (more: AgentCard[]) => {
     for (const card of more)
@@ -920,6 +1026,11 @@ export async function runAgentTurn(options: {
     // The final decision is taken inside the write transaction, on facts read
     // there: nothing that changed during the awaits above slips through.
     const text = await commit(use.id, async (tx, deferred) => {
+      // Reads check live areas in invokeOp. A proposal only invokes the
+      // operation on click, so check before creating its card too.
+      const area = namespaceArea(op.name);
+      if (area && area !== "core" && !(await isAreaOn(tx, area)))
+        throw areaDisabled(area);
       const task = needsTaskFacts(op.name)
         ? await taskFacts(tx, input.id)
         : undefined;
@@ -1048,7 +1159,7 @@ export async function runAgentTurn(options: {
       throw areaDisabled("slack");
     const steps = state.steps ?? 0;
     const finalStep = steps >= maxSteps - 1;
-    const modelMessages = [...windowed({ ...session, messages })];
+    const modelMessages = ordered(windowed(session)) as Message[];
     if (finalStep)
       modelMessages.push({
         role: "system",
@@ -1060,7 +1171,7 @@ export async function runAgentTurn(options: {
       reply = await model.respond(
         {
           system: agentSystemPrompt,
-          tools: availableAgentTools(await readAreas(runtime.db)),
+          tools: catalog,
           messages: modelMessages,
           toolChoice: finalStep ? "none" : "auto",
           maxTokens: 8_000,
