@@ -244,7 +244,7 @@ const Row = memo(function Row({
             className={cx(
               "absolute inset-0 rounded-full border transition-colors duration-150",
               level === 1
-                ? "border-strom/70 bg-[rgb(111_157_255/0.2)] shadow-[0_0_14px_rgb(111_157_255/0.4)]"
+                ? "border-strom/70 bg-strom/20"
                 : "border-line-strong bg-fill-1",
               "group-hover:border-contrast/40",
             )}
@@ -345,7 +345,7 @@ function GapMark({ gap, onZoomIn }: { gap: Gap; onZoomIn: () => void }) {
           <button
             type="button"
             onClick={onZoomIn}
-            className="press rounded-full bg-fill-2 px-3 py-1 font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
+            className="press touch-hit rounded-full bg-fill-2 px-3 py-1 font-medium text-text-2 shadow-[inset_0_0_0_1px_var(--color-line)] outline-none transition-colors duration-150 hover-fine:bg-fill-3 hover-fine:text-text focus-visible:outline-solid"
           >
             {t("webTimeline.hiddenEntries", { count: gap.hidden })}
           </button>
@@ -619,14 +619,15 @@ export function Timeline({
 
   return (
     <div ref={root} className="max-w-[760px]">
-      <div className="mb-5 flex flex-wrap items-center gap-3">
+      <div className="mb-5 flex items-center gap-2">
         {!adding && (
           <Button
             ref={addButton}
             icon={<IconPlus size={14} />}
             onClick={() => setAdding(true)}
+            className="h-bar max-sm:w-bar max-sm:px-0"
           >
-            {t("webTimeline.eintrag")}
+            <span className="max-sm:sr-only">{t("webTimeline.eintrag")}</span>
           </Button>
         )}
         {entries.length > 0 && (
@@ -658,7 +659,7 @@ export function Timeline({
         >
           <span
             aria-hidden="true"
-            className="absolute top-3 bottom-0 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,rgb(111_157_255/0.7),var(--color-line-strong)_22%,var(--color-line-strong)_85%,transparent)]"
+            className="absolute top-3 bottom-0 w-px -translate-x-1/2 bg-line-strong"
             style={{ left: SPINE_X }}
           />
           <div
@@ -673,7 +674,7 @@ export function Timeline({
             </span>
             <span
               aria-hidden="true"
-              className="absolute size-2.5 -translate-x-1/2 rounded-full bg-strom shadow-[0_0_12px_var(--color-strom)]"
+              className="absolute size-2.5 -translate-x-1/2 rounded-full bg-strom"
               style={{ left: SPINE_X }}
             />
           </div>

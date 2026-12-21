@@ -43,8 +43,8 @@ export function ProjectTimeDialog({
 }
 
 /**
- * Time and budget of a project in one quiet line under the status, with a
- * thin bar when a budget is set. Nothing is shown for a project without
+ * Time and budget of a project in the quiet line under the status, with a
+ * short bar when a budget is set. Nothing is shown for a project without
  * tracked time and without a budget, and money only for projects that are
  * billed (an internal product has no price to show). A click opens the
  * project's time settings.
@@ -75,63 +75,42 @@ export function ProjectBudget({ project }: { project: Project }) {
         data-own-enter
         onClick={() => setOpen(true)}
         title={t("webProjects.timeSettingsHint")}
-        className="press group relative mt-2 block w-full rounded-[12px] px-1 py-1.5 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-11"
+        className="press tabular flex min-h-9 flex-wrap items-center gap-x-3 rounded-lg text-left text-meta text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-10"
       >
-        <span className="tabular flex flex-wrap items-baseline gap-x-3 text-meta text-text-2 group-hover-fine:text-text">
-          <span className="flex items-baseline gap-1.5">
-            <span className="text-text-3">{t("nav.time")}</span>
-            <span className="font-mono text-text">{duration(seconds)}</span>
-            {budget != null && (
-              <span className="font-mono">
-                {t("webProjects.ofBudgetHours", {
-                  duration: duration(budget * 60),
-                })}
-              </span>
-            )}
-          </span>
-          {showMoney && (
-            <span className="font-mono">
-              {format.money(cents, time?.totals.currency)}
-            </span>
-          )}
+        <span>
+          {t("nav.time")}{" "}
+          <span className="font-medium text-text">{duration(seconds)}</span>
+          {budget != null &&
+            ` ${t("webProjects.ofBudgetHours", { duration: duration(budget * 60) })}`}
         </span>
         {budget != null && (
-          <span className="mt-1.5 block max-w-sm">
+          <span className="w-16 max-sm:hidden">
             <CapacityBar seconds={seconds} capacity={budget * 60} />
           </span>
         )}
+        {showMoney && <span>{format.money(cents, time?.totals.currency)}</span>}
       </button>
       <ProjectTimeDialog project={project} open={open} onOpenChange={setOpen} />
     </>
   );
 }
 
-/** Where the project came from, if it began as an idea: one line each. */
+/** Where the project came from, if it began as an idea. */
 export function ProjectOrigin({ slug }: { slug: string }) {
   const t = useT();
   const { data: ideas = [] } = useIdeas({ project: slug });
   if (!ideas.length) return null;
-  return (
-    <p
+  return ideas.map((idea) => (
+    <Link
+      key={idea.id}
+      to="/ideen/$ref"
+      params={{ ref: ideaId(idea.num) }}
       data-own-enter
-      className="mt-1 flex min-w-0 flex-col gap-x-3 px-1 text-meta text-text-3"
+      title={idea.title}
+      className="press flex min-h-9 items-center gap-1 rounded-lg text-meta text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-10"
     >
-      {ideas.map((idea) => (
-        <Link
-          key={idea.id}
-          to="/ideen/$ref"
-          params={{ ref: ideaId(idea.num) }}
-          className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[6px] outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
-        >
-          <span className="shrink-0 whitespace-nowrap">
-            {t("webProjects.fromIdea")}
-          </span>
-          <span className="shrink-0 font-mono">{ideaId(idea.num)}</span>
-          <span className="min-w-0 max-w-[40ch] truncate text-text-2">
-            {idea.title}
-          </span>
-        </Link>
-      ))}
-    </p>
-  );
+      {t("webProjects.fromIdea")} {ideaId(idea.num)}
+      <span className="sr-only">{idea.title}</span>
+    </Link>
+  ));
 }

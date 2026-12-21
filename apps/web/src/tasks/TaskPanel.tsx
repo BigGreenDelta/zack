@@ -957,7 +957,6 @@ function PanelContent({ task }: { task: TaskDetail }) {
                     })
                   : null,
                 <IconToday size={14} />,
-                "bg-strom/14 text-text shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_35%,transparent)]",
               )}
             {showDue &&
               chip(
@@ -975,7 +974,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                 t(priorityKey[task.priority]),
                 <IconFlag size={14} />,
                 task.priority === "high"
-                  ? "bg-glut/15 text-glut-ink-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-glut)_45%,transparent)] [&>span:first-child]:text-glut"
+                  ? "[&>span:first-child]:text-glut"
                   : undefined,
               )}
             {showWeight && chip("weight", t(weightKey[task.weight]), null)}

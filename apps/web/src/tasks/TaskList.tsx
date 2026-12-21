@@ -430,7 +430,7 @@ export function TaskList({
 
   const render = (item: Item) =>
     item.type === "header" ? (
-      <h2 className="flex items-center gap-2 px-4 pt-5 pb-1.5 text-meta font-medium text-text-2 max-sm:px-3.5">
+      <h2 className="flex items-center gap-2 px-4 pt-5 pb-1.5 [div:first-child>&]:pt-2 text-meta font-medium text-text-2 max-sm:px-3.5">
         {item.label}
         <span className="tabular font-normal text-text-3">{item.count}</span>
       </h2>

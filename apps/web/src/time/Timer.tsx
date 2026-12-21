@@ -22,9 +22,11 @@ import { useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
 import type { TaskCard } from "../tasks/model";
 import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconClock, IconPause } from "../ui/icons";
+import { metaLink } from "../ui/MetaLine";
 import { toast } from "../ui/Toast";
 import { timerKey, useTimeSettings, useTimeWrite } from "./actions";
 import { TimeLine } from "./Line";
@@ -680,14 +682,16 @@ export function TodayTime() {
   const seconds = data.dayTotals[i] ?? 0;
   // A target shows only for people who set one.
   const capacity = data.target?.[i] ?? 0;
+  // Nothing tracked and nothing planned is not news.
+  if (!seconds && !capacity) return null;
   return (
     <Link
       to="/zeit"
-      className="flex items-center justify-end gap-2 text-meta text-text-2"
+      className={cx(metaLink, "flex items-center gap-1.5")}
       aria-label={t("webTime.arbeitszeitHeute")}
     >
       <IconClock size={14} />
-      <span className="font-mono tabular-nums">
+      <span className="tabular-nums">
         {duration(seconds)}
         {capacity > 0 && ` / ${duration(capacity)}`}
       </span>

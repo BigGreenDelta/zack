@@ -419,7 +419,7 @@ export function TimeLine({
           role="toolbar"
           aria-label={t("webTime.schnellStarten")}
           onKeyDown={chipKeys}
-          className="mt-1 space-y-1.5"
+          className="mt-3 space-y-1.5"
         >
           {starts.capsules.length > 0 && (
             <CapsuleRow label={t("webTime.zuletzt")}>

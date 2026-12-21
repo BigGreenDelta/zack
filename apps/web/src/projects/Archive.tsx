@@ -27,7 +27,7 @@ function ArchivedRow({
   const actions = useProjectActions();
   const { hue } = useProjects();
   return (
-    <li className="flex min-h-12 items-center gap-3.5 rounded-[14px] py-1.5 pr-1.5 pl-4">
+    <li className="flex min-h-12 items-center gap-3.5 rounded-[14px] py-1.5 pr-4 pl-4">
       <Bead hue={hue(project.slug) ?? fallback} size={9} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-body font-medium text-text-2">
@@ -91,7 +91,7 @@ export function ProjectArchive({
           aria-expanded={open}
           aria-controls="archiv-list"
           onClick={() => onOpenChange(!open)}
-          className="press flex h-9 items-center gap-2 rounded-[10px] px-4 text-eyebrow font-semibold text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
+          className="press -ml-2 flex h-9 items-center gap-2 rounded-[10px] px-2 text-meta font-medium text-text-2 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:h-11"
         >
           <IconChevron
             size={12}
@@ -109,10 +109,10 @@ export function ProjectArchive({
       </h2>
       {open && (
         <>
-          <p className="px-4 pb-2 text-meta text-text-3">
+          <p className="pb-2 text-meta text-text-3">
             {t("webProjects.archiveHint")}
           </p>
-          <ul id="archiv-list" className="flex flex-col gap-0.5">
+          <ul id="archiv-list" className="-mx-4 flex flex-col gap-0.5">
             {archived.map((project) => (
               <ArchivedRow
                 key={project.id}

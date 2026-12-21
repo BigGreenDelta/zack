@@ -59,12 +59,11 @@ const TaskNodeView = memo(function TaskNodeView({
   return (
     <div
       className={cx(
-        "group relative rounded-[14px] bg-[linear-gradient(180deg,#1c2242,#12162c)] px-3 py-2.5 transition-[box-shadow,filter] duration-150 hover-fine:brightness-110",
+        "group relative rounded-[14px] bg-raised px-3 py-2.5 transition-[box-shadow,filter] duration-150 hover-fine:brightness-110",
         draft
           ? "border border-dashed border-contrast/35"
-          : "shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.07),0_12px_26px_-14px_rgb(0_0_10/0.9)]",
-        selected &&
-          "shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_0_0_1.5px_var(--color-strom),0_0_24px_rgb(111_157_255/0.35)]",
+          : "shadow-[inset_0_0_0_1px_var(--color-line-strong)]",
+        selected && "shadow-[inset_0_0_0_1.5px_var(--color-strom)]",
       )}
       style={{ width: NODE_W }}
     >

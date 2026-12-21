@@ -1,23 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type CSSProperties, useRef, useState } from "react";
-import { useLanguage, useT } from "../i18n";
-import { errorText } from "../lib/api";
-import { useFocusBack, useInlineDraft } from "../lib/draft";
+import { useRef, useState } from "react";
+import { useT } from "../i18n";
+import { useFocusBack } from "../lib/draft";
 import { inputLimit } from "../lib/limits";
 import { useAreaOn } from "../shell/areas";
-import { useActors, useMe } from "../shell/data";
+import { useMe } from "../shell/data";
 import { PageHeader } from "../shell/PageHeader";
 import { tierHintKey } from "../shell/terms";
 import { areaViews, type ProjectView } from "../shell/views";
 import { sideKey, tierKey } from "../tasks/labels";
 import type { Project } from "../tasks/model";
-import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
-import { IconCheck, IconChevron, IconClock, IconPencil } from "../ui/icons";
+import {
+  IconCheck,
+  IconChevron,
+  IconClock,
+  IconPencil,
+  IconWiki,
+} from "../ui/icons";
 import { Menu, type MenuEntry } from "../ui/Menu";
+import { MetaLine, metaLink } from "../ui/MetaLine";
 import type { PageTab } from "../ui/PageTabs";
 import { Tooltip } from "../ui/Tooltip";
 import { ViewSwitcher } from "../ui/ViewSwitcher";
@@ -26,8 +31,7 @@ import { useProjectActions } from "./data";
 import { ProjectTimeDialog } from "./ProjectGlance";
 import { ProjectHealthPicker } from "./ProjectHealth";
 import { ProjectSettings } from "./ProjectSettings";
-import { fade } from "./Stand";
-import { ago, freshness } from "./time";
+import { StandText, useStandDraft } from "./Stand";
 
 /**
  * "Stand": the short, current state every agent reads before working, as one
@@ -35,27 +39,10 @@ import { ago, freshness } from "./time";
  * it and how old it is. Click it to write; Enter saves, Shift+Enter starts a
  * new line, Esc leaves it as it was. Old text fades and says how old it is.
  */
-export function StandCard({
-  project,
-  hue,
-}: {
-  project: Project;
-  hue?: string;
-}) {
+export function StandCard({ project }: { project: Project }) {
   const t = useT();
-  const language = useLanguage();
-  const actions = useProjectActions();
-  const actors = useActors();
   const me = useMe();
-  const stand = useInlineDraft({
-    save: (text) => actions.setStatus(project, text, me.id),
-    describe: (failure) =>
-      t("webProjects.retryError", { error: errorText(failure, language) }),
-  });
-  const author = project.statusBy
-    ? actors.byId.get(project.statusBy)
-    : undefined;
-  const state = project.statusAt ? freshness(project.statusAt) : null;
+  const stand = useStandDraft(project);
   const editing = stand.draft !== null;
   const trigger = useRef<HTMLButtonElement>(null);
   useFocusBack(editing, trigger);
@@ -63,15 +50,10 @@ export function StandCard({
   return (
     <section
       aria-label={t("webProjects.statusLabel")}
-      style={{ "--h": hue } as CSSProperties}
-      className="glass-tile relative overflow-hidden rounded-[16px]"
+      className="glass-tile rounded-card"
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_160%_at_0%_0%,color-mix(in_oklab,var(--h)_20%,transparent),transparent_70%)]"
-      />
       {editing ? (
-        <div className="relative p-2.5">
+        <div className="p-2">
           <Textarea
             autoFocus
             value={stand.draft ?? ""}
@@ -110,28 +92,10 @@ export function StandCard({
           onClick={() => stand.open(project.statusText ?? "")}
           data-own-enter
           title={t("webProjects.writeStatus")}
-          className="press relative flex min-h-12 w-full items-start gap-3 rounded-[16px] px-4 py-3 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-14"
+          className="press flex min-h-12 w-full items-start rounded-card px-4 py-3 text-left outline-none focus-visible:outline-solid pointer-coarse:min-h-14"
         >
-          {project.statusText && project.statusAt && state ? (
-            <>
-              <span
-                className={cx(
-                  "line-clamp-2 min-w-0 flex-1 text-body whitespace-pre-line",
-                  state === "fresh" ? "text-text" : fade[state],
-                )}
-              >
-                {project.statusText}
-              </span>
-              <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-meta text-text-3">
-                {author && (
-                  <Avatar actor={author} size="xs" me={author.id === me.id} />
-                )}
-                <time dateTime={project.statusAt} suppressHydrationWarning>
-                  {ago(project.statusAt, undefined, language)}
-                  {state === "stale" && t("webProjects.staleSuffix")}
-                </time>
-              </span>
-            </>
+          {project.statusText && project.statusAt ? (
+            <StandText project={project} age="beside" />
           ) : (
             <span className="text-body text-text-3">
               {t("webProjects.writeStatusEllipsis")}
@@ -202,41 +166,36 @@ export function ProjectHeader({
       <PageHeader
         title={project.name}
         meta={
-          <span
-            data-own-enter
-            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
-          >
-            <Bead hue={hue} size={10} className="mr-1" />
-            <Tooltip content={t(tierHintKey[project.tier])}>
-              <Link
-                to="/projekte"
-                className="rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
-              >
-                {t(tierKey[project.tier])}
-              </Link>
-            </Tooltip>
-            {parent && (
-              <>
-                <IconChevron size={12} className="text-text-3" />
-                <Link
-                  to="/projekte/$slug"
-                  params={{ slug: parent.slug }}
-                  className="truncate rounded-[4px] outline-none hover-fine:text-text focus-visible:outline-solid"
-                >
-                  {parent.name}
+          <MetaLine>
+            <>
+              <Bead hue={hue} size={10} className="mr-0.5" />
+              <Tooltip content={t(tierHintKey[project.tier])}>
+                <Link to="/projekte" data-own-enter className={metaLink}>
+                  {t(tierKey[project.tier])}
                 </Link>
-              </>
-            )}
-            <span className="px-1 text-text-3">·</span>
-            <span className="tabular">
+              </Tooltip>
+              {parent && (
+                <>
+                  <IconChevron size={12} className="shrink-0 text-text-3" />
+                  <Link
+                    to="/projekte/$slug"
+                    params={{ slug: parent.slug }}
+                    data-own-enter
+                    className={cx(metaLink, "truncate")}
+                  >
+                    {parent.name}
+                  </Link>
+                </>
+              )}
+            </>
+            <span className="tabular whitespace-nowrap">
               {open === 0
                 ? t("webProjects.noneOpen")
                 : t("webProjects.openCount", { count: open })}
             </span>
-            <span className="px-1 text-text-3">·</span>
             <ProjectHealthPicker project={project} />
             <ProjectDocs project={project} />
-          </span>
+          </MetaLine>
         }
         tabs={
           <ViewSwitcher
@@ -273,41 +232,37 @@ function ProjectDocs({ project }: { project: Project }) {
     (doc) => doc.project === project.slug && !doc.archivedAt,
   );
   if (!wiki || docs.length === 0) return null;
-  const link =
-    "rounded-[4px] outline-none hover-fine:text-text hover-fine:underline underline-offset-4 focus-visible:outline-solid";
   const [first] = docs;
-  // A phone puts the document on its own line, so no middot dangles at the
-  // end of the line above it.
-  return (
-    <>
-      <span aria-hidden="true" className="px-1 text-text-3 max-sm:hidden">
-        ·
-      </span>
-      <span className="min-w-0 max-sm:basis-full">
-        {docs.length === 1 && first ? (
-          <Link to="/wiki/$slug" params={{ slug: first.slug }} className={link}>
-            {t("webProjects.documentPrefix")} {first.title}
-          </Link>
-        ) : (
-          <Menu
-            align="start"
-            label={t("webProjects.documentsFor", { name: project.name })}
-            trigger={
-              <button type="button" className={cx("tabular", link)}>
-                {t("webProjects.documentsCount", { count: docs.length })}
-              </button>
-            }
-            items={docs.map((doc) => ({
-              label: doc.title,
-              onSelect: () =>
-                void navigate({
-                  to: "/wiki/$slug",
-                  params: { slug: doc.slug },
-                }),
-            }))}
-          />
-        )}
-      </span>
-    </>
+  return docs.length === 1 && first ? (
+    <Link
+      to="/wiki/$slug"
+      params={{ slug: first.slug }}
+      data-own-enter
+      className={cx(metaLink, "flex items-center gap-1.5")}
+    >
+      <IconWiki size={14} className="shrink-0" />
+      <span className="sr-only">{t("webProjects.documentPrefix")}</span>
+      <span className="max-w-[36ch] truncate">{first.title}</span>
+    </Link>
+  ) : (
+    <Menu
+      align="start"
+      label={t("webProjects.documentsFor", { name: project.name })}
+      trigger={
+        <button
+          type="button"
+          data-own-enter
+          className={cx(metaLink, "tabular flex items-center gap-1.5")}
+        >
+          <IconWiki size={14} className="shrink-0" />
+          {t("webProjects.documentsCount", { count: docs.length })}
+        </button>
+      }
+      items={docs.map((doc) => ({
+        label: doc.title,
+        onSelect: () =>
+          void navigate({ to: "/wiki/$slug", params: { slug: doc.slug } }),
+      }))}
+    />
   );
 }

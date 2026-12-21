@@ -16,8 +16,10 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
-import { IconPlus, IconSearch } from "../ui/icons";
+import { IconCheck, IconChevron, IconPlus, IconSearch } from "../ui/icons";
+import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
+import { barChip, barChipIdle, barChipOn } from "../ui/Toolbar";
 import {
   type CrmContact,
   type CrmStage,
@@ -33,6 +35,7 @@ import {
   dayText,
   money,
   parseDay,
+  relative,
   StageDot,
   StageSelect,
   today,
@@ -42,8 +45,8 @@ import {
 
 /**
  * A project's people and companies: where each one stands, what comes next
- * and what happened last. One calm strip of stages on top, one row per
- * contact below; a row opens the contact's dossier at the right edge.
+ * and what happened last. One toolbar row, one row per contact below, on the
+ * page column's own edges; a row opens the contact's dossier.
  */
 export function ProjectCrm({ project }: { project: Project }) {
   const copy = useCrmCopy();
@@ -79,9 +82,11 @@ export function ProjectCrm({ project }: { project: Project }) {
       </div>
     );
 
+  const filtered = stage !== "all" || search !== "";
+  const searching = contacts.length > SEARCH_FROM || search !== "";
   const empty = query.data && contacts.length === 0 && !archived;
   return (
-    <section aria-label="CRM" className="min-w-0 max-w-full pb-28">
+    <section aria-label="CRM" className="max-w-[760px] min-w-0">
       {empty ? (
         <EmptyCrm
           project={project}
@@ -90,7 +95,7 @@ export function ProjectCrm({ project }: { project: Project }) {
         />
       ) : (
         <>
-          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="mb-4 flex items-center gap-2">
             <StageFilter
               value={stage}
               onChange={setStage}
@@ -98,29 +103,20 @@ export function ProjectCrm({ project }: { project: Project }) {
               total={contacts.length}
               copy={copy}
             />
-            <div className="ml-auto flex min-w-0 items-center gap-2 max-sm:w-full max-sm:flex-wrap">
-              {pipeline && pipeline.totalValueCents > 0 && (
-                <p
-                  className="mr-1 flex shrink-0 items-baseline gap-1.5 text-meta whitespace-nowrap text-text-2 max-sm:order-last max-sm:mr-0 max-sm:ml-auto"
-                  title={copy.open(pipeline.openCount)}
-                >
-                  {copy.pipeline}
-                  <span className="font-medium text-text tabular-nums">
-                    {money(language, pipeline.totalValueCents)}
-                  </span>
-                </p>
-              )}
+            {searching && (
               <SearchField value={search} onChange={setSearch} copy={copy} />
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<IconPlus />}
-                onClick={() => setCreating(true)}
-                className="h-9 pointer-coarse:h-10"
-              >
+            )}
+            <Button
+              variant="primary"
+              icon={<IconPlus />}
+              onClick={() => setCreating(true)}
+              aria-label={copy.newTitle}
+              className={cx("ml-auto h-bar", searching && "max-sm:px-3.5")}
+            >
+              <span className={cx(searching && "max-sm:hidden")}>
                 {copy.add}
-              </Button>
-            </div>
+              </span>
+            </Button>
           </div>
           <ContactTable
             rows={rows}
@@ -129,7 +125,7 @@ export function ProjectCrm({ project }: { project: Project }) {
             language={language}
             onOpen={setSelected}
             onClear={
-              stage !== "all" || search
+              filtered
                 ? () => {
                     setStage("all");
                     setSearch("");
@@ -138,16 +134,28 @@ export function ProjectCrm({ project }: { project: Project }) {
             }
           />
           {query.data && (
-            <div className="mt-4 flex justify-start">
+            <div className="flex items-center justify-between gap-4 border-t border-line pt-1.5">
               <Button
                 variant="ghost"
                 size="sm"
                 aria-pressed={archived}
                 onClick={() => setArchived((v) => !v)}
-                className="text-text-2"
+                className="-ml-3 text-text-2"
               >
                 {archived ? copy.hideArchived : copy.showArchived}
               </Button>
+              {/* The total of all contacts; under a filtered list it would read as theirs. */}
+              {pipeline && pipeline.totalValueCents > 0 && !filtered && (
+                <p
+                  className="flex items-baseline gap-2 text-meta whitespace-nowrap text-text-3"
+                  title={copy.open(pipeline.openCount)}
+                >
+                  {copy.pipeline}
+                  <span className="font-semibold text-text tabular-nums">
+                    {money(language, pipeline.totalValueCents)}
+                  </span>
+                </p>
+              )}
             </div>
           )}
         </>
@@ -183,8 +191,12 @@ export function sortContacts(contacts: CrmContact[]) {
   );
 }
 
-/* --------------------------------------------------------------- strip -- */
+/* ------------------------------------------------------------- toolbar -- */
 
+/** Fewer contacts than this are read faster than searched. */
+const SEARCH_FROM = 7;
+
+/** The stage to look at: one menu that lists only stages someone is in. */
 function StageFilter({
   value,
   onChange,
@@ -198,43 +210,47 @@ function StageFilter({
   total: number;
   copy: CrmCopy;
 }) {
-  const pill = (id: CrmStage | "all", text: string, count: number) => (
-    <button
-      key={id}
-      type="button"
-      aria-pressed={value === id}
-      onClick={() => onChange(value === id && id !== "all" ? "all" : id)}
-      className={cx(
-        "press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta outline-none transition-[background-color,color,box-shadow] duration-150 ease-out focus-visible:outline-solid pointer-coarse:h-10",
-        value === id
-          ? "bg-fill-3 font-medium text-text shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
-          : "text-text-2 hover-fine:bg-fill-1 hover-fine:text-text",
-      )}
-    >
-      {id !== "all" && <StageDot stage={id} />}
-      {text}
-      <span
-        className={cx(
-          "tabular-nums",
-          count === 0 ? "text-text-2" : "text-text-3",
-        )}
-      >
-        {count}
-      </span>
-    </button>
+  const shown = crmStages.filter(
+    (stage) => stage === value || (counts?.[stage] ?? 0) > 0,
   );
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a row of toggle buttons, not a form.
-    <div
-      role="group"
-      aria-label={copy.filter}
-      className="-mx-1 flex min-w-0 items-center gap-0.5 px-1 max-sm:w-full max-sm:flex-wrap max-sm:gap-y-1 sm:overflow-x-auto sm:no-scrollbar"
-    >
-      {pill("all", copy.all, total)}
-      {crmStages.map((stage) =>
-        pill(stage, copy.stages[stage], counts?.[stage] ?? 0),
-      )}
-    </div>
+    <Menu
+      align="start"
+      label={copy.filter}
+      trigger={
+        <button
+          type="button"
+          className={cx(
+            barChip,
+            value === "all" ? barChipIdle : barChipOn,
+            "pr-3",
+          )}
+        >
+          {value !== "all" && <StageDot stage={value} />}
+          {value === "all" ? copy.all : copy.stages[value]}
+          <IconChevron size={12} className="shrink-0 rotate-90 opacity-60" />
+        </button>
+      }
+      items={[
+        {
+          label: copy.all,
+          icon: value === "all" ? <IconCheck size={14} /> : undefined,
+          count: total,
+          onSelect: () => onChange("all"),
+        },
+        ...shown.map((stage) => ({
+          label: copy.stages[stage],
+          icon:
+            value === stage ? (
+              <IconCheck size={14} />
+            ) : (
+              <StageDot stage={stage} />
+            ),
+          count: counts?.[stage] ?? 0,
+          onSelect: () => onChange(stage),
+        })),
+      ]}
+    />
   );
 }
 
@@ -248,7 +264,7 @@ function SearchField({
   copy: CrmCopy;
 }) {
   return (
-    <div className="relative min-w-0 flex-1 sm:w-48 sm:flex-none">
+    <div className="relative min-w-0 flex-1 sm:max-w-60">
       <span
         aria-hidden="true"
         className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-text-3"
@@ -267,7 +283,7 @@ function SearchField({
             onChange("");
           }
         }}
-        className="h-9 rounded-full pl-9 text-meta pointer-coarse:h-10 max-sm:text-[16px]"
+        className="h-bar rounded-full pl-9 text-meta max-sm:text-[16px]"
       />
     </div>
   );
@@ -275,8 +291,12 @@ function SearchField({
 
 /* --------------------------------------------------------------- table -- */
 
+/**
+ * Five columns inside the 760 px page column. A phone stacks the same cells:
+ * contact and value, the next step, then stage and last activity.
+ */
 const columns =
-  "md:grid md:grid-cols-[minmax(0,1.3fr)_7.75rem_minmax(0,1.7fr)_5.5rem_1.5rem] md:items-center md:gap-x-3";
+  "grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_6.25rem_minmax(0,1.1fr)_6.25rem_4.5rem]";
 
 function ContactTable({
   rows,
@@ -294,27 +314,28 @@ function ContactTable({
   onClear?: () => void;
 }) {
   const { byHandle } = useActors();
+  const me = useMe();
   const update = useUpdateContact();
   const due = today();
   return (
-    <div className="w-full min-w-0 max-w-full overflow-x-clip">
+    <div className="min-w-0">
       <div
         aria-hidden="true"
         className={cx(
           columns,
-          "hidden border-b border-line px-3 pb-2 text-[12.5px] font-medium text-text-3",
+          "border-b border-line pb-2 text-eyebrow font-medium text-text-3 max-md:hidden",
         )}
       >
         <span>{copy.person}</span>
         <span>{copy.stage}</span>
         <span>{copy.next}</span>
-        <span className="justify-self-end text-right">{copy.value}</span>
-        <span />
+        <span>{copy.last}</span>
+        <span className="text-right">{copy.value}</span>
       </div>
       {loading ? (
         <ul aria-busy="true" className="divide-y divide-line">
           {[0, 1, 2].map((key) => (
-            <li key={key} className="flex h-[60px] items-center gap-3 px-3">
+            <li key={key} className="flex h-[60px] items-center gap-3">
               <span className="h-3 w-40 animate-pulse rounded-full bg-fill-2 motion-reduce:animate-none" />
               <span className="h-3 w-20 animate-pulse rounded-full bg-fill-1 motion-reduce:animate-none" />
             </li>
@@ -330,7 +351,7 @@ function ContactTable({
           )}
         </div>
       ) : (
-        <ul className="divide-y divide-line">
+        <ul>
           {rows.map((contact) => {
             const owner = contact.owner?.handle
               ? (byHandle.get(contact.owner.handle) ?? {
@@ -339,9 +360,7 @@ function ContactTable({
                   kind: "human" as const,
                 })
               : undefined;
-            const subtitle = [contact.company, contact.role]
-              .filter(Boolean)
-              .join(" · ");
+            const hasNext = !!(contact.nextStep || contact.nextStepOn);
             const overdue =
               contact.nextStepOn !== null &&
               contact.nextStepOn < due &&
@@ -352,75 +371,97 @@ function ContactTable({
                 key={contact.id}
                 className={cx(
                   columns,
-                  "group relative flex flex-col gap-1.5 px-3 py-3 transition-colors duration-150 ease-out hover-fine:bg-fill-1 md:py-2.5",
+                  "group relative -mx-3 items-start gap-y-1.5 rounded-control px-3 py-3 text-meta transition-colors duration-150 hover-fine:bg-fill-1",
+                  "before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-line first:before:hidden",
                   contact.archivedAt && "opacity-60",
                 )}
               >
-                <div className="flex min-w-0 items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpen(contact.id)}
-                      className="block max-w-full truncate text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-[12px] after:content-[''] focus-visible:after:shadow-[inset_0_0_0_1.5px_var(--color-strom)]"
+                <div className="min-w-0 max-md:col-span-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpen(contact.id)}
+                    className="block max-w-full truncate text-left text-body font-medium text-text outline-none after:absolute after:inset-0 after:rounded-control focus-visible:after:outline-2 focus-visible:after:outline-strom"
+                  >
+                    {contact.name}
+                  </button>
+                  {(contact.company || contact.role) && (
+                    <p
+                      className="truncate text-text-2"
+                      title={[contact.company, contact.role]
+                        .filter(Boolean)
+                        .join(" · ")}
                     >
-                      {contact.name}
-                    </button>
-                    {subtitle && (
-                      <p className="truncate text-meta text-text-2">
-                        {subtitle}
-                      </p>
-                    )}
-                  </div>
-                  {contact.valueCents !== null && (
-                    <span className="shrink-0 text-meta text-text tabular-nums md:hidden">
-                      {money(language, contact.valueCents)}
-                    </span>
+                      {contact.company || contact.role}
+                      {contact.company && contact.role && (
+                        <span className="md:hidden"> · {contact.role}</span>
+                      )}
+                    </p>
                   )}
                 </div>
-                <div className="relative z-[1] w-fit max-w-full md:w-full">
-                  <StageSelect
-                    label={`${copy.stage}: ${contact.name}`}
-                    value={contact.stage}
-                    onChange={(next) =>
-                      update.mutate({
-                        id: contact.id,
-                        patch: { stage: next },
-                      })
-                    }
-                    className="w-full"
-                  />
+                <StageSelect
+                  plain
+                  label={`${copy.stage}: ${contact.name}`}
+                  value={contact.stage}
+                  onChange={(next) =>
+                    update.mutate({ id: contact.id, patch: { stage: next } })
+                  }
+                  className="z-[1] -my-[3px] -ml-2.5 max-md:order-4 max-md:w-fit md:w-[8rem] max-md:my-0"
+                />
+                <div
+                  className={cx(
+                    "min-w-0 max-md:order-3 max-md:col-span-3",
+                    !hasNext && "max-md:hidden",
+                  )}
+                >
+                  {contact.nextStep && (
+                    <p
+                      className="line-clamp-2 leading-[22px] text-text [overflow-wrap:anywhere]"
+                      title={contact.nextStep}
+                    >
+                      {contact.nextStep}
+                    </p>
+                  )}
+                  {contact.nextStepOn && (
+                    <p
+                      className={cx(
+                        "tabular-nums",
+                        overdue ? "text-glut-ink" : "text-text-3",
+                      )}
+                    >
+                      {dayText(contact.nextStepOn, language)}
+                    </p>
+                  )}
+                  {!hasNext && <span className="text-text-3">–</span>}
                 </div>
-                <div className="min-w-0 text-meta">
-                  {contact.nextStep || contact.nextStepOn ? (
-                    <p className="flex min-w-0 flex-col gap-0.5">
-                      {contact.nextStep && (
-                        <span className="line-clamp-2 text-text">
-                          {contact.nextStep}
-                        </span>
-                      )}
-                      {contact.nextStepOn && (
-                        <span
-                          className={cx(
-                            "text-[12.5px] tabular-nums",
-                            overdue ? "text-glut-ink" : "text-text-3",
-                          )}
-                        >
-                          {dayText(contact.nextStepOn, language)}
-                        </span>
-                      )}
+                <div
+                  className="flex min-w-0 self-center max-md:order-5 max-md:col-span-2 max-md:items-center max-md:justify-end max-md:gap-1.5 md:flex-col md:self-start"
+                  title={contact.lastInteractionTitle ?? undefined}
+                >
+                  {contact.lastInteractionAt ? (
+                    <p className="truncate leading-[22px] text-text-2">
+                      {relative(contact.lastInteractionAt, language)}
                     </p>
                   ) : (
                     <span className="text-text-3 max-md:hidden">–</span>
                   )}
+                  {contact.meetingCount > 0 && (
+                    <p className="truncate text-text-3 tabular-nums max-md:order-first max-md:after:ml-1.5 max-md:after:content-['·']">
+                      {copy.meetings(contact.meetingCount)}
+                    </p>
+                  )}
                 </div>
-                <span className="justify-self-end text-right text-meta text-text tabular-nums max-md:hidden">
-                  {contact.valueCents !== null
-                    ? money(language, contact.valueCents)
-                    : ""}
-                </span>
-                <span className="flex justify-end max-md:hidden">
-                  {owner && <Avatar actor={owner} size="xs" />}
-                </span>
+                <div className="flex flex-col items-end gap-1 max-md:order-2">
+                  <span className="leading-[22px] whitespace-nowrap text-text tabular-nums">
+                    {contact.valueCents !== null &&
+                      money(language, contact.valueCents)}
+                  </span>
+                  {/* Your own contacts need no face beside them. */}
+                  {owner && owner.handle !== me.handle && (
+                    <span title={`${copy.owner}: ${owner.name}`}>
+                      <Avatar actor={owner} size="xs" />
+                    </span>
+                  )}
+                </div>
               </li>
             );
           })}

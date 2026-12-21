@@ -13,6 +13,7 @@ import { useTaskActions } from "../../tasks/actions";
 import type { TaskCard, TaskFilter } from "../../tasks/model";
 import { useTasks } from "../../tasks/queries";
 import { TaskList, type TaskSection } from "../../tasks/TaskList";
+import { MetaLine } from "../../ui/MetaLine";
 import { PageTabs } from "../../ui/PageTabs";
 import { TrashList, trashFilter } from "../../views/Trash";
 
@@ -127,21 +128,16 @@ function Backlog() {
               t("webRoutes.backlogTrashEmpty")
             )
           ) : shown.length > 0 ? (
-            <>
+            <MetaLine>
               <span className="tabular">
                 {t("webRoutes.taskCount", { count: shown.length })}
               </span>
               {expiringSoon > 0 && (
-                <>
-                  <span className="px-1.5 text-text-3">·</span>
-                  <span className="tabular text-danger">
-                    {t("webRoutes.backlogExpiringSoon", {
-                      count: expiringSoon,
-                    })}
-                  </span>
-                </>
+                <span className="tabular text-glut-ink">
+                  {t("webRoutes.backlogExpiringSoon", { count: expiringSoon })}
+                </span>
               )}
-            </>
+            </MetaLine>
           ) : tab === "meine" ? (
             t("webRoutes.backlogMineMeta")
           ) : (

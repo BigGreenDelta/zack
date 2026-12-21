@@ -178,7 +178,7 @@ export function MyTime({
       <HandIn today={today} week={week} show={(next, d) => go(d ?? next)} />
       <section aria-label={t("webTime.woche")} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="-ml-2 flex min-w-0 items-center gap-1">
             <Button
               size="sm"
               variant="ghost"
@@ -261,6 +261,7 @@ export function MyTime({
                   size="sm"
                   square
                   variant="ghost"
+                  className="-mr-2"
                   aria-label={t("webTime.mehrZurWoche")}
                   icon={<IconMore size={16} />}
                 />
@@ -389,10 +390,7 @@ function Now({
     <div className="space-y-3">
       <section
         aria-label={t("webTime.laufenderTimer")}
-        className={cx(
-          "glass-tile rounded-panel border border-line p-4 sm:p-5",
-          overdue && "edge-glut",
-        )}
+        className={cx("glass-tile rounded-panel p-4", overdue && "edge-glut")}
       >
         {overdue ? (
           <RunAway entry={entry} inline />
@@ -538,7 +536,7 @@ function Strip({
             <span
               className={cx(
                 "flex items-baseline justify-between gap-1 text-meta",
-                date === today ? "text-strom" : "text-text-2",
+                date === today ? "text-strom-ink" : "text-text-2",
               )}
             >
               <span className="font-semibold">
@@ -603,18 +601,18 @@ function HandIn({
   return (
     <section
       aria-label={t("webTime.wocheEinreichen")}
-      className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel border border-line px-4 py-3 sm:px-5"
+      className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-panel px-4 py-3"
     >
       <p className="min-w-0 text-body">
         <span className="font-semibold">{label}</span>
-        <span className="font-mono text-text-2 tabular-nums">
+        <span className="text-text-2 tabular-nums">
           {" "}
           {t("webTime.std5", { duration: duration(sheet.totalSeconds) })}
         </span>
         {empty.length > 0 && (
           <button
             type="button"
-            className="ml-2 text-meta text-text-3 underline-offset-2 hover-fine:underline"
+            className="touch-hit ml-2 text-meta text-text-3 underline-offset-2 hover-fine:underline"
             onClick={() => show(candidate, empty[0])}
           >
             {empty.length === 1
@@ -907,7 +905,7 @@ function DayList({
   let index = -1;
   return (
     <section aria-label={title} className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h2 className="text-title font-semibold">{title}</h2>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {entries.length > 1 && (

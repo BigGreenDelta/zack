@@ -9,6 +9,7 @@ import { useMe } from "../../shell/data";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { areaViews } from "../../shell/views";
 import { useTasks } from "../../tasks/queries";
+import { MetaLine, metaLink } from "../../ui/MetaLine";
 import { ViewSwitcher } from "../../ui/ViewSwitcher";
 import { FilterBar } from "../../views/FilterBar";
 import {
@@ -139,44 +140,39 @@ function Alle() {
       <PageHeader
         title={t("nav.tasks")}
         meta={
-          <>
+          <MetaLine>
             <span className="tabular">
               {t("webRoutes.taskCount", { count })}
               {view.id === "board" && t("webRoutes.allOpenSuffix")}
               {view.id === "graph" && t("webRoutes.allGraphSuffix")}
             </span>
-            <span className="px-1.5 text-text-3">·</span>
             {/* Recurring tasks live under Asse; the way there starts here. */}
-            <Link
-              to="/asse"
-              search={{ tab: "routinen" }}
-              className="rounded-[4px] underline-offset-4 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid pointer-coarse:py-3"
-            >
+            <Link to="/asse" search={{ tab: "routinen" }} className={metaLink}>
               {t("webRoutes.todayRoutines")}
             </Link>
-          </>
+          </MetaLine>
         }
         tabs={
-          <ViewSwitcher
-            views={areaViews.alle}
-            label={t("webUi.view")}
-            describe={(id) => {
-              const found = views.find((v) => v.id === id);
-              return { label: found ? t(found.label) : id };
-            }}
-            value={view.id as AlleView}
-            onChange={chooseView}
+          <FilterBar
+            search={search}
+            onChange={update}
+            showStatus={!view.ownsStatus}
+            showSort={view.id !== "table"}
+            leading={
+              <ViewSwitcher
+                views={areaViews.alle}
+                label={t("webUi.view")}
+                describe={(id) => {
+                  const found = views.find((v) => v.id === id);
+                  return { label: found ? t(found.label) : id };
+                }}
+                value={view.id as AlleView}
+                onChange={chooseView}
+              />
+            }
           />
         }
       />
-      <div className="pb-5">
-        <FilterBar
-          search={search}
-          onChange={update}
-          showStatus={!view.ownsStatus}
-          showSort={view.id !== "table"}
-        />
-      </div>
       <View
         filter={filter}
         empty={
